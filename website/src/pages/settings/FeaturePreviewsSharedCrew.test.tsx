@@ -261,7 +261,7 @@ describe('Shared Crew preview card', () => {
     arrange()
     mount()
     await waitFor(() => expect(read).toHaveBeenCalled())
-    await screen.findByRole('switch', { name: /Webhooks/i })
+    await screen.findByRole('switch', { name: /Artifact Deploy/i })
     expect(screen.queryByRole('switch', { name: 'Shared Crew' })).toBeNull()
     expect(screen.queryByTestId('shared-crew-preview-load-error')).toBeNull()
   })

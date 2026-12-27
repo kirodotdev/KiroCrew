@@ -497,6 +497,36 @@ describe('popping a side-panel file out to its own window', () => {
         await closesUnasked()
       })
 
+      describe('when the pending comments could not be saved', () => {
+        let orig: typeof Storage.prototype.setItem
+        beforeEach(() => {
+          orig = Storage.prototype.setItem
+          Storage.prototype.setItem = function (this: Storage, k: string, v: string) {
+            if (k === 'mc-comment-drafts') throw new DOMException('full', 'QuotaExceededError')
+            return orig.call(this, k, v)
+          }
+        })
+        afterEach(() => { Storage.prototype.setItem = orig })
+
+        it('asks before closing, from the panel and from the browser', async () => {
+          mount(query('chat-1'))
+          await addComment('gamma', 'only in memory')
+          expect(storedTexts(popoutEntry('chat-1'))).toEqual(['needs a citation'])
+          expect(closeAsks()).toBe(true)
+          await closeAsksAndCancel()
+        })
+
+        it('closes without asking again once a later save succeeds', async () => {
+          mount(query('chat-1'))
+          await addComment('gamma', 'only in memory')
+          Storage.prototype.setItem = orig
+          await addComment('alpha', 'saved now')
+          expect(storedTexts(popoutEntry('chat-1'))).toEqual(['needs a citation', 'only in memory', 'saved now'])
+          expect(closeAsks()).toBe(false)
+          await closesUnasked()
+        })
+      })
+
       it("does not ask over the side panel's unadded drafts its opener's sessionStorage copy carries", async () => {
         // `window.open` with an opener copies the main window's sessionStorage,
         // so its side panel's drafts for this file arrive under the file path.
@@ -550,11 +580,12 @@ describe('popping a side-panel file out to its own window', () => {
         expect(closeAsks()).toBe(true)
 
         // The panel asks about the box and its discard clears the stored text,
-        // so the window does not ask again.
+        // so the window does not ask again. The panel's prompt stays mounted
+        // through its exit animation, so its leaving is waited for.
         pressClose()
         fireEvent.click(await screen.findByRole('button', { name: i18nT('components.markdownPanel.discard_comment_button') }))
         await waitFor(() => expect(closeSelf).toHaveBeenCalledTimes(1))
-        expect(discardPrompt()).not.toBeInTheDocument()
+        await waitFor(() => expect(discardPrompt()).not.toBeInTheDocument())
       })
 
       it('asks while Submit All is out, and after a refusal hands the instruction back; not after a delivered send', async () => {

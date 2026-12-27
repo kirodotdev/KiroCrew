@@ -173,7 +173,7 @@ _T = "[REDACTED: credential]"
 COMMAND_PAST_A_QUOTE = [
     (
         f'curl -d \'{{"password": "Zq8vLm\\"\' && {RUNS} && echo \'", "user": "bob"}}\' x',
-        f'curl -d \'{{"password": "{_T}"\' && {RUNS} && echo \'", "user": "bob"}}\' x',
+        f'curl -d \'{{"password": "{_T}\\"\' && {RUNS} && echo \'", "user": "bob"}}\' x',
         f'curl -d \'{{"password": "{_T}", "user": "bob"}}\' x',
     ),
     (
@@ -189,7 +189,7 @@ COMMAND_PAST_A_QUOTE = [
     (f"password: 'x\\' ; {RUNS} ; echo '", None, f"password: '{_T}'"),
     (
         f'curl -X POST -d \'{{"password": "Zq8vLm5PxR2tK9wd\\"\' ; {RUNS} ; echo \'"}}\' x',
-        f'curl -X POST -d \'{{"password": "{_T}"\' ; {RUNS} ; echo \'"}}\' x',
+        f'curl -X POST -d \'{{"password": "{_T}\\"\' ; {RUNS} ; echo \'"}}\' x',
         f'curl -X POST -d \'{{"password": "{_T}"}}\' x',
     ),
     (f"DB_PASSWORD='Zq8vLm\\';{RUNS} #'", f"DB_PASSWORD='{_T}';{RUNS} #'", f"DB_PASSWORD='{_T}'"),

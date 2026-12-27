@@ -706,14 +706,16 @@ def backend_delivers_spec_servers(backend: str) -> bool:
 
     kiro-cli and KAS read the spec itself (``ACP_BACKENDS_SPEC_SERVERS_OFF_WIRE``); a
     backend with a mirror (``providers.mirrors.has_mirror``) is handed them in its
-    ``session/new`` array. A broker-only backend (pi) runs the pooled stubs and, outside
-    crewmate sessions, only Crew's own control plane from the spec. Asked here
+    ``session/new`` array, and a broker-only backend (pi) in its handoff file. Asked here
     so a caller above the boundary need not import the mirror registry.
     """
-    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_SPEC_SERVERS_OFF_WIRE
+    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_SPEC_SERVERS_OFF_WIRE as OFF_WIRE
     from kiro_crew.providers.mirrors import has_mirror
+    from kiro_crew.providers.mirrors.registry import PROJECTIONS, ProjectionKind
 
-    return backend in ACP_BACKENDS_SPEC_SERVERS_OFF_WIRE or has_mirror(backend)
+    declared = PROJECTIONS.get(backend)
+    in_handoff = declared is not None and declared.kind is ProjectionKind.BROKER_ONLY
+    return backend in OFF_WIRE or has_mirror(backend) or in_handoff
 
 
 def agent_spec_mcp_refs(
@@ -775,9 +777,10 @@ def agent_spec_mcp_refs(
     for the same boot-path reason as every other function here.
     """
     from kiro_crew.acp.default_crew_servers import session_spec_on
+    from kiro_crew.acp.harness.pi import pi_spec_servers
     from kiro_crew.acp.mcp_ref_guard import drop_gate_withheld, drop_opted_out
     from kiro_crew.acp.session_mcp import agent_spec_snapshot
-    from kiro_crew.acp_backends import selectable_backend_values
+    from kiro_crew.acp_backends import ACP_BACKEND_PI, selectable_backend_values
     from kiro_crew.agent_sdk.mcp_json_reach import mcp_json_server_names
     from kiro_crew.agent_sdk.mcp_refs import unresolved_server_refs
     from kiro_crew.providers.mirrors import has_mirror, mirror_for
@@ -794,6 +797,8 @@ def agent_spec_mcp_refs(
                 params = mirror.session_params(agent, permission_surface_owned=True)
                 raw = params.get("mcpServers")
                 wire = list(raw) if isinstance(raw, list) else []
+            elif backend == ACP_BACKEND_PI:
+                wire = pi_spec_servers(agent)
             judged = session_spec_on(backend, agent, spec)
             # Same filters as the runtime detector, so doctor's per-backend rows and a
             # session's report agree on a gate-withheld or an excluded server.
@@ -1615,6 +1620,20 @@ def pi_components_resolve() -> tuple[bool, bool]:
     adapter_argv, _searched = _resolve_pi_acp_bin()
     pi_bin, _searched_pi = _resolve_pi_bin()
     return bool(adapter_argv), bool(pi_bin)
+
+
+def pi_too_old() -> tuple[str, str]:
+    """``(found, floor)`` for a pi on disk that the launch would refuse, else two ``""``.
+
+    The launch's own floor and manifest read; an unreadable release passes. Blocking.
+    """
+    from kiro_crew.acp.client import PI_MIN_VERSION, _pi_installed_version, _resolve_pi_bin
+
+    pi_bin, _searched = _resolve_pi_bin()
+    installed = _pi_installed_version(pi_bin) if pi_bin else None
+    if installed is None or installed[0] >= PI_MIN_VERSION:
+        return "", ""
+    return ".".join(map(str, installed[0])), ".".join(map(str, PI_MIN_VERSION))
 
 
 def pi_cached_negative() -> bool:

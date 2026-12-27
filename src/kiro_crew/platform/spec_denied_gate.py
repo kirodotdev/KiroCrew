@@ -31,10 +31,20 @@ if TYPE_CHECKING:
     from kiro_crew.hooks import ToolCall
     from kiro_crew.platform.spec_denied_grant import SpecDeniedGrant
 
-#: kiro-cli's shell and write names, as :func:`gate_tiers._spec_builtin_names` gives them.
+#: kiro-cli's shell and write names, as :func:`gate_spec_tiers._spec_builtin_names` gives them.
 _SHELL_NAMES = frozenset({"execute_bash", "execute_pwsh"})
 _WRITE_NAMES = frozenset({"fs_write", "fs_append", "str_replace"})
 _WEB_FETCH = "web_fetch"
+
+
+def drive_relative(path: str) -> bool:
+    r"""Whether *path* names a drive letter but no root (``C:x``, ``C:``); False off Windows.
+
+    Win32 resolves such a path against that drive's own current directory, which
+    need not be the session directory, so it cannot be judged by joining it to *cwd*.
+    A UNC share and a device or verbatim prefix are not this shape."""
+    drive, rest = os.path.splitdrive(path)
+    return len(drive) == 2 and drive[1] == ":" and not rest.startswith(("\\", "/"))
 
 
 def _path_denied(
@@ -42,7 +52,7 @@ def _path_denied(
 ) -> bool | None:
     r"""Whether a deny in *patterns* covers the write *target*, or ``None`` (unknown).
 
-    Read wider than :func:`gate_tiers._write_target_uncovered` reads an allowlist:
+    Read wider than :func:`gate_spec_tiers._write_target_uncovered` reads an allowlist:
     the target is denied when ANY of its spellings (as written, normalized, or
     symlink-resolved) is covered, or covered by an entry whose directory part is
     resolved through a link. A relative target with no session directory, a target lookup
@@ -92,6 +102,8 @@ def _path_denied(
     # breaks it; the cwd's names are judged as written; ``C:..\x`` is absolute only once
     # trimmed. A device form (``\\.\``, ``//?/``) is folded as written: the fold applies its
     # ``..`` as Win32 does, where ``normpath`` pins its prefix (``\\.\C:\..\UNC\h``).
+    if drive_relative(expanded):  # its drive's own current directory need not be *cwd*
+        return True if os.path.isabs(cwd) and denied(os.path.join(cwd, expanded)) else None
     if not os.path.isabs(expanded):
         if not os.path.isabs(cwd):
             return None

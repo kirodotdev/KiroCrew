@@ -530,6 +530,24 @@ def _unidentified_caller_refusal(tool_name: str) -> str:
     )
 
 
+def _adopt_session() -> str:
+    """What ``cron adopt --session-of`` needs to give a job to the calling chat.
+
+    An agent told only ``<session>`` fills in its engine's own session id, which no
+    chat has. The key of a sub-agent, a cron run or a single API turn soon stops
+    resolving, so for those the blank stays, for a person to fill. It stays too for
+    a saved chat whose name holds a credential, which the answer must not repeat.
+    """
+    # Imported here: the cron server answers its first calls without these modules.
+    from kiro_crew.chat_names import holds_credential
+    from kiro_crew.remote_turn import is_one_turn
+
+    key = _authz_session_key()
+    if not key.startswith("dashboard:") or is_one_turn(key) or holds_credential(key):
+        return "<session>"
+    return key
+
+
 def _not_found(job_id: str) -> str:
     """The ONE answer the ownership gate gives for any job it will not act on.
 
@@ -559,7 +577,7 @@ def _not_found(job_id: str) -> str:
         f"job exists or one exists that this session does not own, so do not report "
         f"it as proof the job is gone. `kirocrew cron list` shows every job with its "
         f"owner; if the job should belong to this session, ask the user to run "
-        f"`kirocrew cron adopt {job_id} --session-of <session>`."
+        f"`kirocrew cron adopt {job_id} --session-of {_adopt_session()}`."
     )
 
 
@@ -961,7 +979,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         if not jobs:
             # NOT the store-empty string above: rows exist, they are just out
             # of scope. See _SCOPED_EMPTY for why the two must differ.
-            return _SCOPED_EMPTY
+            return _SCOPED_EMPTY.replace("<session>", _adopt_session())
         # Drill-in: ids filter forces full bodies for matching jobs only.
         if ids_filter:
             id_set = set(ids_filter)

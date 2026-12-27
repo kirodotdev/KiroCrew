@@ -288,10 +288,11 @@ class TestDashboardImportIsLeaf:
             "system.register(app)\n"
             "paths = {r.resource.canonical for r in app.router.routes() if r.resource}\n"
             "print(json.dumps({\n"
-            "    'sessions_bound': sorted(p for p in paths if 'desktop-agent-sessions' in p\n"
+            "    'sessions_bound': sorted(p for p in paths if 'desktop-agent-s' in p\n"
             "        or p.endswith('/opened')),\n"
             "    'sessions_loaded': sorted(m for m in sys.modules\n"
-            "        if 'desktop_agent_sessions' in m or m.endswith('.desktop_sessions')),\n"
+            "        if 'desktop_agent_s' in m or m.endswith(('.desktop_sessions',\n"
+            "        '.desktop_screen', '.drawing', '.annotation'))),\n"
             "    'mcp_apps': 'kiro_crew.dashboard.handlers.mcp_apps' in boot,\n"
             "    'backend': 'kiro_crew.mcp_gateway.backend' in boot,\n"
             "    'service': 'kiro_crew.memory_graph_service' in boot,\n"
@@ -312,6 +313,8 @@ class TestDashboardImportIsLeaf:
         # Only a desktop agent chat on macOS asks for these, so they load on a first request.
         assert result["sessions_bound"] == [
             "/api/computer-use/desktop-agent/opened",
+            "/api/desktop-agent-screen/clear",
+            "/api/desktop-agent-screen/draw",
             "/api/desktop-agent-sessions/find",
             "/api/desktop-agent-sessions/open",
             "/api/desktop-agent-sessions/overview",

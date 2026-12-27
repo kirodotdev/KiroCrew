@@ -76,8 +76,9 @@ MAX_TRUST_TTL_SECS = 24 * 60 * 60
 DEFAULT_TRUST_TTL_SECS = 60 * 60
 #: How often a waiting acquire re-checks for leases whose slot is gone.
 _RECLAIM_POLL_SECS = 0.5
-#: Slot origins an app never adopts: chats a person or a cron job opened.
-_PERSONAL_ORIGINS = frozenset({SlotOrigin.USER, SlotOrigin.CRON})
+#: Slot origins an app never adopts: chats a person, a cron job or an owner's webhook
+#: connection opened.
+_PERSONAL_ORIGINS = frozenset({SlotOrigin.USER, SlotOrigin.CRON, SlotOrigin.WEBHOOK})
 
 
 class WorkerSlotTimeout(TimeoutError):

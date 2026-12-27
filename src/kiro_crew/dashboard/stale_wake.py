@@ -310,7 +310,7 @@ async def _wake_one(
     # A held Bot starts no turn, so its thread is not loaded for one, as for a
     # check-in: a thread the person closed stays closed for the whole pause.
     await crew_pause.ensure_loaded()
-    if crew_pause.holds_turn(slot_key):
+    if crew_pause.holds_turn(slot_key) or crew_pause.resume_running(slot_key):
         return False
     if await goal_reminder._load_thread(state, slot_key):
         return False
@@ -344,11 +344,13 @@ async def _wake_one(
     row = woken_row(stale, now)
     if not await asyncio.to_thread(write_book, {**book, slug: row}):
         raise BookUnwritable(slug)
-    # The save ran off the loop: a turn may have started meanwhile. No await
-    # between this check and the dispatch.
+    # The save ran off the loop: a turn, a Resume or a monitor loop may have started
+    # meanwhile (the dispatch itself refuses a held Bot). No await between this check and
+    # the dispatch.
     again, skip = goal_reminder._idle_thread(state, slot_key, member)
+    held = crew_pause.resume_running(slot_key) or goal_reminder._monitor_loop_drives(slot_key)
     started = False
-    if not skip and again is slot and not goal_reminder.gateway_stopping():
+    if not skip and again is slot and not held and not goal_reminder.gateway_stopping():
         started = dispatch_hidden_turn(
             state,
             slot,

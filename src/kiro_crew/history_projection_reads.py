@@ -192,8 +192,12 @@ class TranscriptReadProjection:
                 break
             is_restricted = False
             try:
-                with open(path, encoding="utf-8") as handle:
+                with open(path, encoding="utf-8", errors="surrogateescape") as handle:
                     for _, line in zip(range(5), handle):
+                        # Strict for the lines read here, unlike the readers: a
+                        # replaced byte in ``memory_mode`` would read a private
+                        # chat as an open one, so such a line leaves the chat out.
+                        line.encode("utf-8")
                         try:
                             data = json.loads(line.strip())
                         except ValueError:
@@ -207,6 +211,8 @@ class TranscriptReadProjection:
                         ):
                             is_restricted = True
                             break
+            except UnicodeEncodeError:
+                continue
             except OSError:
                 continue
             if is_restricted:
@@ -406,7 +412,7 @@ class TranscriptReadProjection:
     def _stream_file_rows(self, key: str) -> Iterator[dict]:
         """``_read_messages_locked``'s rows for one file, yielded as they are read."""
         try:
-            handle = open(self._log._path(key), encoding="utf-8")
+            handle = open(self._log._path(key), encoding="utf-8", errors="replace")
         except FileNotFoundError:
             return
         with handle:
@@ -449,8 +455,7 @@ class TranscriptReadProjection:
         Reads only the end of the chain's newest file, growing back as far as
         *limit* rows need, and skips the lines the full read skips, so the cost
         follows *limit* and not the transcript's size. Bytes that are not UTF-8
-        are replaced where the full read would raise, which suits a display
-        tail; anything that needs the rows themselves reads them in full. When
+        are replaced, as the full read replaces them. When
         that file alone cannot fill *limit* and the chain holds other files, the
         exact chained page read answers instead.
         """
@@ -756,18 +761,18 @@ class TranscriptReadProjection:
         """Decode one record using the full-reader's skip semantics.
 
         Malformed JSON is skipped exactly as the full reader skips it. Bytes that
-        are not valid UTF-8 are NOT skipped: the full reader's strict text-mode
-        read fails closed on them, and a skipped row here would undercount
-        ``total`` and shift every cursor above it. The strict ``decode`` below raises
-        ``UnicodeDecodeError`` before any JSON parsing. Decoding explicitly, rather than
-        letting ``json.loads(bytes)`` sniff a BOM or accept ``surrogatepass``
-        escapes, keeps this reader's notion of a valid row identical to the strict
-        text-mode full reader's. A record the full reader's ``splitlines()``
+        are not valid UTF-8 are replaced with U+FFFD, as the full reader's
+        text-mode read replaces them, so a row counts here exactly when it counts
+        there and no cursor above it shifts. A multi-byte sequence never holds
+        ``0x0A``, so replacing per record gives the text a whole-file replace gives.
+        Decoding explicitly, rather than letting ``json.loads(bytes)`` sniff a BOM
+        or accept ``surrogatepass`` escapes, keeps this reader's notion of a valid
+        row identical to the text-mode full reader's. A record the full reader's ``splitlines()``
         would break into several fragments is refused outright
         (:class:`SplitlinesBoundaryRecord`): the caller hands the read to that
         reader instead of building an index that disagrees with it.
         """
-        text = raw.decode("utf-8")
+        text = raw.decode("utf-8", errors="replace")
         raise_if_splitlines_boundary(text)
         # Match the full reader exactly: ``str.strip`` (Unicode whitespace) like
         # its per-line strip, and skip only ``json.JSONDecodeError``. Any other
@@ -1364,7 +1369,10 @@ class TranscriptReadProjection:
                 if cached and cached[0] == identity and cached[1] == self._log._cache_gen(key):
                     return cached[2]
                 messages: list[dict] = []
-                with open(path, encoding="utf-8") as handle:
+                # Replaced, not strict: a byte that is not UTF-8 costs only its
+                # row (U+FFFD inside a string, or a skipped malformed row), and
+                # the tail read, the count and the page index decode it the same.
+                with open(path, encoding="utf-8", errors="replace") as handle:
                     for line in _iter_splitlines(handle):
                         data = message_row(line)
                         if data is not None:
@@ -1861,7 +1869,9 @@ def _file_change_row(raw: bytes) -> dict | None:
     if b'"file_changes"' not in raw:
         return None
     try:
-        data = json.loads(raw)
+        # Replaced, as the full read decodes the row: a bad byte in its text
+        # must not hide the row's file changes.
+        data = json.loads(raw.decode("utf-8", errors="replace"))
     except ValueError:
         return None
     if not isinstance(data, dict) or data.get("_type") == "metadata":

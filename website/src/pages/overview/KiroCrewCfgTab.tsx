@@ -21,6 +21,8 @@ import { i18nT } from '../../i18n/t'
 import { useImeGuard } from '../../hooks/useImeGuard'
 import { usePersistedString } from '../../hooks/usePersistedString'
 import { parseWholeNumber } from '../../utils/wholeNumber'
+import { OwnerOnlyNotice } from '../../components/OwnerOnly'
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 
 /** `PUT /api/config/default-agent` answering that the name is not a configured
  *  alias: a 400 whose body carries `code: "default_agent_not_alias"`. Duck-typed
@@ -174,7 +176,7 @@ function CfgRow({ label, hint, ok, settingId, children }: { label: string; hint?
   )
 }
 
-function CfgSelect({ label, path, value, options, hint, labels, settingId, onSave }: { label: string; path: string; value: string; options: string[]; hint?: string; labels?: Record<string, string>; settingId?: string; onSave: (p: string, v: string) => void }) {
+function CfgSelect({ label, path, value, options, hint, labels, settingId, disabled, onSave }: { label: string; path: string; value: string; options: string[]; hint?: string; labels?: Record<string, string>; settingId?: string; disabled?: boolean; onSave: (p: string, v: string) => void }) {
   const [local, setLocal] = useState(value)
   const { ok, markDirty } = useDirtyTrack(value)
   useEffect(() => { setLocal(value) }, [value])
@@ -192,6 +194,7 @@ function CfgSelect({ label, path, value, options, hint, labels, settingId, onSav
         options={options}
         optionLabels={options.map(o => labels?.[o] ?? o)}
         value={local}
+        disabled={disabled}
         onChange={v => { markDirty(); setLocal(v); onSave(path, v) }}
       />
     </CfgRow>
@@ -239,6 +242,7 @@ function CfgToggle({ label, path, value, hint, onSave }: { label: string; path: 
 }
 
 export default function KiroCrewCfgTab() {
+  const sandboxHeld = useOwnerOnlyAction('config.security')
   const queryClient = useQueryClient()
   const dispatch = useAppDispatch()
   const { data: cfg = null, error: queryErr } = useQuery<KiroCrewCfg>({
@@ -508,7 +512,13 @@ export default function KiroCrewCfgTab() {
           <CfgNumber key={`timeout-${rev}`} label={i18nT('pages.overview.kiroCrewCfgTab.session_timeout')} path="session.timeout_secs" value={cfg.session.timeout_secs} suffix={i18nT('pages.hooksPage.s')} min={60} max={86400} hint={i18nT('pages.overview.kiroCrewCfgTab.takes_effect_on_next_session_range_60_86400s')} onSave={save} />
           {/* Anchored for Settings → Session Environments' strict-sandbox link (AGENT_SANDBOX_PATH). */}
           <div data-setting-key={AGENT_SANDBOX_HIGHLIGHT_ANCHOR}>
-          <CfgSelect key={`sandbox-${rev}`} label={i18nT('pages.overview.kiroCrewCfgTab.sandbox')} path="agent.sandbox" value={cfg.agent.sandbox} options={['auto', 'strict', 'off']} hint={i18nT('pages.overview.kiroCrewCfgTab.applies_to_sessions_started_after_the_change')} onSave={save} />
+          {sandboxHeld && <OwnerOnlyNotice />}
+          <CfgSelect key={`sandbox-${rev}`} label={i18nT('pages.overview.kiroCrewCfgTab.sandbox')} path="agent.sandbox" value={cfg.agent.sandbox} options={['auto', 'strict', 'off']} disabled={sandboxHeld} hint={i18nT('pages.overview.kiroCrewCfgTab.applies_to_sessions_started_after_the_change')} onSave={save} />
+          {cfg.agent.sandbox === 'off' && (
+            <p data-testid="sandbox-off-warning" className="m-0 mt-1 text-[12px] text-warn-text leading-relaxed">
+              {i18nT('components.notifications.systemNote.sandbox_off_body')}
+            </p>
+          )}
           </div>
           <div className={readonlyCls}><span className="text-muted"><Lock className="lucide-inline" /> {i18nT('pages.overview.kiroCrewCfgTab.embedding_provider')}</span><span className="text-text font-mono text-[13px]">{cfg.memory.embedding_provider}</span></div>
           <CfgToggle key={`autoupdate-${rev}`} label={i18nT('pages.settings.aboutPanel.overnight_update')} path="overnight_update" value={cfg.overnight_update ?? false} hint={i18nT('pages.overview.kiroCrewCfgTab.next_update_check_cycle')} onSave={save} />

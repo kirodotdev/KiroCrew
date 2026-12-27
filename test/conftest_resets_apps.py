@@ -74,6 +74,26 @@ def _forget_host_exec_grant_cards():
 
 
 @per_test_guard
+def _forget_agent_copy_notifier(_floor_monkeypatch):
+    """Give every test an ``apps.agent_copies`` with no owner notifier and no notice waiting.
+
+    The notifier a dashboard start sets holds that test's event loop, so a later test on
+    the worker that puts a copy aside would notify through a closed one. ``_untold`` keeps
+    the notices from before a notifier is set, so a later test that sets one would be told
+    an earlier test's. The notices are cleared before and after; a test that never imported
+    the module pays two dict lookups.
+    """
+    copies = sys.modules.get("kiro_crew.apps.agent_copies")
+    if copies is not None:
+        _floor_monkeypatch.setattr(copies, "_tell_owner", None)
+        copies._untold.clear()
+    yield
+    copies = sys.modules.get("kiro_crew.apps.agent_copies")
+    if copies is not None:
+        copies._untold.clear()
+
+
+@per_test_guard
 def _forget_parsed_app_declarations(_floor_monkeypatch):
     """Give every test an app declaration engine with no manifest of its own on record.
 
@@ -103,19 +123,25 @@ def _forget_parsed_app_declarations(_floor_monkeypatch):
 def _forget_crew_api_stops_in_memory():
     """Give every test no installed-grant stop or App record write held in memory.
 
-    ``local_authorization._STOPPED`` (the grants each record's last write or read
-    held stopped, and those a write in progress stops) and ``crew_api_grant._RECORD_WRITES``
-    and ``_RECORD_WRITERS`` (each App's record writes,
-    and the writers holding its lock now) live at
-    module level and are read by an unattended call's last check
-    (``crew_api_unattended``). Left set, a later test on the same worker would see
-    another test's stops. Cleared before and after; a test that never imported either
-    module pays two dict lookups.
+    ``local_authorization._WORKING`` (the grants that work in each record's last read or
+    write, and those a write in progress stops), its ``_RENEWED``, the owner's revokes that
+    are not stored yet (``local_authorization_revoke_asked``) with what still runs for one
+    (``_marking``, ``_STILL_STOPPING``), and ``crew_api_grant._RECORD_WRITES`` and
+    ``_RECORD_WRITERS`` (each App's record writes, and the writers holding its lock now)
+    live at module level and are read by an
+    unattended call's last check (``crew_api_unattended``). Left set, a later test on the
+    same worker would see another test's stops. Cleared before and after; a test that never
+    imported these modules pays a few dict lookups.
     """
 
     def clear() -> None:
         for name, attr in (
-            ("kiro_crew.dashboard.local_authorization", "_STOPPED"),
+            ("kiro_crew.dashboard.local_authorization", "_WORKING"),
+            ("kiro_crew.dashboard.local_authorization", "_RENEWED"),
+            ("kiro_crew.dashboard.local_authorization_revoke_asked", "_ASKED"),
+            ("kiro_crew.dashboard.local_authorization_revoke_asked", "_UNSETTLED"),
+            ("kiro_crew.dashboard.local_authorization_streams", "_marking"),
+            ("kiro_crew.dashboard.crew_api_grant_requests", "_STILL_STOPPING"),
             ("kiro_crew.apps.crew_api_grant", "_RECORD_WRITES"),
             ("kiro_crew.apps.crew_api_grant", "_RECORD_WRITERS"),
         ):
@@ -126,3 +152,20 @@ def _forget_crew_api_stops_in_memory():
     clear()
     yield
     clear()
+
+
+@per_test_guard
+def _forget_open_tree_swap_trees():
+    """Give every test no staging tree an open update swap made.
+
+    ``manager_records._tree_swap_trees`` holds the trees of each open swap, and the app
+    seal trusts their ``app.json``. A test that left a swap open would hand its tmp paths
+    to a later test on the same worker. Cleared before and after.
+    """
+    records = sys.modules.get("kiro_crew.apps.manager_records")
+    if records is not None:
+        records._tree_swap_trees.clear()
+    yield
+    records = sys.modules.get("kiro_crew.apps.manager_records")
+    if records is not None:
+        records._tree_swap_trees.clear()

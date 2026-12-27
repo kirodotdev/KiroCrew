@@ -503,6 +503,13 @@ def _enforce_app_scope(request: web.Request, app_name: str, path: str) -> web.Re
         )
         code = "owner_only" if is_owner_path(path) or public_owner_only else ""
         return _deny(request, "app token not permitted for this endpoint", code)
+    # Imported here: ``routes_admission`` reaches the gateway's admission service.
+    from kiro_crew.shared_crew.routes_admission import record_checkpoint_refusal
+
+    if record_checkpoint_refusal(request):
+        return web.json_response(
+            {"error": "apps cannot use this route", "code": "app_token_not_allowed"}, status=403
+        )
     refusal = _scope_refusal(app_name, path)
     return web.json_response(
         {

@@ -47,6 +47,7 @@ from kiro_crew.computer_use.types import (
     AppRef,
     ClickRequest,
     ComputerUseError,
+    LaunchIdentity,
     PolicyConfig,
 )
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
@@ -603,7 +604,7 @@ def test_no_other_reader_sees_the_id_of_a_program_in_a_bundle(
     ]
     for query, pid in (("com.apple.Notes", 22), ("com.apple", 22), ("apple", 22), ("evil", 21)):
         assert apps_macos.resolve_app(query).pid == pid, query
-    assert macos_driver._running_app("com.apple.Notes").pid == 22
+    assert macos_driver._running_app(LaunchIdentity("com.apple.Notes")).pid == 22
     for query in (
         "com.apple.SecurityAgent",
         "COM.APPLE.SECURITYAGENT",
@@ -613,10 +614,10 @@ def test_no_other_reader_sees_the_id_of_a_program_in_a_bundle(
     ):
         with pytest.raises(ComputerUseError):
             apps_macos.resolve_app(query)
-        assert macos_driver._running_app(query) is None, query
+        assert macos_driver._running_app(LaunchIdentity(query)) is None, query
     found = apps_macos.resolve_app("securityagent")
     assert (found.pid, found.key, found.label) == (11, "securityagent", "SecurityAgent (pid 11)")
-    assert macos_driver._running_app("SecurityAgent") == found
+    assert macos_driver._running_app(LaunchIdentity("SecurityAgent")) == found
     assert policy.check_app(found, PolicyConfig(allowed_apps=("com.apple.",))) is not None
     # The allow-list, on a program whose bundle's id no built-in row names.
     free = apps_macos.resolve_app("other")

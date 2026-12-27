@@ -563,6 +563,36 @@ def install(
     )
 
 
+def without_sudo_advice(exec_path: str, expected_uid: int) -> str:
+    """What a user whom sudo refused is told where the profile is needed; "" if there is one.
+
+    The command, pasted maybe much later, runs no file of this user and replaces no file.
+    """
+    ours = any(map(os.path.lexists, (PROFILE_PATH, LAUNCHER_PROFILE_PATH)))
+    if ours or conflicting_attachment(Path(os.path.realpath(exec_path))):
+        return ""
+    head = (
+        "   The AppArmor profile for this launcher is missing. Its agents cannot run in their\n"
+        "   sandbox without one, under tmux too.\n"
+    )
+    resolved, problem = validate_exec_path(exec_path, expected_uid=expected_uid)
+    if resolved is not None:
+        attachment = service_attachment(resolved, expected_uid=expected_uid)
+        text = _render_attached_profile(detect_abi(), PROFILE_NAME, attachment, "# By Kiro Crew\n")
+        parser = parser_path() or ""
+        valid, problem = validate(parser, text)
+        if valid:
+            # -r, as in install(): a profile of this name that is loaded with no file on disk
+            # is an old one of ours. -a would refuse then, and leave this launcher without one.
+            return (
+                f"{head}   An administrator must run this one command (copy all of it):\n\n"
+                """sudo /bin/sh -c 'umask 022; set -C; printf %s "$2" > "$0" && "$1" -r -W "$0"' """
+                f"{shlex.join([str(PROFILE_PATH), parser, text])}\n\n"
+                "   After that, restart the gateway. Without a service, keep it under tmux or screen."
+            )
+    return f"{head}   {problem}"
+
+
 def uninstall(sudo_run) -> ProfileOutcome:
     """Unload and remove the profile. Idempotent, and never raises.
 
@@ -874,11 +904,34 @@ def validate_exec_path(raw: str, expected_uid: int | None = None) -> tuple[Path 
         return (None, f"{candidate} is not an absolute path")
     try:
         resolved = candidate.resolve(strict=True)
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:  # RuntimeError: a symlink loop, up to Python 3.12
         return (None, f"{candidate} could not be resolved ({exc})")
     if not resolved.is_file():
         return (None, f"{resolved} is not a regular file")
     text = str(resolved)
+    try:
+        # The profile is a UTF-8 file, so it names the path by its UTF-8 bytes:
+        # those must be the real name's. A raw byte that is not UTF-8 decodes to a
+        # lone surrogate (the write would raise) or, under a non-UTF-8 filesystem
+        # encoding, to another character whose UTF-8 bytes name a different file.
+        utf8_ok = text.encode("utf-8") == os.fsencode(text)
+    except UnicodeEncodeError:
+        utf8_ok = False
+    if not utf8_ok:
+        name_bytes = os.fsencode(text)
+        try:
+            name_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            why = (
+                "it is not valid UTF-8. Rename the file or move it to a path that is "
+                "valid UTF-8."
+            )
+        else:
+            why = (
+                f"this process reads file names as {sys.getfilesystemencoding()}, not "
+                "UTF-8. Run it with PYTHONUTF8=1."
+            )
+        return (None, f"{name_bytes!r} cannot be named in an AppArmor profile: {why}")
     for bad in _UNSAFE_EXEC_PARENTS:
         if text.startswith(bad):
             return (
@@ -1070,22 +1123,27 @@ def conflicting_attachment(resolved: Path) -> str | None:
     A hand-written profile attached to the same AppImage is common — it is the
     workaround people find first. Two
     profiles claiming one attachment is an ambiguous load, so the caller warns.
-    Best effort by design: a literal scan of the top-level files, no policy
-    parsing, and any unreadable file is skipped rather than failing the install.
+    Best effort by design: a scan of the top-level files for a profile head that
+    names the literal path, no policy parsing, and any unreadable file is skipped
+    rather than failing the install.
     """
-    needle = f'"{resolved}"'
+    # A profile's head alone: a comment or another profile's rule may name the path too.
+    gap = r"(?:\s|#.*\n)"  # a comment may stand wherever a space may
+    head = rf'^[ \t]*(?:profile{gap}+(?:(?:"[^"\n]*"|[^\s"#]+){gap}+)?)?"?'
+    head += re.escape(str(resolved))
+    head += rf'"?(?:{gap}+(?:\w+\s*(?:=\s*)?)?\([^)]*\))*{gap}*(?:\{{|\Z)'
     try:
         entries = sorted(LAUNCHER_PROFILE_PATH.parent.iterdir())
     except OSError:
         return None
     for entry in entries:
-        if entry.name == LAUNCHER_PROFILE_NAME or not entry.is_file():
-            continue
         try:
+            if entry.name == LAUNCHER_PROFILE_NAME or not entry.is_file():
+                continue
             body = entry.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        if needle in body or f" {resolved} " in body or body.rstrip().endswith(str(resolved)):
+        if re.search(head, body, re.MULTILINE):
             return str(entry)
     return None
 

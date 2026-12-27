@@ -965,6 +965,10 @@ class AppManifest:
         from kiro_crew.apps.app_frame import process_backed
 
         errors.extend(self.agentTools.validate(self.name, process_backed(self)))
+        # The ``ownerActions`` block (kept in ``extra``): its kinds and the app's own.
+        from kiro_crew.apps.owner_actions_manifest import block_of as owner_actions_block
+
+        errors.extend(owner_actions_block(self).errors)
         errors.extend(self.contributes.memoryProviders.validate(process_backed(self)))
 
         # A contributed command's `agent` is contained to the agents THIS app ships.
@@ -1378,7 +1382,9 @@ class AppManifest:
 
         perms_raw = data.get("permissions", {})
         permissions = (
-            Permissions.from_dict(perms_raw) if isinstance(perms_raw, dict) else Permissions()
+            Permissions.from_dict(perms_raw, str(data.get("name", "")))
+            if isinstance(perms_raw, dict)
+            else Permissions()
         )
 
         setup_raw = data.get("setup", {})

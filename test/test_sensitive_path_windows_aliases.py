@@ -204,7 +204,6 @@ def test_keystone_artifact_precheck_sees_the_folded_spelling() -> None:
         r"\\fileserver\share\x.txt",
         HOME + r"\proj\a.txt::$DATA",
         HOME + r"\proj\a.txt:zone",
-        LEAF + ":named",
     ],
 )
 def test_ordinary_paths_stay_allowed(path: str) -> None:

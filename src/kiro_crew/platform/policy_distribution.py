@@ -1182,6 +1182,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         reset_process_state,
     )
     from kiro_crew.platform.policy_distribution_source import (  # noqa: F401
+        _ENCODED_DRIVE_PREFIX,
         _FETCHER_LOCK,
         _FETCHERS,
         _LOOPBACK_HOSTNAME,
@@ -1208,6 +1209,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _NoRedirects,
         _open,
         _opener_handlers,
+        _windows_drive_prefix,
+        _windows_url_path,
         host_pinned_source,
         register_policy_fetcher,
         registered_policy_schemes,

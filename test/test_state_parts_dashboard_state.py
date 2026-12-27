@@ -35,7 +35,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "context_builder: 'ContextBuilder | None' = None, conversation_log: "
         "'ConversationLog | None' = None, consolidator: 'HistoryConsolidator | None' = "
         "None, task_runner: 'TaskRunner | None' = None, slack_client: 'Any' = None, "
-        "owner_id: 'str' = '')",
+        "owner_id: 'str' = '', notifications: 'list[dict[str, Any]] | None' = None)",
     ),
     "_atomic_write_json": ("staticmethod", False, False, "(path: 'Path', data: 'Any') -> 'None'"),
     "_atomic_write_json_strict": (
@@ -279,7 +279,12 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "audit_type: 'str | None' = None) -> 'bool'",
     ),
     "_yolo": ("property", False, False, "(self) -> 'bool'"),
-    "ack_notification": ("function", True, False, "(self, ts: 'str') -> 'bool'"),
+    "ack_notification": (
+        "function",
+        True,
+        False,
+        "(self, ts: 'str', *, fields: 'dict[str, Any] | None' = None) -> 'bool'",
+    ),
     "acknowledge_notifications_where": (
         "function",
         True,

@@ -8,6 +8,7 @@
  * browser's own fake device (a beeping tone) feeds getUserMedia.
  *
  * Theme:  &theme=dark|light
+ * Model:  &model=tiny selects a model that is not on disk (default: base, which is)
  */
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -27,7 +28,7 @@ document.documentElement.setAttribute('data-theme', params.get('theme') || 'dark
 
 const TURBO = 1_624_555_275
 const installed = new Set(['base', 'small'])
-let model = 'base'
+let model = params.get('model') || 'base'
 
 const status = () => ({
   provider: 'local',

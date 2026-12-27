@@ -11,12 +11,19 @@ from unittest.mock import MagicMock, call, patch
 
 import pytest
 
+from kiro_crew import skills_drafting
+from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import server
 from kiro_crew.dashboard.handlers import prompts
 from kiro_crew.history import ConversationLog, HistoryConsolidator
 from kiro_crew.memory import MemoryStore
 from kiro_crew.skills import SkillsLoader
-from kiro_crew.skills_drafting import drafting_state, set_skill_drafting_hook, skill_drafting
+from kiro_crew.skills_drafting import (
+    drafting_state,
+    last_check,
+    set_skill_drafting_hook,
+    skill_drafting,
+)
 from kiro_crew.testing.wait import async_wait_until, default_timeout
 
 _KEY = "dashboard:chat-drafting"
@@ -83,6 +90,75 @@ async def test_the_pending_read_says_drafting_from_the_model_call_to_the_staging
             held.close() if reads.call_count == 3 else held.enter_context(skill_drafting())
         ]
         assert [await _drafting(), reads.call_count, await _drafting()] == [False, 3, True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("answer", "found"),
+    [
+        ({"new_skill": None, "refined_skill": None}, False),
+        ({"new_skill": {"slug": "x"}}, True),
+        ({"new_skill": None, "refined_skill": {"name": "auto/x"}}, True),
+    ],
+)
+async def test_the_last_check_is_there_when_the_end_is_announced(tmp_path, answer, found) -> None:
+    c = _consolidator(tmp_path)
+    state = SimpleNamespace(context_builder=SimpleNamespace(skills=c._skills_loader))
+    request = SimpleNamespace(app={"state": state})
+    announced: list[tuple] = []
+    set_skill_drafting_hook(lambda active: announced.append((active, last_check())))
+    with (
+        patch.object(c, "_call_llm", return_value=answer),
+        patch.object(c, "_process_auto_skills") as staging,
+        patch.object(skills_drafting, "time", SimpleNamespace(time=lambda: 1234.5)),
+    ):
+        staging.side_effect = lambda *a, **k: announced.append(("staging", last_check()))
+        await c._run_skill_detection(_KEY)
+
+    result = {"at": 1234.5, "found": found}
+    assert announced == [(True, None), ("staging", None), (False, result)]
+    body = json.loads((await prompts.api_skills_pending(request)).body)
+    assert body["last_check"] == result
+
+    # A pass that got no usable answer says nothing, so the result before it stays.
+    for unusable in (
+        None,
+        {"newSkill": None},
+        {"new_skill": "null"},
+        {"new_skill": None, "refined_skill": []},
+    ):
+        c._last_skillgen_marker.clear()
+        with patch.object(c, "_call_llm", return_value=unusable) as asked:
+            await c._run_skill_detection(_KEY)
+        asked.assert_awaited_once()
+        assert last_check() == result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "off",
+    [
+        None,
+        ("skills", "auto_create_from_sessions"),
+        ("memory", "persistence_enabled"),
+        ("memory", "writes_enabled"),
+    ],
+)
+async def test_the_pending_read_names_the_hours_only_while_checks_can_run(tmp_path, off) -> None:
+    cfg = KiroCrewConfig()
+    cfg.skills.auto_create_from_sessions = True
+    cfg.memory.history_idle_hours = 6.0
+    if off:
+        setattr(getattr(cfg, off[0]), off[1], False)
+    loader = SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False)
+    state = SimpleNamespace(context_builder=SimpleNamespace(skills=loader))
+    request = SimpleNamespace(app={"state": state})
+    with patch.object(KiroCrewConfig, "load", return_value=cfg):
+        response = await prompts.api_skills_pending(request)
+        with patch.object(loader, "list_pending_skills", side_effect=PermissionError):
+            unlisted = await prompts.api_skills_pending(request)
+    assert json.loads(response.body)["check_hours"] == (None if off else 6.0)
+    assert json.loads(unlisted.body) == json.loads(response.body)
 
 
 @pytest.mark.asyncio

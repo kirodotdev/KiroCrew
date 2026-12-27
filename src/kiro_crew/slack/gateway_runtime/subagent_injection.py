@@ -655,6 +655,7 @@ async def _route_subagent_to_tab(
     from kiro_crew.cron_turn_agents import report_agent_of
     from kiro_crew.dashboard.chat_runner import stamp_reported_agent
     from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY
+    from kiro_crew.dashboard.external_turns import child_report_mark
     from kiro_crew.tracing import subagents as trace_subagents
 
     assert self.dashboard_state is not None
@@ -733,7 +734,18 @@ async def _route_subagent_to_tab(
         # arrives while the tab's turn is still running, so a busy
         # tab is waited on first and asked again -- see the second
         # check after the busy-wait below.
+        def _stopped() -> bool:
+            """Its parent's work was stopped, before this came or while it waited here:
+            nothing of it reaches the tab, and its own arm goes too."""
+            _mgr = self.subagent_mgr
+            if _mgr is None or _mgr.suppress_retired_delivery(info, carried) is not True:
+                return False
+            _skip_inline_collected(_injection_slot, info.id)
+            return True
+
         def _skip_collected(when: str) -> bool:
+            if _stopped():
+                return True
             _verdict, _holding = _inline_verdict(self.subagent_mgr, self.sessions, carried)
             if _verdict == INLINE_PENDING:
                 # Returned to the turn still holding the session: parked until its
@@ -827,6 +839,7 @@ async def _route_subagent_to_tab(
                         meta={
                             SUBAGENT_COMPLETION_META_KEY: sub_meta,
                             TEXT_INJECTED_META_KEY: True,
+                            **child_report_mark(info),
                         },
                     )
                     # Its turn is judged as the cron turn's agent the run recorded.
@@ -883,6 +896,8 @@ async def _route_subagent_to_tab(
             _started_consumption: dict[str, list[bool]] = {}
             _queue_id = ""
             async with _injection_slot._lock:
+                if _stopped():
+                    return
                 if _injection_slot.is_closing or (
                     self.dashboard_state.get_slot(_injection_slot.key) is not _injection_slot
                 ):
@@ -897,6 +912,7 @@ async def _route_subagent_to_tab(
                         meta={
                             SUBAGENT_COMPLETION_META_KEY: sub_meta,
                             TEXT_INJECTED_META_KEY: True,
+                            **child_report_mark(info),
                         },
                     )
                     stamp_reported_agent(_injection_slot, _queue_id, report_agent_of(info))

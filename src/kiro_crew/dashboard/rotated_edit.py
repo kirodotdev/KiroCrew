@@ -24,7 +24,8 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard.state import _TRANSIENT_ROLES, row_mid
 from kiro_crew.history_archive_text import rotated_segment_paths
-from kiro_crew.jsonl_util import strict_records
+from kiro_crew.history_files import damaged_segment_header
+from kiro_crew.jsonl_util import RECORD_CAP, strict_records
 
 if TYPE_CHECKING:
     from kiro_crew.history import ConversationLog
@@ -94,12 +95,22 @@ def _stamp(paths: Iterable[Path]) -> _Stamp:
 
 
 def _holds_any(path: Path, mids: frozenset[str], *, segment: bool) -> bool:
-    """Whether a row of *path* carries one of *mids*. A discarded-rows *segment* holds none."""
+    """Whether a row of *path* carries one of *mids*. A discarded-rows *segment* holds none.
+
+    Raises on a *segment* whose first line is no header: what it holds is not known.
+    """
     records = _records(path)
     if segment:
-        header = next(records, None)
-        if header is None or (isinstance(header, dict) and header.get("reason") != "rotate"):
+        with open(path, "rb") as handle:
+            first = handle.readline(RECORD_CAP)
+        if not first:  # an emptied segment holds no rows
             return False
+        header = json.loads(first)
+        if damaged_segment_header(header):
+            raise ValueError(f"archive segment {path.name} has a damaged header")
+        if header["reason"] != "rotate":
+            return False
+        next(records, None)
     return any(_is_message(record) and row_mid(record) in mids for record in records)
 
 

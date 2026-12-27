@@ -2,50 +2,166 @@
  * The Kiro ghost on the desktop agent's panel, and the ring around it. Its
  * pose is the panel's state at a glance (`desktopAgentIsland.ts`); a new pose
  * settles in with a short fade and scale over the pose it replaces, which
- * fades out as it comes in, so the orb never shows no ghost. At work the
- * ghost bobs 1.5 pt.
+ * fades out as it comes in, so the orb never shows no ghost. While it is the
+ * icon it is never quite still (`GhostLife`), has a light around its edge
+ * (`EdgeLight`) and a small mark for what waits or how it ended (`Badge`). Out
+ * of view, and under reduced motion, nothing moves.
  * The ring (`OrbRing`) has its own shape for each state
  * (`orbRuling.ts`), drawn by desktopAgentIsland.css, and its motion here
  * (`ringPlays`, played through `desktopAgentMotion.ts`); each animated ring
- * rests in a still form under reduced motion, where nothing bobs either.
+ * rests in a still form under reduced motion.
  *
  * The art and the ring are one element on the panel's surface
  * (`SurfaceGhost`), in the orb's 36 pt spot at the surface's top left, so
  * they stay put while the surface changes around them. Each face puts its own
- * control in that spot, under the art (`OrbButton`): Ask Kiro Crew on the orb
- * the panel rests as, Type instead while it listens, and Steps on a run's
+ * control in that spot, under the art (`OrbButton`): the icon's own,
+ * which opens what it stands for, Type instead while it listens, and Steps on a run's
  * faces, which opens the run, or closes it once open. The typing face has
  * room only there. A face whose orb opens the run says so with a small
- * chevron after its words (`OpenCue`), at rest as well as revealed.
+ * chevron after its words (`OpenCue`).
  */
-import { useEffect, useState, type CSSProperties, type ReactNode, type Ref } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode, type Ref } from 'react'
 import { AnimatePresence, motion, useAnimationControls, useIsPresent } from 'framer-motion'
-import { ArrowUp, ChevronDown, ChevronUp, Circle } from 'lucide-react'
+import { ArrowUp, Bell, Check, ChevronDown, ChevronUp, Circle, Mic, Pause, Square, TriangleAlert, Volume2, type LucideIcon } from 'lucide-react'
 import { GHOST_POSE_URLS } from '../../components/GhostPoses'
 import { Btn, IconButton } from '../../components/ui'
 import { useReducedMotion } from '../../hooks/useReducedMotion'
 import { fmtUnit } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { GHOST_POSE, type GhostMood } from './desktopAgentIsland'
-import type { OrbRing as OrbRingKind } from './orbRuling'
+import type { IconMark, OrbRing as OrbRingKind } from './orbRuling'
 import { FOLLOW_UP_MS } from './handsFree'
 import { SET_AT_ONCE, useMotionPlays, useSummonEntrance, type MotionPlay } from './desktopAgentMotion'
 import { actAs, type Act } from './desktopAgentActs'
 import { carryAs } from './useFocusCarry'
 
-/** The working ghost's bob: 1.5 pt up and back over 2.4 s, inside the orb,
- *  as long as the work lasts. */
-const BOB_PT = 1.5
-const BOB_S = 2.4
-const bobPlays = (on: boolean): MotionPlay[] => [
-  on ? { frames: { y: [0, -BOB_PT, 0] }, options: { duration: BOB_S, ease: 'easeInOut', repeat: Infinity } } : { frames: { y: 0 }, options: SET_AT_ONCE },
-]
+/** How the ghost moves while nothing else says it. */
+export type GhostLife = 'none' | 'rest' | 'work' | 'call' | 'voice' | 'joy'
 
-/** The box the art bobs in, while *on*. It stays mounted either way, so the
- *  art in it is never drawn anew when the work starts or ends. */
-function GhostBob({ on, children }: { on: boolean; children: ReactNode }) {
-  const scope = useMotionPlays<HTMLSpanElement, boolean>(bobPlays, on)
-  return <span ref={scope} className="inline-flex" data-desktop-agent-bob="" data-testid={on ? 'desktop-agent-ghost-bob' : undefined}>{children}</span>
+/** One call for the person: the wave and the ring's two beats, then a pause. */
+const CALL_S = 1.8
+
+/** Every move is the one `transform` and lasts as long as its state, so the
+ *  compositor plays it and the page's own thread rests. */
+const still0: MotionPlay = { frames: { transform: 'translateY(0px) rotate(0deg)' }, options: SET_AT_ONCE }
+const loop = (transform: string[], duration: number, more: MotionPlay['options'] = {}): MotionPlay => ({ frames: { transform }, options: { duration, ease: 'easeInOut', repeat: Infinity, ...more } })
+const LIFE: Readonly<Record<GhostLife, readonly MotionPlay[]>> = {
+  none: [still0],
+  // A slow float, with a lean to each side.
+  rest: [loop(['translateY(0.4px) rotate(-2deg)', 'translateY(-1.4px) rotate(2deg)', 'translateY(0.4px) rotate(-2deg)'], 5.2)],
+  // Off to work: quicker, and leaning into it.
+  work: [loop(['translate(-0.6px, 0.6px) rotate(-4deg)', 'translate(0.8px, -1.6px) rotate(3deg)', 'translate(-0.6px, 0.6px) rotate(-4deg)'], 1.5)],
+  // A wave, twice, then a look whether it was seen.
+  call: [loop(['translateY(0px) rotate(0deg)', 'translateY(-1.5px) rotate(-13deg)', 'translateY(-1px) rotate(9deg)', 'translateY(-1.5px) rotate(-13deg)', 'translateY(-1px) rotate(9deg)', 'translateY(0px) rotate(0deg)', 'translateY(0px) rotate(0deg)'], CALL_S, { times: [0, 0.12, 0.25, 0.38, 0.51, 0.64, 1] })],
+  voice: [loop(['translateY(0px) rotate(-1.5deg)', 'translateY(-1px) rotate(1.5deg)', 'translateY(0px) rotate(-1.5deg)'], 2.4)],
+  // Done: it ducks, jumps, turns on the way, and lands.
+  joy: [{ frames: { transform: [
+    'translateY(0px) rotate(0deg) scale(1, 1)', 'translateY(1.5px) rotate(0deg) scale(1.12, 0.86)', 'translateY(-4.5px) rotate(-14deg) scale(0.94, 1.08)',
+    'translateY(-4px) rotate(12deg) scale(0.96, 1.05)', 'translateY(1px) rotate(0deg) scale(1.1, 0.9)', 'translateY(0px) rotate(0deg) scale(1, 1)',
+  ] }, options: { duration: 1.1, ease: 'easeInOut', times: [0, 0.16, 0.4, 0.6, 0.82, 1], delay: 0.12 } }],
+}
+const lifePlays = (life: GhostLife): readonly MotionPlay[] => LIFE[life]
+
+/** The box the art moves in. It stays mounted, so the art in it is never drawn
+ *  anew when the state changes. */
+function GhostBody({ life, children }: { life: GhostLife; children: ReactNode }) {
+  const scope = useMotionPlays<HTMLSpanElement, GhostLife>(lifePlays, life)
+  return <span ref={scope} className="relative inline-flex origin-[50%_85%]" data-desktop-agent-life={life} data-testid="desktop-agent-ghost-body">{children}</span>
+}
+
+/** At rest the ghost looks the other way for a moment, or blinks: *beats*
+ *  count up while it is alive, in a fixed round of waits so no two follow
+ *  closely. */
+const LOOK_AFTER_MS = [3_800, 6_200, 5_000, 8_400] as const
+const LOOK_FOR_MS = 1_300
+function useGlance(on: boolean): boolean {
+  const [away, setAway] = useState(false)
+  if (!on && away) setAway(false)
+  useEffect(() => {
+    if (!on) return
+    let turn = 0
+    let timer: ReturnType<typeof setTimeout>
+    const next = () => {
+      timer = setTimeout(() => {
+        setAway(true)
+        timer = setTimeout(() => { setAway(false); next() }, LOOK_FOR_MS)
+      }, LOOK_AFTER_MS[turn++ % LOOK_AFTER_MS.length])
+    }
+    next()
+    return () => clearTimeout(timer)
+  }, [on])
+  return away
+}
+
+/** The eyes of the pose at rest close for a tenth of a second, twice in a row
+ *  now and then. */
+const BLINK: readonly MotionPlay[] = [{ frames: { opacity: [0, 0, 1, 1, 0, 0, 1, 1, 0, 0] }, options: { duration: 7.6, times: [0, 0.3, 0.301, 0.318, 0.319, 0.8, 0.801, 0.815, 0.816, 1], ease: 'linear', repeat: Infinity } }]
+const blinkPlays = (): readonly MotionPlay[] => BLINK
+function Blink() {
+  const scope = useMotionPlays<HTMLSpanElement, null>(blinkPlays, null)
+  return (
+    <span ref={scope} className="pointer-events-none absolute inset-0 opacity-0" data-desktop-agent-blink="">
+      <i /><i />
+    </span>
+  )
+}
+
+/** The light around the icon's edge: it breathes, and one soft glint goes
+ *  round. Behind the ghost and inside the edge, so the window needs no room
+ *  around the icon for it. */
+const GLOW: readonly MotionPlay[] = [
+  { part: '[data-glow]', frames: { opacity: [0.45, 1, 0.45] }, options: { duration: 5.2, ease: 'easeInOut', repeat: Infinity } },
+  { part: '[data-glint]', frames: { transform: ['rotate(0deg)', 'rotate(360deg)'] }, options: { duration: 9, ease: 'linear', repeat: Infinity } },
+]
+/** The ground comes in once a face that closes over it has drawn back. */
+const GROUND_IN: MotionPlay = { frames: { opacity: [0, 1] }, options: { duration: 0.2, delay: 0.22, ease: 'easeOut' } }
+const PLAIN: readonly MotionPlay[] = [{ frames: { opacity: 1 }, options: SET_AT_ONCE }]
+const lightPlays = (kind: 'still' | 'busy' | 'rest'): readonly MotionPlay[] => (kind === 'still' ? PLAIN : kind === 'busy' ? [GROUND_IN] : [GROUND_IN, ...GLOW])
+function EdgeLight({ still, glint }: { still: boolean; glint: boolean }) {
+  const scope = useMotionPlays<HTMLSpanElement, 'still' | 'busy' | 'rest'>(lightPlays, still ? 'still' : glint ? 'rest' : 'busy')
+  return (
+    <span ref={scope} className={`pointer-events-none absolute inset-0 rounded-full ${still ? '' : 'opacity-0'}`} data-desktop-agent-light="" data-testid="desktop-agent-light">
+      <i data-tint="" />{glint && <><i data-glow="" /><i data-glint="" /></>}
+    </span>
+  )
+}
+
+/** The icon's marks: each has its own shape as well as its own tone. */
+const MARKS: Readonly<Record<Exclude<IconMark, 'none' | 'draft'>, { icon: LucideIcon; tone: string; fill?: boolean }>> = {
+  needs: { icon: Bell, tone: 'accent', fill: true },
+  paused: { icon: Pause, tone: 'warn', fill: true },
+  done: { icon: Check, tone: 'ok' },
+  stopped: { icon: Square, tone: 'muted', fill: true },
+  notdone: { icon: TriangleAlert, tone: 'danger' },
+  warning: { icon: TriangleAlert, tone: 'warn' },
+  mic: { icon: Mic, tone: 'accent' },
+  speaking: { icon: Volume2, tone: 'accent' },
+}
+
+/** The mark at the icon's lower right. Decorative: the status line and the
+ *  face behind the icon say the same in words. */
+function Badge({ mark, still }: { mark: IconMark; still: boolean }) {
+  const shown = mark === 'none' ? null : mark
+  const Icon = shown && shown !== 'draft' ? MARKS[shown].icon : null
+  return (
+    <AnimatePresence initial={false}>
+      {shown && (
+        <motion.span
+          key={shown}
+          className="absolute right-1 bottom-1 z-10 inline-flex items-center justify-center rounded-full"
+          data-desktop-agent-mark={shown === 'draft' ? 'draft' : MARKS[shown].tone}
+          data-mark={shown}
+          data-testid="desktop-agent-icon-mark"
+          initial={still ? false : { opacity: 0, transform: 'scale(0.3)' }}
+          animate={{ opacity: 1, transform: 'scale(1)' }}
+          exit={{ opacity: 0, transition: { duration: still ? 0 : 0.12 } }}
+          transition={{ type: 'spring', stiffness: 520, damping: 18, delay: still ? 0 : 0.1 }}
+        >
+          {Icon && shown !== 'draft' && <Icon size={shown === 'stopped' ? 6 : 8} strokeWidth={shown === 'done' ? 3.75 : 2.75} fill={MARKS[shown].fill ? 'currentColor' : 'none'} />}
+        </motion.span>
+      )}
+    </AnimatePresence>
+  )
 }
 
 /** A new pose's way in, and the way out of the pose it replaces: the same
@@ -80,12 +196,15 @@ function Pose({ mood, still }: { mood: GhostMood; still: boolean }) {
  *  each new pose takes the old one's place in the same frame. Each change is
  *  a pose of its own (*turn*): one that comes back while it still fades out
  *  comes in anew, since the one on its way out would stay out. */
-function GhostArt({ mood, still, bob, pulse }: { mood: GhostMood; still: boolean; bob: boolean; pulse: number }) {
+function GhostArt({ mood: own, still, life, pulse }: { mood: GhostMood; still: boolean; life: GhostLife; pulse: number }) {
+  const alive = life === 'rest' && !still
+  // The pose that listens looks the other way.
+  const mood = useGlance(alive) ? 'listening' : own
   const [shown, setShown] = useState({ mood, turn: 0 })
   if (shown.mood !== mood) setShown({ mood, turn: shown.turn + 1 })
   return (
     <GhostPulse pulse={pulse} still={still}>
-      <GhostBob on={bob && !still}>
+      <GhostBody life={still ? 'none' : life}>
         <span className="isolate inline-grid" data-testid="desktop-agent-ghost-poses">
           {still ? (
             <Pose key={mood} mood={mood} still />
@@ -95,7 +214,8 @@ function GhostArt({ mood, still, bob, pulse }: { mood: GhostMood; still: boolean
             </AnimatePresence>
           )}
         </span>
-      </GhostBob>
+        {alive && mood === 'idle' && <Blink />}
+      </GhostBody>
     </GhostPulse>
   )
 }
@@ -104,8 +224,10 @@ function GhostArt({ mood, still, bob, pulse }: { mood: GhostMood; still: boolean
  *  reduced motion. The art inside stays mounted. */
 function GhostPulse({ pulse, still, children }: { pulse: number; still: boolean; children: ReactNode }) {
   const controls = useAnimationControls()
+  const played = useRef(0)
   useEffect(() => {
-    if (!pulse) return
+    if (!pulse || pulse === played.current) return
+    played.current = pulse
     void controls.start(still ? { opacity: [1, 0.4, 1] } : { scale: [1, 1.25, 1] }, { duration: 0.45, ease: 'easeInOut' })
   }, [pulse, still, controls])
   return (
@@ -121,8 +243,6 @@ export function hearingWidth(level: number): number {
   return 2 + 2 * Math.min(1, Math.max(0, level))
 }
 
-/** The ring's top, in degrees: its dashes and arcs start at 12 o'clock. */
-const RING_TOP = -90
 /** The ring's length, 2 pi times its 14.5 pt radius, in the units of its
  *  24-unit box drawn at 36 pt (1.5 pt each): the dash the done ring draws
  *  closed. */
@@ -133,9 +253,8 @@ const RING_TURN_S: Partial<Record<OrbRingKind, number>> = { sending: 0.7, workin
 const BREATHE_S = 1.8
 /** The done ring draws closed in 0.5 s. */
 const DRAW_S = 0.5
-/** A card's attention ring beats twice on arrival, 300 ms each. */
-const BEAT_S = 0.3
-const BEAT_SCALE = 1.08
+/** A card's attention ring beats twice, then rests, in step with the wave. */
+const BEAT_SCALE = 0.86
 
 /** What the ring plays: its own motion for each state, or none at all
  *  under reduced motion, where every ring rests in its still form. */
@@ -148,11 +267,10 @@ function ringPlays(kind: RingMotion): MotionPlay[] {
   const turn = kind === 'still' ? undefined : RING_TURN_S[kind]
   return [
     turn
-      ? { frames: { rotate: [RING_TOP, RING_TOP + 360] }, options: { duration: turn, ease: 'linear', repeat: Infinity } }
-      : { frames: { rotate: RING_TOP }, options: SET_AT_ONCE },
-    kind === 'attention'
-      ? { frames: { scale: [1, BEAT_SCALE, 1] }, options: { duration: BEAT_S, ease: 'easeInOut', repeat: 1 } }
-      : { frames: { scale: 1 }, options: SET_AT_ONCE },
+      ? { frames: { transform: ['rotate(0deg)', 'rotate(360deg)'] }, options: { duration: turn, ease: 'linear', repeat: Infinity } }
+      : kind === 'attention'
+        ? { frames: { transform: [1, BEAT_SCALE, 1, BEAT_SCALE, 1, 1].map(by => `scale(${by})`) }, options: { duration: CALL_S, ease: 'easeInOut', times: [0, 0.16, 0.32, 0.48, 0.64, 1], repeat: Infinity } }
+        : { frames: { transform: 'none' }, options: SET_AT_ONCE },
     kind === 'listening'
       ? { frames: { opacity: [0.55, 1] }, options: { duration: BREATHE_S, ease: 'easeInOut', repeat: Infinity, repeatType: 'reverse' } }
       : { frames: { opacity: 1 }, options: SET_AT_ONCE },
@@ -170,14 +288,15 @@ function ringPlays(kind: RingMotion): MotionPlay[] {
  *  control say the same. */
 export function OrbRing({ ring, level = 0, still }: { ring: OrbRingKind; level?: number; still: boolean }) {
   const plays: RingMotion = still ? 'still' : ring
-  const scope = useMotionPlays<SVGSVGElement, RingMotion>(ringPlays, plays)
+  const scope = useMotionPlays<HTMLSpanElement, RingMotion>(ringPlays, plays)
   if (ring === 'none') return null
   const style = ring === 'hearing' ? ({ '--da-ring-w': `${hearingWidth(level)}px` } as CSSProperties) : undefined
   // The done ring starts open, so its first frame does not show it closed
   // before it draws: its circle takes the offset from the box.
   return (
+    <span ref={scope} className="pointer-events-none absolute inset-0">
+    {plays === 'working' && <i aria-hidden="true" data-comet="" />}
     <Circle
-      ref={scope}
       size={36}
       aria-hidden="true"
       className="pointer-events-none absolute inset-0 size-9"
@@ -188,14 +307,19 @@ export function OrbRing({ ring, level = 0, still }: { ring: OrbRingKind; level?:
       data-still={still ? 'true' : 'false'}
       data-testid="desktop-agent-ring"
     />
+    </span>
   )
 }
 
 export interface SurfaceGhostProps {
   mood: GhostMood
   still: boolean
-  /** The working ghost bobs. */
-  bob?: boolean
+  /** How it moves. */
+  life?: GhostLife
+  /** The icon's mark; none on a face, whose words and controls say it. */
+  mark?: IconMark
+  /** The icon's own ground and, at rest, the light around its edge. */
+  light?: boolean
   /** Counts the pulses asked for; 0 is none. */
   pulse?: number
   ring?: OrbRingKind
@@ -211,12 +335,17 @@ export interface SurfaceGhostProps {
  *  (`useSummonEntrance`), while the surface takes the face's size. Nothing
  *  measures this spot, so the move never changes the size the window is
  *  told. */
-export function SurfaceGhost({ mood, still, bob = false, pulse = 0, ring = 'none', level = 0, summons = 0 }: SurfaceGhostProps) {
+export function SurfaceGhost({ mood, still, life = 'none', mark = 'none', light = false, pulse = 0, ring = 'none', level = 0, summons = 0 }: SurfaceGhostProps) {
   const entrance = useSummonEntrance<HTMLSpanElement>(summons, still)
   return (
     <span ref={entrance} aria-hidden="true" className="pointer-events-none absolute top-0 left-0 z-10 inline-flex size-9 items-center justify-center" data-testid="desktop-agent-ghost-spot" data-desktop-agent-ghost-spot="">
+      {light && <EdgeLight still={still} glint={ring === 'none'} />}
       <OrbRing ring={ring} level={level} still={still} />
-      <GhostArt mood={mood} still={still} bob={bob} pulse={pulse} />
+      {/* The art gives the mark its room. */}
+      <span className="inline-flex transition-transform duration-200 motion-reduce:transition-none" style={{ transform: mark === 'none' || mark === 'draft' ? 'none' : 'translate(-1.5px, -1.5px) scale(0.94)' }}>
+        <GhostArt mood={mood} still={still} life={life} pulse={pulse} />
+      </span>
+      <Badge mark={mark} still={still} />
     </span>
   )
 }
@@ -227,11 +356,12 @@ export function SurfaceGhost({ mood, still, bob = false, pulse = 0, ring = 'none
  *  (an `isolate` box), under the row's other controls. Its press is its own,
  *  and the second click of a double-click, whose first changed the face, is
  *  none. */
-export function OrbButton({ label, onPress, act, expanded, wide = false, orbRef, testId }: { label: string; onPress: () => void; act: Act; expanded?: boolean; wide?: boolean; orbRef?: Ref<HTMLButtonElement>; testId: string }) {
+export function OrbButton({ label, onPress, act, note, expanded, wide = false, orbRef, testId }: { label: string; note?: string; onPress: () => void; act: Act; expanded?: boolean; wide?: boolean; orbRef?: Ref<HTMLButtonElement>; testId: string }) {
   return (
     <IconButton
       ref={orbRef}
       aria-label={label}
+      aria-description={note}
       aria-expanded={expanded}
       title={label}
       onPointerDown={e => e.stopPropagation()}
@@ -245,7 +375,7 @@ export function OrbButton({ label, onPress, act, expanded, wide = false, orbRef,
 }
 
 /** The small chevron after a face's words that says a press opens the run:
- *  on every face whose orb opens it, at rest too. Pointing up (*open*) at the
+ *  on every face whose orb opens it. Pointing up (*open*) at the
  *  end of the opened run's head row, it says a press on that row closes it.
  *  Decorative: the orb's name and its `aria-expanded` say the same. */
 export function OpenCue({ open = false, className = '' }: { open?: boolean; className?: string }) {

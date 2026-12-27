@@ -226,9 +226,8 @@ MAX_FIELD_CHARS = 4096
 #: Questions one request carries. The state is at most
 #: :data:`STATE_TOKEN_CEILING`; each question adds the shared rubric plus three
 #: short options, so this many keeps a request inside the provider's own ceiling
-#: with room to spare. The gate's own row records at most eight answers
-#: (``log._MAX_ANSWERS``) whatever this is, which is why the tallies live on the
-#: outcome row rather than being recounted from the request rows.
+#: with room to spare. A measured compaction can span several request rows, which
+#: is why the tallies live on the outcome row rather than being recounted from them.
 QUESTIONS_PER_REQUEST = 25
 
 #: Requests in flight at once. The whole run is a background observation, so this

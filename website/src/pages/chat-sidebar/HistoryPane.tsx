@@ -1,6 +1,7 @@
 /** The Older Sessions pane: the splitter or divider, the footer that opens it
  *  and clears it, and the pane's search, date-segmented or folder-grouped list
  *  and load-more row. */
+import { readsOffline } from '../../lib/offlineReading'
 import { Fragment } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { X, Monitor, EyeOff, VenetianMask, MessageSquare, Folder, Clock } from 'lucide-react'
@@ -31,8 +32,8 @@ import type { SidebarScope } from './scope'
 
 /** The splitter, the footer and the pane, as the sidebar root draws them. */
 export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
-  const { clearClosedSessionsWithConfirm, collapsedHistoryGroups, connected, gatewayConnecting, defaultAgent,
-    deleteHistorySessionWithConfirm, dispatch, folderSortMode, allFolders, history, historyDragging,
+  const { clearClosedSessionsWithConfirm, clearSessionsHeld, collapsedHistoryGroups, connected, gatewayConnecting, defaultAgent,
+    deleteHistorySessionWithConfirm, mayDeleteHistorySession, dispatch, folderSortMode, allFolders, history, historyDragging,
     historyFilter, historyHasMore, historyHeight, historyOpen, historyResize, historySearchFailed, historySearchResults,
     historySearchSemantic, historyOlder, onSelectSlot, openHistoryPane, openHitSlot, searchScope, selectInstance, setCollapsedHistoryGroups, setHistoryFilter, setHistoryOpen, sortKey: listSortKey,
     tintAgents } = shell
@@ -40,6 +41,10 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
   // and none is running or unread, so under Manual, "In progress, then newest" and
   // "Unread, then newest" this pane keeps its own newest-first order and date groups.
   const sortKey = listSortKey === 'manual' || liftsRows(listSortKey) ? 'date-desc' : listSortKey
+  // Offline, opening the pane (a read) and deleting closed sessions (a write)
+  // are held; collapsing an open pane is local and stays available.
+  const paneOffline = readsOffline() && !connected && !gatewayConnecting
+  const deleteOffline = paneOffline ? offlineProps(false, i18nT('utils.offline.delete_sessions')) : {}
   return (
     <>
       {historyOpen ? (
@@ -68,6 +73,7 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
       <div
         role="button"
         tabIndex={0}
+        {...(paneOffline && !historyOpen ? offlineProps(false, i18nT('utils.offline.list_older_sessions')) : {})}
         {...uiLocation('chat.older-sessions')}
         onClick={() => { if (historyOpen) setHistoryOpen(false); else openHistoryPane() }}
         onKeyDown={e => {
@@ -112,9 +118,10 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
         <span className="flex items-center gap-3 shrink-0">
           {/* Delete all removes every closed session, so it is withdrawn while a folder
               scope shows only some of them. */}
-          {historyOpen && history.length > 0 && !searchScope.folder && (
+          {historyOpen && history.length > 0 && !searchScope.folder && !clearSessionsHeld && (
             <button
               className="px-2 py-0.5 rounded-md border border-border bg-transparent text-muted text-[12px] cursor-pointer hover:text-danger hover:border-danger transition-all"
+              {...deleteOffline}
               onClick={async e => { e.stopPropagation(); await clearClosedSessionsWithConfirm() }}
             >{i18nT('pages.chatSidebar.clear')}</button>
           )}
@@ -300,7 +307,7 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
                       // future onClick: AT-synthesized clicks have detail 0 and would be
                       // silently dropped, breaking screen-reader activation.
                       e.preventDefault()
-                      if ((e.target as HTMLElement).closest?.('[data-close]')) { if (!remoteInstanceId) deleteHistorySessionWithConfirm(s.key); return }
+                      if ((e.target as HTMLElement).closest?.('[data-close]')) { if (!remoteInstanceId && mayDeleteHistorySession(s)) deleteHistorySessionWithConfirm(s.key); return }
                       if (!connected) return
                       activateRow()
                     }}>
@@ -358,8 +365,8 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
                           Hidden for remote rows: deleteHistorySession targets the
                           LOCAL session file, which for a remote row is at best a
                           same-keyed unrelated conversation. */}
-                      {!remoteInstanceId && <div className="absolute top-1/2 -translate-y-1/2 right-1.5 opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 group-focus-visible:opacity-100 group-has-[:focus-visible]:opacity-100 transition-all flex items-center gap-0.5 rounded-md p-1 bg-card border border-border shadow-sm">
-                        <button type="button" title={i18nT('pages.chatSidebar.delete_history_session')} aria-label={i18nT('pages.chatSidebar.delete_history_session')} className="text-[12px] text-muted cursor-pointer p-[4px] rounded hover:text-danger-text hover:bg-danger-subtle transition-all bg-transparent border-none" onMouseDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); deleteHistorySessionWithConfirm(s.key) }}><X size={12} /></button>
+                      {!remoteInstanceId && mayDeleteHistorySession(s) && <div className="absolute top-1/2 -translate-y-1/2 right-1.5 opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 group-focus-visible:opacity-100 group-has-[:focus-visible]:opacity-100 transition-all flex items-center gap-0.5 rounded-md p-1 bg-card border border-border shadow-sm">
+                        <button type="button" title={i18nT('pages.chatSidebar.delete_history_session')} aria-label={i18nT('pages.chatSidebar.delete_history_session')} {...deleteOffline} className="text-[12px] text-muted cursor-pointer p-[4px] rounded hover:text-danger-text hover:bg-danger-subtle transition-all bg-transparent border-none" onMouseDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); deleteHistorySessionWithConfirm(s.key) }}><X size={12} /></button>
                       </div>}
                     </div>
                   )

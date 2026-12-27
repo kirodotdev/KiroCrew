@@ -141,5 +141,5 @@ def test_a_channel_rule_patched_through_the_facade_reaches_the_charts_rows(
     monkeypatch.setattr(usage_mod, "usage_channel_of", lambda slot, agent="": "cron")
 
     assert [r.channel for r in series_mod.load_rows().rows] == ["cron"]
-    assert series_mod._row_from(record).channel == "cron"
+    assert series_mod._row_from(record, None).channel == "cron"
     assert usage_rows._row_from(record).channel == "dashboard"

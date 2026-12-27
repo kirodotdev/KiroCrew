@@ -60,11 +60,14 @@ async def facts() -> dict[str, object]:
     string of digits, or ``None``. *reason* is ``None`` while *active*, else the
     cutover's remedy for what the check found. A start identity that is not a plain
     number is dropped, so no other probe output reaches the answer, and the command is
-    the generic one, naming no file, or ``None`` if it would restart another gateway.
+    the generic one, naming no file, or ``None`` in a pod or if it restarts another gateway.
     """
     reason: str | None
-    command: str | None = plan._manual_restart_command()
+    command: str | None = None
     try:
+        # Before the check, which may raise. ``None`` is "cannot tell": no command either.
+        if (await backends._off_loop(service._in_pod)) is False:
+            command = plan._manual_restart_command()
         manager, status, desktop_app, restarts_other = await _cached_verdict()
         if restarts_other:
             command = None
