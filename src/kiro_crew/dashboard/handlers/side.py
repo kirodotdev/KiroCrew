@@ -751,14 +751,10 @@ async def _run_side_turn(
             )
             return
 
-        # ``get_or_create`` reuses a live session for this key whatever agent or
-        # cwd the call asks for, and kiro-cli read the spec at spawn. A session
-        # retained from an earlier turn on THIS sidecar may therefore be running
-        # under another agent (the slot's agent changed), in another project (its
-        # files, its governance profile), under a derived spec whose content the
-        # base has since changed, or with built-ins its Bot has since limited. Unless
-        # the binding and the built-ins the live session started with are exactly
-        # these, it is destroyed and cold-started: only this sidecar uses its key.
+        # ``get_or_create`` reuses this sidecar's live session whatever the call asks for.
+        # One from an earlier turn may run under another agent, project (its files, its
+        # governance profile) or derived spec content, or with built-ins its Bot has since
+        # limited. Only an exact match serves this turn; any other is cold-started.
         live = state.sessions.get_provider(side_key)
         if live is not None and (
             side_at_start.binding != binding or (claude_side and live.worker_builtin_tools != kit)
