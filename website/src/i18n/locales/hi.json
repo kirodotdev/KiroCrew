@@ -2226,6 +2226,7 @@
         "chat_launch_desc": "यह {{agents}} के साथ चैट शुरू कर सकता है या फिर से खोल सकता है, जो {{folder}} फ़ोल्डर में रखी जाती है। चैट तुम्हारी है और तुम्हारे अनुमोदन नियमों का पालन करती है। तुम्हारी दूसरी चैट कभी नहीं।",
         "chat_launch_desc_unfiled": "यह {{agents}} के साथ चैट शुरू कर सकता है या फिर से खोल सकता है। चैट तुम्हारी है और तुम्हारे अनुमोदन नियमों का पालन करती है। तुम्हारी दूसरी चैट कभी नहीं।",
         "chat_launch_scope": "चैट कुंजियाँ {{keyPrefix}} से शुरू होती हैं। मेमोरी: {{memoryModes}}।",
+        "chat_launch_scope_own_key": "चैट कुंजी {{ownKey}} है, या {{keyPrefix}} से शुरू होती है। मेमोरी: {{memoryModes}}।",
         "chat_launch_memory_persistent": "स्थायी",
         "chat_launch_memory_incognito": "गुप्त (कोई मेमोरी लेखन नहीं)",
         "chat_launch_memory_temporary": "अस्थायी (मेमोरी पढ़ना या लिखना नहीं)",

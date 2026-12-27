@@ -2114,6 +2114,7 @@
         "chat_launch_desc": "{{agents}}와(과)의 채팅을 시작하거나 다시 열고 {{folder}} 폴더에 넣을 수 있습니다. 채팅은 내 것이며 내 승인 규칙을 따릅니다. 내 다른 채팅은 절대 해당되지 않습니다.",
         "chat_launch_desc_unfiled": "{{agents}}와(과)의 채팅을 시작하거나 다시 열 수 있습니다. 채팅은 내 것이며 내 승인 규칙을 따릅니다. 내 다른 채팅은 절대 해당되지 않습니다.",
         "chat_launch_scope": "채팅 키는 {{keyPrefix}}(으)로 시작합니다. 메모리: {{memoryModes}}.",
+        "chat_launch_scope_own_key": "채팅 키는 {{ownKey}}이거나 {{keyPrefix}}(으)로 시작합니다. 메모리: {{memoryModes}}.",
         "chat_launch_memory_persistent": "영구",
         "chat_launch_memory_incognito": "시크릿(메모리 쓰기 없음)",
         "chat_launch_memory_temporary": "임시(메모리 읽기·쓰기 없음)",

@@ -2226,6 +2226,7 @@
         "chat_launch_desc": "এটি {{agents}}-এর সাথে একটি চ্যাট শুরু বা আবার খুলতে পারে, যা {{folder}} ফোল্ডারে রাখা হয়। চ্যাটটি তোমার এবং তোমার অনুমোদনের নিয়ম মেনে চলে। তোমার অন্য চ্যাট কখনও নয়।",
         "chat_launch_desc_unfiled": "এটি {{agents}}-এর সাথে একটি চ্যাট শুরু বা আবার খুলতে পারে। চ্যাটটি তোমার এবং তোমার অনুমোদনের নিয়ম মেনে চলে। তোমার অন্য চ্যাট কখনও নয়।",
         "chat_launch_scope": "চ্যাট কী {{keyPrefix}} দিয়ে শুরু হয়। মেমরি: {{memoryModes}}।",
+        "chat_launch_scope_own_key": "চ্যাট কী হলো {{ownKey}}, অথবা {{keyPrefix}} দিয়ে শুরু হয়। মেমরি: {{memoryModes}}।",
         "chat_launch_memory_persistent": "স্থায়ী",
         "chat_launch_memory_incognito": "ছদ্মবেশী (মেমরিতে লেখা হবে না)",
         "chat_launch_memory_temporary": "সাময়িক (মেমরিতে পড়া বা লেখা হবে না)",

@@ -2226,6 +2226,7 @@
         "chat_launch_desc": "Sie kann einen Chat mit {{agents}} starten oder wieder öffnen, abgelegt im Ordner {{folder}}. Der Chat gehört dir und folgt deinen Genehmigungsregeln. Niemals deine anderen Chats.",
         "chat_launch_desc_unfiled": "Sie kann einen Chat mit {{agents}} starten oder wieder öffnen. Der Chat gehört dir und folgt deinen Genehmigungsregeln. Niemals deine anderen Chats.",
         "chat_launch_scope": "Chat-Schlüssel beginnen mit {{keyPrefix}}. Erinnerung: {{memoryModes}}.",
+        "chat_launch_scope_own_key": "Der Chat-Schlüssel ist {{ownKey}} oder beginnt mit {{keyPrefix}}. Erinnerung: {{memoryModes}}.",
         "chat_launch_memory_persistent": "dauerhaft",
         "chat_launch_memory_incognito": "Inkognito (kein Schreiben in die Erinnerung)",
         "chat_launch_memory_temporary": "temporär (kein Lesen oder Schreiben in die Erinnerung)",

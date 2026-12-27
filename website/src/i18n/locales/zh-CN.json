@@ -2187,6 +2187,7 @@
         "chat_launch_desc": "它可以开始或重新打开与 {{agents}} 的对话，并放入 {{folder}} 文件夹。对话属于你，并遵循你的审批规则。绝不包括你的其他对话。",
         "chat_launch_desc_unfiled": "它可以开始或重新打开与 {{agents}} 的对话。对话属于你，并遵循你的审批规则。绝不包括你的其他对话。",
         "chat_launch_scope": "聊天键以 {{keyPrefix}} 开头。记忆：{{memoryModes}}。",
+        "chat_launch_scope_own_key": "聊天键是 {{ownKey}}，或以 {{keyPrefix}} 开头。记忆：{{memoryModes}}。",
         "chat_launch_memory_persistent": "持久",
         "chat_launch_memory_incognito": "隐身（不写入记忆）",
         "chat_launch_memory_temporary": "临时（不读写记忆）",
