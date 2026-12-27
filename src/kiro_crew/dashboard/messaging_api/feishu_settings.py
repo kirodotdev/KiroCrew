@@ -413,6 +413,15 @@ async def _feishu_config_save_locked(request: web.Request) -> web.Response:
             staged["session_folder"] = new_folder
             applied.append("session_folder")
 
+    # 409, nothing written, when config.local.json sets a key this save changes
+    # to another value: the overlay would keep its own in force.
+    from kiro_crew.dashboard.channel_overlay import overlay_owned_key, overlay_owned_response
+
+    owned = await asyncio.to_thread(overlay_owned_key, "feishu", staged)
+    if owned:
+        _audit_denial(f"feishu.{owned}=overlay_owned")
+        return overlay_owned_response(f"feishu.{owned}")
+
     # No Phase 1.5 credential verification: a REST tenant-token probe would have
     # to pick a domain (open.feishu.cn vs open.larksuite.com) and would report a
     # false failure for whichever tenant it guessed wrong. Credentials are stored

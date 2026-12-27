@@ -303,6 +303,21 @@ async def _wecom_config_save_locked(request: web.Request) -> web.Response:
             staged["session_folder"] = new_folder
             applied.append("session_folder")
 
+    # 409, nothing written, when config.local.json sets a key this save changes
+    # to another value: the overlay would keep its own in force.
+    from kiro_crew.dashboard.channel_overlay import overlay_owned_key, overlay_owned_response
+
+    owned = await asyncio.to_thread(overlay_owned_key, "wecom", staged)
+    if owned:
+        _sel().log_api_access(
+            caller=caller,
+            operation="wecom.config.update",
+            outcome="denied",
+            source="dashboard",
+            error=f"wecom.{owned}=overlay_owned",
+        )
+        return overlay_owned_response(f"wecom.{owned}")
+
     # No Phase 1.5 credential verification: validating WeCom credentials
     # requires opening the AI-bot WebSocket long-connection (no cheap REST
     # "whoami" like Telegram's getMe), so credentials are stored as given and

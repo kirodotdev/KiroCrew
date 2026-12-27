@@ -378,6 +378,21 @@ async def _telegram_config_save_locked(request: web.Request) -> web.Response:
         tg_cfg.pop("bot_token", None)
         applied.append("legacy_bot_token_removed")
 
+    # 409, nothing verified or written, when config.local.json sets a key this
+    # save changes to another value: the overlay would keep its own in force.
+    from kiro_crew.dashboard.channel_overlay import overlay_owned_key, overlay_owned_response
+
+    owned = await asyncio.to_thread(overlay_owned_key, "telegram", staged)
+    if owned:
+        _sel().log_api_access(
+            caller=caller,
+            operation="telegram.config.update",
+            outcome="denied",
+            source="dashboard",
+            error=f"telegram.{owned}=overlay_owned",
+        )
+        return overlay_owned_response(f"telegram.{owned}")
+
     # ── Phase 1.5: verify a newly pasted token against Telegram before storing.
     # A token Telegram rejects fails the save right here, where the user can
     # act on it. Network failure is NOT a rejection: the save proceeds with a
