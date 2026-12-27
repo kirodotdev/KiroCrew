@@ -135,9 +135,10 @@ useAppEvents('slots', () => reloadSessions())
 useAppEvents('my-app:changed', (data) => applyChange(data))
 ```
 
-No other event reaches a page: `chat_chunk`, `chat_done` and `notification` never call it. To
-show a chat, or to follow its reply, use `ChatPanel`, `ChatEmbed` or `useChatSession`; for your
-own notifications use `useAppNotifications`
+No other frame of the dashboard reaches a page: its `chat_chunk`, `chat_done` and
+`notification` never call it. To show a chat with its replies in your page, use `ChatPanel` or
+`ChatEmbed`. To list your own notifications, use `useAppNotifications` and add
+`/api/notifications/own` to `permissions.api`; it is a list to read, not a call for each new one
 ([API reference](api-reference.md#app-sdk-hooks-dashboard-ui)).
 
 ### Step 6: Delete old auth + wrapper code
