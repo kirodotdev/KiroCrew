@@ -3776,7 +3776,9 @@ pins the contract.
     screen, or ask an administrator for sudo access. `cli.sh`'s Next steps
     mark the `service install` line `asks for sudo on Linux` for the same reason
     (run without `sudo` in front: a root `HOME` would write the installer's venv
-    path into the unit again).
+    path into the unit again). Where the AppArmor profile is missing, they name
+    this line before `kirocrew gateway`, since the install refuses beside a running gateway.
+    That refusal names the port the gateway recorded in its data home.
     When `KIROCREW_HOME` is set, those Next steps (and `install.sh`'s, and
     the ending that replaces them on a host that cannot run the KAS engine)
     first name that data home as an absolute path and print the
