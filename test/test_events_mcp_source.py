@@ -85,8 +85,8 @@ class _Holder:
         self.polls: dict[str, tuple[str, dict[str, Any], Optional[str]]] = {}
         #: The server's ``events/list`` pages, read as the real holder reads them.
         self.pages: Optional[list[list[dict[str, Any]]]] = None
-        self.starts: list[Any] = []
-        self.expired: set[str] = set()
+        self.reads = 0
+        self.pages_read = 0
 
     @property
     def rows(self) -> list[str]:
@@ -97,27 +97,23 @@ class _Holder:
             raise RuntimeError(self.fail)
 
     async def list_events(
-        self, *, find: Any = None, before_page: Any = None, until: Any = None, start: Any = None
+        self, *, find: Any = None, before_page: Any = None, until: Any = None
     ) -> tuple[list[dict[str, Any]], bool]:
         if self.pages is None:
             return self.listed, self.whole
         from kiro_crew.mcp_gateway.event_holder import FIND_PAGES_MAX, LIST_PAGES_MAX
-        from kiro_crew.mcp_gateway.resource_holder import HolderPaused
 
-        # The page cursors this server gives are its page numbers.
-        self.starts.append(start)
-        if start is not None and start in self.expired:
-            raise HolderPaused("events/list was refused: the cursor expired")
-        first = int(start) if start is not None else 0
+        self.reads += 1
         found: list[dict[str, Any]] = []
         cap = FIND_PAGES_MAX if find is not None or until is not None else LIST_PAGES_MAX
-        for n in range(first, min(first + cap, len(self.pages))):
-            if n > first and before_page is not None:
+        for n in range(min(cap, len(self.pages))):
+            if n and before_page is not None:
                 await before_page()
             found.extend(self.pages[n])
+            self.pages_read += 1
             if n == len(self.pages) - 1:
                 return found, True
-            if until is not None and until(found, str(n + 1)):
+            if until is not None and until(found):
                 return found, False
         return found, False
 
@@ -761,7 +757,6 @@ async def test_a_lookup_asks_the_policy_again_before_each_further_page(tmp_path:
             find: Any = None,
             before_page: Any = None,
             until: Any = None,
-            start: Any = None,
         ) -> tuple[list[dict[str, Any]], bool]:
             answer[0] = False  # Revoked while page one was read.
             if before_page is not None:
@@ -1221,15 +1216,13 @@ async def test_a_server_with_many_events_is_read_to_its_end_through_its_continua
         assert calls < 10
     assert read == [f"e{i:03}" for i in range(130)]
     assert calls == 2 and "more_events_unlisted" not in entry
-    # Each continuation read on from the page its name is on, not from the start.
-    assert holder.starts == [None, "1", "3"]
+    # Each listing stops once it holds more than one entry shows.
+    assert holder.pages_read == 2 + 4 + 5
     await source.close()
 
 
 @pytest.mark.asyncio
-async def test_a_sparse_server_is_read_to_its_end_and_a_lost_place_is_said(
-    tmp_path: Path,
-) -> None:
+async def test_past_what_one_listing_reads_a_server_says_so(tmp_path: Path) -> None:
     from kiro_crew.mcp_gateway.event_holder import FIND_PAGES_MAX
 
     holder = _Holder([])
@@ -1237,32 +1230,15 @@ async def test_a_sparse_server_is_read_to_its_end_and_a_lost_place_is_said(
     source = _source(tmp_path, _Inbox(), _Holders({"fake": holder}))
     (entry,) = (await source.sources(SESSION, {"fake"}))["servers"]
     assert len(entry["events"]) == FIND_PAGES_MAX and entry["events_next"] == "e031"
-    (entry,) = (await source.sources(SESSION, {"fake"}, events_after="e031"))["servers"]
-    assert entry["events"] == [f"e{i:03}" for i in range(32, 40)]
-    assert "events_next" not in entry and "more_events_unlisted" not in entry
-    # A place this gateway no longer holds (a restart) reads from the start again, and
-    # past what one listing reads the entry says so rather than leave it out.
-    source._list_places.clear()
+    # The pages a lookup by name reads are the pages a listing reads: past them the entry
+    # says there is more rather than show a name subscribe could not find.
     (entry,) = (await source.sources(SESSION, {"fake"}, events_after="e031"))["servers"]
     assert entry["events"] == [] and entry["more_events_unlisted"] is True
     assert "events_next" not in entry
-    # However many places other sessions keep, this session's stays.
-    await source.sources(SESSION, {"fake"})
-    for n in range(300):
-        source._list_places[(f"dashboard:other{n}", "fake")] = ("e000", "1", source._clock())
-    holder.starts.clear()
-    await source.sources(SESSION, {"fake"}, events_after="e031")
-    assert holder.starts == ["31"]
-    # A cursor the server no longer takes reads from the start.
-    await source.sources(SESSION, {"fake"})
-    holder.expired.add("31")
-    holder.starts.clear()
-    (entry,) = (await source.sources(SESSION, {"fake"}, events_after="e031"))["servers"]
-    assert holder.starts == ["31", None] and entry["more_events_unlisted"] is True
-    # A name that is no longer listed on a server read whole is said, not guessed past.
+    # A name that is not listed now, on a server read whole, is said, not guessed past.
     holder.pages = [_events(3)]
     (entry,) = (await source.sources(SESSION, {"fake"}, events_after="e999"))["servers"]
-    assert entry["events"] == [] and "no longer listed" in entry["note"]
+    assert entry["events"] == [] and "not listed now" in entry["note"]
     await source.close()
 
 
@@ -1576,29 +1552,71 @@ def test_the_longest_entry_fits_one_answer() -> None:
     assert len(text) < ANSWER_MAX_CHARS and "[cut" not in text
 
 
-@pytest.mark.asyncio
-async def test_a_kept_place_is_one_per_session_and_server_and_ends_by_age(tmp_path: Path) -> None:
-    from kiro_crew.events.mcp_source import PLACE_SECS
+class _NoEvents(_Holder):
+    async def wait_live(self, timeout: float) -> None:
+        from kiro_crew.mcp_gateway.event_holder import NoEvents
 
-    clock = [100.0]
-    holder = _Holder([])
-    holder.pages = [_events(40)[i : i + 20] for i in range(0, 40, 20)] + [_events(120)[40:]]
-    holders = _Holders({"fake": holder})
-    source = _source(tmp_path, _Inbox(), holders, clock=lambda: clock[0])
-    (entry,) = (await source.sources(SESSION, {"fake"}))["servers"]
-    assert entry["events_next"] == "e049"
-    holder.starts.clear()
-    clock[0] += PLACE_SECS - 1
-    await source.sources(SESSION, {"fake"}, events_after="e049")
-    assert holder.starts == ["2"]
-    # Its next place replaces the first: an old name reads from the start.
-    holder.starts.clear()
-    await source.sources(SESSION, {"fake"}, events_after="e049")
-    assert holder.starts == [None]
-    # An hour after it was kept, a place is gone.
-    (entry,) = (await source.sources(SESSION, {"fake"}))["servers"]
-    holder.starts.clear()
-    clock[0] += PLACE_SECS
-    await source.sources(SESSION, {"fake"}, events_after=entry["events_next"])
-    assert holder.starts == [None]
+        raise NoEvents("'tools' does not offer MCP events")
+
+
+@pytest.mark.asyncio
+async def test_a_server_that_offers_no_events_is_not_a_source_and_takes_no_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import kiro_crew.events.mcp_source as module
+
+    monkeypatch.setattr(module, "SERVERS_PER_PAGE", 2)
+    servers: dict[str, _Holder] = {f"a{n}": _NoEvents([]) for n in range(5)}
+    servers.update({"b": _Holder(LISTED), "c": _Holder(LISTED)})
+    source = _source(tmp_path, _Inbox(), _Holders(servers))
+    page = await source.sources(SESSION, set(servers))
+    assert _named(page) == ["b", "c"] and page["next"] is None
     await source.close()
+
+
+@pytest.mark.asyncio
+async def test_a_servers_trouble_reaches_the_chat_redacted(tmp_path: Path) -> None:
+    secret = "https://user:hunter2@example.com/path?token=abc123secretvalue"
+
+    class _Leaky(_Holder):
+        async def wait_live(self, timeout: float) -> None:
+            from kiro_crew.mcp_gateway.resource_holder import HolderPaused
+
+            raise HolderPaused(f"events/list was refused: see {secret}")
+
+    source = _source(tmp_path, _Inbox(), _Holders({"leaky": _Leaky([])}))
+    (entry,) = (await source.sources(SESSION, {"leaky"}))["servers"]
+    assert entry["health"] == "unreachable"
+    assert "hunter2" not in entry["reason"] and "abc123secretvalue" not in entry["reason"]
+    await source.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["look", "list"])
+async def test_a_cancelled_listing_leaves_nothing_running_unowned(
+    tmp_path: Path, phase: str
+) -> None:
+    never, started = asyncio.Event(), asyncio.Event()
+
+    class _SlowCheck(_Holders):
+        async def attached(self, session_key: str, server: str) -> bool:
+            if phase == "look":
+                started.set()
+                await never.wait()
+            return await super().attached(session_key, server)
+
+    class _Slow(_Holder):
+        async def wait_live(self, timeout: float) -> None:
+            started.set()
+            await never.wait()
+
+    source = _source(tmp_path, _Inbox(), _SlowCheck({"fake": _Slow(LISTED)}))
+    call = asyncio.ensure_future(source.sources(SESSION, {"fake"}))
+    await asyncio.wait_for(started.wait(), FALLBACK_TIMEOUT_SECS)
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    # What the call started is the source's own now, so its close ends it.
+    assert source._tasks
+    await source.close()
+    assert all(task.done() for task in source._tasks)

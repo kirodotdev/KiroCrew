@@ -353,13 +353,13 @@ async def test_a_sources_listing_pages_servers_or_one_servers_events() -> None:
     # With a server, after goes on through that server's event names.
     body = {"op": "list", "kind": "sources", "server": "fake", "after": "a.b"}
     await answer(state, "s1", CHAT, body, binding=BINDING)
-    # A server this gateway does not front is asked for as no server at all.
+    # A name this gateway does not front is checked on the same path as one it does.
     await answer(state, "s1", CHAT, {**body, "server": "nowhere"}, binding=BINDING)
     assert source.calls == [
         ("sources", "s1", ["fake", "other"], None, None),
         ("sources", "s1", ["fake", "other"], "fake", None),
         ("sources", "s1", ["fake"], None, "a.b"),
-        ("sources", "s1", [], None, "a.b"),
+        ("sources", "s1", ["nowhere"], None, "a.b"),
     ]
     assert source.bindings == [BINDING] * 4
 

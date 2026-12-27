@@ -4680,11 +4680,10 @@ answers `tools/list` from):
 - **MCP events through the Event service** (`rfc-mcp-events` phases 1 to 3, stdio
   servers the gateway fronts, poll delivery): `list(kind=sources)` pages through the
   session's servers that offer events (50 servers, 50 names each, `after` to page;
-  with `server`, `after` goes on from that server's `events_next`, read on from the
-  server's own cursor for that page, which the gateway keeps in memory for an hour,
-  one per session and server, so a server with more names is read to its end; after a
-  restart it reads from the start, and past
-  what one listing reads says `more_events_unlisted`), and `list(kind=event, server, event)` gives one event's description (2,000
+  with `server`, `after` goes on from that server's `events_next`; each call reads
+  `events/list` from its start, up to the 32 pages a lookup by name reads, and past
+  them the entry says `more_events_unlisted`; a server that offers no events is not
+  listed), and `list(kind=event, server, event)` gives one event's description (2,000
   characters) and `inputSchema` (16 KiB), all marked as outside data.
   `subscribe(server, event, arguments, text)` (MCP events only; resources keep
   `resource_subscribe`) leaves the arguments to the server: its refusal of the first
@@ -4732,7 +4731,9 @@ answers `tools/list` from):
   names). A no, an error or a timeout of either check never names a server, in an
   entry, an error, a count or `next`, and nothing on the page depends on it, so asking for a hidden server
   answers as asking for one that does not exist. Every server's checks run at once, so
-  one slow to answer holds up no other. The caller's binding is asked again right
+  one slow to answer holds up no other, and a named server is checked on the same path
+  whether this gateway fronts it or not. A server's trouble reaches the chat through
+  the URL and credential redactors. The caller's binding is asked again right
   before `events/list`; a server hidden then is left out and the next one takes its
   place, since only written entries count toward the 50. The page ends inside the tool's deadline: a shown
   server asked and not answered is `unreachable`, one not asked waits for the next page. The `events` directory is HIDDEN in every

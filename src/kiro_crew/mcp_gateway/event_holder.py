@@ -168,6 +168,9 @@ class EventHolder:
         #: Set when the server gave a definite answer that it serves no events (such as a
         #: refused initialize), so a caller waiting for live hears it at once.
         self._refused = asyncio.Event()
+        #: What the server's last initialize said: whether it offers events (None: no
+        #: answer yet).
+        self.offers_events: Optional[bool] = None
         #: Whether the current session reached live: then the reconnect backoff restarts.
         self._went_live = False
         #: Set when a row or a call arrives, to try a start before the backoff ends.
@@ -210,7 +213,10 @@ class EventHolder:
             refused.cancel()
         if self._live.is_set():
             return
-        raise HolderPaused(bound_reason(self.trouble or f"no connection within {timeout:g}s"))
+        reason = bound_reason(self.trouble or f"no connection within {timeout:g}s")
+        if self._refused.is_set() and self.offers_events is False:
+            raise NoEvents(reason)
+        raise HolderPaused(reason)
 
     async def close(self) -> None:
         self._closed = True
@@ -253,20 +259,18 @@ class EventHolder:
         *,
         find: Optional[str] = None,
         before_page: Optional[Callable[[], Awaitable[None]]] = None,
-        until: Optional[Callable[[list[dict[str, Any]], Optional[str]], bool]] = None,
-        start: Optional[str] = None,
+        until: Optional[Callable[[list[dict[str, Any]]], bool]] = None,
     ) -> tuple[list[dict[str, Any]], bool]:
         """The server's ``events/list`` and whether it was read to its end: up to
         :data:`LIST_PAGES_MAX` pages, or with *find* until an entry of that name is read,
-        or with *until* until it says what was read is enough, given the cursor of the
-        next page (both up to :data:`FIND_PAGES_MAX`). *start* is a cursor this server
-        gave, to read on from. *before_page* runs before each page after the first (the
+        or with *until* until it says what was read is enough (both up to
+        :data:`FIND_PAGES_MAX`). *before_page* runs before each page after the first (the
         caller's policy, asked again); it raises to stop."""
         conn = self._conn
         if conn is None or not self._live.is_set():
             raise HolderPaused(bound_reason(self.trouble or "the holder has no live connection"))
         found: list[dict[str, Any]] = []
-        cursor: Optional[str] = start
+        cursor: Optional[str] = None
         searching = find is not None or until is not None
         for page in range(FIND_PAGES_MAX if searching else LIST_PAGES_MAX):
             if page and before_page is not None:
@@ -285,7 +289,7 @@ class EventHolder:
                 return found, True
             if find is not None and any(e.get("name") == find for e in found):
                 return found, False
-            if until is not None and until(found, cursor):
+            if until is not None and until(found):
                 return found, False
         return found, False
 
@@ -427,6 +431,7 @@ class EventHolder:
         caps = result.get("capabilities") if isinstance(result, dict) else None
         await _send_line(conn.writer, {"jsonrpc": "2.0", "method": "notifications/initialized"})
         if advertises_events(caps):
+            self.offers_events = True
             return
         # A server on the newest protocol names its extensions in ``server/discover``
         # (RFC §4.2).
@@ -434,6 +439,7 @@ class EventHolder:
         found_result = found.get("result")
         caps = found_result.get("capabilities") if isinstance(found_result, dict) else None
         if advertises_events(caps):
+            self.offers_events = True
             return
         # shortcut: the pooled backend was initialized by the session's own stub in the
         # handshake era, where a server may refuse ``server/discover`` and name no extension
@@ -442,7 +448,9 @@ class EventHolder:
         listed = await self._request(conn, "events/list", {"_meta": CLIENT_META})
         listed_result = listed.get("result")
         if not (isinstance(listed_result, dict) and isinstance(listed_result.get("events"), list)):
+            self.offers_events = False
             raise HolderPaused(f"{self.spec.server!r} does not offer MCP events")
+        self.offers_events = True
 
     async def _ping_loop(self, conn: _Connection) -> None:
         while True:
@@ -737,6 +745,10 @@ class HolderSpecStore:
                 atomic_write(self.path, json.dumps(kept), restrict_to_owner=True)
 
 
+class NoEvents(HolderPaused):
+    """The server answered, and it offers no MCP events."""
+
+
 class NotAttached(Exception):
     """The session has no live, initialized stub for that server through the gateway.
     *absent*: the daemon said no such stub exists (not only that it would not describe
@@ -850,10 +862,10 @@ class EventHolders:
 
     async def attached(self, session_key: str, server: str) -> bool:
         """Whether *server* is one of this session's servers here now (its stub can be
-        described), without starting anything."""
-        if self._servers is not None and server not in self._servers():
-            return False
-        if (session_key, server) in self._holders:
+        described), without starting anything. A name this gateway does not front is
+        asked the daemon all the same, so it answers on the path one not attached takes."""
+        fronted = self._servers is None or server in self._servers()
+        if fronted and (session_key, server) in self._holders:
             return True
         try:
             await self._fresh_spec(session_key, server)
@@ -861,7 +873,7 @@ class EventHolders:
             if exc.absent:
                 return False
             raise  # It may exist (a describe refused, the daemon away): no answer.
-        return True
+        return fronted
 
     def _calls_allow(self, key: tuple[str, str]) -> Callable[[], Awaitable[bool]]:
         async def ask() -> bool:

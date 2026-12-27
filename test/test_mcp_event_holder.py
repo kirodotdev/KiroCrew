@@ -835,24 +835,50 @@ async def test_a_listing_reads_on_until_its_caller_has_enough() -> None:
     holder._conn = object()  # type: ignore[assignment]
     holder._live.set()
     holder._request = request  # type: ignore[method-assign]
-    cursors: list[str] = []
-
-    def seven(found: list[dict[str, Any]], cursor: str) -> bool:
-        cursors.append(cursor)
-        return len(found) == 7
-
-    listed, whole = await holder.list_events(until=seven)
+    listed, whole = await holder.list_events(until=lambda found: len(found) == 7)
     assert len(listed) == 7 and whole is False and asked == list(range(7))
-    # Each answer names the cursor of the next page, so a caller can read on from it.
-    assert cursors == [str(n) for n in range(1, 8)]
-    asked.clear()
-    listed, whole = await holder.list_events(start="35")
-    assert [e["name"] for e in listed] == ["e35", "e36"] and whole is True
     asked.clear()
     # It never reads past the pages a lookup may read, and with no reason to read on
     # the plain listing keeps its own bound.
-    listed, whole = await holder.list_events(until=lambda found, cursor: False)
+    listed, whole = await holder.list_events(until=lambda found: False)
     assert len(listed) == FIND_PAGES_MAX and whole is False
     asked.clear()
     listed, whole = await holder.list_events()
     assert len(listed) == LIST_PAGES_MAX and asked == list(range(LIST_PAGES_MAX))
+
+
+@pytest.mark.asyncio
+async def test_a_server_that_offers_no_events_says_so_apart_from_a_paused_one() -> None:
+    from kiro_crew.mcp_gateway.event_holder import NoEvents
+    from kiro_crew.mcp_gateway.resource_holder import HolderPaused, HolderSpec
+
+    holder = EventHolder(HolderSpec(SESSION, CHANNEL, "fake", {}, {}), lambda: None, None)  # type: ignore[arg-type]
+    holder.trouble = "'fake' does not offer MCP events"
+    holder.offers_events = False
+    holder._refused.set()
+    with pytest.raises(NoEvents):
+        await holder.wait_live(0.01)
+    holder.offers_events = None  # A refused initialize: no answer about events.
+    with pytest.raises(HolderPaused) as paused:
+        await holder.wait_live(0.01)
+    assert not isinstance(paused.value, NoEvents)
+
+
+@pytest.mark.asyncio
+async def test_a_name_not_fronted_is_asked_the_daemon_as_any_other(tmp_path: Path) -> None:
+    asked: list[str] = []
+
+    async def describe(path: Path, session_key: str, server: str) -> dict[str, Any]:
+        asked.append(server)
+        return {"type": "session-undescribed", "reason": "no stub", "absent": True}
+
+    holders = EventHolders(
+        lambda: tmp_path / "sock",
+        HolderSpecStore(tmp_path / "holders.json"),
+        McpSource(LocalEvents(tmp_path / "events.db", _Inbox())),
+        describe=describe,
+        servers=lambda: frozenset({"fronted"}),
+    )
+    assert await holders.attached(SESSION, "fronted") is False
+    assert await holders.attached(SESSION, "nowhere") is False
+    assert asked == ["fronted", "nowhere"]

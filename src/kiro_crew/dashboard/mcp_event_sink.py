@@ -207,7 +207,7 @@ def _whole(value: Any, *, outside: bool = False) -> str:
 def _answer(value: Any, *, outside: bool = False) -> str:
     text = _whole(value, outside=outside)
     if len(text) > ANSWER_MAX_CHARS:
-        text = text[: ANSWER_MAX_CHARS - 40] + "\n[cut: ask for one server or one event]"
+        text = text[: ANSWER_MAX_CHARS - 40] + "\n[cut: this answer is too long to show whole]"
     return text
 
 
@@ -271,13 +271,11 @@ async def answer(
                     session_key, found.servers(), after, binding=binding
                 )
                 return _answer(_fitted(page, after), outside=True)
-            # One server: *after* goes on through its event names. One it may not see and
-            # one that does not exist answer alike, an empty page.
+            # One server: *after* goes on through its event names. A name is checked as
+            # every server is, fronted or not, so one it may not see and one that does
+            # not exist take one path and answer alike, an empty page.
             page = await found.source.sources(
-                session_key,
-                frozenset({server}) & found.servers(),
-                events_after=after,
-                binding=binding,
+                session_key, frozenset({server}), events_after=after, binding=binding
             )
             return _answer(page, outside=True)
         if op == "list":

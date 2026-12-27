@@ -63,9 +63,6 @@ LIST_AT_ONCE = 4
 #: first to learn which servers this chat may see, then to list them.
 LOOK_DEADLINE_SECS = 15.0
 LIST_DEADLINE_SECS = 25.0
-#: How long the place of a server's last ``events_next`` is kept for its session: the
-#: server's cursor of the page that name is on, so the next call reads on from there.
-PLACE_SECS = 3600.0
 #: How long a row waits to find its holder again after a start that could not.
 RESUME_RETRY_SECS = 60.0
 #: How long one answer of the policy ceiling and the chat's presence is reused.
@@ -96,8 +93,7 @@ class Holder(Protocol):
         *,
         find: Optional[str] = None,
         before_page: Optional[Callable[[], Awaitable[None]]] = None,
-        until: Optional[Callable[[list[dict[str, Any]], Optional[str]], bool]] = None,
-        start: Optional[str] = None,
+        until: Optional[Callable[[list[dict[str, Any]]], bool]] = None,
     ) -> tuple[list[dict[str, Any]], bool]: ...
 
     def add(
@@ -241,7 +237,9 @@ ASKED = object()
 
 
 def _unreachable(server: str, reason: str) -> dict[str, Any]:
-    return {"server": server, "health": "unreachable", "reason": _cut(reason, REASON_MAX_CHARS)}
+    # The server's own words may carry a credential: redacted before they reach the chat.
+    reason = _cut(redacted(reason), REASON_MAX_CHARS)
+    return {"server": server, "health": "unreachable", "reason": reason}
 
 
 def event_names(listed: list[dict[str, Any]]) -> list[str]:
@@ -266,20 +264,15 @@ def _names_after(names: list[str], after: Optional[str]) -> Optional[list[str]]:
         return None
 
 
-def enough_names(listed: list[dict[str, Any]], after: Optional[str]) -> bool:
+def enough_names(after: Optional[str]) -> Callable[[list[dict[str, Any]]], bool]:
     """Whether what a listing read so far holds more names past *after* than one entry
     shows, so reading on could add nothing to the entry."""
-    rest = _names_after(event_names(listed), after)
-    return rest is not None and len(rest) > NAMES_PER_SERVER
 
+    def enough(listed: list[dict[str, Any]]) -> bool:
+        rest = _names_after(event_names(listed), after)
+        return rest is not None and len(rest) > NAMES_PER_SERVER
 
-def _page_cursor(
-    listed: list[dict[str, Any]], pages: list[tuple[Optional[str], int]], name: str
-) -> Optional[str]:
-    """The cursor that read the page *name* is on in *listed*, given where each page of
-    the listing began (*pages*: its cursor and its first index)."""
-    at = next(i for i, entry in enumerate(listed) if listed_name(entry) == name)
-    return [cursor for cursor, first in pages if first <= at][-1]
+    return enough
 
 
 def server_entry(
@@ -293,15 +286,14 @@ def server_entry(
     after=events_next)`` reads on from there. Nothing is left out without saying so: past
     what one listing reads (``FIND_PAGES_MAX`` pages of ``events/list``) the entry says
     ``more_events_unlisted``."""
-    # ponytail: a continuation reads on from the server's cursor kept in memory for it
-    # (one per session and server, PLACE_SECS); after a restart, an hour or another
-    # continuation of that server it reads from the start again, and then only
-    # FIND_PAGES_MAX pages of events/list, past which the entry says so.
+    # ponytail: each continuation reads the server's events/list from its start again, up
+    # to FIND_PAGES_MAX pages, the same pages describe and subscribe can find a name in;
+    # past them the entry says more_events_unlisted.
     entry: dict[str, Any] = {"server": server, "health": HEALTH_OK, "events": []}
     rest = _names_after(event_names(listed), after)
     if rest is None:
         if whole:
-            entry["note"] = "the event given as after is no longer listed; ask without after"
+            entry["note"] = "the event given as after is not listed now; ask without after"
         else:
             entry["more_events_unlisted"] = True
         return entry
@@ -466,9 +458,6 @@ class McpSource:
         #: The one sender of each row's outbox while it runs.
         self._senders: dict[str, asyncio.Task[None]] = {}
         self._closed = False
-        #: Per (session, server), where its last continuation reads on: (the name, the
-        #: server's cursor, when). One per pair, so no listing moves another's place.
-        self._list_places: dict[tuple[str, str], tuple[str, str, float]] = {}
 
     def bind(self, holders: Holders) -> None:
         """The gateway's holders; this source is their listener."""
@@ -739,14 +728,13 @@ class McpSource:
         *,
         keep: Optional[Callable[[], Awaitable[Optional[bool]]]] = None,
         find: Optional[str] = None,
-        until: Optional[Callable[[list[dict[str, Any]], Optional[str]], bool]] = None,
-        start: Optional[str] = None,
+        until: Optional[Callable[[list[dict[str, Any]]], bool]] = None,
         checked: bool = False,
     ) -> tuple[list[dict[str, Any]], bool]:
         """*server*'s ``events/list`` and whether it was read to its end, read on this
         session's own holder after the policy said yes (*checked*: the caller just asked
         it), and asked again before each page. *find* reads on until that event, *until*
-        until it says what was read is enough; *start* is a cursor this server gave.
+        until it says what was read is enough.
         With *keep* (the caller's own hold check) the holder stays held for the caller,
         which releases it with that check."""
         if not checked:
@@ -764,7 +752,6 @@ class McpSource:
             listed = await holder.list_events(
                 find=find,
                 until=until,
-                start=start,
                 before_page=functools.partial(self._allowed, session_key, server, binding),
             )
             kept = keep is not None
@@ -805,12 +792,15 @@ class McpSource:
                 return None
 
         tasks = {name: asyncio.ensure_future(visible(name)) for name in names}
-        await asyncio.wait(tasks.values(), timeout=LOOK_DEADLINE_SECS)
+        try:
+            await asyncio.wait(tasks.values(), timeout=LOOK_DEADLINE_SECS)
+        finally:
+            # Also when this call is cancelled: nothing it started outlives it unowned.
+            self._let_finish(tasks.values())
         checks: dict[str, Optional[bool]] = {}
         for name, task in tasks.items():
             done = task.done() and not task.cancelled()
             checks[name] = task.result() if done else None
-        self._let_finish(tasks.values())
         waiting = iter([name for name in names if checks[name] is True])
         asked: list[str] = []
         results: dict[str, Any] = {}
@@ -831,66 +821,39 @@ class McpSource:
                     taken -= 1  # Not named: the next server takes its place.
 
         listers = [asyncio.ensure_future(lister()) for _ in range(LIST_AT_ONCE)]
-        await asyncio.wait(listers, timeout=LIST_DEADLINE_SECS)
+        try:
+            await asyncio.wait(listers, timeout=LIST_DEADLINE_SECS)
+        finally:
+            self._let_finish(listers)
         for server in asked:
             results.setdefault(server, ASKED)
-        self._let_finish(listers)
         return sources_page(names, checks, results, after)
 
     async def _source_entry(
         self, session_key: str, server: str, after: Optional[str], binding: Binding
     ) -> Optional[dict[str, Any]]:
         """*server*'s entry on a sources page, read past *after*: None when it turned out
-        not to be this chat's to see, or when its listing failed in a way that is not the
-        server's own trouble."""
-        from kiro_crew.mcp_gateway.event_holder import NotAttached
+        not to be this chat's to see, when it offers no events, or when its listing failed
+        in a way that is not the server's own trouble."""
+        from kiro_crew.mcp_gateway.event_holder import NoEvents, NotAttached
         from kiro_crew.mcp_gateway.resource_holder import HolderPaused
 
-        start = self._place(session_key, server, after)
-        while True:
-            pages: list[tuple[Optional[str], int]] = [(start, 0)]
-
-            def until(found: list[dict[str, Any]], cursor: Optional[str]) -> bool:
-                pages.append((cursor, len(found)))
-                return enough_names(found, after)
-
-            try:
-                listed, whole = await self._listing(
-                    session_key, server, binding, until=until, start=start, checked=True
-                )
-                break
-            except (NotAttached, Refused) as exc:
-                if isinstance(exc, NotAttached) or exc.code == "denied":
-                    return None  # Not this chat's to see (it left, or a no).
-                return _unreachable(server, exc.reason)
-            except (HolderPaused, ConnectionError, asyncio.TimeoutError) as exc:
-                if start is None:
-                    return _unreachable(server, str(exc))
-                # A cursor the server gave earlier may have expired: read from the start.
-                self._list_places.pop((session_key, server), None)
-                start = None
-            except Exception:  # noqa: BLE001 - a check that failed names nothing
-                logger.warning("events: a server's listing failed", exc_info=True)
-                return None
-        entry = server_entry(server, listed, whole, after)
-        following = entry.get("events_next")
-        if following is not None:
-            resume = _page_cursor(listed, pages, following)
-            if resume is not None:
-                self._list_places[(session_key, server)] = (following, resume, self._clock())
-        return entry
-
-    def _place(self, session_key: str, server: str, after: Optional[str]) -> Optional[str]:
-        """The server's cursor to read on from past *after*, if this session's last
-        continuation of *server* ended there within :data:`PLACE_SECS`. Expired places go,
-        by age alone, so no other session's listing decides what one keeps."""
-        now = self._clock()
-        for key in [k for k, kept in self._list_places.items() if now - kept[2] >= PLACE_SECS]:
-            del self._list_places[key]
-        kept = self._list_places.get((session_key, server))
-        if after is None or kept is None or kept[0] != after:
+        try:
+            listed, whole = await self._listing(
+                session_key, server, binding, until=enough_names(after), checked=True
+            )
+        except NoEvents:
+            return None  # A healthy server that offers no events is not a source.
+        except (NotAttached, Refused) as exc:
+            if isinstance(exc, NotAttached) or exc.code == "denied":
+                return None  # Not this chat's to see (it left, or a no).
+            return _unreachable(server, exc.reason)
+        except (HolderPaused, ConnectionError, asyncio.TimeoutError) as exc:
+            return _unreachable(server, str(exc))
+        except Exception:  # noqa: BLE001 - a check that failed names nothing
+            logger.warning("events: a server's listing failed", exc_info=True)
             return None
-        return kept[1]
+        return server_entry(server, listed, whole, after)
 
     async def describe(
         self, session_key: str, server: str, event: str, *, binding: Binding = None
