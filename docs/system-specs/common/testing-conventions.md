@@ -5749,6 +5749,19 @@ refuses a top-level test module whose module-, package- or session-scoped fixtur
 `sys.executable` child unless the module, or every case requesting that fixture, carries
 an `xdist_group` mark.
 
+The same holds for the cases of ONE parametrized test that each start a heavy child, such
+as a whole nested pytest session. MEASURED on Windows `Backend Tests (Windows) (1)`:
+`test_xdist_escaped_failure_guard.py`'s three escape-site cases each start an xdist
+session (a controller and a worker, each importing the root conftest). The file sorts
+near the end of the shard, so the cases started in the same second on three workers at
+the shard's memory peak (~14.5 of 16.1 GiB), and in five pull request runs on 12-26 all
+three died together of `MemoryError`, `WinError 1450`, `can't start new thread` or exit
+`0xC0000005`. Put such cases in one `xdist_group`, start the nested session with `-n 1`
+when its tests are one group anyway, and point the child's `TMPDIR`/`TEMP`/`TMP` at a
+directory under `tmp_path`: a child that dies before its teardown then leaves its
+`kc-pytest-*` root inside the test's own `tmp_path`, not under the worker's temp root,
+where the residue report blames the last test that worker ran.
+
 **What a lost-run ceiling is.** A bound on a condition wait (`wait_for`, `join`,
 `communicate`, a poll deadline) that only ends a broken run, and fails the test loudly
 when it expires, is fine as a literal well under the module's timeout: the `RIGHT`
