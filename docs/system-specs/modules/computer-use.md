@@ -592,7 +592,8 @@ app that is open; the note names no hidden app and counts none.
 
 `computer_list_windows(app)` lists the resolved app's on-screen windows, one line
 each with its `window_id`, title and screen rect (`render.render_windows`), front to
-back. The agent otherwise sees one window per app:
+back. On Linux it lists on route `x` only: on a Wayland desktop (routes `wa` and
+`wx`) the call is refused (below). The agent otherwise sees one window per app:
 `apps_macos.list_apps` collapses a process to its frontmost TITLED window, so a
 66x20 helper titled "Window" in front of a document window wins, and nothing tells
 the agent the document window exists. The `window_id` only identifies a window in
@@ -650,6 +651,45 @@ by `test_windows_a_short_title_can_resolve_to_another_application` and
   buffer has one slot past the length, the copy then answers more than the length, and
   the text is the first `length` units, as `window_text` read it with no spare slot. So
   a title that could not be read in full is never listed.
+- **Linux, native driver** (`LinuxBackend.list_windows`), route `x`: every window of
+  the pid in the X11 window list `list_apps` groups by pid, topmost first, each with
+  its xid and its client rect in root coordinates. A window is left out when it is not
+  viewable, when it is marked `_NET_WM_STATE_HIDDEN`, when its `_NET_WM_DESKTOP` names a
+  workspace other than the root window's `_NET_CURRENT_DESKTOP`, or when its bounds lie
+  wholly outside the root window (`linux_driver_apps._on_screen`,
+  `x11_windows.on_other_desktops`). A window with no `_NET_WM_DESKTOP`, or with the
+  value for every workspace, is kept. Where a window manager shows a different
+  workspace on each monitor, `_NET_CURRENT_DESKTOP` names one of them, so a window
+  whose `_NET_WM_DESKTOP` names another monitor's workspace is left out too. The
+  workspace reads cost two atom lookups and one property read of the root, then one
+  property read per window of the app that is still listed, and only
+  `computer_list_windows` makes them. A window whose title could not be read is
+  left out: one whose `_NET_WM_NAME` is there and gives no text (a type or
+  format that is not decoded, a value that begins with a NUL), whatever its `WM_NAME`
+  gives; one with no `_NET_WM_NAME`, or an empty one, whose `WM_NAME` is there and gives
+  no text; and one whose title comes from a value that gives only part of it (a value
+  that holds a NUL anywhere, or that is longer than `MAX_TITLE_CHARS` or the read).
+  `WM_NAME` is not read when `_NET_WM_NAME` gives text (`X11Window.title_read`,
+  `x11_windows._whole`; the title kept is the one `list_apps` reads). A window is
+  listed as untitled when neither name property gives text and each one it has is an
+  empty value `_title` decodes: a `_NET_WM_NAME` of type `UTF8_STRING` in format 8, a
+  `WM_NAME` in format 8; one with no name property at all is untitled too. An empty
+  `_NET_WM_NAME` of another type or format is not read, so that window is left out
+  whatever its `WM_NAME` gives. An empty `WM_NAME` in another format is not read
+  either, so that window is left out where there is no `_NET_WM_NAME` text.
+- **Linux on a Wayland desktop** (routes `wa` and `wx`): the call is refused with
+  `linux_driver._ERR_LIST_WINDOWS_WAYLAND`, which names `computer_list_apps` and
+  `computer_get_state` on the app as what still works, before any window is read:
+  before any connection where the environment shows the route, and before any
+  window or AT-SPI call on an Xwayland server only its answer shows. The windows
+  there are AT-SPI frames, and a frame on another workspace or a minimized one stays
+  showing: nothing tells the driver which frames are on the user's screen, and every
+  listing ends by saying that a window that is not on the user's screen now is not
+  listed. Pinned by `test_on_route_wa_the_listing_is_refused_and_nothing_is_read` and
+  `test_on_route_wx_the_listing_is_refused_and_no_frame_is_read`. A maintainer who
+  wants the Wayland listing can ask for it; it needs a state or protocol that reports
+  which frames are on the screen, or a closing note in `render.render_windows` that
+  says which kind of listing it ends.
 - **The target policy runs twice.** `tools._dispatch` runs `policy.check_app` on the
   resolved app before anything is listed; on macOS that resolution already surfaces
   a denied window of the process (the `list_apps` collapse rule), so a process
@@ -658,8 +698,10 @@ by `test_windows_a_short_title_can_resolve_to_another_application` and
   a dashboard window that opens between the two reads is left out by the
   per-window check instead, and the process's other windows are listed. Then
   `tools._permitted_windows` holds each listed window to `policy.check_app` on the
-  resolved app's identity and the window's own title, with the dispatch's anchor
-  verifier, so a sibling an operator
+  window's own identity where the driver reads one (`WindowRef.app`: on Linux each
+  window's `WM_CLASS`, so one process can show windows of different apps), else the
+  resolved app's, and on the window's own title, with the dispatch's
+  anchor verifier, so a sibling an operator
   `extra_denied_apps` pattern or the built-in floor denies is left out, as
   `computer_list_apps` leaves it out, and an `allowed_apps` entry covers the same
   windows it covers there (without the verifier, every anchored window would be
@@ -704,9 +746,9 @@ by `test_windows_a_short_title_can_resolve_to_another_application` and
   `backend.driver_lists_windows()` is true: the platform is one of
   `backend.WINDOW_LISTING_PLATFORMS`, those whose driver overrides `list_windows`,
   read without building a driver as `platform_could_be_supported` is. Elsewhere
-  every call would refuse, after an approval where the gate asks for one. The macOS
-  and Windows drivers override it, so the tool is listed there; a call that still
-  arrives elsewhere is refused in band. Pinned by
+  every call would refuse, after an approval where the gate asks for one. The macOS,
+  Windows and Linux drivers override it, so the tool is listed on each; a call that
+  still arrives elsewhere is refused in band. Pinned by
   `test_tools_list_leaves_out_list_windows_where_the_driver_cannot_list_windows` and
   `test_the_window_listing_platforms_are_the_ones_whose_driver_overrides_list_windows`.
 

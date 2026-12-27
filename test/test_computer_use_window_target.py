@@ -7,7 +7,8 @@ collapse and hide the app's other windows from the model. This tool lists them.
 The cases pinned below:
 
 * an auxiliary window in front of the main one: both are listed, front to back;
-* the target policy refuses a denied app before listing, and hides a denied window;
+* the target policy refuses a denied app before listing, and hides a denied window,
+  judged by the window's own identity where the driver reads one;
 * the reply goes through the observation ceiling and the redaction pass;
 * every listing ends with a static note that windows can be left out, each field is
   redacted before it is clipped, and a driver failure is an error, not an empty
@@ -534,6 +535,32 @@ def test_each_listing_line_carries_the_window_rect():
     win = WindowRef(window_id=5, title="Doc", bounds=(152.0, 73.0, 656.0, 422.0))
     out = render.render_windows(FAKE_FILES_APP, (win,))
     assert '- window_id 5 "Doc" @ x=152,y=73 656x422' in out
+
+
+def test_list_windows_judges_each_window_by_its_own_identity(
+    keystone: Path, fake_backend, monkeypatch: pytest.MonkeyPatch
+):
+    """Where the driver reads an identity per window, as the Linux driver does, a window
+    whose own app name the operator blocks stays out even when it shares the resolved
+    window's pid, and a window of another allowed name is still listed."""
+    _enable(keystone, extra_denied_apps=["blocked.app"])
+    mk = lambda wid, name, title: replace(  # noqa: E731
+        FAKE_FILES_APP, window_id=wid, name=name, bundle_id=f"{name}.app", window_title=title
+    )
+    own = {9104: mk(9104, "blocked", "Inbox"), 9105: mk(9105, "other", "Docs")}
+    fake_backend.extra_windows = {FAKE_FILES_APP.key: tuple(own.values())}
+    listed = fake_backend.list_windows
+
+    def with_identity(app: AppRef) -> DriverResult:
+        result = listed(app)
+        windows = tuple(replace(w, app=own.get(w.window_id)) for w in result.windows)
+        return replace(result, windows=windows)
+
+    monkeypatch.setattr(fake_backend, "list_windows", with_identity)
+    out = _dispatch(TOOL_LIST_WINDOWS, app=FAKE_FILES_APP.name)
+    assert not out.startswith(ERROR_PREFIX), out
+    assert "window_id 9105" in out
+    assert "window_id 9104" not in out and "Inbox" not in out
 
 
 def test_a_driver_that_does_not_list_windows_refuses_through_the_base_class():

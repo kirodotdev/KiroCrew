@@ -1195,7 +1195,9 @@ def platform_id_for_current_os() -> str:
 #: of its own.
 #: ``test_the_window_listing_platforms_are_the_ones_whose_driver_overrides_list_windows``
 #: pins it to the driver classes.
-WINDOW_LISTING_PLATFORMS: frozenset[str] = frozenset({PLATFORM_MACOS, PLATFORM_WINDOWS})
+WINDOW_LISTING_PLATFORMS: frozenset[str] = frozenset(
+    {PLATFORM_MACOS, PLATFORM_WINDOWS, PLATFORM_LINUX}
+)
 
 
 def driver_lists_windows() -> bool:

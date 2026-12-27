@@ -323,6 +323,23 @@ def test_before_any_app_started_the_registry_the_x_clients_are_still_listed(
     assert wx.sent_raw_input() == []
 
 
+def test_on_route_wx_the_listing_is_refused_and_no_frame_is_read(
+    wx: Observed, request: pytest.FixtureRequest
+) -> None:
+    """Under Xwayland, by the environment or by the server's answer, nothing tells the
+    driver which frames are on the user's screen, so the listing is refused and no
+    AT-SPI call is made. Where the environment shows the route, no X connection is
+    opened and no X request sent either."""
+    wx.bus.calls.clear()
+    before = (len(wx.servers), sum(len(s.requests) for s in wx.servers))
+    result = wx.backend.list_windows(AppRef(name="Gnome-calculator", pid=CALC_PID))
+    assert (result.ok, result.text, result.windows) == (False, ld._ERR_LIST_WINDOWS_WAYLAND, ())
+    assert wx.bus.calls == []
+    assert wx.sent_raw_input() == []
+    if request.node.callspec.params["wx"] == "wayland-variable":
+        assert (len(wx.servers), sum(len(s.requests) for s in wx.servers)) == before
+
+
 def test_an_xid_is_not_a_window_id_on_route_wx(wx: Observed) -> None:
     wx.apps()
     # The calculator named by its xid, as route x names it, names nothing here.

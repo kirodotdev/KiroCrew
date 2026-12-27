@@ -1398,16 +1398,20 @@ def _permitted_windows(
 ) -> "tuple[WindowRef, ...]":
     """The windows of *target* in *windows* the target policy lets the model see.
 
-    Each window is judged by *target*'s identity and its own title, by the same
-    ``policy.check_app``, with the same identity check, that ``computer_list_apps``
-    applies, so a window the operator denies is left out and an allowed-apps entry
-    covers the windows it covers there.
+    Each window is judged by its own identity (``WindowRef.app``, else *target*'s) and
+    its own title, by the same ``policy.check_app``, with the same identity check, that
+    ``computer_list_apps`` applies, so a window the operator denies is left out and an
+    allowed-apps entry covers the windows it covers there.
     """
     return tuple(
         win
         for win in windows
         if policy.check_app(
-            replace(target, window_id=win.window_id, window_title=win.title),
+            replace(
+                target if win.app is None else win.app,
+                window_id=win.window_id,
+                window_title=win.title,
+            ),
             cfg,
             verify_anchor=verify_anchor,
         )

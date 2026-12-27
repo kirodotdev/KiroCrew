@@ -1,8 +1,10 @@
 """The computer-use tool names, and the vocabulary and bounds of a call's arguments.
 
 ``types`` re-exports every name defined here and stays the import path callers use.
-This module imports nothing of the package, and of the standard library only
-``dataclasses``, for :class:`WindowRef`, so it loads the same way on every platform.
+This module imports nothing of the package when it runs, and of the standard library
+only ``dataclasses``, for :class:`WindowRef`, and ``typing``, so it loads the same way on
+every platform. Only the type checker reads ``types.AppRef``, the identity a window
+reference can carry.
 
 It holds the MCP tool names and their read and mutate classes, the click methods and
 which of them move the real pointer, the Windows named actions, the mouse buttons, the
@@ -14,6 +16,10 @@ directions and page bounds, and the window reference a window listing returns.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from kiro_crew.computer_use.types import AppRef
 
 # ── MCP tool names (server ``kirocrew-computer``) ──
 # All prefixed ``computer_`` so a browser tool can never collide with one of
@@ -247,14 +253,20 @@ class WindowRef:
     """One on-screen window of an application, for ``computer_list_windows``.
 
     ``window_id`` is an opaque handle: the CoreGraphics window number on macOS, the
-    top-level HWND on Windows. It is only meaningful together with the app it was
-    listed for, because both platforms recycle the numbers.
+    top-level HWND on Windows, and the X11 window id on Linux. It is only meaningful
+    together with the app it was listed for, because the numbers are recycled.
 
     ``bounds`` is the screen rect in the package's top-left convention, or ``None``
     when the window server did not report one. A small rect is worth showing: a
     66x20 helper window is told apart from the document window by its size.
+
+    ``app`` is the window's own identity where the driver reads one per window: on
+    Linux each window carries its own ``WM_CLASS``, so one process can show windows of
+    different apps. ``None`` means the identity of the app it was listed for. The
+    target policy judges each window by it (``tools._permitted_windows``).
     """
 
     window_id: int
     title: str = ""
     bounds: "tuple[float, float, float, float] | None" = None
+    app: "AppRef | None" = None

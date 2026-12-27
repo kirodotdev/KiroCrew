@@ -35,6 +35,14 @@ _NOTE_WINDOWS_CUT = (
     "Some windows may be missing: {count} app(s) could not be read in full. Close "
     "windows you do not need, then list again."
 )
+#: ``computer_list_windows`` on a Wayland desktop (routes ``wa`` and ``wx``): the desktop
+#: tells an app nothing about which of its windows are on the screen, and every listing
+#: says that a window off the screen is not listed. Given before any window is read.
+_ERR_LIST_WINDOWS_WAYLAND = (
+    "computer_list_windows does not work on a Wayland desktop: the desktop does not "
+    "report which of an app's windows are on the screen, so they cannot be listed. "
+    "computer_list_apps and computer_get_state on the app still work"
+)
 #: A launch refused because an app running the resolved program could not be read in
 #: full: its window may be among the ones left out, and a launch never makes a second copy.
 _ERR_LAUNCH_UNREAD = (
