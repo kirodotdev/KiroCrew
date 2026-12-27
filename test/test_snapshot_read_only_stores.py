@@ -377,7 +377,8 @@ class _ChangingSource:
 
     def _move_mtime(self) -> None:
         info = os.stat(self._source)
-        os.utime(self._source, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
+        # Two seconds, so the stamp also moves on a volume that stores two-second stamps.
+        os.utime(self._source, ns=(info.st_atime_ns, info.st_mtime_ns + 2_000_000_000))
 
 
 class _Connection:

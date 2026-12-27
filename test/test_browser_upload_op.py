@@ -265,7 +265,8 @@ def test_staging_keeps_only_recent_copies(tmp_path: Path, monkeypatch: pytest.Mo
     for i in range(4):
         made_one = upload.stage(upload.expand([str(source)])[0], upload_dir, now=now + i)
         ((_source, staged, _size),) = made_one.files
-        os.utime(staged.parent.parent, (now + i, now + i))
+        # Two seconds apart, so the order also holds on a volume that stores two-second stamps.
+        os.utime(staged.parent.parent, (now + 2 * i, now + 2 * i))
         made.append(staged.parent.parent)
     left = sorted(p.name for p in upload_dir.iterdir())
     assert "old" not in left
