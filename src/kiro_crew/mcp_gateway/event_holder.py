@@ -423,6 +423,7 @@ class EventHolder:
         return False
 
     async def _initialize(self, conn: _Connection) -> None:
+        self.offers_events = None  # Each attempt's own answer.
         params = self.spec.initialize.get("params")
         reply = await self._request(conn, "initialize", params if isinstance(params, dict) else {})
         if "error" in reply:
@@ -448,7 +449,11 @@ class EventHolder:
         listed = await self._request(conn, "events/list", {"_meta": CLIENT_META})
         listed_result = listed.get("result")
         if not (isinstance(listed_result, dict) and isinstance(listed_result.get("events"), list)):
-            self.offers_events = False
+            error = listed.get("error")
+            # Only an answer without events, or "no such method", says it offers none;
+            # any other error says nothing about events.
+            if error is None or (isinstance(error, dict) and error.get("code") == -32601):
+                self.offers_events = False
             raise HolderPaused(f"{self.spec.server!r} does not offer MCP events")
         self.offers_events = True
 

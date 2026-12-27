@@ -20,6 +20,7 @@ import os
 import signal
 from contextlib import AsyncExitStack
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -882,3 +883,41 @@ async def test_a_name_not_fronted_is_asked_the_daemon_as_any_other(tmp_path: Pat
     assert await holders.attached(SESSION, "fronted") is False
     assert await holders.attached(SESSION, "nowhere") is False
     assert asked == ["fronted", "nowhere"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("listed", "offers"),
+    [
+        ({"result": {}}, False),  # An answer with no events.
+        ({"error": {"code": -32601, "message": "Method not found"}}, False),
+        ({"error": {"code": -32603, "message": "internal error"}}, None),  # Says nothing.
+        ({"result": {"events": []}}, True),
+    ],
+)
+async def test_only_an_answer_says_a_server_offers_no_events(listed: Any, offers: Any) -> None:
+    from kiro_crew.mcp_gateway.resource_holder import HolderPaused, HolderSpec
+
+    holder = EventHolder(HolderSpec(SESSION, CHANNEL, "fake", {}, {}), lambda: None, None)  # type: ignore[arg-type]
+    holder.offers_events = True  # A previous attempt's answer does not carry over.
+
+    class _Writer:
+        def write(self, data: bytes) -> None: ...
+
+        async def drain(self) -> None: ...
+
+    async def request(conn: Any, method: str, params: Any = None, **kw: Any) -> dict:
+        return {
+            "initialize": {"result": {"capabilities": {}}},
+            "server/discover": {"error": {"code": -32601, "message": "Method not found"}},
+            "events/list": listed,
+        }[method]
+
+    holder._request = request  # type: ignore[method-assign]
+    conn = SimpleNamespace(writer=_Writer())
+    if offers is True:
+        await holder._initialize(conn)  # type: ignore[arg-type]
+    else:
+        with pytest.raises(HolderPaused):
+            await holder._initialize(conn)  # type: ignore[arg-type]
+    assert holder.offers_events is offers
