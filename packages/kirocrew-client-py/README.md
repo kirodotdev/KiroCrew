@@ -237,6 +237,57 @@ except CrewApiError as err:
     # Forget both tokens. To go on, ask for a new grant (step 1).
 ```
 
+## Waiting questions
+
+A client with the machine owner's credential can show the questions that chats
+wait on, and answer them. Read the whole list, with `limit` 100 and no
+`chat` filter, every 20 to 30 seconds:
+
+```python
+import time
+
+from kirocrew_client import Crew, api
+
+crew = Crew(base_url, token=owner_token)
+
+
+def waiting_questions():
+    found, after = [], None
+    while True:
+        page = api.list_owner_questions(crew, after=after, limit=100)
+        found += page.data
+        if not page.has_more:
+            return found
+        after = page.data[-1].id
+
+
+def answer(question, answers):  # your UI calls this when the person chooses
+    api.answer_owner_question(crew, question.id, {"action": "accept", "answers": answers})
+
+
+while True:
+    for question in waiting_questions():
+        show(question)  # your UI; it returns at once, so the reads go on
+    time.sleep(25)
+```
+
+`answers` has one text per entry of `question.questions`, keyed by its `id`:
+`{"q1": "Yes"}`. A `form` takes `content` instead, and a `link` takes neither.
+`409 question_already_resolved` means the question has already ended. If the
+question in `after` ends between two pages, the next page is
+`400 invalid_request`: read again from the start.
+
+While the client keeps reading, a question card can open with no dashboard open;
+when it stops, one can still open for up to 60 seconds, and an open one waits
+until it is answered or expires. `question.requested` on the event stream says
+when to read sooner, but following the stream does not count as reading.
+
+Only a read that returns the whole list at once counts, which is why the loop
+asks for 100, the most one answer holds. While more than 100 questions wait, no
+read counts and soon no new question card opens without a dashboard: the
+agent's tool is told at once that nobody can answer. The questions already
+waiting stay, and the loop still reads them page by page.
+
 ## Errors
 
 A generated function returns the parsed model and raises `CrewApiError` on a

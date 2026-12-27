@@ -382,6 +382,7 @@ def append(
     meta: dict | None = None,
     mint_mid: bool = True,
     note_participant: bool = True,
+    retires_questions: bool = True,
 ) -> dict[str, Any]:
     # A durable row ends the segment a permission request held open, so the
     # reply's text lands above it. Cleared first: the cut appends a row too.
@@ -429,7 +430,14 @@ def append(
     # working while its tool call is still stuck on the answer. Those are
     # owned by the round-trip in request_question, which retires its own entry
     # on every exit.
-    if role in _QUESTION_RETIRING_ROLES and broadcast and self._question_pending:
+    # A row another session's agent sent (``retires_questions=False``) is not that
+    # answer: the chat's own question stays open for its own person or agent.
+    if (
+        role in _QUESTION_RETIRING_ROLES
+        and broadcast
+        and retires_questions
+        and self._question_pending
+    ):
         retired = [cid for cid, rec in self._question_pending.items() if not rec.get("blocking")]
         self._question_pending = {
             cid: rec for cid, rec in self._question_pending.items() if rec.get("blocking")

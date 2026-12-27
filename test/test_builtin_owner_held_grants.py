@@ -3,18 +3,18 @@
 ``manager.builtin_approved_grants`` stores everything a built-in's copy declares, but for
 three kinds of entry: a family in ``builtin_adoption_checks.OWNER_HELD_FAMILIES``
 (``unattended``, ``pods``), a ``hostData`` entry in
-``host_data_grants.OWNER_ONLY_ENTRIES`` and an ``api`` entry the copy's own
-``host_grants`` row holds (``builtin_host_grants.owner_held_api_entries``). Each of those
+``host_data_grants.OWNER_ONLY_ENTRIES`` and an ``api`` entry the pin row's frozen host
+grants hold (``builtin_host_grants.frozen_owner_held_api_entries``). Each of those
 keeps only the owner's stored approval. The adoption swap carries every family in
 ``ADOPTION_CARRIED_FAMILIES`` as it stands, so an owner-held family must be one of them,
 or a held entry would refuse the adoption instead of riding it held; a held ``api`` entry
 rides it by name (``held_outside_carried``). These tests pin both tuples, the union of
-the holds in one approved set, and the ``api`` hold on the record path and the frozen one.
+the holds in one approved set, and the frozen ``api`` hold.
 
 A held ``api`` entry is an exact path in the app's own namespace, which an app token
 reaches with no entry at all, so the scope check refuses it to the app's token first
 (``token_auth_app_scope.app_token_path_allowed``) until the allowlist read shows the
-owner's approval. The last tests pin that refusal for a live row and a frozen one, and
+owner's approval. The last tests pin that refusal for a frozen row and
 for a frozen read that fails.
 """
 
@@ -174,13 +174,12 @@ def _source(tmp_path, sub: str, version: str, api: list[str]):
     return src
 
 
-@pytest.fixture(params=["live", "frozen"])
-def held_row(request, tmp_path, monkeypatch) -> list[dict]:
+@pytest.fixture
+def held_row(tmp_path, monkeypatch) -> list[dict]:
     """APP installed and enabled under a fresh data home, its HELD_API waiting for the owner.
 
     The copy declares both entries, and an update added HELD_API, so the owner has not
-    approved it. A shipped row holds it, or a pin row's once no wheel copy ships. Returns
-    the scope check's SEL rows.
+    approved it, and its pin row holds it. Returns the scope check's SEL rows.
     """
     home = tmp_path / "kirocrew-home"
     home.mkdir()
@@ -196,9 +195,7 @@ def held_row(request, tmp_path, monkeypatch) -> list[dict]:
     updated = manager.update_app(_source(tmp_path, "v2", "2.0.0", [SHIPPED_API, HELD_API]))
     assert updated.ok, updated.error
     row = (builtin_host_grants.HostGrants(app=APP, owner_held_api_entries=(HELD_API,)),)
-    live = request.param == "live"
-    monkeypatch.setattr(builtin_host_grants, "builtin_host_grants", lambda: row if live else ())
-    monkeypatch.setattr(builtin_host_grants, "_frozen_or_none", lambda: () if live else row)
+    monkeypatch.setattr(builtin_host_grants, "_frozen_or_none", lambda: row)
     rows: list[dict] = []
     sink = types.SimpleNamespace(log_api_access=lambda **kw: rows.append(kw))
     monkeypatch.setattr(token_auth, "_sel_fn", lambda: sink)
@@ -269,24 +266,20 @@ def test_a_read_that_cannot_show_the_approval_refuses_the_held_entry(
 
 
 def test_while_the_pin_rows_cannot_be_read_only_an_approved_own_path_passes(
-    held_row: list[dict], monkeypatch, request
+    held_row: list[dict], monkeypatch
 ) -> None:
     """A failed frozen read cannot say which entries a pin row holds.
 
     So for an app a pin row could name, every path of its own namespace the owner has
     not approved is refused, as the relay refuses them then; an approved entry still
-    passes. A shipped row is read beside no frozen row, so the live copy keeps its own
-    row's holds and the rest of its namespace.
+    passes.
     """
     monkeypatch.setattr(builtin_host_grants, "_frozen_or_none", lambda: None)
     unapproved = f"/api/apps/{APP}/config"
 
     assert _refusal(_scope(HELD_PATH))["code"] == "app_permission_not_approved"
     assert _scope(SHIPPED_PATH) is None
-    if request.node.callspec.params["held_row"] == "live":
-        assert _scope(unapproved) is None
-    else:
-        _refusal(_scope(unapproved))
+    _refusal(_scope(unapproved))
 
     assert manager.enable_app(APP, grants_consent={"api": [HELD_API], "events": []}).ok
 

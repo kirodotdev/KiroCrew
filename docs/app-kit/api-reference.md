@@ -3563,9 +3563,15 @@ for each turn and ending when the turn ends; turns for one Bot run one at a time
 session cannot start other work: it has no session control, sub-agent, task, workflow,
 monitor, webhook or scheduling tool, so do the work in the turn. Each tool call is judged
 under your app, the Bot's name and the agent it runs, the strictest answer holding, and a
-call nothing approves asks the person. Your text is the whole prompt, so put the Bot's role
-in it. A Bot whose worker runs on a harness that cannot hold those tools off runs no turn
-(`harness_unsupported`).
+call nothing approves asks the person. From level 118, a call on your App's own
+`turns.unattended` list ([`permissions.crewApi`](manifest-reference.md), the tools the
+owner approved at install) runs without asking once the owner approved it for work you give
+your own Bots, which an install shows and approves and an App installed earlier waits for on
+its page. It runs with the same checks a Crew API turn of
+your App's grant uses: the owner turning your App off, pausing or revoking its Crew API
+access stops it on the next call. Your text is the whole prompt, so
+put the Bot's role in it. A Bot whose worker runs on a harness that cannot hold those tools
+off runs no turn (`harness_unsupported`).
 
 From level 63, `create(..., agent="<your agent's name>")` makes the Bot on one of your own
 agents, by the `name` its spec in `agents/` declares: the Bot is made as above and then
@@ -4580,6 +4586,10 @@ workflows your app ships through [`ctx.workflows`](#workflows-ctxworkflows) inst
 
 #### Live-target routes
 
+Level 117 adds `POST /api/gateway/live-target/restore`, the owner's way back from a
+cutover to the installed build (body `{dry_run?}`; an app's page calls it with the owner's
+session, as it does the cutover, and no app token reaches it).
+
 Level 34. The Gateway runs from one checkout, and can be pointed at a worktree of any
 operator-owned Kiro Crew repository and restarted into it: the cutover. Three routes
 expose it, and only through exact entries (an entry that starts with `=`): a broader
@@ -4587,12 +4597,16 @@ entry that matches the path admits your token past the scope check and is refuse
 route all the same.
 
 - `GET /api/gateway/live-target`, declared as `=/api/gateway/live-target`, answers
-  `{ok, live, staged, staged_cancel_available, previous, live_verified, service}`: the
+  `{ok, live, staged, staged_cancel_available, previous, live_verified, pinned,
+  restore_restart_pending, service}`: the
   checkout the Gateway runs from, the one a cutover has staged for its next start,
   whether that stage can be cancelled without a restart, the one-level undo target,
   `false` in `live_verified` when the Gateway cannot confirm the checkout it runs, and,
   from level 78, the Gateway as a service. Add `?fresh=1` to skip the pointer caches.
-  Paths and service facts only. `service` is `{manager, active, start_id, reason,
+  From level 117, `pinned` is `true` while the pointer names any checkout, usable or not,
+  and `restore_restart_pending` is `true` after a restore that could not restart the Gateway
+  itself, until it restarts. An older host answers neither key: read a missing key as
+  `false`. Paths and service facts only. `service` is `{manager, active, start_id, reason,
   manual_restart_command}`:
   - `manager`: `"systemd"`, `"launchd"` or `"foreground"`, what a restart from the
     Gateway runs through while one is automatic, else `null`. A Windows Gateway,
@@ -5982,7 +5996,7 @@ dashboard, app, or internal credential; a bare `curl` request is not authenticat
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/apps` | List all installed apps, each with cached `update` state, `permissionsWaiting` (true while an enabled app has permissions waiting for approval on its page; absent when its read raises an error) and, if declared, a `startup` row (`entry`, `state`, `reason`; `digest` only when admitted). The answer carries a weak `ETag` and `Cache-Control: private, no-cache`, so an unchanged list answers `If-None-Match` with a body-less 304 |
+| GET | `/api/apps` | List all installed apps, each with cached `update` state, `permissionsWaiting` (true while an enabled app has permissions waiting for approval on its page; absent when its read raises an error, or when nothing is found while a Crew API approval record or the owner's browser sites cannot be read) and, if declared, a `startup` row (`entry`, `state`, `reason`; `digest` only when admitted). The answer carries a weak `ETag` and `Cache-Control: private, no-cache`, so an unchanged list answers `If-None-Match` with a body-less 304 |
 | GET | `/api/apps/registry` | List available apps from registry |
 | GET | `/api/apps/blob?repo=&path=&ref=` | Proxy images from a registry app's git repo |
 | POST | `/api/apps/install` | Install from local path (owner only) |

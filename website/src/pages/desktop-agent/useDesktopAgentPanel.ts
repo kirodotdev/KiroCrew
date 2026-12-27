@@ -1265,6 +1265,7 @@ export function useDesktopAgentPanel() {
     submit,
     answerQuestion,
     restoreAnswer,
+    handBack,
     stop,
     pause,
     resume,

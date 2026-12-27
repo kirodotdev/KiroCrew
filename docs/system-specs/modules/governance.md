@@ -3201,6 +3201,8 @@ path on a drive letter, so the scope permits (deny mode) or refuses (allow mode)
 the local path it names, while a remote-workspace target still meets it ("Path
 matcher" above). A drive, a `//` or `\\` share prefix, a `~` or `$VAR`
 that expands to a drive, and an unrooted glob stay silent, and matching is unchanged.
+The loader also warns about a `path` entry, in the list the mode reads, that holds a one-character `[...]` class such as `[1]`. Such a class equals its one character, so it almost always stands for a folder spelled with brackets: `<w>/app[1]/**` matches `app1`, not the folder `app[1]`, so the scope permits (deny mode) or refuses (allow mode) the path the operator named. The check (`archetypes._names_bracket_folder`) reads the pattern alone and never the file system, as profile loading runs on the event loop; the escapes `[[]`, `[]]`, `[*]`, `[?]` and a negated class are left out, and a class of two or more characters (`app[0-9]`, `build[dev]`) stays silent. The warning names the scope and position, never the pattern, and gives the escape: `[[]` for a literal `[` (`app[[]1]`). Matching is unchanged.
+A `host` deny judges two readings of the extracted host: as written, and without its trailing root dots (`_match_denied_host`, served through `_DENY_MATCHERS`). `example.test.` is the fully qualified spelling of `example.test` and a fetch to either reaches the same server, so `deny: [example.test]` refuses `https://example.test./x`, and the same holds for `external_access.registry_hosts`. An allow still compares the host as written, so an allow entry spelled with the dot keeps admitting that spelling. `_url_host` stays the only source of the item, so a URL with no network host (`file:`, `mailto:`) still yields no egress pair.
 
 `on_tool_call(..., tool_kind=, raw_params=)` carries these from the ACP event
 (`AcpEvent.tool_kind` / `.raw_tool_params`); the call sites thread them
@@ -3511,6 +3513,23 @@ denials leave the same forensic trail.
   the way they can an unpinned one, so an operator copying the example should
   expect its deny rows to be effectively permanent for anyone bound by that
   policy, not something end users can narrow per-rule.
+- **`filesystem.read` / `filesystem.write` govern the file tools, not the
+  shell.** A `read` tool-kind call is classified to `filesystem.read` by path
+  and an `edit` call to `filesystem.write`; a call with no kind (or a kind the
+  gate does not know) that carries a path and no `command` is asked in both.
+  A shell command (`cat`, `type` or `Get-Content` inside a Bash tool) arrives
+  as `tool_kind == "execute"` and is governed by the **`commands`** scope (the
+  command body), not `filesystem.*`: the paths its text names are never read
+  as `filesystem.*` items, so a `filesystem.read` deny refuses a read-tool
+  call whose path matches one of its patterns and is not asked about a shell
+  command that names the same path. This is the plane split of the egress
+  bullet above (a shell command is a `commands` item, never re-parsed into
+  its sub-effects). A policy that wants to bound what a shell reads or writes
+  denies the relevant `commands` patterns, as defense-in-depth and not a
+  bounded guarantee: a `commands` deny list is a finite set of known
+  patterns, not an allow-shaped ceiling. What a shell process can reach at
+  runtime rests on the OS sandbox, where one applies, and the sandbox reads
+  no `filesystem.*` rule.
 - **Per-app profile binding via MCP chokepoints is best-effort.** The managed
   `kirocrew-core` MCP server is spawned by kiro-cli, not by an app backend, so
   `KIROCREW_APP_NAME` is absent there — `learn_add`/`send_message` resolve the
@@ -4576,7 +4595,14 @@ one scope here whose answer is materialised instead of resolved at each decision
 `agent_backend_governance.narrow_selectable_backends()` iterates the BASELINE
 (`registered_backends()`), asks the scope about every non-floor member (and,
 outside LTS, whether the floor is explicitly denied), and
-assigns `baseline - denied` whole via `apply_selectable_denials`. One call site,
+assigns `baseline - denied` whole via `apply_selectable_denials`. An error that
+stops the whole recompute leaves only the floor selectable when the ceiling or a
+loaded profile constrains `agent_backend` (`_scope_governed`, which counts an
+unreadable ceiling as governed, and so does any allow list, even `["*"]`), and
+leaves the registry as it was when none does (an explicitly denied floor stays
+denied, so its spawn still refuses, and each removal is audited under rule
+`recompute-error`),
+so an install with no such policy keeps every harness. One call site,
 **outside** `KiroCrewConfig.load()`:
 
 | Call site | When | Why it is needed |

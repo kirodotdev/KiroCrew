@@ -84,9 +84,6 @@ def test_the_audit_id_of_the_adopted_releases_is_still_known():
 
 def test_the_wheel_ships_no_copy_of_the_app():
     """The app runs from its own repository; no copy may come back into the package."""
-    from kiro_crew.apps.builtins import BUILTIN_NAMES
-
-    assert APP_NAME not in BUILTIN_NAMES
     package = Path(kiro_crew.__file__).resolve().parent
     assert not (package / "apps" / "builtins" / APP_NAME).exists()
 
@@ -123,7 +120,7 @@ def test_the_scan_catches_every_import_form(source, importer, is_package):
     "source",
     [
         "from kiro_crew.apps import seams",
-        "from kiro_crew.apps.builtins import BUILTIN_NAMES",
+        "from kiro_crew.apps.builtins import _MIGRATED_BUILTINS",
         "import kiro_crew.apps.builtins.aws_control_other",
     ],
 )

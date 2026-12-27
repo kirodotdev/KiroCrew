@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from teammate_caller import enable_teammates, publish_relay_teammate, publish_teammate
 from webhooks_api_helpers import _payload, _req, wired_fixture  # noqa: F401
 
 from kiro_crew import webhooks
@@ -66,6 +67,26 @@ async def test_only_the_owner_reaches_a_watch_route(home: Path, method, handler,
     assert resp.status == 403
     assert (await _payload(resp))["code"] == "owner_only"
     assert WatchStore(home).watches() == [row]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "handler"), ROUTES, ids=lambda v: getattr(v, "__name__", v))
+@pytest.mark.parametrize("publish", [publish_teammate, publish_relay_teammate])
+async def test_a_teammate_reaches_every_watch_route(
+    home: Path, monkeypatch, method, handler, publish
+) -> None:
+    """A Shared Crew teammate has the owner's rights here; no row holds watches back."""
+    enable_teammates(monkeypatch)
+    monkeypatch.setattr(mcp_source, "read_only_tools", lambda name: ([], True))
+    row = await _create(home)
+    body = {"PATCH": {"label": "Theirs"}, "POST": _body(home)}.get(method)
+    path = "/api/watches/tools?server=jira"
+    request = _req(
+        method, path, body, match_info={"watch_id": row["id"]}, user="x", owner_id="the-owner"
+    )
+    publish(request)
+    resp = await handler(request)
+    assert resp.status in (200, 201), await _payload(resp)
 
 
 @pytest.mark.asyncio
@@ -186,6 +207,23 @@ async def test_one_damaged_memory_does_not_hide_the_other_watches(home: Path) ->
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("reason", "known"), [("", False), ("owner", False), ("auth", True)])
+async def test_the_time_of_a_check_before_a_restart(home: Path, reason: str, known: bool) -> None:
+    """A quiet check is not on disk, so what is there tells only when a failure stopped it."""
+    row = await _create(home)
+    store = WatchStore(home)
+    store.save_state(row, WatchState(baseline=True, partial=True, checked_at=5.0))
+    if reason == "owner":
+        store.update(row["id"], enabled=False, paused_reason="owner")
+    elif reason:
+        store.pause_failed(row, reason)
+    view = await _payload(await W.api_watches(_req("GET", "/api/watches")))
+    [state] = [w["state"] for w in view["watches"]]
+    assert state["last_checked_at"] == (5.0 if known else None)
+    assert state["partial"] is True
+
+
+@pytest.mark.asyncio
 async def test_a_cut_tool_list_says_so(home: Path, monkeypatch) -> None:
     tools = [{"name": "read", "description": ""}]
     monkeypatch.setattr(mcp_source, "read_only_tools", lambda name: (tools, False))
@@ -210,7 +248,7 @@ async def test_no_server_is_asked_while_webhooks_are_off(home: Path, monkeypatch
     monkeypatch.setattr(mcp_source, "read_only_tools", lambda name: pytest.fail("asked"))
     resp = await W.api_watch_tools(_req("GET", "/api/watches/tools?server=jira"))
     found = await _payload(resp)
-    assert (found["ok"], found["code"]) == (False, "auth")
+    assert (found["ok"], found["code"]) == (False, "webhooks_off")
 
 
 @pytest.mark.asyncio
@@ -227,7 +265,7 @@ async def test_a_tool_list_asked_for_before_webhooks_went_off_is_not_read(
     monkeypatch.setattr(executor, "run_blocking", later)
     monkeypatch.setattr(mcp_source, "read_only_tools", lambda name: pytest.fail("asked"))
     resp = await W.api_watch_tools(_req("GET", "/api/watches/tools?server=jira"))
-    assert (await _payload(resp))["code"] == "auth"
+    assert (await _payload(resp))["code"] == "webhooks_off"
 
 
 def test_the_watch_files_sit_beside_the_webhook_secrets(home: Path) -> None:

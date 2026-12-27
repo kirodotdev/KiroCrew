@@ -98,6 +98,7 @@ from kiro_crew.config.loader import (
 )
 from kiro_crew.config.sections import COMPUTER_USE_LIVE_MAX_FPS_CHOICES
 from kiro_crew.dashboard import computer_use_live_runs
+from kiro_crew.dashboard.session_key_match import session_key_mismatch
 from kiro_crew.edition_locks import LOCKED_BY_POLICY
 from kiro_crew.subagent_persistence import SUBAGENT_CONVERSATION_PREFIX
 
@@ -1100,19 +1101,6 @@ async def apply_enable_change(request: web.Request) -> tuple[bool, int]:
 # ── POST /api/computer-use/invoke — the thin shim's loopback leg ──
 
 
-def _session_key_mismatch(declared: str, named: str, *, unresolved_prefix: str) -> str:
-    """Why the body's *named* key is refused against the *declared* header, or ``""``.
-
-    Refused: a body key that differs from the header, and a body key with no header
-    unless it is the shim's unresolved placeholder.
-    """
-    if declared and named and named != declared:
-        return "the body's session_key is not the X-Session-Key the request declared"
-    if named and not declared and not named.startswith(unresolved_prefix):
-        return "a session_key in the body needs the same X-Session-Key header"
-    return ""
-
-
 # NOTE: do NOT infer from ``~/.kiro/agents/*.json`` and ``hooks.auto_approve_tools``
 # whether the PreToolUse gate would still prompt and pass the answer as
 # ``approval_recorded``. That inference reads mutable state at the wrong time
@@ -1228,7 +1216,7 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
     # caller or none.
     declared = request.headers.get("X-Session-Key", "")
     named = session_key if isinstance(session_key, str) else ""
-    mismatch = _session_key_mismatch(declared, named, unresolved_prefix=UNRESOLVED_PREFIX)
+    mismatch = session_key_mismatch(declared, named, unresolved_prefix=UNRESOLVED_PREFIX)
     if mismatch:
         _audit(request, operation=OP_INVOKE, outcome="denied", resources=tool, error=mismatch)
         return web.json_response({"error": mismatch, "code": "session_key_mismatch"}, status=403)

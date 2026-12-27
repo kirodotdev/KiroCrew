@@ -265,6 +265,23 @@ def test_a_copy_of_a_kiro_global_server_is_set_up_alike():
     assert grants.set_up_alike(written, {**written, COPIED_KEY: True})
 
 
+def test_a_server_a_change_card_added_is_set_up_alike_and_pools():
+    # The MCP page's mount-only stamp rides into the rebuilt spec; it launches nothing.
+    from kiro_crew.mcp_provenance import MOUNT_ONLY_KEY
+
+    written = {"command": _RESOLVED, "args": _ARGS}
+    stamped = {**written, MOUNT_ONLY_KEY: True}
+    assert grants.set_up_alike(written, stamped)
+    assert grants.set_up_alike(stamped, written)
+    spec = {"mcpServers": {"own-srv": written}}
+    stubs = frozenset({"own-srv"})
+    assert targets._pooled_elsewhere(spec, {"own-srv": stamped}, stubs) == []
+    assert (
+        targets._pooled_elsewhere({"mcpServers": {"own-srv": stamped}}, {"own-srv": written}, stubs)
+        == []
+    )
+
+
 def test_holding_the_parents_servers_changes_only_what_is_set_up_alike():
     parent = {"mcpServers": {"same": _REBUILT, "apart": _REBUILT, "kept": _REBUILT}}
     child = {

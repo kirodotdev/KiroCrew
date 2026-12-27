@@ -396,6 +396,7 @@ def test_a_listed_senders_backfilled_message_is_live_and_a_journal_row_is_not(
 def test_ack_keeps_events_another_bot_still_needs(tmp_path: Path) -> None:
     box = _inbox(tmp_path, {"momo": ["alice"], "rusty": ["alice"]})
     box.events = [box._event(_update(n)) for n in (1, 2, 3)]
+    box.fetched = 3
     box.ack("momo", 3)
     assert len(box.events) == 3
     box.ack("rusty", 2)

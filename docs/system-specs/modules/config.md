@@ -1125,7 +1125,7 @@ A `memory_version: 2` record whose `owner_member_id` is empty is a member store
 written before identities existed; the loader keeps it verbatim and every
 resolver refuses it. `repair_legacy_member_stores()` runs in the `cli.main`
 prologue after `boot_platform` for every CLI subcommand except `gateway`,
-`doctor`, `security report` and the `mcp-*` servers, and for the gateway in its post-readiness
+`doctor`, `slack-posts`, `security report` and the `mcp-*` servers, and for the gateway in its post-readiness
 memory preparation worker (never on the boot path), so both
 surfaces publish the missing `member_id` / `owner_member_id` pair before any
 member is resolved. It writes through `update_config_locked`, skips a config
@@ -6433,6 +6433,11 @@ corrupt existing document as described above.
   its unset default validates silently; the flattened `ConfigEntry.enum_values`
   leaves `null` out and `nullable` says it instead
 - An out-of-range number → clamped (see "Security-Bounded Config Clamp")
+
+### The `path` field
+
+`PATCH /api/config/kirocrew` takes one dotted key as a string. Any other JSON type is a 400
+`path must be a string` (`invalid_field_type`), with nothing written.
 
 ### Editable choices (`enum`)
 
