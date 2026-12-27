@@ -24,19 +24,18 @@ from handlers_mcp_coverage_helpers import _write_global
 from kiro_crew.dashboard.handlers import _shared, agents
 from kiro_crew.dashboard.handlers import mcp as mcp_mod
 from kiro_crew.dashboard.handlers import mcp_agent_sync
-from kiro_crew.mcp_provenance import COPIED_KEY
 
 # Taken at import: the sandbox fixture replaces the sync with a recorder.
 _REAL_SYNC = mcp_agent_sync._sync_mcp_to_agent
 _REAL_WRITE = mcp_agent_sync._atomic_json_write
 
 
-def _agent_spec(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exc: OSError) -> Path:
+def _agent_spec(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exc: OSError, *, mounted: bool = True
+) -> Path:
     p = tmp_path / "kirocrew.json"
-    p.write_text(
-        json.dumps({"mcpServers": {"srv": {"command": "x", COPIED_KEY: True}}, "tools": ["@srv"]}),
-        encoding="utf-8",
-    )
+    mounts = {"srv": {"command": "x"}} if mounted else {}
+    p.write_text(json.dumps({"mcpServers": mounts, "tools": ["@srv"]}), encoding="utf-8")
     monkeypatch.setattr(agents, "_installed_agent_config", lambda: p)
     monkeypatch.setattr(mcp_mod, "sel", lambda: MagicMock())
 
@@ -106,7 +105,8 @@ async def test_server_register_reports_a_failed_agent_spec_write(
     sandbox: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The PUT route had no arm at all: a failed write now answers a coded 500."""
-    _agent_spec(tmp_path, monkeypatch, OSError(errno.ENOSPC, "No space left on device"))
+    no_space = OSError(errno.ENOSPC, "No space left on device")
+    _agent_spec(tmp_path, monkeypatch, no_space, mounted=False)
     monkeypatch.setattr(mcp_mod, "_sync_mcp_to_agent", _REAL_SYNC)
     monkeypatch.setattr(mcp_mod, "_agent_home_not_owned", lambda _name: None)
 

@@ -5248,13 +5248,15 @@ change card, and the server is written to the template's additions record
   onto one alias, the alias stays stamped and mount-only: withholding wins.
   Switching either row off and on reads the stamp on that mount too, so it
   stays mount-only, and drops a whole-server grant an earlier enable wrote.
-  The switch grants a row only when the mount under its alias is provably the
-  row's own server: exactly one key of its config files maps to the alias, the
-  spec holds no `<alias>-<n>` sibling in that family, and the mount is absent
-  (the switch copies the row's entry in) or a config-file copy no app stamped.
-  An app's, the edition's, a built-in or a hand-written mount is none of those,
-  whatever its name. Otherwise the server is mounted without the grant, so its
-  tools ask (`mcp_page_grant.row_maps_to_one_mount`).
+  The switch writes a whole-server grant only onto the entry the same enable
+  copies in from the row's own config key: every config file was read, exactly
+  one key maps to the alias (holding one entry wherever it appears), no other
+  key or mount shares its `<base>-<n>` family (`notes` beside `notes-2` blocks
+  both), and the spec held no entry under the alias before (not even `null`).
+  Any other row is mounted without a new grant, so turning an already mounted
+  server back on asks until the next rebuild decides
+  (`mcp_page_grant.row_maps_to_one_mount`). A whole-server grant the spec
+  already holds stays as it is; only a mount-only stamp removes it.
   Removing the server removes the stamp with it; to approve the whole server, remove it
   and add it again on the MCP page.
 - **The tool lists show the grant a page add writes, and Ask takes it away.**

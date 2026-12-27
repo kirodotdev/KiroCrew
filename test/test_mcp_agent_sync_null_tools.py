@@ -15,7 +15,6 @@ import pytest
 from kiro_crew.dashboard.handlers import agents
 from kiro_crew.dashboard.handlers import mcp as mcp_mod
 from kiro_crew.dashboard.handlers import mcp_agent_sync
-from kiro_crew.mcp_provenance import COPIED_KEY
 
 
 def _agent_spec(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cfg: dict) -> Path:
@@ -42,8 +41,7 @@ def _enable(batch: bool) -> None:
 def test_a_null_list_is_read_as_empty_and_the_server_is_mounted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, key: str
 ) -> None:
-    mount = {"srv": {"command": "x", COPIED_KEY: True}}
-    p = _agent_spec(tmp_path, monkeypatch, {"mcpServers": mount, key: None})
+    p = _agent_spec(tmp_path, monkeypatch, {"mcpServers": {}, key: None})
     glob = tmp_path / "mcp.json"
     glob.write_text(json.dumps({"mcpServers": {"srv": {"command": "x"}}}), encoding="utf-8")
     monkeypatch.setattr(mcp_mod, "_GLOBAL_MCP_JSON", glob)

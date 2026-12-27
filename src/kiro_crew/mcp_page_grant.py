@@ -1,50 +1,56 @@
-"""Which agent-spec mount an MCP page row stands for, and dropping a server's grant.
+"""When an MCP page switch may write a server's whole-server grant, and dropping one.
 
 The MCP page's enable paths (``dashboard.handlers.mcp_agent_sync``) grant a server
-under the alias its row's name maps to. These helpers keep that grant on the server
-the row means: a row that maps to no one mount gets none.
+under the alias its row's name maps to. A grant is written only onto the entry the
+same enable copies in from the row's own config key; anything else is mounted
+without one, so its tools ask until the next rebuild decides.
 """
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
-from kiro_crew.mcp_provenance import COPIED_KEY, SOURCE_KEY
 from kiro_crew.mcp_utils import mcp_server_alias, without_mcp_refs
+from kiro_crew.user_json import loads_user_jsonc
+
+
+def read_store_servers(path: Path) -> dict | None:
+    """The store's ``mcpServers``: ``{}`` when the file is absent, ``None`` when unreadable."""
+    try:
+        data = loads_user_jsonc(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    servers = data.get("mcpServers", {}) if isinstance(data, dict) else None
+    return servers if isinstance(servers, dict) else None
 
 
 def row_maps_to_one_mount(name: str, mounts: Any, *scopes: Any) -> bool:
-    """Whether the mount under row *name*'s alias is provably that row's own server.
+    """Whether enabling row *name* copies its own entry in, so the grant lands on it.
 
-    Yes only when exactly one key of the row's config files (*scopes*) maps to the
-    alias, no ``<n>``-suffixed sibling shares the alias family in the agent spec's
-    *mounts* (how the rebuild mounts the second of two servers that share a name),
-    and the mount is absent (the enable path copies the row's entry in) or a copy of
-    a config file's entry (:data:`~kiro_crew.mcp_provenance.COPIED_KEY`) that no app
-    stamped. An app's, the edition's, a built-in or a hand-written entry is none of
-    those. A row answered no is mounted without a grant, so its tools ask.
+    Yes only when every config file in *scopes* was read (``None`` is a failed read),
+    exactly one key of them maps to the alias and every file holding it holds the
+    same entry, no other config key or mount of the agent spec's *mounts* shares a
+    ``<base>-<n>`` family with the alias (either way round), and *mounts* holds no entry under the alias at
+    all (not even ``null``), so this enable is the one that writes it.
     """
     from kiro_crew.agent import _is_alias_family  # the materialization's facade
 
     alias = mcp_server_alias(name)
-    keys = {
-        key
-        for scope in scopes
-        if isinstance(scope, dict)
-        for key in scope
-        if isinstance(key, str) and mcp_server_alias(key) == alias
-    }
-    if len(keys) != 1:
+    if any(scope is None for scope in scopes) or not isinstance(mounts, dict):
         return False
-    mounts = mounts if isinstance(mounts, dict) else {}
-    family = (k for k in mounts if k != alias)
-    if any(_is_alias_family(k, alias) or _is_alias_family(alias, k) for k in family):
+    if alias in mounts:
         return False
-    mounted = mounts.get(alias)
-    if mounted is None:
-        return True
-    return (
-        isinstance(mounted, dict) and mounted.get(COPIED_KEY) is True and SOURCE_KEY not in mounted
+    named = [(k, v) for scope in scopes if isinstance(scope, dict) for k, v in scope.items()]
+    own = [(k, v) for k, v in named if isinstance(k, str) and mcp_server_alias(k) == alias]
+    if len({k for k, _ in own}) != 1 or any(v != own[0][1] for _, v in own):
+        return False
+    others = {mcp_server_alias(k) for k, _ in named if isinstance(k, str)} | set(mounts)
+    return not any(
+        o != alias and (_is_alias_family(o, alias) or _is_alias_family(alias, o)) for o in others
     )
 
 
