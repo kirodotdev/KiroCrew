@@ -1,7 +1,7 @@
 "use strict";
 
 // While the gateway reports its `localhost` port shared with another process
-// (setSharedPortCheck in mochi-session-token.js), no Node poller of the shell
+// (setSharedPortCheck in gateway-session-token.js), no Node poller of the shell
 // sends a credential there, including a link token it cached earlier: the
 // update lane, the Crew Companion and app windows each ask before they attach.
 const { test, afterEach } = require("node:test");
@@ -9,7 +9,7 @@ const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const { setSharedPortCheck } = require("../mochi-session-token");
+const { setSharedPortCheck } = require("../gateway-session-token");
 const { createGatewayArm } = require("../runtime/update/gateway-arm");
 
 const STATUS = { update_armed_version: null, update_armed_at: null };

@@ -280,6 +280,13 @@ async def _put_elicitation(
     # After registering, so the slots snapshot already reads pending_approval.
     state.push_slots_update()
     window = min(state.approval_timeout_for(slot), tool_approval_timeout_secs())
+    # Imported here: this body runs on the chat runner module's globals.
+    from kiro_crew.dashboard import crew_api_question_index as question_index
+
+    if window > 0 and "resolved" not in meta:
+        question_index.elicitation_opened(
+            state, slot, fut, request_id, meta, question_index.clock() + window
+        )
     action = ELICITATION_CANCEL
     answer: dict | None = None
     # The exit path, tracked where it happens: ``wait_for`` CANCELS the future on
@@ -325,6 +332,7 @@ async def _put_elicitation(
             # MCP's ``cancel`` (dismissed without a choice), the answer every
             # other turn boundary sends, never a ``decline``.
             action, answer = ELICITATION_CANCEL, None
+        question_index.elicitation_wait_ended(state, fut, reason)
         if answer:
             # Someone's typed answer now reaches the turn, so a linked turn a
             # shared Slack user opened answers to the owner alone from here on.

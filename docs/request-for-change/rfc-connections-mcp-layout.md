@@ -24,7 +24,7 @@ superseded-by: []
   checked at `8f6fe6dbfe` (main).
 - Author: iamwhatever
 - Amended 2026-11-12 (owner decision): MCP Servers is a Customize tab beside Skills (`/capabilities?tab=mcp-servers`), not its own rail row. `/mcp` redirects there and keeps `?view=`. §4 below is superseded on placement only; the page content (§5) is unchanged.
-- Amended 2026-12-26 (maintainer decision, [#59280](https://github.com/kirodotdev/KiroCrew/issues/59280#issuecomment-8090943396)): §7 moves both pages under one Settings tab and changes how a server is added. It supersedes §2.4 and §2.5 where they differ. Not built yet; the code comes in follow-up pull requests linked from the issue.
+- Amended 2026-12-26 (maintainer decision, [#59280](https://github.com/kirodotdev/KiroCrew/issues/59280#issuecomment-8090943396)): §7 moves both pages under one Settings tab and changes how a server is added. It supersedes §2.2, §2.4 and §2.5 where they differ. Not built yet; the code comes in follow-up pull requests linked from the issue.
 
 ## 1. Today
 
@@ -277,6 +277,15 @@ and decided this on 2026-12-26
    one action that helps.
 9. **GitHub.** The GitHub connection takes an access token. The way with an own
    OAuth app stays.
+10. **Connections cards.** A card that is not connected has one button, Connect.
+    When the provider needs something first, Connect opens a dialog with numbered
+    steps: what to create there, what to copy, where to paste it. A connected card
+    has Manage, plus Sign in when that is what it needs. Manage opens the details in
+    a panel beside the cards, and in their place on a narrow screen. Disconnect is in
+    the card's menu and in the details, in every state. The cards form two groups,
+    Your connections and Available. This replaces the inline expand of §2.2, whose
+    form shows every field at once and does not say what to do first
+    ([decision](https://github.com/kirodotdev/KiroCrew/issues/59280#issuecomment-8107407148)).
 
 The redirects of §2.6 keep working. Their targets become the two pages of the
 Settings tab for Connections, and the Customize tab for MCP Servers.

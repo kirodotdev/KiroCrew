@@ -16,7 +16,7 @@
 const { ipcMain } = require("electron");
 const http = require("http");
 const { hostOwnsAppWindows } = require("../app-window-host-rules");
-const { sessionCookieHeader, sessionPortShared } = require("../mochi-session-token");
+const { sessionCookieHeader, sessionPortShared } = require("../gateway-session-token");
 const { linkTokenIsStale } = require("../link-token-age");
 const { createIdleTicks } = require("../idle-ticks");
 const {

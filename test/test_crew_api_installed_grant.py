@@ -975,7 +975,7 @@ class TestARealUpdate:
                 raise OSError("disk full")
             real_set(name, disabled)
 
-        def not_in_time(name):
+        def not_in_time(name, **_):
             if fault == "the file reads off":
                 path = app_dir(name) / "installed.json"
                 record = json.loads(path.read_text(encoding="utf-8"))
@@ -1023,7 +1023,8 @@ class TestARealUpdate:
         with self._record_held(store, monkeypatch):
             nothing_new = approve("bots:chat")  # not declared, so not saved
             refused = approve(both[1])
-        assert not nothing_new.ok and "approved" not in nothing_new.error
+        # Nothing was saved, so there is nothing for the grant and no lock to wait for.
+        assert nothing_new.ok
         assert not refused.ok
         assert "you approved are saved. They may not all be in effect yet." in refused.error
         assert "Turn the app off and on again in a moment." in refused.error

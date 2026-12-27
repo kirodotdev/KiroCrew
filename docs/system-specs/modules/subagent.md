@@ -6023,7 +6023,7 @@ streamed a fragment first (which is what a long run usually has done), therefore
 carry the run's progress (`turns`, `last_tool`) and the
 resume handle (`spawn_continue(conversation="<owner>", task=...)`, where the owner is
 the `conversation_key`'s subagent id when the run was itself minted by `spawn_continue`,
-else the run's own id — one session-map key per sid) — `orphan_resume_hint` — but ONLY when the conversation is resumable by the one rule
+else the run's own id — one session-map key per sid; an owner holding a quote, backtick, backslash, space or control is not quoted, and the run's own id is, `_QUOTABLE_OWNER`; a backtick in `last_tool` is written as U+02CB so the command cannot close its code span) — `orphan_resume_hint` — but ONLY when the conversation is resumable by the one rule
 `SessionMap.get` applies before it hands a sid out, `session_map.session_files_resumable`
 (for kiro-cli the `.json` present and the `.jsonl` holding at least
 `_RESUMABLE_JSONL_MIN_BYTES`; for any other backend `session/load` decides, so the

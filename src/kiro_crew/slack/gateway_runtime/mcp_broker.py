@@ -775,6 +775,12 @@ def _mark_mcp_broker_ready(
         self._mcp_resource_subscription_task = subscription_task
         self._background_tasks.add(subscription_task)
         subscription_task.add_done_callback(self._background_tasks.discard)
+    # Read leniently: a section built by hand (an older caller, a test double) has none.
+    if getattr(getattr(cfg_gw, "event_subscriptions", None), "enabled", False) is True:
+        from kiro_crew.dashboard.mcp_event_holding import hold_mcp_events
+
+        # Held as long as the broker: its holders run on this daemon.
+        hold_mcp_events(self, manager, stubs)
     # App installs and enables write agent specs after this rewrite; this is
     # how they reach the overlay without a restart. The hook lives exactly as
     # long as the broker: ``_stop_mcp_broker`` clears it.
@@ -980,6 +986,13 @@ async def _stop_mcp_broker(self: GatewayOrchestrator) -> None:
     from kiro_crew.mcp_gateway.overlay_refresh import set_overlay_refresher
 
     set_overlay_refresher(None)
+    event_task = getattr(self, "_mcp_event_subscription_task", None)
+    self._mcp_event_subscription_task = None
+    if event_task is not None and not event_task.done():
+        # Its holders close in the task's own finally, before the daemon goes.
+        event_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await event_task
     subscription_task = getattr(self, "_mcp_resource_subscription_task", None)
     self._mcp_resource_subscription_task = None
     if subscription_task is not None:

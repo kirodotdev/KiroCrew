@@ -611,6 +611,47 @@ class _SendMessageOutcome:
     steer_dropped: bool = False
 
 
+async def _drop_foreign_caller_session(request: web.Request, body: dict) -> None:
+    """Drop an internal caller's ``caller_session`` that is not the session it is.
+
+    The body's ``caller_session`` picks the origin chat and the owner Slack DM, so it
+    must name the caller: the attested ``X-Session-Key``, else the bare header (the
+    ``unattested_session_keys`` setting rules on that one), ``cron:`` keys compared
+    by job id. ``ctx.notify`` and the ``send_message`` tool send the same key in
+    both. Any other value is dropped, so the send goes to the notification, and
+    audited; nothing is refused.
+    """
+    caller = body.get("caller_session")
+    if not caller or request.get("internal_auth") is not True or request.get("app"):
+        return
+    from kiro_crew.cron import cron_owner_matches
+
+    claimed = await asyncio.to_thread(attributable_session_key, request)
+    claimed = claimed or request.headers.get("X-Session-Key", "")
+    if isinstance(caller, str) and claimed and cron_owner_matches(caller, claimed):
+        return
+    body["caller_session"] = ""
+
+    def row() -> None:
+        _sel().log_tool_invocation(
+            session_key=claimed or "api",
+            source="api",
+            tool_name="send_message",
+            outcome="denied",
+            downstream_service="session",
+            resources="caller_session",
+            error="caller_session_not_caller",
+        )
+
+    from kiro_crew.sel import sel_is_warm
+
+    # A warm log only enqueues; a cold one starts on a worker, off the event loop.
+    if sel_is_warm():
+        row()
+    else:
+        await asyncio.to_thread(row)
+
+
 async def _read_send_message(
     request: web.Request, state: "DashboardState"
 ) -> web.Response | _SendMessageBody:
@@ -706,6 +747,7 @@ async def _read_send_message(
                 },
                 status=403,
             )
+    await _drop_foreign_caller_session(request, body)
     # A local grant's session reaches the owner's notification and nothing else, so
     # a send naming any other destination is refused here, before any leg below can
     # deliver it. A cron-shaped ``caller_session`` names one too: it routes a bare
@@ -783,7 +825,13 @@ async def _read_send_message(
         # on ``_STRICT_INTERNAL_API_PATHS`` today (no browser reaches it), so the
         # gate also guards a future reclassification. Absent (a direct operator
         # send naming no session) degrades to the host sentinel inside the leg.
-        addressed_caller = body.get("caller_session", "") if request.get("internal_auth") else ""
+        # A ``caller_session`` that did not name the caller was dropped above; the
+        # caller's own header then names the profile vetted, never the host's.
+        addressed_caller = (
+            (body.get("caller_session", "") or request.headers.get("X-Session-Key", ""))
+            if request.get("internal_auth")
+            else ""
+        )
         # Off the attested token or the calling session's owner, never the body,
         # so it is not gated on ``internal_auth`` like the key above.
         request_app = effective_request_app(state, request)
@@ -1105,6 +1153,20 @@ async def _deliver_send_message_fallback(
         # copy is re-scanned in its own settled form before it is stored.
         # The legs below still send the already-scanned original bytes.
         bell_text, _ = redact_for_display(bell_text, _redact_all)
+    # The sender's messaging grant, asked once for whichever egress leg below
+    # would run (the route lets at most one of them take a send). A refusal sends
+    # on none of them, and answers 403 like a refused channel DM. It is asked
+    # before the bell: a refused send writes no bell entry either.
+    if channel_target or channel_type or (send_to_slack and state.slack_client):
+        app_refusal = await _vet_sender_messaging(
+            state,
+            request_app,
+            attribution_session or (caller_session if is_cron_caller else declared_session),
+        )
+        if app_refusal:
+            outcome.channel_code = "channel_not_permitted"
+            outcome.channel_detail = app_refusal
+            return
     note = state.notify(
         "agent",
         title,
@@ -1122,19 +1184,6 @@ async def _deliver_send_message_fallback(
     source_line = _proactive_source_line(
         state, caller_session, declared_session, is_cron_caller=is_cron_caller
     )
-    # The sender's messaging grant, asked once for whichever egress leg below
-    # would run (the route lets at most one of them take a send). A refusal sends
-    # on none of them, and answers 403 like a refused channel DM.
-    if channel_target or channel_type or (send_to_slack and state.slack_client):
-        app_refusal = await _vet_sender_messaging(
-            state,
-            request_app,
-            attribution_session or (caller_session if is_cron_caller else declared_session),
-        )
-        if app_refusal:
-            outcome.channel_code = "channel_not_permitted"
-            outcome.channel_detail = app_refusal
-            return
     markdown = body.get("format") == "markdown"
     if channel_target:
         outcome.sent_channel, outcome.channel_code, outcome.channel_detail = (
