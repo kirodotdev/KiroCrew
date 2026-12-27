@@ -309,6 +309,7 @@ _APPEND_CLASSIFICATIONS = {
         ("parts.append", "_followup_block", 1),
         ("parts.append", "_markers._neutralize_context_payload(ch_ctx)", 1),
         ("parts.append", "_mcp_block", 1),
+        ("parts.append", "_no_item_note", 1),
         ("parts.append", "_pinned", 1),
         ("parts.append", "_prefs", 1),
         ("parts.append", "_rules_block", 1),
