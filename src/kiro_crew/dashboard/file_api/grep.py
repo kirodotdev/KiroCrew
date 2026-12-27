@@ -532,10 +532,14 @@ def _grep_python(root: str, query: str, deadline: float) -> tuple[list[dict], bo
         dirs_visited += 1
         if dirs_visited > _GREP_MAX_DIRS_VISITED:
             return out, True
+        # `os.walk` does not enter a symlinked folder but does enter a Windows
+        # junction, which can lead out of the root the caller named.
         dirnames[:] = [
             d
             for d in dirnames
-            if d not in _WALK_SKIP_DIRS and not _grep_fenced(os.path.join(dirpath, d))
+            if d not in _WALK_SKIP_DIRS
+            and not _grep_fenced(os.path.join(dirpath, d))
+            and not platform_compat.is_link_or_junction(os.path.join(dirpath, d))
         ]
         for name in sorted(filenames):
             if len(out) >= _GREP_MAX_RESULTS:
@@ -691,10 +695,14 @@ def _grep_docs(root: str, query: str, deadline: float, taken: int) -> tuple[list
         dirs_visited += 1
         if dirs_visited > _GREP_MAX_DIRS_VISITED:
             return out, skipped, True
+        # `os.walk` does not enter a symlinked folder but does enter a Windows
+        # junction, which can lead out of the root the caller named.
         dirnames[:] = [
             d
             for d in dirnames
-            if d not in _WALK_SKIP_DIRS and not _grep_fenced(os.path.join(dirpath, d))
+            if d not in _WALK_SKIP_DIRS
+            and not _grep_fenced(os.path.join(dirpath, d))
+            and not platform_compat.is_link_or_junction(os.path.join(dirpath, d))
         ]
         for name in sorted(filenames):
             ext = os.path.splitext(name)[1].lower()
