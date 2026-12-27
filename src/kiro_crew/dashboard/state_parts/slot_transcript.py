@@ -314,6 +314,10 @@ def init_transcript_fields(self: _ChatSlot) -> None:
     # the next save can append its new rows instead of rewriting the file.
     # None: the next save rewrites.
     self._append_basis = None
+    from kiro_crew.dashboard.late_results import SlotResults  # circular: reads through state
+
+    # The saved tool rows whose calls had not ended, and what the file still lacks of them.
+    self._late_results = SlotResults()
     # Hashes of kept foreign lines already logged, so a re-scan stays quiet.
     self._foreign_reported = frozenset()
     # Set by rewind/regenerate after they TRUNCATE the window. While set,
@@ -627,8 +631,10 @@ def append(
 
 def _fold_head(self: _ChatSlot, excess: int) -> None:
     """Drop the oldest *excess* window rows, crediting the saved ones to the frozen prefix."""
-    from kiro_crew.dashboard import deferred_approvals  # circular: reads through state
+    # circular: both read through state
+    from kiro_crew.dashboard import deferred_approvals, late_results
 
+    late_results.note_folded(self, self.messages[:excess])
     if deferred_approvals.first_open_row(self, excess) < excess:
         # What the card asks and which mode may answer it are read off its row, so the card
         # goes with the row.

@@ -218,6 +218,7 @@ binds from them. New work goes to the owner of its responsibility:
 | `history_files.py` | transcript stems and their Slack aliases (`transcript_stem(s)`, `transcript_lock_stems`, `_safe_key`), the sessions and archive directories, the durable archive write (`_archive_lines`) and its retention sweep (`_cleanup_old_archives`), the file stamps (`_safe_mtime`, `_cache_identity`, `_restore_mtime`) |
 | `history_schema.py` | which metadata keys a rebuilding writer owns (`SLOT_OWNED_META_KEYS`, `ROWS_ONLY_*`, `carry_unowned_metadata`), row provenance (`carry_provenance`), `HUMAN_TURN_META_KEY`, `mint_row_mid`, and the spelling and order of transcript timestamps (`transcript_sort_key`, `metadata_now_iso`, `monotonic_transcript_ts`, `latest_transcript_ts`) |
 | `history_turn_state.py` | the small file beside a transcript for what changes on every turn (`overlay` reads it, `record` writes it, `forget` removes it), the comparison of two first lines without those times (`same_line`) and whether a recorded turn was still running (`anchor_holds`) |
+| `history_late_results.py` | a tool call's result saved on a later row (`meta.crew_tool.late`): how a row carries it (`carrying`), and how a reader of whole rows puts it back (`merged`, `completed`, `newest_first`, `oldest_first`) |
 | `history_offload.py` | the on-loop persistence discipline (`OnLoopPersistError`, `allow_on_loop_persist`, `on_loop_persist_strict`) and the off-loop writers (`append_off_loop`, `append_if_absent_off_loop`, `append_rows_if_absent_off_loop`, `update_metadata_off_loop`) |
 | `history_locks.py` | the transcript lock: `_locked`, `locked_stems`, `atomic_appends`, the per-stem reentrant lock and cross-process `flock` (`_locked_stem`, `_try_acquire_named_sidecar`, `HistoryLockTimeout`, the acquire bounds), the one-attempt mode `lock_no_wait` and its `HistoryLockBusy`, the holder an acquire timeout names on Linux (the pid and process name `/proc/locks` gives for the sidecar's `flock`; the sidecar itself stays empty), the one warning a hold past `_LONG_HOLD_LOG_S` (2 s) logs with its caller (the two nearest frames outside the lock and `contextlib`, where a run of derivation-seam frames counts as its outermost one, so a deriving reader is named beside the seam entry it called), the deferred release and its proof-of-hold witness, and the delete-in-flight marks |
 | `history_index_hold.py` | building a transcript's index rows without its lock: `files_state` (the live file's and every archive segment's stat), `write_unless_moved` (run the write under `_locked` only if the files are still the ones read; otherwise write nothing and let the next pass read again) and `index_session` (read, derive with `history_index.prepare_row` and drop the old keyword row with `drop(erase=False)`, which skips the WAL truncate an erasure needs, all without the lock; insert the new row under it); `read_hold` keeps the read under the lock on Windows, where an open reader makes a delete or rotation fail; `chunk_session` reads and cuts without the lock and writes through `write_unless_moved` too. On an 80 MB chat the keyword write holds the lock a few seconds (the FTS insert of the whole document) and the chunk write about 1 s |
@@ -2314,7 +2315,30 @@ no longer destroy older turns.
   text: the save reads the line from the file. Such a write may be put in place
   unsynced, so a save that has no new row to append still syncs the file. A line write that
   rebuilds the file from text, or under the lock because the file changed while the
-  write was staged, is not noted. Every other save **re-serializes it in full**.
+  write was staged, is not noted. A tool row saved while its call still ran, and a
+  reply saved before its last word, can gain the rest later without a whole rewrite
+  (`dashboard/late_results.py`). The save puts what the row gained on the next new row,
+  as `meta.crew_tool.late`, and appends; `history_late_results.py` puts it back on its
+  own row, the nearest one before it that lacks it, for every reader that shows or searches
+  the whole row. An app's copy of a transcript has each result on its own row (`file_copy`).
+  One gate, `history_late_results.fitted`, says which result may be written this way, and
+  every reader in the gateway asks it before it puts one back: the row's id is at most 64 letters, digits,
+  `-` or `_` (the gateway makes them itself, `m-` and 16 hex digits, whatever id the engine
+  gives the call), and the row with its result is within the record limit. What does not pass
+  is written with the whole file, and no reader puts it back. An id that two rows of the
+  window have is written whole too. A result too big for one appended line makes the save
+  write the whole file as well. A fork takes from memory what a row gained since the last save. The guard that rules out sensitive
+  sessions also reads the titles a row carries. With no new row the periodic
+  flush of a running turn waits for one, longer the bigger the file and about a minute at 50 MB, then
+  writes the file whole. A close, a fork, a stop and the end of a turn do not wait, and
+  every whole write moves each result to its own row if it writes that row itself. A row
+  it copies unchanged (the frozen prefix) keeps its result on a later row, or gets it when no
+  later row has room. A result is on a later row only while its own row is in the live file:
+  a rotation moves each result to its own row before it cuts the file (`settled`), so the
+  archive is read as it is, and for a row that was archived before its result was saved
+  nothing is written. An earlier release shows such a tool row without its result, and such a reply
+  without its last word.
+  Every other save **re-serializes the window in full**.
   Re-serializing the whole window is what makes in-place edits (stop-event resolution `stopping→stopped`,
   file-change chips, mcp_oauth banner completion) and any reordering done by
   `_flush_segment` (which moves a trailing `stop_event` to land AFTER the
