@@ -95,6 +95,8 @@ def _unsuffixed_whole_views(lower: str) -> list[str]:
 _ENV_REF_RE = re.compile(
     r"\$\{env:([a-z_][a-z0-9_]*)\}|\$env:([a-z_][a-z0-9_]*)|%([a-z_][a-z0-9_]*)%"
 )
+# After ``$env:X``: a plain ``=`` (not ``==``) makes it the target of an assignment.
+_ASSIGNED_RE = re.compile(r"[ \t]*=(?!=)")
 # The ``env:`` drive with nothing after it lists every variable, as ``env`` does.
 _ENV_DRIVE_LIST_RE = re.compile(r"(?<![\w$:-])env:(?=[\s|;&)\"']|\Z)")
 # ``env:PATH`` reads one named variable: not a dump, so its ``env`` is not a dump word.
@@ -189,8 +191,10 @@ def env_read_view(lower: str) -> str:
     """*lower*, already lowercase, with Windows environment reads spelt as POSIX ones.
 
     PowerShell reads a variable as ``$env:NAME`` or ``${env:NAME}`` and cmd as ``%NAME%``;
-    each is read as ``$NAME``, so a row written for ``echo $AWS_SECRET…`` judges
-    ``echo $env:AWS_SECRET…`` the same. ``Get-ChildItem Env:`` lists every variable, as
+    ``$env:NAME`` and ``%NAME%`` are read as ``$NAME`` and ``${env:NAME}`` as ``${NAME}``,
+    so a row written for ``echo $AWS_SECRET…`` judges ``echo $env:AWS_SECRET…`` the same
+    and each braced spelling as its braced POSIX twin. A ``$env:NAME = v`` assignment sets
+    the variable and stays as written. ``Get-ChildItem Env:`` lists every variable, as
     ``env`` does, and when such a lister or cmd's ``set`` is piped on, ``findstr`` /
     ``Select-String`` / ``sls`` filter as ``grep`` does, so
     ``Get-ChildItem Env: | Select-String AWS_SECRET`` and ``set | findstr AWS_SECRET`` read
@@ -218,9 +222,11 @@ def env_read_view(lower: str) -> str:
     quoted = _literal(view)
 
     def _read(m: "re.Match[str]") -> str:
-        if m.group(3) is None and quoted[m.start()]:
-            return m.group(0)  # ``'$env:X'`` is text to PowerShell
-        return "$" + (m.group(1) or m.group(2) or m.group(3))
+        if m.group(3) is None and (quoted[m.start()] or _ASSIGNED_RE.match(view, m.end())):
+            return m.group(0)  # ``'$env:X'`` is text, ``$env:X = v`` sets it: no read
+        if m.group(1):
+            return "${" + m.group(1) + "}"  # judged as POSIX ``${X}`` is
+        return "$" + (m.group(2) or m.group(3))
 
     view = _ENV_REF_RE.sub(_read, view)
     view = _ENV_DRIVE_NAMED_RE.sub("envdrive:", view)
