@@ -1230,13 +1230,16 @@ def _cap_left(cap: int, now: float) -> int:
     return max(0, cap - _rescue().saved_this_sweep(rescue_dir(), now))
 
 
-def _repositories(tree: Path) -> list[tuple[Path, bool]]:
+def _repositories(tree: Path, loose: list[Path] | None = None) -> list[tuple[Path, bool]]:
     """Every repository :func:`holds_git_repository` counts in *tree*, as ``(path, bare)``.
 
     The same walk: ``path`` holds a ``.git`` entry, or is itself a git directory (bare).
+    Into *loose* go the files the walk sees outside every checkout (not the owner
+    marker or kiro-cli's log folder): git saves none of them.
     Raises ``OSError`` or ``ValueError`` when the tree cannot be listed.
     """
     found: list[tuple[Path, bool]] = []
+    files: list[Path] = []
     stack = [tree]
     while stack:
         current = stack.pop()
@@ -1250,23 +1253,35 @@ def _repositories(tree: Path) -> list[tuple[Path, bool]]:
                 if not is_dir or any(name != "objects" for name in os.listdir(path)):
                     found.append((current, False))
                 continue
-            if not is_dir:
-                continue
             top_level = current == tree
+            if not is_dir:
+                if not (top_level and entry.name == OWNER_FILENAME):
+                    files.append(path)
+                continue
+            if top_level and entry.name == KIRO_CLI_LOG_SUBDIR:
+                continue
             if _searched_venv(path, top_level=top_level) or not _regenerable(
                 path, top_level=top_level
             ):
                 stack.append(path)
+    if loose is not None:
+        checkouts = [path for path, bare in found if not bare]
+        loose.extend(f for f in files if not any(c in f.parents for c in checkouts))
     return found
 
 
 def _plan_rescue(tree: Path, cap: int, moved_from: Path | None = None) -> _RescuePlan | None:
     """Save the work of the repositories in *tree*; None (logged) when it cannot be."""
     try:
+        loose: list[Path] = []
         try:
-            repositories = _repositories(tree)
+            repositories = _repositories(tree, loose)
         except (OSError, ValueError) as exc:
             raise _rescue().RescueFailed(f"could not list it: {exc}") from exc
+        if loose:
+            raise _rescue().RescueFailed(
+                f"{len(loose)} file(s) outside every repository, such as {loose[0]}"
+            )
         try:
             return _rescue().save_work(
                 tree,

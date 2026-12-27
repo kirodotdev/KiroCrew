@@ -1546,6 +1546,40 @@ def test_a_fifo_planted_in_staging_before_publish_does_not_park_the_sweep(
     assert _entries(home) == []
 
 
+def test_a_file_outside_every_repository_keeps_the_tree_whole(home: Path, upstream: Path) -> None:
+    # git saves nothing outside a checkout, so a sibling file must not be deleted with it.
+    path = _dead_scratch()
+    _clone(upstream, path / "clone")  # clean and pushed: alone, it would be deleted
+    (path / "notes.md").write_text("only copy\n")
+
+    assert _sweep() == 0
+    [moved] = [p for p in sc.quarantine_dir().iterdir() if p.name.endswith(f"-{path.name}")]
+    assert (moved / "notes.md").read_text() == "only copy\n"
+    assert _entries(home) == []
+
+
+def test_a_link_in_the_rescue_folder_is_not_walked_for_the_cap(home: Path, tmp_path: Path) -> None:
+    root = sc.rescue_dir()
+    root.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "big").write_bytes(b"x" * 4096)
+    now = time.time()
+    stamp = time.strftime(rescue._STAMP, time.gmtime(now))
+    (root / f"{stamp}-planted").symlink_to(outside)
+
+    assert rescue.saved_this_sweep(root, now) == 0
+
+
+def test_remote_urls_are_recorded_without_credentials() -> None:
+    strip = rescue._without_credentials
+    assert strip("https://user:tok@example.com/o/r.git") == "https://example.com/o/r.git"
+    assert strip("https://example.com/o/r.git") == "https://example.com/o/r.git"
+    assert strip("ssh://git@host:22/r") == "ssh://host:22/r"
+    assert strip("git@github.com:o/r.git") == "git@github.com:o/r.git"
+    assert strip("/srv/repo.git") == "/srv/repo.git"
+
+
 def test_the_temp_root_is_gone_after_a_save_and_stale_saves_are_dropped(
     home: Path, upstream: Path
 ) -> None:

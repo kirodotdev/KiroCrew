@@ -50,6 +50,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import stat
 import subprocess
 import tempfile
@@ -331,7 +332,8 @@ def _kill(proc: subprocess.Popen[bytes]) -> None:
         proc.kill()
     else:
         try:
-            platform_compat.kill_process_tree(proc.pid)  # git starts pack-objects below it
+            # git starts pack-objects below it; SIGKILL also ends a stopped process.
+            platform_compat.kill_process_tree(proc.pid, getattr(signal, "SIGKILL", signal.SIGTERM))
         except OSError:
             proc.kill()
     try:
@@ -727,8 +729,10 @@ def _untracked_text(git: list[str], repo: _Repo) -> tuple[list[str], list[str]]:
         path = repo.path / name
         try:
             info = os.lstat(path)
-        except OSError:
-            continue
+        except FileNotFoundError:
+            continue  # gone since git listed it; the freshness walk sees the write
+        except OSError as exc:
+            raise RescueFailed(f"could not inspect the untracked file {path}: {exc}") from exc
         if stat.S_ISLNK(info.st_mode):
             text.append(name)
         elif stat.S_ISREG(info.st_mode):
@@ -739,6 +743,30 @@ def _untracked_text(git: list[str], repo: _Repo) -> tuple[list[str], list[str]]:
                 raise RescueFailed(f"could not read the untracked file {path}: {exc}") from exc
             (binary if b"\0" in head else text).append(name)
     return text, binary
+
+
+def _remote_urls(text) -> dict[str, str]:  # noqa: ANN001 -- _save_repo's git reader
+    """Each remote's fetch URL, with any user name and password removed.
+
+    The bundle leaves out what a remote holds; this names the repository to clone.
+    """
+    urls: dict[str, str] = {}
+    listing = text("config", "--includes", "--get-regexp", r"^remote\..*\.url$", ok=(0, 1))
+    for line in listing.splitlines():
+        key, _, url = line.partition(" ")
+        name = key[len("remote.") : -len(".url")]
+        if name and name not in urls:
+            urls[name] = _without_credentials(url)
+    return urls
+
+
+def _without_credentials(url: str) -> str:
+    """*url* with the ``user:password@`` part of a ``scheme://`` URL removed."""
+    scheme, sep, rest = url.partition("://")
+    if not sep:
+        return url  # a path or `host:path`; the part before `@` there is a login name
+    authority, slash, path = rest.partition("/")
+    return f"{scheme}://{authority.rpartition('@')[2]}{slash}{path}"
 
 
 def _save_repo(git_bin: str, repo: _Repo, index: int, writer: _Writer) -> dict[str, object]:
@@ -785,6 +813,7 @@ def _save_repo(git_bin: str, repo: _Repo, index: int, writer: _Writer) -> dict[s
         "branch": branch,
         "head": head,
         "remotes": text("remote").split() if not repo.linked else [],
+        "remote_urls": _remote_urls(text) if not repo.linked else {},
         "object_format": object_format,
     }
     if repo.linked and any(
@@ -1211,6 +1240,7 @@ def publish(plan: Plan, rescue_root: Path, name: str, now: float) -> Path | None
         fsync_dir(plan.staging)
         rename_with_retry(plan.staging, target)
         fsync_dir(rescue_root)
+        fsync_dir(rescue_root.parent)  # the first save created the rescue folder itself
     except OSError as exc:
         raise RescueFailed(f"could not move {plan.staging} to {target}: {exc}") from exc
     plan.staging = None
@@ -1226,6 +1256,8 @@ def discard(plan: Plan) -> None:
 
 def _size(path: Path) -> int:
     """Bytes of the regular files under *path* (lstat, links never followed)."""
+    if not _plain_dir(path):
+        return 0  # a link planted in the agent-writable rescue folder: not walked
     total = 0
     stack = [path]
     while stack:
