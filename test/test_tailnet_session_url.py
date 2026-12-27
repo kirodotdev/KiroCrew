@@ -249,3 +249,93 @@ class TestTheTailnetUrlCarriesTheConfiguredPort:
         out, _asked = self._run(home, monkeypatch, capsys, ours={443})
         assert "ts.net" not in out.out
         assert "Not printing a tailnet URL" in out.err
+
+
+class TestAFunnelMountIsWarnedAbout:
+    """The link is printed exactly as before, plus one warning on Funnel."""
+
+    def _run(self, home, monkeypatch, capsys, *, funnel: bool | None):
+        from kiro_crew import cli_server
+        from kiro_crew.dashboard.tailnet_serve import ServeState
+
+        _write_cfg(home, enabled=True)
+        monkeypatch.setattr(cli_server, "tailnet_origin", lambda *_: "https://box.ts.net")
+        monkeypatch.setattr(
+            cli_server.tailnet_serve,
+            "serve_state",
+            lambda _port, **_k: ServeState(True, True, "serving", port_free=False, funnel=funnel),
+        )
+        monkeypatch.setattr(cli_server, "resolve_dashboard_host", lambda **_k: "localhost")
+        monkeypatch.setattr(cli_server, "_probe_dashboard_health", lambda *_a, **_k: None)
+        cli_server._emit_session_urls(5476, SESSION)  # type: ignore[attr-defined]
+        return capsys.readouterr()
+
+    def test_funnel_keeps_the_link_and_adds_one_warning(self, home, monkeypatch, capsys):
+        from kiro_crew.dashboard.tailnet_serve import ServeState
+
+        out = self._run(home, monkeypatch, capsys, funnel=True)
+        assert f"https://box.ts.net/?token={SESSION}" in out.out
+        assert out.err.count(ServeState.FUNNEL_DETAIL) == 1
+
+    @pytest.mark.parametrize("funnel", [False, None])
+    def test_no_warning_without_funnel(self, home, monkeypatch, capsys, funnel):
+        out = self._run(home, monkeypatch, capsys, funnel=funnel)
+        assert f"https://box.ts.net/?token={SESSION}" in out.out
+        assert "Funnel" not in out.err
+
+
+class TestAFunnelMountIsWarnedAboutWhenDashboardUrlIsTheTailnetOrigin:
+    """``dashboard.url`` equal to the tailnet origin: one link, as before, plus the warning."""
+
+    _ORIGIN = "https://box.ts.net"
+
+    def _run(self, home, monkeypatch, capsys, state_call):
+        from kiro_crew import cli_server
+
+        _write_cfg(home, enabled=True, url=self._ORIGIN)
+        monkeypatch.setattr(cli_server, "tailnet_origin", lambda *_: self._ORIGIN)
+        monkeypatch.setattr(cli_server.tailnet_serve, "serve_state", state_call)
+        monkeypatch.setattr(cli_server, "resolve_dashboard_host", lambda **_k: "localhost")
+        monkeypatch.setattr(cli_server, "_probe_dashboard_health", lambda *_a, **_k: None)
+        cli_server._emit_session_urls(5476, SESSION)  # type: ignore[attr-defined]
+        return capsys.readouterr()
+
+    @staticmethod
+    def _state(funnel: bool | None, published: bool | None = True):
+        from kiro_crew.dashboard.tailnet_serve import ServeState
+
+        return lambda _port, **_k: ServeState(published, True, "x", funnel=funnel)
+
+    def _assert_links_as_before(self, out) -> None:
+        lines = [line for line in out.out.splitlines() if line]
+        assert lines == [
+            f"http://localhost:5476?token={SESSION}",
+            f"{self._ORIGIN}/?token={SESSION}",
+        ]
+
+    def test_funnel_adds_only_the_warning(self, home, monkeypatch, capsys):
+        from kiro_crew.dashboard.tailnet_serve import ServeState
+
+        out = self._run(home, monkeypatch, capsys, self._state(True))
+        self._assert_links_as_before(out)
+        assert out.err.strip() == f"⚠  {ServeState.FUNNEL_DETAIL}"
+
+    @pytest.mark.parametrize(
+        "funnel, published", [(False, True), (None, True), (None, None), (None, False)]
+    )
+    def test_no_funnel_or_an_unknown_state_prints_as_before(
+        self, home, monkeypatch, capsys, funnel, published
+    ):
+        out = self._run(home, monkeypatch, capsys, self._state(funnel, published))
+        self._assert_links_as_before(out)
+        assert out.err == ""
+
+    def test_a_failing_state_call_prints_as_before_and_does_not_raise(
+        self, home, monkeypatch, capsys
+    ):
+        def _boom(_port, **_k):
+            raise OSError("tailscale vanished")
+
+        out = self._run(home, monkeypatch, capsys, _boom)
+        self._assert_links_as_before(out)
+        assert out.err == ""

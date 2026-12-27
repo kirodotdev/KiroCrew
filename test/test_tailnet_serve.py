@@ -1104,3 +1104,42 @@ class TestAConfiguredHttpsPort:
         assert tailnet_serve.manual_publish_command(5479, https_port=8443) == (
             "tailscale serve --bg --https=8443 http://127.0.0.1:5479"
         )
+
+
+class TestFunnelIsReported:
+    """A mount also on Funnel is reported as public, and nothing else changes."""
+
+    _HOST = "desk.tail1a2b3c.ts.net"
+
+    def _state(self, allow: object, *, target: str = f"http://127.0.0.1:{_PORT}") -> ServeState:
+        port = tailnet_serve.SERVE_HTTPS_PORT
+        doc: dict = {"Web": {f"{self._HOST}:{port}": {"Handlers": {"/": {"Proxy": target}}}}}
+        if allow is not None:
+            doc["AllowFunnel"] = allow
+        cli, run = _patch_cli(return_value=_proc(json.dumps(doc)))
+        with cli, run:
+            return tailnet_serve.serve_state(_PORT)
+
+    def test_funnel_on_our_port_keeps_published_and_says_so(self) -> None:
+        state = self._state({f"{self._HOST}:443": True})
+        assert (state.published, state.configured, state.port_free) == (True, True, False)
+        assert state.funnel is True
+        assert state.detail.endswith(ServeState.FUNNEL_DETAIL)
+
+    def test_no_funnel_map_reads_as_tailnet_only(self) -> None:
+        state = self._state(None)
+        assert (state.published, state.funnel) == (True, False)
+        assert state.detail == "Serve is proxying 443/ to the dashboard on port 5476."
+
+    def test_funnel_on_another_port_is_not_ours(self) -> None:
+        state = self._state({f"{self._HOST}:8443": True, f"{self._HOST}:443": False})
+        assert (state.published, state.funnel) == (True, False)
+
+    def test_an_unreadable_funnel_map_is_unknown(self) -> None:
+        state = self._state(["not", "a", "map"])
+        assert (state.published, state.funnel) == (True, None)
+        assert ServeState.FUNNEL_DETAIL not in state.detail
+
+    def test_funnel_is_not_read_for_a_foreign_handler(self) -> None:
+        state = self._state({f"{self._HOST}:443": True}, target="http://127.0.0.1:8080")
+        assert (state.published, state.funnel) == (False, None)
