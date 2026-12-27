@@ -82,7 +82,7 @@ function clickedRoute(event: MouseEvent): string | null {
   // A blob: address has its maker's origin, so the protocol is compared too.
   if (url.origin !== window.location.origin || url.protocol !== window.location.protocol) return null
   const path = appPathname(url.pathname)
-  return OWN_VIEW_RE.test(path) ? null : path + url.search
+  return OWN_VIEW_RE.test(path) ? null : path + url.search + url.hash
 }
 
 /**
@@ -102,7 +102,9 @@ function DashboardLinks({ bridge }: { bridge: DesktopWindowBridge }): null {
     // A chat launch rides this window's own memory, so the dashboard would open without
     // the message or the new chat it asks for. One that only names a chat is whole.
     const launch = location.pathname === '/chat' ? claimChatLaunch() : undefined
-    if (!launch || (launch.slotKey && !launch.message)) bridge.openRoute(location.pathname + location.search)
+    if (!launch || (launch.slotKey && !launch.message)) {
+      bridge.openRoute(location.pathname + location.search + location.hash)
+    }
     navigate(-1)
   }, [location, pushed, bridge, navigate])
   useEffect(() => {

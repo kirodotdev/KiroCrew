@@ -743,12 +743,13 @@ test("only a window the user is acting in may bring the dashboard to a page, one
   assert.deepStrictEqual(calls.routes, ["/settings/chat/models?highlight=key%3Ax"]);
 
   // The host checks the address itself, whatever the preload let through.
-  for (const bad of [undefined, 7, { route: "/chat" }, "https://example.com/", "//example.com/settings", "/go/x", "/api/sessions"]) {
+  for (const bad of [undefined, 7, { route: "/chat" }, "https://example.com/", "//example.com/settings", "/go/x", "/api/sessions", "/settings?secretly=hunter2"]) {
     press(left);
     open(fromWindow(left), bad);
   }
   assert.strictEqual(calls.routes.length, 1);
-  assert.strictEqual(lines.filter((l) => l.includes("pets: refused a dashboard link")).length, 7);
+  assert.strictEqual(lines.filter((l) => l.includes("pets: refused a dashboard link")).length, 8);
+  assert.ok(lines.some((l) => l.endsWith("pets: refused a dashboard link: unknown parameter secretly")), "names the parameter, never its value");
 
   press(left);
   host.suspend();

@@ -41,12 +41,12 @@ function HostedApp({ entry }: { entry: ReactNode }) {
     <div data-testid="hosted-app">
       {entry}
       <button type="button" onClick={() => navigate('/chat')}>go</button>
-      <button type="button" aria-label="setting" onClick={() => navigate('/settings/chat?highlight=key%3Ax')} />
+      <button type="button" aria-label="setting" onClick={() => navigate('/settings/chat?highlight=key%3Ax#part')} />
       <button type="button" aria-label="replace" onClick={() => navigate('/settings/chat', { replace: true })} />
       <button type="button" aria-label="own view" onClick={() => navigate('/embed/chat?crew=a&key=b')} />
       <button type="button" aria-label="open chat" onClick={() => { stage(launch.next); navigate(launch.to) }} />
       <a href="/settings/security/redaction">plain</a>
-      <a href="/artifacts/my-page?tab=a" target="_blank" rel="noreferrer"><b>blank</b></a>
+      <a href="/artifacts/my-page?tab=a#part" target="_blank" rel="noreferrer"><b>blank</b></a>
       <a href="/chat" onClick={e => e.preventDefault()}>handled</a>
       <a href="/api/file" download>download</a>
       <a href="#part">fragment</a>
@@ -267,7 +267,7 @@ describe('DesktopWindowRoot', () => {
       await waitFor(() => expect(openRoute).toHaveBeenCalledTimes(times))
       await waitFor(() => expect(getByTestId('at').dataset.at).toBe(PATH))
     }
-    expect(openRoute.mock.calls).toEqual([['/settings/chat?highlight=key%3Ax'], ['/settings/chat?highlight=key%3Ax']])
+    expect(openRoute.mock.calls).toEqual([['/settings/chat?highlight=key%3Ax#part'], ['/settings/chat?highlight=key%3Ax#part']])
     expect(window.location.pathname).toBe(PATH)
   })
 
@@ -288,7 +288,7 @@ describe('DesktopWindowRoot', () => {
     const prevented = keepLinksHere()
     fireEvent.click(plain)
     fireEvent.click(getByText('blank'))
-    expect(openRoute.mock.calls).toEqual([['/settings/security/redaction'], ['/artifacts/my-page?tab=a']])
+    expect(openRoute.mock.calls).toEqual([['/settings/security/redaction'], ['/artifacts/my-page?tab=a#part']])
     expect(prevented).toEqual([true, true])
     fireEvent.click(plain, { ctrlKey: true })
     fireEvent.click(plain, { metaKey: true })

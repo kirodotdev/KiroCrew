@@ -1477,8 +1477,8 @@ function createAppWindowHost(deps) {
         log(`app-window-host: ${rec.app}: a dashboard link of a window another crew serves was not opened`);
         return;
       }
-      const route = appWindowRoute(raw, backendUrl);
-      if (!route) log(`app-window-host: ${rec.app}: refused a dashboard link`);
+      const { route, refused } = appWindowRoute(raw, backendUrl);
+      if (!route) log(`app-window-host: ${rec.app}: refused a dashboard link: ${refused}`);
       else if (!deps.openDashboardRoute(route)) log(`app-window-host: ${rec.app}: no dashboard window could take a link`);
     },
     [CHANNELS.revealFile]: (event, filePath) => {

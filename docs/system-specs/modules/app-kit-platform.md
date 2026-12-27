@@ -12519,13 +12519,15 @@ in this window's memory, so the dashboard would open without it. The host opens 
 `dashboard-session.js` `openDashboardRoute`, the desktop agent's own open: the window that
 shows this gateway comes forward and takes the route, and nothing moves when none can.
 `app-window-route.js` decides what is taken, again in the shell: a path on the gateway's
-origin (`isDashboardRoute`: one leading `/`, no scheme, host, backslash, fragment or control
-character, 512 characters at most) that is one of the listed addresses, with only the query
-parameters listed for it. An address is refused when it picks an act itself
-(`/projects?applied=<id>&autoRun=true` runs a plan, `/chat?crew=` connects a crew), creates
-something (`/chat?new=1`, `/members`) or runs another app's code (`/apps/<name>`). What an
-ordinary visit of a page does is no reason to refuse it, since the same press in the main
-window does it too. Any other address is refused and logged, any other parameter left out. A window a crew serves
+origin (`isDashboardRoute`: one leading `/`, no scheme, host, backslash or control
+character, 512 characters at most) that is one of the listed addresses, with the query
+parameters listed for it and at most one plain fragment (`[A-Za-z0-9_-]`). An address is
+refused when it picks an act itself, creates something (`/chat?new=1`, `/members`) or runs
+another app's code (`/apps/<name>`). What an ordinary visit of a page does is no reason to
+refuse it, since the same press in the main window does it too. A short list of parameters
+that act or fill in a form (`autoRun`, `prefill`, `setup`) is left out and the page opens
+without them. Any other parameter refuses the address, and the log names it without its
+value, so a new link needs its row. A window a crew serves
 (`gatewayChoice`) opens nothing and logs it: its links mean that crew's settings and
 sessions, and this computer's page of the same address is another one. The call is for
 `DesktopWindowRoot` and grants an app nothing its SDK `navigate()` does not ask for, so it is
