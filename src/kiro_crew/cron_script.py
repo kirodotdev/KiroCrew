@@ -1581,6 +1581,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _refused_argument,
         _scan_reason,
         _scanned_tool_args,
+        empty_dashboard_read,
         logger,
         require_bool_muted,
     )

@@ -64,6 +64,9 @@ class RouteAccess:
 #   Shared Crew teammate is refused.
 ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/automations"): RouteAccess("automations.read", UNSTABLE),
+    # A script cron bound to a Bot, checked by the handler itself
+    # (handlers/agent_panel_read_door.py): reads that Bot's applied Dashboard page.
+    ("GET", "/api/agent-panel/dashboard/read"): RouteAccess("agent_panel.dashboard.read", UNSTABLE),
     # Any program holding a webhook connection's token, checked by the handler itself
     # (handlers/webhook_connections.py). Outside callers build on it.
     ("POST", "/api/hooks/send"): RouteAccess("hooks.send", PREVIEW),
