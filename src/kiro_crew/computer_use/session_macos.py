@@ -56,8 +56,8 @@ from typing import TYPE_CHECKING
 
 from kiro_crew.computer_use import macos_ffi
 
-# ``LockCheck`` is a mixin: a backend to the type checker, so ``self.session_refusal``
-# resolves, and a plain class at run time, so this module imports no driver code.
+# ``LockCheck`` is a mixin: a backend to the type checker, so its calls on ``self``
+# resolve, and a plain class at run time, so this module imports no driver code.
 if TYPE_CHECKING:
     from kiro_crew.computer_use.backend import ComputerUseBackend as _Backend
 else:
@@ -218,10 +218,10 @@ def take_lock_notice() -> bool:
 
 
 class LockCheck(_Backend):
-    """``MacOSBackend``'s answer for a call: its session refusal, then the lock refusal."""
+    """``MacOSBackend``'s answer for a tool: its answer for a call, then the lock refusal."""
 
-    def session_refusal_for_call(self, tool_name: str = "") -> "str | None":
-        refusal = self.session_refusal()
+    def session_refusal_for_tool(self, tool_name: str) -> "str | None":
+        refusal = self.session_refusal_for_call()
         return refusal if refusal is not None else lock_refusal(tool_name)
 
 

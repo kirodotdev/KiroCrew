@@ -275,15 +275,16 @@ class ComputerUseService:
     ) -> "str | None":
         """:meth:`session_refusal` for the tool call about to run; only dispatch asks it.
 
-        The same offer first, then the backend's answer for a call
-        (``backend.session_refusal_for_call``), which may start the private desktop.
+        The same offer first, then the backend's answer for *tool_name*
+        (``backend.session_refusal_for_tool``, by default its ``session_refusal_for_call``),
+        which may start the private desktop.
         """
         from kiro_crew.computer_use import private_desktop
 
         offer = private_desktop.offer_refusal(state, self.backend)
         if offer is not None:
             return offer
-        return self.backend.session_refusal_for_call(tool_name)
+        return self.backend.session_refusal_for_tool(tool_name)
 
     def point_click_roles(self) -> frozenset[str]:
         """The roles the backend lets a coordinate ``auto`` click press by element."""

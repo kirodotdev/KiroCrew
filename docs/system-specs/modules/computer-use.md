@@ -370,11 +370,13 @@ returns the same typed refusal, so a new unsupported platform is ~10 lines and
 cannot accidentally implement half a driver (the fallback `select_default_backend` returns for an unknown OS or a driver that failed to import).
 `session_refusal()` is the desktop-session check, a read: a concrete method whose
 default answers `None`, that never starts or changes anything, so a caller that only
-observes, such as the live view, asks it. `session_refusal_for_call(tool_name)` is the same
+observes, such as the live view, asks it. `session_refusal_for_call()` is the same
 check for the tool call about to run, and the only one the chokepoint asks, of every
 backend for every tool but `computer_end_turn`, after the keystone enable and before
-the app is resolved; its default is `session_refusal()`, and only the macOS driver reads
-the tool name (the screen lock, in "The macOS desktop session"). Neither raises, and any other
+the app is resolved; its default is `session_refusal()`. The chokepoint asks it through
+`session_refusal_for_tool(tool_name)`, whose default calls it; only the macOS driver overrides
+that one, to read the tool name (the screen lock, in "The macOS desktop session"). None of the
+three raises, and any other
 answer than `None` is the whole refusal, returned as final model prose, so a session
 with no desktop is refused by the backend that knows it rather than by a platform test
 elsewhere. The native Windows driver answers it (see
@@ -1186,7 +1188,8 @@ order still matters:
    supplies the operator's target lists. Then `service.session_refusal_for_call(state, tool_name)`,
    for every tool but `computer_end_turn`, from that same read: the private
    desktop's offer under the native Linux driver on a gateway with no desktop session
-   it can use, else the backend's `session_refusal_for_call(tool_name)`, so a session the native Windows driver
+   it can use, else the backend's `session_refusal_for_tool(tool_name)`, by default its
+   `session_refusal_for_call()`, so a session the native Windows driver
    finds no desktop in,
    or a macOS process the window server gives no session, refuses before a window
    is listed, and the native Linux driver starts the private desktop when the key
@@ -5497,7 +5500,7 @@ an unknown read keeps today's message. The second is `live_capture_macos.live_fr
 refuses a live frame with `screen_locked`. The dispatch chokepoint makes the same read through
 `session_macos._lock_read()`, which `screen_locked()` wraps and which tells an unlocked read from
 an unknown one. It asks through
-`session_macos.LockCheck`, `MacOSBackend`'s `session_refusal_for_call(tool_name)`: after the
+`session_macos.LockCheck`, `MacOSBackend`'s `session_refusal_for_tool(tool_name)`: after the
 no-session answer, a tool in `session_macos.SCREEN_LOCK_REFUSAL_TOOLS` gets `REFUSAL_SCREEN_LOCKED`
 at step 1b while the read says locked. The set holds only tools that a locked run of every tool
 (P2 in [rfc-computer-use-locked-mac](../../request-for-change/rfc-computer-use-locked-mac.md))

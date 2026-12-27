@@ -374,7 +374,7 @@ class ComputerUseBackend(abc.ABC):
         """
         return None
 
-    def session_refusal_for_call(self, tool_name: str = "") -> "str | None":
+    def session_refusal_for_call(self) -> "str | None":
         """:meth:`session_refusal` for the tool call about to run; it may start a desktop.
 
         Only the dispatch chokepoint asks it, of every backend, for every tool but
@@ -382,12 +382,21 @@ class ComputerUseBackend(abc.ABC):
         resolved, so a refusal here comes before any window list, tree walk, capture
         or input. It must never raise. The default is :meth:`session_refusal`; the
         native Linux driver starts the private desktop here while the keystone asks for
-        it, and tells the first call after a stop that it stopped. *tool_name* is the
-        tool about to run: the macOS driver refuses a tool in its lock refusal set while
-        the screen reads locked (``session_macos.LockCheck``), a set that is empty until a
-        locked run of every tool is recorded; every other backend ignores it.
+        it, and tells the first call after a stop that it stopped.
         """
         return self.session_refusal()
+
+    def session_refusal_for_tool(self, tool_name: str) -> "str | None":
+        """:meth:`session_refusal_for_call` for *tool_name*, the tool about to run.
+
+        The dispatch chokepoint asks this one, through ``ComputerUseService``. The
+        default asks :meth:`session_refusal_for_call` and ignores the name, so a backend
+        that overrides only that hook answers as it did. The macOS driver overrides this
+        one: it refuses a tool in its lock refusal set while the screen reads locked
+        (``session_macos.LockCheck``), a set that is empty until a locked run of every
+        tool is recorded. It must never raise.
+        """
+        return self.session_refusal_for_call()
 
     def frontmost(self, app: AppRef) -> "bool | None":
         """Whether *app* is the app the user's keystrokes go to, or ``None`` when unknown.
