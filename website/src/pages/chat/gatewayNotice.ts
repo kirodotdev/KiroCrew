@@ -528,7 +528,7 @@ const LEGACY: readonly Legacy[] = [
     token: 'image_history_restarting',
   },
   {
-    re: /^⟳ This chat grew too big for one request — removing its images or compacting it, then continuing…$/u,
+    re: /^⟳ This chat got too big to send\. Removing its images or compacting it, then continuing…$/u,
     token: 'context_overflow_shrinking',
   },
   {
@@ -551,7 +551,7 @@ const LEGACY: readonly Legacy[] = [
   { re: /^ℹ\uFE0F? Content-filter retry cancelled — the turn was stopped\.$/u, token: 'filter_retry_cancelled_stopped' },
   { re: /^ℹ\uFE0F? Session reconnect cancelled — nothing was run\.$/u, token: 'session_reconnect_cancelled' },
   { re: /^ℹ\uFE0F? Image-history recovery cancelled — nothing was run\.$/u, token: 'image_recovery_cancelled' },
-  { re: /^ℹ\uFE0F? Making this chat smaller was cancelled — nothing was run\.$/u, token: 'context_overflow_cancelled' }, // emoji-ok: the gateway's oversized-chat cancel notice
+  { re: /^ℹ\uFE0F? Making this chat smaller was cancelled\. Nothing was run\.$/u, token: 'context_overflow_cancelled' }, // emoji-ok: the gateway's oversized-chat cancel notice
   { re: /^ℹ\uFE0F? Model-session recovery cancelled — nothing was run\.$/u, token: 'model_session_recovery_cancelled' },
   {
     re: /^ℹ\uFE0F? The model wrote a tool call as plain text instead of making it, so nothing was run\. If this happens again in this chat, start a new chat \(or compact this one\): the text stays in this chat's context, so a plain re-send often repeats it\.$/u,

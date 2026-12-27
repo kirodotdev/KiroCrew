@@ -178,7 +178,7 @@ class ReplayPolicy:
 SESSION_NOT_FOUND_CANCELLED_TEXT = "ℹ️ Session reconnect cancelled — nothing was run."
 IMAGE_RECOVERY_CANCELLED_TEXT = "ℹ️ Image-history recovery cancelled — nothing was run."
 THINKING_BINDING_CANCELLED_TEXT = "ℹ️ Model-session recovery cancelled — nothing was run."
-CONTEXT_OVERFLOW_CANCELLED_TEXT = "ℹ️ Making this chat smaller was cancelled — nothing was run."
+CONTEXT_OVERFLOW_CANCELLED_TEXT = "ℹ️ Making this chat smaller was cancelled. Nothing was run."
 
 #: What a no-reply continuation spent: the empty-response budget and what its episode
 #: recorded. One that never ran gives all of it back.

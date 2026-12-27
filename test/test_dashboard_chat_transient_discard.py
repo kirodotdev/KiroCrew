@@ -484,7 +484,7 @@ class TestRunChatContextOverflow:
         assert len(calls) == 2
         # After a tool ran, the request is not sent again.
         assert ("was made smaller" in calls[1]) is tool_first
-        assert any("grew too big" in t for t in self._err_texts(slot))
+        assert any("too big to send" in t for t in self._err_texts(slot))
         assert any("recovered" in t for t in self._assistant_texts(slot))
         # claude ends /compact inside that turn, so no status is waited for.
         client.wait_for_compaction.assert_awaited_once_with(timeout=0.0)

@@ -260,7 +260,7 @@ async def _overflow_recovered(turn) -> bool:
     await _persist_partial_reply(turn, "error: context overflow")
     turn.slot.append(
         "error",
-        "⟳ This chat grew too big for one request — removing its images or compacting it, then continuing…",
+        "⟳ This chat got too big to send. Removing its images or compacting it, then continuing…",
         "msg msg-err",
         meta={
             "kind": TRANSIENT_RETRY_KIND,
