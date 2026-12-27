@@ -1,4 +1,4 @@
-"""Owner action cards: what the owner reads before a yes (#58639 follow-ups)."""
+"""Owner action cards: what the owner reads before a yes."""
 
 from __future__ import annotations
 

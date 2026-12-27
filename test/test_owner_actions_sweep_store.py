@@ -53,7 +53,7 @@ def test_a_spend_and_an_uninstall_revoke_in_two_stores_never_bring_a_grant_back(
         )
         revokers.append(revoker)
         revoker.start()
-        revoked.wait(timeout=1.0)
+        revoked.wait(timeout=1.0)  # flake-ok: the fixed code must keep it blocked here
         real_save(listed)
 
     spender._save = save_after_the_other_change  # type: ignore[method-assign]

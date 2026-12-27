@@ -630,7 +630,7 @@ async def handle(
     step before the question shares it: facts still being read then are refused
     ``facts_not_in_time`` and nothing is asked, and the reading and the action of a yes no
     person gave together end by it (or :data:`MIN_ACT_SECS` after the request came, when
-    that is later). The answer is then waited for no longer than it either.
+    that is later). The answer is then waited only until then too.
     """
     end = None
     if deadline is not None:

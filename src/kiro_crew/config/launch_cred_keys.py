@@ -3,7 +3,7 @@
 The image's entrypoint (``docker/entrypoint.sh``) moves each credential a container
 launch sets into the data home's ``.env`` and names it in ``_KIROCREW_LAUNCH_CRED_KEYS``
 for that start only. It also adds the name to :data:`FILE_NAME` beside ``.env``, so a
-recreated container that no longer sets the key still knows the line is the launch's,
+recreated container that does not set the key still knows the line is the launch's,
 not one the owner saved. Kiro Crew's own ``.env`` writer (a Settings save or removal)
 takes a line over and drops its name (:func:`forget`). Names only, never a value.
 """

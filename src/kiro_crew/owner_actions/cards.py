@@ -51,7 +51,7 @@ ASKED_AGAIN = (
 )
 _ENDED_STATUSES = frozenset({"cancelled", "expired"})
 #: The code of a question whose card closed with no answer: it expired, its chat closed, or
-#: the store no longer holds it. Nobody said no.
+#: the store does not hold it. Nobody said no.
 CARD_CLOSED = "card_closed"
 CARD_CLOSED_TEXT = "The question closed before the owner answered, so nothing was done."
 

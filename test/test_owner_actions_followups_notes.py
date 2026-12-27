@@ -1,4 +1,4 @@
-"""Owner actions: a late result no tab shows, and who may answer a channel's question (#58639)."""
+"""Owner actions: a late result no tab shows, and who may answer a channel's question."""
 
 from __future__ import annotations
 
@@ -71,6 +71,7 @@ def test_only_the_owners_press_answers_a_telegram_owner_question(
 def test_only_the_owners_press_answers_a_discord_owner_question(
     monkeypatch, presser, answered
 ) -> None:
+    from kiro_crew.discord import transport_dispatch
     from kiro_crew.discord import transport_dispatch_interactions as interactions
 
     resolved: list[bool] = []
@@ -91,10 +92,10 @@ def test_only_the_owners_press_answers_a_discord_owner_question(
     async def quiet(*_a: Any, **_k: Any) -> None:
         return None
 
-    monkeypatch.setattr(interactions, "DiscordApprovalDecider", _Decider)
-    monkeypatch.setattr(interactions, "channel_outbound_permitted", yes)
-    monkeypatch.setattr(interactions, "inbound_permitted", yes, raising=False)
-    monkeypatch.setattr(interactions, "channel_inbound_permitted", yes, raising=False)
+    monkeypatch.setattr(transport_dispatch, "DiscordApprovalDecider", _Decider)
+    monkeypatch.setattr(transport_dispatch, "channel_outbound_permitted", yes)
+    monkeypatch.setattr(transport_dispatch, "inbound_permitted", yes, raising=False)
+    monkeypatch.setattr(transport_dispatch, "channel_inbound_permitted", yes, raising=False)
     bot = SimpleNamespace(
         client=SimpleNamespace(
             ack_component_interaction=quiet,

@@ -1,4 +1,4 @@
-"""Owner actions on the dashboard card: Decline, restarts, repeats and the store (#58639 follow-ups)."""
+"""Owner actions on the dashboard card: Decline, restarts, repeats and the store."""
 
 from __future__ import annotations
 
