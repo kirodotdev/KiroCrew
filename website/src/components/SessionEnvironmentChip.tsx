@@ -10,6 +10,8 @@ import { ApiError, apiErrorCode } from '../api/apiError'
 import ErrorNotice from './ErrorNotice'
 import { SLOT_ENVIRONMENT_RETRY, START_POLL_MS, slotEnvironmentQueryKey, useEnvironmentStartLabel } from './sessionEnvironmentHooks'
 import { agentSwitchFailureMessage } from '../utils/agentSwitchFeedback'
+import { usePaneOnline } from '../lib/offlineReading'
+import { offlineProps } from '../utils/offline'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -138,6 +140,9 @@ function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
   }, [disabled, refetch])
   // The turn indicator's start (one query), including the pre-stage gap.
   const start = useEnvironmentStartLabel(slot, !!disabled)
+  const paneOnline = usePaneOnline()
+  // A menu left open as the pane went offline: its rows dim and name why.
+  const rowOffline = paneOnline ? {} : { offline: true, ...offlineProps(false, t('utils.offline.use_session_menus')) }
   const choose = useMutation({
     mutationFn: (profile: string | null) => api.setChatSlotEnvironment(slot, profile),
     onSuccess: async (result) => {
@@ -276,6 +281,7 @@ function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
             disabled={disabled || choose.isPending}
             title={title}
             aria-label={title}
+            {...(paneOnline ? {} : offlineProps(false, t('utils.offline.use_session_menus')))}
             className={`inline-flex items-center gap-1.5 h-7 min-w-0 text-[12px] px-2.5 rounded-md bg-transparent hover:bg-[color-mix(in_srgb,var(--bg-elevated)_84%,var(--text))] transition-colors border-none cursor-pointer disabled:cursor-not-allowed disabled:hover:bg-transparent ${remote ? 'text-accent' : 'text-muted hover:text-text disabled:hover:text-muted'}`}
           >
             {content}
@@ -290,19 +296,20 @@ function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
           <DropdownMenuRadioGroup
             value={selected ?? LOCAL_VALUE}
             onValueChange={(value: string) => {
-              if (choose.isPending) return
+              // A menu left open as the pane went offline: refuse the pick.
+              if (choose.isPending || !paneOnline) return
               const next = value === LOCAL_VALUE ? null : value
               if (next !== data.profile) choose.mutate(next)
             }}
           >
-            <DropdownMenuRadioItem value={LOCAL_VALUE} disabled={choose.isPending}>
+            <DropdownMenuRadioItem value={LOCAL_VALUE} disabled={choose.isPending} {...rowOffline}>
               <Laptop className="lucide-inline shrink-0" aria-hidden />
               <span className="truncate">{t('sessionEnvironments.picker.thisMachine')}</span>
               {mark(LOCAL_VALUE)}
             </DropdownMenuRadioItem>
             <DropdownMenuSeparator />
             {data.profiles.map((p) => (
-              <DropdownMenuRadioItem key={p.id} value={p.id} title={p.workdir} disabled={choose.isPending}>
+              <DropdownMenuRadioItem key={p.id} value={p.id} title={p.workdir} disabled={choose.isPending} {...rowOffline}>
                 <ProviderGlyph provider={p.provider} size={14} />
                 <span className="flex flex-col min-w-0 flex-1">
                   <span className="truncate">{p.name}</span>
