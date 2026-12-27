@@ -11,6 +11,7 @@ thread gate and the start value on ``/api/status``.
 from __future__ import annotations
 
 import asyncio
+import threading
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -283,7 +284,9 @@ def test_the_embed_pools_and_admission_are_main_s_eight_off(monkeypatch, fabric)
         embed.shutdown(wait=False)
         recall.shutdown(wait=False)
     if fabric:
-        assert width == executors._EMBED_ADMISSION_WIDTH
+        from kiro_crew.executors_fabric import EMBED_ADMISSION_WIDTH
+
+        assert width == EMBED_ADMISSION_WIDTH
         assert pools == (16, 16)
     else:
         # Main: _MAX_EMBED_WORKERS = 8 for both pools and both admissions.
@@ -492,24 +495,34 @@ def test_a_list_after_a_duplicate_keyed_base_is_main_s_delta_off(monkeypatch, fa
 @pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
 def test_the_consults_run_on_the_subprocess_pool_off(monkeypatch, fabric) -> None:
     from kiro_crew import executors
+    from kiro_crew.acp import liveness
 
     if fabric:
         monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
     else:
         monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     monkeypatch.setattr(executors, "_liveness_pool", None)
-    got = executors.liveness_executor()
-    try:
-        if fabric:
-            assert got is not executors.subprocess_executor()
-            assert got._thread_name_prefix == executors.LIVENESS_THREAD_PREFIX
-        else:
-            # Main ran them on subprocess_executor(): no pool of their own, no threads.
-            assert got is executors.subprocess_executor()
-            assert executors._liveness_pool is None
-    finally:
-        if fabric:
-            got.shutdown(wait=False)
+
+    async def ran_on() -> str:
+        verdict, _reason = await liveness.consult_offloaded(
+            SimpleNamespace(_consult_future=None),
+            lambda: (threading.current_thread().name, ""),
+            (),
+            executor_factory=executors.subprocess_executor,
+        )
+        return verdict
+
+    name = asyncio.run(ran_on())
+    pool = executors._liveness_pool
+    if fabric:
+        from kiro_crew.executors_fabric import LIVENESS_THREAD_PREFIX
+
+        assert name.startswith(LIVENESS_THREAD_PREFIX)
+        pool.shutdown(wait=False)
+    else:
+        # Main runs them on subprocess_executor(): no pool of their own, no threads.
+        assert name.startswith(executors.subprocess_executor()._thread_name_prefix)
+        assert pool is None
 
 
 @pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])

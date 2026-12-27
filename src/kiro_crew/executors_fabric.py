@@ -3,8 +3,7 @@ pools, the CPU lane's thread gate on the loop's default executor, and the embed
 admission that takes a background place first and keeps a waiter queued across
 windows while the pool still serves.
 
-The widths, which ``executors`` holds (``_FABRIC_EMBED_WORKERS``,
-``_EMBED_ADMISSION_WIDTH``): the embed and recall pools have eight threads at least, and
+The widths (``executors._FABRIC_EMBED_WORKERS``, :data:`EMBED_ADMISSION_WIDTH`): the embed and recall pools have eight threads at least, and
 half the CPUs up to 32, because every workflow step builds its prompt there, and at eight
 a run's steps queued for a build (a test host, 32 CPUs: 2.1 steps/s at eight, 2.45 at
 sixteen, on the same eight engines). Each admission lets six memory (turn-context) or
@@ -28,7 +27,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Deque, TypeVar
 from weakref import WeakKeyDictionary
 
-from kiro_crew import cpu_lane, executors
+from kiro_crew import cpu_lane, executors, turn_timing
 from kiro_crew.embed_admission_wait import Admission, _log_timeout, acquire
 from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 from kiro_crew.enqueue_only_pool_fabric import GatedEnqueueOnlyThreadPoolExecutor
@@ -42,6 +41,15 @@ from kiro_crew.executors import (
 
 _T = TypeVar("_T")
 
+#: How many memory or recall builds one admission lets run at once.
+EMBED_ADMISSION_WIDTH = min(executors._FABRIC_EMBED_WORKERS, 6)
+#: The per-loop admissions of ``executors.run_in_embed_pool``: as wide as that, and a
+#: timed turn's call is timed in its pool thread.
+_EMBED_ADMISSIONS = frozenset({"_kirocrew_memory_admission", "_kirocrew_recall_admission"})
+#: The liveness pool's thread names; a consult on one may hand its thread back while
+#: another thread walks the tree it needs (``fabric_liveness_proc.shared_tree_sample``).
+LIVENESS_THREAD_PREFIX = "mc-liveness"
+
 
 def configure_default_executor_on() -> None:
     """``executors.configure_default_executor`` with the switch on: background
@@ -53,7 +61,7 @@ def configure_default_executor_on() -> None:
     loop.set_default_executor(pool)
 
 
-def liveness_pool() -> ThreadPoolExecutor:
+def liveness_executor() -> ThreadPoolExecutor:
     """Return the pool the liveness oracle's consults run on, creating it on first use.
 
     Threads are named ``mc-liveness``, as many as ``subprocess_executor`` has. Its own
@@ -68,7 +76,7 @@ def liveness_pool() -> ThreadPoolExecutor:
             if executors._liveness_pool is None:
                 executors._liveness_pool = EnqueueOnlyThreadPoolExecutor(
                     max_workers=executors._MAX_SUBPROCESS_WORKERS,
-                    thread_name_prefix=executors.LIVENESS_THREAD_PREFIX,
+                    thread_name_prefix=LIVENESS_THREAD_PREFIX,
                 )
                 atexit.register(executors.shutdown_maintenance_executor)
     return executors._liveness_pool
@@ -124,6 +132,8 @@ def new_loop_admission(
     releases, so a waiter can tell a busy pool that is still serving from one that is stuck
     (:func:`acquire_embed_admission_on`), and serves a person's turn build before background
     ones (``cpu_lane.PRIORITY``)."""
+    if admission_key in _EMBED_ADMISSIONS:
+        workers = EMBED_ADMISSION_WIDTH
     admission = PriorityAdmission(workers)
     setattr(loop, admission_key, admission)
     return admission
@@ -250,6 +260,8 @@ async def run_admitted_on(
     a *held* slot is NOT handed off and stays with its owner's cleanup path.
     """
     loop = asyncio.get_running_loop()
+    # A timed turn's build is timed in its thread (queued, running); else unchanged.
+    timed = turn_timing.pool_call(call) if admission_key in _EMBED_ADMISSIONS else call
     if held is None:
         # The background place first, then the slot: a person's build takes the same
         # slots, so a background build must never hold one while it waits for a
@@ -283,7 +295,7 @@ async def run_admitted_on(
         admission_release()
 
     try:
-        future = executor_of().submit(context.run, call)
+        future = executor_of().submit(context.run, timed)
     except BaseException:
         # Nothing was submitted. An unreserved call frees the slot it acquired;
         # a pre-reserved slot stays with its owner's cleanup path to release.

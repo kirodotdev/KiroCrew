@@ -11,7 +11,7 @@ from pathlib import Path
 
 #: Main's commit: Guard 3 runs main's version of each test file from here, and the
 #: ``--against-base`` start of Guard 2 compares with main's ``sys.modules``.
-MAIN_BASE = "82005e08c73c"
+MAIN_BASE = "714b9d6e0b71"
 
 #: True while the lanes are still reworking: the whole-tree guard tests are expected
 #: red and are marked xfail. The final L10 sets it False, and they must pass.
@@ -222,7 +222,6 @@ SWITCH_VALUE_PROXIES: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.acp.kas_engine_subagents", "engine_subagents_on"),
         ("kiro_crew.acp.kas_subagent_sharing", "parent_places_capped"),
         ("kiro_crew.dashboard.listen_backlog", "dashboard_listen_backlog"),
-        ("kiro_crew.executors", "_embed_admission_width"),
         ("kiro_crew.executors", "_embed_workers"),
         ("kiro_crew.llm_helpers_parts.backend_errors", "wide_fanout_transient_retries"),
         ("kiro_crew.mcp_gateway.shutdown_budget", "copy_scope_stops_secs"),
@@ -320,14 +319,11 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.cold_start_sizing", "unshared_permit"),
         ("kiro_crew.cold_start_sizing", "unshared_width"),
         ("kiro_crew.embeddings_settings", "query_priority"),
-        ("kiro_crew.executors", "_embed_admission_width"),
         ("kiro_crew.executors", "_embed_workers"),
         ("kiro_crew.executors", "_loop_admission"),
         ("kiro_crew.executors", "_run_admitted"),
         ("kiro_crew.executors", "acquire_embed_admission"),
         ("kiro_crew.executors", "configure_default_executor"),
-        ("kiro_crew.executors", "liveness_executor"),
-        ("kiro_crew.executors", "run_in_embed_pool"),
         ("kiro_crew.recall_pool", "RecallPool._free_memory_mb_now"),
         ("kiro_crew.resource_status", "admission_check"),
         ("kiro_crew.resource_status", "adaptive_state"),
@@ -995,7 +991,6 @@ OFF_PINNED: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.server_runtime.listener", "_bind_once"),
         ("kiro_crew.dashboard.session_control_parts.session_messaging", "_too_many_targets"),
         ("kiro_crew.dashboard.session_control_parts.session_messaging", "broadcast_to_targets"),
-        ("kiro_crew.executors", "_memory_admission"),
         ("kiro_crew.executors", "embed_executor"),
         ("kiro_crew.executors", "recall_executor"),
         ("kiro_crew.metrics.chat_runtime_share", "record_kas_queued"),
@@ -1086,7 +1081,6 @@ OFF_PROCESS_ENTRIES: tuple[str, ...] = (
 #: Main's names stay, in main's order, and each added name resolves.
 #: ``test_off_all_is_mains_plus_the_written_additions`` pins this exactly.
 OFF_ALL_ADDED: dict[str, frozenset[str]] = {
-    "kiro_crew.acp.client": frozenset({"liveness_executor"}),
     "kiro_crew.agent_sdk.kas_subagent_runs": frozenset(
         {"own_agents_keep_their_servers", "parent_places_capped", "settled_unconfirmed_teardowns"}
     ),
@@ -1125,7 +1119,6 @@ OFF_ALL_ADDED: dict[str, frozenset[str]] = {
         }
     ),
     "kiro_crew.embeddings": frozenset({"query_priority"}),
-    "kiro_crew.executors": frozenset({"LIVENESS_THREAD_PREFIX", "liveness_executor"}),
     "kiro_crew.history": frozenset({"runtime_fabric_on"}),
     "kiro_crew.history_consolidation": frozenset({"runtime_fabric_on"}),
     "kiro_crew.history_listing_index": frozenset({"OFF_RETRY_SECS"}),

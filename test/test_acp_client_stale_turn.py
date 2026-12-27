@@ -159,7 +159,7 @@ async def test_watchdog_completion_carries_idle_time_only_for_its_turn(tmp_path,
 def consult_pool(fabric_off_and_on) -> str:
     """The pool binding a consult submits through: main's off, the consults' own on."""
     return (
-        "kiro_crew.executors.liveness_executor"
+        "kiro_crew.executors_fabric.liveness_executor"
         if fabric_off_and_on
         else "kiro_crew.acp.client.subprocess_executor"
     )

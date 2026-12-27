@@ -12,6 +12,7 @@ import pytest
 
 from kiro_crew import embeddings as emb
 from kiro_crew import executors as pools
+from kiro_crew import executors_fabric
 from kiro_crew.testing.wait import (
     FALLBACK_TIMEOUT_SECS,
     async_wait_until,
@@ -130,13 +131,14 @@ async def test_recall_has_own_admission_and_cancels_queued_native_work(monkeypat
     tasks = [asyncio.create_task(runner(emb._shared_sync_embed, "first", priority=0))]
     try:
         assert await asyncio.to_thread(entered.wait, 2)
+        others = asyncio.get_running_loop()._kirocrew_recall_admission.workers - 1
         tasks += [
             asyncio.create_task(runner(emb._shared_sync_embed, str(i), priority=0))
-            for i in range(pools._embed_admission_width() - 1)
+            for i in range(others)
         ]
 
         # Every one the recall admission lets through waits on the native job.
-        await async_wait_until(lambda: backend._jobs.qsize() == pools._embed_admission_width() - 1)
+        await async_wait_until(lambda: backend._jobs.qsize() == others)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -359,7 +361,11 @@ async def test_server_deadline_retains_running_worker_admission(
             await await_until(task, what="the recall deadline")
         assert len(entered_recall_pool) == 1
         admission = asyncio.get_running_loop()._kirocrew_recall_admission
-        width = pools._EMBED_ADMISSION_WIDTH if fabric_off_and_on else pools._MAX_EMBED_WORKERS
+        width = (
+            executors_fabric.EMBED_ADMISSION_WIDTH
+            if fabric_off_and_on
+            else pools._MAX_EMBED_WORKERS
+        )
         assert admission._value == width - 1
         assert await pools.run_in_embed_pool(lambda: "prompt") == "prompt"
     finally:

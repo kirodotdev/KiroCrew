@@ -383,7 +383,7 @@ async def test_one_consult_defers_at_most_twice_when_its_baseline_is_a_full_inte
     newer_than. The second rerun is answered by that walk."""
     import threading
 
-    from kiro_crew.executors import liveness_executor
+    from kiro_crew.executors_fabric import liveness_executor
 
     clock = [92.0]
     s1, r1 = threading.Event(), threading.Event()

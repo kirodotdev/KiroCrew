@@ -124,8 +124,6 @@ __all__ = [
     "EmbedAdmissionTimeout",
     "run_with_recall_deadline",
     "recall_executor",
-    "liveness_executor",
-    "LIVENESS_THREAD_PREFIX",
     "shutdown_maintenance_executor",
 ]
 
@@ -207,9 +205,8 @@ _MAX_RELAY_VIEWER_WORKERS = 4
 # run_in_embed_pool admits work before submission, so a burst waits as cancellable
 # coroutines instead of growing ThreadPoolExecutor's unbounded work-item queue.
 _MAX_EMBED_WORKERS = 8
-# The fabric's widths; ``executors_fabric`` says why these numbers.
+# The fabric's width; ``executors_fabric`` says why this number.
 _FABRIC_EMBED_WORKERS = max(8, min(32, (os.cpu_count() or 8) // 2))
-_EMBED_ADMISSION_WIDTH = min(_FABRIC_EMBED_WORKERS, 6)
 
 
 def _embed_workers() -> int:
@@ -217,13 +214,6 @@ def _embed_workers() -> int:
     from kiro_crew.edition_locks import runtime_fabric_on
 
     return _FABRIC_EMBED_WORKERS if runtime_fabric_on() else _MAX_EMBED_WORKERS
-
-
-def _embed_admission_width() -> int:
-    """How many memory or recall builds one admission lets run at once, asked at use."""
-    from kiro_crew.edition_locks import runtime_fabric_on
-
-    return _EMBED_ADMISSION_WIDTH if runtime_fabric_on() else _MAX_EMBED_WORKERS
 
 
 # History consolidation (minutes on the memory database) and the embedding
@@ -462,9 +452,6 @@ _lock = threading.Lock()
 _pool: ThreadPoolExecutor | None = None
 _subprocess_pool: ThreadPoolExecutor | None = None
 _liveness_pool: ThreadPoolExecutor | None = None  # process-cache-ok: a pool, no per-test data
-#: The liveness pool's thread names; a consult on one may hand its thread back while
-#: another thread walks the tree it needs (``liveness_proc.shared_tree_sample``).
-LIVENESS_THREAD_PREFIX = "mc-liveness"
 _kiro_spawn_pool: ThreadPoolExecutor | None = None
 _mcp_probe_pool: ThreadPoolExecutor | None = None
 _cron_pool: ThreadPoolExecutor | None = None
@@ -565,18 +552,6 @@ def subprocess_executor() -> ThreadPoolExecutor:
                 )
                 atexit.register(shutdown_maintenance_executor)
     return _subprocess_pool
-
-
-def liveness_executor() -> ThreadPoolExecutor:
-    """The pool the liveness oracle's consults run on: its own with the fabric on
-    (``executors_fabric.liveness_pool``), :func:`subprocess_executor` with it off."""
-    from kiro_crew.edition_locks import runtime_fabric_on
-
-    if not runtime_fabric_on():
-        return subprocess_executor()
-    from kiro_crew.executors_fabric import liveness_pool  # noqa: PLC0415 -- on only
-
-    return liveness_pool()
 
 
 def kiro_spawn_executor() -> ThreadPoolExecutor:
@@ -1681,7 +1656,7 @@ def _memory_admission(loop: asyncio.AbstractEventLoop) -> Admission:
     ``_kirocrew_recall_admission`` slot inside :func:`_run_admitted`; only the
     memory build is pre-reserved, so this helper serves that one.
     """
-    return _loop_admission(loop, "_kirocrew_memory_admission", _embed_admission_width())
+    return _loop_admission(loop, "_kirocrew_memory_admission", _MAX_EMBED_WORKERS)
 
 
 class _AdmissionSlot:
@@ -1753,13 +1728,6 @@ async def acquire_embed_admission(timeout: float) -> _AdmissionSlot:
     return _AdmissionSlot(sem, token)
 
 
-def _timed_pool_call(call: Callable[[], _T]) -> Callable[[], _T]:
-    """With the runtime fabric on only: *call* timed in its pool thread."""
-    from kiro_crew import turn_timing
-
-    return turn_timing.pool_call(call)
-
-
 async def run_in_embed_pool(
     func: Callable[..., _T],
     /,
@@ -1784,7 +1752,6 @@ async def run_in_embed_pool(
     """
     from contextvars import copy_context
 
-    from kiro_crew.edition_locks import runtime_fabric_on
     from kiro_crew.embeddings import embedding_work
 
     recall = embedding_work.get() is not None
@@ -1801,14 +1768,9 @@ async def run_in_embed_pool(
     return await _run_admitted(
         recall_executor if recall else embed_executor,
         "_kirocrew_recall_admission" if recall else "_kirocrew_memory_admission",
-        _embed_admission_width(),
+        _MAX_EMBED_WORKERS,
         copy_context(),
-        # On, a timed turn's call is timed in its thread (queued, running); else unchanged.
-        (
-            _timed_pool_call(functools.partial(func, *args, **kwargs))
-            if runtime_fabric_on()
-            else functools.partial(func, *args, **kwargs)
-        ),
+        functools.partial(func, *args, **kwargs),
         held=_admission_held,
         timeout=_admission_timeout,
     )

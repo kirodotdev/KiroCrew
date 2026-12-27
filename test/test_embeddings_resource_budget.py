@@ -199,8 +199,10 @@ async def test_cancelled_memory_work_keeps_its_slot_until_the_thread_finishes(
     from kiro_crew import executors
 
     # How wide the memory admission is, read on each call.
-    width = "_EMBED_ADMISSION_WIDTH" if fabric_off_and_on else "_MAX_EMBED_WORKERS"
-    monkeypatch.setattr(executors, width, 1)
+    if fabric_off_and_on:
+        monkeypatch.setattr("kiro_crew.executors_fabric.EMBED_ADMISSION_WIDTH", 1)
+    else:
+        monkeypatch.setattr(executors, "_MAX_EMBED_WORKERS", 1)
     loop = asyncio.get_running_loop()
     started = asyncio.Event()
     release = threading.Event()

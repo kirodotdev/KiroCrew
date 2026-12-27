@@ -15,7 +15,7 @@ import contextvars
 
 import pytest
 
-from kiro_crew import cpu_lane, executors
+from kiro_crew import cpu_lane, executors, executors_fabric
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, default_timeout
 
@@ -23,7 +23,7 @@ from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, defa
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 #: More background builds than the admission has slots.
-_QUEUED = executors._EMBED_ADMISSION_WIDTH + 2
+_QUEUED = executors_fabric.EMBED_ADMISSION_WIDTH + 2
 
 
 @pytest.fixture(autouse=True)

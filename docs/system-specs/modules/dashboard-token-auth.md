@@ -2235,7 +2235,7 @@ either auth flavor can grant (see `_verify_unix_peer`):
 Every such request waits on these steps, so their two executor hops (the
 ancestry walk and the token check) run on `internal_caller_pool.peer_identity_executor()` and never on
 `subprocess_executor()`: that pool carries starts and teardowns, and it carried
-the liveness oracle's /proc tree walks (now on `liveness_executor()`) when its
+the liveness oracle's /proc tree walks (now on `executors_fabric.liveness_executor()`) when its
 eight workers walking a shared runtime's tree made each internal request queue
 for minutes (4 conductors x 1000 workers).
 The steps and their outcomes are unchanged by the pool they run on.

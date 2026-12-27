@@ -21,7 +21,7 @@ import pytest
 from kiro_crew.acp import fabric_liveness, fabric_liveness_proc, liveness
 from kiro_crew.acp.fabric_liveness import DispatchLoopOracle
 from kiro_crew.acp.liveness import LivenessOracle, ToolCallState, consult_offloaded
-from kiro_crew.executors import LIVENESS_THREAD_PREFIX
+from kiro_crew.executors_fabric import LIVENESS_THREAD_PREFIX
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 #: Shared readings exist only with the runtime fabric on.

@@ -71,8 +71,8 @@ async def consult_on_liveness_pool(
     log_label: str = "liveness consult",
 ) -> tuple[str, str]:
     """``liveness.consult_offloaded``'s on branch: every consult on the consults' own
-    pool (``executors.liveness_executor``, read at call time), whichever caller asks."""
-    from kiro_crew.executors import liveness_executor  # noqa: PLC0415
+    pool (``executors_fabric.liveness_executor``, read at call time), whichever caller asks."""
+    from kiro_crew.executors_fabric import liveness_executor  # noqa: PLC0415
 
     return await consult_offloaded_on(
         holder, call, args, executor_factory=liveness_executor, log_label=log_label

@@ -1,6 +1,6 @@
 """With the runtime fabric on, every liveness consult runs on the consults' own pool.
 
-``liveness.consult_offloaded`` picks ``executors.liveness_executor`` once for every
+``liveness.consult_offloaded`` picks ``executors_fabric.liveness_executor`` once for every
 caller. The guard's behaviour on either pool is pinned in ``test_acp_stale_recovery.py``
 and ``test_acp_client_stale_turn.py`` (their ``consult_pool`` fixture).
 """
@@ -22,7 +22,7 @@ from kiro_crew.subagent import SubagentManager
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
-_ON_POOL = "kiro_crew.executors.liveness_executor"
+_ON_POOL = "kiro_crew.executors_fabric.liveness_executor"
 
 
 def _done_pool(result) -> MagicMock:

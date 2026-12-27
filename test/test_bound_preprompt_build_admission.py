@@ -33,17 +33,17 @@ from kiro_crew import executors
 from kiro_crew.context import ContextBuilder
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.executors import (
-    _EMBED_ADMISSION_WIDTH,
     EmbedAdmissionTimeout,
     acquire_embed_admission,
     run_in_embed_pool,
 )
+from kiro_crew.executors_fabric import EMBED_ADMISSION_WIDTH
 from kiro_crew.memory import MemoryStore
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
 from kiro_crew.skills import SkillsLoader
 from kiro_crew.testing.wait import async_wait_until, await_until, finished, until_parked
 
-# These hold _EMBED_ADMISSION_WIDTH slots, the Runtime Fabric's width;
+# These hold EMBED_ADMISSION_WIDTH slots, the Runtime Fabric's width;
 # main's 8 is the fabric-off case (main's own copy of this file).
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
@@ -64,7 +64,7 @@ async def test_plain_admission_wait_is_unbounded_when_saturated():
     """
     loop = asyncio.get_running_loop()
     admission = executors._memory_admission(loop)
-    held = [await _acquire(admission) for _ in range(_EMBED_ADMISSION_WIDTH)]
+    held = [await _acquire(admission) for _ in range(EMBED_ADMISSION_WIDTH)]
     ran = asyncio.Event()
 
     def _body() -> str:
@@ -94,7 +94,7 @@ async def test_embed_pool_admission_times_out_when_saturated():
     """The bounded helper raises ``EmbedAdmissionTimeout`` instead of waiting forever."""
     loop = asyncio.get_running_loop()
     admission = executors._memory_admission(loop)
-    held = [await _acquire(admission) for _ in range(_EMBED_ADMISSION_WIDTH)]
+    held = [await _acquire(admission) for _ in range(EMBED_ADMISSION_WIDTH)]
     try:
         with pytest.raises(EmbedAdmissionTimeout):
             await acquire_embed_admission(0.05)
@@ -113,7 +113,7 @@ async def test_a_queue_that_keeps_moving_outlasts_the_window():
     next one, and the waiter keeps its place in the queue."""
     loop = asyncio.get_running_loop()
     admission = executors._memory_admission(loop)
-    held = [await _acquire(admission) for _ in range(_EMBED_ADMISSION_WIDTH)]
+    held = [await _acquire(admission) for _ in range(EMBED_ADMISSION_WIDTH)]
     ahead = [asyncio.ensure_future(admission.acquire()) for _ in range(3)]
     for _ in range(10):
         await asyncio.sleep(0)
@@ -141,7 +141,7 @@ async def test_embed_pool_admission_grants_when_a_slot_frees():
     """A freed slot lets the bounded acquire through, proving it gates on the real pool."""
     loop = asyncio.get_running_loop()
     admission = executors._memory_admission(loop)
-    held = [await _acquire(admission) for _ in range(_EMBED_ADMISSION_WIDTH)]
+    held = [await _acquire(admission) for _ in range(EMBED_ADMISSION_WIDTH)]
     entered = asyncio.Event()
 
     async def _take() -> None:
@@ -181,7 +181,7 @@ async def test_timeout_before_submit_consumes_no_slot():
     """A timeout acquires no slot: the pool is whole and no body ran."""
     loop = asyncio.get_running_loop()
     admission = executors._memory_admission(loop)
-    held = [await _acquire(admission) for _ in range(_EMBED_ADMISSION_WIDTH)]
+    held = [await _acquire(admission) for _ in range(EMBED_ADMISSION_WIDTH)]
     try:
         with pytest.raises(EmbedAdmissionTimeout):
             slot = await acquire_embed_admission(0.05)
@@ -195,7 +195,7 @@ async def test_timeout_before_submit_consumes_no_slot():
         for h in held:
             h.release()
     # Every slot we held is back; the timed-out acquire added nothing to undo.
-    assert admission._value == _EMBED_ADMISSION_WIDTH  # noqa: SLF001
+    assert admission._value == EMBED_ADMISSION_WIDTH  # noqa: SLF001
 
 
 @pytest.mark.asyncio
@@ -210,7 +210,7 @@ async def test_admission_held_run_does_not_acquire_a_second_slot():
     loop = asyncio.get_running_loop()
     admission = executors._memory_admission(loop)
     # Hold every slot but one, which the acquire below will take.
-    extra = [await _acquire(admission) for _ in range(_EMBED_ADMISSION_WIDTH - 1)]
+    extra = [await _acquire(admission) for _ in range(EMBED_ADMISSION_WIDTH - 1)]
     ran = asyncio.Event()
 
     def _body() -> str:
@@ -237,7 +237,7 @@ async def test_admission_held_run_does_not_acquire_a_second_slot():
             h.release()
     # The build future released the held slot; with the extras freed, the pool
     # is whole -- no second slot was taken, none leaked.
-    assert admission._value == _EMBED_ADMISSION_WIDTH  # noqa: SLF001
+    assert admission._value == EMBED_ADMISSION_WIDTH  # noqa: SLF001
 
 
 @pytest.mark.asyncio
@@ -383,7 +383,7 @@ async def test_turn_surfaces_memory_unavailable_and_consumes_nothing_on_admissio
 
     loop = asyncio.get_running_loop()
     admission = executors._memory_admission(loop)
-    held = [await _acquire(admission) for _ in range(_EMBED_ADMISSION_WIDTH)]
+    held = [await _acquire(admission) for _ in range(EMBED_ADMISSION_WIDTH)]
     try:
         await _run_turn(state, slot)
     finally:
@@ -437,4 +437,4 @@ async def test_no_admission_slot_is_leaked_across_a_built_turn(tmp_path, monkeyp
     await _run_turn(state, slot)
     loop = asyncio.get_running_loop()
     admission = executors._memory_admission(loop)
-    assert admission._value == _EMBED_ADMISSION_WIDTH  # noqa: SLF001
+    assert admission._value == EMBED_ADMISSION_WIDTH  # noqa: SLF001

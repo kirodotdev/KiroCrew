@@ -248,7 +248,7 @@ def _cpu_ticks(pid: int) -> int:
 async def test_a_full_liveness_pool_makes_a_verdict_late_never_wrong(monkeypatch, walk_targets):
     """Pool held full: a moving tool reads inconclusive while it waits, never DEAD or
     stuck, and WORKING once a worker frees; a flat one is still read flat."""
-    from kiro_crew.executors import liveness_executor
+    from kiro_crew.executors_fabric import liveness_executor
 
     moving, flat = walk_targets["busy"], walk_targets["idle"][0]
     tool = ToolCallState(title="query", tool_name="query", mcp_server_name="db")
@@ -299,7 +299,7 @@ def _waiting_in_sample(thread: threading.Thread) -> bool:
 
 
 def test_a_walk_in_flight_hands_back_only_a_liveness_pool_thread():
-    from kiro_crew.executors import LIVENESS_THREAD_PREFIX
+    from kiro_crew.executors_fabric import LIVENESS_THREAD_PREFIX
 
     release = threading.Event()
     walking = threading.Event()

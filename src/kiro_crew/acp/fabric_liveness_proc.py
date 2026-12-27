@@ -155,7 +155,7 @@ _waited = threading.local()
 
 def _hands_back_its_thread() -> bool:
     """Whether this thread is a liveness-pool worker, whose consult can run again."""
-    from kiro_crew.executors import LIVENESS_THREAD_PREFIX
+    from kiro_crew.executors_fabric import LIVENESS_THREAD_PREFIX
 
     return threading.current_thread().name.startswith(LIVENESS_THREAD_PREFIX)
 

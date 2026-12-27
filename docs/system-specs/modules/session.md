@@ -8964,7 +8964,7 @@ children cannot starve it; it stays behind the sub-agents of parents that hold a
 approval the user answered; a worker a conductor seeded with `session_send` is
 background, the conductor's own reply to its user is not. The same order reaches
 the gateway's CPU (`kiro_crew/cpu_lane.py`): the turn-build admission
-(`executors._CountingSemaphore`, `_EMBED_ADMISSION_WIDTH` wide: 6, or fewer on a host whose embed pool is smaller) and the session-start projection lane
+(`executors_fabric.PriorityAdmission`, `EMBED_ADMISSION_WIDTH` wide: 6, or fewer on a host whose embed pool is smaller) and the session-start projection lane
 (`cpu_lane.to_thread`, 4 wide) serve a waiter whose work a person waits on first,
 (in the turn-build admission a background build in line for `executors_fabric.BACKGROUND_TURN_SECS`,
 5 s, takes the next slot, and the next late one only once everyone it passed is served, so

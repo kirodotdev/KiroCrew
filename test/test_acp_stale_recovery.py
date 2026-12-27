@@ -1400,7 +1400,7 @@ async def test_no_inflight_tool_answer_is_not_masked_by_the_guard():
 def consult_pool(fabric_off_and_on) -> str:
     """The pool binding a consult submits through: main's off, the consults' own on."""
     return (
-        "kiro_crew.executors.liveness_executor"
+        "kiro_crew.executors_fabric.liveness_executor"
         if fabric_off_and_on
         else "kiro_crew.acp.session_handle.subprocess_executor"
     )

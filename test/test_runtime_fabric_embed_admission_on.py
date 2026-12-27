@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import pytest
 from runtime_fabric_fakes import Clock
 
-from kiro_crew import executors
+from kiro_crew import executors, executors_fabric
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
 
@@ -37,7 +37,7 @@ async def test_on_a_timed_out_reserved_admission_logs_mains_warning(monkeypatch,
     fake = SimpleNamespace(monotonic=clock)
     monkeypatch.setattr("kiro_crew.embed_admission_wait.time", fake)
     monkeypatch.setattr("kiro_crew.executors_fabric.time", fake)
-    workers = executors._embed_admission_width()
+    workers = executors_fabric.EMBED_ADMISSION_WIDTH
     oldest = await executors.acquire_embed_admission(1.0)
     clock.now += 5.0
     slots = [await executors.acquire_embed_admission(1.0) for _ in range(workers - 1)]
@@ -110,7 +110,7 @@ async def test_on_a_reserved_build_gives_its_holder_back():
 
 async def test_on_a_reserved_slot_settled_after_a_timeout_gives_its_holder_back():
     assert runtime_fabric_on()
-    workers = executors._embed_admission_width()
+    workers = executors_fabric.EMBED_ADMISSION_WIDTH
     slots = [await executors.acquire_embed_admission(1.0) for _ in range(workers)]
     with pytest.raises(executors.EmbedAdmissionTimeout):
         await executors.acquire_embed_admission(0.01)
@@ -154,7 +154,7 @@ async def test_on_a_cancelled_reserved_build_gives_its_holder_back():
 
 async def test_on_a_cancelled_reserved_wait_leaves_no_holder_and_no_waiter():
     assert runtime_fabric_on()
-    workers = executors._embed_admission_width()
+    workers = executors_fabric.EMBED_ADMISSION_WIDTH
     slots = [await executors.acquire_embed_admission(1.0) for _ in range(workers)]
     reserving = asyncio.ensure_future(executors.acquire_embed_admission(30.0))
     await async_wait_until(
@@ -196,7 +196,7 @@ class _WindowedAsyncio:
 async def test_on_a_wait_over_several_windows_logs_one_warning_at_the_last(monkeypatch, caplog):
     assert runtime_fabric_on()
     caplog.set_level(logging.DEBUG, logger="kiro_crew.executors")
-    workers = executors._embed_admission_width()
+    workers = executors_fabric.EMBED_ADMISSION_WIDTH
     slots = [await executors.acquire_embed_admission(1.0) for _ in range(workers)]
     windowed = _WindowedAsyncio(_admission(), busy=2)
     try:
