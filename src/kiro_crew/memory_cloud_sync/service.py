@@ -320,13 +320,21 @@ def _deletions_held(instance: sync_instance_id.Instance) -> int:
 def held() -> dict[str, Any]:
     """The held batch of this instance, read from its sync state when asked.
 
-    ``removals`` is how many members it has, ``batch`` its id
+    ``removals`` is how many of its members the account confirmed removed, which is
+    what the owner's action deletes here; ``unconfirmed`` how many an erase only
+    intends to delete, which no action deletes; ``batch`` its id
     (:meth:`.state.SyncState.held_id`), which the owner's action sends back, and
     ``source`` what held it (``listing`` or ``erase``); zero and empty for none. No
     round has to run or be allowed for this: the state is the only place a held
     batch is kept. ``deletions`` is what the last pass kept from the account.
     """
-    answer: dict[str, Any] = {"removals": 0, "deletions": 0, "batch": "", "source": ""}
+    answer: dict[str, Any] = {
+        "removals": 0,
+        "unconfirmed": 0,
+        "deletions": 0,
+        "batch": "",
+        "source": "",
+    }
     instance = _instance_for_counts()
     if instance is None:
         return answer
@@ -336,8 +344,13 @@ def held() -> dict[str, Any]:
     except ValueError:
         return answer
     if state.held_batch is not None:
+        members = state.held_rows()
+        confirmed = sum(1 for row in members if row.confirmed)
         answer.update(
-            removals=len(state.held_rows()), batch=state.held_id(), source=state.held_batch.source
+            removals=confirmed,
+            unconfirmed=len(members) - confirmed,
+            batch=state.held_id(),
+            source=state.held_batch.source,
         )
     return answer
 
@@ -348,8 +361,9 @@ async def apply_held_removals(batch: str) -> int:
     The owner's one action on a held batch (:func:`.engine.apply_held_removals`). It
     holds the lock rounds hold and asks the Kiro service nothing, so it needs no
     sign-in and does not ask the owner's sync setting: this only finishes what the
-    owner confirmed. A Shared Crew, whose stores hold several people's memory, is
-    refused.
+    owner confirmed. Only members the account confirmed removed are deleted; the
+    ones an erase only intends stay, and :func:`held` counts them afterwards. A
+    Shared Crew, whose stores hold several people's memory, is refused.
 
     *batch* is the id :func:`held` gave the owner. When the state holds another
     batch, or none, nothing is deleted and

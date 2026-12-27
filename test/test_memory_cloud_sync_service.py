@@ -1041,7 +1041,7 @@ def test_the_state_directory_is_one_the_sandbox_seals() -> None:
     assert "memory_cloud_sync" in sandbox_precreate._CREW_PRECREATE_READONLY_DIR_LEAVES
 
 
-NOTHING_HELD = {"removals": 0, "deletions": 0, "batch": "", "source": ""}
+NOTHING_HELD = {"removals": 0, "unconfirmed": 0, "deletions": 0, "batch": "", "source": ""}
 
 
 def test_a_count_in_the_status_is_never_read_as_a_held_batch(rounds, home) -> None:

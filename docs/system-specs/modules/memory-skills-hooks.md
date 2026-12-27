@@ -8710,23 +8710,28 @@ anything about it is kept.
 
 | What | Rule |
 |---|---|
-| Pending removal | a row `held` with the reason `pending_cloud_removal`. A removal a listing names, a sent record a listing from the start does not name and `GetMemory` answers as deleted, and a put the account answers as deleted all become one. Noting it deletes nothing, and the item is not sent back |
+| Pending removal | a row `held` with the reason `pending_cloud_removal`. Noting it deletes nothing, and the item is not sent back. It is **confirmed** (`confirmed` on the row) when the account said the record is removed: a listing names it removed, a sent record a listing from the start does not name is answered as deleted by `GetMemory`, a put is answered as deleted, or a `DeleteMemory` this instance sent is acknowledged (`SyncState.defer_removal`). It is **intended** when an erase is about to delete the record and the account has not said so (`SyncState.intend_removal`). An intended removal becomes confirmed in one of those ways and in no other |
+| Only confirmed removals delete | `engine._delete_here`, the one place a removal deletes an item, does nothing for a row that is not confirmed. This holds for a pass below the brake, for the later pass that applies a held batch, and for the owner's action |
 | When a pass judges | only when its listing is complete. After a listing from the start the state keeps the cursor and the ids still to ask about (`listing_check`), 200 a pass, and no pass deletes anything for a removal until every one was asked for |
-| What it judges | every pending removal together, the held batch's members included, against what was sent: the `live` rows plus the pending ones. Only this instance's own accepted writes add a `live` row, so a listing cannot raise that count |
-| Below the brake | each is deleted here and its row becomes `dead`. A Crew that has sent fewer than 20 records is always below it, so a single delete in Kiro Files applies on the next pass |
-| At or over the brake | they are **the held batch**: `held_batch` in the state file (`created_at`, `source`: `listing` or `erase`, and for the reader `id` and `record_ids`). Nothing is deleted. Its members are the pending removals, so one noted while a batch is held is a member at once; its id (`SyncState.held_id`, a digest of the members' record ids and pairings) changes whenever a member joins or leaves. A file whose `record_ids` are not exactly its pending removals is refused, not read |
-| The owner applies it | `engine.apply_held_removals(local, state, batch)` deletes the members' items only when `batch` is the id the state holds; otherwise `HeldRemovalsChanged` and nothing is deleted |
-| A later pass applies it | every complete pass judges the held batch again as it is then. Once it is no longer over the brake (at most half of what was sent by then, or fewer than 20), that pass applies it, after writing the state the judgment was made on |
-| A member leaves | when the owner deletes its item here (the store's tombstone), and, for a batch a listing held, when a listing from the start shows its record live. A batch an erase held keeps such a member: the erase is deleting it |
+| What it judges | every pending removal together, the held batch's members included, intended ones too, and whether or not the pass read their items (a store left out of a pass does not make its batch smaller), against what was sent: the `live` rows plus the pending ones. Only this instance's own accepted writes add a `live` row, so a listing cannot raise that count |
+| Below the brake | each confirmed one is deleted here and its row becomes `dead`. A Crew that has sent fewer than 20 records is always below it, so a single delete in Kiro Files applies on the next pass |
+| At or over the brake | they are **the held batch**: `held_batch` in the state file (`created_at`, `source`: `listing` or `erase`, and for the reader `id` and `record_ids`). Nothing is deleted. Its members are the pending removals, so one noted while a batch is held is a member at once; its id (`SyncState.held_id`, a digest of the members' record ids, pairings and which are confirmed) changes whenever a member joins, leaves or is confirmed. A file whose `record_ids` are not exactly its pending removals is refused, not read |
+| The owner applies it | `engine.apply_held_removals(local, state, batch)` deletes the confirmed members' items only when `batch` is the id the state holds; otherwise `HeldRemovalsChanged` and nothing is deleted. Intended members stay |
+| A later pass applies it | every complete pass judges the held batch again as it is then. Once it is no longer over the brake (at most half of what was sent by then, or fewer than 20), that pass applies its confirmed members, after writing the state the judgment was made on |
+| An erase in progress | from the write in which an erase step answers `more` (`erase_more_at` in the state file) until the next step's first write, for at most `state.ERASE_NEXT_STEP_SECS` (600 s). A step holds the lock passes hold, so no pass runs during one. In every other case the erase is stopped: its last step answered `stopped` or `done`, was killed before it answered, or no next step began in time |
+| A member leaves | when its item is deleted here (the owner's delete leaves the store's tombstone; an intended member then goes back to `live`, and the push deletes its record). And at a complete listing with no erase in progress: every intended member goes back to `live`, since the account did not say it is removed, and a confirmed one does when a listing from the start shows its record live. While an erase is in progress no member leaves that way; its next step would mark it again. An erase that is run again marks its records as intended again |
 
 **Invariant** (stated in `state.py`, checked by `test_memory_cloud_sync_held_batch.py`
 at every local delete over seeded interleavings of rounds, listings checked in parts,
-erase steps, kills, stale applies and wrong listings): a local item is deleted only if
-(a) it belongs to a complete judged batch below the brake, (b) it belongs to the held
-batch whose id the owner confirmed, or (c) it belongs to the held batch at a complete
-pass where that same persisted batch is no longer over the brake. Each step is one
-atomic write of the state file (temporary file, fsync, rename), and a judgment is
-written before the first delete it allows.
+erase steps, ones the account throttles or whose reply is lost, an erase nobody
+continues, kills, stale applies and wrong listings): a local item is deleted only if the
+account confirmed its record removed, and (a) it belongs to a complete judged batch
+below the brake, (b) it belongs to the held batch whose id the owner confirmed, or (c) it
+belongs to the held batch at a complete pass where that same persisted batch is no
+longer over the brake. Each step is one atomic write of the state file (temporary file,
+fsync, rename), and a judgment is written before the first delete it allows. With
+listings that tell the truth, the same test checks against the account's own records
+that no item is deleted while the account holds its record.
 
 A cleared document or history day keeps its id, and text saved there afterwards is a new
 memory. Before such an item is cleared its digest is written to its row (`clearing`), and
@@ -8742,8 +8747,8 @@ that is refused or fails changes nothing about what is shown.
 
 | Route | What it does |
 |---|---|
-| `GET /api/memory/cloud-sync/held` | answers `removals` (the held batch's member count), `batch` (its id) and `source`, read from the sync state, and `deletions`, what the last pass kept in the account; no memory |
-| `POST /api/memory/cloud-sync/held/apply` | body `{batch}`, the id the read gave. `service.apply_held_removals`: under the lock rounds hold, loads the state and deletes the local item of each member, settling its row. When the state holds another batch by then, or none, nothing is deleted and the answer is 409 `held_changed` with the count and id as they are now. It asks the Kiro service nothing, so it needs no sign-in and does not ask the sync setting. A Shared Crew is refused. Audited as `memory.cloud_sync.held.apply` |
+| `GET /api/memory/cloud-sync/held` | answers `removals` (the held batch's confirmed members, which is what the action deletes and the count the page shows), `unconfirmed` (members an erase intends and the account has not confirmed, which no action deletes), `batch` (its id) and `source`, read from the sync state, and `deletions`, what the last pass kept in the account; no memory |
+| `POST /api/memory/cloud-sync/held/apply` | body `{batch}`, the id the read gave. `service.apply_held_removals`: under the lock rounds hold, loads the state and deletes the local item of each confirmed member, settling its row; the answer carries `applied` and the read's fields as they are afterwards, so `unconfirmed` reports the members it kept. When the state holds another batch by then, or none, nothing is deleted and the answer is 409 `held_changed` with the counts and id as they are now. It asks the Kiro service nothing, so it needs no sign-in and does not ask the sync setting. A Shared Crew is refused. Audited as `memory.cloud_sync.held.apply` |
 
 Both admit the machine owner's own dashboard session only (`owner_browser_refusal`), as
 the erase route does, and a relayed pane never reaches them.
@@ -8824,7 +8829,9 @@ removed. The result is what deleting each of those memories in Kiro Files gives:
 - The erase deletes nothing in the local memory stores and does not touch the instance record. Remove does not stop the Crew. To that Crew
   the erase is a set of removals under the brake every removal taken down is under.
   They are every record the Crew sent, so with 20 or more of them the erase makes them
-  the held batch (`source: erase`) before its first delete in the account: the memory stays on the
+  the held batch (`source: erase`) before its first delete in the account, each as a removal the erase
+  intends; a record's item can be deleted on the Crew's machine only once the account confirmed that
+  record deleted. The memory stays on the
   Crew's machine and is not sent back, until its owner deletes it there
   from Settings → Memory, or a later pass does once it is at most half of what the Crew has sent by then. A Crew that sent fewer is not held: its next passes delete
   the local item paired with each record the account lists as removed. The note under the choice says both before the
@@ -8844,12 +8851,17 @@ sign-in, so no credential and no memory crosses the connection between the two m
 `erase_step` holds the lock rounds hold (`service.store_lock`), pages through live
 records with `ListMemories`, and deletes at most 50 in one step. Before its first
 delete, each step judges the records the sync state has paired
-(`erase.hold_before_deleting`): at or over the brake they all become pending removals
-and the held batch, in one write of the state. A round between two steps, a lost reply
-or a restart therefore finds the batch held and deletes nothing on this machine. An
-erase that stops partway leaves its batch held with the records it had not deleted yet
-still in it; the owner's action on it deletes those local items too, and their account
-records stay until the erase is run again or they are deleted in Kiro Files. To report
+(`erase._Ledger.begin`): at or over the brake they all become intended removals
+and the held batch, in one write of the state. Each acknowledged `DeleteMemory` makes
+its record's removal confirmed, written before the next delete is sent
+(`_Ledger.acknowledged`); a delete whose reply was lost is confirmed when a later listing
+names the record removed. A step that answers `more` writes `erase_more_at`, and a round
+between two steps finds the erase in progress and the batch whole, and deletes nothing
+on this machine. An erase that stops partway (a `stopped` answer such as a 429, a killed
+step, a caller that does not ask again) leaves intended members whose records the
+account still holds. Nothing deletes their items: the owner's action and a later pass
+delete confirmed members only, and the next complete listing puts the intended ones
+back to `live`. Running the erase again marks them again. To report
 completion the final step must see an empty live listing; later writes are still possible.
 
 **Who may run it.** Both routes admit the machine owner's own dashboard session only

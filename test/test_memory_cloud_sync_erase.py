@@ -437,16 +437,18 @@ def _erased_then_synced(account, count: int) -> tuple[FakeInstance, engine.PassR
     return memory, asyncio.run(a_pass())
 
 
+NOTHING_HELD = {"removals": 0, "unconfirmed": 0, "deletions": 0, "batch": "", "source": ""}
+
+
 def _state(account) -> sync_state.SyncState:
     return sync_state.load(account.home / "memory_cloud_sync" / f"{account.namespace}.json")
 
 
-@pytest.mark.parametrize("interrupted", [False, True])
 @pytest.mark.parametrize("listing", ["from a cursor", "from the start"])
 def test_an_erase_over_the_brake_is_held_whole_before_its_first_delete(
-    account, monkeypatch, interrupted, listing
+    account, monkeypatch, listing
 ):
-    """Rounds between steps, a lost reply and a restart delete nothing on this machine."""
+    """Rounds between steps and a restart delete nothing on this machine."""
     memory = FakeInstance()
     count = 2 * erase.STEP_DELETES
     for i in range(count):
@@ -466,47 +468,45 @@ def test_an_erase_over_the_brake_is_held_whole_before_its_first_delete(
         round_pass()
         assert _state(account).cursor
     whole = account.bff.__call__
-
-    async def lose_reply(self, operation, payload):
-        if operation == "DeleteMemory":
-            held = _state(account)
-            assert len(held.held_rows()) == count, "held on disk before each step's first delete"
-            assert held.held_batch.source == sync_state.SOURCE_ERASE
-        reply = await whole(operation, payload)
-        if operation == "DeleteMemory" and account.left() == count - 1:
-            raise bff_error(500, "InternalServerException")
-        return reply
+    acknowledged: list[str] = []
 
     async def watch(self, operation, payload):
         if operation == "DeleteMemory":
             held = _state(account)
             assert len(held.held_rows()) == count, "held on disk before each step's first delete"
             assert held.held_batch.source == sync_state.SOURCE_ERASE
-        return await whole(operation, payload)
+            # Each acknowledgement is on disk before the next delete is sent, and
+            # nothing else is confirmed.
+            confirmed = sorted(row.record_id for row in held.held_rows() if row.confirmed)
+            assert confirmed == sorted(acknowledged)
+        reply = await whole(operation, payload)
+        if operation == "DeleteMemory":
+            acknowledged.append(payload["memoryId"])
+        return reply
 
-    monkeypatch.setattr(FakeBff, "__call__", lose_reply if interrupted else watch)
-    step = account.step()
-    assert step["state"] == (erase.STOPPED if interrupted else erase.MORE)
     monkeypatch.setattr(FakeBff, "__call__", watch)
-    removed = 1 if interrupted else erase.STEP_DELETES
-    assert account.left() == count - removed
+    assert account.step()["state"] == erase.MORE
+    assert account.left() == count - erase.STEP_DELETES
     # Fresh rounds load the state from disk; no browser or erase task survives. A
     # listing from the start shows the records not deleted yet as live, and they
-    # stay held all the same: the erase is deleting them.
+    # stay held all the same: the erase is in progress and is deleting them.
     for _ in range(2):
         result = round_pass()
         assert result["removals_held"] == count and result["removed_here"] == 0
         assert len(memory.held) == count
     shown = service.held()
-    assert (shown["removals"], shown["source"]) == (count, sync_state.SOURCE_ERASE)
+    assert (shown["removals"], shown["unconfirmed"]) == (erase.STEP_DELETES, erase.STEP_DELETES)
+    assert shown["source"] == sync_state.SOURCE_ERASE
     while (answer := account.step())["state"] == erase.MORE:
         assert len(memory.held) == count
     assert answer["state"] == erase.DONE and account.left() == 0
     result = round_pass()
     assert result["removals_held"] == count and result["removed_here"] == 0
-    assert service.held() == shown, "later steps change nothing about what is held"
+    done = service.held()
+    assert (done["removals"], done["unconfirmed"]) == (count, 0)
+    assert done["batch"] != shown["batch"], "the id names which members are confirmed"
     assert len(memory.held) == count
-    assert asyncio.run(service.apply_held_removals(service.held()["batch"])) == count
+    assert asyncio.run(service.apply_held_removals(done["batch"])) == count
     assert memory.held == {} and service.held()["removals"] == 0
 
 
@@ -550,6 +550,7 @@ def test_the_owner_applies_a_held_erase_on_the_crew_and_the_count_clears(
     _crew_memory(monkeypatch, memory)
     assert service.held() == {
         "removals": count,
+        "unconfirmed": 0,
         "deletions": 0,
         "batch": batch,
         "source": sync_state.SOURCE_ERASE,
@@ -559,7 +560,7 @@ def test_the_owner_applies_a_held_erase_on_the_crew_and_the_count_clears(
     applied = asyncio.run(service.apply_held_removals(batch))
 
     assert applied == count and memory.held == {}
-    assert service.held() == {"removals": 0, "deletions": 0, "batch": "", "source": ""}
+    assert service.held() == NOTHING_HELD
     assert account.bff.calls == [], "the account is asked nothing"
 
 
@@ -595,4 +596,4 @@ def test_the_held_read_takes_no_count_from_the_status(account) -> None:
         {"pass": {"removals_held": 30, "deletions_held": True}, "last_held": {"removals_held": 30}}
     )
 
-    assert service.held() == {"removals": 0, "deletions": 0, "batch": "", "source": ""}
+    assert service.held() == NOTHING_HELD

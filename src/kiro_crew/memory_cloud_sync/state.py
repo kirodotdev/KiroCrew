@@ -17,31 +17,57 @@ pass delete memory of its choosing.
 A state is loaded whole, changed in memory and saved whole (atomically), off the
 event loop. A pass that stops before a save repeats work the next pass finds done.
 
-**Removals taken down, and the one place they are kept.** A record the account
-removed whose local item is still here is a *pending removal*: its row is ``HELD``
-with the reason :data:`PENDING_REMOVAL`, and it stays paired. Pending removals
-gather here across passes (a listing checked in parts, a put the account answered
-as deleted) and nothing is deleted locally while a listing is incomplete. A complete
-set is judged once (:func:`.engine.over_brake`): below the brake it is applied; at
-or over it, it becomes **the held batch** (:class:`HeldBatch`) and nothing is
-deleted. The held batch is this file's ``held_batch`` and nothing about it is kept
-anywhere else: its members are the pending removals, so a removal noted while a
-batch is held is a member at once, and its id (:meth:`SyncState.held_id`) and count
-are computed from the rows whenever they are read. An erase sets it before its
-first delete in the account (:mod:`.erase`). The owner applies it
+**Removals taken down, and the one place they are kept.** A *pending removal* is a
+row that is ``HELD`` with the reason :data:`PENDING_REMOVAL`; it stays paired with
+its local item. There are two kinds, told apart by :attr:`Row.confirmed`:
+
+* **Confirmed**: the account said the record is removed. A listing named it
+  removed, a request for it by id was answered as deleted, or a ``DeleteMemory``
+  this instance sent for it was acknowledged (:meth:`SyncState.defer_removal`).
+* **Intended**: an erase is about to delete the record and the account has not said
+  so yet (:meth:`SyncState.intend_removal`). An intention is not a removal. It
+  becomes confirmed in one of the three ways above and in no other.
+
+Pending removals gather here across passes (a listing checked in parts, a put the
+account answered as deleted) and nothing is deleted locally while a listing is
+incomplete. A complete set is judged once (:func:`.engine.over_brake`), every
+pending removal counted, intended ones too: below the brake its confirmed members
+are applied; at or over it, it becomes **the held batch** (:class:`HeldBatch`) and
+nothing is deleted. The held batch is this file's ``held_batch`` and nothing about
+it is kept anywhere else: its members are the pending removals, so a removal noted
+while a batch is held is a member at once, and its id (:meth:`SyncState.held_id`)
+and counts are computed from the rows whenever they are read. An erase sets it,
+with the records it is about to delete as intended members, before its first delete
+in the account (:mod:`.erase`). The owner applies it
 (:func:`.engine.apply_held_removals`), naming the id shown. Every complete pass
 judges it again with its members and the sent count as they are then, and applies
-it once it is below the brake. A member leaves when the owner deletes its
-item here, or when a listing held it and a complete listing shows its record live.
+it once it is below the brake. Whichever of the three applies it, only confirmed
+members are deleted; an intended member stays as it is.
 
-**Invariant.** A local item is deleted only if (a) it belongs to a complete judged
-batch below the brake, (b) it belongs to the held batch whose id the owner
-confirmed, or (c) it belongs to the held batch at a complete pass where that same
-persisted batch is below the brake. Every step toward one of them is one
-atomic write of this file (temporary file, fsync, rename), and the judgment is
-written before the first delete it allows, so a stop between any two writes leaves
-a state the same rules read: a pending removal is judged again, a held batch is
-still held.
+**When an erase is in progress.** From the write in which one of its steps answers
+that more is left (:attr:`SyncState.erase_more_at`) until the next step's first
+write, and for at most :data:`ERASE_NEXT_STEP_SECS`. A step holds the lock passes
+hold, so no pass runs during one. An erase is *stopped* in every other case: its
+last step answered ``stopped`` or ``done``, was killed before it answered, or no
+next step began in time. A step that begins marks the records it will delete as
+intended again, so an erase that is run again holds them again.
+
+**How a member leaves.** Its item is deleted here (by one of the three ways, or by
+the owner on this machine). Or, at a complete listing with no erase in progress: an
+intended member always leaves, since the account did not say it is removed, and a
+confirmed one leaves when a listing from the start shows its record live. A member
+that leaves is an ordinary sent record again. While an erase is in progress no
+member leaves that way: its next step would only mark it again.
+
+**Invariant.** A local item is deleted only if the account confirmed its record
+removed (:attr:`Row.confirmed`), and (a) it belongs to a complete judged batch
+below the brake, (b) it belongs to the held batch whose id the owner confirmed, or
+(c) it belongs to the held batch at a complete pass where that same persisted batch
+is below the brake. Every step toward one of them is one atomic write of this file
+(temporary file, fsync, rename), and the judgment is written before the first
+delete it allows, so a stop between any two writes leaves a state the same rules
+read: a pending removal is judged again, a held batch is still held, and an
+acknowledgement that was not written is learned again from the next listing.
 """
 
 from __future__ import annotations
@@ -72,6 +98,10 @@ PENDING_REMOVAL = "pending_cloud_removal"
 SOURCE_LISTING = "listing"
 SOURCE_ERASE = "erase"
 SOURCES = frozenset((SOURCE_LISTING, SOURCE_ERASE))
+#: Seconds an erase whose step answered that more is left counts as in progress.
+#: The caller asks for the next step at once, and one step is given under two
+#: minutes; past this the erase is taken as stopped.
+ERASE_NEXT_STEP_SECS = 600.0
 
 
 @dataclass
@@ -93,6 +123,9 @@ class Row:
     #: written before the clear. Such an item keeps its id, so after a stop anything
     #: with another digest was saved since and is not cleared again.
     clearing: str = ""
+    #: Of a pending removal: the account said the record is removed. ``False`` for
+    #: one an erase only intends to delete, which never deletes the item here.
+    confirmed: bool = False
 
     @property
     def pending_removal(self) -> bool:
@@ -128,6 +161,9 @@ class SyncState:
 
     listing_check: ListingCheck | None = None
     held_batch: HeldBatch | None = None
+    #: When an erase step last answered that more is left; ``None`` once a step
+    #: began after it or the erase ended.
+    erase_more_at: float | None = None
 
     def __post_init__(self) -> None:
         self._by_local = {
@@ -175,16 +211,41 @@ class SyncState:
         return [row for row in self.rows.values() if row.pending_removal]
 
     def defer_removal(self, record_id: str) -> None:
-        """Note that the account removed the live record *record_id*; nothing is deleted."""
+        """Note that the account said the record *record_id* is removed; nothing is deleted.
+
+        Call it only for the account's own word: a listing that names the record
+        removed, a request by id answered as deleted, or an acknowledged
+        ``DeleteMemory``. An intended removal of the record becomes confirmed.
+        """
+        row = self.rows.get(record_id)
+        if row is None:
+            return
+        if row.status == LIVE:
+            self.put(replace(row, status=HELD, reason=PENDING_REMOVAL, clearing="", confirmed=True))
+        elif row.pending_removal and not row.confirmed:
+            self.put(replace(row, confirmed=True))
+
+    def intend_removal(self, record_id: str) -> None:
+        """Note that an erase is about to delete the live record *record_id*.
+
+        The account has said nothing yet, so this never deletes the item here.
+        """
         row = self.rows.get(record_id)
         if row is not None and row.status == LIVE:
-            self.put(replace(row, status=HELD, reason=PENDING_REMOVAL, clearing=""))
+            self.put(
+                replace(row, status=HELD, reason=PENDING_REMOVAL, clearing="", confirmed=False)
+            )
 
     def release_removal(self, record_id: str) -> None:
         """The record is live after all: its pending removal is dropped."""
         row = self.rows.get(record_id)
         if row is not None and row.pending_removal:
-            self.put(replace(row, status=LIVE, reason="", clearing=""))
+            self.put(replace(row, status=LIVE, reason="", clearing="", confirmed=False))
+
+    def erase_in_progress(self, now: float) -> bool:
+        """Whether an erase step answered that more is left, recently enough to wait for the next."""
+        at = self.erase_more_at
+        return at is not None and 0 <= now - at < ERASE_NEXT_STEP_SECS
 
     def settle_removal(self, record_id: str) -> None:
         """The record is gone here as well: its id is dead and never sent again."""
@@ -206,11 +267,14 @@ class SyncState:
     def held_id(self) -> str:
         """A name for exactly the held members and what holds them; ``""`` for none.
 
-        A digest of their record ids and pairings, never an id or text. It changes
-        whenever a member joins or leaves, so the owner's answer to one batch never
-        applies another.
+        A digest of their record ids, their pairings and which of them the account
+        confirmed, never an id or text. It changes whenever a member joins or
+        leaves or is confirmed, so the owner's answer to one batch never applies
+        another, and never deletes a member that was not confirmed when it was shown.
         """
-        members = sorted(f"{row.record_id}\0{row.local_id}" for row in self.held_rows())
+        members = sorted(
+            f"{row.record_id}\0{row.local_id}\0{int(row.confirmed)}" for row in self.held_rows()
+        )
         if not members or self.held_batch is None:
             return ""
         named = "\n".join([self.held_batch.source, *members])
@@ -234,6 +298,7 @@ class SyncState:
         self.cursor = None
         self.listing_check = None
         self.held_batch = None
+        self.erase_more_at = None
         self.rows = {}
         self._by_local = {}
 
@@ -255,6 +320,8 @@ class SyncState:
                 "record_ids": sorted(row.record_id for row in self.held_rows()),
                 **asdict(self.held_batch),
             }
+        if self.erase_more_at is not None:
+            body["erase_more_at"] = self.erase_more_at
         from kiro_crew import platform_compat
 
         platform_compat.make_owner_only_dir(self.path.parent)
@@ -276,6 +343,10 @@ def _row(raw: Any) -> Row | None:
         value = raw.get(name)
         return value if isinstance(value, str) else ""
 
+    confirmed = raw.get("confirmed", False)
+    if not isinstance(confirmed, bool):
+        return None
+    pending = status == HELD and raw.get("reason") == PENDING_REMOVAL
     return Row(
         record_id=record_id,
         status=status,
@@ -286,6 +357,8 @@ def _row(raw: Any) -> Row | None:
         record_fp=text("record_fp"),
         reason=text("reason"),
         clearing=text("clearing"),
+        # Only a pending removal carries it; one stored without it is not confirmed.
+        confirmed=confirmed and pending,
     )
 
 
@@ -351,6 +424,9 @@ def load(path: Path) -> SyncState:
         check = ListingCheck(target, remaining)
     cursor = raw.get("cursor")
     sign_in = raw.get("sign_in")
+    more_at = raw.get("erase_more_at")
+    if more_at is not None and (isinstance(more_at, bool) or not isinstance(more_at, (int, float))):
+        raise ValueError("the sync state holds an invalid erase mark")
     return SyncState(
         path,
         sign_in=sign_in if isinstance(sign_in, str) else "",
@@ -358,4 +434,5 @@ def load(path: Path) -> SyncState:
         rows=rows,
         listing_check=check,
         held_batch=_held_batch(raw["held_batch"], rows) if "held_batch" in raw else None,
+        erase_more_at=float(more_at) if more_at is not None else None,
     )

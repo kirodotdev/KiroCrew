@@ -44,16 +44,24 @@ even when it has tombstone evidence.
 The same brake covers the removals a pass takes down, and :mod:`.state` says where
 they are kept. A removal the account names is noted as pending and deletes nothing
 by itself. A pass judges them only when its listing is complete, all of them
-together, the held batch's members included, against what was sent: the live rows
-and the pending ones, which only this instance's own accepted writes add to. At or
-over the brake they are the held batch and nothing is deleted, so a wrong listing
-cannot empty the stores. Below it they are applied, whether a batch was held or
-not: a held batch that is at most half of what was sent by then is applied by the
-pass that judges it so, as it is on disk after that judgment. The owner applies a
-held batch at any time (:func:`apply_held_removals`), naming the batch shown
-(:meth:`.state.SyncState.held_id`). A member whose item the owner deletes here
-leaves the batch; so does one a listing held whose record a listing from the start
-shows live. A member an erase held stays: the erase is deleting it.
+together, the held batch's members included and whether or not their items were
+read this pass, against what was sent: the live rows and the pending ones, which
+only this instance's own accepted writes add to. At or over the brake they are the
+held batch and nothing is deleted, so a wrong listing cannot empty the stores.
+Below it they are applied, whether a batch was held or not: a held batch that is
+at most half of what was sent by then is applied by the pass that judges it so, as
+it is on disk after that judgment. The owner applies a held batch at any time
+(:func:`apply_held_removals`), naming the batch shown
+(:meth:`.state.SyncState.held_id`).
+
+**Only what the account confirmed is deleted.** A removal an erase intends
+(:meth:`.state.SyncState.intend_removal`) counts in the judgment and is never
+applied, by a pass or by the owner: :func:`_delete_here` deletes for a row only
+when the account said its record is removed (:attr:`.state.Row.confirmed`). A
+complete listing with no erase in progress
+(:meth:`.state.SyncState.erase_in_progress`) lets every intended member go, and a
+listing from the start lets go a member whose record it shows live; while an erase
+is in progress its members stay, since its next step marks them again.
 
 A cleared document or history day keeps its id, and text saved there afterwards is
 a new memory. The digest about to be cleared is therefore saved before the clear and
@@ -87,7 +95,6 @@ from kiro_crew.memory_cloud_sync.state import (
     HELD,
     LIVE,
     PENDING_REMOVAL,
-    SOURCE_ERASE,
     SOURCE_LISTING,
     ListingCheck,
     Row,
@@ -169,10 +176,13 @@ def _keeps_its_id(entry: LocalItem) -> bool:
 async def _delete_here(local: LocalMemory, state: SyncState, row: Row, entry: LocalItem) -> bool:
     """Delete the item the pending removal *row* pairs and settle it; whether it was deleted.
 
-    The one place a removal taken down deletes anything. A store that refuses keeps
-    the pairing. For an item that keeps its id, the digest about to be cleared is on
-    disk before the clear and the settled row right after it.
+    The one place a removal taken down deletes anything, and only for a record the
+    account confirmed removed: an intended removal deletes nothing. A store that
+    refuses keeps the pairing. For an item that keeps its id, the digest about to be
+    cleared is on disk before the clear and the settled row right after it.
     """
+    if not (row.pending_removal and row.confirmed):
+        return False
     keeps_id = _keeps_its_id(entry)
     if keeps_id:
         digest = records.fingerprint(entry.item, entry.value)
@@ -216,6 +226,8 @@ class _Pass:
         self.tombstones: set[str] = set()
         #: Documents and history days the stores hold with nothing saved in them.
         self.vacant: set[str] = set()
+        #: An erase is between two of its steps: no member leaves the batch.
+        self.erasing = state.erase_in_progress(time.time())
         self._unsaved = 0
 
     async def _save(self, *, force: bool = False) -> None:
@@ -251,7 +263,7 @@ class _Pass:
             if cursor is None:
                 listed = set(listing.written)
                 for row in self.state.pending_removals():
-                    if row.record_id in listed and self._releasable():
+                    if row.record_id in listed and not self.erasing:
                         self.state.release_removal(row.record_id)
                 unlisted = (
                     row.record_id
@@ -270,10 +282,17 @@ class _Pass:
                 self.state.listing_check = None
         self._settle_gone()
         complete = self.state.listing_check is None
+        if complete and not self.erasing:
+            # The account was asked for everything and did not say these are
+            # removed: what an erase that stopped intended is not a removal.
+            for row in self.state.pending_removals():
+                if not row.confirmed:
+                    self.state.release_removal(row.record_id)
         pending = self.state.pending_removals()
         sent = len(self.state.live_rows()) + len(pending)
-        # Only a removal whose item is still here deletes anything.
-        deletes = sum(1 for row in pending if row.local_id in self.entries)
+        # Every pending removal is judged, read this pass or not: a store left out
+        # of this pass does not make the rest of its batch a small one.
+        deletes = len(pending)
         held = complete and over_brake(deletes, sent)
         if held:
             if self.state.held_batch is None:
@@ -291,18 +310,10 @@ class _Pass:
         if not complete or held:
             return
         # Below the brake as judged just now and as written: a batch held until
-        # this pass is applied as that write holds it, member by member.
+        # this pass is applied as that write holds it, member by member. Only its
+        # confirmed members are deleted (:func:`_delete_here`).
         for row in pending:
             await self._apply_removal(row)
-
-    def _releasable(self) -> bool:
-        """Whether a pending removal whose record is live after all is let go.
-
-        Not while an erase holds the batch: its members are the records the erase
-        is deleting, and one still live between two of its steps is not kept.
-        """
-        batch = self.state.held_batch
-        return batch is None or batch.source != SOURCE_ERASE
 
     def _settle_gone(self) -> None:
         """A pending removal whose item is gone here, or was cleared before a stop, is done."""
@@ -310,7 +321,12 @@ class _Pass:
             if row.local_id not in self.entries:
                 # Missing from a read does not prove it is gone; a tombstone does.
                 if row.local_id in self.tombstones or row.local_id in self.vacant:
-                    self.state.settle_removal(row.record_id)
+                    if row.confirmed:
+                        self.state.settle_removal(row.record_id)
+                    else:
+                        # The account still holds the record: it is a sent record
+                        # whose item is gone, and the push deletes it there.
+                        self.state.release_removal(row.record_id)
             elif row.clearing and row.clearing != self.digests[row.local_id]:
                 self.state.settle_removal(row.record_id)
 
@@ -323,7 +339,7 @@ class _Pass:
                 await self.sleep(WRITE_PAUSE_SECS)
                 if not await self.cloud.is_live(record_id):
                     self._defer_removal(record_id)
-                elif self._releasable():
+                elif not self.erasing:
                     self.state.release_removal(record_id)
             check.remaining.pop()
             await self._save()
@@ -527,8 +543,10 @@ async def apply_held_removals(local: LocalMemory, state: SyncState, batch: str) 
     The owner's answer to a held batch. *batch*
     is the id the owner was shown; when *state* holds another batch, or none,
     nothing is deleted and :class:`HeldRemovalsChanged` is raised. It asks the cloud
-    nothing: the members' rows name the items. A member whose item is not read (its
-    store is left out) or whose store refuses the delete stays held.
+    nothing: the members' rows name the items. Only members the account confirmed
+    removed are deleted. A member an erase only intends to delete, one whose item is
+    not read (its store is left out) and one whose store refuses the delete stay
+    held.
     """
     if not batch or batch != state.held_id():
         raise HeldRemovalsChanged

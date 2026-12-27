@@ -16,12 +16,23 @@ empty live listing; it does not fence future writes.
 Crew sent, so to this Crew it is a set of removals judged by the brake every removal
 taken down is judged by (:func:`.engine.over_brake`). Before its first delete, each
 step judges the records this home has paired: at or over the brake they all become
-pending removals and the held batch, in one write of the sync state
-(:mod:`.state`). A pass between two steps, a lost reply or a restart therefore
-finds a held batch and deletes nothing here; the owner applies it on this Crew, or a
+the held batch, in one write of the sync state (:mod:`.state`), each as a removal
+the erase *intends*. That alone deletes nothing here, ever. A member becomes a
+removal the account *confirmed* when its ``DeleteMemory`` is acknowledged, which
+the step writes before it sends the next one, or when a later listing names it
+removed (a reply that was lost). The owner applies the batch on this Crew, or a
 later pass does once it is at most half of what the Crew has sent by then, as for
-any held batch. Fewer than that are not held, and the next passes delete them here
-as the account lists them removed.
+any held batch, and either deletes only confirmed members. Fewer than the brake are
+not held, and the next passes delete them here as the account confirms them.
+
+A step that answers :data:`MORE` records when it did
+(:attr:`.state.SyncState.erase_more_at`), and until the next step begins, for at
+most :data:`.state.ERASE_NEXT_STEP_SECS`, the erase is in progress and a pass
+between two steps leaves the batch whole. An erase that stopped (an answer of
+:data:`STOPPED`, a step that was killed, a caller that did not ask again) leaves
+intended members the account never deleted. The next complete listing lets them
+go, and they are ordinary sent records again. Running the erase again marks them
+again.
 
 **Who may be asked.** The installed security policy is asked before anything is
 read or sent, and again before each request (:func:`.control.policy_forbids`). The
@@ -113,24 +124,69 @@ class _EraseMemory(CloudMemory):
         raise CloudError("ListMemories", KIND_UNAVAILABLE)
 
 
-def hold_before_deleting(path: Path) -> None:
-    """Hold what the sync state at *path* has paired, when an erase of it is over the brake.
+class _Ledger:
+    """What one erase step writes in the sync state at *path*.
 
-    Every paired record is about to be deleted in the account, so they are all of
-    what was sent. A batch already held takes them in whatever their number.
+    The state is read when the step has something to write and saved after each
+    change, so a step killed at any point leaves what the account acknowledged up
+    to its last write, and no mark that the erase is still in progress.
     """
-    state = sync_state.load(path)
-    paired = [
-        row
-        for row in state.rows.values()
-        if row.local_id and (row.status == sync_state.LIVE or row.pending_removal)
-    ]
-    if state.held_batch is None and not over_brake(len(paired), len(paired)):
-        return
-    for row in paired:
-        state.defer_removal(row.record_id)
-    state.hold(sync_state.SOURCE_ERASE, time.time())
-    state.save()
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._state: sync_state.SyncState | None = None
+
+    def _load(self) -> sync_state.SyncState:
+        if self._state is None:
+            self._state = sync_state.load(self._path)
+        return self._state
+
+    def begin(self) -> None:
+        """Hold what the state has paired, when an erase of it is over the brake.
+
+        Every paired record is about to be deleted in the account, so they are all
+        of what was sent. A batch already held takes them in whatever their
+        number. They are intended removals: the account has deleted nothing yet.
+        The mark of an earlier step is cleared in the same write.
+        """
+        state = self._load()
+        changed = state.erase_more_at is not None
+        state.erase_more_at = None
+        paired = [
+            row
+            for row in state.rows.values()
+            if row.local_id and (row.status == sync_state.LIVE or row.pending_removal)
+        ]
+        if state.held_batch is not None or over_brake(len(paired), len(paired)):
+            for row in paired:
+                if row.status == sync_state.LIVE:
+                    state.intend_removal(row.record_id)
+                    changed = True
+            held = state.held_batch
+            state.hold(sync_state.SOURCE_ERASE, time.time())
+            changed = changed or state.held_batch != held
+        if changed:
+            state.save()
+
+    def acknowledged(self, record_id: str) -> None:
+        """The account answered the delete of *record_id*: its removal is confirmed."""
+        state = self._load()
+        row = state.get(record_id)
+        if row is not None and (
+            row.status == sync_state.LIVE or (row.pending_removal and not row.confirmed)
+        ):
+            state.defer_removal(record_id)
+            state.save()
+
+    def end(self, more: bool) -> None:
+        """Record whether the erase goes on: only an answer of :data:`MORE` says it does."""
+        if self._state is None and not self._path.exists():
+            return  # nothing was sent from this home, and nothing is written for it
+        state = self._load()
+        mark = time.time() if more else None
+        if state.erase_more_at != mark:
+            state.erase_more_at = mark
+            state.save()
 
 
 def _answer(state: str, deleted: int = 0, remaining: int = 0, reason: str = "") -> dict[str, Any]:
@@ -161,6 +217,8 @@ async def erase_step(*, sleep: Sleep = asyncio.sleep) -> dict[str, Any]:
             # Items are sent only after the service confirmed the registration's owner.
             return _answer(DONE)
         deleted = 0
+        namespace = records.namespace_for_instance(instance.id)
+        ledger = _Ledger(service._dir() / f"{namespace}.json")
         try:
             if await asyncio.to_thread(service._sign_in) is None:
                 raise CloudError("EraseLogin", KIND_SIGN_IN)
@@ -170,21 +228,31 @@ async def erase_step(*, sleep: Sleep = asyncio.sleep) -> dict[str, Any]:
             # that name. Only the account that owns this registration is emptied.
             if (await registry.registration(instance.id)).owner_binding != instance.owner_binding:
                 raise CloudError("EraseLogin", KIND_ACCOUNT_UNVERIFIED)
-            cloud = _EraseMemory(records.namespace_for_instance(instance.id), session.call)
+            cloud = _EraseMemory(namespace, session.call)
             listed = await cloud.live_ids()
             if listed:
-                await asyncio.to_thread(
-                    hold_before_deleting, service._dir() / f"{cloud.namespace}.json"
-                )
+                await asyncio.to_thread(ledger.begin)
             for record_id in listed[:STEP_DELETES]:
                 await sleep(WRITE_PAUSE_SECS)
                 await cloud.delete(record_id)
                 deleted += 1
+                await asyncio.to_thread(ledger.acknowledged, record_id)
             remaining = len(listed) - deleted
             if deleted and not remaining:
                 remaining = len(await cloud.live_ids())
+            await asyncio.to_thread(ledger.end, bool(remaining))
         except (ValueError, OSError):
             return _answer(STOPPED, deleted, reason=REASON_LOCAL)
         except CloudError as exc:
+            await _stopped(ledger)
             return _answer(STOPPED, deleted, reason=exc.kind or KIND_UNAVAILABLE)
         return _answer(MORE if remaining else DONE, deleted, remaining)
+
+
+async def _stopped(ledger: _Ledger) -> None:
+    """Clear the mark of an earlier step: this erase is stopped, whatever comes next."""
+    try:
+        await asyncio.to_thread(ledger.end, False)
+    except (ValueError, OSError):
+        # The mark runs out by itself (:data:`.state.ERASE_NEXT_STEP_SECS`).
+        pass
