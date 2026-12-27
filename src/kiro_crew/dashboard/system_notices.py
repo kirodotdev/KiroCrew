@@ -234,6 +234,27 @@ def is_subagent_completion_row(content: object, meta: object) -> bool:
 SPEECH_ROLES: frozenset[str] = frozenset({"user", "assistant"})
 
 
+def is_workflow_completion_row(role: object, content: object) -> bool:
+    return (
+        role == "assistant"
+        and isinstance(content, str)
+        and content.startswith(WORKFLOW_COMPLETION_PREFIX)
+        and WORKFLOW_COMPLETION_HEADER_RE.match(content) is not None
+    )
+
+
+def is_gateway_completion_row(row: dict) -> bool:
+    """True for a workflow or sub-agent completion the gateway wrote into the chat
+    under the assistant role, told by the tag it puts on the row: a person can paste
+    one, and a model's reply can be worded like one."""
+    meta = row.get("meta")
+    return (
+        row.get("role") == "assistant"
+        and isinstance(meta, dict)
+        and (meta.get("kind") == "workflow_result" or SUBAGENT_COMPLETION_META_KEY in meta)
+    )
+
+
 def is_speech_row(role: object, content: object, meta: object, *, variants: object = None) -> bool:
     """True for a row that is speech: a user or assistant row with visible text
     that is neither a system notice, nor a sub-agent completion envelope, nor
@@ -269,12 +290,8 @@ def is_speech_row(role: object, content: object, meta: object, *, variants: obje
     # The backend's alternation placeholder, which the chat sends as the say-nothing reply.
     if is_stored_echo_row({"role": role, "content": content, "meta": meta, "variants": variants}):
         return False
-    if is_subagent_completion_row(content, meta):
-        return False
     return not (
-        role == "assistant"
-        and content.startswith(WORKFLOW_COMPLETION_PREFIX)
-        and WORKFLOW_COMPLETION_HEADER_RE.match(content) is not None
+        is_subagent_completion_row(content, meta) or is_workflow_completion_row(role, content)
     )
 
 
