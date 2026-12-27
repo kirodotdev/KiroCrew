@@ -131,6 +131,10 @@ class Origin:
     #: chat's own approval mode. A queue entry carries no such mark, so its drain
     #: runs it as any peer's.
     owner: bool = False
+    #: A peer's short display label (``meta.banner``): the row shows it and keeps the
+    #: full text the agent received behind a disclosure, on the started, queued and
+    #: steered rows alike. Bounded and redacted by the caller (``normalize_banner``).
+    banner: str = ""
 
 
 def cron(label: str, *, steer: bool = False) -> Origin:
@@ -156,6 +160,7 @@ def peer(
     caller_key: str = "",
     outside_text: bool = False,
     owner: bool = False,
+    banner: str = "",
 ) -> Origin:
     """A peer session's text.
 
@@ -170,6 +175,7 @@ def peer(
     *caller_key* is the sender's gateway-resolved slot key (:attr:`Origin.caller_key`).
     *outside_text* marks text the owner's crew did not write (:attr:`Origin.outside_text`).
     *owner* marks the host owner's own verified words (:attr:`Origin.owner`).
+    *banner* is the row's short display label (:attr:`Origin.banner`).
     """
     return Origin(
         ORIGIN_PEER,
@@ -184,6 +190,7 @@ def peer(
         caller_key=caller_key,
         outside_text=outside_text,
         owner=owner,
+        banner=banner,
     )
 
 
@@ -735,6 +742,7 @@ async def _deliver_peer(
             held_key=origin.mark,
             held_entry=origin.entry,
             sender_key=origin.caller_key,
+            banner=origin.banner,
         )
         if outcome == STEER_STEERED:
             return DELIVERED_STEERED
@@ -742,6 +750,7 @@ async def _deliver_peer(
             return DELIVERED_REQUEUED
         return NOT_DELIVERED
     from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
+    from kiro_crew.dashboard.chat_delivery import CHAT_BANNER_META_KEY
     from kiro_crew.dashboard.chat_runner import _run_chat
     from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
     from kiro_crew.tracing import steps as trace_steps
@@ -787,6 +796,7 @@ async def _deliver_peer(
                 SOUND_AUTOMATION_META_KEY: True,
                 **({CARD_ORIGIN_META_KEY: True} if origin.untrusted else {}),
                 **({OUTSIDE_TEXT_META_KEY: True} if origin.outside_text else {}),
+                **({CHAT_BANNER_META_KEY: origin.banner} if origin.banner else {}),
             },
             relay_meta=relay_meta,
             author=author,

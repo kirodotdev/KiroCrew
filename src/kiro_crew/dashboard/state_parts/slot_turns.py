@@ -1037,15 +1037,21 @@ def enqueue_or_run_prompt(
         # Function-local, as this function's other dashboard imports are.
         from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY
 
+        from kiro_crew.dashboard.chat_delivery import banner_meta
+
         if from_card:
             row_meta[CARD_ORIGIN_META_KEY] = True
         if delivery_id := (extra_meta or {}).get(DELIVERY_ID_META_KEY):
             row_meta[DELIVERY_ID_META_KEY] = delivery_id
+        # A sender's short label rides the row as it rides the queued entry's drain.
+        row_meta.update(banner_meta(extra_meta))
         if relay_meta:
             row_meta["relay"] = dict(relay_meta)
         if author:
             row_meta[MESSAGE_AUTHOR_META_KEY] = dict(author)
-        self.append("user", prompt, "msg msg-u", meta=row_meta or None)
+        # No composer drew this row (every caller is a sender other than the person
+        # typing here), so it is pushed live; else it showed only after a reload.
+        self.append("user", prompt, "msg msg-u", broadcast_user=True, meta=row_meta or None)
     task = asyncio.create_task(run_chat_coro(state, self, prompt))
     self.task = task
     state._background_tasks.add(task)
