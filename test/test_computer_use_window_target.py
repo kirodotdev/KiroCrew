@@ -62,6 +62,7 @@ from kiro_crew.hooks import TOOL_ALLOW, TOOL_AUTO_APPROVE, HookManager, _cu_read
 from kiro_crew.platform.governance_parts.tool_calls import (
     CU_CLASS_MUTATE,
     CU_CLASS_OBSERVE,
+    CU_MCP_SERVER,
     computer_use_action_classes,
 )
 from kiro_crew.testing.fake_computer_use import FAKE_FILES_APP, FakeComputerUseBackend
@@ -322,23 +323,41 @@ def test_list_windows_is_not_an_observation():
     assert TOOL_LIST_WINDOWS not in READ_ONLY_TOOLS
 
 
+@pytest.mark.parametrize("trusted", [True, False], ids=["host-trusted", "untrusted"])
 def test_the_read_only_auto_approve_helper_does_not_pass_the_listing(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, trusted: bool
 ):
-    """With Computer Use enabled, ``_cu_read_only_auto_approve`` reads the class table,
-    and the listing's class, ``mutate`` from the table's default, is not one it passes."""
+    """With Computer Use enabled, ``_cu_read_only_auto_approve`` passes a
+    ``kirocrew-computer`` identity only when it is host-trusted and names a tool the
+    class table calls ``observe``. The listing's class is ``mutate``, the table's
+    default, so it is not passed under either identity."""
     from kiro_crew.computer_use import enable_state
 
     monkeypatch.setattr(enable_state, "is_enabled", lambda: True)
-    assert _cu_read_only_auto_approve(f"mcp__kirocrew-computer__{TOOL_LIST_WINDOWS}") is False
+    passed = _cu_read_only_auto_approve(
+        TOOL_LIST_WINDOWS, CU_MCP_SERVER, mcp_identity_trusted=trusted
+    )
+    assert passed is False
 
 
+@pytest.mark.parametrize("trusted", [True, False], ids=["host-trusted", "untrusted"])
 @pytest.mark.parametrize("kind", ["", "other"])
-def test_the_gate_prompts_for_list_windows_without_a_read_only_kind(kind: str):
+def test_the_gate_prompts_for_list_windows_without_a_read_only_kind(
+    monkeypatch: pytest.MonkeyPatch, kind: str, trusted: bool
+):
     """At the PreToolUse gate a listing call with no ACP kind, or kind ``other``, is
-    not auto-approved: it reaches the approval prompt."""
+    not auto-approved: it reaches the approval prompt. That holds with Computer Use
+    enabled, under the host-trusted ``kirocrew-computer`` identity and under an
+    untrusted one."""
+    from kiro_crew.computer_use import enable_state
+
+    monkeypatch.setattr(enable_state, "is_enabled", lambda: True)
     listing = HookManager().on_tool_call(
-        f"mcp__kirocrew-computer__{TOOL_LIST_WINDOWS}", tool_kind=kind
+        f"mcp__kirocrew-computer__{TOOL_LIST_WINDOWS}",
+        tool_kind=kind,
+        mcp_server_name=CU_MCP_SERVER,
+        mcp_tool_name=TOOL_LIST_WINDOWS,
+        mcp_identity_trusted=trusted,
     )
     assert listing.action == TOOL_ALLOW
     assert listing.action != TOOL_AUTO_APPROVE
@@ -385,8 +404,8 @@ def test_a_driver_that_does_not_list_windows_refuses_through_the_base_class():
 def test_tools_list_leaves_out_list_windows_where_the_driver_cannot_list_windows(
     keystone: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    """Every call would cost an approval and then refuse, so the model is not offered
-    the tool; the other tools stay listed."""
+    """Every call would refuse, after an approval where the gate asks for one, so the
+    model is not offered the tool; the other tools stay listed."""
     _enable(keystone)
     monkeypatch.setattr(mcp_computer, "driver_lists_windows", lambda: False)
     names = [tool["name"] for tool in mcp_computer._list_tools()]

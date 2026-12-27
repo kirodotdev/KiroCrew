@@ -662,7 +662,7 @@ the listing: no tool accepts it as an argument.
   `backend.driver_lists_windows()` is true: the platform is one of
   `backend.WINDOW_LISTING_PLATFORMS`, those whose driver overrides `list_windows`,
   read without building a driver as `platform_could_be_supported` is. Elsewhere
-  every call would cost an approval and then refuse. The macOS driver overrides it,
+  every call would refuse, after an approval where the gate asks for one. The macOS driver overrides it,
   so the tool is listed on macOS; a call that still arrives elsewhere is refused in
   band. Pinned by
   `test_tools_list_leaves_out_list_windows_where_the_driver_cannot_list_windows` and

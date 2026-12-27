@@ -36,21 +36,27 @@ TOOL_END_TURN = "computer_end_turn"
 # ``computer_list_windows`` only reads but is not here either: see
 # ``MUTATING_TOOLS``.
 READ_ONLY_TOOLS: frozenset[str] = frozenset({TOOL_LIST_APPS, TOOL_GET_STATE})
-# The tools meant to be approved per call rather than auto-approved as reads:
-# every tool that synthesizes input into another application's window, plus the
-# two below, which synthesize none. The desktop agent's hold reads this set: it
-# refuses each member in a paused, stopped or other-chat run
-# (``desktop_agent.hold``).
+# The tools the desktop agent's hold refuses in a paused, stopped or other-chat
+# run (``desktop_agent.hold``): every tool that synthesizes input into another
+# application's window, plus the two below, which synthesize none. The approval
+# gate does not read this set. It reads the class table
+# (``governance._CU_ACTION_CLASSES``) through ``_cu_read_only_auto_approve``,
+# which passes a host-trusted ``kirocrew-computer`` call of a tool classed
+# ``observe`` while Computer Use is on.
 #
 # ``computer_launch_app`` is here because starting a process is the largest change
 # to the world outside Kiro Crew the tool set can make. Leaving it out would have
 # put the one verb that creates a process on the same footing as reading a tree.
 #
 # ``computer_list_windows`` only reads and changes nothing outside Kiro Crew. It is
-# here because its listing is meant to be approved per call like the input tools,
-# so it is not a read-only tool in this sense, and the hold refuses it as it
-# refuses them. It acts on no app, so the dispatcher never takes the listed app as
-# the run's target (``tools._dispatch``).
+# here so that the hold refuses it as it refuses the input tools. It has no row in
+# the class table, so its class is the default, ``mutate``, and
+# ``_cu_read_only_auto_approve`` does not pass it: a listing call gets no
+# auto-approval where ``computer_list_apps`` and ``computer_get_state`` get one
+# from that helper. The gate's kind check comes before the helper and auto-approves
+# a call of ACP kind ``read`` or ``fetch`` whichever tool it names, the listing
+# included. It acts on no app, so the dispatcher never takes the listed app as the
+# run's target (``tools._dispatch``).
 MUTATING_TOOLS: frozenset[str] = frozenset(
     {
         TOOL_LAUNCH_APP,
