@@ -128,7 +128,7 @@ beforeEach(() => {
   localStorage.clear()
   deleteChatSlotMock.mockResolvedValue(undefined)
   viewerIdsMock.mockReturnValue([])
-  closePreviewMock.mockRejectedValue(new Error('no preview'))
+  closePreviewMock.mockReset().mockRejectedValue(new Error('no preview'))
 })
 afterEach(() => {
   vi.useRealTimers()
@@ -190,6 +190,34 @@ describe('chat sidebar — close all sleeping sessions', () => {
     // The server keeps the adopted worker open, so its conductor's row warns of nothing.
     expect(within(rows[1]).queryByTestId('stale-close-all-busy')).toBeNull()
     expect(closePreviewMock.mock.calls.map(c => c[0]).sort()).toEqual(['old-1', 'old-2'])
+  })
+
+  it('reads the worker counts again on confirm and closes nothing when one moved', async () => {
+    // A worker handed back to its conductor keeps its stamp, so only a fresh read sees it.
+    closePreviewMock.mockResolvedValueOnce({ workers: 0 }).mockResolvedValue({ workers: 1 })
+    const { getByTestId, findByTestId } = renderSidebar([
+      slot('w1', 'fresh worker', 2, { crew_root: 'old-1' }),
+      slot('old-1', 'old conductor', 10 * 24),
+      slot('old-2', 'old quiet one', 12 * 24),
+    ])
+    fireEvent.click(getByTestId('stale-close-all-root'))
+    const dialog = await findByTestId('stale-close-all-dialog')
+    const confirm = getByTestId('stale-close-all-confirm')
+    await vi.waitFor(() => expect(confirm).not.toBeDisabled())
+    expect(within(dialog).queryByTestId('stale-close-all-busy')).toBeNull()
+
+    fireEvent.click(confirm)
+    expect(await within(dialog).findByTestId('stale-close-all-notice')).toHaveTextContent(i18nT('pages.chatSidebar.worker_count_changed'))
+    expect(deleteChatSlotMock).not.toHaveBeenCalled()
+    const rows = within(dialog).getAllByTestId('stale-close-all-row')
+    expect(within(rows[0]).getByTestId('stale-close-all-busy')).toHaveTextContent(
+      i18nT('hooks.useSessionActions.close_confirm.reason_workers', { count: 1 }))
+
+    // The second press reads the same count, so it closes the listed sessions.
+    await vi.waitFor(() => expect(confirm).not.toBeDisabled())
+    fireEvent.click(confirm)
+    await vi.waitFor(() => expect(deleteChatSlotMock.mock.calls.map(c => c[0]).sort()).toEqual(['old-1', 'old-2']))
+    expect(closePreviewMock).toHaveBeenCalledTimes(3)
   })
 
   it('says who started a listed chat when it is another person, as the row ✕ does', async () => {

@@ -52,7 +52,8 @@ function nameStoppedTasks(dispatch: AppDispatch, getState: () => RootState, ref:
 /**
  * Close several sessions the user confirmed in one dialog (the sidebar's
  * "Close all" on a sleeping-sessions row). Each is recorded for ⌘⇧T as a single
- * close is, so repeated presses reopen them newest first. None gets the
+ * close is, so repeated presses reopen them newest first, up to the
+ * MAX_RECENTLY_CLOSED most recent closes. None gets the
  * single-session Undo: the notice would offer to reopen one session out of the
  * batch. An older close's Undo is withdrawn for the same reason, so the notice
  * never offers a session other than the ones just closed.
