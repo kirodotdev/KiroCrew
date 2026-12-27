@@ -1610,6 +1610,8 @@ def _listening_launch(host, monkeypatch, launched: list) -> None:
         job_mod.write_json(job_mod._marker(name, body[4], body[2]), {"phase": "listening"})
 
     monkeypatch.setattr(job_mod, "launch", _launch)
+    # The port is the test's own number: what else holds it on this machine is not asked.
+    monkeypatch.setattr(job_mod, "port_free", lambda _port: None)
 
 
 def test_a_status_read_never_stops_the_job_of_a_pod_named_like_its_answer(
