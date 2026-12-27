@@ -1,6 +1,7 @@
 import { i18nT } from '../../i18n/t'
 import type { BackendStatus } from '../../utils/backendStatus'
 import type { AgentToolGrant } from './agentTools'
+import type { DeclaredOwnerAction } from './ownerActions'
 
 /** An app row's `composerActionGrant`: the approved composer buttons, and the ids
  *  of the ones an update added that wait (`apps/composer_action_grants.py`). */
@@ -125,11 +126,13 @@ export type RegistryApp = {
     // global shortcuts, tray). A UX gate only — the marker is client-side.
     requiresDesktopApp?: boolean }
   manifest?: {
-    permissions?: { api?: string[]; sessionApproval?: boolean; memberThreads?: boolean; workerAutoApprove?: boolean; chatSlots?: boolean; hiddenSessions?: boolean; chatLaunch?: unknown; reachableByUserSessions?: string[]; desktopCapabilities?: string[]; browser?: string[]; webhookSource?: boolean; mcpInventory?: boolean; sandboxedChildren?: boolean; githubCli?: string[]; crewApi?: string[]; awsCli?: string[]; workflows?: string[]; members?: boolean; unattended?: boolean; slack?: boolean; pods?: boolean; pullRequests?: boolean; hosts?: boolean; hostData?: string[] }
+    permissions?: { api?: string[]; sessionApproval?: boolean; memberThreads?: boolean; workerAutoApprove?: boolean; chatSlots?: boolean; hiddenSessions?: boolean; chatLaunch?: unknown; reachableByUserSessions?: string[]; desktopCapabilities?: string[]; browser?: string[]; webhookSource?: boolean; mcpInventory?: boolean; sandboxedChildren?: boolean; githubCli?: string[]; crewApi?: string[]; awsCli?: string[]; workflows?: string[]; members?: boolean; unattended?: boolean; slack?: boolean; pods?: boolean; pullRequests?: boolean; hosts?: boolean; webhookConnections?: boolean; hostData?: string[] }
     mcpServers?: Record<string, McpServerView>
     platform?: { requiresDesktopApp?: boolean }
     /** The manifest `agentTools` block, as written: the install card lists its tools. */
     agentTools?: unknown
+    /** The manifest `ownerActions` block, as written: the install card lists its kinds. */
+    ownerActions?: unknown
   }
 }
 
@@ -157,6 +160,8 @@ export interface AppAdoptionRow {
   state: 'pending' | 'staged' | 'blocked' | 'adopted'
   /** Present only while `state` is `'pending'` (the last transient failure) or `'blocked'`. */
   reason?: AdoptionReasonCode
+  /** Beside `reason`, when this Kiro Crew ships no copy of the app that could run until then. */
+  copyGone?: boolean
   /** Present only once adopted, for a record whose source is the pinned repository.
    *  Copied from the wheel's pin, never from the app's manifest. */
   legacyNav?: { route: string; icon: string }
@@ -184,6 +189,8 @@ export type StagedGrantRows = {
   pullRequestsGrant?: { approved: boolean; staged: boolean }
   /** Whether the owner approved `permissions.hosts`; absent when undeclared. */
   hostsGrant?: { approved: boolean; staged: boolean }
+  /** Whether the owner approved `permissions.webhookConnections`; absent when undeclared. */
+  webhookConnectionsGrant?: { approved: boolean; staged: boolean }
   /** `permissions.reachableByUserSessions` verbs the owner approved, and the ones an update holds back; absent when undeclared. */
   userSessionReachGrant?: { approved: string[]; staged: string[] }
   /** `permissions.desktopCapabilities` the owner approved, and the ones an update holds back; absent when undeclared. */
@@ -198,12 +205,14 @@ export type StagedGrantRows = {
   harnessRequirementsGrant?: { approved: string[]; staged: string[] }
   /** `permissions.githubCli` commands: approved, and held for the owner (apps/github_cli_commands.py). */
   githubCliGrant?: { approved: string[]; staged: string[] }
-  /** `permissions.crewApi` scopes: approved, and held for the owner (apps/crew_api_grant.py). */
-  crewApiGrant?: { approved: string[]; staged: string[] }
+  /** `permissions.crewApi` scopes: approved, and held for the owner (apps/crew_api_grant.py). `unknown`: the approval could not be read, so nothing is listed as waiting. `ownBots`, on the detail row and for the owner alone: the Bots the App made, null when they could not be read. */
+  crewApiGrant?: { approved: string[]; staged: string[]; unknown?: boolean; ownBots?: string[] | null }
   /** `permissions.awsCli` operations: approved, and held for the owner (apps/aws_cli_operations.py). */
   awsCliGrant?: { approved: string[]; staged: string[] }
   /** `permissions.workflows` ids: approved, and held for the owner (apps/app_workflows.py). */
   workflowsGrant?: { approved: string[]; staged: string[] }
+  /** The `ownerActions` kinds the owner approved, and the ones an install or update holds back. */
+  ownerActionsGrant?: { approved: DeclaredOwnerAction[]; staged: DeclaredOwnerAction[] }
   /** `permissions.hostData` entries: approved, and held for the owner (apps/host_data_grants.py). */
   hostDataGrant?: { approved: string[]; staged: string[] }
   /** `permissions.browserRecipes` the owner approved, the ones waiting, the watch ones split by the separate run-by-itself yes, and whether the `app_browser_sdk` preview is on; grant entries, absent when undeclared. */
@@ -249,12 +258,6 @@ export type InstalledApp = StagedGrantRows & {
   lifecycle?: string  // "gateway" | "app" | "locked"
   migratedTo?: string
   orphaned?: boolean
-  /**
-   * Set on a built-in app the gateway skipped at boot because its files could not
-   * be read; `reason` is the redacted `"<ExceptionType>: <message>"`. Absent on an
-   * app that loaded.
-   */
-  unavailable?: { reason: string }
   updateAvailable?: boolean
   /**
    * Live backend process status, present on a `GET /api/apps` row when the app
@@ -279,6 +282,8 @@ export type InstalledApp = StagedGrantRows & {
     author: string
     /** The manifest `agentTools` block, as written: the install card lists its tools. */
     agentTools?: unknown
+    /** The manifest `ownerActions` block, as written: the install card lists its kinds. */
+    ownerActions?: unknown
     agents?: string[]
     skills?: string[]
     sops?: string[]
@@ -353,6 +358,8 @@ export type InstalledApp = StagedGrantRows & {
       pullRequests?: boolean
       /** Its own remote hosts through core's cloud launcher, inside the owner's limits (apps/hosts_sdk.py). */
       hosts?: boolean
+      /** Webhook tokens for its own Bots and chats (apps/webhook_connections_sdk.py). */
+      webhookConnections?: boolean
       /** The gateway's own records it reads or edits (apps/host_data_grants.py). */
       hostData?: string[]
       /** Bot scopes, `"read"` and `"wake"` (apps/bot_grants.py). */
@@ -725,20 +732,11 @@ export function normalizeInstalledApp<T extends InstalledApp>(raw: T): T {
   const name = str(raw?.name)
   const version = str(raw?.version, '0.0.0')
   const displayName = str(raw?.displayName, name)
-  // Kept only in the one shape the server sends, so a reader can trust `reason`.
-  const unavailableRaw = (raw as { unavailable?: unknown }).unavailable
-  const unavailableReason =
-    unavailableRaw && typeof unavailableRaw === 'object'
-      ? (unavailableRaw as { reason?: unknown }).reason
-      : undefined
   return {
     ...raw,
     name,
     version,
     displayName,
-    ...('unavailable' in raw
-      ? { unavailable: typeof unavailableReason === 'string' ? { reason: unavailableReason } : undefined }
-      : {}),
     manifest: {
       ...manifest,
       name: str(manifest.name, name),

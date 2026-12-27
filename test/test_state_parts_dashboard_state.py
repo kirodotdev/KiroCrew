@@ -35,7 +35,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "context_builder: 'ContextBuilder | None' = None, conversation_log: "
         "'ConversationLog | None' = None, consolidator: 'HistoryConsolidator | None' = "
         "None, task_runner: 'TaskRunner | None' = None, slack_client: 'Any' = None, "
-        "owner_id: 'str' = '')",
+        "owner_id: 'str' = '', notifications: 'list[dict[str, Any]] | None' = None)",
     ),
     "_atomic_write_json": ("staticmethod", False, False, "(path: 'Path', data: 'Any') -> 'None'"),
     "_atomic_write_json_strict": (

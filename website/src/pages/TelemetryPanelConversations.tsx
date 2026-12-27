@@ -1097,14 +1097,14 @@ export function SpendTab({ c, nested = false }: { c: Cost; nested?: boolean }) {
 /**
  * Whether a conversation row should render as a link to the conversation.
  *
- * TWO conditions, not one, and the rule lives here rather than in each cell
+ * THREE conditions, not one, and the rule lives here rather than in each cell
  * because both tables ask it and a silent divergence between them is exactly the
  * cross-tab inconsistency this column set is trying to remove.
  *
  * A title alone is not enough: ChatPage resolves `?sid` against the live
  * DASHBOARD slot list, so a Telegram thread -- a real conversation, often titled
  * -- would render as a link that lands on `Session "..." not found` after a 5s
- * timeout. And a dashboard row with no title is untitled BECAUSE its slot is
+ * timeout. A closed session keeps the title of its transcript, but its slot is
  * gone, so it has nothing to resolve either.
  *
  * The `!!navigable` guard makes it fail CLOSED: without it a payload missing
@@ -1112,12 +1112,12 @@ export function SpendTab({ c, nested = false }: { c: Cost; nested?: boolean }) {
  * no category, and link all of them.
  */
 function linksToConversation(
-  convo: Pick<CostConvo, 'title' | 'channel'> | undefined,
+  convo: Pick<CostConvo, 'title' | 'channel' | 'closed'> | undefined,
   navigable: string | undefined,
 ): boolean {
   // The transport, not the origin: a dashboard chat an app opened is filed under
   // `app:<name>` but still opens at /chat like any other dashboard chat.
-  return !!convo?.title && !!navigable && convo.channel === navigable
+  return !!convo?.title && !convo.closed && !!navigable && convo.channel === navigable
 }
 
 function sessionLabel(convo: CostConvo | undefined, slot: string): string {

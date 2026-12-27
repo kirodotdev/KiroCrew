@@ -734,10 +734,17 @@ class TestKillBroadcastGuard:
         # nosemgrep: kirocrew.mock-pid-allocatable -- pre-existing literal pid on a mocked process moved verbatim; tracked for a de-flake pass
         proc.pid = 2**22 + 54321  # nonexistent real int pid
         proc.poll.return_value = None  # "still running"
+        proc.returncode = None
         proc.terminate.side_effect = OSError("terminate failed")
         _RUNNING_PROCS["flagleak"] = proc
         try:
-            assert kill_running_process("flagleak") is False
+            # No group and no tree to signal, so terminate() is what is left to try.
+            with (
+                patch("kiro_crew.cron_script._resolve_safe_pgid", return_value=None),
+                patch.object(pc, "kill_process_tree", side_effect=ProcessLookupError),
+            ):
+                assert kill_running_process("flagleak") is False
+            proc.terminate.assert_called_once_with()
             assert "flagleak" not in _CANCELLED_PROC_JOBS
         finally:
             _RUNNING_PROCS.pop("flagleak", None)

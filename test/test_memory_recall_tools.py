@@ -1053,12 +1053,12 @@ def test_browse_does_not_echo_a_credential_written_with_escapes(store):  # noqa:
     from kiro_crew.testing import synthetic_credentials
 
     # A JSON document whose value is a credential spelled with \uXXXX escapes: the
-    # redactor finds it in the document alone, not in a sentence around the document.
+    # redactor finds it in the document alone and in a sentence around the document.
     token = synthetic_credentials.github_classic()
     escaped = "".join(f"\\u{ord(char):04x}" for char in token)
     query = '{"note": "' + escaped + '"}'
     assert escaped not in _redact_memory_field(query)
-    assert escaped in _redact_memory_field(tools.NOTE_NO_KEY.format(query))
+    assert escaped not in _redact_memory_field(tools.NOTE_NO_KEY.format(query))
     reply = tools.run(store, "browse", query, None, _redact_memory_field)
     assert reply["ids"] == [] and tools.NOTE_NO_KEY_HIDDEN in reply["context"]
     assert escaped not in reply["context"] and token not in reply["context"]

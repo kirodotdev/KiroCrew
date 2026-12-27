@@ -861,6 +861,8 @@ if TYPE_CHECKING:  # names it serves from outside the fold family, from their ho
         CrewLog,
         ReadCursor,
         ResumePoint,
+        _listed_unit_lost,
+        _recorded_no_segment,
         _unread_listed,
         crew_log_dir,
         listing_held,

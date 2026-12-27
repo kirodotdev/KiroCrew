@@ -28,7 +28,10 @@ permission guide reads one more:
   logged or audited, and every failure answers ``none``;
 * ``GET .../settings-window`` (``desktop_agent.settings_window``): System Settings'
   window frame for the permission guide, in
-  :mod:`kiro_crew.dashboard.handlers.computer_use_settings_window`.
+  :mod:`kiro_crew.dashboard.handlers.computer_use_settings_window`;
+* ``GET .../voice`` (a WebSocket) and ``GET``/``PUT .../voice-provider``: the duplex voice
+  session and the provider the owner picked for it, in
+  :mod:`kiro_crew.dashboard.handlers.desktop_agent_voice`.
 
 Every route answers only the machine owner's own dashboard session: the Computer Use
 shim's internal credential is refused, then an app token, then anyone the owner gate
@@ -37,7 +40,7 @@ refuses (a Shared Crew teammate is refused by path in
 
 Ask Kiro Crew is a feature preview (:data:`PREVIEW_NAME`), off by default. While it is
 off or cannot be read, summon, ask and addressed answer 409 ``desktop_agent_off``, so
-no run starts. The other routes still answer: a run that was going keeps its Pause,
+no run starts, and no voice session opens. The other routes still answer: a run that was going keeps its Pause,
 Resume and Stop until it ends, and the State carries ``preview``, which the desktop app
 reads to decide whether it offers the panel at all.
 
@@ -53,6 +56,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
@@ -75,6 +79,9 @@ OP_PAUSE = "desktop_agent.pause"
 OP_RESUME = "desktop_agent.resume"
 OP_PANEL_INPUT = "desktop_agent.panel_input"
 OP_ADDRESSED = "desktop_agent.addressed"
+OP_VOICE = "desktop_agent.voice"
+OP_VOICE_PROVIDER = "desktop_agent.voice_provider"
+OP_VOICE_PROVIDER_READ = "desktop_agent.voice_provider.read"
 
 #: The feature preview's name under ``dashboard.feature_previews``.
 PREVIEW_NAME = "ask_kiro_crew"
@@ -104,6 +111,14 @@ DESKTOP_AGENT_SESSIONS_ROUTING = (
     "For a closed chat use search_chat_history. Those tools answer in English: tell the "
     "person in their own language, with session titles unchanged."
 )
+#: The request entry's drawing line. Without it the model says that it cannot draw.
+DESKTOP_AGENT_DRAWING = (
+    "You can write and draw on the whole screen with screen_draw. Do it when the person asks "
+    "you to write, draw, mark or point, or asks where something is or how to find it on the "
+    "screen, and for no other answer. "
+    "Points are fractions of a display, or of an app's window. Clicks go through a drawing, "
+    "and screen_clear takes it away."
+)
 #: The pending-context source the request entry is seated under.
 CONTEXT_SOURCE = "desktop agent"
 #: How long the request entry stays seatable: one ask, answered soon after.
@@ -113,7 +128,7 @@ TITLE_MAX_CHARS = 120
 SCREEN_TEXT_ONLY = "on-screen text only"
 SCREEN_SCREENSHOTS_ON = "screenshots on"
 
-#: The ask body is ``{"new": bool}`` at most.
+#: The ask body is ``{"new": bool, "send_id": str}`` at most.
 MAX_BODY_BYTES = 4 * 1024
 
 #: The panel clips the addressed body's ``text`` and ``last_line`` to this many
@@ -138,6 +153,7 @@ class FrontApp:
     bundle_id: str
     window_title: str = ""
     pid: int = 0
+    window_id: int = 0
 
     def as_payload(self) -> dict[str, str]:
         return {"name": self.name, "bundle_id": self.bundle_id}
@@ -151,17 +167,21 @@ class Facts:
     screenshots: bool = False
     speak_replies: bool = False
     preview: bool = False
+    #: The duplex voice provider the owner picked, by name, while this edition registers it.
+    duplex_voice: str = ""
+    #: Transcription is not switched off, and who may listen could be read.
+    voice_input: bool = False
 
 
-def preview_on() -> bool:
-    """Whether the feature preview is on. Never raises.
+def preview_on(cfg: Any = None) -> bool:
+    """Whether the feature preview is on, in *cfg* or else in the live config. Never raises.
 
     Off while a config layer or its dashboard section cannot be read, since that may hold
     the owner's ``false`` (``FEATURE_PREVIEW_NEEDS_WHOLE_CONFIG``).
     """
     from kiro_crew import edition_locks
 
-    cfg = _live_config()
+    cfg = cfg if cfg is not None else _live_config()
     return cfg is not None and edition_locks.preview_on(PREVIEW_NAME, cfg)
 
 
@@ -173,6 +193,26 @@ async def _preview_admits() -> bool:
     if config_live.snapshot() is not None:
         return preview_on()
     return await asyncio.to_thread(preview_on)
+
+
+def duplex_voice_picked() -> Any:
+    """BLOCKING. The registered duplex voice provider the owner picked, or ``None``. Raises
+    ``OSError`` when the choice can not be read."""
+    from kiro_crew import speech_providers
+    from kiro_crew.computer_use.desktop_agent import voice_choice
+
+    return speech_providers.duplex_provider(voice_choice.read().name)
+
+
+def voice_input(cfg: Any) -> bool:
+    """Whether *cfg* says that voice input is on. What could not be read may hold the owner's
+    off, so it is a no."""
+    from kiro_crew import edition_locks
+    from kiro_crew.config.sections_stt import voice_input_on
+
+    return (
+        cfg is not None and voice_input_on(cfg.stt) and not edition_locks.section_unread(cfg, "stt")
+    )
 
 
 def read_facts() -> Facts:
@@ -190,11 +230,19 @@ def read_facts() -> Facts:
         shots = enable_state.desktop_agent_screenshots(state)
     except Exception:
         logger.debug("desktop agent keystone read failed", exc_info=True)
+    heard = voice_input(_live_config())
+    try:
+        duplex = getattr(duplex_voice_picked(), "name", "")
+    except OSError:  # nobody knows who may listen, so nobody does
+        logger.debug("duplex voice choice read failed", exc_info=True)
+        duplex, heard = "", False
     return Facts(
         computer_use_on=on,
         screenshots=shots,
         speak_replies=_speak_replies(),
         preview=preview_on(),
+        duplex_voice=duplex,
+        voice_input=heard,
     )
 
 
@@ -226,6 +274,10 @@ class DesktopAgent:
         self.slot_name = ""
         self.loop: "asyncio.AbstractEventLoop | None" = None
         self._pushes: set[asyncio.Task[Any]] = set()
+        #: Presses of the duplex voice choice so far: one that waited for its provider's
+        #: status writes nothing once a later one came. One writes and ends sessions at a time.
+        self.voice_presses = 0
+        self.voice_commit = asyncio.Lock()
 
     # ── the current chat ──
 
@@ -261,15 +313,28 @@ class DesktopAgent:
             "screenshots": facts.screenshots,
             "speak_replies": facts.speak_replies,
             "preview": facts.preview,
+            "duplex_voice": facts.duplex_voice,
+            "voice_input": facts.voice_input,
             "slot": str(getattr(slot, "key", "") or "") if slot is not None else "",
             "session_key": _session_key(slot) if slot is not None else "",
             "run": self.hold.snapshot().as_payload(),
         }
 
+    # ── the hold ──
+
+    def run_changed(self, run: Any) -> None:
+        """The run moved, on any thread: a drawing it ends goes, and the panel is told."""
+        from kiro_crew.computer_use import desktop_agent
+
+        drawn = desktop_agent.drawings()
+        if drawn is not None:
+            drawn.run_changed(run)
+        self.schedule_push(run)
+
     # ── the frame ──
 
     def schedule_push(self, _run: Any = None) -> None:
-        """Push a state frame from any thread. The hold's listener."""
+        """Push a state frame from any thread."""
         loop = self.loop
         if loop is None or loop.is_closed():
             return
@@ -287,6 +352,15 @@ class DesktopAgent:
 
     def _start_push(self) -> None:
         task = asyncio.ensure_future(self.push())
+        self._pushes.add(task)
+        task.add_done_callback(self._pushes.discard)
+
+    def warm_decisions(self) -> None:
+        """Ready the decision model for a fast run, in the background of a summon."""
+        from kiro_crew.dashboard import desktop_run
+
+        slot = self.current_slot()
+        task = asyncio.ensure_future(desktop_run.warm(_session_key(slot) if slot else ""))
         self._pushes.add(task)
         task.add_done_callback(self._pushes.discard)
 
@@ -419,6 +493,7 @@ def parent_lookup(state: Any) -> Callable[[str], "str | None"]:
 
 def bind_desktop_agent(app: web.Application, *, is_macos: Callable[[], bool] = _on_macos) -> None:
     """Create *app*'s desktop agent, install the identity lookups and the frame pusher."""
+    from kiro_crew.computer_use import desktop_agent
     from kiro_crew.computer_use.desktop_agent import identity
 
     state = app.get("state")
@@ -427,7 +502,7 @@ def bind_desktop_agent(app: web.Application, *, is_macos: Callable[[], bool] = _
     agent = DesktopAgent(state, is_macos=is_macos)
     app[_AGENT_KEY] = agent
     identity.install_lookups(slot_origin=slot_origin_lookup(state), parent_of=parent_lookup(state))
-    agent.hold.set_listener(agent.schedule_push)
+    agent.hold.set_listener(agent.run_changed)
 
     async def _capture_loop(_app: web.Application) -> None:
         agent.loop = asyncio.get_running_loop()
@@ -436,19 +511,31 @@ def bind_desktop_agent(app: web.Application, *, is_macos: Callable[[], bool] = _
         agent.loop = None
         agent.hold.set_listener(None)
         identity.clear_lookups()
+        drawn = desktop_agent.drawings()
+        if drawn is not None:
+            await drawn.shutdown()
 
     app.on_startup.append(_capture_loop)
     app.on_cleanup.append(_unbind)
 
 
 def computer_use_turned_off() -> None:
-    """Computer Use was turned off: a running or paused run is stopped. Never raises."""
+    """On the loop. Computer Use was turned off: a running or paused run is stopped, a
+    drawing goes, and an open voice session ends. Never raises."""
     try:
+        from kiro_crew.computer_use import desktop_agent
         from kiro_crew.computer_use.desktop_agent import hold
 
         hold.get_hold().computer_use_off()
+        drawn = desktop_agent.drawings()
+        if drawn is not None:  # it may outlive its run
+            drawn.end("Computer Use off")
     except Exception:
         logger.debug("desktop agent stop on Computer Use off failed", exc_info=True)
+    # Not loaded, no session is open.
+    voice = sys.modules.get("kiro_crew.dashboard.handlers.desktop_agent_voice")
+    if voice is not None:
+        voice.end_open_sessions(voice.CODE_OFF)
 
 
 # ── the gate ──
@@ -540,6 +627,7 @@ async def api_desktop_agent_summon(request: web.Request) -> web.Response:
     agent.summons += 1
     mine = agent.summons
     agent.front = None
+    agent.warm_decisions()
     front = await _read_front_app()
     if agent.summons == mine:
         agent.front = front
@@ -594,6 +682,7 @@ async def api_desktop_agent_ask(request: web.Request) -> web.Response:
     run = agent.hold.start_run(session_key, stops_seen=stops_seen)
     if run.state != hold.RUN_RUNNING or run.session_key != session_key:
         return _error(ERR_STOPPED, 409)
+    _leave_ask(agent.front, run, body.get("send_id"))
     _audit(request, OP_ASK, "ok")
     return web.json_response({"slot": str(slot.key), "session_key": session_key})
 
@@ -694,6 +783,23 @@ async def api_desktop_agent_addressed(request: web.Request) -> web.Response:
 # ── helpers ──
 
 
+def _leave_ask(front: "FrontApp | None", run: Any, send_id: object) -> None:
+    """Hand this ask to the turn of message *send_id*, which may be a fast run. An ask that
+    names no message leaves none, so the agent answers it."""
+    from kiro_crew.computer_use.desktop_agent import ask
+    from kiro_crew.computer_use.desktop_agent.moves import AppName
+    from kiro_crew.dashboard.chat_delivery import normalize_send_id
+
+    message = normalize_send_id(send_id)
+    if message is None:
+        ask.leave(None)
+        return
+    app = None
+    if front is not None:
+        app = AppName(front.name, front.bundle_id, True, front.pid, front.window_id)
+    ask.leave(ask.Ask(run, asyncio.get_running_loop().time(), message, app))
+
+
 def _stops_now(request: web.Request) -> "int | None":
     """The hold's stop count now, or ``None`` before the desktop agent is bound."""
     agent = request.app.get(_AGENT_KEY)
@@ -730,7 +836,7 @@ def _push_slots(state: Any) -> None:
 
 def request_entry_text(front: "FrontApp | None", *, screenshots: bool) -> str:
     """The ``[Desktop agent request]`` entry: the front app, its window, the screen mode,
-    and the routing line for Kiro Crew's own sessions and places."""
+    the routing line for Kiro Crew's own sessions and places, and the drawing line."""
     from kiro_crew.computer_use import policy
 
     name = _one_line(front.name if front is not None else "") or "unknown"
@@ -745,6 +851,7 @@ def request_entry_text(front: "FrontApp | None", *, screenshots: bool) -> str:
         f"Front window: {policy.redact_result(title) if title else 'unknown'}",
         f"Screen: {SCREEN_SCREENSHOTS_ON if screenshots else SCREEN_TEXT_ONLY}",
         DESKTOP_AGENT_SESSIONS_ROUTING,
+        DESKTOP_AGENT_DRAWING,
     ]
     return "\n".join(lines)
 
@@ -838,6 +945,7 @@ def read_front_app() -> "FrontApp | None":
             bundle_id=str(chosen.bundle_id or ""),
             window_title=str(chosen.window_title or ""),
             pid=int(chosen.pid or 0),
+            window_id=int(chosen.window_id or 0),
         )
     except Exception:
         logger.debug("desktop agent front app read failed", exc_info=True)

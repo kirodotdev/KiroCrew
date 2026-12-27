@@ -141,6 +141,8 @@ export type {
   DeniedCommandRule,
   DeniedUserRule,
   AwsConsentStatus,
+  BotsMissingData,
+  BotsMissingLoss,
   ConfigPendingChange,
   ConfigPendingData,
   ConfigPendingLeaf,
@@ -256,6 +258,8 @@ export type {
   WebhookContextEntry,
   WebhookRunRecord,
   WebhooksView,
+  WebhookTarget,
+  WebhookTargetKind,
   WebhookTokenCreated,
   WebhookTestResult,
 } from './client/hooks'
@@ -1379,6 +1383,7 @@ const jRelayViewer = (r: Response) => parseJson(r, RELAY_VIEWER_ROUTINE)
  * not the dashboard owner. The shell reads it on every page for the Settings nav dot, and for
  * a guest that refusal means "nothing to review", so journaling it would file one error report
  * per page load. Apply and Discard keep `j`: a refusal there is a real failure.
+ * `GET /api/security/bots-missing`, the card beside it, answers the same way.
  */
 const CONFIG_PENDING_NOT_OWNER: BenignDenial = { status: 403, code: 'owner_only' }
 const jConfigPending = (r: Response) => parseJson(r, CONFIG_PENDING_NOT_OWNER)

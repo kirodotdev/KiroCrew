@@ -468,6 +468,7 @@ from kiro_crew.dashboard.slowloris import (  # noqa: F401
 from kiro_crew.dashboard.state import (  # noqa: F401
     _DEFAULT_PORT,
     DashboardState,
+    _load_notifications,
     hold_file_to_ring,
 )
 from kiro_crew.dashboard.token_auth import (  # noqa: F401
@@ -834,6 +835,8 @@ async def start_dashboard(
         task_runner=task_runner,
         slack_client=slack_client,
         owner_id=owner_id,
+        # Off-loop: a file no trim has reached can be far past its cap.
+        notifications=await asyncio.to_thread(_load_notifications),
     )
     state.gateway_approval_mode = gateway_approval_mode  # a model's workflow start reads it
     # Before anything can serve a request: until _restore_dashboard_sessions has
@@ -995,7 +998,7 @@ async def start_dashboard(
     # Former built-in adoption, BEFORE any route is registered: a released wheel
     # copy must not mount its routes beside the adopted one (app-kit-platform.md
     # § Former built-in adoption).
-    await _apply_builtin_adoptions(app)
+    await _apply_builtin_adoptions()
 
     # MCP tool routes (shared with start_api_server)
     _register_mcp_routes(app)
@@ -1212,6 +1215,12 @@ async def start_dashboard(
                 _direct = tailnet_direct_listener.prepare_at_start(
                     _cfg, host=_tailnet_host, trust=_tailnet_trust, local_only=local_only
                 )
+
+                async def _stop_direct_tls(_app: web.Application) -> None:
+                    if _direct is not None:
+                        await tailnet_direct_listener.stop_https_renewal(_direct)
+
+                app.on_cleanup.append(_stop_direct_tls)
             else:
                 # Headless: the same tailnet path and access set, and no direct
                 # tailnet site. Its bind is loopback whatever local_only says.
@@ -1391,6 +1400,10 @@ async def start_dashboard(
 
             lifecycle.install(app)
         _register_change_card_hook(app)
+        # Innermost: what only the Crew's owner may do (shared_crew.teammate_rules).
+        from kiro_crew.shared_crew import teammate_gate
+
+        teammate_gate.install(app)
 
         # Unix-socket cleanup hook — registered before runner.setup freezes the
         # signal lists; the path itself only becomes known after the site starts

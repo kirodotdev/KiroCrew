@@ -596,6 +596,13 @@ def _cloud_iam_policy(args: argparse.Namespace) -> int:
     ``--host-policies`` form says there when the addendum had no room for the read
     a launch uses to check that the account holds them.
     """
+    if getattr(args, "lane", "") == LIGHTSAIL_LANE:
+        return _lightsail_iam_document(args)
+    if getattr(args, "part", "") in ("node-trust", "node-policy"):
+        # A part names one of the Lightsail lane's documents: printing the EC2 policy in
+        # its place would put the launcher's grants on the node role.
+        ui.fail("--part names a Lightsail document: add --lane aws_lightsail.")
+        return 2
     want_addendum = getattr(args, "host_policies", False)
     if not want_addendum:
         # The main policy does not depend on the edition seam, so it is printed
@@ -628,6 +635,53 @@ def _cloud_iam_policy(args: argparse.Namespace) -> int:
             "second policy from `kirocrew cloud iam-policy --host-policies` beside this one.",
             file=sys.stderr,
         )
+    return 0
+
+
+#: ``--lane`` value that prints the Lightsail lane's documents instead of the EC2 ones.
+LIGHTSAIL_LANE = "aws_lightsail"
+
+
+def _lightsail_iam_document(args: argparse.Namespace) -> int:
+    """Print one of the Lightsail lane's three documents (``cloud/iam_lightsail.py``).
+
+    ``launcher`` is the customer-managed policy for the launch profile's principal;
+    ``node-trust`` and ``node-policy`` make the role a host's agent registers under. Both
+    name this account, so they read the profile.
+    """
+    from kiro_crew.cloud import iam_lightsail
+
+    part = getattr(args, "part", "") or "launcher"
+    if part in ("node-trust", "node-policy"):
+        try:
+            ident = aws.checked_json(
+                ["sts", "get-caller-identity"],
+                *_resolve(args),
+                action="sts:GetCallerIdentity",
+            )
+        except AWSError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        account = str(ident.get("Account", "")) if isinstance(ident, dict) else ""
+        if not account:
+            ui.fail("Could not read this profile's AWS account, which the node role names.")
+            return 1
+        if part == "node-policy":
+            print(json.dumps(iam_lightsail.node_policy_document(account), indent=2))
+        else:
+            print(json.dumps(iam_lightsail.node_trust_document(account), indent=2))
+        return 0
+    print(json.dumps(iam_lightsail.launcher_policy_document(), indent=2))
+    print(
+        f"A Lightsail host's agent also needs the role {iam_lightsail.NODE_ROLE_NAME}: "
+        "create it once with the trust policy from "
+        "`kirocrew cloud iam-policy --lane aws_lightsail --part node-trust` and the inline "
+        f"policy {iam_lightsail.NODE_POLICY_NAME} from "
+        "`kirocrew cloud iam-policy --lane aws_lightsail --part node-policy`, and attach "
+        "nothing else to it. If this principal also carries the EC2 launcher policy, "
+        "apply its current text too: an older copy refuses this lane's port forwards.",
+        file=sys.stderr,
+    )
     return 0
 
 

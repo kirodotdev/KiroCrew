@@ -157,9 +157,9 @@ file, open an image) and `app-window-gateways.js` (which crew an app's windows s
 that is an app's own shell code (`{ app: true }`) hands its chords to the host serving that app.
 What the host keeps per app on this computer (the user's shortcut bindings) is `app-window-prefs.js`,
 in its own `app-window-prefs.json` store. It names no app and runs no app code, and a new app never
-gets a directory of its own here. `mochi/` and `crew-companion/` predate it and
-shrink as each moves onto it, and each stands down whenever its app's record is
-one the host serves (`hostOwnsAppWindows`); `test/app-window-host-independence.test.js`
+gets a directory of its own here. `mochi/` predates it, shrinks as it moves
+onto it, and stands down whenever its app's record is one the host serves
+(`hostOwnsAppWindows`); `test/app-window-host-independence.test.js`
 holds all three rules. Contract: `docs/system-specs/modules/app-kit-platform.md` §35.
 
 ### Desktop agent
@@ -194,8 +194,8 @@ runs the gateway, so a reserved chord can always be given back.
   it too). A shortcut press
   or the tray's Ask with nothing live also calls `focus()`, so typing reaches
   the panel; a panel-type window takes
-  key without activating the app (a click in the panel does activate it, as a
-  rule). It loads the dashboard's `/desktop-agent`
+  key without activating the app (a click in the panel does activate it, and
+  `front-return.js` gives the front back as the panel hides). It loads the dashboard's `/desktop-agent`
   route on the dashboard's own session, signed in as the dashboard window is,
   and is created on first use and reused. It hides when the agent is turned off
   or the gateway stops being this app's, except during a run, whose Stop stays

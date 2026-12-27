@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Iterator, Mapping
 from typing import Any
 
@@ -211,17 +212,25 @@ def app_agent_tool(name: str, args: dict[str, Any]) -> str:
     if tool is None:
         return f"Error: no installed app declares the tool {name!r}."
     body = {"tool": name, "arguments": args}
+    started = time.monotonic()
+    strict_key: str | None = None
     if tool.decl.strict_session:
         # The key the gate returned is the key on the wire: re-resolving at the post
         # through the lenient walk would check one session and act as another.
         session_key, refusal = mcp_core.require_strict_session_key(_STRICT_SESSION_REFUSAL)
         if not session_key:
             return refusal
+        strict_key = session_key
         resp = mcp_core._post(
             _CALL_PATH, body, timeout=tool.decl.timeout_seconds, session_key=session_key
         )
     else:
         resp = mcp_core._post(_CALL_PATH, body, timeout=tool.decl.timeout_seconds)
+    # An answer that asks for an owner action is replaced by core's outcome. Imported
+    # here: the relay loads only once an app tool has answered.
+    from kiro_crew.mcp_tools import app_tools_owner_actions
+
+    resp = app_tools_owner_actions.relay(name, tool, resp, started, strict_key=strict_key)
     if tool.decl.result == "text":
         text = _text_answer(name, resp, credential_passthrough=not tool.third_party)
     else:

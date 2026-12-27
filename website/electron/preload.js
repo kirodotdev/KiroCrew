@@ -493,6 +493,13 @@ if (!REMOTE_GATEWAY && process.platform === "darwin") {
     onPanelHidden: (cb) => subscribe("desktop-agent:panel-hidden", cb),
     // The panel is in view again: its window shows, and no lock covers it.
     onPanelShown: (cb) => subscribe("desktop-agent:panel-shown", cb),
+    // Where the click that activated the panel's window went down (`down`) and
+    // came up, in CSS pixels. The page got no event of the press.
+    onFirstClick: (cb) => {
+      const heard = (_event, at) => cb({ down: at?.down === true, x: Number(at?.x), y: Number(at?.y) });
+      ipcRenderer.on("desktop-agent:first-click", heard);
+      return () => ipcRenderer.removeListener("desktop-agent:first-click", heard);
+    },
     onStopOtherVoice: (cb) => subscribe("desktop-agent:stop-other-voice", cb),
     claimMic: () => ipcRenderer.send("desktop-agent:claim-mic"),
     // The panel page's measured size; the main process clamps it and answers

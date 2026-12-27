@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 from aiohttp import web
 
 from kiro_crew import _facade_mirror
-from kiro_crew.dashboard import tailnet_owner
+from kiro_crew.dashboard import tailnet_owner, tailnet_serve_owner
 from kiro_crew.dashboard.agent_ipc import GRANT_KEY as AGENT_IPC_GRANT_KEY
 from kiro_crew.dashboard.agent_ipc import Binding as AgentIpcBinding
 from kiro_crew.dashboard.agent_ipc import agent_socket_gate, request_on_agent_socket
@@ -163,6 +163,18 @@ async def _strict_cookie_refusal(request: web.Request, path: str) -> web.Respons
     except Exception:  # no owner to compare against: refuse
         logger.debug("strict-path owner check failed for %s", path, exc_info=True)
         return _deny(request, "Forbidden")
+
+
+def _start_now_refused(request: web.Request, app: str = "") -> web.Response | None:
+    """Record a refused Start now; an app gets the answer no token can change."""
+    from kiro_crew.shared_crew.routes_admission import record_checkpoint_refusal
+
+    if app:  # a verified app backend, refused before its claim is set
+        request["app"] = app
+    if not record_checkpoint_refusal(request) or not app:
+        return None
+    msg = "apps cannot use this route"
+    return web.json_response({"error": msg, "code": "app_token_not_allowed"}, status=403)
 
 
 def token_auth_middleware(
@@ -348,14 +360,7 @@ def token_auth_middleware(
         # An app credential, in the query, in the port's access cookie (an app
         # UI's cookie session) or in a Crew API bearer, runs the token flow so the
         # app keeps its scope.
-        query_token = request.query.get("token") or ""
-        cookie_token = request.cookies.get(f"mc_token_{_cookie_port_from_host(request, port)}", "")
-        from kiro_crew.dashboard.crew_api_auth import crew_api_bearer
-
-        bearer_token = crew_api_bearer(request) or ""
-        if any(
-            t and claims_an_app_unverified(t) for t in (query_token, cookie_token, bearer_token)
-        ):
+        if tailnet_owner.carries_app_credential(request, port):
             return None, wrapped
         # The owner's own Tailscale user gets the owner subject (tailnet_owner).
         subject, unconfirmed = tailnet_owner.direct_subject(request, gate, direct_peer)
@@ -363,15 +368,42 @@ def token_auth_middleware(
             mark_audit_claimed(request)
             _log_auth(request, direct_peer.login, "denied", "tailnet direct: confirm required")
             return unconfirmed, wrapped
-        request["user"] = subject
-        request["app"] = ""
-        request["auth_token"] = ""
-        request["auth_tailnet_direct"] = True
-        request["is_dashboard_user"] = True
-        request["auth_from_query_token"] = False
+        tailnet_owner.mark_token_free(request, subject)
         _log_auth(request, direct_peer.login, "granted", "tailnet direct whois")
         await publish_actor(request, trust=tailnet_trust, serve_peer=None)
         return await wrapped(request), wrapped  # type: ignore[operator]
+
+    async def _serve_owner_response(
+        request: web.Request, peer: ForwardedPeer | None, handler: object
+    ) -> web.StreamResponse | None:
+        """The answer for the owner's token-free request through ``tailscale serve``, else ``None``.
+
+        A request carrying a sign-in link, or a session cookie that validates, stays
+        with the token flow, which exchanges the link and bounds what the session may
+        mint; only an absent or stale cookie gets the token-free path.
+        """
+        served, response = await tailnet_serve_owner.admit(
+            request,
+            peer,
+            gate=_current_direct_gate(),
+            trust=tailnet_trust,
+            port=port,
+        )
+        if served is None:
+            return None
+        if response is not None:
+            mark_audit_claimed(request)
+            _log_auth(request, served.login, "denied", "tailnet serve owner: confirm required")
+            return response
+        tailnet_owner.mark_token_free(request, tailnet_owner.owner_subject(request))
+        _log_auth(request, served.login, "granted", "tailnet serve owner whois")
+        await publish_actor(request, trust=tailnet_trust, serve_peer=served)
+        gate = _current_direct_gate()
+        if gate is None or tailnet_trust is None:  # admit() refused both already
+            return None
+        return await tailnet_serve_owner.run_with_reverify(
+            request, served, handler, gate=gate, trust=tailnet_trust  # type: ignore[arg-type]
+        )
 
     @web.middleware
     async def middleware(request: web.Request, handler: object) -> web.StreamResponse:
@@ -438,7 +470,9 @@ def token_auth_middleware(
         # bind or satisfy a pin, so resolving identity for it would only hand
         # an unauthenticated local caller a header-driven daemon spawn. The
         # gate is credential-PRESENCE rather than validity so the allowlist
-        # deny below still covers the /api/auth/refresh bypass.
+        # deny below still covers the /api/auth/refresh bypass. The owner's
+        # token-free admission (``tailnet_serve_owner``) resolves the peer itself
+        # for a request with no credential, behind the same kernel proof.
         peer: ForwardedPeer | None = None
         if (
             tailnet_trust is not None
@@ -720,8 +754,9 @@ def token_auth_middleware(
                     )
                     if _refused:
                         _log_auth(request, "internal", "denied", "sessionless caller not admitted")
+                        _start_now_answer = _start_now_refused(request, _backend_app)
                         if _backend_app:
-                            return app_backend_refusal(_backend_app)
+                            return _start_now_answer or app_backend_refusal(_backend_app)
                         return _deny(request, UNPLACED_CALLER_ERROR, "session_required")
                     if _backend_app:
                         request["app"] = _backend_app
@@ -736,6 +771,7 @@ def token_auth_middleware(
 
                         memory_refusal = await private_chat_route_refusal(request)
                         if memory_refusal is not None:
+                            _start_now_refused(request)
                             return memory_refusal
                     # Derive the app identity ONCE, here, so every ownership
                     # check downstream sees it. The secret proves
@@ -780,6 +816,7 @@ def token_auth_middleware(
                             error="delegated caller's own record is gone",
                         )
                         _log_auth(request, "internal", "denied", "delegated record missing")
+                        _start_now_refused(request)
                         return _deny(request, "Forbidden", "caller_record_missing")
                     if _unix_sock is None and not _ipc_granted:
                         # Records a TCP caller whose declared key nothing attests.
@@ -800,6 +837,7 @@ def token_auth_middleware(
                                 error="unattested session key",
                             )
                             _log_auth(request, "internal", "denied", "unattested session key")
+                            _start_now_refused(request)
                             return _deny(request, "Forbidden", "session_required")
                     await publish_actor(
                         request, trust=tailnet_trust, serve_peer=None, internal=True
@@ -826,6 +864,13 @@ def token_auth_middleware(
                 if not _provided_secret:
                     return _deny(request, "Forbidden", "internal_secret_missing")
                 return _deny(request, "Forbidden", "internal_auth_mismatch")
+            # The owner's own request through ``tailscale serve`` needs no cookie, on a
+            # mixed path as anywhere; a strict path is an agent tool's leg and stays
+            # with the cookie check below.
+            if not _declared_strict:
+                served_response = await _serve_owner_response(request, peer, handler)
+                if served_response is not None:
+                    return served_response
             # No secret header (browser request) → verify cookie/query-param auth
             # inline to satisfy deny-by-default: positively confirm auth
             # at the decision point rather than deferring to downstream.
@@ -1098,6 +1143,11 @@ def token_auth_middleware(
         # tear down their refresh chain on the way out).
         if path == "/api/auth/logout" and request.method == "POST":
             return await handler(request)  # type: ignore[operator]
+
+        # The owner's own request through ``tailscale serve``: no token.
+        served_response = await _serve_owner_response(request, peer, handler)
+        if served_response is not None:
+            return served_response
 
         # Extract token from query param or cookie
         cookie_name = f"mc_token_{_cookie_port_from_host(request, port)}"
@@ -1760,6 +1810,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         LOCAL_AUTH_TOKEN_PATH,
         POD_HOST_SIGN_IN_PATHS,
         RELAY_VIEWER_TOKEN_PATH,
+        SEND_HOOK_PATH,
         SPA_FALLBACK_EXCLUDED_PREFIXES,
         TEAMS_WEBHOOK_PATH,
         UPDATE_REVALIDATE_PATH,

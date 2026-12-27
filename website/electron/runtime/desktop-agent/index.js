@@ -76,6 +76,7 @@ const { createMicOwner } = require("./mic-owner");
 const { createRunStopper } = require("./run-stop");
 const { ownsSpawnedGateway } = require("../../computer-use-grant");
 const { sameFrontApp } = require("./front-app");
+const { createFrontReturn } = require("./front-return");
 const { reportedTrayFace } = require("./tray-face");
 
 const ENABLED_KEY = "desktopAgent.enabled";
@@ -106,11 +107,17 @@ const PREVIEW_RETRY_MS = 2_000;
  * @param {() => void} deps.refreshTrayMenu
  * @param {{ apply: (face: string) => boolean }} [deps.trayFace] the menu bar
  *   item's face (tray-face.js `createTrayFace`)
+ * @param {() => boolean} [deps.hasTray] whether the menu bar item is there now: the
+ *   person can turn the icon off
  * @param {(request: unknown) => boolean} [deps.openInApp] bring the main window up
  *   on a session or a dashboard page (open-in-app.js `createOpenInApp`)
  * @param {(url: string) => void} [deps.openExternal]
  * @param {() => Promise<string|null>} [deps.frontApp] the app in front now
  *   (front-app.js `readFrontApp`)
+ * @param {(target: string) => Promise<string>} [deps.openPath] Electron's
+ *   `shell.openPath` (front-return.js)
+ * @param {() => Promise<object|null>} [deps.appBehind] the app in front before
+ *   this one, and *runs* whether it runs still: read from macOS unless given (front-return.js)
  * @param {() => Promise<boolean>} [deps.openAskApp] open the nested Ask app
  *   (ask-app.js `createAskAppOpener`); answers whether it was opened
  * @param {() => boolean} [deps.hasAskApp] whether this app's bundle holds one:
@@ -145,9 +152,13 @@ function init({
   reservations,
   refreshTrayMenu,
   trayFace = { apply: () => false },
+  hasTray = () => false,
   openInApp = () => false,
   openExternal = () => {},
   frontApp = async () => null,
+  openPath = async () => "",
+  appBehind,
+  runs,
   openAskApp = async () => false,
   hasAskApp = () => false,
   fetchFn,
@@ -184,6 +195,10 @@ function init({
   let reported = null;
   /** The menu bar item's face the panel's document reported last (tray-face.js). */
   let face = "rest";
+  /** The stored switch the tray and the panel were last matched to. */
+  let enabledShown = false;
+  /** The panel was on screen as the tray was last told (`noteOnScreen`). */
+  let onScreen = false;
 
   const stopper = createRunStopper({ backendUrl, mintLocalToken, holdsListener, fetchFn, log });
   const readPreview = previewOn || stopper.previewOn;
@@ -214,6 +229,7 @@ function init({
     showFace();
   };
 
+  const front = createFrontReturn({ app, platform, openPath, appBehind, runs, log });
   const panel = createPanelWindow({
     BrowserWindow,
     screen,
@@ -224,13 +240,27 @@ function init({
     isLocalSurface,
     admitLocalSurface,
     openExternal,
+    front,
     log,
     onGone: () => panelGone(),
-    onHidden: () => tellHidden(),
+    onHidden: () => {
+      tellHidden();
+      noteOnScreen();
+    },
     // After what was sent as it was shown (a summon), so the page opens an
     // ending nobody saw before it counts what it shows as seen.
-    onShown: () => setImmediate(tellShown),
+    onShown: () => {
+      setImmediate(tellShown);
+      noteOnScreen();
+    },
   });
+  /** The tray's item hides a panel on screen and asks with none there, so the
+   *  menu is built again as that changes, and only then. */
+  function noteOnScreen() {
+    if (disposed || panel.isVisible() === onScreen) return;
+    onScreen = !onScreen;
+    rebuildTray();
+  }
   const mic = createMicOwner({ webContents, systemPreferences, platform, backendUrl, log });
   const hotkey = createDesktopAgentHotkey({
     globalShortcut,
@@ -287,6 +317,7 @@ function init({
       void settle();
       watchPreview();
     }
+    noteOnScreen();
   }
 
   /**
@@ -414,8 +445,9 @@ function init({
   }
 
   /** Match what is registered to the stored settings and the gateway's owner. Never
-   *  rejects. *quiet*: the shell's own read, which touches nothing while the answer
-   *  and the held chord stay, so an open tray menu is not rebuilt under the person. */
+   *  rejects. *quiet*: a read, which touches nothing while the answer, the held
+   *  chord and the turned-on switch stay, so an open tray menu is not rebuilt under
+   *  the person. */
   function refresh({ quiet = false } = {}) {
     return serial(async () => {
       if (disposed) return;
@@ -424,12 +456,16 @@ function init({
       // A lost panel's stop that could not reach the gateway tries again once
       // this app runs it. Not awaited: a slow gateway must not hold settings.
       if (owned && orphaned) void settle(true);
-      const chord = configured(stored());
+      const settings = stored();
+      const chord = configured(settings);
       const held = hotkey.live();
       // A stored chord another program holds stays reserved for the person, and is
       // asked for again at each read, since nobody says when it is free.
       hotkey.apply({ configured: chord, active, previous: chord });
-      if (quiet && active === was && hotkey.live() === held) return;
+      // The config file can be edited by hand.
+      const same = settings.enabled === enabledShown;
+      enabledShown = settings.enabled;
+      if (quiet && active === was && hotkey.live() === held && same) return;
       rebuildTray();
       hideIfUnusable();
     }).catch((err) => log(`desktop agent: refresh failed: ${err && err.message}`)).finally(watchPreview);
@@ -453,10 +489,12 @@ function init({
     return request;
   }
 
+  // A read, so quiet: with nothing changed the tray's menu stays as it is, open
+  // under the person or not.
   async function getConfig() {
-    await refresh();
+    await refresh({ quiet: true });
     const settings = stored();
-    return { enabled: settings.enabled, hotkey: settings.hotkey, suggested: SUGGESTED_HOTKEY, offered, owned, askApp: hasAskApp() };
+    return { enabled: settings.enabled, hotkey: settings.hotkey, suggested: SUGGESTED_HOTKEY, offered, owned, askApp: hasAskApp(), registered: hotkey.live(), menuBarIcon: hasTray() };
   }
 
   function setConfig(cfg) {
@@ -477,6 +515,7 @@ function init({
       const error = hotkey.apply({ configured: configured(next), active: holds, previous: configured(before) });
       if (error) return { ok: false, error };
       store.set(ENABLED_KEY, next.enabled);
+      enabledShown = next.enabled;
       store.set(HOTKEY_KEY, next.hotkey);
       rebuildTray();
       hideIfUnusable();
@@ -527,6 +566,14 @@ function init({
       // Stop stays while a run is live and this app runs the gateway that can
       // stop it, even with the agent or its preview turned off or its panel gone.
       live: live && owned && !disposed,
+      onScreen: panel.isVisible() && !live,
+      // The window's hide ends the panel's listening (`tellHidden`). It takes
+      // its turn behind the reports that already arrived, a live one still at
+      // the gate included, and reads `live` then: a run that is starting, or
+      // that started under an open menu, keeps its panel and its Stop.
+      onHide: () => panelCalls.inTurn(() => {
+        if (!live) panel.hide();
+      }),
       onAsk: () => {
         if (!usable() || locked) return;
         present();
@@ -537,7 +584,7 @@ function init({
     });
   }
 
-  registerDesktopAgentIpc({
+  const panelCalls = registerDesktopAgentIpc({
     ipcMain,
     assertLocalDashboard,
     inputWatch,
@@ -654,6 +701,7 @@ function init({
       owned = false;
       watchPreview();
       unwatchLock();
+      front.dispose();
       try {
         hotkey.dispose();
       } catch (err) {

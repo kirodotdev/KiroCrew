@@ -1,3 +1,4 @@
+import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
 import { useState, useRef, useEffect, memo, useMemo, useCallback, useContext, useId, type SyntheticEvent } from 'react'
 import { LayoutGroup, AnimatePresence } from 'framer-motion'
 import { X, Tag as TagIcon } from 'lucide-react'
@@ -13,6 +14,7 @@ import type { RootState } from '../store'
 import { useConnected, useGatewayConnecting } from '../hooks/useConnected'
 import { fetchHistory, deleteHistorySession, switchSlot, clearHistorySessions, requestFolderReveal } from '../store/chatSlice'
 import { SharedCrewReadNotices, useSharedCrewListView } from './chat-sidebar/CreatorFilter'
+import { isUnknownPrincipal } from '../api/sharedCrewUi'
 import { useSidebarCreators } from './chat-sidebar/creators'
 import { PEOPLE_POLL_ID, PEOPLE_REFRESH_MS, sharedCrewKeys } from '../hooks/sharedCrew/sharedCrewSocket'
 import { requestRefresh } from '../lib/pollRule'
@@ -114,7 +116,7 @@ import { renderSessionCleanupPanel, useSessionCleanup } from './chat-sidebar/ses
 import { renderBulkModelPanel, useBulkModelSwitch } from './chat-sidebar/bulkModelSwitch'
 import BroadcastPanel from './chat-sidebar/BroadcastPanel'
 import { makeKindOf, type KindSections } from './chat-sidebar/kindSections'
-import type { Slot } from './chat-sidebar/types'
+import type { HistoryItem, Slot } from './chat-sidebar/types'
 export type { Slot } from './chat-sidebar/types'
 export { useInterruptedRowLabel } from './chat-sidebar/interruptedRowLabel'
 import { foldersForSessionList } from '../utils/mateFolders'
@@ -1101,6 +1103,7 @@ function ChatSidebarBody({
       confirmLabel: i18nT('pages.chatSidebar.delete_column'),
     }).then(ok => { if (ok) deleteColumnMutation.mutate(columnId) })
   }
+  const clearSessionsHeld = useOwnerOnlyAction('sessions.clear')
   const clearClosedSessionsWithConfirm = async () => {
     const ok = await askAppConfirm({
       title: i18nT('pages.chatSidebar.clear'),
@@ -1112,6 +1115,11 @@ function ChatSidebarBody({
       if (clearHistorySessions.fulfilled.match(action)) historyOlder.reset()
       dispatch(fetchHistory(false))
     }
+  }
+  const deleteHeld = useOwnerOnlyAction('session.delete')
+  const mayDeleteHistorySession = (session: HistoryItem) => {
+    const creator = session.attribution?.creator
+    return !deleteHeld || (!!creator && !isUnknownPrincipal(creator) && creatorView.viewerIds.has(creator.id))
   }
   const deleteHistorySessionWithConfirm = (key: string) => {
     // A delete releases the jobs this chat owns (they keep running, ownerless).
@@ -1160,13 +1168,13 @@ function ChatSidebarBody({
     activeTagIds, activeTagNames, addColumnAfterMutation, allHiddenFolders, armHold, attachStripEdges,
     autoTitleError, availableLanes, boardColumnsLoading, boardError, boardFolderCollapsed, boardLaneActive, boardPeerCount,
     broadcastOpen, bulkModel, changeRecentUnit, citedCreatorExists, cleanupOpen,
-    clearClosedSessionsWithConfirm, clearHiddenFilters, clearModelFilter, clearTagFilter, closeColumnPopover,
+    clearClosedSessionsWithConfirm, clearSessionsHeld, clearHiddenFilters, clearModelFilter, clearTagFilter, closeColumnPopover,
     closeRefused, collapseAllFolders, collapsedCrews, collapsedHistoryGroups, collapsedSpaces, collapsible, columnEditId,
     columnMatches, columnPopoverImeLatch, columnPopoverRef, columnsError, columnsFailed, columnsReady, commitRecentAmount, creatorFilter,
     conductorExpanded, conductorMatching, conductorRows, conductorView, connected, gatewayConnecting, createChatInFolder,
     createAppSessionMutation, createChatMutation, createEphemeralChatMutation, createFolderMutation, createRemoteChatMutation,
     creatingSlot, crewEnable, cycleLane, defaultAgent, deleteColumnWithConfirm,
-    deleteFolderWithConfirm, deleteHistorySessionWithConfirm, derivedHintCol, disarmHold, dismissSortError, dismissUnfiledAboveFoldersError, dispatch,
+    deleteFolderWithConfirm, deleteHistorySessionWithConfirm, mayDeleteHistorySession, derivedHintCol, disarmHold, dismissSortError, dismissUnfiledAboveFoldersError, dispatch,
     dndSensors, dropSlotMutation, editingId, editName, editScope, filterCounts, filterHiddenFolders,
     filterSortOpen, filtersPaused, pausedFilters, flatLaneActive, flatSlots, flatView, folderActionError, folderCleanupOpen, folderOfflineNotice,
     folderCompare, folderConductorPin, countSubfolderContents, folderCreateError, folderDragWithheld, folderEditInputRef, folderCancelEscapeRef,

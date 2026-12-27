@@ -52,6 +52,7 @@ from kiro_crew.config.integration_sections import (
     ComputerUseConfig,
     InstancesConfig,
     McpConfig,
+    McpEventSubscriptionsConfig,
     McpGatewayConfig,
     McpResourceSubscriptionsConfig,
     PublishConfig,
@@ -273,14 +274,39 @@ def _build_power_config(power_data: dict) -> PowerConfig:
     )
 
 
+def _positive_window(value: object, default: float) -> float:
+    """A watchdog probe window: a positive number, else the field default.
+
+    Unlike the silence timers below, these windows have no "0 = off" reading:
+    the dispatch loop keeps waiting only while the idle time is within the
+    window, so a stored 0 or negative is a zero-second window that probes
+    (``session/cancel``) every silent model wait once ``check_after_secs``
+    passes, instead of disabling the probe the way 0 does for its sibling
+    fields. Fall back to the shipped default rather than clamp to a floor,
+    so an operator who meant "off" gets the documented window, not an
+    immediate probe. ``SectionReader.read`` reports the substitution because
+    the caller passes ``unclamped=_safe_float``.
+    """
+    result = _safe_float(value, default)
+    return result if result > 0 else default
+
+
 def _build_watchdog_config(watchdog_data: dict) -> WatchdogConfig:
     section = SectionReader(WatchdogConfig, watchdog_data)
     return WatchdogConfig(
         check_after_secs=section.read("check_after_secs", _safe_float),
-        stale_window_secs=section.read("stale_window_secs", _safe_float),
-        tool_stall_suspect_secs=section.read("tool_stall_suspect_secs", _safe_float),
-        tool_stall_hard_cap_secs=section.read("tool_stall_hard_cap_secs", _safe_float),
-        model_silent_probe_secs=section.read("model_silent_probe_secs", _safe_float),
+        stale_window_secs=section.read(
+            "stale_window_secs", _positive_window, unclamped=_safe_float
+        ),
+        tool_stall_suspect_secs=section.read(
+            "tool_stall_suspect_secs", _positive_window, unclamped=_safe_float
+        ),
+        tool_stall_hard_cap_secs=section.read(
+            "tool_stall_hard_cap_secs", _positive_window, unclamped=_safe_float
+        ),
+        model_silent_probe_secs=section.read(
+            "model_silent_probe_secs", _positive_window, unclamped=_safe_float
+        ),
         remote_flat_probe_secs=section.read("remote_flat_probe_secs", _safe_float),
         builtin_tool_silence_secs=section.read("builtin_tool_silence_secs", _safe_float),
         mcp_network_silence_secs=section.read("mcp_network_silence_secs", _safe_float),
@@ -719,8 +745,18 @@ def _build_mcp_gateway_config(mcp_gateway_data: dict, document: object = None) -
         resource_subscriptions=McpResourceSubscriptionsConfig(
             enabled=subscriptions_data.get("enabled") is True,
             max_pinned_backends=subscriptions.read("max_pinned_backends", _safe_int, 0),
+            event_service=subscriptions_data.get("event_service") is True,
+        ),
+        event_subscriptions=McpEventSubscriptionsConfig(
+            enabled=_section_dict(mcp_gateway_data, "event_subscriptions").get("enabled") is True,
         ),
     )
+
+
+def _section_dict(data: dict, name: str) -> dict:
+    """*data*'s sub-section *name*, or ``{}`` when it is not an object."""
+    value = data.get(name)
+    return value if isinstance(value, dict) else {}
 
 
 def _build_instances_config(

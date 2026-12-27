@@ -1023,6 +1023,15 @@ describe('change card', () => {
     expect((screen.getByTestId('change-card-apply') as HTMLButtonElement).disabled).toBe(false)
   })
 
+  it('names the attached machine, not this one, in an attach card\'s code warning', async () => {
+    pending = [card({ kind: 'owner.action', risk: 'code_exec', params: { kind: 'host.attach', facts: { name: 'builder@lab-1', user: 'builder', notice_id: 'attach_notice' } } })]
+    renderCards()
+    const risk = (await screen.findByTestId('change-card-risk')).textContent
+    expect(risk).toBe(L('risk_code_exec_on', { machine: 'builder@lab-1' }))
+    expect(risk).toContain('builder@lab-1')
+    expect(risk).not.toContain(L('risk_code_exec'))
+  })
+
   it('names the servers an import card would run without asking in its widen warning', async () => {
     pending = [card({ kind: 'crewmate.import', risk: 'widen', changes: [{ field: 'template_auto_approve', label: 'Runs without asking', after: [{ name: 'github', host: 'api.github.com' }] }] })]
     renderCards()

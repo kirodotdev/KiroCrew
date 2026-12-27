@@ -580,6 +580,8 @@ export interface McpServer {
    *  mounted into new sessions. Distinct from `enabled`, which is the user's own
    *  choice and is never overwritten by this. */
   probeFailing?: boolean
+  /** The server answered since, e.g. with a sign-in request, which clears no failure. */
+  answeredSinceFailure?: boolean
   /** The error and time of this server's latest failed probe, from the same
    *  record as `probeFailures`; absent once a probe passes. `lastErrorHint` is a
    *  hint key when that error has a known shape (see `mcp_error_hint`). */

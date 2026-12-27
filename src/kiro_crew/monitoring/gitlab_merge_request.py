@@ -25,6 +25,7 @@ from kiro_crew.monitoring.pull_request import (
     opaque_provider_check_identity,
     provider_error_result,
     provider_failure_result,
+    provider_timestamp,
 )
 from kiro_crew.monitoring.targets import (
     GitLabHostNotAllowed,
@@ -141,6 +142,10 @@ class GitLabMergeRequestProvider:
                 notes_complete=notes_complete,
                 merged_results_sha=merged_results_sha,
             )
+            raw_state = str(mr.get("state", "")).lower()
+            ended_at = provider_timestamp(
+                mr.get("merged_at") if raw_state == "merged" else mr.get("closed_at")
+            )
         except PullRequestProviderError as exc:
             return provider_failure_result(exc)
         except PermissionError:
@@ -170,6 +175,7 @@ class GitLabMergeRequestProvider:
         return build_pull_request_probe_result(
             facts,
             previous_observation=previous_observation,
+            ended_at=ended_at,
         )
 
     def _gitlab_hosts(self) -> tuple[str, ...]:
@@ -242,21 +248,28 @@ class GitLabMergeRequestProvider:
 
     @staticmethod
     def _get_glab_page(target: GitLabMergeRequestTarget, endpoint: str) -> object:
-        proc = run_provider_cli(
-            "glab",
-            ["api", endpoint, "--hostname", target.host],
-            timeout=_TIMEOUT_SECS,
-            credentials=(
-                None if gitlab_ambient_token_allowed(target.host) else {"GITLAB_TOKEN": ""}
-            ),
-        )
-        if proc.returncode != 0:
-            error = (proc.stderr or "").lower()
-            raise PullRequestProviderError(classify_provider_error_text(error))
-        raw = proc.stdout or ""
-        if len(raw.encode("utf-8")) > _MAX_OUTPUT_BYTES:
-            raise ValueError("GitLab response exceeds the monitor bound")
-        return json.loads(raw)
+        return read_gitlab_api(target.host, endpoint)
+
+
+def read_gitlab_api(host: str, endpoint: str) -> object:
+    """One GET of GitLab's API through ``glab`` and the sign-in it already has.
+
+    The caller has checked *host* against ``dashboard.gitlab_hosts``. Shared by the
+    merge-request monitor and the GitLab watch source.
+    """
+    proc = run_provider_cli(
+        "glab",
+        ["api", endpoint, "--hostname", host],
+        timeout=_TIMEOUT_SECS,
+        credentials=(None if gitlab_ambient_token_allowed(host) else {"GITLAB_TOKEN": ""}),
+    )
+    if proc.returncode != 0:
+        error = (proc.stderr or "").lower()
+        raise PullRequestProviderError(classify_provider_error_text(error))
+    raw = proc.stdout or ""
+    if len(raw.encode("utf-8")) > _MAX_OUTPUT_BYTES:
+        raise ValueError("GitLab response exceeds the monitor bound")
+    return json.loads(raw)
 
 
 def _facts(

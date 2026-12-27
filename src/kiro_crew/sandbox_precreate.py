@@ -52,6 +52,8 @@ from kiro_crew.sandbox_leaves import (
 #:      as NOT CONSENTED, which is what an absent keystone means;
 #:    * ``memory_provider_consent.json`` — ``memory_provider.consent.read_grants``
 #:      reads ``{}`` as no grant, so every remote provider still asks for consent;
+#:    * ``duplex_voice_choice.json`` — ``voice_choice.read`` reads ``{}`` as no
+#:      provider picked, so nobody else hears the microphone;
 #:    * ``memory_provider_migrations`` — an empty directory holds no move job, so
 #:      there is nothing to resume or roll back;
 #:    * ``memory_provider_bench`` — an empty directory holds no run or eval set, so
@@ -488,6 +490,8 @@ _CREW_PRECREATE_READONLY_FILE_LEAVES: tuple[str, ...] = (
     # chosen, and while absent a sandbox could create it holding a grant. Its writer
     # rewrites in place, so a sandboxed reader sees the owner's record under the seal.
     "memory_provider_consent.json",
+    # The duplex voice provider the owner picked, absent until the first pick.
+    "duplex_voice_choice.json",
     # The update armed for the next start: ``update_next_start.read`` answers an
     # absent, empty and unreadable record alike as nothing armed, so a pre-created
     # ``{}`` means what an absent file means (criterion 1); the writer publishes
@@ -651,9 +655,8 @@ _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
     # sessions already run; made empty first so their masks keep a target.
     "file-diff-cache",
     "file-snapshots",
-    # The staging leaf the AWS Control app's own copies stage under, made exactly like
-    # the one above so its mask keeps a target, until a later change confirms no host
-    # still holds data under it.
+    # The staging leaf releases 0.1.2 to 0.1.8 of the AWS Control app stage under, made
+    # exactly like the one above so its mask keeps a target.
     "aws-control-staging",
     # Kiro Space store sign-ins: the store CLI creates the folder on the first sign-in,
     # usually while sessions already run, so it is made empty before the first spawn.
@@ -671,6 +674,9 @@ _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
     # First created by the first member-born session's vouch, so a sandbox spawned
     # before then would otherwise see the directory appear unmasked.
     "vouched-executions",
+    # The direct tailnet listener's certificate and key: made empty first so the mask has
+    # a target before a sandbox that starts ahead of the first certificate request.
+    "tailnet-tls",
     # md-notebook's write-staging directory, for the same reason and by the same rule: a
     # direct child of the data home, so the plain ``mkdir`` above is sound. Left to lazy
     # creation, a sandbox spawned before the first state write finds it absent, the
@@ -693,6 +699,8 @@ _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
     # The self-update wheel staging directory, by the same rule: the engine first creates it
     # at an update, which can start while a sandbox is already running.
     _UPDATE_STAGING_LEAF,
+    # The kept ``config.json`` versions, by the same rule: the first save can come later.
+    "config-history",
     # The pending update approval, by the same rule: the first arm can come while a sandbox
     # is already running.
     "update-approval",
@@ -737,6 +745,9 @@ _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
     # The pinned-order store is created on the first reorder, so it is
     # materialised here for the same reason as tag-grants.
     "pinned-order",
+    # The owner-action grants store is created on the first grant, so it is
+    # materialised here for the same reason as tag-grants.
+    "owner-action-grants",
     # The crewmate-teams store is created on the first team the owner makes, so a
     # sandbox spawned before that finds the name absent and the mask is vacuous
     # for its lifetime; materialised empty at 0700 so the bind always has a
@@ -778,10 +789,15 @@ _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
     # mask to cover. Every start makes its own directory inside, so an empty root reads
     # as "never started".
     "computer-use-desktop",
+    # The attach lane's ssh control sockets: made on the first run on an attached host,
+    # usually while sessions already run, so made empty at 0700 for the mask to cover.
+    "ssh-attach",
     # The resource-subscription store has the same lazy first-write shape. Its
     # empty directory is absent-equivalent because readers key on subscriptions.json;
     # precreation gives the hidden mask a target before an agent can plant records.
     "mcp-resource-subscriptions",
+    # The Event service's directory has the same lazy first-write shape.
+    "events",
     # The secret vault: the vault key and every stored secret. ``SecretVault`` creates
     # this directory on the owner's FIRST stored secret, so on a home with none yet the
     # ``isdir``-guarded ``sensitive_dirs`` loop skips the name, and the key and ciphertext

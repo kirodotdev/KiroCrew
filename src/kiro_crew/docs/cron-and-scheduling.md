@@ -256,7 +256,7 @@ A job a Bot makes with `cron_add` runs on that Bot's worker, so it also follows 
 
 ### A tool call nobody approved
 
-With hook-based approval, a run asks before any call its policy does not approve by itself. If nobody answers in time, a person rejects the call or a governance policy denies it, that call does not run. When another call in the same run did run, the run still counts as a success, and its result starts with a line naming the calls that did not run, for example `1 of 2 tool call(s) did not run, refused or not approved: Read notes.md (not approved).` The line names only the calls that did not run; a later call in the run may still have done that work.
+With hook-based approval, a run asks before any call its policy does not approve by itself. The run does not stop for the answer: after 30 seconds it goes on with other work and the card stays open, until shortly before the run's time limit or the job's next run, and for at least 3 minutes. When you answer, the run is told and can make the call; a run that has nothing else to do waits for your answer. If nobody answers in time, a person rejects the call or a governance policy denies it, that call does not run. When another call in the same run did run, the run still counts as a success, and its result starts with a line naming the calls that did not run, for example `1 of 2 tool call(s) did not run, refused or not approved: Read notes.md (not approved).` The line names only the calls that did not run; a later call in the run may still have done that work.
 
 ### A denied-command rule refuses a run
 

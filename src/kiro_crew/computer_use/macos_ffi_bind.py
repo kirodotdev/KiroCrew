@@ -463,6 +463,8 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
         [CGPoint, c_uint32, POINTER(c_uint32), POINTER(c_uint32)],
     ),
     (LIB_CG, "CGDisplayBounds", CGRect, [c_uint32]),
+    # The displays that are on, the main one first, for the desktop agent's drawings.
+    (LIB_CG, "CGGetActiveDisplayList", c_int32, [c_uint32, POINTER(c_uint32), POINTER(c_uint32)]),
     # Whether a mouse button is held, read from the HID system state. Read only.
     (LIB_CG, "CGEventSourceButtonState", c_bool, [c_int32, c_uint32]),
     # ── CoreGraphics: event synthesis ──
@@ -601,6 +603,8 @@ class WindowInfo:
     bounds: "tuple[float, float, float, float] | None" = None
     # ``kCGWindowAlpha``, or ``None`` when the entry carried none it could read.
     alpha: "float | None" = None
+    # Whether ``bounds`` is ``None`` because they could not be read, and not for having no size.
+    unread: bool = False
 
 
 _libs: "Libs | None" = None

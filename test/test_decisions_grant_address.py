@@ -36,6 +36,7 @@ GRANTS = [
     "memory_text_with_site_notes",
     "nudge_evidence_with_comments",
     "desktop_text",
+    "desktop_app_text",
 ]
 RE_KEYED = GRANTS[2:4]
 #: Every body a page sends to grant one thing on its own.
@@ -51,6 +52,7 @@ READERS = {
     "memory_text_with_site_notes": consent.consented_memory_text,
     "nudge_evidence_with_comments": consent.consented_nudge_evidence,
     "desktop_text": consent.consented_desktop_text,
+    "desktop_app_text": consent.consented_desktop_app_text,
 }
 SCOPE_OF = {
     "memory_text_with_site_notes": "memory_text",
@@ -204,11 +206,12 @@ class TestTheOtherWriters:
         assert _granted() == set(GRANTS) and consent.consented_history_budget() == 900
 
     def test_an_older_builds_change_of_address_ends_the_re_keyed_ones(self, keystone):
-        """That build shows the other switches as on, and these two as off."""
+        """That build shows the other switches as on, and these two as off. It does not know
+        the app-window one at all."""
         consent.save_enabled(True, endpoint=HERE, **ALL)
         record = json.loads(keystone.read_text(encoding="utf-8"))
         keystone.write_text(json.dumps({**record, "endpoint": OTHER_LOCAL}), encoding="utf-8")
-        assert _granted() == set(GRANTS) - set(RE_KEYED)
+        assert _granted() == set(GRANTS) - {*RE_KEYED, "desktop_app_text"}
 
 
 @pytest.mark.asyncio

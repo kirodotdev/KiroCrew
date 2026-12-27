@@ -23,7 +23,9 @@ import { crewDisplayName, type KiroCrewAgent } from '../components/AgentSelector
 import CrewAvatar from '../components/CrewAvatar'
 import SimpleSelect from '../components/SimpleSelect'
 import InfoTip from '../components/InfoTip'
+import PageIntro from '../components/PageIntro'
 import type { CronJob } from '../types'
+import { usePageIntro } from '../hooks/usePageIntro'
 import { useAgents } from '../hooks/useAgents'
 import { useCronActions } from '../hooks/useCronActions'
 import { useScrollEdges } from '../hooks/useScrollEdges'
@@ -310,6 +312,7 @@ export function EmptyFolderChip({ folder, onRename, onDelete, error }: { folder:
 
 export default function SchedulePage() {
   const [jobs, setJobs] = useState<CronJob[]>([])
+  const intro = usePageIntro('schedule')
   // A held job's note sits in its Next Run cell, or on a phone (that column off
   // screen) on its own row under the job.
   const isMobile = useIsMobile()
@@ -779,7 +782,8 @@ export default function SchedulePage() {
             />
           }
         />
-        <div className={`flex-1 overflow-y-auto px-3 sm:px-6 min-h-0 ${showEmptyState ? 'pb-2' : 'pb-8'}`}>
+        <div ref={intro.contentRef} tabIndex={intro.focusable ? -1 : undefined} className={`flex-1 overflow-y-auto px-3 sm:px-6 min-h-0 ${intro.focusable ? 'outline-none' : ''} ${showEmptyState ? 'pb-2' : 'pb-8'} ${showEmptyState && intro.shown ? 'sm:flex sm:flex-col' : ''}`}>
+          {intro.shown && <PageIntro onClose={intro.close} onTurnOff={intro.turnOff} />}
           {/* Read failures that used to be silent on the list page: a failed
               agent roster was only forwarded into the job dialog, and a failed
               folder or default-agent fetch fell back to a flat list / the
@@ -834,7 +838,8 @@ export default function SchedulePage() {
           ) : loading ? (
             <div className="flex items-center justify-center py-20"><Skeleton className="h-6 w-32 rounded" /></div>
           ) : jobs.length === 0 && !creating ? (
-            <div className="flex flex-col sm:h-full min-h-0">
+            // Under a page guide this shrinks to the room left, never below its content.
+            <div className="flex flex-col sm:h-full">
               {cronFolders.length > 0 && (
                 <div className="mb-4">
                   {cronFolders.map(f => (

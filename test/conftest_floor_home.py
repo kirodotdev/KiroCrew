@@ -551,6 +551,9 @@ def _isolate_kirocrew_home(request, _isolation_dirs, _floor_monkeypatch):
         "KIROCREW_DEV_MODE",
         "KIROCREW_STRICT_ON_LOOP_PERSIST",
         "KIROCREW_SCRATCH_ROOT",
+        # A shell inside a pod carries both, and they decide "is this a pod" and its unit.
+        "KIROCREW_POD",
+        "KIROCREW_POD_UNIT_PREFIX",
     ):
         if _name in os.environ:
             monkeypatch.delenv(_name)

@@ -897,6 +897,7 @@ from kiro_crew.dashboard.slot_persistence.restore_inputs import (  # noqa: E402,
     _seed_session_tree,
     is_cron_link,
     is_task_review_link,
+    marks_channel,
 )
 from kiro_crew.dashboard.slot_persistence.takeover_ordering import (  # noqa: E402,F401
     _slot_closed_before,

@@ -102,10 +102,10 @@ class TestNotificationCopyWhenNoLiveFileExists(_NotificationCopyFixtures):
         assert "✅ notifications" not in out, "a skipped component reported a success tick"
 
     def test_the_reader_loads_every_record_the_copy_installs(self, tmp_path, monkeypatch):
-        """The consequence, asserted through the reader that actually loses the file.
+        """The consequence, asserted through the reader.
 
         Framing without decoding passes every byte-level check above; only loading
-        through ``_load_notifications`` shows a bad byte costs all rows.
+        through ``_load_notifications`` shows which rows the bell serves.
         """
         snap, home = self._snap(tmp_path, self.GOOD + self.MORE + self.BAD_UTF8)
         monkeypatch.setenv("KIROCREW_HOME", str(home))

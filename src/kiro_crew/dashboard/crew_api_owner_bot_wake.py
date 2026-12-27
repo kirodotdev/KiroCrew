@@ -691,15 +691,23 @@ async def _open_chat(request: web.Request, cfg: Any, slug: str, bot: str) -> str
         # With no key the open below refuses with the store's own reason.
         return bool(key) and not state.get_slot(key) and state.live_slot_count() >= MAX_LIVE_SLOTS
 
+    def refuse_new() -> web.Response | None:
+        if state.live_slot_count() < MAX_LIVE_SLOTS:
+            return None
+        return _too_many(request, "concurrency_limit", "too many sessions are live", "turns", 5)
+
     if key and not full():
         # A chat the restore deferred, or a closed one, comes back with what was parked in
         # it. What it cannot load, the open below refuses with its reason.
         await _load_thread(state, key)
-    if full():
-        # Asked again after the load: another request may have taken the last place.
-        return _too_many(request, "concurrency_limit", "too many sessions are live", "turns", 5)
     answer = await open_member_thread(
-        state, slug, caller=str(request.get("user") or "owner"), origin=SlotOrigin.SYSTEM
+        state,
+        slug,
+        caller=str(request.get("user") or "owner"),
+        origin=SlotOrigin.SYSTEM,
+        # Asked by the open, about the chat it makes: the Bot may have moved to another
+        # chat, or another request taken the last place, since the look above.
+        refuse_new=refuse_new,
     )
     if answer.status != 200:
         return answer

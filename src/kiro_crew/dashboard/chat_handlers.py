@@ -313,6 +313,7 @@ from kiro_crew.dashboard.chat_api.slot_approval import (  # noqa: F401
     _still_owning,
     _sweep_pending_approvals,
     _sweep_stale_permissions,
+    _teammate_outside_session,
     api_chat_mode,
     apply_approval_mode,
     deny_session_approval_caller,
@@ -818,6 +819,7 @@ from kiro_crew.dashboard.turn_dispatch import (  # noqa: F401
     chat_turn_timeout_secs,
     spawn_guarded_turn,
 )
+from kiro_crew.external_message_contract import OUT_OF_MEMORY_META_KEY
 from kiro_crew.history import (  # noqa: F401
     HUMAN_TURN_META_KEY,
     METADATA_LINE_CORRUPT,
@@ -982,6 +984,7 @@ RESERVED_ROW_META_KEYS = frozenset(
         PERSON_REQUEST_META_KEY,
         MENTION_TYPED_WORDS_META_KEY,
         CARRIED_USER_SEGMENT_META_KEY,
+        OUT_OF_MEMORY_META_KEY,
         "steer",
         "steerState",
         # Redirects a pin or link on a superseded row (`_retire_superseded_steer_row`).
@@ -1296,6 +1299,7 @@ _TURN_OPENING_INJECT_KINDS = frozenset(
         "subagent_health",
         "terminal_run",
         "approval_answered",
+        "webhook",
     }
 )
 
@@ -1609,6 +1613,8 @@ class ResumeOutcome(NamedTuple):
     slot: "_ChatSlot | None" = None
     already_live: bool = False
     total: int = 0
+    #: The rotation generation ``total`` was counted on; a save may re-base the slot's.
+    generation: int | None = None
 
 
 MAX_COLOR_INDEX = 20

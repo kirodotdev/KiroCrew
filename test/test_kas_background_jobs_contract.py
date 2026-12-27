@@ -166,6 +166,24 @@ def test_the_job_text_says_what_still_holds():
     assert "runs `for i in $(seq 60); do <check> && break;" in loop
 
 
+@pytest.mark.parametrize(
+    "rule",
+    [sections.JOBS_RUNTIME_PROCESS_RULE, sections.JOBS_RUN_RUNTIME_PROCESS_RULE],
+    ids=["chat", "run"],
+)
+def test_a_line_a_running_job_prints_is_watched_by_a_second_job(rule):
+    """KAS reports a job's end, never a line it prints, so a second job ends on the line.
+    It prints each minute, or KAS starts a check-in turn for it, and it is bounded."""
+    watch = rule.partition("To act on a line a job prints")[2]
+    assert "the job itself with the flag alone, no `&`, and then" in watch
+    assert "a second job, also with the flag, that searches" in watch
+    assert "log file (its start result names it)" in watch
+    assert "prints a line each minute" in watch and "at most 30 minutes" in watch
+    assert "the second job's end brings you the line" in watch
+    # The same text is read on native Windows, where the shell is PowerShell.
+    assert "grep" not in watch and "$(seq" not in watch
+
+
 def test_native_windows_puts_each_watch_loop_in_words():
     """Its shell is PowerShell: no POSIX loop is left, on the ``wait`` line or on a
     run's own line on waiting."""

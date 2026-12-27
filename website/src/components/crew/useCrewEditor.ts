@@ -946,9 +946,12 @@ export function useCrewEditor(args: UseCrewEditorArgs): CrewEditorController {
     enabled: !!editing,
   })
   const boundWebhookTokens = useMemo(
-    () => (webhooksQuery.data?.tokens || []).filter(
-      (t: WebhookTokenEntry) => webhookBoundToCrew(t, editingAgent, webhooksQuery.data?.contexts)),
-    [webhooksQuery.data, editingAgent],
+    () => {
+      const crew = editingAgent && { ...editingAgent, slug: memberId }
+      return (webhooksQuery.data?.tokens || []).filter(
+        (t: WebhookTokenEntry) => webhookBoundToCrew(t, crew, webhooksQuery.data?.contexts))
+    },
+    [webhooksQuery.data, editingAgent, memberId],
   )
   const boundWebhooks = boundWebhookTokens.length
   const activeWebhooks = boundWebhookTokens.filter(

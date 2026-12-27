@@ -128,12 +128,19 @@ def running_turn_initiator(slot: Any) -> Principal:
     A message queued behind the turn writes its row when it is sent, so the
     newest user row can belong to someone still waiting for an answer. A turn
     opened by a person's own row (``_turn_row``, frozen when it started) is
-    named by that row. Any other turn (a recovery replay, a nudge, a sub-agent
-    completion, no row at all) reads the newest user row.
+    named by that row, and so is one whose row names an author (a late approval passed
+    on, for the person who started the turn that asked; a retry, for its turn's). Any
+    other turn (a nudge, a sub-agent completion, no row at all) reads the newest user row.
     """
     row = getattr(slot, "_turn_row", None)
-    if isinstance(row, dict) and row.get("role") == "user":
-        return turn_initiator([row])
+    if isinstance(row, dict):
+        from kiro_crew.shared_crew.contracts import principal_or_unknown
+
+        if row.get("role") == "user":
+            return turn_initiator([row])
+        meta = row.get("meta")
+        if isinstance(meta, dict) and _AUTHOR_META_KEY in meta:
+            return principal_or_unknown(meta[_AUTHOR_META_KEY])
     return turn_initiator(getattr(slot, "messages", None))
 
 
@@ -447,6 +454,13 @@ def open_slot_approval(state: Any, slot: Any, request_id: str) -> str:
         running_turn_initiator(slot),
     )
     return decision_id
+
+
+def approval_initiator(state: Any, slot: Any, decision_id: str) -> Principal:
+    """Who the decision of *slot*'s open card names as its initiator. A row written since it
+    opened can be another person's, so the turn is asked only when no decision is kept."""
+    decision = decisions_for(state).get(decision_id)
+    return running_turn_initiator(slot) if decision is None else decision.initiator
 
 
 def settle_slot_approval(state: Any, decision_id: str, fut: Any, *, withdrawn: bool) -> None:

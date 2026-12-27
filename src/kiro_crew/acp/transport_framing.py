@@ -428,6 +428,7 @@ async def write_response_frame_bounded(
     bound_secs: float,
     before_write: Callable[[], None] | None = None,
     busy: Callable[[], Awaitable[bool]] | None = None,
+    on_written: Callable[[bytes], None] | None = None,
 ) -> bool:
     """Write one response/error frame under the transport's write lock and a
     no-progress bound on BOTH waits -- for the lock and for the drain.
@@ -454,7 +455,13 @@ async def write_response_frame_bounded(
     bool, keeping the two from drifting into two copies of the sequence.
     """
     result = await write_request_frame_bounded(
-        stdin, lock, data, bound_secs=bound_secs, before_write=before_write, busy=busy
+        stdin,
+        lock,
+        data,
+        bound_secs=bound_secs,
+        before_write=before_write,
+        busy=busy,
+        on_written=on_written,
     )
     return result is RequestWriteResult.OK
 

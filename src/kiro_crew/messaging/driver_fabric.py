@@ -89,7 +89,7 @@ async def resend_events(driver: Any, message: str) -> AsyncIterator[Any]:
         try:  # a re-send waits, then asks the due rule before it opens a prompt
             if resends and not await wait_while_due(delay, still_due):
                 raise _NotDue
-            async for event in continue_timed_out_calls(open_prompt, message):
+            async for event in continue_timed_out_calls(open_prompt, message, late=driver.cards):
                 emitted = emitted or event.kind in _SEEN
                 yield event
             return

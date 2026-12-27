@@ -30,7 +30,12 @@ from kiro_crew.chat_attachments import same_text_modulo_images
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import display_verdicts
 from kiro_crew.dashboard.state import _TRANSIENT_ROLES, row_mid
-from kiro_crew.history import _archive_lines, latest_transcript_ts, transcript_sort_key
+from kiro_crew.history import (
+    _archive_lines,
+    _is_header,
+    latest_transcript_ts,
+    transcript_sort_key,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -165,6 +170,28 @@ def _file_changes_keep_turns() -> int:
     return value
 
 
+def rows_before_kept_file_changes(lines: list[str]) -> int:
+    """How many leading *lines* a size rotation may move out of a chat's live file.
+
+    All of them, unless ``session.file_changes_keep_turns`` is on: the oldest turn
+    still inside it that holds file copies stays, with every row after it. A segment
+    is never cut back to the limit, so a copy archived early would be kept for good.
+
+    shortcut: an append's rotation does not ask; do so if channel chats get the bound.
+    """
+    keep_turns = _file_changes_keep_turns()
+    first = len(lines)
+    seen = 0
+    for index in range(len(lines) - 1, -1, -1):
+        if seen >= keep_turns:
+            break
+        if _FILE_CHANGES_ROW.search(lines[index]):
+            seen += 1
+            if _FILE_CHANGE_COPY.search(lines[index]):
+                first = index
+    return first
+
+
 def _file_change_keep_rows(window_entries: list[dict[str, Any]]) -> int | None:
     """Prefix file-change rows the bound leaves whole, or None when it is off."""
     keep_turns = _file_changes_keep_turns()
@@ -238,7 +265,7 @@ def _diff_dropped_message_lines(old_lines: list[str], new_lines: list[str]) -> l
     ``ConversationLog.rewrite_session`` applies; it is factored out here so the
     dashboard rewrite path and ``rewrite_session`` share one definition.
     """
-    if old_lines and '"_type"' in old_lines[0]:
+    if old_lines and _is_header(old_lines[0]):
         old_lines = old_lines[1:]
     kept_serialized: set[str] = set()
     for ln in new_lines[1:]:

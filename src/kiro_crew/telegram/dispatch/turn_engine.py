@@ -784,6 +784,7 @@ async def _run_turn(
             hook_agent=str(_alloc.get("agent") or ""),
             is_new_session=is_new,
             stopped=hook_turn.cancelled,
+            turn_awaited=lambda: self.sessions.turn_awaited(session_key),
         )
         # Opts in to the pre-output re-send (driver_fabric).
         resend_gate = turn_still_due(self.sessions, session_key, _claim_token.stop_gen, _conv_gen)

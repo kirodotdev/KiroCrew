@@ -16,8 +16,9 @@ owner.
   Kept in memory: a restart drops a wake that has not started, and the app may send
   it again.
 - **Closed thread.** It is loaded from its transcript first, as a goal check-in
-  does (``goal_reminder._load_thread``). A Bot whose thread was never opened
-  cannot be woken (``NO_THREAD``).
+  does (``goal_reminder._load_thread``). A Bot whose thread was never opened, or
+  whose memory store changed since, which gives it another thread, cannot be woken
+  (``NO_THREAD``). A ref that waited in the thread the Bot left is dropped.
 - **Rate limit.** The ``create_rate_limit.APP_BOT_WAKE`` budget, per app and Bot;
   past it the route answers 429. In memory, so it resets on restart.
 - **Held refs.** At most :data:`MAX_PENDING_REFS` refs from one app wait on one
@@ -28,6 +29,7 @@ owner.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from typing import Any
 
@@ -36,6 +38,8 @@ from kiro_crew.dashboard import create_rate_limit, mate_thread_wakes
 #: The envelope one app's wake opens with; the app name follows, then ``"]``.
 WAKE_PREFIX = '[App wake from "'
 WAKE_END = "[End of app wake]"
+
+logger = logging.getLogger(__name__)
 
 #: Refs one app keeps waiting on one busy Bot; a new ref past it is refused (429).
 MAX_PENDING_REFS = 10
@@ -92,6 +96,22 @@ def still_granted(slug: str, wakes: dict[str, list[str]]) -> dict[str, list[str]
     }
 
 
+def left_chat(slug: str, key: str) -> bool:
+    """Whether the Bot *slug* has another chat than *key* now, as after a change of its
+    memory store. False when that cannot be told. Reads files."""
+    from kiro_crew.dashboard.crew_api_owner_bot_wake import _chat_key, _roster
+    from kiro_crew.dashboard.handlers.members import _resolve
+
+    try:
+        cfg = _roster()
+        member = _resolve(cfg, slug)
+    except Exception:  # noqa: BLE001 - a roster that cannot be read drops no accepted ref
+        logger.warning("app wake: the Bot roster was not read", exc_info=True)
+        return False
+    chat = _chat_key(cfg, member) if member else ""
+    return bool(chat) and chat != key
+
+
 def _is_thread(slot: Any, member: str) -> bool:
     return (
         mate_thread_wakes.is_crewmate_thread(slot)
@@ -105,15 +125,17 @@ async def request_wake(state: Any, app: str, slug: str, ref: str) -> str:
     if state is None:
         return NO_THREAD
     from kiro_crew.config.loader import KiroCrewConfig
-    from kiro_crew.dashboard.crew_api_owner_bot_wake import is_owner_entry
+    from kiro_crew.dashboard.crew_api_owner_bot_wake import _chat_key, is_owner_entry
     from kiro_crew.dashboard.handlers.members import _resolve, _thread_key
 
     # The same lookups the app's roster reads, off the loop (config and binding IO).
-    member = await asyncio.to_thread(lambda: _resolve(KiroCrewConfig.load(), slug))
+    cfg = await asyncio.to_thread(KiroCrewConfig.load)
+    member = await asyncio.to_thread(_resolve, cfg, slug)
     if member is None:
         return NO_BOT
     key = await asyncio.to_thread(_thread_key, slug, member)
-    if not key:
+    # The binding names the chat last opened: a Bot moved to another memory store has another.
+    if not key or key != await asyncio.to_thread(_chat_key, cfg, member):
         return NO_THREAD
     # Read-only first: a wake the budget refuses never reopens a closed thread.
     if not create_rate_limit.has_create_budget(
@@ -142,6 +164,7 @@ async def request_wake(state: Any, app: str, slug: str, ref: str) -> str:
         mate_thread_wakes._idle(slot)
         and not mate_thread_wakes.wake_held(state, key, slot)
         and not mate_thread_wakes.goes_before_wakes(state, key)
+        and not mate_thread_wakes.flush_reads(state, key)
         and not is_owner_entry(first)
     )
     refs = held.setdefault(key, {}).setdefault(app, [])

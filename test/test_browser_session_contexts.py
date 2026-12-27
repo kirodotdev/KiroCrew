@@ -35,6 +35,9 @@ from kiro_crew.dashboard.handlers import browser_live, browser_ops
 
 pytestmark = pytest.mark.asyncio
 
+#: The browser tool sends its body key (``dashboard:chat-a`` here) as the header too.
+_TOOL_HEADERS = {"X-Session-Key": "dashboard:chat-a"}
+
 
 def _chrome_reply(method: str, params: Any) -> dict[str, Any]:
     """Chrome's answer to a send that creates no context.
@@ -232,7 +235,7 @@ async def test_a_browser_restarted_between_the_bind_and_a_step_refuses_the_op(
         await ctx.helper("navigate", url="https://example.com/")
     assert all(helper != "navigate" for helper, _kw in sup.calls)
     # Through the route the refusal names its cause.
-    req = make_mocked_request("POST", "/api/browser/op")
+    req = make_mocked_request("POST", "/api/browser/op", headers=_TOOL_HEADERS)
     req["internal_auth"] = True
     req._read_bytes = json.dumps(
         {
@@ -327,7 +330,7 @@ async def test_the_op_route_opens_the_chat_s_tab_in_its_context(
     monkeypatch.setattr(browser_ops, "_supervisor", _supervisor)
     monkeypatch.setattr(browser_ops, "_sel", lambda: MagicMock())
     monkeypatch.setattr(live_hub.LiveHub, "start_stream", _no_stream)
-    req = make_mocked_request("POST", "/api/browser/op")
+    req = make_mocked_request("POST", "/api/browser/op", headers=_TOOL_HEADERS)
     req["internal_auth"] = True
     req._read_bytes = json.dumps({"op": "snapshot", "session_key": "dashboard:chat-a"}).encode()
     body = json.loads((await browser_ops.api_browser_op(req)).body)
@@ -453,7 +456,7 @@ async def test_the_first_op_after_a_flip_binds_before_it_follows_a_popup(
     # The shared tab's popup opens after that op answered; then isolation turns on.
     await sup.relay._observe_popup({"targetId": "P-shared", "type": "page", "openerId": "T-person"})
     _isolation(monkeypatch, True)
-    req = make_mocked_request("POST", "/api/browser/op")
+    req = make_mocked_request("POST", "/api/browser/op", headers=_TOOL_HEADERS)
     req["internal_auth"] = True
     req._read_bytes = json.dumps({"op": "snapshot", "session_key": "dashboard:chat-a"}).encode()
     body = json.loads((await browser_ops.api_browser_op(req)).body)
@@ -484,7 +487,7 @@ async def test_an_unreadable_setting_refuses_the_op(
         await browser_ops._bind_target(hub, "chat-a", sup)
     assert sup.opened == [] and hub.target_of("chat-a") == ""
     # Through the route the refusal names its cause, not a generic browser error.
-    req = make_mocked_request("POST", "/api/browser/op")
+    req = make_mocked_request("POST", "/api/browser/op", headers=_TOOL_HEADERS)
     req["internal_auth"] = True
     req._read_bytes = json.dumps({"op": "snapshot", "session_key": "dashboard:chat-a"}).encode()
 

@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, memo } from 'react'
 import { AnimatePresence, motion, useMotionValue, useSpring } from 'framer-motion'
-import { Hourglass, ChevronUp, X, Zap, Pencil, Check, Bot, Loader2, ArrowUp, ArrowDown, AppWindow, BookOpen, ListX } from 'lucide-react'
+import { Hourglass, ChevronUp, X, Zap, Pencil, Check, Bot, Loader2, ArrowUp, ArrowDown, AppWindow, BookOpen, ListX, Webhook } from 'lucide-react'
 import type { ChatMessage } from '../types'
 import type { QueuedCancelFailure } from '../hooks/useQueuedMessageActions'
 import { useImeGuard } from '../hooks/useImeGuard'
@@ -13,7 +13,7 @@ import { errMessage } from '../utils/thunkError'
 
 import { i18nT } from '../i18n/t'
 import { parseRecoveryMessage } from '../pages/chat/RecoveryCard'
-import { stripAppEnvelope } from '../pages/chat/groupDisplayItems'
+import { stripAppEnvelope, stripWebhookFrame } from '../pages/chat/groupDisplayItems'
 import { hasSubagentCompletionPrefix } from '../lib/subagentCompletion'
 import { prependQuote, quoteBlock, quoteExcerpt, readMessageQuote, stripQuoteBlock } from '../chat-core/composer/messageQuote'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
@@ -66,9 +66,15 @@ export function isAppMessageQueued(m: ChatMessage): boolean {
   return m.meta?.kind === 'mcp_app_message'
 }
 
-/** Queue-entry kinds whose text the server wrote: an MCP-App message and a
- *  resource wake. The same set `queue_edit_by_id` refuses to edit. */
-const SERVER_WRITTEN_QUEUED_KINDS: ReadonlySet<string> = new Set(['mcp_app_message', 'resource_wake'])
+/** A program's message on a webhook connection, waiting its turn: shown under the
+ *  connection's name, read-only for the reason an app message is. */
+export function isWebhookMessageQueued(m: ChatMessage): boolean {
+  return m.meta?.kind === 'webhook_message'
+}
+
+/** Queue-entry kinds whose text the person did not type: an MCP-App message, a
+ *  resource wake and a webhook message. The same set `queue_edit_by_id` refuses to edit. */
+const SERVER_WRITTEN_QUEUED_KINDS: ReadonlySet<string> = new Set(['mcp_app_message', 'resource_wake', 'webhook_message'])
 
 /** A queued entry the server wrote, not the person. Its card offers no edit,
  *  and a cancel never puts its text in the composer: the next send would
@@ -106,6 +112,7 @@ function splitQueuedContent(m: ChatMessage): {
   pastes: PasteBlock[]
 } {
   if (isAppMessageQueued(m)) return { quote: null, envelope: '', own: stripAppEnvelope(m.content), pastes: [] }
+  if (isWebhookMessageQueued(m)) return { quote: null, envelope: '', own: stripWebhookFrame(m.content), pastes: [] }
   const carried = readMessageQuote(m.meta as Record<string, unknown> | undefined)
   const quote = carried && m.content.startsWith(quoteBlock(carried)) ? carried : null
   const afterQuote = quote ? stripQuoteBlock(m.content, quote) : m.content
@@ -955,6 +962,13 @@ function QueueStackInner({ messages, onCancel, onCancelAll, onInterrupt, onEdit,
                           <span className="shrink-0 uppercase tracking-wide opacity-70">{i18nT('components.queueStack.queued')}</span>
                           <AppWindow size={11} className="shrink-0" />
                           <span className="truncate">{i18nT('components.mcpApp.from_app', { app: String((m.meta?.appLabel as string) || 'app').split('/')[0] })}</span>
+                        </span>
+                      )}
+                      {isWebhookMessageQueued(m) && (
+                        <span className="min-w-0 shrink text-muted text-[11px] inline-flex items-center gap-1" data-testid="queue-card-webhook">
+                          <span className="shrink-0 uppercase tracking-wide opacity-70">{i18nT('components.queueStack.queued')}</span>
+                          <Webhook size={11} className="shrink-0" aria-hidden="true" />
+                          <span className="truncate">{String(m.meta?.webhookLabel || i18nT('nav.webhooks'))}</span>
                         </span>
                       )}
                       {/* `min-w-16` only when a chip shares the row: the chip

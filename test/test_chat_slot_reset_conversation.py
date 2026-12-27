@@ -148,6 +148,7 @@ async def test_reset_terminal_output(monkeypatch, replay, performed):
         state._terminal_sessions[key].run.send()
     other = {"source": output.TERMINAL_RUN_SOURCE, "content": "ordinary context"}
     slot._pending_context.append(other)
+    slot._desktop_run = ran = ({"content": "what a fast desktop run did"},)
     entry, _ = output._queue_context(slot, "already queued")
     assert entry is not None
     async with slot._lock:
@@ -160,6 +161,7 @@ async def test_reset_terminal_output(monkeypatch, replay, performed):
             assert resp.status == (200 if performed else 409)
         dropped = performed and not replay
         assert slot._pending_context == ([other] if dropped else [other, entry])
+        assert slot._desktop_run == (() if dropped else ran)
         assert output.start(state, slot.key, "late", command="late", source="composer")
         assert output.start(state, slot.key, "new", command="new", source="composer")
         release.set()

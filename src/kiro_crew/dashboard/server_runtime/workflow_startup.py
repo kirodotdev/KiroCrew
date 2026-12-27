@@ -129,6 +129,7 @@ async def _initialize_workflow_service(state: DashboardState) -> None:
                     from kiro_crew.dashboard.chat_utils_injected_rows import (
                         WORKFLOW_FOLLOWUP_KIND,
                     )
+                    from kiro_crew.dashboard.external_turns import child_report_mark
 
                     raw_name = snap.get("name") or snap.get("run_id", run_id)
                     name, _ = redact_exfiltration_urls(str(raw_name))
@@ -163,7 +164,10 @@ async def _initialize_workflow_service(state: DashboardState) -> None:
                             ),
                             state,
                             gateway_prompt_kind=WORKFLOW_FOLLOWUP_KIND,
-                            extra_meta={trace_workflows.META_RUN_ID: run_id},
+                            extra_meta={
+                                trace_workflows.META_RUN_ID: run_id,
+                                **child_report_mark(snap),
+                            },
                         )
                     state.push_slots_update()
                     logger.info(

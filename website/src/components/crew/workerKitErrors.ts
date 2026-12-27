@@ -36,14 +36,24 @@ function uncarriedText(detail: string): string {
 }
 
 // Literal keys, so the catalog gates can see each one.
-const CODE_TEXT: Record<string, (detail: string) => string> = {
+const CODE_TEXT: Record<string, (detail: string, file: string) => string> = {
   stale_revision: () => i18nT('crewWorkerKit.error_stale_revision'),
   revision_required: () => i18nT('crewWorkerKit.error_revision_required'),
   template_required: () => i18nT('crewWorkerKit.error_template_required'),
-  template_unreadable: () => i18nT('crewWorkerKit.error_template_unreadable'),
+  template_unreadable: detail => (detail
+    ? i18nT('crewWorkerKit.error_template_unreadable_field', { field: detail })
+    : i18nT('crewWorkerKit.error_template_unreadable')),
   template_restrictions_uncarried: uncarriedText,
   template_policy_backend_unsupported: detail => i18nT('crewWorkerKit.error_template_policy_backend', { fields: detail }),
-  invalid_spec: () => i18nT('crewWorkerKit.error_invalid_spec'),
+  invalid_spec: (detail, file) => {
+    if (!detail) return i18nT('crewWorkerKit.error_invalid_spec')
+    return file
+      ? i18nT('crewWorkerKit.error_invalid_spec_field_file', { field: detail, file })
+      : i18nT('crewWorkerKit.error_invalid_spec_field', { field: detail })
+  },
+  spec_too_large: (detail, file) => (file
+    ? i18nT('crewWorkerKit.error_spec_too_large_file', { field: detail, file })
+    : i18nT('crewWorkerKit.error_spec_too_large', { field: detail })),
   not_a_mate_file: () => i18nT('crewWorkerKit.error_not_a_mate_file'),
   invalid_json: () => i18nT('crewWorkerKit.error_invalid_request'),
   invalid_request: () => i18nT('crewWorkerKit.error_invalid_request'),
@@ -53,7 +63,7 @@ const CODE_TEXT: Record<string, (detail: string) => string> = {
 }
 
 /** A string field of a refusal body (`detail`, `reason`), or `''`. */
-function refusalField(err: unknown, field: 'detail' | 'reason'): string {
+function refusalField(err: unknown, field: 'detail' | 'file' | 'reason'): string {
   if (!(err instanceof ApiError)) return ''
   try {
     const parsed = JSON.parse(err.body) as unknown
@@ -62,6 +72,15 @@ function refusalField(err: unknown, field: 'detail' | 'reason'): string {
   } catch {
     return ''
   }
+}
+
+/** The sentence naming a field of the Bot's file this page cannot read or
+ * would make too large, or `null` for every other failure, so a pane with its
+ * own generic notice still names the field the owner has to fix. */
+export function specFieldErrorText(err: unknown): string | null {
+  const code = apiErrorCode(err)
+  if (code !== 'spec_too_large' && !(code === 'invalid_spec' && refusalField(err, 'detail'))) return null
+  return CODE_TEXT[code](refusalField(err, 'detail'), refusalField(err, 'file'))
 }
 
 /** The sentence a worker-kit failure shows, or `null` when there is none. */
@@ -74,6 +93,6 @@ export function workerKitErrorText(err: unknown): string | null {
     return i18nT('crewEditorNext.load_error_timed_out')
   }
   const code = apiErrorCode(err)
-  if (Object.hasOwn(CODE_TEXT, code)) return CODE_TEXT[code](refusalField(err, 'detail'))
+  if (Object.hasOwn(CODE_TEXT, code)) return CODE_TEXT[code](refusalField(err, 'detail'), refusalField(err, 'file'))
   return err instanceof Error ? err.message : String(err)
 }

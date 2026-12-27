@@ -885,6 +885,16 @@
       "guidable": true
     },
     {
+      "id": "chat.compact-long-chats-in-the-background",
+      "label": "Compact long chats in the background",
+      "tab": "chat",
+      "route": "/settings/chat/advanced?highlight=key%3Asession.background_compaction",
+      "description": "Each summary is one extra request on the chat's model, which uses credits.",
+      "hint": "Kiro Crew writes a summary of a long chat ahead of time, so the chat pauses less often to shorten its history. Scheduled jobs aren't covered.",
+      "configKey": "session.background_compaction",
+      "guidable": true
+    },
+    {
       "id": "chat.compaction-method",
       "label": "Compaction Method",
       "tab": "chat",
@@ -956,7 +966,7 @@
       "label": "Default Approval Mode",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=key%3Adashboard.default_approval_mode",
-      "hint": "New chats start on this mode. Turn on Apply to open chats to change your open chats too, even ones you set by hand. Chats that can't use Approve for me are on Normal.",
+      "hint": "New chats start on this mode. Apply to open chats changes them all, even ones you or other people set by hand. Bots' own, app, scheduled and Slack chats don't change. Chats that can't use Approve for me get Normal.",
       "configKey": "dashboard.default_approval_mode",
       "guidable": false
     },
@@ -2192,20 +2202,11 @@
       "guidable": true
     },
     {
-      "id": "developer.summarize-long-kiro-agent-chats-ahead-of-time",
-      "label": "Summarize long Kiro Agent chats ahead of time",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.summarize-long-kiro-agent-chats-ahead-of-time",
-      "description": "Each summary is one extra request on the chat's model, which uses credits.",
-      "hint": "Kiro Crew writes a summary of a long chat ahead of time, so the chat pauses less often to shorten its history. Scheduled jobs aren't covered.",
-      "guidable": true
-    },
-    {
       "id": "developer.three-starter-cards-on-a-new-chat",
       "label": "Three starter cards on a new chat",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.three-starter-cards-on-a-new-chat",
-      "hint": "A click on a card sends its text at once.",
+      "hint": "A click on a card sends its text at once. Also shows page guides, which say what a page is for.",
       "guidable": true
     },
     {
@@ -2214,14 +2215,6 @@
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.visual-refresh",
       "hint": "An in-progress new look for the dashboard. Nothing is restyled yet.",
-      "guidable": true
-    },
-    {
-      "id": "developer.webhooks",
-      "label": "Webhooks",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.webhooks",
-      "hint": "Inbound webhook tokens, registered contexts, and run history. The API works; the page is not finished.",
       "guidable": true
     },
     {
@@ -2907,6 +2900,14 @@
       "guidable": false
     },
     {
+      "id": "security.bots-missing",
+      "label": "Bots are missing from your settings",
+      "tab": "security",
+      "route": "/settings/security/posture?highlight=security.bots-missing",
+      "description": "When Bots go missing from your settings, put the earlier settings back or keep the change.",
+      "guidable": false
+    },
+    {
       "id": "security.denied-commands",
       "label": "Denied Commands",
       "tab": "security",
@@ -3391,6 +3392,14 @@
       "tab": "voice",
       "route": "/settings/voice?highlight=voice.voice-2",
       "hint": "Amazon Polly voice for TTS",
+      "guidable": true
+    },
+    {
+      "id": "webhooks.accept-webhooks",
+      "label": "Accept webhooks",
+      "tab": "webhooks",
+      "route": "/settings/webhooks?highlight=webhooks.accept-webhooks",
+      "hint": "When off, every webhook is refused. Connections and tokens are kept.",
       "guidable": true
     }
   ]

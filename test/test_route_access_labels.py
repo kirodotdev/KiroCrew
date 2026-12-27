@@ -92,11 +92,6 @@ async def _live_routes(tmp_path: Path, monkeypatch: Any) -> set[Route]:
     return _without_implied_head(registered)
 
 
-def _labels() -> dict[Route, RouteAccess]:
-    # A built-in labels its own in-gateway routes, so the core table names no app.
-    return {**route_access.ROUTES, **route_access.builtin_labels()}
-
-
 def _missing_message(missing: list[Route]) -> str:
     return (
         "routes with no entry in kiro_crew.dashboard.route_access.ROUTES "
@@ -119,7 +114,7 @@ async def test_every_registered_route_is_labelled_or_baselined(
     tmp_path: Path, monkeypatch: Any, runtime_fabric_on: None
 ) -> None:
     live = await _live_routes(tmp_path, monkeypatch)
-    labels = _labels()
+    labels = route_access.ROUTES
     missing = _unlabelled(live, set(_read_baseline()), labels)
     assert missing == [], _missing_message(missing)
 
@@ -155,7 +150,7 @@ async def test_with_the_fabric_off_the_only_unregistered_labels_are_the_fabrics(
     exactly the fabric's three: none of them is registered."""
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     live = await _live_routes(tmp_path, monkeypatch)
-    labels = _labels()
+    labels = route_access.ROUTES
     missing = _unlabelled(live, set(_read_baseline()), labels)
     assert missing == [], _missing_message(missing)
     assert sorted(set(labels) - live, key=_order) == sorted(_FABRIC_ONLY_ROUTES, key=_order)
@@ -189,8 +184,7 @@ def test_baseline_rows_are_well_formed_sorted_and_unique() -> None:
 
 def test_a_labelled_route_has_no_baseline_row() -> None:
     """A route that gains a label leaves the baseline in the same change."""
-    labelled = {**route_access.ROUTES, **route_access.builtin_labels()}
-    stale = [r for r in _read_baseline() if r in labelled]
+    stale = [r for r in _read_baseline() if r in route_access.ROUTES]
     assert stale == [], "delete these baseline rows, the routes are labelled:\n" + "\n".join(
         f"{method} {path}" for method, path in stale
     )
@@ -198,12 +192,6 @@ def test_a_labelled_route_has_no_baseline_row() -> None:
 
 def test_every_label_is_a_well_formed_action_name_and_a_known_tier() -> None:
     assert _malformed(route_access.ROUTES) == []
-    assert _malformed(route_access.builtin_labels()) == []
-
-
-def test_a_builtin_label_is_not_also_in_the_core_table() -> None:
-    """One owner per label: a built-in's own route stays out of the core table."""
-    assert not set(route_access.builtin_labels()) & set(route_access.ROUTES)
 
 
 def test_a_malformed_action_name_or_an_unknown_tier_is_reported() -> None:

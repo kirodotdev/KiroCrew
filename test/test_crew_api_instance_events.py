@@ -272,8 +272,8 @@ def test_a_revocation_cut_by_the_shutdown_step_is_not_forgotten(
     mark = log.events_after(OWNER_STREAM, None, 10)["latest_seq"]
     write = grants._write
 
-    def _written_then_cut(serialized: str) -> None:
-        write(serialized)
+    def _written_then_cut(*args) -> None:
+        write(*args)
         log.closed_cleanly()
         raise _Died
 
@@ -450,7 +450,7 @@ def test_a_revocation_whose_record_was_not_written_is_not_announced(
 ) -> None:
     by_owner, by_app = _tokens(grants, clock), _tokens(grants, clock)
 
-    def _full(_serialized: str) -> None:
+    def _full(*_args) -> None:
         raise OSError("disk full")
 
     monkeypatch.setattr(grants, "_write", _full)
@@ -488,8 +488,8 @@ def test_a_revocation_written_before_an_io_error_leaves_a_gap(
     write, break_stream = grants._write, log._break
     broken: list[str] = []
 
-    def _written_then_failed(serialized: str) -> None:
-        write(serialized)
+    def _written_then_failed(*args) -> None:
+        write(*args)
         raise OSError("directory sync failed")
 
     def _break_unlocked(key: str) -> None:

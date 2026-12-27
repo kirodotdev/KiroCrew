@@ -194,8 +194,10 @@ class DashboardPersistenceCoordinator:
         # whose file is due for rotation is saved too, once its turn has ended.
         if _owes_first_stamp(owner.conversation_log, slot):
             slot._rotation_owed = True
-        rotation_due = getattr(slot, "_rotation_owed", False) and not (
-            slot.running or slot.linked_turn_running
+        rotation_due = (
+            getattr(slot, "_rotation_owed", False)
+            and time.monotonic() >= getattr(slot, "_rotation_retry_at", 0.0)
+            and not (slot.running or slot.linked_turn_running)
         )
         if (
             not slot._dirty

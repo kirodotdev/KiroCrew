@@ -310,6 +310,7 @@ async def _write_response_bounded(
     *,
     before_write: Callable[[], None] | None = None,
     withdrawal_check: Callable[[], None] | None = None,
+    on_written: Callable[[bytes], None] | None = None,
 ) -> None:
     """Write a response/error frame under the write lock and a no-progress bound.
 
@@ -347,6 +348,7 @@ async def _write_response_bounded(
         bound_secs=_RESPONSE_WRITE_BOUND_SECS,
         before_write=checks,
         busy=_busy_probe(self),
+        on_written=on_written,
     ):
         return
     safe_id = _loggable_request_id(request_id)
@@ -613,6 +615,7 @@ async def send_response(
     *,
     before_write: Callable[[], None] | None = None,
     withdrawal_check: Callable[[], None] | None = None,
+    on_written: Callable[[bytes], None] | None = None,
 ) -> None:
     """Send a JSON-RPC response (for server→client requests like permission).
 
@@ -620,7 +623,8 @@ async def send_response(
     written, after the dead-runtime check, and may raise to abort the write
     with nothing written. ``withdrawal_check`` runs under the same lock ahead
     of the dead-runtime check and may raise the same way: a frame its caller
-    withdrew is not written, whatever the pipe's state.
+    withdrew is not written, whatever the pipe's state. ``on_written`` runs once
+    ``stdin.write`` took the frame, before the drain.
     """
     if not self._process or not self._process.stdin:
         raise AcpRuntimeDead("process not running")
@@ -636,6 +640,7 @@ async def send_response(
             request_id,
             before_write=before_write,
             withdrawal_check=withdrawal_check,
+            on_written=on_written,
         )
     except (BrokenPipeError, ConnectionResetError) as exc:
         self._mark_dead(f"pipe broken: {exc}")

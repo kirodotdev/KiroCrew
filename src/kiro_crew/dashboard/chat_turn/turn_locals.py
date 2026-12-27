@@ -54,6 +54,7 @@ if TYPE_CHECKING:
     from kiro_crew.execution_context import ExecutionContext
     from kiro_crew.repeat_loop import RepeatLoopTracker
     from kiro_crew.security import StreamRedactor
+    from kiro_crew.shared_crew.turn_sender import Senders
     from kiro_crew.start_priority import StartPriority
 
 
@@ -120,6 +121,8 @@ class _ChatTurn:
     _directive_channel_origin: "bool"
     _directive_source_channels: "tuple[str, ...]"
     _directive_owner_origin: "bool"
+    _directive_teammate_origin: "Senders"
+    _directive_rests_on: "Senders"
     _commands_off: "bool"
     _expansions_off: "bool"
     _recovery_echo_owed: "bool"
@@ -138,6 +141,8 @@ class _ChatTurn:
     # That key when it vouched as the turn opened, else empty: what a retry carries on,
     # so Trust picked on the creator meanwhile does not speak for this turn's text.
     _vouched_sender: "str"
+    # The one its cards' late answers are for (``approval_opener.opener_of``), empty until asked.
+    _approval_opener: "str"
     _outside_text: "bool"
     regenerate_hint: "str"
     _on_consumed: "Callable[[bool], None] | None"
@@ -176,6 +181,11 @@ class _ChatTurn:
     # it names. The guest's next turn runs on this session, or resumes it, and reads what is in
     # it, so the message goes in without what the owner keeps beside the chat. Set at admission.
     _guest_session: "bool"
+    # Others read this session: the guest above, or a group whose one session answers every
+    # member (``is_shared_session_key``). The message goes in on the minimal build, as the channel's
+    # own does, without folder, board, persona or hook output. A group's agent has its tools, so
+    # its session still takes what was put into this very chat. Set at admission.
+    _shared_session: "bool"
     # This attempt sent its hooks' agentSpawn output (a first prompt) or took the kept-copy
     # arm (``turn_dispatch_gates``). Set in __init__ so every exit can read it.
     _agent_spawn_context_sent: "bool"
@@ -194,6 +204,8 @@ class _ChatTurn:
     _call_yeses: "dict[str, list[tuple[str, LateAnswer]]]"
     #: Set as the turn ends: a card it left open tells no later turn by a steer.
     _over: bool
+    #: Nothing of the turn is saved to memory (``external_turns.turn_saves_nothing``).
+    _saves_nothing: bool
     _builtin_identity_trusted: "bool"
     _child_lf_warning: "str"
     _compact_after_turn_noticed: "bool"
@@ -363,8 +375,10 @@ class _ChatTurn:
     # Another sender's words were put in front of this turn's prompt (a history
     # replay, a stopped turn's request, an interrupted request, queued notes or merge
     # cards) or reached it while it ran, so the turn does not report as a sub-agent
-    # run's agent (``queue_drain.turn_reported_agent``).
+    # run's agent (``queue_report.turn_reported_agent``).
     _carries_others_words: "bool"
+    # The slot's ``_desktop_run`` that this turn's prompt carries.
+    _desktop_run_told: "tuple[dict[str, Any], ...]"
     _recovery_turn_id: "str"
     _refusal_notices: "list[str]"
     _refusal_notices_settled: "int"
@@ -565,6 +579,8 @@ class _ChatTurn:
         _directive_channel_origin: "bool",
         _directive_owner_origin: "bool",
         _directive_source_channels: "tuple[str, ...]" = (),
+        _directive_teammate_origin: "Senders" = (),
+        _directive_rests_on: "Senders" = (),
         _commands_off: "bool",
         _expansions_off: "bool",
         _recovery_echo_owed: "bool",
@@ -577,6 +593,7 @@ class _ChatTurn:
         _turn_actor: "str",
         _sound_automation: "bool | None",
         _live_sender_key: "str" = "",
+        _approval_opener: "str" = "",
         _outside_text: "bool" = False,
         regenerate_hint: "str",
         _on_consumed: "Callable[[bool], None] | None",
@@ -621,6 +638,8 @@ class _ChatTurn:
         self._directive_channel_origin = _directive_channel_origin
         self._directive_source_channels = tuple(_directive_source_channels)
         self._directive_owner_origin = _directive_owner_origin
+        self._directive_teammate_origin = _directive_teammate_origin
+        self._directive_rests_on = _directive_rests_on
         self._commands_off = _commands_off
         self._expansions_off = _expansions_off
         self._recovery_echo_owed = _recovery_echo_owed
@@ -634,6 +653,7 @@ class _ChatTurn:
         self._turn_actor = _turn_actor
         self._sound_automation = _sound_automation
         self._live_sender_key = _live_sender_key
+        self._approval_opener = _approval_opener
         self._vouched_sender = ""
         self._outside_text = _outside_text
         self.regenerate_hint = regenerate_hint
@@ -647,6 +667,7 @@ class _ChatTurn:
         self._prompt_hooks_fired = False
         self._agent_spawn_context_sent = False
         self._guest_session = False
+        self._shared_session = False
         self._applied_turn_effort = ""
         self._agent_cancel_event = None
         # No admission reservation until the context-builder branch opens one.
@@ -666,6 +687,7 @@ class _ChatTurn:
         self._refused_segment = None
         self._queued_entries = _queued_entries
         self._carries_others_words = False
+        self._desktop_run_told = ()
         self._router_marker = _router_marker
         self._message_is_typed = _message_is_typed
         self._approval_deferred = False
@@ -673,6 +695,7 @@ class _ChatTurn:
         self._card_waited = None
         self._call_yeses = {}
         self._over = False
+        self._saves_nothing = False
 
     @property
     def assistant_text(self) -> str:

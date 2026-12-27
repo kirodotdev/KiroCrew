@@ -230,10 +230,13 @@ from kiro_crew.config.sections_agent_fields import (  # noqa: F401
 from kiro_crew.config.sections_agent_permissions import _read_skip_permissions  # noqa: F401
 from kiro_crew.config.sections_app_hosts import (  # noqa: F401
     DEFAULT_LIFETIME_HOURS,
+    DEFAULT_MAX_ATTACHED_PER_APP,
     DEFAULT_MAX_LIVE_PER_APP,
     DEFAULT_SIZES,
     LIFETIME_HOURS_MAX,
     LIFETIME_HOURS_MIN,
+    MAX_ATTACHED_PER_APP_MAX,
+    MAX_ATTACHED_PER_APP_MIN,
     MAX_LIVE_PER_APP_MAX,
     MAX_LIVE_PER_APP_MIN,
     SIZE_KEY_MAX_CHARS,
@@ -517,6 +520,7 @@ from kiro_crew.config.sections_limits import (  # noqa: F401
     parse_autocompact_pct,
     read_warm_task_brief_away_minutes,
 )
+from kiro_crew.config.sections_mcp_events import McpEventSubscriptionsConfig  # noqa: F401
 from kiro_crew.config.sections_pods import (  # noqa: F401
     POD_SIGN_IN_API_KEY,
     POD_SIGN_IN_HOST,
@@ -564,6 +568,7 @@ from kiro_crew.config.sections_shared_crew import (  # noqa: F401
     SHARED_CREW_NEEDS_PREVIEW_HELP,
     EffectiveLimits,
     SharedCrewConfig,
+    _listener_port,
     effective_limits,
     load_shared_crew_config,
     shared_crew_config_from,
@@ -623,6 +628,7 @@ from kiro_crew.config.sections_stt import (  # noqa: F401
     transcribe_language_options,
     transcribe_vocabulary_name,
     valid_stt_providers,
+    voice_input_on,
     warn_deferred_stt_providers,
 )
 from kiro_crew.config.sections_tailnet import (  # noqa: F401
@@ -720,6 +726,7 @@ _OWNERS = (
     "kiro_crew.config.sections_stt",
     "kiro_crew.config.sections_browser",
     "kiro_crew.config.sections_computer_use",
+    "kiro_crew.config.sections_mcp_events",
     "kiro_crew.config.sections_pods",
     "kiro_crew.config.sections_app_hosts",
     "kiro_crew.config.sections_files",

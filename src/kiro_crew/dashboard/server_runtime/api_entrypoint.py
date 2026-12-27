@@ -46,6 +46,7 @@ if TYPE_CHECKING:
         _kick_session_search_index,
         _kick_tab_index_warm,
         _kick_workflow_initialization,
+        _load_notifications,
         _make_csrf_middleware,
         _make_deny_audit_middleware,
         _make_host_validation_middleware,
@@ -139,6 +140,8 @@ async def start_api_server(
         # position and every click on it was honoured, however stale.
         conversation_log=conversation_log,
         context_builder=context_builder,
+        # Off-loop: a file no trim has reached can be far past its cap.
+        notifications=await asyncio.to_thread(_load_notifications),
     )
     # Before the runner serves a request: a workflow start the model asks for reads it.
     state.gateway_approval_mode = gateway_approval_mode
@@ -386,6 +389,10 @@ async def start_api_server(
         tailnet_direct_listener.prepare_access_set(_cfg)
         lifecycle.install(app)
         start_shared_crew_maintenance = lifecycle.install_lifecycle(app)
+    # What only the Crew's owner may do, as on the dashboard (shared_crew.teammate_rules).
+    from kiro_crew.shared_crew import teammate_gate
+
+    teammate_gate.install(app)
     _register_mcp_routes(app)
 
     # Probe parity with the full dashboard server. Headless gateways are often

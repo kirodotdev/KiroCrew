@@ -1333,6 +1333,7 @@ async def handle_message_transport(
             hook_agent=str(_alloc.get("agent") or ""),
             is_new_session=is_new,
             stopped=lambda: session_stop_generation(sessions, session_key) != _stop_gen_at_entry,
+            turn_awaited=lambda: sessions.turn_awaited(session_key),
         )
         # Opts in to the pre-output re-send (driver_fabric).
         resend_gate = turn_still_due(sessions, session_key, _stop_gen_at_entry, _conv_gen_at_entry)

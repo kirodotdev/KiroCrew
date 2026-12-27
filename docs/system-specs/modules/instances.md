@@ -2440,7 +2440,7 @@ The desktop app reads the same record (`loopbackNameUncovered` in
 cannot be read, a `localhost` origin on that port is not the app's own gateway:
 `ownsLocalListener` answers false, the host-capability IPC gate's port-owner probe
 answers `foreign` without asking the pid probe, and no `mc_token_<port>` cookie is
-borrowed or delivered for it (`mochi-session-token.js`, checked at every send, so a
+borrowed or delivered for it (`gateway-session-token.js`, checked at every send, so a
 cookie cached before the port became shared stays home). The pid-based
 `classifyPortOwner` is not the judge here: it sees listeners by port number, not by
 address, so it cannot tell a holder of the other loopback family from one on a LAN
@@ -3739,11 +3739,13 @@ refusal, the publication hold, the SEL audit. A second route is a second place
 for one of them to be forgotten. The handler normalises surrounding whitespace
 and ASCII case before matching `md`; every other `format` value falls back to the
 JSON bundle rather than erroring. The two formats share those route guards and
-the bundle's egress redaction, which scrubs the assistant turns, the title and the
-provenance paths and leaves user turns verbatim, but not an identical payload
-privacy shape: Markdown excludes Layer B, while JSON may carry unredacted Layer B
-after §14.7's explicit twofold opt-in. The audit entry records which format was
-served.
+the bundle's egress redaction (the title and the `source` record's `workspace`
+and `project` are credential- and exfiltration-redacted and local-path-scrubbed;
+assistant bodies and `injected` (§14.3) turn bodies are credential- and
+exfiltration-redacted only, so a local path written there stays, the login in it
+included; user turns are left verbatim), but not an identical payload privacy
+shape: Markdown excludes Layer B, while JSON may carry unredacted Layer B after
+§14.7's explicit twofold opt-in. The audit entry records which format was served.
 
 **It never carries Layer B, whatever the operator opted into.** The format gate
 sits AHEAD of §14.7's twofold opt-in, so `?format=md&include_layer_b=true`
@@ -3786,7 +3788,11 @@ own, an unfinished tag, a comment that a list item or quote ended without its
 renderer. The title is collapsed
 to one line for the same reason: a heading is one line, so a newline in a
 user-renamed title would otherwise put a second, unescaped block beneath it. The
-provenance table is the only place a value is escaped, since an unescaped `|` there
+metadata lines (the title, each role heading's label and timestamp, the provenance
+cells) are data, not Markdown: each is html-escaped and its inline openers (`\`,
+`` ` ``, `*`, `_`, `[`, `]`) are backslash-escaped (`_escape_inline`), so a title
+reading `![t](https://host/t.png)` renders as that text, never an image fetched when
+the file is viewed. The provenance table also escapes `|`, since an unescaped one
 shifts every later column.
 
 **Streamed, never assembled.** `write_markdown_file` writes a message at a time

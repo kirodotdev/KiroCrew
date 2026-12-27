@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
@@ -620,6 +621,7 @@ async def _delete_crew_member(
     armed: bool = False,
     expected_source: str | None = None,
     expected_store: str | None = None,
+    before_write: Callable[[], None] | None = None,
     caller: str = "dashboard",
     source: str = "dashboard",
 ) -> str:
@@ -635,7 +637,9 @@ async def _delete_crew_member(
     *expected_source* and *expected_store* hold the same raw record to its ``source`` and
     ``memory_store`` too: ``ctx.members.retire`` names both, so a Bot a person made
     meanwhile on a retired one's kept store, which carries the same ``member_id``, is not
-    erased either. The route passes neither.
+    erased either. The route passes the source alone, and only for an ``owner_remote``
+    credential, which may delete only the Bots it made. *before_write* runs under the
+    file lock right before the record goes; what it raises stops the delete there.
 
     Returns ``"deleted"``, or ``"not_found"``, ``"default_agent"`` or
     ``"identity_changed"`` with the document untouched.
@@ -711,6 +715,8 @@ async def _delete_crew_member(
                 # private-copy cleanup below needs.
                 bound = entry.get("kiro_agent") if isinstance(entry, dict) else ""
                 bound_template = bound if isinstance(bound, str) else ""
+                if before_write is not None:
+                    before_write()
                 del agents[name]
                 return doc
 
@@ -820,6 +826,8 @@ async def api_kirocrew_agent_delete(request: web.Request) -> web.Response:
     # snapshot. Absent for an ordinary delete.
     from kiro_crew.dashboard.handlers.undo_identity_guard import (
         REQ_CARD_UNDO_CREWMATE_EXPECT,
+        REQ_CREWMATE_BEFORE_WRITE,
+        REQ_CREWMATE_EXPECT_SOURCE,
         UNDO_IDENTITY_CHANGED_CODE,
         UNDO_IDENTITY_CHANGED_MESSAGE,
     )
@@ -844,6 +852,8 @@ async def api_kirocrew_agent_delete(request: web.Request) -> web.Response:
         name,
         expected_member_id=expected_member_id,
         armed=armed,
+        expected_source=request.get(REQ_CREWMATE_EXPECT_SOURCE),
+        before_write=request.get(REQ_CREWMATE_BEFORE_WRITE),
         caller=request.get("user", "dashboard"),
     )
     if outcome == "not_found":

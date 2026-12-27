@@ -8,11 +8,13 @@ The status and step-state constants, :class:`SigninPrompt`, :class:`LaunchStep`,
 
 from __future__ import annotations
 
+import re
 import secrets
 import time
 from dataclasses import dataclass, field
-from typing import Mapping, Optional
+from typing import Any, Callable, Mapping, Optional
 
+from kiro_crew.cloud import launch_api_key
 from kiro_crew.cloud.login_target import KiroLoginTarget, LoginTargetError
 from kiro_crew.platform.interfaces import BUILTIN_PROVISIONER_ID
 
@@ -59,6 +61,10 @@ def new_tag() -> str:
     return f"kc-{secrets.token_hex(8)}"
 
 
+#: A commit id as ``app_pod_tips`` keeps it.
+_COMMIT_ID_RE = re.compile(r"[0-9a-f]{40}\Z")
+
+
 #: Prefix of ``job.error`` when the persisted identity target could not be read.
 #:
 #: The substituted target is the DEFAULT (Builder ID), so anything that resumes
@@ -78,15 +84,27 @@ class SigninPrompt:
     url: str = ""
     code: str = ""
     ports: list = field(default_factory=list)
+    # When the code was first shown, as a Unix time; 0 for a prompt saved before it existed.
+    shown_at: float = 0.0
 
     def to_dict(self) -> dict:
-        return {"url": self.url, "code": self.code, "ports": list(self.ports)}
+        return {
+            "url": self.url,
+            "code": self.code,
+            "ports": list(self.ports),
+            "shown_at": self.shown_at,
+        }
 
     @classmethod
     def from_dict(cls, d: dict) -> "SigninPrompt":
         raw_ports = d.get("ports") or []
         ports = [int(p) for p in raw_ports if str(p).isdigit()]
-        return cls(url=str(d.get("url", "")), code=str(d.get("code", "")), ports=ports)
+        return cls(
+            url=str(d.get("url", "")),
+            code=str(d.get("code", "")),
+            ports=ports,
+            shown_at=_time_field(d.get("shown_at")),
+        )
 
 
 @dataclass
@@ -142,6 +160,12 @@ class LaunchJob:
     # The failure's raw provider text (AWS's own words, ARNs included), whole,
     # when ``error`` is its plain sentence; the dashboard folds it under that.
     error_detail: str = ""
+    # The first denied action of a failed launch that attaching the launcher policy
+    # grants (``iam.grantable_action`` on each of ``AWSError.denials``), which may not be
+    # the one ``error`` names. Passed over: an action or resource that policy does not
+    # cover, and a refusal by a Deny statement or a limit above the user or role (an
+    # organization's policy, a boundary), which no grant lifts. "" when none is left.
+    missing_action: str = ""
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
     # Which remote-instance provisioner drives this job (the CPP
@@ -196,10 +220,9 @@ class LaunchJob:
     # failed) or was itself refused. Such a record is not live and is removed without
     # asking the lane (``hosts_sdk.is_gone``). Set by ``run_launch`` only.
     created_nothing: bool = False
-    # A new built-in EC2 job's fresh tag, not yet checked free by the engine's lookup
-    # (``on_tag_checked``): a restart before the check resumes nothing by that tag, since
-    # no create can have run and the name may be another launch's. False on a record
-    # written before the field existed, and on every other lane.
+    # The engine checks a fresh name before creating anything (``on_tag_checked``).
+    # Until then a restart resumes nothing by that name: it may be another launch's.
+    # False on an older record and on lanes without a name check.
     tag_unchecked: bool = False
     # The id of the stack this launch created (the built-in EC2 lane), written to disk as
     # soon as the create call returns; "" before then, on other lanes, and when the
@@ -214,6 +237,17 @@ class LaunchJob:
     # tries the next one (a bounded backoff, ``hosts_sdk.removal_backoff_secs``).
     removal_failures: int = 0
     removal_retry_at: float = 0.0
+    # The pods the app started on this host through ``ctx.hosts.pod`` (their names); the
+    # app may act only on a pod named here (``apps/host_pods_sdk.py``).
+    app_pods: list = field(default_factory=list)
+    # How the sign-in step signs the host in (``launch_api_key.SIGNIN_MODES``): the device
+    # code, or this computer's saved Kiro API key. A job file without it is device code.
+    signin_mode: str = launch_api_key.SIGNIN_DEVICE_CODE
+    # The host saved the pods' key the ``api_key`` sign-in carried and set its
+    # ``pods.sign_in`` to ``api_key`` (``cloud/pod_key_seam.py``). It does not say a pod
+    # is signed in: a pod built from older code than the host's can still boot signed
+    # out. Never the key itself.
+    pod_key_sent: bool = False
     # Why the last removal failed: one line, and the whole text, both redacted; "" once
     # the lane confirms the host gone (``hosts_sdk._mark_failed`` / ``_mark_removed``).
     removal_error: str = ""
@@ -222,6 +256,17 @@ class LaunchJob:
     # has had; 0 when none is waiting. While it is above 0, ``removal_retry_at`` is when
     # the next check is due (``hosts_sdk.confirm_check_delay``).
     removal_checks: int = 0
+    #: The commits the gateway shipped to this host for ``ctx.hosts.pod``, newest last
+    #: (``apps/host_pods_sdk.py``). A hint only: each is checked on the host before an
+    #: ``up`` leaves it out of a bundle.
+    app_pod_tips: list = field(default_factory=list)
+    #: An attached host's facts (``cloud/attach_engine.py``): its port, when and for which
+    #: app the owner attached it, the remote user, and the last preflight. ``{}`` otherwise.
+    attach: dict = field(default_factory=dict)
+    #: What a lane writes down for itself while it provisions, so a launch interrupted by a
+    #: gateway restart resumes from what is already done (``LaneState``). Plain scalars
+    #: only; ``{}`` for a lane that keeps nothing.
+    lane_state: dict = field(default_factory=dict)
 
     @property
     def terminal(self) -> bool:
@@ -281,6 +326,7 @@ class LaunchJob:
             "signin_detected": self.signin_detected,
             "error": self.error,
             "error_detail": self.error_detail,
+            "missing_action": self.missing_action,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "login_target": self.login_target.to_dict(),
@@ -303,9 +349,15 @@ class LaunchJob:
             "removal_requested_at": self.removal_requested_at,
             "removal_failures": self.removal_failures,
             "removal_retry_at": self.removal_retry_at,
+            "app_pods": list(self.app_pods),
+            "signin_mode": self.signin_mode,
+            "pod_key_sent": self.pod_key_sent,
             "removal_error": self.removal_error,
             "removal_error_detail": self.removal_error_detail,
             "removal_checks": self.removal_checks,
+            "app_pod_tips": list(self.app_pod_tips),
+            "attach": dict(self.attach),
+            "lane_state": dict(self.lane_state),
         }
 
     @classmethod
@@ -345,6 +397,7 @@ class LaunchJob:
             signin_detected=bool(d.get("signin_detected", False)),
             error=error,
             error_detail=str(d.get("error_detail") or ""),
+            missing_action=str(d.get("missing_action") or ""),
             created_at=float(d.get("created_at", time.time())),
             updated_at=float(d.get("updated_at", time.time())),
             provider_id=str(d.get("provider_id") or BUILTIN_PROVISIONER_ID),
@@ -368,10 +421,82 @@ class LaunchJob:
             removal_requested_at=_time_field(d.get("removal_requested_at")),
             removal_failures=_count_field(d.get("removal_failures")),
             removal_retry_at=_time_field(d.get("removal_retry_at")),
+            app_pods=_names_field(d.get("app_pods")),
+            signin_mode=_signin_mode(d.get("signin_mode")),
+            pod_key_sent=d.get("pod_key_sent") is True,
             removal_error=str(d.get("removal_error") or ""),
             removal_error_detail=str(d.get("removal_error_detail") or ""),
             removal_checks=_count_field(d.get("removal_checks")),
+            app_pod_tips=_commits_field(d.get("app_pod_tips")),
+            attach=dict(d["attach"]) if isinstance(d.get("attach"), dict) else {},
+            lane_state=_scalars_field(d.get("lane_state")),
         )
+
+
+#: The lane state key whose sentence the provision step shows below the machine's id once
+#: provisioning is done (``LaneState.note``).
+LANE_NOTE = "note"
+
+
+def _scalars_field(value: object) -> dict:
+    """A stored lane state: string keys with plain scalar values; ``{}`` for anything else."""
+    if not isinstance(value, dict):
+        return {}
+    return {
+        str(k): v
+        for k, v in value.items()
+        if isinstance(v, (str, int, float, bool)) and not isinstance(k, bool)
+    }
+
+
+class LaneState:
+    """A lane's durable notes for one launch, handed to its engine by the launch job.
+
+    ``provision`` and ``resume_provision`` take it as the optional keyword ``lane_state``.
+    :meth:`put` writes the job to disk before it returns, so what a lane put down before a
+    gateway restart is what its ``resume_provision`` reads after it: the lane can record
+    "this machine is proven mine" before it destroys the means of proving it again.
+    """
+
+    def __init__(self, job: "LaunchJob", save: Callable[[], None]) -> None:
+        self._job = job
+        self._save = save
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self._job.lane_state.get(key, default)
+
+    def put(self, **values: Any) -> None:
+        """Record *values* (str, int, float or bool each) and save the job."""
+        bad = [k for k, v in values.items() if not isinstance(v, (str, int, float, bool))]
+        if bad:
+            raise TypeError(f"lane state takes plain values only: {sorted(bad)}")
+        self._job.lane_state.update(values)
+        self._save()
+
+    def note(self, text: str) -> None:
+        """A sentence for the provision step once it is done (``LANE_NOTE``)."""
+        self.put(**{LANE_NOTE: text})
+
+
+def _commits_field(value: object) -> list:
+    """A stored list of commit ids, keeping only 40 lowercase hex; ``[]`` for anything else."""
+    if not isinstance(value, list):
+        return []
+    return [v for v in value if isinstance(v, str) and _COMMIT_ID_RE.match(v)]
+
+
+def _names_field(value: object) -> list:
+    """A stored list of pod names, keeping only strings; ``[]`` for anything else."""
+    if not isinstance(value, list):
+        return []
+    return [v for v in value if isinstance(v, str) and v]
+
+
+def _signin_mode(value: object) -> str:
+    """A stored sign-in mode; an absent or unknown one is the device code."""
+    if isinstance(value, str) and value in launch_api_key.SIGNIN_MODES:
+        return value
+    return launch_api_key.SIGNIN_DEVICE_CODE
 
 
 def _time_field(value: object) -> float:

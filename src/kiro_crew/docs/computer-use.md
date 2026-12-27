@@ -265,6 +265,12 @@ checks whether the app needs its accessibility turned on. When that check finds
 nothing more, the same app's small windows are read without the wait for the next
 minute. A small window of any other app, such as an alert, is read at once.
 
+On a Mac, the agent's first press on a web page takes about four seconds in Chrome and in
+apps built on Electron. The page ignores such a press until the app's full accessibility
+support is on, so Kiro Crew turns it on first. It stays on until you quit that app, which
+costs the app some extra work on large pages. Reading a page does not turn it on, except in
+a Chrome window that shows the agent no page at all.
+
 ### The desktop check on macOS
 
 With the built-in macOS driver, setup says Ready only after a desktop check
@@ -820,6 +826,14 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
 - **The panel.** It rests as a small round button with the Kiro ghost, at the top
   of the screen under the middle of the menu bar. Click the ghost to type. The panel
   grows to the right and down from the ghost, and the ghost never moves.
+  To close it, point at the ghost and click the small **x** beside it, or choose
+  **Hide Ask Kiro Crew** from the menu bar icon. While you type or it listens, the
+  **x** is at the end of the row, and ends the listening too. Rest the pointer on the
+  **x** to read what it does and how to open the panel again. When you come from another
+  app, the first click on the panel only brings you to it, except on the **x**, which
+  closes it at once. Escape closes it too while the panel has the
+  keyboard. What you typed is kept. Your shortcut or the menu bar icon brings the
+  panel back; it does not come back by itself. While a request runs, **Stop** is there instead.
   1. Ask, and the panel folds back to the ghost. A ring around it turns while it
      works, and **Stop** stays beside it, in the same place for the whole run. A
      small arrow after it says a click opens the run.
@@ -848,7 +862,7 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
      then goes away. Point at it, or move the keyboard focus to it, to keep it longer.
      A run you have open as it ends stays open until you close it.
      A run that did not get done shows a warning triangle and what failed, with the
-     error under it when there is one, and it stays until you open it or ask again.
+     error under it when there is one, and it stays until you open it, close it with its **x**, or ask again.
 
   Leave the field empty and click elsewhere, and the panel goes back to the ghost,
   unless a permission is still off: then it stays open with its Permissions card.
@@ -901,7 +915,7 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   aloud, it says Reading aloud.
   Listening ends with Stop or **Stop listening** (a small button with a stop sign
   in a circle and its name, beside the ghost; while it reads a reply aloud it is
-  **Stop reading**, which stops only the reply and keeps listening), Escape twice (also with the panel open),
+  **Stop reading**, which stops only the reply and keeps listening), Escape twice (also with the panel open), the **x** (which also closes the panel),
   your shortcut (which sends what you are saying, after any text you can see in the field; text a card or a reply covers stays there), switching to typing, typing in
   the field, Computer Use or **Streaming** turned off, the panel going away
   (turning the agent off, as Clear shortcut does, or anything else that hides
@@ -919,6 +933,26 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   place of **Retry** and opens the page that downloads it. You can also just type.
   With Computer Use or **Streaming** off, the microphone records one request at a
   time.
+- **Live conversation.** Kiro Crew ships no service for this, so you see the row only
+  when your edition adds one. Such a service both listens and speaks in the hands-free
+  session. Under **Live conversation** on the Computer Use page, press **Use** with its
+  name to turn it on; a check mark and "is on" beside its name say that it is. It hears you
+  from the moment you start a voice conversation with Ask Kiro Crew until you press **Stop
+  listening** or listening ends in another way above, also during replies, and other people
+  near the microphone too. It speaks the replies, in place of the voice in Settings > Voice.
+  The sentence under that is the service's own: where the sound goes and what it keeps,
+  with **Learn more** to its page when it has one.
+  With **Speak replies** off, it only listens, and you read the replies. The service reads plain
+  sentences; one with an amount, a time, a path or brackets, for example, is read by the
+  voice in Settings > Voice. If the service fails or stops, the listening ends, your words stay
+  in the field, and the panel says so; start listening again, and the speech-to-text in
+  Settings > Voice listens until you change the service or load the page again. With
+  Computer Use or voice input turned off, the listening ends too. **Turn
+  off** ends it at once, also in a session, and **Use** of another service switches. A change
+  that a policy or an edited file makes ends it within about 2 seconds, or up to about 7 while
+  your disk does not answer. A
+  service that is gone shows as **Not available** and hears nothing; it turns back on if it
+  returns. **Turn off** takes it off the list.
 - **Your sessions.** Ask the panel about your Kiro Crew sessions, such as "report on
   all my sessions", or to take you to one, such as "take me to the session that was
   fixing the login page". The agent reads the sessions your sidebar lists, with the
@@ -940,6 +974,18 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   chat, and cannot open it for you. With
   `session.semantic_search` on, it also finds a session by what it was about. The
   panel itself looks the same: no list is added to it.
+- **Short tasks, fast.** A short task in one app, such as "pause the music in Music" or
+  "open Notes and write hello", can be done in seconds, without waiting for the agent. Turn
+  on **Do short desktop tasks without asking at each step** for **Desktop: short tasks done fast**, on the
+  Decisions card under Settings > Developer > Feature Previews. You need a decision model that answers within half a second;
+  Kiro Crew comes with none set up. The model then gets your request, the app's name and the
+  text of the window. To have it work in an app that is not in front, write the app's name as
+  the app does, such as "in Notes". No permission card shows. Stop ends it. Pause, or taking the app back, ends it too: the agent takes over and
+  waits until you resume. It types only words from your request. If you ask to send, buy,
+  delete or sign in, the agent does it as usual. If such a step comes up on the way, or the
+  window asks for a password, it stops there, leaves the step to you, and reads Needs you. It never changes
+  System Settings. A request it is not sure about goes to the agent as usual, about a second
+  later at most. If it gets stuck, the agent goes on from there.
 - **Its steps.** Each step it took is listed with a check once it did what it asked.
   A step whose approval was denied, that Kiro Crew refused, or that failed has a cross
   instead, read out as Not done. When you pause or stop the run, its last step says

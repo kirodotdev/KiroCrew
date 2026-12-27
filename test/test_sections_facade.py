@@ -40,6 +40,7 @@ _OWNERS = tuple(
         "stt",
         "browser",
         "computer_use",
+        "mcp_events",
         "pods",
         "app_hosts",
         "files",

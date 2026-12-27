@@ -21,14 +21,12 @@ if TYPE_CHECKING:
         _AgentSpecUnreadable,
         _atomic_json_write,
         _conflicting_spec_for,
-        _load_crew_config,
         _mc_config_path,
         _read_agent_spec,
         _read_spec_capped,
         _refresh_dynamic_fields,
         _set_aside_damaged_main_spec,
         _spec_path_is_safe,
-        _user_overrides_path,
         agent_spec_path,
         agent_state,
         agents_spec_lock,
@@ -127,10 +125,10 @@ def _load_existing_config(
     *_set_aside_out*, when given, receives ``True`` once the file is copied aside, so
     the caller holds the write if the file changes before it lands.
     """
-    # The operator's overrides are read before anything is decided: a spec rebuilt
-    # while ``agent.json`` cannot be read or parsed would drop them, so the rebuild
-    # holds on :class:`CrewConfigUnreadable` and keeps every spec on disk as it is.
-    _load_crew_config(_user_overrides_path())
+    # ``agent.json`` is read only where a spec is built from defaults
+    # (:func:`build_agent_config`), which raises :class:`CrewConfigUnreadable` when it
+    # cannot be read, before any copy is kept, so that rebuild holds. The refresh of a
+    # spec that parses never reads it, so a torn ``agent.json`` does not hold it.
     raw = _read_existing_spec(path)
     if _raw_out is not None:
         _raw_out.append(raw)
@@ -141,8 +139,9 @@ def _load_existing_config(
         # read and is damaged, so the rebuild starts from defaults once it is kept.
         config = None
     if not isinstance(config, dict):
+        fresh = build_agent_config(gated_off=gated_off)
         if raw is not None:
-            damaged = _keep_damaged_copy(path, even_if_it_parses=False)
+            damaged = _keep_damaged_copy(path, even_if_it_parses=False, raw=raw)
             if _set_aside_out is not None:
                 _set_aside_out.append(True)
             logger.warning(
@@ -151,14 +150,14 @@ def _load_existing_config(
                 path,
                 damaged,
             )
-        return build_agent_config(gated_off=gated_off), True
+        return fresh, True
     try:
         _refresh_dynamic_fields(config, gated_off=gated_off)
     except (AttributeError, TypeError, RuntimeError) as exc:
-        kept = _keep_damaged_copy(path, even_if_it_parses=True)
+        fresh = build_agent_config(gated_off=gated_off)
+        kept = _keep_damaged_copy(path, even_if_it_parses=True, raw=raw)
         if _set_aside_out is not None:
             _set_aside_out.append(True)
-        fresh = build_agent_config(gated_off=gated_off)
         # The refresh may have changed *config* before it raised: start again from
         # the bytes that were read (they parsed as an object above).
         original = loads_user_json(raw.decode("utf-8")) if raw is not None else {}
@@ -217,8 +216,14 @@ def _same_shape(key: str, value: object, default: object) -> bool:
     return type(value) is type(default)
 
 
-def _keep_damaged_copy(path: Path, *, even_if_it_parses: bool) -> Path:
+def _keep_damaged_copy(path: Path, *, even_if_it_parses: bool, raw: bytes | None = None) -> Path:
     """Copy the main spec at *path* aside before the rebuild writes over it.
+
+    A symlink (a dotfiles link) is copied from its target like a plain spec, and
+    only when its target still holds *raw*, the bytes the rebuild read
+    (:func:`_set_aside_damaged_main_spec`). What the link held is then carried
+    into the new spec as a plain file's would be, as every refresh of a linked
+    spec that parses already does.
 
     Raises :class:`_AgentSpecUnreadable` when no copy can be made (a spec that is
     not a plain file in the agents directory, one the hardened reader refuses):
@@ -226,7 +231,13 @@ def _keep_damaged_copy(path: Path, *, even_if_it_parses: bool) -> Path:
     file nobody kept would lose it.
     """
     try:
-        kept = _set_aside_damaged_main_spec(path, even_if_it_parses=even_if_it_parses)
+        kept = _set_aside_damaged_main_spec(
+            # A link can be repointed between reads; a plain file is checked later
+            # (``_carry_concurrent_spec_edits``).
+            path,
+            even_if_it_parses=even_if_it_parses,
+            expected=raw if path.is_symlink() else None,
+        )
     except OSError as exc:
         raise _AgentSpecUnreadable(f"no copy of {path} could be written: {exc}") from exc
     if kept is None:

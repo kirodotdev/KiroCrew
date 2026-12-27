@@ -49,8 +49,10 @@ class _Crons:
     async def list_jobs_async(self, **_kw: Any) -> list[_Job]:
         return self.jobs
 
-    def trigger_run(self, job_id: str) -> bool:
+    def trigger_run(self, job_id: str, refusal: list[str] | None = None) -> bool:
         if job_id in self.busy:
+            if refusal is not None:
+                refusal.append("running")
             return False
         self.started.append(job_id)
         return True

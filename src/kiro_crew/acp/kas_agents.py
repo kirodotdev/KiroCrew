@@ -297,6 +297,7 @@ def spec_keys_without_carrier(
     oauth_features: frozenset[str] = frozenset(),
     session_key: str = "",
     governance_app: str | None = None,
+    names_per_tool_exclusions: bool = False,
 ) -> list[str]:
     """What *spec* sets that the session runs without, sorted.
 
@@ -323,9 +324,15 @@ def spec_keys_without_carrier(
     a confidential block that keeps a ``clientId`` is sent and so not named.
     *oauth_features* are the engine's ``oauth`` wire features
     (``kas_engine_features.version_features``): a block that keeps only a ``mode``
-    the engine takes is sent, and so not named.
+    the engine takes is sent, and so not named. *names_per_tool_exclusions* says the
+    backend applies only a whole-server ``excludedTools`` entry (Strands); each other
+    entry is then named as ``excludedTools[<entry>]``.
     """
     lost = [k for k in SPEC_KEYS_WITHOUT_CARRIER if spec.get(k)]
+    if names_per_tool_exclusions:
+        from kiro_crew.providers.mirrors.strands import unapplied_excluded_tools
+
+        lost.extend(f"excludedTools[{entry}]" for entry in unapplied_excluded_tools(spec))
     lost.extend(projected_resources(spec.get("resources"))[1])
     if user_tool_aliases(spec.get("toolAliases")):
         lost.append("toolAliases")
@@ -1190,7 +1197,7 @@ def to_client_custom_agent(
         spec, authored_policy, tools_settings, "fs_write"
     ):
         out[CREW_ANSWERED_PATHS_KEY] = answered_paths
-    # The read tool's `allowedPaths`, answered alike (`gate_tiers._spec_read_granted`).
+    # The read tool's `allowedPaths`, answered alike (`gate_spec_tiers._spec_read_granted`).
     read_paths = crew_answered_read_paths(tools_settings)
     if read_paths and not _allowed_commands_withheld(
         spec, authored_policy, tools_settings, "fs_read"

@@ -302,7 +302,7 @@ def base_shared_access_verify_due(path: Path) -> bool:
 
     try:
         raw = json.loads(read_config_text(path))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return False
     return isinstance(raw, dict) and shared_access_verify_due(raw) is not None
 

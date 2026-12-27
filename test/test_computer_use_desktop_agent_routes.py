@@ -24,6 +24,7 @@ from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from teammate_caller import enable_teammates, publish_teammate
 
 from kiro_crew.computer_use import desktop_agent, policy
+from kiro_crew.computer_use.desktop_agent import ask
 from kiro_crew.computer_use.desktop_agent import hold as hold_mod
 from kiro_crew.computer_use.desktop_agent import identity
 from kiro_crew.computer_use.types import AppRef
@@ -35,10 +36,7 @@ from kiro_crew.dashboard.handlers import computer_use_desktop_agent as mod
 from kiro_crew.dashboard.handlers import computer_use_settings_window as settings_window
 from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
 from kiro_crew.dashboard.state_parts.slot_directory import SlotOrigin, request_slot_origin
-from kiro_crew.shared_crew.teammate_access import (
-    COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES,
-    is_owner_only_for_teammates,
-)
+from kiro_crew.shared_crew.teammate_access import is_owner_only_for_teammates
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
 from kiro_crew.testing.wait import await_until
 
@@ -63,6 +61,8 @@ STATE_KEYS = {
     "screenshots",
     "speak_replies",
     "preview",
+    "duplex_voice",
+    "voice_input",
     "slot",
     "session_key",
     "run",
@@ -284,7 +284,6 @@ async def test_a_teammate_is_refused(held, facts, monkeypatch, method: str, path
 
 @pytest.mark.asyncio
 async def test_the_teammate_row_covers_every_route() -> None:
-    assert COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES == (BASE,)
     for method, path in ROUTES:
         assert is_owner_only_for_teammates(make_mocked_request(method, path))
 
@@ -364,6 +363,30 @@ async def test_an_ask_opens_the_desktop_chat_and_seats_the_request(panel: _Panel
     assert panel.state.frames[-1]["type"] == mod.STATE_EVENT
     assert panel.state.frames[-1]["data"]["run"]["state"] == "running"
     assert panel.state.frames[-1]["data"]["slot"] == body["slot"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "send_id"),
+    [
+        ({"send_id": "7f3c-1"}, "7f3c-1"),
+        ({}, None),
+        ({"send_id": ""}, None),
+        ({"send_id": 7}, None),
+        ({"send_id": "a b\n"}, None),
+        ({"send_id": "x" * 500}, None),
+    ],
+)
+async def test_an_ask_is_left_only_for_the_message_it_names(
+    panel: _Panel, body: "dict[str, Any]", send_id: "str | None"
+) -> None:
+    """Without the id of the message to come no fast run can start, not even for an ask
+    left before; the ask itself is answered as ever."""
+    ask.leave(ask.Ask(hold_mod.RunState(), 0.0, "earlier"))
+    status, _body = await panel.call("POST", f"{BASE}/ask", body)
+    assert status == 200
+    left = ask._newest
+    assert (left.send_id if left is not None else None) == send_id
 
 
 @pytest.mark.asyncio
@@ -531,6 +554,31 @@ async def test_summon_keeps_the_front_app_for_the_next_ask(panel: _Panel, monkey
 
 
 @pytest.mark.asyncio
+async def test_summon_does_not_wait_for_the_decision_model(panel: _Panel, monkeypatch) -> None:
+    from kiro_crew.dashboard import desktop_run
+
+    started, let_go = asyncio.Event(), asyncio.Event()
+
+    async def warm(_session_key: str) -> None:
+        started.set()
+        await let_go.wait()
+
+    async def read() -> None:
+        return None
+
+    monkeypatch.setattr(desktop_run, "warm", warm)
+    monkeypatch.setattr(mod, "_read_front_app", read)
+    try:
+        async with asyncio.timeout(30):
+            answered = await panel.client.post(f"{BASE}/summon")
+            await started.wait()
+        assert answered.status == 200
+    finally:
+        let_go.set()
+    await panel.drain()
+
+
+@pytest.mark.asyncio
 async def test_summon_with_nothing_found_answers_null(panel: _Panel, monkeypatch) -> None:
     async def read() -> None:
         return None
@@ -660,8 +708,8 @@ def test_the_request_entry_names_the_app_window_and_screen_mode() -> None:
     assert window.startswith("a b ") and len(window) == mod.TITLE_MAX_CHARS
     assert window.endswith("…")
     assert lines[4] == f"Screen: {mod.SCREEN_SCREENSHOTS_ON}"
-    assert lines[5] == mod.DESKTOP_AGENT_SESSIONS_ROUTING
-    assert len(lines) == 6
+    assert lines[5:] == [mod.DESKTOP_AGENT_SESSIONS_ROUTING, mod.DESKTOP_AGENT_DRAWING]
+    assert "when the person asks" in lines[6] and "for no other answer" in lines[6]
 
 
 def test_the_request_entry_with_no_app_says_unknown() -> None:
