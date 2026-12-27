@@ -109,7 +109,7 @@ def _drop_retry_mark(state: Any, key: str) -> None:
 
 
 def end_deferral(state: Any, key: str) -> None:
-    """Take *key* out of the deferred set and the reopen seed the restore put it in."""
+    """End *key*'s restore deferral once its slot can run."""
     _drop_retry_mark(state, key)
     seed = getattr(state, "unrestored_slot_keys", None)
     if isinstance(seed, set):

@@ -84,6 +84,7 @@ RECORD_KINDS: tuple[str, ...] = (
     "crew-api-files",
     "app-work-folders",
     "session-import-keys",
+    "worker-reports",
 )
 
 #: The kinds the one-time move carries from ``trust/``: the ones an older build kept

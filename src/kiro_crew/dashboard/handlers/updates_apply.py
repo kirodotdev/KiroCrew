@@ -336,6 +336,12 @@ async def _restart_gateway(
         # below would beat that save.
         step("waiting for cut turns")
         await wait_for_unwinding_turns(state)
+        # This exec path bypasses the ordinary shutdown tail. Drain worker-report
+        # persistence after cut turns have finished recording their final reports.
+        from kiro_crew.dashboard.mate_thread_wakes import drain_pending_writes
+
+        step("draining pending worker reports")
+        await drain_pending_writes(state)
         # close_all() leaves a sub-agent run on its parent's shared runtime running:
         # its tenancy refuses the kill. Stopped the way the gateway's shutdown stops
         # it, so it calls no tool past this point unless the stop does not finish;

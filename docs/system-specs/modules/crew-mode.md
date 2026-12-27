@@ -2097,8 +2097,9 @@ Bot's thread saves the drop of the Bot's own stopped turn from what Resume conti
 conversation; its stopped workers are still continued. A drop that cannot be saved
 refuses the Fresh start with nothing cleared (`pause_file_unsaved`), and a clear that
 stays queued puts the turn back (`crew_pause.rehold`). A restart keeps the
-record, the queued messages and the owed turns, and drops the worker reports, app
-wakes and notes that waited in memory, as after a Stop.
+record, the queued messages, the owed turns and the waiting worker reports the
+`worker-reports` member record holds, which Resume delivers. It drops the app
+wakes and notes that waited in memory, and a report the record had no room for.
 
 **Several Bots at once** (decision 2026-12-03). The Bots page count line carries one
 quiet menu trigger at its right end, the Pause icon and the text "Pause or resume
@@ -6850,8 +6851,89 @@ stands in for it; with the crew log off or its tree not yet loaded the
 fallback answers no, and that worker's report is not delivered.
 Transcript metadata alone wakes nothing. A busy thread keeps one
 pending report per worker (`_mate_wakes`, counting turns) and its flush waits on
-the thread's own turn task, so a report is delivered once, never twice; pending
-reports live in memory. The same flush delivers the refs an installed app sent
+the thread's own turn task, so a report is delivered once, never twice. The
+pending reports are also kept on disk (`dashboard/mate_pending_reports.py`, the
+`worker-reports` member record). One writer task per dashboard state owns every
+read and replacement of `pending.json`; callers only change `_mate_wakes`, bump
+the shared generation and wake that writer. The writer's first step reads the
+existing record, merges it into memory with the newer in-memory report winning
+while stored turn counts are added, and schedules every pending thread. The full
+dashboard starts it after slot restoration, and the API-only/Slack-only server
+starts it after binding. A later start call schedules every still-pending key,
+so a report loaded before its slot existed is flushed once boot publishes that
+slot.
+
+The writer snapshots the durable-tagged entries in the pending map, strips the
+private tag and writes that snapshot off the event loop. The tag is decided when
+a report is recorded: the report is durable only when the durable pending
+entries, every durable batch currently in delivery and the new report fit
+together. A loaded entry is durable. A new report that does not fit stays in
+memory and logs one warning. A larger replacement that does not fit carries its
+last durable form as its disk representation; that form leaves the file only
+when the pending entry is popped for delivery or a later replacement fits.
+Generation waiters learn whether the snapshot containing their change landed;
+cancelling a waiter never cancels the writer. A failed write wakes waiters with
+failure and arms one retry after `PENDING_WRITE_RETRY_SECS`. A shutdown drain
+that sees that cached failure requests one immediate attempt and waits for it
+under the drain's existing overall deadline. A record that cannot be read is
+never replaced.
+Invalid content is moved aside as `pending.json.damaged-<UTC time>` and reads as
+none. Every successful replacement syncs the record's directory and its parent.
+A blocked or timed-out replacement leaves the previous atomic record intact.
+Graceful shutdown, the in-place exec restart and the Slack `/kirocrew restart`
+exit each drain under one bounded deadline after turns stop. The drain synchronously closes delivery removals as
+its first operation, then keeps following new generations until no report is in
+delivery and the generation stays unchanged. Removals stay closed for the rest
+of that process, while ordinary saves and the repair write for a declined batch
+remain available.
+
+Delivery asks the writer to move a thread's reports into the in-delivery view,
+bump the generation and wake the removal write, then waits for that removal to
+land before it dispatches. The move and the drain's close are synchronous on the
+event loop: whichever runs first is complete before the other observes state.
+A move after drain starts is refused without changing the pending map.
+Pending-report checks,
+slot rehydration, scheduling and the startup merge consult that view, so a report
+cannot disappear while its removal write runs. Startup does not remove a report
+until the saved record has merged; that merge schedules every key. Delivery then
+re-checks the thread, slot, holds, waiting card or notice and higher-priority
+turns. There is no await between those final checks and
+`dispatch_hidden_turn`. If the write failed, dispatch was declined, the flush
+was cancelled, or the slot changed, the batch leaves delivery and is merged
+back in one synchronous step (`return_from_delivery`) without overwriting a
+newer report, and the writer is woken. The fit check of a merged entry runs
+after the batch has left delivery and after every returned report is back in
+pending, so it counts each returned report once. A
+newer report keeps its own admitted disk form (the declined report's form only
+when the newer one was never on disk) until the merged entry, with the added
+turns, passes the same fit check; that check runs for every merged entry. The
+batch's reserved room means an unchanged durable batch always fits when put
+back. The next ordinary thread event schedules another flush, and the first
+successful write after a failure schedules every pending thread. The durable
+removal is the at-most-once boundary: between it and dispatch may lose that
+batch, but a restart can never give it twice. A cron result schedules its flush
+before waiting for its own generation's write attempt and returns reported even
+when that attempt failed, leaving the report held for the writer retry.
+
+The file holds at most 8 MiB. A report admitted as durable is never evicted to
+make room for another report. A report that does not fit stays in memory, so a
+restart before it is delivered can lose it, as it did before persistence.
+Deleting a Bot does not remove its kept reports. They are keyed by the thread key,
+which carries the private memory store every create allocates afresh, so a Bot
+re-made under a deleted Bot's slug has another thread and is never given them; they
+stay in the file under its size cap. A re-create that adopts the deleted Bot's kept
+store (`adopt_memory_store`) takes its thread, and so its kept reports, with it.
+A flush whose thread's reports were dropped while it read the thread's page starts
+no wake.
+At start the writer merges the kept reports back before its first write. For the same worker, the newer in-memory reply, cut flag and unusable-server
+metadata stay, while its turn count includes the stored turns. Each thread's
+delivery is scheduled: a busy thread waits for its turn, a paused Bot for Resume,
+and a person's Stop, which is held in memory, does not outlast the
+restart. A kept report whose thread had no slot at read-back is scheduled when
+`rehydrate_slot_from_history_async` publishes that slot, whether the user opens
+it, a check-in loads it, or the deferred-slot retry builds it. A restored parked
+send that is still held does not hold the reports back, so they can be delivered
+before it. A missing or closed slot leaves the report pending. The same flush delivers the refs an installed app sent
 the Bot (`app_wakes`, written by `dashboard/app_bot_wake.py`, see
 [app-kit-platform](app-kit-platform.md) §32c) as one turn with crew-log actor
 `app`, after an owed upgrade notice and after the reports. The refs of the machine

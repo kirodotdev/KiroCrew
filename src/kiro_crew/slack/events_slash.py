@@ -881,6 +881,12 @@ async def _handle_restart(
         from kiro_crew.dashboard.chat_persistence import wait_for_unwinding_turns
 
         await wait_for_unwinding_turns(orch.dashboard_state)
+        # The exit below skips the shutdown tail that drains worker-report
+        # persistence, so drain it here, after cut turns recorded their reports.
+        if orch.dashboard_state is not None:
+            from kiro_crew.dashboard.mate_thread_wakes import drain_pending_writes
+
+            await drain_pending_writes(orch.dashboard_state)
         # close_all() leaves a sub-agent run on its parent's shared runtime running:
         # its tenancy refuses the kill. Stopped the way the gateway's shutdown stops
         # it; one under an open chat is left for the next start to resume.
