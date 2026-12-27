@@ -88,9 +88,10 @@ from .argv_floor_git_tar_carried import (
     _child_config_parameters,
     _env_for_reentry,
     _reenter_floors,
+    _script_commands,
     _value_names_literal_self,
 )
-from .argv_floor_git_tar_local_forms import _is_known_local_line
+from .argv_floor_git_tar_local_forms import _is_known_local_line, _is_script_then_git_read
 from .argv_floor_git_tar_parallel import (  # noqa: F401
     _GIT_TAR_WORD_CAP,
     _PARALLEL_REPLACE_LONG,
@@ -954,6 +955,8 @@ def _is_git_tar_to_self(text_lower: str, *, raw_text: "str | None" = None) -> bo
     """
     if _READ_MEMO.get() is not None:
         return _git_tar_read(text_lower)
+    if _is_script_then_git_read(text_lower, raw_text):
+        return False
     met: "list[bool]" = []
     token = _ECHO_WORDS_MET.set(met)
     try:
@@ -1589,12 +1592,3 @@ def _is_parallel(word: str) -> bool:
     """Whether program *word* runs GNU ``parallel`` (a glob is read as every name it CAN be)."""
     verb = _unmasked(_shell_normalizer._program_basename(word))
     return verb == "parallel" or _glob_could_expand_to(verb, ("parallel",))
-
-
-def _script_commands(args: "list[str]") -> "list[str]":
-    """The ``-c`` / ``--command`` values of a ``script`` argv: command lines it runs."""
-    values = [_unmasked(a.partition("=")[2]) for a in args if a.startswith("--command=")]
-    for flag, value in zip(args, args[1:]):
-        if flag == "--command" or (flag[:1] == "-" and flag[1:2] != "-" and flag.endswith("c")):
-            values.append(_unmasked(value))
-    return values

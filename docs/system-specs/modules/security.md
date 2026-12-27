@@ -2291,8 +2291,13 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
     takes it lowered. Lowering alone can add such a frame: in
     `bash probe.sh <sha>; C=/w; M=$(git -C $C rev-parse HEAD)` the lowered `-c`
     reads as `bash`'s own command flag, and its value becomes a payload only the
-    lowered walk has. A line whose git or tar frames still differ keeps the
-    fail-closed reading below.
+    lowered walk has. When the directory is a variable set outside the line
+    (`bash build.sh && git -C "$R" status`), that frame holds a `$`, so it could
+    run git or tar. One whole-line shape is allowed before the floor reads it
+    (`_is_script_then_git_read`): `bash|sh <file> && git -C <dir>
+    status|log|diff|show|rev-parse [args]`, split on spaces only, where `<dir>`
+    is a plain path or one double-quoted variable and every other word is plain
+    path characters. Any other line is read by the floor.
     So a local build step (`cd /w; G=<41 characters>; mkdir -p $G; (cd /w/src &&
     git ls-files -z | xargs -0 -I{} cp --parents {} /w/dst/)`) is allowed whatever
     the value's length, as it

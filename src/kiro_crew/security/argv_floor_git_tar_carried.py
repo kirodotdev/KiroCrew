@@ -25,7 +25,7 @@ from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 from .argv_floor_git_grammar import _config_entries, _git_remote_targets_self
-from .argv_floor_git_tar_parallel import _GIT_TAR_WORD_CAP
+from .argv_floor_git_tar_parallel import _GIT_TAR_WORD_CAP, _unmasked
 from .argv_floor_ssh import (
     _FUNCTION_BIND_CAP,
     _LITERAL_HOSTS,
@@ -266,3 +266,12 @@ def _child_config_parameters(
     if memo is not None:
         memo[key] = carried
     return carried
+
+
+def _script_commands(args: "list[str]") -> "list[str]":
+    """The ``-c`` / ``--command`` values of a ``script`` argv: command lines it runs."""
+    values = [_unmasked(a.partition("=")[2]) for a in args if a.startswith("--command=")]
+    for flag, value in zip(args, args[1:]):
+        if flag == "--command" or (flag[:1] == "-" and flag[1:2] != "-" and flag.endswith("c")):
+            values.append(_unmasked(value))
+    return values

@@ -23,6 +23,9 @@ shell computes (``RANDOM``) only changes an argument, so it is not on that list.
 
 shortcut: a fixed list, so an ordinary line with one more program keeps the refusal;
 widen it only with a form whose every program is local, never with a general reader.
+
+It also recognises one whole line the floor would otherwise refuse, a script run
+followed by a local ``git -C`` read (``_is_script_then_git_read``).
 """
 
 from __future__ import annotations
@@ -49,6 +52,39 @@ _LOCAL_FORM_OWNED_NAMES = frozenset(
     ("ifs", "path", "env", "cdpath", "globignore", "shellopts", "bashopts", "ps4")
 )
 _LOCAL_FORM_OWNED_PREFIXES = ("bash_", "ld_", "dyld_")
+
+
+#: ``git`` subcommands that only read the local repository.
+_PLAIN_GIT_READS = frozenset(("status", "log", "diff", "show", "rev-parse"))
+
+
+def _is_script_then_git_read(text_lower: str, raw: "str | None") -> bool:
+    """True if the whole line is ``bash|sh <file> && git -C <dir> <read> [args]``.
+
+    Lowered, ``git -C`` reads as ``bash``'s ``-c``, so the floor would refuse this
+    local line. Only spaces split words; ``<dir>`` is a plain path or a quoted
+    variable; every other word is plain path characters. Anything else is False,
+    which leaves the line to the floor.
+    """
+    if raw is None or len(raw) > _LOCAL_FORM_MAX_LINE or text_lower != raw.lower():
+        return False
+    words = [word for word in raw.split(" ") if word]
+    if len(words) < 7 or words[0] not in ("bash", "sh") or words[2:5] != ["&&", "git", "-C"]:
+        return False
+    script, folder, verb, args = words[1], words[5], words[6], words[7:]
+    if folder[:2] == '"$' and folder[-1:] == '"':
+        name = folder[2:-1]
+        if name[:1] == "{" and name[-1:] == "}":
+            name = name[1:-1]
+        plain_folder = name.isascii() and name.isidentifier()
+    else:
+        plain_folder = not folder.startswith("-") and set(folder) <= _LOCAL_FORM_PATH_CHARS
+    return (
+        plain_folder
+        and verb in _PLAIN_GIT_READS
+        and not script.startswith("-")
+        and all(set(word) <= _LOCAL_FORM_PATH_CHARS for word in (script, *args))
+    )
 
 
 def _is_known_local_line(line: str) -> bool:

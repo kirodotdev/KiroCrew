@@ -1,0 +1,6 @@
++39
+`bash build.sh && git -C "$R" status` was refused: lowered, `git -C` reads as
+`bash`'s `-c` and yields a frame only the lowered walk has.
+`argv_floor_git_tar_local_forms._is_script_then_git_read` allows that one
+whole-line shape. `_script_commands` moved to `argv_floor_git_tar_carried` so
+`argv_floor_git_tar` stays at 1600 lines or under.
