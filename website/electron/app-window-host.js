@@ -70,6 +70,7 @@ const {
   isAppListBody,
   keyPressChords,
   pressedChord,
+  APP_LIST_PATH,
 } = require("./app-window-host-rules");
 const { boundShortcuts, createMachinePrefs } = require("./app-window-prefs");
 const { WORK_AREA_MARGIN, placeBesideAnchor } = require("./app-window-placement");
@@ -227,6 +228,13 @@ function createAppWindowHost(deps) {
   const machinePrefs = createMachinePrefs(deps.prefsStore || memoryStore());
   const gateways = createGatewayResolver({ fetchHost: (p, init) => fetchHost(p, init), fetchImpl, now });
   let stopWatchingReservations = null;
+  /** What the declarations said this run: a refused or left-out block is read every tick. */
+  const saidOfDeclarations = new Set();
+  const logOnce = (line) => {
+    if (saidOfDeclarations.has(line)) return;
+    saidOfDeclarations.add(line);
+    log(line);
+  };
   // Whether overlays are hidden from screen capture: the desktop app's pet
   // content-protection setting (pet-content-protection.js), on unless false.
   let overlayContentProtection = deps.overlayContentProtection !== false;
@@ -368,7 +376,7 @@ function createAppWindowHost(deps) {
   /** @returns {Promise<{state: "ok"|"unauthorized"|"unknown", body?: unknown}>} */
   async function probe(auth) {
     if (!backendOrigin || typeof fetchImpl !== "function") return { state: "unknown" };
-    const req = withAuth("/api/apps", auth);
+    const req = withAuth(APP_LIST_PATH, auth);
     if (!req) return { state: "unknown" };
     try {
       const res = await fetchImpl(req.url, {
@@ -1298,7 +1306,7 @@ function createAppWindowHost(deps) {
       // Re-checked after the awaits: a suspend that landed mid-probe wins.
       if (suspended || !started || result.state !== "ok") return;
       target(auth);
-      const listed = desktopDeclarations(result.body, log, { platform, disabledToo: true });
+      const listed = desktopDeclarations(result.body, logOnce, { platform, disabledToo: true });
       const untold = await resolveTargets(listed);
       if (suspended || !started) return;
       const { served, holding } = servedDeclarations(listed, untold);
