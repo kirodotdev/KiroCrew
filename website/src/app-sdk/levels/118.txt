@@ -1,2 +1,2 @@
-#55519
-The chat slots' open takes sandbox, a creation-time immutable floor at least as strict as the gateway; an existing chat only accepts a request covered by its saved floor. Status reports sandbox_level, the live process's recorded tier (empty before launch, after exit or when unknown).
+#56788
+A turn ctx.members.run starts runs the calls on the app's own turns.unattended list without asking once the owner approved them for its Bots, as a Crew API turn of its grant does: an app's Bots work with nobody watching.

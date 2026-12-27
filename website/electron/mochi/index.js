@@ -17,7 +17,7 @@ const Store = require("electron-store");
 const { seedRenamedStore } = require("../store-rename");
 const { STORE_FILE_MODE, tightenStoreFileMode } = require("../store-file-mode");
 const { openLocalImage } = require("../app-local-files");
-const { sessionCookieHeader, sessionPortShared } = require("../mochi-session-token");
+const { sessionCookieHeader, sessionPortShared } = require("../gateway-session-token");
 const { linkTokenIsStale } = require("../link-token-age");
 const {
   MOCHI_APP,
@@ -150,7 +150,7 @@ async function gatewayToken() {
  * (local-token.js / remote-token.js): the gateway checks its 5-minute `exp`
  * claim when it arrives as `?token=`, which is fine because gatewayToken()
  * re-resolves a link token before that window closes (../link-token-age.js).
- * A BORROWED session credential (mochi-session-token.js) is the opposite: it
+ * A BORROWED session credential (gateway-session-token.js) is the opposite: it
  * is the value already sitting in the main window's `mc_token_<port>`
  * cookie, whose `exp` claim froze at the moment that window's session was
  * ORIGINALLY exchanged — almost always minutes in the past by the time
@@ -168,7 +168,7 @@ async function gatewayToken() {
 function withGatewayAuth(url, auth) {
   if (!auth || !auth.value) return { url, headers: {} };
   if (auth.viaCookie) {
-    // The RAW port, matching mochi-session-token.js: this name has to be the one
+    // The RAW port, matching gateway-session-token.js: this name has to be the one
     // the GATEWAY chose, and on a scheme-default port that is its own listen
     // port, which this process cannot know behind a tunnel. A borrowed
     // credential only ever exists for a URL that stated its port, so resolving a
@@ -1472,7 +1472,7 @@ function startMochiWatcher() {
  * shell's own: the local gateway origin, a resolver that tries every gateway
  * credential path the shell knows (local secret, SSH remote, then the main
  * window's own already-established session — see main.js's
- * fetchMochiGatewayAuth and mochi-session-token.js) and answers
+ * resolveGatewayAuth and gateway-session-token.js) and answers
  * `{ value, viaCookie }`, and the gateway-launch logger. `hostStores` are the
  * desktop window host's gateway-choice and binding stores, seeded from Mochi's
  * own (hostHandOff.js) before main.js creates the host.

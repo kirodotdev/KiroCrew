@@ -291,7 +291,7 @@ capability sets and the CI half:
 
 Kiro Crew accepts no new built-in app. `test/test_no_new_builtin_apps.py` fails a
 new app directory or `app.json`. Never add a per-app row in a
-core built-in table (`BUILTIN_NAMES`, `apps/manager_builtins.py`, the
+core built-in table (`apps/manager_builtins.py`, the
 `website/src/apps/` registries), or an app-specific MCP tool (`mcp_tools/app_tools.py`)
 or internal-secret path row (`dashboard/server_internal_paths.py`) in core. A new
 app, first-party included, ships from a dedicated GitHub repository listed in the

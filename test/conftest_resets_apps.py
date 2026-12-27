@@ -126,3 +126,20 @@ def _forget_crew_api_stops_in_memory():
     clear()
     yield
     clear()
+
+
+@per_test_guard
+def _forget_open_tree_swap_trees():
+    """Give every test no staging tree an open update swap made.
+
+    ``manager_records._tree_swap_trees`` holds the trees of each open swap, and the app
+    seal trusts their ``app.json``. A test that left a swap open would hand its tmp paths
+    to a later test on the same worker. Cleared before and after.
+    """
+    records = sys.modules.get("kiro_crew.apps.manager_records")
+    if records is not None:
+        records._tree_swap_trees.clear()
+    yield
+    records = sys.modules.get("kiro_crew.apps.manager_records")
+    if records is not None:
+        records._tree_swap_trees.clear()

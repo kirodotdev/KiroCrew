@@ -1800,9 +1800,13 @@ agents directory (registration declines to write there, and a deleted file would
 never come back), or an agent the new version ships unreadable. Once the new files
 are in, `_prune_dropped_resources` removes the files the installed manifest no longer
 declares (`_prune_stale_app_resources`), and an app the update left unable to run
-loses them all: suspended on success, deregistered on a registry failure (a failed
-local update restores the old tree and record together, so its app runs as before).
-Pinned by `test_an_update_keeps_an_agent_file_it_cannot_rewrite` and
+loses them all: suspended or deregistered on success, deregistered on a failure. Only
+a record that says the app is off or waits for consent drops them: when `installed.json`
+cannot be read the app stays down and the files stay (`_deregister_app_that_may_not_run`).
+A former built-in the package still ships resolves to the package's copy while its record
+cannot be read, so `_prune_dropped_resources` prunes by that copy only when a record that
+reads leads to it too.
+Pinned by `test_an_unreadable_record_keeps_the_users_agent_edits`, `test_an_update_keeps_an_agent_file_it_cannot_rewrite` and
 `test_an_update_that_needs_consent_leaves_no_agent_file`.
 
 This keeps a user's `model` or `description` across a registry update, a pin-follow
@@ -3972,9 +3976,16 @@ the one-time import first, so the import's lock is the only lock needed.
   {"api": [...], "events": [...]}` naming the entries the owner was shown
   (owner-gated; any other value approves nothing). `enable_app` adds only those
   entries, and only while the live manifest still declares them, to the file;
-  an entry declared after the owner looked stays held back (SEL
-  `grants_approved` / `partial`). It refuses with `grants_manifest_unreadable`,
-  changing nothing, while the manifest cannot be read. The button is offered
+  an entry declared after the owner looked stays held back. The SEL
+  `grants_approved` row says `partial` while the page still offers something to
+  approve and `success` once it offers nothing: `enable_app` asks
+  `permissions_waiting_note.waiting_entries`, the function the list mark and the bell
+  note read, so no `crewApi` entry is counted while the page offers none because the
+  approvals cannot be read. It refuses with `grants_manifest_unreadable`,
+  changing nothing, while the manifest cannot be read, and with
+  `agent_tools_not_saved`, changing nothing, while the stored set cannot be read or
+  parsed: a merge into a set read as empty would drop the earlier approvals. The
+  button is offered
   only while the app is enabled, because the enable route would also switch a
   disabled app on; a disabled app is told to turn it on, then approve the
   held-back entries there. `get_app` and `list_apps` rows carry the set as
@@ -3993,7 +4004,9 @@ the one-time import first, so the import's lock is the only lock needed.
   approved set and lists nothing when none is stored.
   `get_app` is read-only, like `list_apps`.
   Outside that page the waiting state is only signalled: `hasPermissionsWaiting`
-  (`website/src/components/appstore/stagedGrants.ts`, the banner's own condition)
+  (`website/src/components/appstore/stagedGrants.ts`: the banner's own condition,
+  `hasApprovalBanner`, or `crewApiGrant.unknown`, when the page says the approval
+  cannot be read and shows no banner for it)
   puts a "Permissions waiting for approval" mark on the Library tile and the
   sidebar row of an enabled app, read from the `list_apps` rows. The mark
   approves nothing, is not a count and stays out of the tab title; leaving the
@@ -4003,7 +4016,9 @@ the one-time import first, so the import's lock is the only lock needed.
   page; the list approves nothing either and adds nothing to the tab's count.
   For a script, each `GET /api/apps` row carries `permissionsWaiting`, true when
   an entry waits on an enabled app (`has_permissions_waiting`, read from the bell
-  note's set below) and absent when that read raises an error, and
+  note's set below) and absent when that read raises an error, or when it finds
+  nothing while a Crew API approval record or the owner's browser sites cannot be
+  read, and
   `kirocrew app list` prints it as its PERMISSIONS column (`waiting`, `-`, or `?`
   when it cannot tell, as in an agent's sandbox, which hides the approved set),
   with lines on stderr saying where to approve or, for `?`, that the Library
@@ -4015,9 +4030,11 @@ the one-time import first, so the import's lock is the only lock needed.
   (`apps/permissions_waiting_note.py`, read from `_widening_entries`, the set the
   update itself tests, less what this page's approval does not offer: the
   separate watch yes of a `browserRecipes` entry, a `browserSites` entry its grant
-  row does not stage, one the owner ruled on, and a `frameSources` or link
+  row does not stage, one the owner ruled on, a `crewApi` entry while its row
+  cannot read a record, and a `frameSources` or link
   declaration that fails validation, which its row offers none of; a
-  re-registration is not validated). What an install or a first
+  re-registration is not validated). Such an unread record neither rings nor
+  removes the note. What an install or a first
   registration leaves waiting rings nothing. The approval on this page, a site
   change on it, the disable route and the uninstall route remove the note once
   nothing waits, and a disabled app gets none
@@ -4695,7 +4712,8 @@ proof to equal the freshly resolved install row, refusing otherwise with
 `app_trust_switch_not_applicable` or `app_trust_repository_mismatch` and writing
 nothing. It then writes the grant the consent dialog writes for a fresh install
 (binding set, local marker dropped), so no repository byte is fetched under the
-local grant. When the install fails or raises, the local marker is put back
+local grant. When the install fails or raises before the new version is in place
+(no `version_landed` in its result), the local marker is put back
 (only while the binding still names that repository) before the old app is
 restored, so its backend starts admitted. A failure before the take-down puts
 the grant back and then starts the old backend again, because the health watch
@@ -7873,9 +7891,9 @@ change lands in its owner.
 | `registry_pipeline/manifests.py` | An app's `app.json` for the store: subdirectory containment, fetch from the verified checkout or a throwaway clone, resolution through the cache, and the merge with its blob-proxy asset paths |
 | `registry_pipeline/catalog.py` | The store listing and lookups: seed, catalog and external precedence, install status, trust fields, refresh, and the row and candidate resolution install and consent go through |
 | `registry_pipeline/install_desktop_gate.py` | The desktop build-step verdict (`_desktop_build_refusal`) and its code `DESKTOP_BUILD_STEP_UNSUPPORTED`, judged on the copy the install would produce (`_installed_tree_preview`) with the runtime's own provisioning predicates, and the build step's probe of it (`_desktop_gate_probe`) |
-| `registry_pipeline/install_rollback.py` | Putting a refused checkout back: the rejected-checkout rollback (`_unpoison_rejected_checkout`), the layout snapshot taken before `onInstall` (`_desktop_layout_present`), and the post-script removal or set-aside of the layout files the script created (`_roll_back_post_script_refusal`), and the self-managed registration with its check of whether the record was written (`_register_and_check`) |
+| `registry_pipeline/install_rollback.py` | Putting a refused checkout back: the rejected-checkout rollback (`_unpoison_rejected_checkout`), the layout snapshot taken before `onInstall` (`_desktop_layout_present`), and the post-script removal or set-aside of the layout files the script created (`_roll_back_post_script_refusal`), and the self-managed registration in its worker (`_register_and_check`), which asks the registration, never the file, whether its record is in place (`AppResult.record_written`, which `install_app` and `update_app` set too, through `recorded_outcome.finish_recorded`) |
 | `registry_pipeline/install_clone.py` | Clone and build under the per-app lock: clone or pull, the identity, admission and downgrade gates before the build (`_refuse_identity_mismatch`, `_downgrade_refusal`), the facade's build step, the restore of a same-origin previous checkout when the build fails, the verb-named refusal lines (`_refusal_line`), and the report of the move-asides the install's exits leave retained (`_report_retained_stale_checkouts`) |
-| `registry_pipeline/install.py` | The install transaction: every gate before repository bytes run, the clone and build through `install_clone`, the sandboxed `setup.onInstall` run, the checks after the build and after the script, registration, provenance, and the single restore-and-report `finally`. A self-managed App registers in a worker, which can wait for the record lock, and a cancel is held until it has ended: the checkout that stays is then the one `installed.json` names, also when the registration fails after its record is written. A gateway process killed in the middle gives no such guarantee |
+| `registry_pipeline/install.py` | The install transaction: every gate before repository bytes run, the clone and build through `install_clone`, the sandboxed `setup.onInstall` run, the checks after the build and after the script, registration, provenance, and the single restore-and-report `finally`. A self-managed App registers in a worker, which can wait for the record lock, and a cancel is held until it has ended: the checkout that stays is then the one `installed.json` names, also when the registration fails after its record is written. The copy of a managed App holds a cancel the same way. The version, the registry, the commit and the signer are in the one record write. A result that failed after the new version was in place carries `version_landed: true` beside its error, for a managed App too: the trust grant switched for it stays, the old App is not started again, a default install keeps its grant and the turns of a grant it ended are stopped. A gateway process killed in the middle gives no such guarantee |
 | `registry_git_preflight.py` | Outside the pipeline order, importing nothing from it: whether the registry has a `git` to run, on the `PATH` every registry git spawn inherits or, on Windows, in an install folder (`git_unavailable_refusal`, code `git_unavailable`). `install.py` asks it once the row's clone URL is known, before the trust gate, and the registry branch of the update route asks it before it stops the backend |
 
 Imports only point down this order: `subprocess_env`, `git_targets`, `gh_credential`, `caches`,
@@ -8662,12 +8680,12 @@ which module owns which part, so a change lands in its owner.
 | `manager.py` | The facade: the only import path and patch surface. It defines nothing and installs `kiro_crew._facade_mirror` over the owners below |
 | `manager_records.py` | Where an app lives (`apps_dir`, `app_dir`, `app_data_dir`), its `installed.json` record (`InstalledApp`, `_read_installed`, `_write_installed`), the approved `permissions.api` / `permissions.events` set, the update-in-flight fencing every grant read checks (`staged_app_grants`), the declared entries still waiting for approval that a refusal names (`held_back_app_grants`), `AppResult` and `get_app_manifest` |
 | `manager_tree.py` | Validating a source directory (`_validate_source_path`, `_check_min_version`), the copy (`_copy_app_tree`, `copy_app_tree_as_installed`), the preserved-`data/` rules (`gateway_data_dir_obstruction`, `_owned_data_dir`), `_remove_any_shape` and `InstalledTreeRefused` |
-| `manager_install.py` | `install_app`, `update_app`, the per-app `app_lifecycle_lock` and the scoped `registry_source_repository` |
+| `manager_install.py` | `install_app`, `update_app`, the per-app `app_lifecycle_lock` and the scoped `registry_source_repository`, which carries where a registry install came from into the record write |
 | `manager_activation.py` | `enable_app`, `disable_app` and the governance check every activation passes (`_app_activation_denied`) |
 | `manager_builtins.py` | `register_builtin_apps` and the definitions it reads, the default-on backfill, `resolve_mcp_backend_url`, orphan detection with its cache, and the migrated-builtin cleanup |
 | `manager_external.py` | `register_external_app`, the record of a self-managed app |
 | `manager_uninstall.py` | `uninstall_app` and the `agent.apps_trusted` grant it drops and restores (`trust_grant_removal_blocked`, `_drop_trust_grant`, `_restore_trust_grant`) |
-| `manager_lookup.py` | `list_apps` (with `grant_rows=False` it leaves out the per-family grant rows and keeps the listing's own record and manifest reads; the hook reconcile tick, which uses only `name`, `enabled` and `manifest`, is the only production caller that passes it), `get_app`, the enablement reads (`app_enabled_state`, `is_app_enabled`), the source and provenance setters, and which installed app owns an agent (`owning_app_for_agent`, `app_command_agent_refusal`, `missing_agent_reason`; with `stop_after=`, which a session start passes, the walk is the same up to the last entry named in it and ends there, so an owner only past that entry answers None); inside one KAS session start (`build_reuse.one_build`) each app's manifest is read once for all its sub-agent targets and only its label, state and agent names are kept (`_declared_agents`) |
+| `manager_lookup.py` | `list_apps` (with `grant_rows=False` it leaves out the per-family grant rows and keeps the listing's own record and manifest reads; the hook reconcile tick, which uses only `name`, `enabled` and `manifest`, is the only production caller that passes it), `get_app` (the same switch; the trust checks in `execution.py`, which can run on the event loop, pass it), the enablement reads (`app_enabled_state`, `is_app_enabled`), the source and provenance setters, and which installed app owns an agent (`owning_app_for_agent`, `app_command_agent_refusal`, `missing_agent_reason`; with `stop_after=`, which a session start passes, the walk is the same up to the last entry named in it and ends there, so an owner only past that entry answers None); inside one KAS session start (`build_reuse.one_build`) each app's manifest is read once for all its sub-agent targets and only its label, state and agent names are kept (`_declared_agents`) |
 | `manager_adopt.py` | `adopt_builtin_record`, `recover_interrupted_adoption`, and the sweep of what a killed update left (`sweep_interrupted_updates`, `sweep_completed_swap_leftovers`) |
 
 Imports only point down, in the facade's `_OWNERS` order: records, tree, install,
@@ -9082,9 +9100,10 @@ entries never count as a widening (`manager_records._widening_entries`): an upda
 re-registration that changes nothing else logs no `grants_widened` and its message asks
 for nothing, because the page offers nothing.
 The widening check asks provenance only when agent tools are held back. The self-managed
-registry install computes that provenance off the event loop and passes it through
-`register_external_app(tools=...)`; the registration itself runs in a worker too.
-Synchronous callers may omit it and compute it in the widening check.
+registry install resolves the app's `ToolApproval` off the event loop and passes it as
+`register_external_app(tools=...)`; the registration itself runs in a worker too. Its
+`revoked` list decides for the agent tools only. A synchronous caller may omit `tools`;
+registration then builds it, and each field is read when an entry needs it.
 
 A dashboard user can also turn a tool off. The detail page's agent tools card
 (`AppDetailAgentTools`) has a switch for each approved tool (on) and each revoked one
@@ -9102,7 +9121,8 @@ owner-versus-teammate limits for now). It takes at most 16 strings (else 400
 `invalid_agent_tools_revoke`), and calls `revoke_agent_tools`. That adds the tool's
 name to the app's revoked list, then removes every entry for that name from the stored
 `agentTools` family; a name with no approved entry is ignored, other families stay as stored,
-and a write that fails answers 500 `agent_tools_not_saved`. Both revoke and turn-on
+and a set that cannot be read or a write that fails answers 500 `agent_tools_not_saved`.
+Both revoke and turn-on
 snapshot the revoked record before changing it and restore its exact text (or absence)
 if the approved-set write fails. A restore failure is logged and still reports not saved.
 The revoked tool stops
@@ -11378,7 +11398,7 @@ frozen-copy tests above; row 8 reads no wheel file; row 10 is no limit.
 | 3 | the `agentTools` ceiling (`app_agent_tools.adopted_first_party_apps`, `_within_wheel_copy`) | **handled**: the frozen `agentTools` is the ceiling and stays in the deny universe; a row without it lists nothing, and a call is refused as `unknown_tool` (`dashboard/handlers/app_agent_tools.py`, `mcp_tools/app_tools.py`) | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 4 | the gate's `app-own-tools` row (`own_agent_tools.gate_grants`: the wheel agent map and the wheel `agentTools`) | **handled** through the frozen `agentNames` (frozen beside a server or a tool) and row 3; a row without their frozen inputs approves nothing, so the app's own agent's calls to its own tools ask | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 5 | the built-in seam providers (a deleted copy's `builtins/<package>/seams.py`) | a worker slot mode is **handled**: the row's frozen `workerSlotModes` is registered in its place ("The row carries the copy's worker slot mode" above), so design-critique's, frozen in its row, stays in `chat_handlers._CREATABLE_MODES`; a row without it leaves the mode out, so unless the app may hide sessions (section 23a) `POST /api/chat/slots` refuses it and a send that recreates the slot drops it to `""`. A provider is **handled from level 33** for a record adopted under pin trust whose tree ships the `backend.seams:register` hook (§30, "An adopted tree whose wheel copy is gone"); without such a record or hook it answers None, so its core callers degrade. The pinned aws-control tree's hook registers nothing: the tree registers `aws_account_policy` through `ctx.seams` (level 66) while the app is enabled, so while the app is off the consent card degrades and the project pill reads the profile's settings itself. Releases 0.1.2 and 0.1.8, which a host may have adopted, register it from the hook, so there it answers whether or not the app is enabled. No core caller asks `crew_runtime`. `transfer_staging` needs no provider since level 33 (§51) | fail-closed only past the frozen mode (worker slot mode); breaks, fail-closed, without a pin-trusted tree that ships the hook (providers) | none: no copy that ships registers a provider |
-| 6 | the built-in host grants (`builtin_host_grants.builtin_host_grants` imports `builtins/<package>/host_grants.py` only) | **handled**: the row's frozen `hostGrants` stands in (`builtin_host_grants.frozen_host_grants`, § 34): its relay credential paths stay in `kiro_relay.limits`' relay refusal whatever the record (read on each request; while that read raises, every path a frozen row could name is refused), and its strict internal paths, BUILD rlimit and forwarded variables apply only to a record adopted under pin trust; a row without it grants nothing, so dev-fleet's two pod-token mint routes would leave the relay refusal, which `adoption_pin.py verify` refuses for a copy that shipped grants | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
+| 6 | the built-in host grants (a copy's `builtins/<package>/host_grants.py`) | **handled**: the row's frozen `hostGrants` stands in (`builtin_host_grants.frozen_host_grants`, § 34): its relay credential paths stay in `kiro_relay.limits`' relay refusal whatever the record (read on each request; while that read raises, every path a frozen row could name is refused), and its strict internal paths, BUILD rlimit and forwarded variables apply only to a record adopted under pin trust; a row without it grants nothing, so dev-fleet's two pod-token mint routes would leave the relay refusal, which `adoption_pin.py verify` refuses for a copy that shipped grants | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 7 | the record's `app.json` copy and approved grants, which `register_builtin_apps` rewrites from the wheel at every start | **handled**: both stay as the host's last release left them, so E9 and the swap read the row's `deletedCopy` instead (`builtin_adoption_baseline.no_copy_baseline`, "The row freezes the deleted copy for E9" above): the host adopts with the grants the last copy's registration would have stored; a row without one vouches for nothing, so any declared grant is `permission_widening` | fail-closed only past the frozen copy | none once the deletion PR freezes the copy (`adoption_pin.py freeze`) |
 | 8 | not a wheel read: `registry_pipeline/install._adoption_pending` with `builtin_adoption.pending_install_refusal` | when STAGE is refused (rows 1 and 7), the builtin-owned record runs no code and an App Store install is refused `adoption_pending` with a message saying the app "stays a built-in app", which no longer holds: a dead end | fail-closed, no way out | the apps of rows 1 and 7 |
 | 9 | the built-in leg of `credential_masks` (`_builtin_manifests`) and `agent_readonly_dirs` | **handled**: the frozen `credentialMasks` and `agentReadOnlyDirs` stay in the built-in leg (`_frozen_builtin_declarations`); a row without them narrows to the installed leg (the record's `app.json`), so an adopted record keeps its own masks and read-only dirs | narrows to the installed declaration only without the frozen copy | none once the deletion PR freezes the copy |
@@ -12086,8 +12106,8 @@ through one seam that is empty by default (the one stated exception, core's own 
 of a built-in's state out of a layout core created, is a core row keyed on the app: § 33,
 "A legacy state move holds the swap"):
 
-- **Host grants** (`apps/builtin_host_grants.py`). A package in `BUILTIN_NAMES` may ship
-  a `host_grants.py` data module holding one `HOST_GRANTS` mapping: `build_rlimit` (the
+- **Host grants** (`apps/builtin_host_grants.py`). A former built-in's pin row may hold
+  one `deletedCopy.hostGrants` mapping: `build_rlimit` (the
   backend spawns with `RLIMIT_PROFILE_BUILD`), `backend_env_names` / `backend_env_prefixes`
   (operator-set `KIROCREW_*` variables `apps/backend.py` forwards to every backend),
   `config_top_keys` (`config/validation._APP_OWNED_TOP_KEYS`), `strict_internal_paths`
@@ -12097,26 +12117,20 @@ of a built-in's state out of a layout core created, is a core row keyed on the a
   nothing: exact `permissions.api` entries of the app's own copy (`=` and a path in its
   own namespace) that the owner approves and the shipping does not
   (`manager.builtin_approved_grants`, as for `pods`), each carried held by an adoption
-  (`builtin_adoption_checks.held_outside_carried`, from `owner_held_api_entries` while the
-  copy ships and from the frozen row's object once it is gone). The app-token scope check
+  (`builtin_adoption_checks.held_outside_carried`, from the row's object). The app-token scope check
   refuses each to the app's token ahead of its own-namespace admit until the allowlist
   read shows the owner's approval, and refuses it when that read fails
   (`token_auth_app_scope.app_token_path_allowed`, reading `builtin_host_grants.held_api_entries`:
-  the shipped row's, or a pin row's once no wheel copy ships, whatever the record, since it
-  only refuses). While the frozen read raises, it cannot say which entries a pin row holds,
+  the pin row's, whatever the record, since it only refuses). While the frozen read raises, it cannot say which entries a pin row holds,
   so for an app a pin row could name (`_could_be_frozen`, the relay's test below) the check
   refuses every path below that app's own namespace root (`in_own_namespace`) the approved
-  allowlist does not name, as the relay refuses them then; a shipped copy keeps its row's
-  holds alone. The loader looks for the file on disk
-  before importing, so a built-in that grants nothing is never imported, and it reads
-  the rows once per process. A row may grant only its own app (`app` must be the
-  package's installed name), every path must sit under that app's own
+  allowlist does not name, as the relay refuses them then. A row may grant only its own app (`app` must be the
+  row's name), every path must sit under that app's own
   `/api/apps/<app>/` or `/apps/<app>/` namespace and not end in `/` (the strict tier
   also admits an entry's children, so a row names leaf verbs), and a forwarded variable must be a
-  `KIROCREW_*` name; a malformed row raises at load, so a grant cannot silently stop
-  applying. Only `BUILTIN_NAMES` is read: an installed or registry app can claim none
-  of this, whatever its manifest says. Once a release deletes a copy, its grants come
-  from its pin row instead (§ 33 row 6): the deletion's `adoption_pin.py freeze` reads the
+  `KIROCREW_*` name. Only the pin table is read: an installed or registry app can claim
+  none of this, whatever its manifest says. The row was written when the copy was deleted
+  (§ 33 row 6): the deletion's `adoption_pin.py freeze` reads the
   copy's `host_grants.py` from source, never importing it
   (`builtin_host_grants.freeze_copy_host_grants`, its top-level `HOST_GRANTS` literal under
   the same rules for the copy's manifest name), into `deletedCopy.hostGrants`
@@ -12125,7 +12139,7 @@ of a built-in's state out of a layout core created, is a core row keyed on the a
   to the deleted copy. The loader holds the object to the same rules for the row's own
   name (`frozen_host_grants_error`: lists, its own namespace, `KIROCREW_*` variables, at
   least one field) and drops the row otherwise. `frozen_host_grants` reads a pinned app
-  with no `app.json` under its package directory and no shipped row (`_shipped_copies`, listed from the tree, so a name a request carries is only compared), and
+  with no `app.json` under its package directory (`_shipped_copies`, listed from the tree, so a name a request carries is only compared), and
   only when the pin table's text names the key (`_pin_table_may_freeze`, the raw read
   `credential_masks.pin_table_may_freeze` makes, in the standard library alone, so the
   config loader and an MCP server's listing load no module for it). It caches a read
@@ -12142,8 +12156,7 @@ of a built-in's state out of a layout core created, is a core row keyed on the a
   so the shared `/api/apps/<segment>` routes' segments are never refused for it), as
   `relay_local_credential` with the ingress's own denial row. A core route, a namespace root and a shipped copy's
   namespace are not refused for it, as no frozen row is read beside a shipped copy,
-  unless whether the copy ships cannot be told either; a shipped row's own paths stay
-  refused. A Shared Crew teammate is held to the same set, since `teammate_access` reads
+  unless whether the copy ships cannot be told either. A Shared Crew teammate is held to the same set, since `teammate_access` reads
   `remote_route_limit`. `strict_internal_paths`, `build_rlimit` and the forwarded variables apply
   only while the record is the former built-in adopted under pin trust
   (`builtin_adoption_gate.adopted_under_pin_trust`), read on every backend spawn and
@@ -15948,7 +15961,7 @@ back puts it back (`chat_api/slot_model.py`), the runtime's respelling of a pin 
 and the gateway's own model write stamps `_model_runtime_pick_gen` with the generation it
 produced. A writer added later keeps that rule;
 `test/test_app_chat_slot_status_model_pick.py` pins the status's reading of it.
-Level 118 lets an app set a chat's sandbox floor **once, at creation**, before
+Level 119 lets an app set a chat's sandbox floor **once, at creation**, before
 publishing its slot (`chat_sandbox_floor`). `open(sandbox=...)` accepts `auto`,
 `standard`, `cc`, `strict` or `off`, ordered by governance's sandbox scale
 (`off < standard < cc < strict`, `auto` read as `standard`). Unknown requests raise
@@ -15979,7 +15992,7 @@ record or a transcript is there: only "not found" means no, and any other error 
 may not be searched, a file or a dangling link in the folder's place) keeps the chat closed or
 the record kept. Transcript edits,
 compaction and vouch withdrawal leave floors intact. An open that asks for no
-floor on a live slot reads no record and takes no lock: it answers as before level 118.
+floor on a live slot reads no record and takes no lock: it answers as before level 119.
 
 SDK opens of one chat serialize disk judgment and slot publication (`open_lock`),
 and a start reads the chat's floor, and a delete retires it, under the same lock,
@@ -18708,6 +18721,107 @@ turns failed review:
   under either name denies, and a call is approved without asking only when both names
   approve it. So neither the name the app gave its Bot nor the agent it runs can loosen a
   profile bound to the other.
+- *The App's own unattended list (level 118).* When the App's live installed grant holds
+  `turns.unattended` and the `installed_app_crew_api` preview is on, the turn reads that
+  grant's list through the same steps a Crew API turn of the grant runs
+  (`apps/app_member_unattended.py` calls `crew_api_unattended.audited_listed_call` and
+  `still_approvable`, the one owner of them), once the owner approved the tool for that
+  work: an approval of its own, below. Only a transport that can withdraw an approval under its write
+  lock (`approval_withdrawable`) gets the rung. The turn is streamed `unattended`, so a
+  governance check the gate cannot evaluate refuses the call. A call the gate left to the owner runs unasked only when it
+  is one listed tool by the identity the host read, the grant is installed, active and
+  not run out, its App on and the same install, the approval-mode policy permits
+  auto-approval, and no held Bot limit, person-only rule or operator `confirm_tools`
+  pattern names it, no Hooks-page `PreToolUse` hook blocks it, nor is it a sub-agent's
+  call whose arguments did not reach the host.
+  *The approval names its range.* For an App that declares `permissions.members`, the host
+  derives from each `turns.unattended:<tool>` entry a second one,
+  `turns.unattended.bots:<tool>` (`crew_api_grant.OWN_BOTS_ENTRY_PREFIX`; a manifest cannot
+  write it), staged in the same `crewApi` family. An install's prompt shows both. An install
+  or a first registration approves the App's own chats' `crewApi` entries as declared, as
+  before, and a `turns.unattended.bots:` entry only where the prompt listed it and sent it
+  back (`grantsConsent.crewApi`, read by `crew_api_grant.card_consent`; applied in
+  `_consented_grant_entries` by `crew_api_grant.without_unshown_bot_entries`). An install
+  that sends no list, or one that is not a list of strings, approves no such entry, also
+  for an App the owner already trusts: those wait on the App's page. A set stored before the second entry existed names the App's own chats alone:
+  it keeps covering them, and the new entries wait on the App's page, under "Let its Bots
+  skip asking" when only they wait (the banner names the Bots it covers;
+  the button asks first, with the tools they stop asking for and how to make them ask again:
+  `confirmOwnBots`) and "Approve new permissions" when
+  anything else does too. Until the owner approves one there, a Bot's turn has no rung and streams as
+  before, so its calls ask the owner and no check that cannot run refuses them. A waiting
+  entry of this kind does not hold back an automatic update. The host derives it, so while
+  only such entries wait the page's banner and a manual update's message say the App needs
+  the owner's OK, never that its new version asks (`crew_api_grant.asked_by_manifest`).
+  *The Bots ask again when the grant stops.* The Bots' part has no take-back of its own.
+  The owner pauses or revokes the App's grant (`PATCH` or `DELETE
+  /v1/crew/owner/grants/{id}`, `kirocrew grants pause` or `kirocrew grants revoke`) or
+  turns the App off, and each Bot call the part would have run asks again or does not
+  run, since each call reads the grant again (`crew_api_unattended.listed_call`). Pausing
+  or revoking one of the owner's remote credentials (an `owner_remote` grant) also puts
+  every Bot run asked for before it back to asking for the rest of that run, a resume
+  included: the run takes `remote_credential_stops.count()` as it is asked for and
+  compares it as each call is cleared and again in the withdrawal check; a call caught
+  only by that last check is refused, not asked. The turn goes on,
+  and a call already approved and sent is not taken back. The
+  "Tools without asking" card says so in one line (`own_bots_ask_again_how`), naming the
+  page's Disable button; a self-managed app that is not built in has none there, so its line
+  names Library's menu (`own_bots_ask_again_how_library`). While the
+  approval cannot be read, `crewApiGrant.unknown` is true, `staged` is empty, and
+  `approved` holds no `turns.unattended.bots:` entry: the page says so in an `ErrorNotice`
+  with its "Ask the agent" hand-off, once (the card leaves it out when the approval notice
+  above shows it), no button approves, and every call of the App's Bots
+  asks as if the part were not approved (`crew_api_grant.settled_scopes` returns None). A stored set
+  with a family that is not a list of strings counts as one that cannot be read for an
+  approval, since storing the parsed set would erase that value; any other read approves
+  only the entries it names and leaves the file as it is. Revoking an agent tool is not
+  an approval: it still works beside such a family (`_approved_grants(..., partial=True)`)
+  and is refused only when the file cannot be read or parsed.
+  A Bots' entry whose tool still waits for the chats' approval does not read as approved:
+  it lets nothing run, so the card never lists it.
+  `test/fixtures/app_own_bots_states.json` lists the row of every combination, and a test on
+  each side (`test_app_own_bots_states.py`, `ownBotsStates.test.tsx`) pins it.
+  *The owner sees which Bots it covers.* `GET /api/apps/{name}` adds
+  `crewApiGrant.ownBots` (`crew_api_grant.with_own_bots_named`) while the App has such an
+  entry, approved or waiting: the names of the Bots whose roster record names
+  the App as its source, `[]` when there are none, `null` when the roster cannot be read (the page then shows an
+  `ErrorNotice` with its "Ask the agent" hand-off). Only
+  a request that passes the dashboard's owner check gets the field; an app token, the App's
+  own included, and the App listing never do. The banner, the card and its confirmation say
+  that "its Bots" are the ones the App created and not the owner's, name them, and say last
+  that later ones are covered too. They never say that the owner's Bots are unaffected: a Bot
+  the owner ticks for `bots:chat` runs in the App's chats, where the App's
+  `turns.unattended` tools run unasked, and that scope's line says so. Later
+  Bots are covered since each `ctx.members` call reads the roster again
+  (`website/src/pages/AppDetailOwnBotNames.tsx`). For `null` they say "could not read" and
+  every button that would approve the Bots' part is off, alone or beside other permissions,
+  with a line to check `config.json` and restart: a gateway that met a broken config file,
+  and had no endorsed copy to serve instead (`config/loosening_provenance.py`), keeps treating
+  it as unread until it restarts, so a reload alone does not help.
+  An App that lists only tools and no scope still gets a grant once the Bots' part is
+  approved, one with no scopes (`local_authorization_installed.earns_grant`): the turn is
+  judged by that grant, and its token opens no route a scope guards. The chats' part alone
+  makes none, since an App with no scope starts no chat.
+  One critical SEL row (source `app_member`, `metadata.reason` `turns_unattended`, the App
+  and the grant) is written first, everything is read again after it, and the approval
+  goes out with the turn's `turn_withdrawal` check, which judges only the request the rung
+  approved (the turn's `turn_floor` clears it as each request starts) and which the
+  transport reads under its write lock from memory: a pause or revoke this process wrote
+  to the grant, a write of the App's record, the preview and the policy. An approval the
+  check refuses, or one in flight when the turn is cancelled or fails, gets the same
+  `auto_approve_declined` row a Crew API turn writes (`crew_api_unattended.withdrawn`).
+  In flight means until the transport answers (`turn_approval_answered`), as on that turn:
+  an answer that never comes, an error or a refused send counts as not approved. The
+  transport bounds its own write, and the turn's deadline ends a wait before it.
+  *A Hooks-page hook always judges a call this list would run.* It is asked at the approval
+  request. A call the hook gate approves by itself (a plain read, a tool in
+  `auto_approve_tools`) never reaches this list, so in such a turn its hooks only see its
+  start. For a call this list would run, the turn also runs those hooks at the call's
+  tool-call frame, as every turn does, so a hook sees that call twice. The
+  first run decides nothing here: it can be given another name or input for the call, and
+  what the hook reads for itself (a file, a branch) can change before the request. A block,
+  an error, a timeout or saved hooks that cannot be read send the call to the owner.
+  Every other call follows the usual approval rules, as above.
 
 The text is the whole prompt, as for `ctx.turns.run`; the Bot's rules and memory are not
 assembled into it, and the turn writes no row to the Bot's thread transcript.
@@ -19454,7 +19568,9 @@ write, until it is repaired or removed. `updated` posts "`<name>` updated to `<v
 installed record reports afterwards. An apply that succeeds but leaves the installed
 version where it was (the clone carries an older `app.json` than the index row says)
 is `no_change`: one note, and that published version is not retried, so the app is
-not rebuilt every interval. `needs_consent`
+not rebuilt every interval. An apply that failed after the new version was in place
+(`version_landed`) is judged the same way, and its `updated` note says that the setup did
+not finish and carries the redacted error. `needs_consent`
 posts one needs-consent note, titled `<name> <version> wants new permissions` with a body
 that starts with the permissions it adds (the feed truncates a row at its end), whose
 "Review update" action (id `review`) only opens the app page, and that version is not
@@ -19769,7 +19885,11 @@ replaces the file, dropped if that fails), a write of the App's record since the
 (`crew_api_grant.record_writes`, counted when a writer takes the App's record lock and
 again after its write, and `record_writer_active` while a writer still holds that lock),
 the preview and the approval-mode policy. An approval withdrawn at either point is audited
-and left to the owner's card, so no call is approved after the gateway writes a stop. A stop
+and left to the owner's card, so no call is approved after the gateway writes a stop. Each
+of these rows is written to its end once it is handed to a worker thread
+(`crew_api_unattended._write_row`), whatever cancels the turn: its deadline, a stop or a
+gateway that shuts down. A withdrawal waits for the approval's own row, follows it, and is
+left out when that row could not be written. A stop
 another process writes (the CLI's own path when no gateway answers it) stops the next call,
 which reads the files again. With the preview on,
 the hook gate judges a turn of a grant that holds `turns.unattended` as unattended
@@ -19780,11 +19900,13 @@ judged that way. A turn of any other app grant meets the gate as before. Listing
 unasked only when its own tool is listed too. Every other
 call reaches the owner's approval card, which no app credential can answer. A pause or an
 App turned off stops a running turn's next call. After the install, the App's page shows
-the approved tools in the trust prompt's words on an "Approved to run without asking you" card
+the tools on a "Tools without asking" card, grouped under what runs without asking in the
+chats it starts and what runs in its Bots' work
 (`website/src/pages/AppDetailUnattendedTools.tsx`, from the App row's
-`crewApiGrant.approved`): the list of those tools, then one line, "They run without asking
-only while this App and its Crew API access are on." The card does not claim the tools
-run now: the rung above decides that on every call.
+`crewApiGrant.approved`): the list of those tools, then one line, "Tools run without asking
+only while this App is on and its access is not paused or taken back." The Bots' work has no button that
+takes it back: one line says how to make its Bots ask again (above). While
+the App is off the card says none of it is in effect. Otherwise it does not claim the tools run now: the rung above decides that on every call.
 
 **When the grant exists.** Only the owner's enable makes it (`enable_app`, both the
 first enable and the "already enabled" one): `crew_api_grant.after_enable` gives the App
@@ -19799,7 +19921,20 @@ grant's view read the Bots ticked on the App's page on every request
 unless the App made it and still holds `bots:create`. A
 self-managed App's registration (`POST /api/apps/register`) makes none, because no
 trust prompt is shown on that path; its owner turns the App off and on once. An App
-enabled before this level gets none until the same. Every other write of the App's
+enabled before this level gets none until the same. An
+approval sent for an App that is already on never makes a grant, whatever it approves, so
+it never brings back one the owner revoked: only turning the App on makes one (off and on,
+`kirocrew app enable`, or a consent sent with the enable of an App that is off). Where what
+the request confirmed a `crewApi` entry, what is approved needs a grant and there is none,
+the approval is stored and the enable succeeds with `notice: "approval_not_in_effect"` and a
+warning that says to turn the App off and on in Library (which holds Disable for every App) and
+names every approved entry that gives it
+(where they cannot be read, only that it is not in effect); the page shows that warning and
+does not say the App can use the permissions now. An approval of an agent tool or of any
+other family needs no grant and carries no such notice. On an App already on, the grant
+record's lock is taken only for a confirmed, stored `crewApi` entry where a grant is there;
+if it is busy then, the answer is the error that the approval is saved and may not all be in
+effect. A pause stays paused either way. Every other write of the App's
 record (`_write_installed`, which the boot re-registration also runs from a record a
 sandboxed shell can forge) only pauses the grant, when the record says off, or narrows
 its scopes; it never makes, widens or resumes one. The write inside an update's tree
@@ -19835,7 +19970,11 @@ grant is otherwise judged as before (`works_now`). The sweep stops the turns liv
 reads the grants, so a turn an App turned on again starts during an earlier cancel's wait
 is not stopped; a turn that registers later under a grant that ended is refused by its own
 admission (`runs_listed_bot`), which runs after it registers. A committed change whose
-sweep raises still answers its success (`stop_ended_grant_turns_after`). When the revoke write fails the uninstall still
+sweep raises still answers its success (`stop_ended_grant_turns_after`). The update, the
+registry install and the background updater run the sweep after a failure and a cancel
+too, because the new version can be in place by then; one that changed nothing ended no
+grant and stops nothing. An external registration does the same, and holds a cancel until
+its worker has ended. When the revoke write fails the uninstall still
 goes on, the failure is an audit row (`local_auth.installed.revoke`, outcome `failed`,
 the error type and grant id only), the token is refused because the owner-enable marker
 is gone and because `verify` compares the grant's install with the App's current one
@@ -19843,8 +19982,10 @@ on every request, the next enable never keeps a grant made for an earlier instal
 the name,
 and the next gateway start revokes it (`crew_api_grant.reconcile_after_listen`, a tracked
 task after the listener serves, from `app_platform._kick_interrupted_update_sweep`, which
-holds each listed App's lifecycle lock and only revokes, pauses or narrows). It goes through
-the Apps that have a grant, one by one (`crew_api_grant._reconcile_app`). That start revokes
+only revokes, pauses or narrows). It goes through
+the Apps that have a grant, one by one (`crew_api_grant.reconcile_app`), and holds the
+lifecycle lock of the one it judges only, so a change of another App does not wait for that
+App's locks; two changes of the grant record still take turns. That start revokes
 a grant whose App folder is gone, holds only the `data/` an uninstall kept, or holds
 another install; an App whose files are still
 there but whose record or install cannot be read keeps its grant, and so does one whose
@@ -19853,8 +19994,9 @@ of an App that is on to its approval, read and settled. It reads the App's folde
 enable marker and approval and writes the
 grant under the App's record lock, taken before the grant record's lock as an enable takes
 them, so what another process installs, updates, enables or approves meanwhile is kept. It
-does not wait for that lock: the grant of an App another writer is changing is left to that
-writer or a later start, with a log line, and each request still refuses the token of an App
+waits for that lock at most `RECORD_LOCK_SECS` (10 s), since some holders change no grant:
+the grant of an App whose lock is still held then is left to the App's
+next record write or a later start, with a log line, and each request still refuses the token of an App
 that is gone or off and bounds the others by the live approval. While its install
 cannot be read `verify` refuses that grant's token, and while its record cannot be read
 the grant has no effective scope. An unreadable or unparsable protected approval record,

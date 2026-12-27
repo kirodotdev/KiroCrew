@@ -66,6 +66,70 @@ use a 60-second connect timeout (`CONNECT_TIMEOUT`). Streams have no total
 limit and a 60-second read timeout (`STREAM_IDLE_TIMEOUT`); the gateway sends
 a keep-alive comment every 15 seconds.
 
+## Waiting questions
+
+A client with the machine owner's credential can show the questions that chats
+wait on, and answer them. Read the whole list, with `limit` 100 and no
+`chat` filter, every 20 to 30 seconds:
+
+```rust
+use std::{collections::HashMap, time::Duration};
+
+use kiro_crew::{api, types, Crew, Error};
+
+async fn waiting_questions(crew: &Crew) -> Result<Vec<types::OwnerQuestion>, Error> {
+    let mut found = Vec::new();
+    let mut params = api::ListOwnerQuestionsParams {
+        limit: Some(100),
+        ..Default::default()
+    };
+    loop {
+        let page = api::list_owner_questions(crew, &params).await?;
+        params.after = page.data.last().map(|question| question.id.clone());
+        found.extend(page.data);
+        if !page.has_more {
+            return Ok(found);
+        }
+    }
+}
+
+// Your UI calls this when the person chooses.
+async fn answer(crew: &Crew, id: &str, answers: HashMap<String, String>) -> Result<(), Error> {
+    let body = types::OwnerQuestionAnswer {
+        action: types::OwnerQuestionAnswerAction::Accept,
+        answers: Some(answers),
+        content: None,
+    };
+    api::answer_owner_question(crew, id, &body, &Default::default()).await?;
+    Ok(())
+}
+
+let crew = Crew::new("http://127.0.0.1:5476", owner_token)?;
+loop {
+    for question in waiting_questions(&crew).await? {
+        show(question); // your UI; it returns at once, so the reads go on
+    }
+    tokio::time::sleep(Duration::from_secs(25)).await;
+}
+```
+
+`answers` has one text per entry of `question.questions`, keyed by its `id`,
+such as `q1`. A `form` takes `content` instead, and a `link` takes neither.
+`409 question_already_resolved` means the question has already ended. If the
+question in `after` ends between two pages, the next page is
+`400 invalid_request`: read again from the start.
+
+While the client keeps reading, a question card can open with no dashboard open;
+when it stops, one can still open for up to 60 seconds, and an open one waits
+until it is answered or expires. `question.requested` on the event stream says
+when to read sooner, but following the stream does not count as reading.
+
+Only a read that returns the whole list at once counts, which is why the loop
+asks for 100, the most one answer holds. While more than 100 questions wait, no
+read counts and soon no new question card opens without a dashboard: the
+agent's tool is told at once that nobody can answer. The questions already
+waiting stay, and the loop still reads them page by page.
+
 ## Features
 
 | Feature | What it does |

@@ -51,6 +51,7 @@ from kiro_crew.acp.engine_fallback import EngineFallbackTracker
 from kiro_crew.acp.liveness import LivenessOracle
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.mcp_startable import PrunedServer
+from kiro_crew.acp.mimocode_repeated_result import RepeatedResults
 from kiro_crew.acp.prompt_blocks import SentImageLedger, StagedImages
 from kiro_crew.acp.raw_sdk_tasks import RawSdkState
 from kiro_crew.acp.runtime_models import DEFAULT_MODEL
@@ -423,6 +424,8 @@ class AcpClient:
         # Google Antigravity only: allowed toolCallIds it reported ``failed`` while
         # the call may still be running; each vouches for one later ``completed``.
         self._pi_gate_flushed_ids: set[str] = set()
+        # MiMo Code only: the finished calls it may report again.
+        self._mimocode_repeats = RepeatedResults()
         self._session_key = session_key
         # Set by ``runtime_ownership.acquire_session_lease`` once the gateway
         # registers this client's session: the one tenant of its own process,

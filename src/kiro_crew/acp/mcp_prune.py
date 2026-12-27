@@ -25,6 +25,7 @@ from kiro_crew.acp.mcp_session_report import McpSessionReport, sanitize_sink_tex
 from kiro_crew.acp.mcp_startable import PrunedServer, prune_unstartable
 from kiro_crew.agent_files import AGENT_FILENAME, WORKER_AGENT_FILENAME
 from kiro_crew.mcp_dropped_servers import load_dropped
+from kiro_crew.mcp_provenance import is_missing_mute
 from kiro_crew.mcp_utils import mcp_server_alias
 
 # The client's logger name: these lines have always been filed under it.
@@ -129,7 +130,13 @@ def spec_dropped_servers(agent: str | None, spec: Any) -> tuple[PrunedServer, ..
 
     muted = mcp_scope_muted_aliases()
     servers = spec.get("mcpServers") if isinstance(spec, dict) else None
-    defined = servers if isinstance(servers, dict) else {}
+    # An entry the rebuild kept muted only because its program was not found is
+    # still a drop: the spec holds its declaration, not a server that starts.
+    defined = {
+        k: v
+        for k, v in (servers if isinstance(servers, dict) else {}).items()
+        if not is_missing_mute(v)
+    }
     # The record keeps the raw config key (``npm:@playwright/mcp``); the spec, its
     # ``@`` refs and the session report use the slash-free alias. Keyed by alias,
     # so the report and the ref guard name one server once.
