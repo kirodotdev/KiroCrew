@@ -22,7 +22,7 @@ Instance fields read: ``_agent``, ``_available_mode_ids``, ``_batch_window``,
 ``_channel_id``, ``_extra_env``, ``_mcp_report``, ``_model``, ``_modes_advertised``,
 ``_sandbox_mode``, ``_scratch_dir``, ``_session_key``, ``_session_mcp_cache``,
 ``_session_mcp_snapshot``, ``_shared_scratch``, ``_stderr_lines``, ``_stdin_stalled``, ``_windows_tree_cleanup_failed``, ``_work_dir``,
-``last_prompt_stats``, ``memory_mode``.
+``crew_agent``, ``last_prompt_stats``, ``member_context``, ``memory_mode``.
 """
 
 from __future__ import annotations

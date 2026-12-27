@@ -11,7 +11,7 @@ and a patch of the method on the class or on an instance reaches every caller.
 Instance fields written: ``_disposable_work_dir``, ``_effort_per_model``,
 ``_start_effort_applied``, ``_work_dir_claim_probe``.
 
-Instance fields read: ``_client``, ``_configured_model``, ``essential_delivery``,
+Instance fields read: ``_client``, ``_configured_model``, ``_crew_agent``, ``essential_delivery``,
 ``member_context``, ``memory_mode``, ``owning_app``.
 """
 

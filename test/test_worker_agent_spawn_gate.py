@@ -611,6 +611,7 @@ def test_a_re_derive_during_the_hosts_own_pre_spawn_work_does_not_kill_the_sessi
 
     rt = object.__new__(runtime_mod.AcpRuntime)
     rt._agent = "kirocrew-worker"
+    rt._crew_agent = ""
     rt._work_dir = tmp_path / "wd"
     rt._model = None
     rt._sandbox_mode = "auto"
