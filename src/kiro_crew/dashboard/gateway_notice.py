@@ -292,6 +292,11 @@ GATEWAY_NOTICE_TERMINAL_OUTPUT_WAITING = "terminal_output_waiting"
 # continuation was dropped because its turn failed. Args: ``ref``, the program's own refs, shortened.
 GATEWAY_NOTICE_PROGRAM_WAKE_FAILED = "program_wake_failed"
 
+# The background job the memory guard stopped at critical memory on a host where it
+# reads no tool tree (``dashboard/background_job_relief``). Args: ``description``, the
+# job's own text, and ``mb``, what it held (int).
+GATEWAY_NOTICE_BACKGROUND_JOB_MEMORY_STOPPED = "background_job_memory_stopped"
+
 #: English fallback ``content`` for the recovery rows above. Plain language: no
 #: "backend", no "hiccup" (the parity test lints every ``GATEWAY_*_TEXT``).
 GATEWAY_CONNECTION_LOST_RETRYING_TEXT = "⟳ Connection lost — retrying…"

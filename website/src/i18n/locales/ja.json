@@ -10445,6 +10445,7 @@
         "terminal_output_not_queued_full": "エージェントに必要なら、コマンドの出力をメッセージに貼り付けてください。",
         "terminal_output_not_queued_secret": "エージェントに必要なら、出力をご自身で貼り付けてください。パスワードや鍵のように見えました。",
         "program_wake_failed": "このボットはプログラムからのリクエスト（ref: {{ref}}）に失敗し、再試行しません。ボットがすでに行った内容を確認してから、プログラムにもう一度送信させてください。",
+        "background_job_memory_stopped": "メモリが極端に不足しているため、{{productName}} はこのチャットのバックグラウンドタスク「{{description}}」を停止しています。計測と停止ができたバックグラウンドタスクのうち、このタスクのメモリ使用量が最も多くなっていました（{{mb}} MB）。",
         "webhook_message_waiting": "Webhook の設定を読み取れないため、Webhook メッセージが待機しています。再び読み取れるようになると実行されます。"
       },
       "turnBlock": {

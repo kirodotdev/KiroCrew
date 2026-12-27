@@ -17,6 +17,10 @@ from pathlib import Path
 from typing import NamedTuple
 
 from kiro_crew import platform_compat
+from kiro_crew.session_pid_tracking import (
+    _FILETIME_TICKS_PER_SECOND,
+    _FILETIME_UNIX_EPOCH_OFFSET_SECONDS,
+)
 
 #: The family logs as ``kiro_crew.session_pid``, the name callers, log filters and
 #: ``caplog`` assertions use.
@@ -214,6 +218,45 @@ def _windows_tree_and_job_mb(pid: int) -> int:
             platform_compat.proc_rss_bytes_for_pid(member) or 0 for member in counted - {pid}
         )
     return total // (1024 * 1024)
+
+
+def windows_child_trees(root: int) -> list[tuple[float, int]]:
+    """``(start time, memory MiB)`` of each process *root* started, with all below it.
+
+    Windows only; empty elsewhere and when the tree cannot be read. The start time is
+    the child's own, in epoch seconds. Memory is ``windows_held_bytes_for_pid``. A
+    process whose parent exited is a row of its own. Blocking.
+    """
+    from kiro_crew.platform_compat_descendants import _windows_process_parent_map
+    from kiro_crew.platform_compat_winproc import _windows_process_query_creation
+
+    held: dict[int, int] = {}
+    with platform_compat.windows_lineage_tree_pids(root) as tree:
+        if not tree:
+            return []
+        try:
+            parents = _windows_process_parent_map()
+        except OSError:
+            return []
+        below = tree - {root}
+        for pid in below:
+            top = pid
+            for _ in below:  # bounded: a reused parent pid could close a loop
+                parent = parents.get(top, root)
+                if parent not in below:
+                    break
+                top = parent
+            held[top] = held.get(top, 0) + (platform_compat.windows_held_bytes_for_pid(pid) or 0)
+        # Read while the walk's handles are open, so no pid can be reused.
+        started = {top: _windows_process_query_creation(top) for top in held}
+    return [
+        (
+            instant / _FILETIME_TICKS_PER_SECOND - _FILETIME_UNIX_EPOCH_OFFSET_SECONDS,
+            held[top] // (1024 * 1024),
+        )
+        for top, instant in started.items()
+        if instant is not None
+    ]
 
 
 #: Longest process name a leftover report carries.
