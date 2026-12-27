@@ -72,7 +72,7 @@ def redact(text: str, *, escaped_quotes: bool = False) -> str:
     There a quoted value after a credential label is read on past a quote its own quoting
     escapes, so the value is masked whole
     (:data:`~kiro_crew.security.redaction_structured.known_key.ESCAPED_QUOTES`). Every other
-    caller reads a quoted value to its first quote.
+    caller reads a quoted value to its first quote, and a JSON member's to its closing one.
     """
     if not escaped_quotes:
         return redact_with_findings(text)[0]
