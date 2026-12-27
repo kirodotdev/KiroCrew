@@ -257,7 +257,7 @@ async def test_a_stalled_write_bounds_the_lines_and_loses_no_question(client, lo
     await _settle(client.state)
     # Nothing is queued for the questions that still wait.
     assert queued == []
-    assert not index.gateway_question_index(client.state).dropped
+    assert not index.gateway_question_index(client.state).lines.dropped
     with pytest.raises(Resync):
         logs.owner.events_after(OWNER_STREAM, 1, 100)
     waiting = [row["id"] for row in await kit._listed(client)]
@@ -321,7 +321,7 @@ async def test_a_gateway_with_no_event_stream_keeps_no_ended_question(client, lo
         assert (await kit._answer(client, question, {"action": "decline"}))[0] == 200
         await await_until(client.turns[-1])
     kept = index.gateway_question_index(client.state)
-    assert (kept.unwritten, kept.waiting(), kept.queued) == ([], [], 0)
+    assert (kept.unwritten, kept.waiting(), kept.lines.queued) == ([], [], 0)
 
 
 # Each thing that happens to a question, on each state of the disk: the lines that wait,
@@ -451,7 +451,7 @@ async def test_every_stage_of_a_question_on_every_state_of_the_disk(
 
     lines, named, again = CELLS[disk][stage]
     if stage == "gateway-stops":
-        assert kept.queued + bool(kept.dropped) == lines
+        assert kept.lines.queued + bool(kept.lines.dropped) == lines
         monkeypatch.setattr(turn_events, "DRAIN_TIMEOUT_SECS", 0)
         assert _named(logs, question.id) == named
         cursor = logs.owner.events_after(OWNER_STREAM, None, 1)["latest_seq"]
@@ -468,7 +468,7 @@ async def test_every_stage_of_a_question_on_every_state_of_the_disk(
         assert not turn_events._PENDING_WRITES
     else:
         assert len(turn_events._PENDING_WRITES) - before == lines
-    assert kept.queued + bool(kept.dropped) == lines
+    assert kept.lines.queued + bool(kept.lines.dropped) == lines
     # What the question keeps: its slot, text and engine id go when it ends.
     ending = STAGES[stage]
     if ending is not None:
@@ -479,7 +479,7 @@ async def test_every_stage_of_a_question_on_every_state_of_the_disk(
 
     back.set()
     await _settle(state)
-    assert (kept.queued, kept.dropped) == (0, 0)
+    assert (kept.lines.queued, kept.lines.dropped) == (0, 0)
     assert await reader.follow() is again
     assert _named(logs, question.id) == named
     assert reader.waiting == {row["id"] for row in await kit._listed(client)}
