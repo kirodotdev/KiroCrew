@@ -19,6 +19,7 @@ import pytest
 from test_browser_ops_route import _install, _no_stream, _Supervisor
 
 from kiro_crew.browser_harness import live_hub as hub_mod
+from kiro_crew.dashboard import interaction_coordinator as coordinator
 from kiro_crew.dashboard.handlers import browser_card_ask as card
 from kiro_crew.dashboard.handlers import browser_ops as mod
 
@@ -44,11 +45,17 @@ class _State:
         self._agent_asks: dict[str, dict[str, Any]] = {}
         self.clients = clients
         self.opened: list[list[dict[str, Any]]] = []
+        #: Runs while a card is being put up, before it exists.
+        self.while_opening: Any = None
+        #: Runs with a card's id once it exists, before its opening returns.
+        self.after_opening: Any = None
 
     async def open_agent_ask(
         self, ask_id: str, slot_key: str, session_key: str, questions: list[dict]
     ) -> int:
         self.opened.append(questions)
+        if self.while_opening is not None:
+            self.while_opening()
         if not self.clients:
             return 0
         future: asyncio.Future = asyncio.get_running_loop().create_future()
@@ -60,6 +67,8 @@ class _State:
             "reason": None,
             "deadline": time.monotonic() + 30 * 60,
         }
+        if self.after_opening is not None:
+            self.after_opening(ask_id)
         return self.clients
 
     def resolve_question(self, ask_id: str, answers: Any, *, reason: str) -> bool:
@@ -75,6 +84,9 @@ class _State:
         ask["reason"] = "answered" if label else "dismissed"
         question = ask["questions"][0]["question"]
         ask["future"].set_result({question: label} if label else None)
+
+    def withdraw_agent_ask(self, ask_id: str, session_key: str) -> bool:
+        return coordinator.QuestionCoordinator.withdraw_agent_ask(self, ask_id, session_key)
 
     def get_slot(self, name: str) -> None:
         """No open tab runs as an agent here, so no agent's own profile is asked."""
@@ -360,6 +372,123 @@ async def test_a_retry_near_the_deadline_keeps_the_old_card_when_no_fresh_one_ca
     retry = await _run(state, _CDP)
     assert retry == first and not expiring["future"].done()
     assert len(state._agent_asks) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_allow_on_the_old_card_while_the_fresh_one_opens_runs_the_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    state = _State()
+    first = await _run(state, _CDP)
+    expiring = state._agent_asks[first["ask_id"]]
+    expiring["deadline"] = time.monotonic() + 10
+    state.while_opening = lambda: state.answer(first["ask_id"], card.ALLOW)
+    retry = await _run(state, _CDP)
+    assert retry == first
+    [fresh] = [a for i, a in state._agent_asks.items() if i != first["ask_id"]]
+    assert fresh["future"].done() and fresh["reason"] == "withdrawn"
+    assert (await _run(state, _CDP, approval=first["ask_id"]))["ok"] is True
+    assert _raw(sup) == ["cdp"]
+
+
+def _withdrawing_state(monkeypatch: pytest.MonkeyPatch) -> _State:
+    """A state whose withdraw is the coordinator's own, settling asks as the fake does."""
+
+    def _resolve(st: _State, ask_id: str, answers: Any, *, reason: str | None = None) -> bool:
+        return st.resolve_question(ask_id, answers, reason=reason or "")
+
+    monkeypatch.setattr(coordinator, "card_ended", lambda *_a: None)
+    monkeypatch.setattr(coordinator.QuestionCoordinator, "resolve", staticmethod(_resolve))
+    return _State()
+
+
+@pytest.mark.asyncio
+async def test_an_answer_on_the_fresh_card_wins_over_one_on_the_old_card(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    state = _State()
+    first = await _run(state, _CDP)
+    expiring = state._agent_asks[first["ask_id"]]
+    expiring["deadline"] = time.monotonic() + 10
+    state.while_opening = lambda: state.answer(first["ask_id"], card.DENY)
+    state.after_opening = lambda ask_id: state.answer(ask_id, card.ALLOW)
+    retry = await _run(state, _CDP)
+    assert retry["code"] == "needs_approval" and retry["ask_id"] != first["ask_id"]
+    assert (await _run(state, _CDP, approval=retry["ask_id"]))["ok"] is True
+    assert _raw(sup) == ["cdp"]
+
+
+@pytest.mark.asyncio
+async def test_a_card_two_waiting_calls_share_stays_up_when_one_is_cancelled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    state = _withdrawing_state(monkeypatch)
+    first = await _run(state, _CDP)
+    second = await _run(state, _CDP)
+    assert second == first
+    shared = state._agent_asks[first["ask_id"]]
+    assert state.withdraw_agent_ask(first["ask_id"], _SESSION) is True
+    assert not shared["future"].done() and first["ask_id"] in state._agent_asks
+    state.answer(first["ask_id"], card.ALLOW)
+    assert (await _run(state, _CDP, approval=first["ask_id"]))["ok"] is True
+    assert _raw(sup) == ["cdp"]
+
+
+@pytest.mark.asyncio
+async def test_an_answer_two_waiting_calls_share_outlives_one_of_them_being_cancelled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    state = _withdrawing_state(monkeypatch)
+    first = await _run(state, _CDP)
+    assert await _run(state, _CDP) == first
+    state.answer(first["ask_id"], card.ALLOW)
+    assert state.withdraw_agent_ask(first["ask_id"], _SESSION) is True
+    assert (await _run(state, _CDP, approval=first["ask_id"]))["ok"] is True
+    assert _raw(sup) == ["cdp"]
+
+
+@pytest.mark.asyncio
+async def test_a_retry_whose_old_card_is_withdrawn_while_no_fresh_one_opens_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    state = _withdrawing_state(monkeypatch)
+    first = await _run(state, _CDP)
+    state._agent_asks[first["ask_id"]]["deadline"] = time.monotonic() + 10
+    state.clients = 0
+    state.while_opening = lambda: state.withdraw_agent_ask(first["ask_id"], _SESSION)
+    retry = await _run(state, _CDP)
+    assert retry["code"] == "needs_person" and not state._agent_asks
+    assert _raw(sup) == []
+
+
+@pytest.mark.asyncio
+async def test_a_card_whose_only_waiting_call_is_cancelled_is_withdrawn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    state = _withdrawing_state(monkeypatch)
+    first = await _run(state, _CDP)
+    shared = state._agent_asks[first["ask_id"]]
+    assert state.withdraw_agent_ask(first["ask_id"], _SESSION) is True
+    assert shared["future"].done() and shared["reason"] == "withdrawn"
+    assert first["ask_id"] not in state._agent_asks
 
 
 @pytest.mark.asyncio

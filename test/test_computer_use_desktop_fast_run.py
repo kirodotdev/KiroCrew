@@ -1313,6 +1313,8 @@ async def test_a_password_field_on_the_first_read_is_the_persons(mac, held, judg
     mac.trees[NOTES.key] = notes("", (secret,))
     outcome = await _run(NOTE)
     assert (outcome.kind, outcome.why, outcome.done) == (loop.NEEDS_YOU, "password_field", ())
+    # Nothing of that window was sent: no question shows a screen.
+    assert not [state for _, state, _ in judge.requests if "screen" in state]
 
 
 @pytest.mark.asyncio

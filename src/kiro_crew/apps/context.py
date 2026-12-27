@@ -773,7 +773,7 @@ def build_app_context(
 
     chat_launch = (
         ChatLaunchSDK(app_name, http_app=turn_host or http_app)
-        if parse_chat_launch(perms.get("chatLaunch")) is not None
+        if parse_chat_launch(perms.get("chatLaunch"), app_name) is not None
         else None
     )
     exporting = host_data & set(EXPORT_ENTRIES)

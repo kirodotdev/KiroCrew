@@ -372,7 +372,11 @@ def _register_config_watch(
         if change.touched("decisions"):
             state.push_refresh("decisions")
 
-    smart_notification_keys = ("dashboard.smart_notification", "session_summary.enabled")
+    smart_notification_keys = (
+        "dashboard.smart_notification",
+        "dashboard.smart_notification_remote_crews",
+        "session_summary.enabled",
+    )
 
     def _push_smart_notification(change: ConfigChange) -> None:
         # The bell, its badge, the banner and the sounds read the saved value off the

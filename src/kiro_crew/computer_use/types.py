@@ -384,6 +384,13 @@ AX_PRESS_ACTION = "AXPress"
 AX_CONFIRM_ACTION = "AXConfirm"
 AX_OPEN_ACTION = "AXOpen"
 AX_SHOW_MENU_ACTION = "AXShowMenu"
+#: The macOS scroll-into-view action, named here because only a row's listing reads it.
+AX_SCROLL_TO_VISIBLE_ACTION = "AXScrollToVisible"
+#: Actions a row leaves out, though its record keeps them, so the click ladders and
+#: ``computer_perform_action`` are unchanged. A web page in Chromium or WebKit
+#: advertises both on nearly every node, which repeated the same 31 characters on most
+#: rows of a page; the skill names them once instead.
+UNLISTED_ACTIONS: frozenset[str] = frozenset({AX_SHOW_MENU_ACTION, AX_SCROLL_TO_VISIBLE_ACTION})
 #: Left-button press ladder, most-specific first.
 AX_PRESS_LADDER: tuple[str, ...] = (AX_PRESS_ACTION, AX_CONFIRM_ACTION, AX_OPEN_ACTION)
 #: A right click is a DIFFERENT gesture, not a press: only ``AXShowMenu`` expresses
@@ -521,6 +528,9 @@ OMITTED_NO_CAPTURE_ROUTE = "no_capture_route"
 #: comes from a swapchain surface, an empty window or a minimized one whose probe
 #: failed, so a cause would be a guess. None carries a path or pixel data, so the
 #: model has nothing to open and no reason to retry.
+#: What a note about a missing screenshot says of the tree, taken out where rows of it
+#: were left out to fit the reply.
+TREE_COMPLETE_CLAIM = "; the tree above is complete"
 BLANK_FRAME_NOTE = (
     "Screenshot unavailable: the capture produced a blank frame (this window drew "
     "no distinct pixels); the tree above is complete."
@@ -1148,11 +1158,17 @@ class ElementRec:
     #: macOS: whether a switch (:attr:`toggles`) is on. ``None`` for every other element, and
     #: for a switch that did not say or is in between. No tool's text shows it.
     on: "bool | None" = None
+    #: macOS: :attr:`value` is the element's description, which it has instead of a value. No
+    #: tool's text shows this.
+    described: bool = False
     #: Windows: where the breadth-first walk reached this element, wrappers counted.
     #: The element lookup walks to it. -1 for a record no Windows walk made.
     walk_position: int = -1
     #: Windows: the indices of the listed containers above this element, nearest first.
     containers: tuple[int, ...] = ()
+    #: Keys of the title and the value the app gave (``render.known_by``), when those here
+    #: are not they.
+    identity: "tuple[str, str] | None" = None
 
     @property
     def short_role(self) -> str:
@@ -1209,10 +1225,12 @@ class Snapshot:
     #: when the window list carried no usable bounds, in which case element frames
     #: are ``None`` too rather than silently screen-absolute.
     window_bounds: "tuple[float, float, float, float] | None" = None
-    #: The user's current text selection inside the focused element, already
-    #: sanitized and clipped. Empty when there is no selection, when the focused
+    #: The user's current text selection inside the focused element. Empty when there is no selection, when the focused
     #: element is secure, or when nothing is focused.
     selected_text: str = ""
+    #: The text the selection lies in, when the walk could read it: read with the rest for
+    #: credentials (``render.cleaned``), and not kept.
+    selected_from: str = ""
     #: The tree budget this snapshot was actually WALKED at, stamped by
     #: ``service.snapshot``. The drift-verification re-walk reads it so it re-walks
     #: the same tree the model was shown: verifying a snapshot taken at
@@ -1226,6 +1244,12 @@ class Snapshot:
     walk_budget: "SnapshotRequest | None" = None
     #: ``elements`` are fewer than the walk read: the reply had no room for the rest.
     narrowed: bool = False
+    #: The whole walk of a ``narrowed`` snapshot: what tells two elements apart is read
+    #: here. Only an index in ``elements`` can be named.
+    walked: tuple[ElementRec, ...] = ()
+    #: The app's name, its bundle id and the window title as a reply shows them, once no
+    #: credential is left in them, the rows and the selection (``render.cleaned``).
+    heading: "tuple[str, str, str] | None" = None
 
     @property
     def key(self) -> str:

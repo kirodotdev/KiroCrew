@@ -712,6 +712,12 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
         # An earlier boot's record must not speak for this one (the lend reads it).
         with contextlib.suppress(OSError):
             (home_dir / pod_sign_in.RECORD_NAME).unlink()
+    try:
+        # The one the lend reads: in the host's data home, bound to this process.
+        pod_sign_in.record_boot(host_home, name, sign_in.mode)
+    except (PodError, OSError) as exc:
+        print(f"kirocrew-pod: sign-in: could not record the boot for the lend ({exc})")
+        pod_sign_in.withdraw_boot(host_home, name)
     for reason in refused_overrides:
         print(f"kirocrew-pod: ignoring env override: {reason}")
     pod_env.update(overrides)
@@ -822,6 +828,7 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
         # it before either exit, so the lend and `pod status` read none.
         with contextlib.suppress(OSError, ValueError):
             pinned_fs.unlink_pinned(home_dir / pod_sign_in.RECORD_NAME, what="pod sign-in record")
+        pod_sign_in.withdraw_boot(host_home, name)
         # The script passed the exists/X_OK check above, yet the OS cannot run it:
         # the interpreter its shebang names is gone (ENOENT, e.g. a Python upgrade
         # removed it), it is no script (ENOEXEC), or its interpreter is not

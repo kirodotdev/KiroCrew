@@ -137,7 +137,9 @@ def test_env_selection_is_shared_with_the_systemd_backend(cfg):
     from kiro_crew.pod.config import environment_vars
 
     body = launchd.render_plist(cfg, "smoke")
-    assert body.get("EnvironmentVariables") == environment_vars(cfg)
+    env = dict(body.get("EnvironmentVariables") or {})
+    env.pop("HOME", None)  # the fixture's own HOME, carried as it is (``_moved_home``)
+    assert env == environment_vars(cfg)
 
 
 # launchctl print parsing

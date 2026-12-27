@@ -140,3 +140,23 @@ async def test_no_row_is_held_without_the_event_path_or_a_calling_turn(
         SimpleNamespace(_resource_events=Source()), "dashboard:x", "s", "u", "rs1", "go"
     )
     assert put == []
+
+
+@pytest.mark.asyncio
+async def test_the_configured_window_reaches_the_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A configured 0 and a configured 5 both reach the source on the event path."""
+    monkeypatch.setattr("kiro_crew.config.paths.data_home", lambda: tmp_path)
+    orch = _orch(ENTRY, SimpleNamespace())
+    closers: list[Any] = []
+    for window in (0.0, 5.0):
+        factory = await sink.through_events(orch, _direct, closers, window_secs=window)
+        service = SimpleNamespace(
+            subscription=lambda *_a: None, paused=lambda *_a: False, started=False
+        )
+        factory(service)
+        assert closers[-1]._window == window
+    for source in closers:
+        await source.close()
+    await asyncio.gather(*orch._background_tasks, return_exceptions=True)

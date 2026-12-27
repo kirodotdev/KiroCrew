@@ -197,7 +197,7 @@ class TestSecureFieldFloor:
         # leaked.
         import inspect
 
-        for fn in (render.render_apps, render.render_tree):
+        for fn in (render.render_apps, render._redacted_tree):
             source = inspect.getsource(fn)
             assert "policy.redact_result" in source, fn.__name__
 
@@ -979,8 +979,10 @@ class TestTheCeilingRoundTripIsLossless:
             traits=("editable", "selected"),
             focused=True,
             on=True,
+            described=True,
             walk_position=7,
             containers=(3, 1),
+            identity=("key of its title", "key of its value"),
         )
         bare = ElementRec(index=0, role="")
         defaulted = [
@@ -1031,14 +1033,16 @@ class TestTheCeilingRoundTripIsLossless:
         text, shaped = cu_tools._shape_snapshot(snap, SnapshotRequest(), **who)
         assert text == cu_tools._render_snapshot(snap, SnapshotRequest(), **who)
         assert path in text
-        assert shaped == snap
+        # The text is rendered from the cleaned snapshot, so that is the one beside it.
+        cleaned = render.cleaned(snap)
+        assert shaped == cleaned
 
         tree_only = frozenset(ALL_OBSERVATION_CHANNELS) - {OBS_SCREENSHOT}
         monkeypatch.setattr(gate, "permitted_observation_channels", lambda **_who: tree_only)
         text, shaped = cu_tools._shape_snapshot(snap, SnapshotRequest(), **who)
         assert path not in text
         assert shaped == dataclasses.replace(
-            snap, image_path="", image_jpeg=b"", image_width=0, image_height=0
+            cleaned, image_path="", image_jpeg=b"", image_width=0, image_height=0
         )
 
     def test_a_malformed_frame_becomes_None_not_a_bogus_rect(self):

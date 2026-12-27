@@ -74,6 +74,14 @@ async def _start_app_backends(app: web.Application, state: DashboardState) -> No
     # isolates it so a hung `ps` cannot starve asyncio's default executor
     # (the RFC's bulkhead intent).
     await cautious_boot.pause_before("app backends")
+    from kiro_crew.apps.agent_copies import set_owner_notifier
+
+    loop = asyncio.get_running_loop()
+
+    def _tell_owner(title: str, body: str) -> None:
+        loop.call_soon_threadsafe(state.notify, "agent", title, body)
+
+    set_owner_notifier(_tell_owner)
     started_apps = await asyncio.get_running_loop().run_in_executor(
         subprocess_executor(), start_enabled_app_backends
     )

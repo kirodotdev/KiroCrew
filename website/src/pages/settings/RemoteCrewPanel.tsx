@@ -103,6 +103,7 @@ import {
 import {
   isInProgress, CLOUD_PROFILE_KEY, CLOUD_REGION_KEY, CLOUD_SIZE_KEY, CLOUD_PROVISIONER_KEY,
   DEFAULT_REGION, launchGuardKey, isTerminal, isRemoving, isRegistered, needsSignin, hostIsGoing, type SizeTier, SIZE_TIERS, X86_TIERS,
+  hostBeingRemoved, readSeenSourceLeft, writeSeenSourceLeft,
   type SigninNotice, cancelledRowShown,
   LAUNCH_CARD_SHOWN_MS, launchCardClosable, launchCardDismissable, readDismissedLaunches, writeDismissedLaunches,
   readLaunchesClosedBefore, writeLaunchesClosedBefore, type LauncherPolicy,
@@ -673,6 +674,18 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
     }
     return m
   }, [launches])
+  // Crews an app (or a lifetime end) is deleting: their rows say so, as for the owner's Delete.
+  const removingInstanceIds = useMemo(
+    () => new Set(launches.filter(hostBeingRemoved).map(j => j.instance_id).filter(Boolean)),
+    [launches],
+  )
+  // A source archive a cleanup could not delete is said once, until closed.
+  const [seenSourceLeft, setSeenSourceLeft] = useState(readSeenSourceLeft)
+  const closeSourceLeft = useCallback((id: string) => setSeenSourceLeft(prev => {
+    const next = [...prev, id]
+    writeSeenSourceLeft(next)
+    return next
+  }), [])
   // instance_id → its launch job while the Kiro sign-in is missing or being
   // redone. Only the newest job per instance counts (the list is created-at
   // descending), whatever its state: a re-launch onto the same stack that signed
@@ -1260,8 +1273,12 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
         .filter((t): t is string => !!t),
     )
     const next = new Set([...deletingTags].filter(t => liveTags.has(t)))
-    if (next.size !== deletingTags.size) setDeletingTags(next)
-  }, [instances, cloudTagByInstanceId, deletingTags])
+    if (next.size !== deletingTags.size) {
+      setDeletingTags(next)
+      // What the teardown recorded before the row went, such as an archive left in S3.
+      reloadLaunches()
+    }
+  }, [instances, cloudTagByInstanceId, deletingTags, reloadLaunches])
 
   // ── Initial load: don't render the full UI until we know whether the
   //    feature is enabled. Without this the panel flashes the tabbed form
@@ -1333,6 +1350,15 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
           footer={actionErrRaw?.for === actionErr ? <RawTunnelError text={actionErrRaw.text} /> : undefined}
         />
       )}
+      {launches.filter(j => j.source_left && !seenSourceLeft.includes(j.id)).map(j => (
+        <ErrorNotice
+          key={j.id}
+          message={j.source_left}
+          onDismiss={() => closeSourceLeft(j.id)}
+          className="mb-3"
+          askAgent
+        />
+      ))}
       {chainRefusal && (
         // askAgent on: the reason names a limit of the arrangement (too deep, a
         // loop) rather than something to retype here, so the next step is a
@@ -1609,7 +1635,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
                   signinNotice={signinNotice && signinNotice.jobId === signinJobIdFor(inst) ? signinNotice : null}
                   busy={busy}
                   connectBlocked={needsRestart}
-                  deleting={inst.ssm_target ? deletingTags.has(cloudTagByInstanceId.get(inst.ssm_target) ?? '') : false}
+                  deleting={inst.ssm_target ? deletingTags.has(cloudTagByInstanceId.get(inst.ssm_target) ?? '') || removingInstanceIds.has(inst.ssm_target) : false}
                   confirmDelete={confirmDeleteTag !== null && confirmDeleteTag === (inst.ssm_target ? cloudTagByInstanceId.get(inst.ssm_target) : null)}
                   confirmRemove={confirmRemoveId === inst.id}
                   onConnect={id => connectMutation.mutate(id)}

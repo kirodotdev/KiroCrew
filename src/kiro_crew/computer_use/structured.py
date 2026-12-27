@@ -6,7 +6,7 @@ every refusal, check, audit row and note of a tool call holds for it: there is n
 path to the driver.
 
 The rows come from the one place a window's tree becomes text
-(``tools_shape._render_snapshot``), after the observation ceiling, and only for the
+(``tools_shape._shape_snapshot``), after the observation ceiling, and only for the
 records that text shows:
 
 * each title and value is an excerpt of at most :data:`FIELD_CHARS`, cut and freed of
@@ -35,7 +35,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterator, Mapping, NamedTuple, NoReturn
 
 from kiro_crew import credential_cut
-from kiro_crew.computer_use import effect, policy, render
+from kiro_crew.computer_use import effect, render
 from kiro_crew.computer_use.types import (
     ERROR_PREFIX,
     AppRef,
@@ -76,6 +76,11 @@ class Row:
     subrole: str = ""
     #: The role, label, content and state, credential-free, as one line.
     words: str = ""
+    #: What a line to the person calls it, credential-free: its title, or for a control that is no
+    #: field its value, as an icon has nothing else.
+    label: str = ""
+    #: What it holds, credential-free. ``""`` when its value is only its description.
+    held: str = ""
     #: What names the element (:func:`name_of`), for checks made in this process. Never sent,
     #: logged or shown. ``""`` past :data:`FIELD_CHARS`: a text that long names no control.
     name: str = ""
@@ -265,8 +270,7 @@ def confirm(read: "Callable[[], DriverResult]", rec: "ElementRec | None") -> Non
         call.refuse(OTHER_CONTROL)
     if rec is not None:
         # Another one of its kind that goes by the same name, or by none as well.
-        kind = (rec.role, rec.subrole, name_of(rec))
-        if [(one.role, one.subrole, name_of(one)) for one in now.elements].count(kind) != 1:
+        if [_kind(one) for one in now.elements].count(_kind(rec)) != 1:
             call.refuse(OTHER_CONTROL)
 
 
@@ -318,7 +322,13 @@ def gate(*, acts: bool = True) -> None:
 
 def _what(rec: ElementRec) -> "tuple[str, str, str, bool | None]":
     """What a move on *rec* was judged by."""
-    return rec.role, rec.subrole, name_of(rec), rec.on
+    return *_kind(rec), rec.on
+
+
+def _kind(rec: ElementRec) -> "tuple[str, str, str]":
+    """*rec*'s role, and a key of the name the app gave it (:func:`name_of`)."""
+    title, value = render.known_by(rec)
+    return rec.role, rec.subrole, title or ("" if rec.short_role in FIELD_ROLES else value)
 
 
 def may_go_on() -> bool:
@@ -380,9 +390,11 @@ def export(
     snap: Snapshot, shown: "frozenset[int] | None" = None, *, text_limit: int = FIELD_CHARS
 ) -> Window:
     """*snap* as a :class:`Window`, no text of it longer than *text_limit*."""
-    limit = min(text_limit, FIELD_CHARS)
+    snap, limit = render.cleaned(snap), min(text_limit, FIELD_CHARS)
     records = [rec for rec in snap.elements if shown is None or rec.index in shown]
-    texts = [snap.app.name, snap.window_title]
+    assert snap.heading is not None
+    app, _bundle_id, title = snap.heading
+    texts = [app, title]
     texts += [text for rec in records if not rec.secure for text in (rec.title, rec.value)]
     clean = _excerpts(texts, limit)
     app, title, *fields = clean
@@ -404,11 +416,9 @@ def export(
 
 
 def _excerpts(texts: "list[str]", limit: int) -> "list[str]":
-    """The start of each of *texts* with no credential in it, on one line."""
-    cut = [
-        credential_cut.cut_head(policy.redact_result(text[:_FIELD_READ_CHARS]), limit)
-        for text in texts
-    ]
+    """The start of each of *texts*, which ``render.cleaned`` has been over, on one line,
+    with nothing that the gate would take for a credential."""
+    cut = [credential_cut.cut_head(text[:_FIELD_READ_CHARS], limit) for text in texts]
     held = credential_cut.texts_with_keys(cut)
     out = []
     for text in cut:
@@ -431,7 +441,10 @@ def _row(rec: ElementRec, shown: ElementRec) -> Row:
         role=rec.short_role,
         subrole=rec.subrole,
         words=words,
-        name=name if len(name) <= FIELD_CHARS else "",
+        label=shown.title or ("" if rec.short_role in FIELD_ROLES else shown.value),
+        held="" if rec.described else shown.value,
+        # What is left of a redacted name does not say what a press does.
+        name=name if len(name) <= FIELD_CHARS and "[REDACTED" not in name else "",
         actions=rec.actions,
         enabled=rec.enabled,
         toggles=rec.toggles,
