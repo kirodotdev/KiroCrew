@@ -121,7 +121,7 @@ def agents_dir(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     (registry / "momo.json").write_text(json.dumps(base), encoding="utf-8")
     monkeypatch.setattr(
         "kiro_crew.config.loader.resolve_agent_bindings",
-        lambda cfg, agent, project, validate_memory_files=False: SimpleNamespace(
+        lambda cfg, agent, project, validate_memory_files=False, selection_kind="": SimpleNamespace(
             kiro_agent=agent, requested_resolved=True
         ),
     )
@@ -156,6 +156,71 @@ async def test_the_session_runs_the_spec_with_every_static_grant_emptied(
     assert key.startswith("thread:member-momo:channel-")
     assert state.sessions.destroyed == [key]
     assert provider.prompts[0].startswith(read_only_turn.GUEST_NOTE)
+
+
+@pytest.mark.asyncio
+async def test_a_person_s_answer_starts_first_and_its_turn_is_billed(
+    agents_dir: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A live message a person wrote starts at a person's priority, never behind
+    queued automation; an unproven one waits its turn. Each billed turn is written to
+    usage once its stream ends, under the guest's own session key."""
+    from kiro_crew.dashboard import side_turn_usage
+    from kiro_crew.start_priority import StartPriority
+
+    monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: _cfg("kas")))
+    billed: list[tuple[str, Any]] = []
+
+    async def persist(provider: Any, key: str, slot: Any, kiro_agent: Any, t0: float) -> None:
+        billed.append((key, kiro_agent))
+
+    monkeypatch.setattr(side_turn_usage, "persist_side_turn_usage", persist)
+    provider = _Provider(
+        [LLMEvent(kind=EVENT_TEXT_CHUNK, text="hi"), LLMEvent(kind=EVENT_COMPLETE)]
+    )
+    state = _state(provider)
+    assert await read_only_turn.answer(state, _slot(), "hello", person=True) == "hi"
+    assert await read_only_turn.answer(state, _slot(), "hello") == "hi"
+    first, second = state.sessions.created
+    assert first[1]["start_priority"] is StartPriority.FOREGROUND
+    assert second[1]["start_priority"] is StartPriority.BACKGROUND
+    assert billed == [(first[0], "momo"), (second[0], "momo")]
+
+
+@pytest.mark.asyncio
+async def test_a_bot_the_snapshot_missed_is_looked_up_again_after_a_rescan(
+    agents_dir: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The chat's template was restored after the agent snapshot warmed: a rescan
+    finds it and the guest is answered, under the chat's own selection kind."""
+    from kiro_crew.config import loader
+
+    kinds: list[str] = []
+    found = [False]
+
+    def resolve(cfg: Any, agent: Any, project: Any, **kw: Any) -> Any:
+        kinds.append(kw.get("selection_kind", ""))
+        return SimpleNamespace(kiro_agent=agent, requested_resolved=found[0])
+
+    async def rescan() -> bool:
+        found[0] = True
+        return True
+
+    monkeypatch.setattr(loader, "resolve_agent_bindings", resolve)
+    monkeypatch.setattr(loader, "rescan_before_refusal", rescan)
+    agent, _policy, _options, kiro_agent = await read_only_turn._plan(
+        _cfg("kas"), "momo", None, agent_kind="template"
+    )
+    assert agent == "momo--readonly" and kiro_agent == "momo"
+    assert kinds == ["template", "template"]
+    found[0] = False
+
+    async def nothing() -> bool:
+        return False
+
+    monkeypatch.setattr(loader, "rescan_before_refusal", nothing)
+    with pytest.raises(LookupError):
+        await read_only_turn._plan(_cfg("kas"), "momo", None)
 
 
 @pytest.mark.asyncio
@@ -784,8 +849,8 @@ async def test_an_answer_made_while_the_bot_was_paused_waits_for_it(
     monkeypatch.setattr(crew_pause, "holds_slot", lambda slot: paused[0])
     real_answer = read_only_turn.answer
 
-    async def answer_then_pause(*args: Any) -> str:
-        reply = await real_answer(*args)
+    async def answer_then_pause(*args: Any, **kwargs: Any) -> str:
+        reply = await real_answer(*args, **kwargs)
         paused[0] = True  # the owner pauses while the answer is being made
         return reply
 

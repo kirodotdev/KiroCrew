@@ -74,6 +74,7 @@ def _serve(
     only: str = "",
     builtin: bool = False,
 ) -> int:
+    from kiro_crew.channel_host import card_guard
     from kiro_crew.channel_host.facade_bridge import ChannelBridge
     from kiro_crew.config import KiroCrewConfig
     from kiro_crew.mcp_core_parts.governance import (
@@ -107,5 +108,7 @@ def _serve(
         refusal=refusal,
         redact=redact_exfiltration_urls_then_credentials,
         only_conversation=only,
+        # Kiro bot messaging posts no card.
+        call_refusal=None if builtin else card_guard.edit_refusal,
     )
     return bridge.serve(sys.stdin.buffer)

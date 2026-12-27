@@ -868,7 +868,10 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   unreadable (a Member's grant too), a failed look-up, no such workspace, or a sender off the shared list
   answers no. Then the message never reaches the Bot's chat: `boot.deliver`
   hands its line to `channel_host/read_only_turn.py`, which answers it in a
-  `thread:<slot>:channel-<id>` session of its own, destroyed after the answer and
+  `thread:<slot>:channel-<id>` session of its own (the chat's agent resolved
+  with its selection kind, looked up again after a snapshot rescan on a miss;
+  started at a person's priority for a live message a person wrote; its billed
+  turn written to usage, `persist_side_turn_usage`), destroyed after the answer and
   admitted by Shared Crew fair admission under the Bot chat's key
   (`run_admitted_or_raise`: a refusal, or a Bot paused, closed or busy by the time
   it is admitted, runs nothing and the message waits for a later try),
@@ -908,8 +911,15 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   own `reply_in_thread` under the bot's model key, so its posting, policy and
   reply-only checks hold), after the active credential policy scrubbed it
   (`redact_via_context`), cut at 12,000 characters with a line saying so
-  (`CUT_NOTE`), and only while the Bot's messaging and channel
-  governance still allow it, asked again at each post (`bot_permitted`). The
+  (`CUT_NOTE`), and only while, asked again at each post, the first and every
+  retry: the tables as they read now still deliver that sender's message in that
+  conversation to that Bot through that bot (`boot.still_admits`, so a save that
+  took any of them off the entry drops the answer), the channels policy and its
+  conversation posture still permit it, the Bot's messaging and channel
+  governance still allow it (`bot_permitted`), and no operator
+  `hooks.confirm_tools` pattern names the Bot's `reply_in_thread` under any name
+  its chat knows the server by (`read_only_turn.reply_confirmed`; nobody is there
+  to confirm a gateway post, so it is refused; no hooks config read refuses). The
   answer sees only the message and is not written
   to the Bot's chat. Another chat app's entry has no people record and keeps
   every listed sender's turn as before.
@@ -924,7 +934,15 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   opener. The card goes out
   through the bot's server (`ChannelHost.call_as_harness`: `card_post`,
   `card_update`, `card_notice`, harness-only tools on the bot's events key that ask
-  its posting grant, which `call_as_harness` asks again at each call), and a press on it (`kind` `interactive` with a card's
+  its posting grant, which `call_as_harness` asks again at each call). Each posted
+  card is also recorded by the gateway (`channel_host/card_guard.py`,
+  `<data home>/channel-host/cards.json`, by conversation and message id, kept two
+  hours and then the newest 256), and the facade every model call to a chat app's
+  server passes through refuses the model's `update_message` of one
+  (`ChannelBridge(call_refusal=...)`): a regroup moves the Python server's own
+  registry to another folder and the Rust server keeps none, so this one holds
+  across both. A registry that cannot be read refuses every edit and records
+  nothing over it. A press on it (`kind` `interactive` with a card's
   `action_id`) is taken off the queue and never delivered to the Bot: only a live
   one goes to `permission_cards.handle_bot_press`, with this entry's owner check
   (slack-gateway.md, "The same flow on a Bot's own Slack app").
@@ -1968,6 +1986,8 @@ the owner's label, a sender granted nothing kept off the chat),
 `test/test_channel_host_read_only_turn.py` (that sender's read-only session: no
 static grant, writes refused, reads run, the answer posted; who `recorded_access`
 grants),
+`test/test_channel_host_card_guard.py` (the gateway's card registry and the
+facade's refusal of a card edit),
 `test/test_bot_channels.py` (the Bots page
 catalog, the grant and the routes),
 `test/test_channel_host_shared_connection.py` (two Bots on one Slack app: each

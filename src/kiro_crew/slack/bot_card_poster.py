@@ -37,7 +37,18 @@ class BotCardPoster:
                 "blocks": json.dumps(blocks),
             },
         )
-        return str((out or {}).get("message_id") or "")
+        posted = str((out or {}).get("message_id") or "")
+        if posted:
+            # Guarded by the gateway too, so the model cannot edit it through any
+            # server this app's entries run on later (``channel_host.card_guard``).
+            # A guard not on disk fails the post: no card waits that is not guarded.
+            import asyncio
+
+            from kiro_crew.channel_host import card_guard
+
+            if not await asyncio.to_thread(card_guard.remember, channel, posted):
+                return ""
+        return posted
 
     async def update_message(
         self, channel: str, ts: str, text: str, blocks: list[dict[str, Any]]

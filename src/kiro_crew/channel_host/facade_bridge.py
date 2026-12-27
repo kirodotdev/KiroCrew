@@ -14,6 +14,9 @@ held to the same rules:
   ``list_conversations`` aside, and every request names that conversation in
   :data:`ONLY_HEADER`: the server answers only a channel whose stored ``home_of``
   is the calling Bot, and lists that channel alone.
+* With ``call_refusal`` (every facade of a chat app's server), a ``tools/call`` it
+  names a reason for is answered with that error and not sent: an edit of a
+  permissions card the gateway posted (``card_guard``), whichever server runs.
 * Every string argument of a ``tools/call`` passes
   :func:`kiro_crew.security.exfil.redact_exfiltration_urls_then_credentials`, the
   scrub the built-in channel posts get, so a credential or an exfiltration URL the
@@ -91,11 +94,13 @@ class ChannelBridge(Bridge):
         refusal: Callable[[], str | None],
         redact: Callable[[str], str],
         only_conversation: str = "",
+        call_refusal: Callable[[str, dict[str, Any]], str | None] | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
         self._opener.add_handler(_ThisUsersHandler())
         self._refusal = refusal
+        self._call_refusal = call_refusal
         self._redact = redact
         self._only = only_conversation
         if only_conversation:
@@ -123,6 +128,17 @@ class ChannelBridge(Bridge):
                 if named != self._only and not listing:
                     if "id" in msg:
                         self._fail([msg["id"]], f"may only use conversation {self._only} here")
+                    return
+            if self._call_refusal is not None:
+                name = params.get("name") if isinstance(params, dict) else None
+                arguments = params.get("arguments") if isinstance(params, dict) else None
+                why = self._call_refusal(
+                    name if isinstance(name, str) else "",
+                    arguments if isinstance(arguments, dict) else {},
+                )
+                if why is not None:
+                    if "id" in msg:
+                        self._fail([msg["id"]], f"refused: {why}")
                     return
             if isinstance(params, dict) and isinstance(params.get("arguments"), dict):
                 params["arguments"] = _scrub(params["arguments"], self._redact)

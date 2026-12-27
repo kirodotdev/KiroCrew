@@ -83,6 +83,8 @@ async def _running_host(
     """
     captured: list[Any] = []
     applied: list[tuple[str, Any]] = []
+    #: Each answer the host posted as a bot (``ChannelHost.reply_as_bot``).
+    replied: list[tuple[str, ...]] = []
     turns: list[bool] = []
     #: Each server name ``apply_config`` waited on to listen.
     listened: list[str] = []
@@ -102,6 +104,10 @@ async def _running_host(
 
         async def apply_server(self, name: str, spec: Any) -> None:
             applied.append((name, spec))
+
+        async def reply_as_bot(self, *where_and_text: str) -> bool:
+            replied.append(where_and_text)
+            return True
 
         def server(self, name: str) -> Any:
             async def listening(after: int, timeout: float) -> bool:
@@ -163,6 +169,7 @@ async def _running_host(
             exited=exited,
             denied=denied,
             listened=listened,
+            replied=replied,
             policy=policy,
             save=lambda new: saved.update(cfg=_cfg(new)),
         )
@@ -214,6 +221,93 @@ class TestApplyConfig:
             await h.deliver("slack-momo", "momo", "dashboard:chat-Momo", _message(OTHER))
             await h.deliver("slack-momo", "momo", "dashboard:chat-Momo", _message(OWNER))
             assert h.turns == [True, False, True]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("change", ["sender", "conversation", "bot"])
+    async def test_an_answer_made_before_a_save_that_drops_its_delivery_is_not_posted(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, change: str
+    ) -> None:
+        """A guest's read-only answer is being made when the owner takes the guest,
+        the conversation or the Bot off the entry: the answer is never posted, on its
+        first post or a retry."""
+        posts: list[Any] = []
+
+        async def read_only(*args: Any, **where: Any) -> bool:
+            posts.append(args[4])
+            return False
+
+        monkeypatch.setattr("kiro_crew.channel_host.read_only_turn.deliver", read_only)
+        monkeypatch.setattr(
+            "kiro_crew.channel_host.read_only_turn.reply_confirmed", lambda *a: False
+        )
+
+        async def messaging(session: str, member: str) -> bool:
+            return True
+
+        monkeypatch.setattr(boot, "bot_permitted", messaging)
+        servers = {"slack-momo": _entry([OWNER, OTHER])}
+        async with _running_host(monkeypatch, tmp_path, servers) as h:
+            # The owner granted Other nothing: answered read-only.
+            monkeypatch.setattr(
+                "kiro_crew.slack.sender_label.recorded_access",
+                lambda user_id, workspace, entry_owner="": False,
+            )
+            await h.deliver("slack-momo", "momo", "dashboard:chat-Momo", _message(OTHER))
+            (post,) = posts
+            assert await post("before") is True
+            if change == "sender":
+                h.save({"slack-momo": _entry([OWNER])})
+                await boot.apply_config()
+            elif change == "conversation":
+                # The conversation policy refuses it now.
+                h.policy["conversation"] = lambda member, conv: False
+            else:
+                h.save({"slack-momo": _entry([OWNER, OTHER], bot="Scout")})
+                await boot.apply_config()
+            assert await post("after") is False
+        assert [text for *_, text in h.replied] == ["before"]
+
+    @pytest.mark.asyncio
+    async def test_an_answer_is_not_posted_while_the_owner_confirms_the_reply_tool(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """A ``hooks.confirm_tools`` pattern on the Bot's reply tool: nobody is there
+        to confirm the gateway's post, so it is refused."""
+        from kiro_crew.channel_host import read_only_turn
+        from kiro_crew.hooks import HookManager, HooksConfig
+
+        posts: list[Any] = []
+
+        async def read_only(*args: Any, **where: Any) -> bool:
+            posts.append(args[4])
+            return False
+
+        async def messaging(session: str, member: str) -> bool:
+            return True
+
+        monkeypatch.setattr("kiro_crew.channel_host.read_only_turn.deliver", read_only)
+        monkeypatch.setattr(boot, "bot_permitted", messaging)
+        servers = {"slack-momo": _entry([OWNER, OTHER])}
+        async with _running_host(monkeypatch, tmp_path, servers) as h:
+            # The owner granted Other nothing: answered read-only.
+            monkeypatch.setattr(
+                "kiro_crew.slack.sender_label.recorded_access",
+                lambda user_id, workspace, entry_owner="": False,
+            )
+            await h.deliver("slack-momo", "momo", "dashboard:chat-Momo", _message(OTHER))
+            (post,) = posts
+            # No hooks config read: fails closed.
+            assert await post("unknown") is False
+            for patterns, posted in (([], True), (["@slack/reply_in_thread"], False)):
+                state = SimpleNamespace(
+                    context_builder=SimpleNamespace(
+                        hooks=HookManager(HooksConfig(confirm_tools=patterns))
+                    )
+                )
+                assert read_only_turn.reply_confirmed(
+                    state, "Momo", "slack-momo", "momo", "slack"
+                ) is (not posted)
+        assert h.replied == []
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("unread", ["_base_unreadable", "_overlay_unreadable"])

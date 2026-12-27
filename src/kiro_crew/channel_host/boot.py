@@ -693,6 +693,25 @@ async def _start_channel_host(
             and user_id in listed.get((server, bot), frozenset())
         )
 
+    def still_admits(
+        server: str, bot: str, session_key: str, member: str, conversation: str, sender: str
+    ) -> bool:
+        """Whether the tables as they read now still deliver *sender*'s message in
+        *conversation* to *session_key* through *bot* of *server*.
+
+        For an answer made earlier and posted now: an apply that removed the
+        sender, the conversation or the Bot from the entry, or gave the entry to
+        another chat, rebuilt the tables (:func:`index`), so the answer is dropped.
+        """
+        spec = bots.get((server, bot))
+        return (
+            spec is not None
+            and spec.session == session_key
+            and members.get(server) == member
+            and sender in listed.get((server, bot), frozenset())
+            and takes(server, bot, conversation)
+        )
+
     def granted_more(member: str, event: dict[str, Any], workspace: str, entry_owner: str) -> bool:
         """Whether a listed sender who is not the owner may have their turn in the Bot's chat.
 
@@ -815,11 +834,42 @@ async def _start_channel_host(
             reply_thread = str(data.get("thread_id") or data.get("message_id") or "")
 
             policy_member = member
+            sender = str(data.get("user_id") or "")
+            crew_bot = spec.crew_bot
 
             async def post(reply: str) -> bool:
-                # Asked again at each post: messaging revoked while the answer was
-                # made refuses it here, as the core send_message tool would.
+                # Asked again at each post, the first and every retry: a binding that
+                # does not admit this delivery now (the sender, the conversation or the
+                # Bot taken off this entry, the policy changed) posts nothing, and
+                # neither does messaging revoked while the answer was made, as the
+                # core send_message tool would refuse.
+                if not still_admits(server, bot, session_key, policy_member, conversation, sender):
+                    logger.info(
+                        "channel host: %s/%s binding changed; answer not posted", server, bot
+                    )
+                    return False
+                if not await asyncio.to_thread(
+                    permitted, policy_member
+                ) or not await conversation_ok(policy_member, conversation):
+                    return False
                 if not await bot_permitted(session_key, policy_member):
+                    return False
+                # The owner's confirm rule on the Bot's reply tool: nobody is there to
+                # confirm a gateway post, so it is refused.
+                if await asyncio.to_thread(
+                    read_only_turn.reply_confirmed,
+                    orch.dashboard_state,
+                    crew_bot,
+                    server,
+                    bot,
+                    policy_member,
+                ):
+                    logger.info(
+                        "channel host: %s/%s reply tool needs the owner's confirmation; "
+                        "answer not posted",
+                        server,
+                        bot,
+                    )
                     return False
                 return await host.reply_as_bot(server, bot, conversation, reply_thread, reply)
 
@@ -831,6 +881,7 @@ async def _start_channel_host(
                 post,
                 server=server,
                 bot=bot,
+                person=trusted and person,
             )
             if answered:
                 # A person wrote in the thread: the run of bot posts starts again.

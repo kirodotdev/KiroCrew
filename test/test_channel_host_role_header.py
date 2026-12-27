@@ -542,6 +542,7 @@ async def test_a_read_only_answer_is_posted_only_while_messaging_is_allowed(
         governance, "_vet_messaging_governance", lambda *a: None if messaging else "denied"
     )
     monkeypatch.setattr(governance, "_vet_channel_governance", lambda *a: None)
+    monkeypatch.setattr("kiro_crew.channel_host.read_only_turn.reply_confirmed", lambda *a: False)
     async with _host(monkeypatch, tmp_path) as (send, sent):
         monkeypatch.setattr("kiro_crew.channel_host.read_only_turn.deliver", read_only)
         assert await send(_message(SAM)) == DROPPED

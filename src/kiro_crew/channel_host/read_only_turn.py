@@ -82,19 +82,29 @@ def _bot_backend(cfg: Any, session_key: str) -> str:
 
 
 async def _plan(
-    cfg: Any, slot_agent: str, project: str | None, backend: str | None = None
-) -> tuple[str | None, Any, dict]:
-    """The agent, approval policy and session options of a read-only session.
+    cfg: Any,
+    slot_agent: str,
+    project: str | None,
+    backend: str | None = None,
+    *,
+    agent_kind: str = "",
+) -> tuple[str | None, Any, dict, str | None]:
+    """The agent, approval policy, session options and resolved kiro agent of a
+    read-only session.
 
     *backend* is the Bot chat's own harness (:func:`_bot_backend`); the configured
-    default when not given.
+    default when not given. *agent_kind* is the Bot chat's own selection kind
+    (``slot.agent_kind``), so a template sharing a crewmate's name resolves as the
+    chat does. A Bot the agent snapshot does not hold is looked up once more after
+    a rescan, as a reply thread's is: the snapshot may lack a spec written after it
+    warmed.
 
     The confinement a reply thread on a Bot's chat runs under
     (``dashboard.chat_threads.read_only_plan``, the one map of harness to read-only
     shape). A harness with none is refused (``LookupError``): it may run a native
     tool without a permission request, which no policy here can stop.
     """
-    from kiro_crew.config.loader import resolve_agent_bindings
+    from kiro_crew.config.loader import rescan_before_refusal, resolve_agent_bindings
     from kiro_crew.dashboard.chat_threads import read_only_plan
     from kiro_crew.llm_helpers import ToolApprovalPolicy
 
@@ -105,32 +115,43 @@ async def _plan(
         # cannot cross a thread's future, so it is named here instead.
         try:
             return resolve_agent_bindings(
-                cfg, slot_agent or None, project, validate_memory_files=False
+                cfg,
+                slot_agent or None,
+                project,
+                validate_memory_files=False,
+                selection_kind=agent_kind,
             )
         except StopIteration as exc:
             raise LookupError(f"Bot {slot_agent!r} does not resolve") from exc
 
     bindings = await asyncio.to_thread(resolve)
+    if slot_agent and not bindings.requested_resolved and await rescan_before_refusal():
+        bindings = await asyncio.to_thread(resolve)
     if slot_agent and not bindings.requested_resolved:
         # The Bot does not resolve: never answer as the default agent.
         raise LookupError(f"Bot {slot_agent!r} does not resolve")
-    plan = await read_only_plan(backend, bindings.kiro_agent or slot_agent or None, project)
+    kiro_agent = bindings.kiro_agent or slot_agent or None
+    plan = await read_only_plan(backend, kiro_agent, project)
     if plan is None:
         raise LookupError(f"harness {backend!r} has no read-only session")
-    return plan.agent, ToolApprovalPolicy.READ_ONLY, dict(plan.options)
+    return plan.agent, ToolApprovalPolicy.READ_ONLY, dict(plan.options), kiro_agent
 
 
-async def answer(state: "DashboardState", slot: Any, text: str) -> str:
+async def answer(state: "DashboardState", slot: Any, text: str, *, person: bool = False) -> str:
     """The read-only session's answer to *text*, for the Bot whose chat is *slot*.
 
+    *person* says the host proved a person wrote *text* live: the session then
+    starts at a person's priority, never behind queued automation. The billed turn
+    is written to usage once the stream ends, as a reply thread's is.
     Raises when the session cannot run; never posts.
     """
     from kiro_crew.channel_spec_hooks import SessionSpecGate
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.dashboard.chat_threads import thread_session_key
+    from kiro_crew.dashboard.side_turn_usage import persist_side_turn_usage
     from kiro_crew.llm_helpers import stream_and_collect
     from kiro_crew.platform.context import redact_via_context
-    from kiro_crew.start_priority import StartPriority
+    from kiro_crew.start_priority import person_priority
 
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     project: Optional[str] = slot.project or None
@@ -140,7 +161,9 @@ async def answer(state: "DashboardState", slot: Any, text: str) -> str:
     # The Bot chat's own harness, so a Bot pinned to one with a read-only shape is
     # answered on it whatever the gateway's default.
     backend = _bot_backend(cfg, effective_session_key(slot))
-    agent, policy, options = await _plan(cfg, slot_agent, project, backend)
+    agent, policy, options, kiro_agent = await _plan(
+        cfg, slot_agent, project, backend, agent_kind=str(getattr(slot, "agent_kind", "") or "")
+    )
     options["backend_override"] = backend
     if slot.is_restricted:
         options["include_memory"] = False
@@ -151,10 +174,11 @@ async def answer(state: "DashboardState", slot: Any, text: str) -> str:
         session_key,
         agent=agent,
         cwd=project,
-        start_priority=StartPriority.BACKGROUND,
+        start_priority=person_priority(person),
         **options,
     )
     try:
+        t0 = time.monotonic()
         raw = await stream_and_collect(
             provider,
             GUEST_NOTE + text,
@@ -165,6 +189,7 @@ async def answer(state: "DashboardState", slot: Any, text: str) -> str:
             app=getattr(slot, "_app", "") or "",
             spec_hooks=SessionSpecGate(provider, session_key),
         )
+        await persist_side_turn_usage(provider, session_key, slot, kiro_agent, t0)
     finally:
         try:
             state.sessions.release(session_key)
@@ -178,12 +203,48 @@ async def answer(state: "DashboardState", slot: Any, text: str) -> str:
     return reply
 
 
+#: The server tool the gateway posts an answer with, as the Bot's model would.
+REPLY_TOOL = "reply_in_thread"
+
+
+def reply_confirmed(state: Any, crew_bot: str, server: str, bot: str, member: str) -> bool:
+    """Whether an operator ``hooks.confirm_tools`` pattern names the Bot's reply tool.
+
+    The answer is posted by the gateway, not by a tool call, so no PreToolUse gate
+    sees it. The owner's confirm rule still holds: a pattern that would ask before
+    the Bot's own ``reply_in_thread`` on this server refuses the post, as nobody is
+    there to confirm it. Every name the Bot's chat may know the server by is asked
+    (its alias in the Bot's grants, the entry's chat app, the server's name); an
+    extra name can only refuse more. Fails closed (``_operator_confirms_call``).
+    """
+    from types import SimpleNamespace
+
+    from kiro_crew.channel_host.bot_grant import granted_servers
+    from kiro_crew.dashboard.chat_turn.tool_approval import _operator_confirms_call
+
+    aliases = {member, server}
+    for alias, entry in granted_servers(crew_bot).items() if crew_bot else ():
+        args = list(entry.get("args") or ())
+        if ["--server", server, "--bot", bot] == args[-4:]:
+            aliases.add(alias)
+    for alias in sorted(a for a in aliases if a):
+        event = SimpleNamespace(
+            mcp_server_name=alias, tool_name=REPLY_TOOL, title=REPLY_TOOL, is_shell=False
+        )
+        if _operator_confirms_call(state, event):
+            return True
+    return False
+
+
 class _HeldAfterAdmission(Exception):
     """The Bot was held by the time admission let the answer start: nothing ran."""
 
 
 async def _make(
-    get_state: Callable[[], Optional["DashboardState"]], session_key: str, text: str
+    get_state: Callable[[], Optional["DashboardState"]],
+    session_key: str,
+    text: str,
+    person: bool = False,
 ) -> str:
     """The answer to post: the session's text, or :data:`FAILED_TEXT` when it failed.
 
@@ -206,7 +267,7 @@ async def _make(
             held = None if now is None else await _resolve_slot(now, session_key)
             if held is None or held.running or _held(held):
                 raise _HeldAfterAdmission(session_key)
-            return await answer(state, held, text)
+            return await answer(state, held, text, person=person)
 
         reply = await run_admitted_or_raise(admitted(), session_key=slot.key, text=text)
         return reply or FAILED_TEXT
@@ -317,11 +378,15 @@ async def deliver(
     *,
     server: str,
     bot: str,
+    person: bool = False,
 ) -> bool:
     """Answer *text* read-only for the Bot of *session_key*; True once it is posted.
 
     *server* and *bot* name the Slack entry and its bot that received the message:
-    each entry posts its own answer and takes only its own.
+    each entry posts its own answer and takes only its own. *person* is the host's
+    proof that a person wrote it live (:func:`answer`). *post* asks again, at each
+    post, whether the binding still admits the message: a sender or conversation
+    removed while the answer was made posts nothing.
 
     The message is taken only after its answer (or the failure line) is posted, so a
     gateway stop mid-answer leaves it for the shim to deliver again. Until then each
@@ -382,7 +447,7 @@ async def deliver(
 
         try:
             try:
-                reply = await _make(get_state, session_key, text)
+                reply = await _make(get_state, session_key, text, person)
             except (TurnRefused, _HeldAfterAdmission):
                 # Over the Crew's limit, or the Bot held meanwhile: nothing ran, and
                 # a later try answers it.
