@@ -341,6 +341,10 @@ const RECOVERED_KEY = {
   transient_throttle_give_up: 'pages.chat.transientNotice.throttle_restored',
   turn_interrupted_restart: 'pages.chat.gatewayNotice.turn_interrupted_restart_recovered',
   turn_interrupted_close: 'pages.chat.gatewayNotice.turn_interrupted_close_recovered',
+  session_busy_give_up: 'pages.chat.gatewayNotice.session_busy_recovered',
+  turn_stalled_give_up: 'pages.chat.gatewayNotice.turn_stalled_recovered',
+  tool_stalled_give_up: 'pages.chat.gatewayNotice.tool_stalled_recovered',
+  tools_not_ready: 'pages.chat.gatewayNotice.tools_not_ready_recovered',
 } as const satisfies Partial<Record<GatewayNoticeToken, string>>
 
 /**
