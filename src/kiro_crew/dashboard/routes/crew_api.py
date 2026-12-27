@@ -10,7 +10,9 @@ a Bot's goals and their writes (``crew_api_owner_goals``), the list of change ca
 The grant-request and grant routes have
 no twin: they are the owner's side of local authorization (``crew_api_grant_requests``). Nor
 have the approval routes: they name a tool approval by an ``apr_`` id the dashboard's
-own routes do not have (``crew_api_approvals``). Nor has a change card's decision: it runs
+own routes do not have (``crew_api_approvals``). Nor have the question routes: they name
+a question card or an MCP server's form or link by a ``que_`` id (``crew_api_questions``).
+Nor has a change card's decision: it runs
 the card's plan through the routes the plan names (``crew_api_owner_cards``).
 
 ``test/fixtures/crew_api_owner_openapi.json`` describes every Owner route registered
@@ -101,6 +103,7 @@ from kiro_crew.dashboard import (
     crew_api_grant_requests,
     crew_api_idempotency,
     crew_api_owner_artifacts,
+    crew_api_questions,
     handlers,
 )
 from kiro_crew.dashboard.crew_api_artifact_changes import (
@@ -256,6 +259,13 @@ def register(app: web.Application) -> None:
     app.router.add_post(
         "/v1/crew/owner/approvals/{approval_id}/decision",
         owner_route(crew_api_approvals.decide_approval, "crew_api.approvals.decide"),
+    )
+    app.router.add_get("/v1/crew/owner/questions", crew_api_questions.api_list_questions)
+    app.router.add_get(
+        "/v1/crew/owner/questions/{question_id}", crew_api_questions.api_read_question
+    )
+    app.router.add_post(
+        "/v1/crew/owner/questions/{question_id}/answer", crew_api_questions.api_answer_question
     )
     # Twins of GET /api/artifacts, GET /api/artifacts/{slug}/versions and
     # GET /api/artifacts/{slug}/comments, for the machine owner alone
