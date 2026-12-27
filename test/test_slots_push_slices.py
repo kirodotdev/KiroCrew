@@ -184,13 +184,15 @@ async def test_one_pass_at_a_time_and_pushes_during_it_give_one_trailing_pass(
 
 
 async def _frames_of_one_pass(monkeypatch, state, sliced: bool) -> list[tuple[str, dict]]:
+    """The list frames one pass sent. A ``refresh`` an earlier message owes goes out on a
+    timer of its own, so it can land inside a sliced pass and is no part of it."""
     sent = _sent(monkeypatch, state)
     state._slots_last_pass_secs = 1.0 if sliced else 0.0
     state._slots_broadcast_last = -1e9
     state.push_slots_update()
     if sliced:
         await _settle(state)
-    return list(sent)
+    return [(name, m) for name, m in sent if m.get("type") in ("slots", "slots_diff")]
 
 
 @pytest.mark.asyncio
