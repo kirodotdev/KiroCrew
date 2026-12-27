@@ -88,25 +88,12 @@ def load_history(session_id: str) -> list[dict]:
 
 
 def result_path(session_id: str, agent_id: str) -> Path:
-    """Path to a sub-agent result file. Creates nothing.
-
-    Reads (the dashboard's result and stream routes) and the cleanup unlink go
-    through here, so it must not make the session folder: a read named by the
-    caller would otherwise leave a folder under ``sessions/``. The two
-    writers below create the folder themselves.
-    """
-    d = config_dir() / _SESSIONS_DIR / _validate_id(session_id, "session_id")
-    # A name that exists but is no folder (a transcript file, say) cannot hold a
-    # result. Refuse it here, before a caller starts a response, so the stream
-    # route fails before it answers; a missing folder stays valid.
-    if d.exists() and not d.is_dir():
-        raise NotADirectoryError(f"session workspace is not a directory: {d.name}")
-    return d / f"agent-{_validate_id(agent_id, 'agent_id')}.md"
+    """Path to a sub-agent result file."""
+    return workspace_dir(session_id) / f"agent-{_validate_id(agent_id, 'agent_id')}.md"
 
 
 def write_result(session_id: str, agent_id: str, content: str) -> Path:
     """Write sub-agent result to agent-{id}.md. Returns path."""
-    workspace_dir(session_id)
     p = result_path(session_id, agent_id)
     write_text_owner_only(p, content)
     return p
@@ -114,7 +101,6 @@ def write_result(session_id: str, agent_id: str, content: str) -> Path:
 
 def append_result(session_id: str, agent_id: str, chunk: str) -> Path:
     """Append a chunk to a sub-agent result file (streaming). Returns path."""
-    workspace_dir(session_id)
     p = result_path(session_id, agent_id)
     with open(p, "a", encoding="utf-8", opener=owner_only_opener) as f:
         f.write(chunk)
