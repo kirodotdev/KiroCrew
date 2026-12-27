@@ -32,6 +32,7 @@ from typing import Any, Callable, Iterator
 import pytest
 from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture is requested by name
     _APP,
+    _name_no_window,
     _req,
     _stage_window,
     fakes_fixture,
@@ -39,7 +40,7 @@ from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture i
 from mcp_computer_helpers import home_fixture  # noqa: F401
 from mcp_computer_helpers import keystone_fixture  # noqa: F401
 from mcp_computer_helpers import _SESSION, _dispatch, _enable
-from test_computer_use_ffi import _H_ELEMENT, _FakeFn, _Fakes
+from test_computer_use_ffi import _H_ELEMENT, _TID_ELEMENT, _FakeFn, _Fakes
 from test_computer_use_macos_read_timeout import _stall
 
 from kiro_crew.computer_use import backend as cu_backend
@@ -339,6 +340,7 @@ class TestAWindowTheLookupCannotRead:
         snap = snapshot_macos.build_snapshot(_APP, _req())
         rec = next(r for r in snap.elements if r.title == "b5")
         fakes.ax.attrs[(_H_ELEMENT, "AXWindows")] = fakes.new_array([])
+        _name_no_window(fakes)
         monkeypatch.setattr(macos_ffi, "session_screen_locked", lambda: True)
 
         result = _VERBS["click"](macos_driver.MacOSBackend(), rec)
@@ -347,6 +349,27 @@ class TestAWindowTheLookupCannotRead:
         assert lookup_drift.fact_of(result) is None
         assert session_macos.SCREEN_LOCKED_TEXT in result.text
         assert "Electron" not in result.text
+        assert _acted(fakes, handles) == []
+
+    @pytest.mark.parametrize("verb", sorted(_VERBS))
+    def test_a_locked_screen_is_named_when_the_app_lists_only_itself(
+        self, verb: str, fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+    ):
+        """What a locked Mac was measured to answer: the lock is named, not a restart."""
+        handles = _stage(fakes)
+        snap = snapshot_macos.build_snapshot(_APP, _req())
+        rec = next(r for r in snap.elements if r.title == "b5")
+        itself = fakes.heap.new(_TID_ELEMENT, None, origin=_H_ELEMENT)
+        fakes.ax.attrs[(_H_ELEMENT, "AXWindows")] = fakes.new_array([itself])
+        _name_no_window(fakes)
+        monkeypatch.setattr(macos_ffi, "session_screen_locked", lambda: True)
+
+        result = _VERBS[verb](macos_driver.MacOSBackend(), rec)
+
+        assert result.ok is False
+        assert lookup_drift.fact_of(result) is None
+        assert session_macos.SCREEN_LOCKED_TEXT in result.text
+        assert "malformed" not in result.text
         assert _acted(fakes, handles) == []
 
     def test_an_app_that_stops_answering_refuses_as_not_responding(

@@ -93,8 +93,8 @@ Two layers, each acting at its own speed.
   gateway, a session host process, an MCP server, or anything outside Crew's
   session trees. Each stop writes one log line, one notice in the owning chat,
   and, when that chat is a bound worker, one `report` event on its work item,
-  which wakes the conductor. Linux only in the first PR; macOS and Windows log
-  and notify but do not stop.
+  which wakes the conductor. A tree is stopped on Linux only: macOS logs and
+  notifies, and Windows stops one background job instead (§4.6).
 - **Slow layer, in the conductor.** The conductor reads `resource_status` at
   the start of every patrol turn. `resource_status` gains a block with each of
   its own workers' memory and the free space of the volumes they use. The
@@ -536,11 +536,40 @@ runs out, the kernel kills a biased session host or tool → the gateway (score
 | Linux, no cgroup (v1 or no delegation) | nothing acts until the kernel OOM killer, which may never fire before thrash | the guard stops the heaviest test tree at critical / PSI stall; #22683 stays below it |
 | Linux, a container whose memory cgroup is out of view (its limit sits on an ancestor above the cgroup mount) | nothing acts until the kernel OOM-kills inside the container's limit; posture reads the host's free memory, so it stays `ample` | an `ample` host reading reports posture `unknown` while `tight` and `critical` stay visible; the report names the unreadable container limit; the guard stops the heaviest test tree when the visible cgroup's `memory.pressure` stalls 10% of the time between two samples (§4.1 point 2, `psi-cgroup`) |
 | macOS | toasts only; no `/proc`, no `oom_score_adj` | the guard picks a victim the same way (RSS via libproc, `_get_rss_mb` in `runtime_process_tree.py`) and writes the log line and chat notice saying it could not stop the tree on this host; **no stop, no ledger event**. Reason: `terminate_pids_pinned` signals nothing off Linux, and a pid-only kill there has a reuse window |
-| Windows | toasts only | same as macOS: log line and chat notice, no stop |
+| Windows | toasts only | no tool tree is read or stopped; at `critical` one KAS background job is stopped through the engine's own cancel, the one that holds the most memory (below) |
 
-Linux-first is deliberate: it is the host that died. macOS and Windows stops
-need a pinned tree kill there (`kill_process_tree_pinned` exists for Windows,
-`platform_compat_kill.py`, with hard termination only) and are a later PR.
+Linux-first is deliberate: it is the host that died. A stop of a tool tree on macOS and
+Windows needs a pinned tree kill there (`kill_process_tree_pinned` exists for Windows,
+`platform_compat_kill.py`, with hard termination only) and is a later PR.
+
+**A background job goes before the engine.** One engine runs a chat's background jobs,
+so losing the engine loses every one of them (`dashboard/background_job_relief.py`).
+
+- **Linux.** Inside the engine's scope the kernel kills the biggest process. Many small
+  jobs leave the engine as the biggest: 40 jobs of 200 MB on an 8 GB host lost the engine
+  and all 40. Each job's processes therefore get `oom_score_adj` 1000 when the job first
+  runs (`prefer_for_oom`), as `tool` spawns do. The engine and its MCP servers keep
+  theirs. The same 40 jobs then lost 7 and kept the engine.
+- **Windows.** Nothing is killed: allocations fail, in whichever process asks next. At
+  `critical` the pass hands over to `job_relief`, which stops the measured job that holds
+  the most memory among those its stop can reach (a chat slot's or a run's), then waits
+  `RELIEF_GAP_SECS` (10 s) before another. It stops none while the measured jobs, reachable
+  or not, together hold less than `TREE_FLOOR_MB`. The chat gets a notice, and
+  the job records `memory_watchdog`. The dashboard draws that notice in the reader's
+  language from its token (`background_job_memory_stopped`); the English is for channels
+  and transcripts. A job is a direct child of the engine with all below
+  it. Its size is the larger of working set and commit charge
+  (`windows_held_bytes_for_pid`), because Windows pages working sets out exactly when
+  memory is short: 26 jobs that had committed 13.2 GB read as 5.5 GB.
+- **macOS.** Neither: there is no `oom_score_adj`, and a job is not measured there.
+
+KAS gives no pid for a job, so a job is matched to its processes by start time
+(`job_sizes`). A job KAS moved to the background after 60 s names the moment of the move,
+so its process may have started 60 s earlier. The engine of a job's session is the
+runtime pid the guard itself reads for the live sessions and for the runtimes no session
+entry holds, such as a sub-agent's companion runtime
+(`session_memory_guard_hold.session_engines`). A cron run's or a sub-agent's session is
+found by the engine it runs on.
 
 ### 4.7 The loop watchdog through a host memory stall
 
@@ -560,8 +589,8 @@ daemon thread makes the budget's exit itself, net of the time it could not run
 - A pause the PSI did not read before it began still ends a gateway on a
   desktop budget on resume.
 - Off for a gateway the desktop app hosts (`KIROCREW_DESKTOP_GATEWAY`): its
-  liveness probe ends a silent gateway about a minute in regardless, so a later
-  alarm there only loses the stack dump.
+  liveness probe waits for about five minutes at most, and for about one where it
+  cannot read the deadline, so a later alarm there can lose the stack dump.
 
 The stall reading is PSI `full avg10` at or over 10, or free memory under the
 notifier's tight line (the guard's posture, tight or critical), so a host that
@@ -854,8 +883,9 @@ PR A:
     bound worker exactly one `report` event with `status: question`, no
     reason, and the item's prior `artifacts`, `pr` and `discussion` unchanged;
     an unbound session gets no ledger write; the conductor's report wake fires.
-11. One test per platform arm: Linux stops; macOS and Windows write the log and
-    notice and stop nothing and write no ledger event.
+11. One test per platform arm: Linux stops; macOS writes the log and notice, stops
+    nothing and writes no ledger event; Windows stops one background job, or logs once
+    that nothing was stopped.
 
 PR B:
 
@@ -921,7 +951,7 @@ The fall watch, kernel kills and the watchdog hold (§2.3):
 - CPU or load average, CI queue depth, network.
 - Creating cgroups on v1 hosts, installing `systemd-oomd` or `earlyoom`
   (doctor already advises).
-- Stopping on macOS and Windows (a later PR, §4.6).
+- Stopping a tool tree on macOS and Windows (a later PR, §4.6).
 - Per-child disk usage by walking trees (§5.3).
 - Any change to the idle RSS recycle, the spawn-floor admission decision, or the `create` 409.
 - A `host_pressure` record or any ledger record of host state.

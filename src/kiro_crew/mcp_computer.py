@@ -275,9 +275,9 @@ def _list_tools() -> list[dict[str, Any]]:
     Fail-CLOSED (hidden) on any error reading the keystone: an unreadable primary
     enable means "not proven on".
 
-    For the same reason ``computer_list_windows`` is listed only where the driver
-    lists windows (``backend.driver_lists_windows``); the dispatcher still refuses a
-    call that reaches a driver without it.
+    ``computer_list_windows`` is listed only where the driver lists windows
+    (``backend.driver_lists_windows``), so that no session is offered a tool that would
+    always refuse; the dispatcher still refuses a call that reaches a driver without it.
     """
     try:
         if not enable_state.is_enabled():
@@ -358,11 +358,10 @@ def _tool_definitions() -> list[dict[str, Any]]:
         {
             "name": TOOL_LIST_WINDOWS,
             "description": (
-                "List one application's on-screen windows, with each window's "
-                "window_id, title and screen rect. The list runs front to back on "
-                "macOS, on Windows and on an X11 desktop; on a Wayland desktop its "
-                "order is not the stacking order and no rect is given. Windows the "
-                "target policy blocks are left out. Use it when the "
+                "List one application's on-screen windows, front to back, with "
+                "each window's window_id, title and screen rect. Windows the "
+                "target policy blocks, and windows whose title could not be "
+                "read, are left out. Use it when the "
                 f"window {TOOL_GET_STATE} walked is not the one you want, to see "
                 "what else the app has open and where. The window_id only "
                 "identifies a window in this listing: no tool accepts it as an "

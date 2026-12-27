@@ -495,8 +495,8 @@ ones.
   person's own chats on that crew.
 - **The conductor's Trust reaches its worker.** A local child of a Trust chat
   works without asking; a remote worker does the same. When the conductor slot
-  is in Trust (a Trust a person set on it, `trust_carries`; a Crew Mode card
-  trust does not carry) or a YOLO grant reaches it at create time, the bound
+  is in Trust (`trust_carries`: a Crew Mode card trust carries as the picker's
+  does) or a YOLO grant reaches it at create time, the bound
   create's `work_item` carries `trust: true`. A Normal or Reads conductor sends
   nothing, and the worker runs under the peer's approval mode as before; its
   prompts show in the local crew window and are answered there

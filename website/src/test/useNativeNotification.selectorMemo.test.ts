@@ -27,6 +27,13 @@ describe('selectAnnouncingNotes', () => {
     expect(selectAnnouncingNotes(stateOf(items))).toEqual([keep1, keep2])
   })
 
+  it('leaves out a note the gateway held, whatever the setting says now', () => {
+    const held = note('1', { inbox: 'held' })
+    const unstamped = note('2')
+    const waiting = note('3', { inbox: 'waiting' })
+    expect(selectAnnouncingNotes(stateOf([held, unstamped, waiting]))).toEqual([unstamped, waiting])
+  })
+
   it('does not re-run the filter while the notes slice is unchanged', () => {
     const items = [note('1'), note('2', { acked: true })]
     const state = stateOf(items)

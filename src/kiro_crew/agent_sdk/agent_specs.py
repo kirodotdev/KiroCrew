@@ -81,11 +81,11 @@ def expand_prompt_ref(ref: str) -> Path:
     return kas_prompt.expand_prompt_ref(ref)
 
 
-def is_unsafe_prompt_path(path: Path) -> bool:
+def is_unsafe_prompt_path(path: Path, handed: Path | None = None) -> bool:
     """Whether the RESOLVED *path* may not be inlined into a prompt (``acp.kas_prompt_paths``)."""
     from kiro_crew.acp import kas_prompt_paths
 
-    return kas_prompt_paths.is_unsafe_prompt_path(path)
+    return kas_prompt_paths.is_unsafe_prompt_path(path, handed)
 
 
 def prompt_unread_notice(agent: str, paths: list[Path]) -> str:

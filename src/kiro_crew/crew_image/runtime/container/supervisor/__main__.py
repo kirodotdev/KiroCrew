@@ -14,10 +14,14 @@ The order (``docs/system-specs/modules/cloud.md``, "Four processes, one task"):
 3. The authority files are restored to completion. This is before the backend on
    purpose: the backend flushes the slot table from its own memory, so a backend
    that starts first persists an empty one over the restored files.
-4. The backend starts and ``wait_until_ready`` returns (port answers AND the
+4. The front process starts, and then the sidecar. Both hold values the backend's
+   environment leaves out, so the backend is started only once both have cleared
+   their dumpable flag (``container.common.dumpable``): from then on a worker of this
+   uid can exist. Each waits for its go before it reads its settings.
+5. The backend starts and ``wait_until_ready`` returns (port answers AND the
    boot secret exists).
-5. The front process starts, and then the sidecar, whose first cycle copies what
-   the backend has written.
+6. The front gets its go, and then the sidecar, whose first cycle copies what the
+   backend has written.
 
 A task with no bucket configured has no durability: steps 2, 3 and the sidecar are
 all no-ops, the front says so once at startup, and the task serves turns.
@@ -42,6 +46,7 @@ import functools
 import logging
 import os
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -79,6 +84,11 @@ log = logging.getLogger("container.supervisor")
 # legitimate reason to rebuild its tree faster than this drains it.
 _TEARDOWN_SWEEP_ROUNDS: int = 8
 
+#: How long the front and the sidecar may take from their exec to clearing their dumpable
+#: flag. That is their package import, about 0.3 s on a test host; the bound is for a child
+#: that hangs before it gets there.
+_NON_DUMPABLE_WITHIN_SECS: float = 60.0
+
 
 def _env_without(*names: str) -> dict[str, str]:
     """This process's environment minus *names*: what a child is started with."""
@@ -90,12 +100,14 @@ def _start_front(settings: Settings) -> ProcessGroup:
 
     It keeps ``SMC_CONTROL_SECRET`` (``front/app.py`` checks the control header against
     it) and the task role (``front/transcript.py`` reads transcripts from the bucket),
-    and is started without the claimed incarnation only the sidecar reads.
+    and is started without the claimed incarnation only the sidecar reads. Its stdin is
+    the pipe :func:`_wait_until_non_dumpable` and :func:`_let_start` write to.
     """
     return spawn_process_group(
         "front",
         [sys.executable, "-m", "container.front"],
         env=_env_without(generation_mod.ENV_CLAIMED_INCARNATION),
+        stdin=subprocess.PIPE,
     )
 
 
@@ -117,14 +129,69 @@ def _start_sidecar(settings: Settings) -> ProcessGroup | None:
         )
         return None
     # It keeps the task role (``sidecar/store.py`` writes the bucket) and is started
-    # without ``SMC_CONTROL_SECRET``, which nothing in the sidecar reads.
-    child = spawn_process_group(
+    # without ``SMC_CONTROL_SECRET``, which nothing in the sidecar reads. Its stdin is the
+    # pipe ``_wait_until_non_dumpable`` and ``_let_start`` write to.
+    return spawn_process_group(
         "sidecar",
         [sys.executable, "-m", "container.sidecar"],
         env=_env_without(backend_mod.ENV_CONTROL_SECRET),
+        stdin=subprocess.PIPE,
     )
-    log.info("sidecar: started")
-    return child
+
+
+def _wait_until_non_dumpable(children: Sequence[ProcessGroup]) -> None:
+    """Return once each of *children* has cleared its dumpable flag.
+
+    Each child reads the first byte of its stdin right after its own ``prctl``
+    (``hold_until_started``), so this writes that byte and waits until the pipe is empty
+    again: only the child holds the read end, so an empty pipe means its ``prctl`` has run.
+    The child's ``/proc`` files are no proof: a child of this non-dumpable process keeps
+    the flag through its exec until just after the point that lets ``Popen`` return, so
+    they read as root's for a moment before they read as its own. :func:`run` starts the
+    backend only after this returns. A child that exits first, or has not read the byte
+    within :data:`_NON_DUMPABLE_WITHIN_SECS`, fails the start.
+    """
+    # Inside the function: these modules are POSIX-only, and this image runs on Linux.
+    import fcntl
+    import termios
+
+    deadline = time.monotonic() + _NON_DUMPABLE_WITHIN_SECS
+    for child in children:
+        pipe = child.leader.stdin
+        assert pipe is not None  # both starters open it
+        try:
+            pipe.write(b"\n")
+            pipe.flush()
+        except BrokenPipeError as exc:
+            raise RuntimeError(
+                f"the {child.name} exited (code {child.poll()}) before it cleared its "
+                "dumpable flag"
+            ) from exc
+        while int.from_bytes(fcntl.ioctl(pipe, termios.FIONREAD, bytes(4)), sys.byteorder):
+            if child.poll() is not None:
+                raise RuntimeError(
+                    f"the {child.name} exited (code {child.returncode()}) before it cleared "
+                    "its dumpable flag"
+                )
+            if time.monotonic() >= deadline:
+                raise RuntimeError(
+                    f"the {child.name} did not clear its dumpable flag within "
+                    f"{_NON_DUMPABLE_WITHIN_SECS:.0f}s"
+                )
+            time.sleep(0.05)
+    log.info("%s: non-dumpable, starting the backend", " and ".join(c.name for c in children))
+
+
+def _let_start(child: ProcessGroup) -> None:
+    """Send *child* the go its ``hold_until_started`` waits for: the second byte.
+
+    A child that has exited by now makes the close (its flush) raise ``BrokenPipeError``,
+    which the caller's abort path handles like any other failed start.
+    """
+    pipe = child.leader.stdin
+    assert pipe is not None  # both starters open it
+    pipe.write(b"\n")
+    pipe.close()
 
 
 def restore_authority(settings: Settings) -> bool:
@@ -472,7 +539,7 @@ def _sweep_orphans_the_backend_cannot_reap(exclude: set[int]) -> None:
 
 def _teardown(
     front: ProcessGroup | None,
-    backend: ProcessGroup,
+    backend: ProcessGroup | None,
     sidecar: ProcessGroup | None = None,
 ) -> int | None:
     """Drain the children in order: front, backend, sidecar, then sweep orphans.
@@ -492,15 +559,18 @@ def _teardown(
     elapses mid-upload. ``None`` means there was no sidecar, or that its status could not
     be read; the caller decides what each of those is worth. The front's and backend's
     statuses are not returned: they are draining on our own signal, so a non-zero status
-    there is the signal, not a fault.
+    there is the signal, not a fault. ``backend`` is ``None`` when the start failed before
+    the backend was spawned.
     """
-    known = {backend.pid}
+    known: set[int] = set()
     if front is not None:
         log.info("draining front (%.0fs)", FRONT_DRAIN_SECS)
         front.terminate(FRONT_DRAIN_SECS)
         known.add(front.pid)
-    log.info("draining backend (%.0fs)", BACKEND_DRAIN_SECS)
-    backend.terminate(BACKEND_DRAIN_SECS)
+    if backend is not None:
+        log.info("draining backend (%.0fs)", BACKEND_DRAIN_SECS)
+        backend.terminate(BACKEND_DRAIN_SECS)
+        known.add(backend.pid)
     sidecar_status: int | None = None
     if sidecar is not None:
         log.info("draining sidecar (%.0fs)", SIDECAR_DRAIN_SECS)
@@ -1016,6 +1086,16 @@ def run(settings: Settings, *, wait_for_shutdown=None) -> int:
                 # seed instead of pruning it as a dead tab -- see
                 # chat_persistence._transcripts_may_be_remote_only.
                 env[backend_mod.ENV_AUTHORITY_RESTORED] = "1"
+            # 2. The front, then the sidecar, BEFORE the backend. Both keep values the backend's
+            #    environment leaves out, and each one's `/proc/<pid>/environ` is readable by
+            #    this uid from its exec until its own `prctl`. Once the backend starts, a worker
+            #    of this uid can exist, so the backend is started only after both have cleared
+            #    the flag. Each child then holds until its go below, so it reads no settings,
+            #    binds no port and runs no cycle before the backend is ready. The sidecar starts
+            #    after the claim it adopts.
+            front = _start_front(settings)
+            sidecar = _start_sidecar(settings)
+            _wait_until_non_dumpable([child for child in (front, sidecar) if child is not None])
             backend = backend_mod.start_backend(settings, env=env)
             backend_mod.wait_until_ready(
                 settings, backend_mod.DEFAULT_READY_TIMEOUT_SECS, process=backend
@@ -1023,13 +1103,14 @@ def run(settings: Settings, *, wait_for_shutdown=None) -> int:
         except (Exception, _StartupInterrupted):
             # Restore, spawn, or readiness failed -- or a stop signal arrived mid-startup (routed
             # here as _StartupInterrupted by the signal guard below). Release the ownership claim
-            # and abort. The front was never started. The claim bumped the committed incarnation
-            # BEFORE restoration so a predecessor was fenced from that instant; a task that aborts
-            # here never commits anything, so leaving the bump raised would permanently fence a
-            # still-healthy predecessor into silent loss of every later turn. The release restores
-            # the predecessor's own committed pointer under a CAS and is a no-op if a newer
-            # successor has since claimed on top. Best-effort: a release that cannot run must not
-            # mask the original failure, which still propagates.
+            # and abort. The front and the sidecar never got their go, so neither has served a
+            # turn or run a cycle, and the teardown below drains whatever was started. The claim
+            # bumped the committed incarnation BEFORE restoration so a predecessor was fenced from
+            # that instant; a task that aborts here never commits anything, so leaving the bump
+            # raised would permanently fence a still-healthy predecessor into silent loss of every
+            # later turn. The release restores the predecessor's own committed pointer under a
+            # CAS and is a no-op if a newer successor has since claimed on top. Best-effort: a
+            # release that cannot run must not mask the original failure, which still propagates.
             log.error("startup failed before readiness; releasing ownership claim and aborting")
             if settings.backup_bucket:
                 try:
@@ -1038,39 +1119,41 @@ def run(settings: Settings, *, wait_for_shutdown=None) -> int:
                     )
                 except Exception:  # noqa: BLE001 - best-effort; the real failure must propagate
                     log.exception("ownership: release failed during abort; continuing to abort")
-            if backend is not None:
-                backend.terminate(BACKEND_DRAIN_SECS)
+            _teardown(front, backend, sidecar)
             raise
 
-        # 2. Front, then the sidecar. The sidecar is started last because its first cycle
+        # 3. The front's go, then the sidecar's. The sidecar goes last because its first cycle
         #    reads what the backend has written, and it is absent entirely when no bucket is
         #    configured: that is a crew running without durability, not a fault.
         #
-        #    The spawns run INSIDE a cleanup scope that already owns the running backend, so
-        #    a spawn that raises partway through -- a fork/PID failure between these two
-        #    statements, after the front is up -- tears down every child started so far
-        #    rather than leaking it. Without this scope a `_start_sidecar` failure returned
-        #    from `run` with the front and backend still running, orphaned under a PID 1 that
-        #    had not yet exited, and the backend's turns never drained. front and sidecar were
-        #    declared None before the first scope so `_teardown` only drains what started, and
-        #    so no interruptible statement sits between the two scopes.
+        #    The goes run INSIDE a cleanup scope that already owns every running child, so a
+        #    go that raises partway through -- a child that exited while it held, between
+        #    these two statements -- tears down every child rather than leaking it, orphaned
+        #    under a PID 1 that has not yet exited with the backend's turns never drained.
+        #    front and sidecar were declared None before the first scope so `_teardown` only
+        #    drains what started, and so no interruptible statement sits between the two
+        #    scopes.
         try:
             # The readiness boundary is INSIDE this cleanup scope (not between the scopes): a
             # stop here still routes to the release-and-teardown below rather than escaping with
             # the claim unreleased and the backend undrained.
             log.info("backend: ready on %s", settings.backend_base_url)
-            front = _start_front(settings)
+            assert front is not None  # started in the scope above, or it raised
+            _let_start(front)
             log.info("front: started")
-            sidecar = _start_sidecar(settings)
+            if sidecar is not None:
+                _let_start(sidecar)
+                log.info("sidecar: started")
         except (Exception, _StartupInterrupted):
-            # A child failed to start -- or a stop signal arrived mid-spawn (routed here as
-            # _StartupInterrupted) -- AFTER readiness, so the task is aborting without ever
-            # serving: tear down every child started so far AND release the ownership claim. The
-            # claim bumped the committed incarnation before restoration, so an abort here that did
-            # not release it would leave the bump raised and permanently fence a still-healthy
-            # predecessor into silent loss of every later turn -- the same hazard the
-            # restore/readiness abort path above guards. Best-effort and the same CAS-protected
-            # release: a release that cannot run must not mask the spawn failure, which propagates.
+            # A go failed -- a child that exited while it held -- or a stop signal arrived while
+            # the goes were sent (routed here as _StartupInterrupted), AFTER readiness, so the
+            # task is aborting without ever serving: tear down every child AND release the
+            # ownership claim. The claim bumped the committed incarnation before restoration, so
+            # an abort here that did not release it would leave the bump raised and permanently
+            # fence a still-healthy predecessor into silent loss of every later turn -- the same
+            # hazard the restore/readiness abort path above guards. Best-effort and the same
+            # CAS-protected release: a release that cannot run must not mask the failed go,
+            # which propagates.
             log.error("a child failed to start; tearing down what started and releasing ownership")
             _teardown(front, backend, sidecar)
             if settings.backup_bucket:

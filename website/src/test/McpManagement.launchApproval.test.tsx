@@ -99,8 +99,8 @@ describe('a refused launch', () => {
     expect(stop.textContent).toBe("Don't share this server")
     expect(screen.getByRole('button', { name: rowName('new_command_button') })).toBeTruthy()
     expect(screen.queryByRole('switch', { name: rowName('share_toggle') })).toBeNull()
-    // No hint: the label carries the meaning on its own.
-    expect(stop.getAttribute('aria-describedby')).toBeNull()
+    // No hint of its own: only the line on what the press does to open chats.
+    expect(stop).toHaveAccessibleDescription(M('share_restarts_chats'))
     expect(document.getElementById('mcp-stop-hint-alpha-mcp')).toBeNull()
     expect(setStub).not.toHaveBeenCalled()
   })

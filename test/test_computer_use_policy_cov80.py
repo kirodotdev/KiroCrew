@@ -28,7 +28,6 @@ from kiro_crew.computer_use import policy
 from kiro_crew.computer_use.app_identity import (
     ANCHOR_HOST_TITLE,
     ANCHOR_IMAGE_PATH,
-    REASON_DOWNLOADED_DRIVER,
     REASON_DRIVER_CANNOT_CHECK,
     REASON_UNCHECKED,
 )
@@ -429,7 +428,7 @@ class TestAllowedAppsAnchors:
         for anchor in (ANCHOR_UNSET, ANCHOR_LAUNCH_TARGET):
             assert default(PLATFORM_MACOS, anchor) is None
             assert default(PLATFORM_LINUX, anchor) is None
-            assert default(PLATFORM_WINDOWS, anchor) == REASON_DOWNLOADED_DRIVER
+            assert default(PLATFORM_WINDOWS, anchor) == REASON_DRIVER_CANNOT_CHECK
             assert default(PLATFORM_FAKE, anchor) == REASON_DRIVER_CANNOT_CHECK
             assert default(PLATFORM_UNSUPPORTED, anchor) == REASON_DRIVER_CANNOT_CHECK
             assert default("", anchor) == REASON_DRIVER_CANNOT_CHECK
@@ -440,9 +439,9 @@ class TestAllowedAppsAnchors:
     def test_a_backend_with_no_driver_refuses_with_its_own_reason(self) -> None:
         """An ``UnsupportedBackend`` refuses as every one of its verbs does.
 
-        It is what a Windows host gets when the built-in driver fails to load, so the
-        default's downloaded-driver reason would name the driver that failed as the
-        remedy. Where the default keeps the name match (macOS and Linux), so does it.
+        It is what a Windows host gets when the built-in driver fails to load, so its
+        refusal says that driver could not load. Where the default keeps the name match
+        (macOS and Linux), so does it.
         """
         for platform in (PLATFORM_WINDOWS, PLATFORM_UNSUPPORTED, PLATFORM_FAKE):
             backend = UnsupportedBackend(platform, "the driver could not be loaded")

@@ -352,9 +352,9 @@ def _actual_type_name(value: object) -> str:
 #:   never repaired to ``""``: the section builder passes it through and
 #:   ``RelaySettings.validate`` refuses it, naming the setting.
 #:
-#: * ``dashboard.feature_previews``: absent turns ``installed_app_crew_api`` on
-#:   (``FEATURE_PREVIEW_DEFAULT_ON``), so repairing a ``false`` written in place of the
-#:   map to absent would turn it ON. Preserved, the loader
+#: * ``dashboard.feature_previews``: absent turns the ``FEATURE_PREVIEW_DEFAULT_ON``
+#:   previews on, so repairing a ``false`` written in place of the map to absent would
+#:   turn them ON. Preserved, the loader
 #:   (``loader_builders._feature_previews``) reads a value that is not an object as
 #:   every default-on preview off.
 #:

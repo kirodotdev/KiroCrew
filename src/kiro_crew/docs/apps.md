@@ -2,13 +2,12 @@
 
 An **app** is a feature that ships as its own unit: it brings its own pages in the
 dashboard, and it may also bring agents, skills, MCP tools, scheduled jobs and a
-backend process. Three apps ship inside the Kiro Crew package (Auto-Improvement,
-AWS Control and Workflows), and almost all of them are **off
-until you turn them on**. The App Store is where you turn them on, and where you
-install apps that did not ship with your build.
+backend process. One app ships inside the Kiro Crew package (Workflows), and it is **off
+until you turn it on**. Every other app, such as AWS Control, comes from the App Store:
+you install it there, and turn it on and off there.
 
-If you just want to look around: **sidebar → Apps**. Everything shipped is already
-on disk, so a shipped app needs **Enable**, not Install. An app with a page of its
+If you just want to look around: **sidebar → Apps**. The shipped app is already
+on disk, so it needs **Enable**, not Install. An app with a page of its
 own takes a sidebar entry the moment it is enabled.
 
 ## The App Store
@@ -34,7 +33,9 @@ registry, or install a local directory from a path.
 Installing or updating an App Store app needs git on this machine. Without it, the
 install or update stops before it starts and leaves the app as it was: the page says
 git is missing, links to a git download for your system, and offers **Retry**. On
-Windows, Retry also finds a Git for Windows you install after the gateway started.
+Windows, Retry also finds a Git for Windows you install after the gateway started, for
+all users or only for you, in its default folder. One installed in another folder is
+found after you restart Kiro Crew.
 
 Library's header has a **Discover apps** button that opens Discover. To take the
 Discover row off the left rail, turn off **Show Discover in the sidebar** in
@@ -68,23 +69,11 @@ three, and change the setting.
 
 Each line below is drawn from the app's own manifest description.
 
-### Build and ship software
-
-| App | What it does |
-|---|---|
-| **Auto-Improvement** (`auto-improvement`) | Measures a GitHub repository before it changes it, then runs keep-or-revert improvement cycles against that metric. |
-
 ### Run work on its own
 
 | App | What it does |
 |---|---|
 | **Workflows** (`workflows`) | Author, run and watch multi-phase agent runs written from a plain-language goal. See [workflows.md](workflows.md). |
-
-### Your cloud
-
-| App | What it does |
-|---|---|
-| **AWS Control** (`aws-control`) | Your cloud accounts in plain language, plus an S3-backed cloud drive with time-boxed share links. |
 
 No app that ships in the package needs the Kiro Crew **desktop app**. Workflows is
 deliberately hidden from Discover and Library while disabled; reach it through the
@@ -92,7 +81,7 @@ features that use it, or enable it from the CLI.
 
 ## Where an app's pages live
 
-A shipped app's page is at the route its manifest declares — AWS Control's is `/aws-control` —
+A shipped app's page is at the route its manifest declares — Workflows' is `/workflows` —
 and an app you installed yourself is hosted at `/apps/:name`. Either way the sidebar
 entry is created for you; you do not need to know the route.
 
@@ -101,16 +90,22 @@ entry is created for you; you do not need to know the route.
 Enabling an app can add to your **agent picker** and your skill list, because an app
 may ship its own. Registration happens on enable and is undone on disable.
 
-- **Agents.** Auto-Improvement ships four. They are
-  registered under the app's own namespace, so two apps can ship an agent with the
-  same name without colliding.
-- **Skills.** Auto-Improvement adds its own. They behave exactly
-  like the skills in [skills.md](skills.md).
-- **MCP tools.** Auto-Improvement runs its own MCP server, and its tools are merged
-  into the agents that are allowed them.
+An app's agents are registered under the app's own namespace, so two apps can ship an
+agent with the same name without colliding. Its skills behave exactly like the skills in
+[skills.md](skills.md). If it runs its own MCP server, that server's tools are merged into
+the agents that are allowed them.
 
-An app can also declare command-line tools it wants on your `PATH` — `gh` or
-`glab` for Auto-Improvement. A missing one never blocks the
+- **Agent tools.** An app can give your chats tools it serves itself. An app from
+  another developer, or one installed from a folder, lists each tool only once you
+  approve it on the app's page (or on the store's install card). An update that adds
+  or changes a tool holds that tool back until you approve it again, and its other
+  tools keep working. An app that used to ship with Kiro Crew keeps its tools exactly
+  as Kiro Crew last shipped them with no approval; a tool it adds or changes later
+  waits for your approval the same way. Each approved tool has a switch on the app's
+  page.
+
+An app can also declare command-line tools it wants on your `PATH`, such as `gh` or
+`glab`. A missing one never blocks the
 install: it is reported so you can see what is unmet, and only the part of the app
 that needs it stops working.
 
@@ -146,29 +141,58 @@ Kiro Crew makes the boundary explicit rather than pretending it is not there:
   your Kiro sign-in. The app runs without it until you approve it there, while the app
   is enabled, with **Approve these Kiro operations**, **Approve these permissions**
   (when only permissions an install leaves off wait and none of them is approved yet, as
-  after an install) or **Approve new permissions**. The app's Library tile and sidebar
+  after an install), **Let its Bots skip asking** (when only that
+  waits; it asks you to confirm) or **Approve new permissions**. The page or that question names the Bots
+  the app made, and any Bot it makes later is included. That permission has no switch of
+  its own; to make its Bots ask again, stop the app's grant, which stops the chats the
+  app starts with it. **Disable**, under its name, turns the whole app off and
+  pauses its grant until you enable it again. `kirocrew grants pause <id>` keeps the
+  app on but refuses its grant until you resume it. `kirocrew grants revoke <id>` ends
+  the grant for good; the app gets a new one the next time you enable it. Calls that
+  only read may still run without asking.
+  The app's Library tile and sidebar
   row wear a **Permissions waiting for approval** mark. When an update leaves new
   permissions waiting on an enabled app, the bell gets one note naming the app; it
   opens that page and approves nothing.
 
-An agent's sandboxed shell can change an installed app's files under
-`~/.kiro/crew/apps/<name>/`, all but its `app.json` and the files and folders its
-manifest fences, and Kiro Crew runs that code later. To keep that tree read-only, set
-`agent.sandbox_readonly_paths` to `~/.kiro/crew/apps` and
-`agent.sandbox_readonly_exceptions` to each app's `~/.kiro/crew/apps/<name>/data` with
-`kirocrew config set` ([Read-only paths](configuration.md#read-only-paths)). This does
-not suit every app:
+An agent's sandboxed shell cannot change an installed app's files under
+`~/.kiro/crew/apps/<name>/`, which Kiro Crew runs later. The folder is read-only to it,
+except the app's own `data` folder. That includes `data/.kirocrew-deps`, where an app's
+Python packages are installed, so the shell can still change code the app's backend
+loads from there. Kiro Crew's own steps still write the folder: an
+install or update, a Node backend's `npm install` at start, and the app's lifecycle
+scripts (`onEnable` and the like), each for its own app only. An app's running backend
+can write only its `data` folder. An app whose manifest declares read-only folders or
+credential files, or whose data Kiro Crew hides itself (Meetings, AWS Control), is not
+sealed this way. None of this is enforced on Windows, with `agent.sandbox` `off`, or for a
+macOS spawn delegated to kiro-cli's own sandbox.
 
-- An app's own backend can then write only in its `data` folder. A Node backend cannot
-  install its packages after an install or update, and starts without them.
-- Add the `data` folder of an app you install later, or that app's backend cannot write
-  there at all.
-- An app whose manifest declares read-only folders or credential files, or whose data
-  Kiro Crew hides itself (Meetings, AWS Control), cannot have the exception: the gateway log names it, the agent's shell cannot write that app's `data`
-  folder, and the app's Python packages cannot be installed. The backend of an app that
-  declares credential files cannot write its `data` folder either.
-- None of this is enforced on Windows, with `agent.sandbox` `off`, or for a macOS spawn
-  delegated to kiro-cli's own sandbox.
+### Private package registries
+
+The steps that write an app's folder (a Node backend's `npm install` at start, the
+lifecycle scripts of an app installed from a checkout, and a pip install of a requirements
+file that has includes, constraints, local paths or direct URLs) do not read your
+user-level tool config: `~/.npmrc`, your user `pip.conf` (`~/.config/pip/pip.conf` or
+`~/.pip/pip.conf`), packages in your Python user site, or your global git config. An
+agent's sandboxed shell can write those files, and these steps run with write access to
+the app folder, so reading them would let the shell plant code there. Environment
+variables such as `NPM_CONFIG_REGISTRY` or `PIP_INDEX_URL` do not reach these steps
+either. On Windows they still read your user config.
+
+To install from a private registry, put the setting in the tool's global config, which
+these steps still read. For npm, use the npm Kiro Crew uses (nvm's first, then the one on
+your `PATH`), in a shell where `NPM_CONFIG_PREFIX` and `NPM_CONFIG_GLOBALCONFIG` (in
+either case) are unset, since these steps do not see them. Run each command below with an
+empty user config, so a `prefix` in your own `~/.npmrc` cannot send it to another file.
+`NPM_CONFIG_USERCONFIG=/dev/null npm config get globalconfig` prints the file. If the
+registry serves one scope, set it with `NPM_CONFIG_USERCONFIG=/dev/null npm config set
+@company:registry https://npm.example.com/ --location=global`; use plain `registry` only
+for an endpoint that also serves public packages. Each `npm config set` rewrites that file
+so every local account can read it, so keep auth tokens such as
+`//npm.example.com/:_authToken=...` out of it unless no other account can open the folder
+that holds it. For pip, put `index-url` in the global `pip.conf`:
+`/Library/Application Support/pip/pip.conf` on macOS, or `/etc/pip.conf` on Linux.
+`python3 -m pip config debug` lists every file pip reads.
 
 The full boundary, including what revocation cannot reach, is in
 [the app platform trust model](https://github.com/kirodotdev/KiroCrew/blob/main/docs/architecture/app-platform-trust-model.md)
@@ -210,8 +234,9 @@ uninstalled it stays uninstalled.
 A later release stops shipping the built-in copy; Personal Shopper, Create Folders
 From Project, Meetings, PPTX Maker, Agent Worlds, Design Tweak, Design Critique,
 Notes, Papyrus, Spec Builder, Mochi, Research Lab, Crew Companion, Code Review Sage,
-Files, Issue Radar, Ops Mission Control and Dev Fleet no longer ship one. Mochi's desktop pet, chat panel and their
-windows, and Crew Companion's windows, are still drawn by the desktop app.
+Files, Issue Radar, Ops Mission Control, Dev Fleet, Auto-Improvement and AWS Control no
+longer ship one. Mochi's desktop pet, chat panel and their
+windows are still drawn by the desktop app.
 On that release a machine that already switched keeps running the app from its
 own copy, as before. A machine that has not switched yet keeps the app's data, but
 there is no built-in left to run, so the app is missing until the switch: Kiro
@@ -223,9 +248,9 @@ without the app until it can fetch.
 
 ```bash
 kirocrew app list                      # installed apps
-kirocrew app info aws-control          # one app's details
-kirocrew app enable aws-control
-kirocrew app disable aws-control
+kirocrew app info workflows            # one app's details
+kirocrew app enable workflows
+kirocrew app disable workflows
 kirocrew app install /path/to/my-app   # install a local app directory
 kirocrew app install git@github.com:you/my-app.git   # ...or clone a GitHub or GitLab repository
 kirocrew app update my-app             # re-copy it from that directory, keeping its data

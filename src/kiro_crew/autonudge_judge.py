@@ -47,6 +47,7 @@ from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence
 
 from kiro_crew import validation as _validation
 from kiro_crew.autonudge_judge_phrases import ending_phrase, screen_phrase  # noqa: F401
+from kiro_crew.credential_cut import MARK, cut_head, hides
 from kiro_crew.decisions.log import MAX_VERDICT_ID_CHARS as _MAX_VERDICT_ID_CHARS
 from kiro_crew.decisions.points import nudge_wake as point
 from kiro_crew.hooks import _HOST_READ_ONLY_BUILTIN_TOOLS
@@ -808,6 +809,11 @@ def _remark_items(
         # from "we lost the same thing we already answered about hours ago".
         if isinstance(first_seen, bool):
             row["first_seen_this_tick"] = first_seen
+        # The lead puts the body in the middle of a line, where a key read only at a
+        # line's start is not read. A body cut to the mark alone (one long run with no
+        # space) says nothing either.
+        if entry.get("credential_cut") is True or text == MARK or hides(text, rendered):
+            row["credential_cut"] = True
         items.append(row)
     return items
 
@@ -1026,8 +1032,8 @@ def criteria_of(spec: Mapping[str, Any] | None) -> tuple[str, str]:
     wake = spec.get("wake_when", "")
     quiet = spec.get("quiet_when", "")
     return (
-        wake[: point.MAX_CRITERION_CHARS] if isinstance(wake, str) else "",
-        quiet[: point.MAX_CRITERION_CHARS] if isinstance(quiet, str) else "",
+        cut_head(wake, point.MAX_CRITERION_CHARS) if isinstance(wake, str) else "",
+        cut_head(quiet, point.MAX_CRITERION_CHARS) if isinstance(quiet, str) else "",
     )
 
 

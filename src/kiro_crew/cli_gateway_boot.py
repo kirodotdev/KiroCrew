@@ -20,6 +20,7 @@ import argparse
 import asyncio
 import logging
 import os
+import select
 import sys
 from pathlib import Path
 
@@ -32,17 +33,18 @@ logger = logging.getLogger("kiro_crew.cli")
 
 
 def _install_child_watcher() -> None:
-    """Install a non-thread-per-child asyncio child watcher (Linux: pidfd; macOS: SIGCHLD).
+    """Install a non-thread-per-child asyncio child watcher (Linux: pidfd; macOS: kqueue).
 
     CPython 3.10's default ThreadedChildWatcher spawns a daemon thread per
     subprocess that blocks on os.waitpid(pid, 0).  When many children die
     simultaneously the resulting GIL contention starves the event-loop thread
     for tens of seconds.  PidfdChildWatcher uses a single epoll fd (no extra
     threads) and is immune to this.  On macOS (no pidfd syscall) we install
-    SafeChildWatcher instead -- a single SIGCHLD handler, also free of the
+    KqueueChildWatcher instead -- a single kqueue, also free of the
     thread-per-child storm (the node_all_bin_dirs lru_cache only
     shrank the surface; the reaper storm itself remained on the default
-    watcher).
+    watcher).  SafeChildWatcher is the fallback only: on every SIGCHLD it calls
+    os.waitpid once per tracked child, and each call can wait for the GIL.
 
     Python 3.14: ``set_child_watcher`` / ``PidfdChildWatcher`` /
     ``SafeChildWatcher`` are deprecated in CPython 3.12 and REMOVED in 3.14 --
@@ -50,18 +52,18 @@ def _install_child_watcher() -> None:
     no-op there, short-circuited by the ``hasattr`` guard below; without it the
     unguarded Linux pidfd branch raised ``AttributeError: module 'asyncio' has
     no attribute 'set_child_watcher'`` and killed ``kirocrew gateway`` on
-    startup, before the port was ever bound.  The mitigation is not lost: 3.14
-    reaps with a single non-thread reaper, so the thread-per-child storm this
-    function exists to prevent cannot occur.
+    startup, before the port was ever bound.  With pidfd, 3.14 reaps without
+    threads.  Without it (macOS, or Linux lacking ``os.pidfd_open``) 3.14 starts
+    one thread per child and offers no public API to replace that.
     ``set_child_watcher`` on a pre-run policy is attached to the loop by
     ``asyncio.run`` -> ``set_event_loop`` (main thread), so installing before
-    ``asyncio.run`` here is correct on 3.10 for both watchers.
+    ``asyncio.run`` here is correct for every watcher.
 
-    Main-thread dependency (macOS): unlike the default ThreadedChildWatcher
+    Main-thread dependency: unlike the default ThreadedChildWatcher
     (whose ``is_active()`` is hard-coded True and whose ``attach_loop`` is a
-    no-op), SafeChildWatcher attaches a SIGCHLD handler via
-    ``loop.add_signal_handler`` -- which only runs when ``set_event_loop`` is
-    called on the MAIN thread, and is what makes ``is_active()`` True.  The
+    no-op), the installed watcher needs ``attach_loop`` -- which only runs when
+    ``set_event_loop`` is called on the MAIN thread, and is what makes
+    ``is_active()`` True.  The
     ``kirocrew gateway`` path satisfies this (``asyncio.run`` on the main thread
     before any subprocess spawns).  If a future caller ever drives this loop
     from a non-main thread, ``is_active()`` stays False and the FIRST
@@ -87,18 +89,15 @@ def _install_child_watcher() -> None:
     the exact wedge this function exists to prevent (8 ``_do_waitpid`` threads
     starving the loop past the watchdog's ``exit_after``, killing the gateway
     seconds after startup under a throttling model backend). Instead
-    fall through to the SIGCHLD-based SafeChildWatcher, the same watcher the
-    macOS path uses.
+    fall through to the SIGCHLD-based SafeChildWatcher.
     """
     # CPython 3.14 removed the child-watcher API (set_child_watcher,
     # PidfdChildWatcher, SafeChildWatcher, and the ThreadedChildWatcher default);
     # the Unix event loop reaps children itself. Bail out BEFORE the Linux pidfd
     # branch below, which references the removed names unconditionally and would
-    # raise AttributeError during `kirocrew gateway` startup. This is a true
-    # no-op and not a lost mitigation: 3.14's reaper spawns no thread per child,
-    # so the loop-starvation wedge cannot recur. Probed via hasattr rather than
-    # sys.version_info so a backport/vendored runtime that still ships the API
-    # keeps the mitigation.
+    # raise AttributeError during `kirocrew gateway` startup. Probed via hasattr
+    # rather than sys.version_info so a backport/vendored runtime that still
+    # ships the API keeps the mitigation.
     if not hasattr(asyncio, "set_child_watcher"):
         return
     if sys.platform == "linux":
@@ -120,18 +119,33 @@ def _install_child_watcher() -> None:
             # simultaneous os.waitpid() reaper threads then starve the single
             # event-loop thread past the loop-stall watchdog's exit_after budget,
             # so the gateway is killed seconds after it starts serving. Fall back
-            # to the SIGCHLD-based SafeChildWatcher (same mitigation as the macOS
-            # path below) instead of returning, so the thread storm cannot recur.
+            # to the SIGCHLD-based SafeChildWatcher below instead of returning, so
+            # the thread storm cannot recur.
             pass
         else:
             asyncio.set_child_watcher(asyncio.PidfdChildWatcher())
             return
-    # Reached on macOS / other non-Linux Unix (no pidfd syscall), AND on Linux
-    # when os.pidfd_open is unavailable (see the AttributeError fall-through
-    # above).  Replace the default thread-per-child ThreadedChildWatcher with the
-    # SIGCHLD-based SafeChildWatcher so a burst of simultaneously-dying
-    # kiro-cli/MCP children cannot spawn a thread storm that starves the event
-    # loop. SafeChildWatcher reaps only its own tracked children (unlike
+    elif hasattr(select, "kqueue"):
+        # macOS / BSD: one kqueue names the children that exited, so an exit costs
+        # one os.waitpid however many children are tracked.
+        try:
+            # Deferred: a gateway boot that does not use the watcher must not load it.
+            from kiro_crew.kqueue_child_watcher import KqueueChildWatcher
+
+            asyncio.set_child_watcher(KqueueChildWatcher())
+            return
+        except Exception:
+            logger.warning(
+                "Could not install KqueueChildWatcher; falling back to SafeChildWatcher "
+                "(each child exit scans every tracked child)",
+                exc_info=True,
+            )
+    # Reached on Linux when os.pidfd_open is unavailable (see the AttributeError
+    # fall-through above), AND off Linux when there is no usable kqueue.  Replace
+    # the default thread-per-child ThreadedChildWatcher with the SIGCHLD-based
+    # SafeChildWatcher so a burst of simultaneously-dying kiro-cli/MCP children
+    # cannot spawn a thread storm that starves the event loop. SafeChildWatcher
+    # reaps only its own tracked children (unlike
     # FastChildWatcher, which reaps every child and would clobber the manual
     # killpg/_kill_escaped_children path) and attaches its SIGCHLD handler when
     # the loop is set on the main thread -- same install point as the pidfd

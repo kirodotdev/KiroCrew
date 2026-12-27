@@ -22,14 +22,22 @@ function hasOwn(obj, key) {
   return Object.prototype.hasOwnProperty.call(obj, key);
 }
 
+/** store -> its one instance. */
+const prefsByStore = new WeakMap();
+
 /**
  * Per-app bindings over a key-value store (electron-store in the shell, a Map in
  * tests). Every read re-validates, so a hand-edited or corrupted file costs at most
- * the entries it broke. The key is read from the store once and then kept in memory
- * (one instance is the store's only writer while the host runs), so a page's reads
- * cost no disk.
+ * the entries it broke. The key is read from the store once and then kept in memory,
+ * so a page's reads cost no disk. Every caller with the same store gets the same
+ * instance: what one of them writes, the others read.
  */
 function createMachinePrefs(store) {
+  let prefs = prefsByStore.get(store);
+  if (!prefs) prefsByStore.set(store, (prefs = machinePrefsOver(store)));
+  return prefs;
+}
+function machinePrefsOver(store) {
   let held;
   let loaded = false;
   const readAll = () => {

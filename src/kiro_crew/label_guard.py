@@ -13,6 +13,11 @@ validates the reply with the SAME two checks before storing it:
 - :func:`looks_like_prose` -- the reply is a sentence about the task rather
   than a name, so it is discarded and the caller keeps its fallback.
 
+Both session-naming paths also read the person's own text before they ask:
+
+- :func:`is_small_talk` -- the text only greets, thanks or says goodbye, so it
+  names no topic and the model could only answer ``SKIP``.
+
 The disposition is the same everywhere: never persist the refusal, keep the
 prior/fallback value. The checks were written for the dashboard title and
 lived only there, so each new label path started from zero and stored the
@@ -22,6 +27,9 @@ because the prompts differ (a title is 3-6 words, a summary is up to 18).
 """
 
 from __future__ import annotations
+
+import re
+import unicodedata
 
 #: The fixed opening sentence of every session-naming prompt (the dashboard
 #: title, its refresh, and the Slack/Telegram conversation name). The offline
@@ -367,3 +375,94 @@ def is_verdict_reply(text: str, control_words: tuple[str, ...]) -> bool:
         if char == "." and (len(head) < 2 or head[1].isspace()):
             return True
     return False
+
+
+#: What a text may carry beside small talk and still be small talk: a Slack mention, which
+#: leads a channel message to the bot (``<@U0123>``), and an emoji code (``:wave:``).
+_SMALL_TALK_NOISE_RE = re.compile(r"<[@!][^<>]{1,100}>|:[a-z0-9_+-]{1,50}:")
+
+#: Dropped inside a word, so "how's" and "how\u2019s" both read "hows". The variation
+#: selector after an emoji is a mark, so left in it would read as a word of its own.
+#: ``casefold`` leaves the dot of a Turkish capital I (\u0130yi) as a mark behind the i.
+_SMALL_TALK_DROPPED = str.maketrans("", "", "'\u2019\ufe0f\u0307")
+
+
+def _small_talk_words(text: str) -> list[str]:
+    """The words of *text*, casefolded, split on everything but letters, marks and digits."""
+    plain = _SMALL_TALK_NOISE_RE.sub(" ", unicodedata.normalize("NFC", text).casefold())
+    kept = plain.translate(_SMALL_TALK_DROPPED)
+    return "".join(ch if unicodedata.category(ch)[0] in "LMN" else " " for ch in kept).split()
+
+
+#: Phrases that greet, thank, check that someone is there, ask to wait or say goodbye,
+#: one entry per shipped UI language. A phrase missing here costs one naming call. A
+#: phrase that can ask for work would cost the chat its name, so "yes", "ok", "help" and
+#: "continue" stay out: the reply to one of them may be what the chat is about.
+_SMALL_TALK = frozenset(
+    " ".join(_small_talk_words(phrase))
+    for language in (
+        "hi|hello|hey|hiya|howdy|yo|sup|greetings|morning|good morning|good afternoon"
+        "|good evening|good day|good night|how are you|how are you doing|how is it going"
+        "|how's it going|what's up|are you there|you there|anyone there|still there"
+        "|are you around|thanks|thank you|thanks a lot|many thanks|thx|ty|cheers|one sec"
+        "|one second|one moment|just a sec|just a second|just a moment|hold on|brb|bye"
+        "|goodbye|see you|see you later|talk later|lol|haha|hmm",
+        "你好|您好|你好啊|你好吗|大家好|嗨|哈喽|早|早安|早上好|上午好|中午好|下午好|晚上好|晚安|在吗"
+        "|在么|在不在|你在吗|有人吗|谢谢|谢谢你|谢谢您|多谢|感谢|稍等|等一下|再见|拜拜|哈哈|謝謝|在嗎",
+        "नमस्ते|नमस्कार|हैलो|सुप्रभात|कैसे हो|आप कैसे हैं|धन्यवाद|शुक्रिया|अलविदा",
+        "hola|buenas|buenos días|buenos dias|buenas tardes|buenas noches|qué tal|que tal"
+        "|cómo estás|como estas|gracias|muchas gracias|adiós|adios|hasta luego",
+        "bonjour|bonsoir|salut|coucou|ça va|comment ça va|merci|merci beaucoup|bonne nuit"
+        "|au revoir",
+        "নমস্কার|হ্যালো|সুপ্রভাত|কেমন আছেন|আপনি কেমন আছেন|কেমন আছো|ধন্যবাদ",
+        "olá|ola|oi|bom dia|boa tarde|boa noite|tudo bem|obrigado|obrigada|muito obrigado"
+        "|muito obrigada|tchau",
+        "привет|здравствуйте|здравствуй|доброе утро|добрый день|добрый вечер|как дела"
+        "|спасибо|большое спасибо|пока|до свидания",
+        "hallo|moin|servus|guten morgen|guten tag|guten abend|gute nacht|wie geht's|danke"
+        "|danke schön|vielen dank|tschüss",
+        "こんにちは|こんばんは|おはよう|おはようございます|もしもし|やあ|どうも|ありがとう|ありがとうございます"
+        "|お疲れ様です|おやすみ|さようなら|またね",
+        "merhaba|selam|günaydın|iyi günler|iyi akşamlar|iyi geceler|nasılsın|teşekkürler"
+        "|teşekkür ederim|sağ ol|sağol|görüşürüz",
+        "안녕|안녕하세요|여보세요|고마워|고마워요|고맙습니다|감사합니다|잠시만요",
+        "ciao|salve|buongiorno|buonasera|buonanotte|come stai|come va|grazie|grazie mille"
+        "|arrivederci",
+    )
+    for phrase in language.split("|")
+)
+_SMALL_TALK_PHRASE_WORDS = max(len(phrase.split()) for phrase in _SMALL_TALK)
+
+#: Words that may stand beside small talk ("ok thanks", "hi team"). Alone they are not
+#: small talk: "ok" and "great" also accept an offer, and the reply then does the work.
+_SMALL_TALK_FILLERS = frozenset(
+    "ok okay cool great nice good perfect awesome well oh so and very much again there all"
+    " everyone team guys folks today bot crew kiro".split()  # wokeignore:rule=guys
+)
+
+#: Longest text read as small talk. A longer one says something, whatever its words.
+_SMALL_TALK_MAX_CHARS = 200
+
+
+def is_small_talk(text: str) -> bool:
+    """Whether *text* only greets, thanks, checks that someone is there or says goodbye.
+
+    Every word must belong to a phrase of ``_SMALL_TALK`` or be a filler beside one. A
+    path, a link, a slash command, an error name, a number or a word in no list
+    therefore answers False, and the caller asks the model. The list decides and not
+    the length: two Chinese characters are a greeting (你好) or a topic (登录, "sign in").
+    """
+    if len(text) > _SMALL_TALK_MAX_CHARS or "/" in text:
+        return False
+    words = _small_talk_words(text)
+    found = False
+    while words:
+        for size in range(_SMALL_TALK_PHRASE_WORDS, 0, -1):
+            if " ".join(words[:size]) in _SMALL_TALK:
+                found, words = True, words[size:]
+                break
+        else:
+            if words[0] not in _SMALL_TALK_FILLERS:
+                return False
+            words = words[1:]
+    return found

@@ -189,6 +189,8 @@ class FakeNode:
     frame: "tuple[float, float, float, float] | None" = None
     traits: tuple[str, ...] = ()
     focused: bool = False
+    on: "bool | None" = None
+    described: bool = False
 
     @property
     def secure(self) -> bool:
@@ -332,9 +334,9 @@ class FakeComputerUseBackend(ComputerUseBackend):
         self.trees: dict[str, FakeNode] = dict(FAKE_TREES)
         self.apps: tuple[AppRef, ...] = FAKE_APPS
         #: Further windows of an app beyond the one in :attr:`apps`, keyed by
-        #: ``AppRef.key``. Each is a full ref (its own ``window_id``, title and
-        #: identity), so a test can stage a small helper window in front of the main
-        #: one, or a window of the same pid that another app name owns.
+        #: ``AppRef.key``. Each is a full ref, of which the listing reads its own
+        #: ``window_id`` and title, so a test can stage a small helper window in
+        #: front of the main one.
         self.extra_windows: dict[str, tuple[AppRef, ...]] = {}
         #: Installed-but-not-running apps, for :meth:`launch_app`.
         self.launchable: tuple[AppRef, ...] = FAKE_LAUNCHABLE
@@ -426,9 +428,7 @@ class FakeComputerUseBackend(ComputerUseBackend):
         return DriverResult(
             ok=True,
             windows=tuple(
-                WindowRef(
-                    window_id=w.window_id, title=w.window_title, bounds=FAKE_WINDOW_BOUNDS, app=w
-                )
+                WindowRef(window_id=w.window_id, title=w.window_title, bounds=FAKE_WINDOW_BOUNDS)
                 for w in self._windows_of(app)
             ),
         )
@@ -858,6 +858,8 @@ def _walk(
                 frame=None if node.secure else node.frame,
                 traits=node.visible_traits,
                 focused=node.focused,
+                on=node.on,
+                described=node.described,
             )
         )
         for child in reversed(node.children):

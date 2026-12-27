@@ -69,7 +69,7 @@ describe('McpTab: a probe round that answers after a Test', () => {
     mockApi.mcpProbeOne.mockResolvedValue({ ...failing, status: 'ok', error: '', tools: ['search'], probedAt: 1700000100 })
 
     renderTab()
-    const alphaRow = (await screen.findByText('alpha', { selector: 'code' }, ROW_WAIT)).closest('tr')!
+    const alphaRow = (await screen.findByText('alpha', { selector: 'code' }, ROW_WAIT)).closest('tbody')!
     expect(within(alphaRow).getByText('connection refused')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: 'Probe MCP servers' }))
@@ -82,11 +82,11 @@ describe('McpTab: a probe round that answers after a Test', () => {
     // The round now answers with the reading it took before the Test.
     finishRound([failing, { ...slow, tools: ['fetch', 'post'] }])
     // beta's new tool list is the round's answer reaching the page.
-    const betaRow = (await screen.findByText('beta', { selector: 'code' }, ROW_WAIT)).closest('tr')!
+    const betaRow = (await screen.findByText('beta', { selector: 'code' }, ROW_WAIT)).closest('tbody')!
     await within(betaRow).findByText('2 tools', {}, ROW_WAIT)
 
     // alpha still shows the Test's newer reading.
-    const alphaAfter = screen.getByText('alpha', { selector: 'code' }).closest('tr')!
+    const alphaAfter = screen.getByText('alpha', { selector: 'code' }).closest('tbody')!
     expect(within(alphaAfter).queryByText('connection refused')).toBeNull()
   })
 
@@ -108,7 +108,7 @@ describe('McpTab: a probe round that answers after a Test', () => {
     // too. Its refetch is marked by beta's second tool, so it has landed before the round.
     mockApi.mcpServers.mockResolvedValue([released, { ...slow, tools: ['fetch', 'list'] }])
     fireEvent.click(retry)
-    const betaRow = (await screen.findByText('beta', { selector: 'code' }, ROW_WAIT)).closest('tr')!
+    const betaRow = (await screen.findByText('beta', { selector: 'code' }, ROW_WAIT)).closest('tbody')!
     await within(betaRow).findByText('2 tools', {}, ROW_WAIT)
     expect(screen.queryByText('Quarantined')).toBeNull()
 
@@ -138,7 +138,7 @@ describe('McpTab: a probe round that answers after a Test', () => {
     // The clear answers after the round started, so the one-server probe runs during it.
     mockApi.mcpServers.mockResolvedValue([released, { ...slow, tools: ['fetch', 'list'] }])
     finishClear()
-    const betaRow = (await screen.findByText('beta', { selector: 'code' }, ROW_WAIT)).closest('tr')!
+    const betaRow = (await screen.findByText('beta', { selector: 'code' }, ROW_WAIT)).closest('tbody')!
     await within(betaRow).findByText('2 tools', {}, ROW_WAIT)
     expect(screen.queryByText('Quarantined')).toBeNull()
 
@@ -158,7 +158,7 @@ describe('McpTab: a probe round that answers after a Test', () => {
     await waitFor(() => expect(mockApi.mcpProbe).toHaveBeenCalled(), ROW_WAIT)
     finishRound([failing, slow])
 
-    const alphaRow = (await screen.findByText('alpha', { selector: 'code' }, ROW_WAIT)).closest('tr')!
+    const alphaRow = (await screen.findByText('alpha', { selector: 'code' }, ROW_WAIT)).closest('tbody')!
     expect(await within(alphaRow).findByText('connection refused', {}, ROW_WAIT)).toBeTruthy()
   })
 
@@ -168,7 +168,7 @@ describe('McpTab: a probe round that answers after a Test', () => {
     mockApi.mcpProbe.mockReturnValue(new Promise<McpServer[]>(resolve => { finishRound = resolve }))
 
     renderTab()
-    const alphaRow = (await screen.findByText('alpha', { selector: 'code' }, ROW_WAIT)).closest('tr')!
+    const alphaRow = (await screen.findByText('alpha', { selector: 'code' }, ROW_WAIT)).closest('tbody')!
     fireEvent.click(within(alphaRow).getByRole('button', { name: 'Test' }))
     await waitFor(() => expect(within(alphaRow).queryByText('connection refused')).toBeNull(), ROW_WAIT)
     await waitFor(() => expect(within(alphaRow).getByRole('button', { name: 'Test' })).toBeEnabled(), ROW_WAIT)
@@ -177,7 +177,7 @@ describe('McpTab: a probe round that answers after a Test', () => {
     await waitFor(() => expect(mockApi.mcpProbe).toHaveBeenCalled(), ROW_WAIT)
     finishRound([failing, slow])
 
-    const after = (await screen.findByText('alpha', { selector: 'code' }, ROW_WAIT)).closest('tr')!
+    const after = (await screen.findByText('alpha', { selector: 'code' }, ROW_WAIT)).closest('tbody')!
     expect(await within(after).findByText('connection refused', {}, ROW_WAIT)).toBeTruthy()
   })
 
@@ -189,7 +189,7 @@ describe('McpTab: a probe round that answers after a Test', () => {
     mockApi.mcpProbe.mockReturnValue(new Promise<McpServer[]>(resolve => { finishRound = resolve }))
 
     renderTab()
-    const alphaRow = (await screen.findByText('alpha', { selector: 'code' }, ROW_WAIT)).closest('tr')!
+    const alphaRow = (await screen.findByText('alpha', { selector: 'code' }, ROW_WAIT)).closest('tbody')!
     fireEvent.click(within(alphaRow).getByRole('button', { name: 'Test' }))
     await waitFor(() => expect(mockApi.mcpProbeOne).toHaveBeenCalled(), ROW_WAIT)
     fireEvent.click(screen.getByRole('button', { name: 'Probe MCP servers' }))

@@ -358,6 +358,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _EXIT_UNRESOLVED_SECRET,
         _FALLBACK_COUNT_WINDOW_SECS,
         _FALLBACK_LOG_MAX_BYTES,
+        _exit_like_child,
         _fallback_filtered_child,
         _fallback_log_path,
         _fallback_spawn_child,
@@ -365,6 +366,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _fallback_user_site_holds_our_package,
         _inherited_std_fd,
         _refuse_unresolved_secret_references,
+        _start_filtered_child,
         fallback_counts,
         log_fallback,
     )

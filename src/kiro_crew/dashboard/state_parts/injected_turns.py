@@ -220,6 +220,12 @@ HOOK_HALTED_RECOVERY_PREFIX = "[Stop-hook nudge cap reached]"
 REFUSAL_INBAND_RECOVERY_PREFIX = "[Tool blocked — reason sent to the agent]"
 
 
+# Leads the prompt that tells the agent of a person's answer to an approval card its
+# turn went on without (``deferred_approvals``). In the family for the same drift guard;
+# nothing failed, so the VALUE does not say "recovery".
+APPROVAL_ANSWERED_RECOVERY_PREFIX = "[Approval answered]"
+
+
 # Prefix on the note the agent's next prompt carries after the watchdog recycled
 # its session's process (``session_events.wire_session_recycle_callback``). A
 # natively resumed session replays only the harness's own transcript, which still

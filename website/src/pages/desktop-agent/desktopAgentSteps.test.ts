@@ -131,7 +131,7 @@ describe('desktopAgentFeed', () => {
 
   it('marks a reply that is still streaming', () => {
     const feed = desktopAgentFeed([user('hi'), assistant('Work', 'streaming')])
-    expect(feed).toEqual({ steps: [], reply: 'Work', streaming: true, request: '\u0000hi' })
+    expect(feed).toEqual({ steps: [], reply: 'Work', replyLast: true, streaming: true, request: '\u0000hi' })
   })
 
   it('a reply carries the words the chat shows, with none of its choice or card markup', () => {
@@ -146,8 +146,17 @@ describe('desktopAgentFeed', () => {
     expect(desktopAgentFeed([user('hi'), assistant('[OPTIONS: Yes | No]')]).reply).toBe('')
   })
 
+  it('a reply that leaves a step to the person says so, until a later one is in its place', () => {
+    const left = (ending: unknown) => ({ ...assistant('I did not press it.'), meta: { ending } })
+    expect(desktopAgentFeed([user('hi'), left('needs-you')]).ending).toBe('needs-you')
+    expect(desktopAgentFeed([user('hi'), left('not-done')]).ending).toBe('not-done')
+    expect(desktopAgentFeed([user('hi'), left('done')]).ending).toBeUndefined()
+    expect(desktopAgentFeed([user('hi'), left('needs-you'), assistant('Sent.')]).ending).toBeUndefined()
+    expect(desktopAgentFeed([user('hi'), left('needs-you'), user('thanks')]).ending).toBeUndefined()
+  })
+
   it('is empty before anything was asked', () => {
-    expect(desktopAgentFeed([])).toEqual({ steps: [], reply: '', streaming: false, request: '' })
+    expect(desktopAgentFeed([])).toEqual({ steps: [], reply: '', replyLast: false, streaming: false, request: '' })
   })
 
   // A steer guides the running request; it starts none, so the request's steps

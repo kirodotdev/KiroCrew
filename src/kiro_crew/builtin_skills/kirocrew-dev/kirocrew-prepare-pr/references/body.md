@@ -10,4 +10,15 @@ Moved verbatim from the kirocrew-prepare-pr `SKILL.md` core (Phase 1 step 5, Pha
 
 ## Phase 3 step 2: create or update the PR
 
-2. **Create/update the PR** from Phase 1 step 5's body. Run `diff_signals.py --check-body` on the finished file **before** `gh` reads it. `<body>` below is the checked file, `$(git rev-parse --absolute-git-dir)/prepare-pr-body.md` — never a second copy. New → `gh pr create --base <base> --head <branch> --title "<CC title>" --body-file <body>`, plus one `--attach <path>` per evidence file (see *Screenshots*). Existing → **regenerate the whole body from the current diff**, then `gh pr edit --body-file <body>` — **BEFORE step 1's push**, and **only when it differs from the published body**. Read that back byte-exact with `gh pr view <n> --json body --template '{{.body}}'`, never `--jq .body`. Why both conditions, and which lanes each one is about: `references/rationale.md`. If `gh` fails (a GraphQL error or rate limit), use the REST fallback in `references/ci.md`. Verify the body landed.
+2. **Create/update the PR** from Phase 1 step 5's body. Run `diff_signals.py --check-body` on the finished file **before** `gh` reads it. `<body>` below is the checked file, `$(git rev-parse --absolute-git-dir)/prepare-pr-body.md` — never a second copy. New → `gh pr create --base <base> --head <branch> --title "$(git log -1 --no-show-signature --format=%s)" --body-file <body>` (with `single_commit`; otherwise one title for the whole PR, written as `"<CC title>"`), plus one `--attach <path>` per evidence file (see *Screenshots*). Existing → **regenerate the whole body from the current diff**, then `gh pr edit --body-file <body>` — **BEFORE step 1's push**, and **only when it differs from the published body**. Read that back byte-exact with `gh pr view <n> --json body --template '{{.body}}'`, never `--jq .body`. Why both conditions, and which lanes each one is about: `references/rationale.md`. If `gh` fails (a GraphQL error or rate limit), use the REST fallback in `references/ci.md`. Verify the body landed.
+
+## The title
+
+When the profile sets `single_commit` (Kiro Crew does), the PR title is the commit's
+subject, word for word: the commit-subject gate checked that text, and PR Hygiene
+checks the title the same way. With `single_commit`, on an open PR, read the title
+(`gh pr view <n> --json title`) before every push and run
+`gh pr edit <n> --title "$(git log -1 --no-show-signature --format=%s)"` when it
+differs, whether or not the body changed. Pass the subject from git, never retyped: a
+backtick in it would run as a command. Without `single_commit`, keep one title for the
+whole PR.

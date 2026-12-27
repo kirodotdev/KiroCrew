@@ -335,6 +335,14 @@ class TestCuratedTips:
                 body = json.loads(resp.body)
                 assert body["tip"] is not None
                 assert body["tip"]["id"] == "split-view"
+                # A tip-carrying answer tells the dashboard its doc_link URLs
+                # are vetted, on the new pick and on the replayed offer alike.
+                assert body["doc_link_urls"] is True
+                req = make_mocked_request("GET", "/api/tips/next")
+                req.app["state"] = state
+                replayed = json.loads((await api_tips_next(req)).body)
+                assert replayed["tip"]["id"] == "split-view"
+                assert replayed["doc_link_urls"] is True
 
     @pytest.mark.asyncio
     async def test_empty_curated_preserves_generated(self, tmp_path: Path) -> None:

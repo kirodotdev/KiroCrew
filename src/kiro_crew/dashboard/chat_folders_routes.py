@@ -540,7 +540,9 @@ async def api_chat_folder_update(request: web.Request) -> web.Response:
             )
         changes["parent_id"] = new_parent
     if "project_dir" in body:
-        pd, err = _validate_project_dir(str(body["project_dir"] or "").strip())
+        pd, err = await asyncio.to_thread(
+            _validate_project_dir, str(body["project_dir"] or "").strip()
+        )
         if err:
             return web.json_response({"error": err}, status=400)
         if pd:
@@ -1322,6 +1324,13 @@ async def api_chat_folder_delete(request: web.Request) -> web.Response:
     state: DashboardState = request.app["state"]
     if (refusal := _refuse_unattributable_caller(state, request)) is not None:
         return refusal
+    # A dashboard session that is not the owner's (a channel allowlist link)
+    # carries the same empty app claim as the person, so no check below stops
+    # it. The folders are the owner's: it deletes none, in a Bot's home or out
+    # of it, and it is answered before the lookup says whether the id exists.
+    denied = await require_owner_for_dashboard_caller(request, "chat.folder_delete")
+    if denied is not None:
+        return denied
     fid = request.match_info["id"]
     target = next((f for f in state._folders if f["id"] == fid), None)
     if target is None:

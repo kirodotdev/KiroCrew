@@ -104,6 +104,22 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "channel inherits redaction from this one egress.",
     ),
     (
+        "Slack line for a card a channel server turn waits on",
+        "channel_host/card_notice.py",
+        "A label for a tool approval or a host-exec grant card (the tool's name, the "
+        "app's name) posted in the Slack thread the turn came from: redact_credentials "
+        "and the URL scanner before it is cut to one short line. A question's or an "
+        "input request's text and every call's input stay in the dashboard.",
+    ),
+    (
+        "Approval prompt of a channel turn",
+        "messaging/late_cards.py",
+        "The fields a channel's approval card shows: the tool's title, its input, the "
+        "MCP server and tool names, and the option labels. The agent or a server "
+        "writes them, so each goes through messaging/driver.py's credential chain "
+        "(inside URLs too) before the prompt is dispatched to the channel's renderer.",
+    ),
+    (
         "Hook replies and memory refusals (shared channel pipeline)",
         "messaging/dispatch.py",
         "A user-defined `on_message` hook can answer a turn instead of the model, "
@@ -280,6 +296,16 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "Streaming speech-to-text",
         "dashboard/stt_stream.py",
         "Transcription partials and finals are redacted before they leave the process.",
+    ),
+    (
+        "Duplex voice session",
+        "dashboard/duplex_voice.py",
+        "What the person said, and each sentence a voice provider is given to read, are redacted.",
+    ),
+    (
+        "Voice provider's own description",
+        "dashboard/handlers/desktop_agent_voice.py",
+        "The sentence a duplex voice provider says about itself is redacted for Settings.",
     ),
     (
         "Dashboard live log stream",
@@ -754,19 +780,6 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "through this pass.",
     ),
     (
-        "AWS Control error responses",
-        "apps/builtins/aws_control/backend/routes.py",
-        "Error text returned by the aws-control builtin's HTTP surface. The app "
-        "shells out to the AWS CLI (via the deploy engine chokepoint), and a "
-        "failed call's stderr can quote back a `credential_process` command "
-        "line, an SSO URL, a role ARN, or an endpoint override carrying inline "
-        "credentials. Every outbound error string (the `aws_call_failed` "
-        "bodies, the bill card's `fetchError`, backup's `remoteError`, and the "
-        "library `not_pushable` message) funnels through one `_safe_error` "
-        "chokepoint that applies the deploy handlers' credential "
-        "chain (inside URLs too) before the text reaches the dashboard.",
-    ),
-    (
         "Job runtime error responses",
         "apps/job_routes.py",
         "Error text returned by the shared `_jobs/*` HTTP surface that every app's "
@@ -948,5 +961,18 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "session passes the URL and credential redactors whoever sent it, since a Bot "
         "can post with its own key past the facade's scrub, before it is folded and "
         "indented into the turn.",
+    ),
+    (
+        "Schedules a chat sets for itself",
+        "scheduling/chat_wakes.py",
+        "The text of a `schedule` call passes the URL and credential redactors before it is "
+        "signed and stored, since the inbox may be a service on another machine.",
+    ),
+    (
+        "MCP event subscriptions a chat holds",
+        "events/mcp_source.py",
+        "The instruction of a `subscribe` call passes the URL and credential redactors before "
+        "it is stored and sent with each wake, since the inbox may be a service on another "
+        "machine.",
     ),
 )

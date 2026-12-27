@@ -115,6 +115,9 @@ import { keepInComposer } from '../utils/composerRestore'
 import { PANE_DRAFTS_KEY, readPaneDraft, writePaneDraft, __resetPaneDraftsForTests } from '../utils/chatPaneDrafts'
 import { PANE_DICTATION_SCOPE, isDictated, markDictated } from '../chat-core/composer/dictationProvenance'
 import { isExternalPrefill, markExternalPrefill } from '../utils/externalPrefill'
+import { captureMockDefaults } from './mockDefaults'
+
+const restoreApiDefaults = captureMockDefaults(api)
 
 type Slot = {
   messages: Msg[]; mode?: string; agent?: string; agentKind?: string; origin?: string; memoryMode?: string; slotKeys?: string[]
@@ -185,6 +188,7 @@ async function renderWith(slot: Slot) {
 describe('Split View drafts on ChatPage', () => {
   // As in ChatPage.crewMode.test.tsx: a gateway that runs Crew Mode on the shipped conductor.
   beforeEach(() => {
+    restoreApiDefaults()
     setCrewModeCatalog('kirocrew-conductor', ['kirocrew-conductor'])
     // Each case sets the answers it needs; none reaches the next case.
     dashboardConfig.mockResolvedValue({})
@@ -1114,7 +1118,6 @@ describe('Split View drafts on ChatPage', () => {
       })
       expect(await within(replacement).findByRole('group', { name: '/shots/pane-held.png' })).toBeInTheDocument()
     } finally {
-      detailRead.mockImplementation(readDetail)
       getState?.mockRestore()
       dashboardConfig.mockResolvedValue({})
     }

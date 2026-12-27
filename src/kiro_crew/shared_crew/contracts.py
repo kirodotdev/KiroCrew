@@ -402,6 +402,8 @@ class ActionType(str, enum.Enum):
     MEMORY_CHANGE = "memory_change"
     #: Someone set the display name or picture shown for a person. Display only.
     PERSON_DISPLAY = "person_display"
+    #: The machine owner asked to start a queued chat turn ahead of fair admission.
+    START_NOW = "start_now"
 
 
 class ActionOutcome(str, enum.Enum):

@@ -21,9 +21,10 @@ neutral collector explicitly rather than shadowing the neutral module's own
 override — a patch that set an attribute nothing reads would leave those tests
 passing while the collector read the operator's real data home.
 
-Beyond ``kiro_crew.slack.blocks.session_task_card`` this module has no
-slack-internal dependencies; it does not import ``events`` or ``handler``,
-which is what keeps the import graph acyclic.
+Beyond ``kiro_crew.slack.blocks.session_task_card`` and
+``kiro_crew.slack.format.escape_mrkdwn`` (a module ``blocks`` already imports)
+this module has no slack-internal dependencies; it does not import ``events``
+or ``handler``, which is what keeps the import graph acyclic.
 """
 
 from __future__ import annotations
@@ -48,6 +49,7 @@ from kiro_crew.messaging.sessions_view import (  # noqa: F401 — re-exported su
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.slack.blocks import session_task_card
+from kiro_crew.slack.format import escape_mrkdwn
 
 if TYPE_CHECKING:
     from kiro_crew.session import SessionManager
@@ -183,6 +185,36 @@ async def _collect_recent_sessions_off_loop(
 # Block Kit rendering
 # ---------------------------------------------------------------------------
 
+#: Slack's cap on the ``text`` of one ``section`` block.
+_SECTION_TEXT_LIMIT = 3000
+
+
+def _home_tab_mrkdwn(text: str) -> str:
+    """*text* for a Home tab ``mrkdwn`` section, shown as text instead of as markup.
+
+    The Home tab prints stored names, titles and lesson text. Slack reads
+    ``<url|label>``, ``<!channel>`` and ``<@U…>`` in a ``mrkdwn`` field as a link,
+    a broadcast and a mention, so ``&``, ``<`` and ``>`` are escaped here, at the
+    sink. *text* is the section's whole text after redaction: this runs last and
+    changes nothing a redactor reads.
+
+    Escaping lengthens text (``&`` becomes five characters), and Slack refuses a
+    view whose section text is over its limit. A text that fit before the escape
+    and does not fit after it is cut to fit, on a whole escape, with an ellipsis.
+    A text with none of the three characters comes back unchanged, over the limit
+    or not.
+    """
+    escaped = escape_mrkdwn(text)
+    if len(text) <= _SECTION_TEXT_LIMIT < len(escaped):
+        # shortcut: a plain character cut, so a names list that hits it loses its
+        # "…and N more" tail. Upgrade if names full of these characters turn up.
+        cut = escaped[: _SECTION_TEXT_LIMIT - 1]
+        last_amp = cut.rfind("&")
+        if last_amp >= 0 and ";" not in cut[last_amp:]:
+            cut = cut[:last_amp]
+        escaped = cut + "…"
+    return escaped
+
 
 def _build_sessions_blocks(rows: list[dict], *, for_home_tab: bool = False) -> list[dict]:
     """Render rows from :func:`_collect_recent_sessions` as Block Kit blocks.
@@ -256,7 +288,9 @@ def _session_home_tab_blocks(row: dict, safe_title: str, safe_agent: str) -> lis
             "type": "section",
             "text": {
                 "type": "mrkdwn",
-                "text": f"{emoji} *{safe_title}* — _{agent} agent_",
+                # Escaped here only: the Resume button below carries the same
+                # title in a ``value`` Slack does not render and hands back as is.
+                "text": _home_tab_mrkdwn(f"{emoji} *{safe_title}* — _{agent} agent_"),
             },
         },
         {

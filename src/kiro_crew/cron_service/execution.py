@@ -21,6 +21,7 @@ import copy
 import math
 from typing import TYPE_CHECKING
 
+from kiro_crew.cron_service.model import USAGE_LIMIT_HELD_KIND
 from kiro_crew.executors import _CRON_QUEUE_WAIT_SECS, cron_gate_budget
 
 if TYPE_CHECKING:
@@ -148,6 +149,15 @@ def effective_wake_budget(job: CronJob) -> int:
     return int(raw) if 1 <= raw <= 86400 else seams._JOB_TIMEOUT_SECS
 
 
+def runs_once(job: CronJob) -> bool:
+    """Whether ``job`` is a one-shot: a run that succeeds is its last.
+
+    It is then removed (``delete_after_run``) or, a plain ``at`` job, kept and disabled
+    (:func:`run_parks_one_shot`), as an imported one is.
+    """
+    return job.delete_after_run or job.schedule.kind == "at"
+
+
 def run_parks_one_shot(job: CronJob) -> bool:
     """Whether this run of ``job`` leaves it, a one-shot ``at`` job, disabled.
 
@@ -158,8 +168,9 @@ def run_parks_one_shot(job: CronJob) -> bool:
     not parked, whatever the job's shape: nothing ran, so the one-shot stays
     enabled and retries, as :meth:`CronService._merge_job_result` keeps a
     ``delete_after_run`` one-shot whose fire never started. The exception is a
-    plain one-shot refused for a reason in its own configuration
-    (``refusal_cannot_clear``): a retry meets the same refusal, so it is parked.
+    plain one-shot refused for a reason it should not retry on every tick
+    (``refusal_cannot_clear``: one in its own configuration, which a retry meets
+    again, or a Crew API schedule's refusal other than a busy one), so it is parked.
     """
     if job.schedule.kind != "at":
         return False
@@ -278,6 +289,11 @@ def close_run(
     else:
         # A skipped run keeps the previous run's last_status; its row is the skip's.
         status = "success" if job.last_status == "ok" or job.run_skipped else "failure"
+        if status == "failure" and job.usage_limit_held_run:
+            # This run met a spent usage limit and held the job for its reset
+            # (``usage_limit_cron_hold``): a wait, not a failure of the job.
+            status = "held"
+            job.last_error_kind = USAGE_LIMIT_HELD_KIND
     # Attribute last_result to this run only if the run actually
     # produced it (set_run_result sets the marker). Reading it
     # unconditionally would record the PREVIOUS run's result as this
@@ -328,10 +344,13 @@ def apply_run_record(target: CronJob, run: CronJob) -> None:
     # sole authority for user-controlled pause/resume state.
     # Propagate the fired/parked disable for at-jobs — including a
     # fire-time-DENIED one (parked disabled instead of deleted so
-    # it cannot refire every tick yet stays re-enableable).
-    if run_parks_one_shot(run):
-        target.enabled = run.enabled
-        target.user_paused = not run.enabled
+    # it cannot refire every tick yet stays re-enableable). A park
+    # lands only from a record that says the job is disabled: a run
+    # stop() cut before that disable leaves the store's own enabled
+    # and user_paused alone, a pause another writer saved included.
+    if run_parks_one_shot(run) and not run.enabled:
+        target.enabled = False
+        target.user_paused = True
     # auto_paused is execution-owned (repeated-failure auto-pause and
     # its reset on success), so propagate it for every job — unlike
     # `enabled`, which must not be clobbered for recurring jobs. Also
@@ -370,10 +389,15 @@ def apply_run_record(target: CronJob, run: CronJob) -> None:
     # reached the stamp in `_execute`, so on it these still hold the
     # last completed run's values and the copy changes nothing.
     target.limit_hold_until = run.limit_hold_until
-    # A Crew API schedule's last ``resp_`` id, which only its run path writes.
-    target.crew_api_response = run.crew_api_response
-    target.crew_api_run_at = run.crew_api_run_at
-    target.crew_api_status = run.crew_api_status
+    target.usage_hold_until = run.usage_hold_until
+    target.usage_hold_account = run.usage_hold_account
+    # A Crew API schedule's last ``resp_`` id, which only its run path writes. Never
+    # over a newer outcome: a record Cancel run or the reaper froze before its stopped
+    # run wrote one (``record_crew_api_stop_async``) carries the run before it.
+    if run.crew_api_run_at >= target.crew_api_run_at:
+        target.crew_api_response = run.crew_api_response
+        target.crew_api_run_at = run.crew_api_run_at
+        target.crew_api_status = run.crew_api_status
     target.last_retry_count = run.last_retry_count
     target.last_retry_run_ts = run.last_retry_run_ts
     # The servers the run's agent called (``mcp_check.after_agent_run``).

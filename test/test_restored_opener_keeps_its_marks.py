@@ -144,8 +144,9 @@ async def test_a_send_the_restart_note_calls_not_started_keeps_its_own_note(tmp_
         {"turnActor": "app", "appLabel": "Status page", _MARK: True},
         {"turnActor": "cron", "slackText": True},
         {"slackText": True, "personAuthorityWithheld": True, "channelOrigin": True},
+        {"outOfMemory": True, "webhookLabel": "CI"},
     ],
-    ids=["dashboard-card", "app-send", "slack-copy", "channel-row"],
+    ids=["dashboard-card", "app-send", "slack-copy", "channel-row", "webhook"],
 )
 async def test_a_marked_opener_comes_back_with_its_marks(tmp_path, monkeypatch, marks):
     live, (_after, restored) = await _cut_mid_turn(tmp_path, monkeypatch, marks)

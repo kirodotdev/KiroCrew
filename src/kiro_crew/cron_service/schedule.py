@@ -9,11 +9,12 @@ timer tick and prompt assembly call these on the event loop.
 
 The service owns the state these read (the job list, which jobs are running);
 nothing here holds any, bar bounded warn-once memos for bad cron expressions
-and unresolvable timezones.
+and unresolvable timezones, and a bounded memo of cron expression descriptions.
 """
 
 from __future__ import annotations
 
+import functools
 import logging
 import math
 import random
@@ -42,6 +43,7 @@ logger = logging.getLogger("kiro_crew.cron")
 
 _TIMER_POLL_SECS = 30  # check for due cron-expr jobs
 _DAY_SECS = 24 * 3600
+_MAX_MEMOIZED_CRON_EXPRESSION_LENGTH = 256
 
 # Bound skip_date advancement by a WALL-CLOCK horizon rather than an iteration
 # count. An iteration cap couples the bound to schedule granularity: sized for a
@@ -50,15 +52,17 @@ _DAY_SECS = 24 * 3600
 # daily-sized cap within days). Bounding by wall-clock time removes the coupling
 # entirely — a daily cron and a */5 cron both simply look ~2 years ahead for the
 # next non-skipped fire. A large absolute iteration ceiling remains ONLY as an
-# anti-infinite-loop safety net for a pathological all-skipped sub-minute
-# schedule; realistic skip_dates lists are short (hand-entered) and exit far
-# sooner, so the horizon is the binding constraint in every practical case.
+# anti-infinite-loop safety net: the cron walk takes one step for each skipped
+# date, so the horizon is the binding constraint whatever the schedule's
+# granularity.
 _MAX_SKIP_DATE_HORIZON_SECS = 2 * 365 * 24 * 3600  # ~2 years of look-ahead
 _MAX_SKIP_DATE_LOOKAHEAD = 500_000  # absolute safety ceiling (anti-infinite-loop)
 
 # Jitter bounds (seconds) to spread job execution and avoid traffic spikes
 _JITTER_HOURLY_MAX = 5 * 60  # 0–5 minutes for hourly jobs
 _JITTER_DAILY_MAX = 59 * 60  # 0–59 minutes for daily jobs
+# A Bot's Daily Goal Reminder (``goal_reminder.managed_key``), at a time a person set.
+_DAILY_REMINDER_KEY = "goal-daily:"
 # Longest single sleep inside the jitter wait. The wait ends on a WALL-CLOCK
 # deadline, but asyncio sleeps on time.monotonic(), which on macOS
 # (mach_absolute_time) does not advance while the host is asleep. Slicing the
@@ -238,6 +242,34 @@ def runs_more_than_once_a_day(schedule: CronSchedule) -> bool:
     return (second - first).total_seconds() < _DAY_SECS
 
 
+def _describe_cron(expr: str, locale_code: str | None) -> str | None:
+    opts = Options()
+    opts.locale_code = locale_code
+    opts.use_24hour_time_format = False
+    try:
+        return str(get_description(expr, opts))
+    except Exception:
+        return None
+
+
+@functools.lru_cache(maxsize=1024)
+def _memoized_cron_description(expr: str, locale_code: str | None) -> str | None:
+    return _describe_cron(expr, locale_code)
+
+
+def _cron_description(expr: str, locale_code: str | None) -> str | None:
+    """cron_descriptor's 12-hour text for *expr* in *locale_code*, or None when it cannot parse it.
+
+    cron_descriptor opens and parses its locale file for every description, and
+    the cron board describes every listed job on each poll. The text depends only
+    on the expression and the locale, so bounded expressions are computed once
+    per pair.
+    """
+    if len(expr) > _MAX_MEMOIZED_CRON_EXPRESSION_LENGTH:
+        return _describe_cron(expr, locale_code)
+    return _memoized_cron_description(expr, locale_code)
+
+
 def _humanize_cron(expr: str, tz_name: str = "", *, name_zone: bool = False) -> str:
     """Convert a 5-field cron expression to human-readable string with timezone.
 
@@ -248,11 +280,8 @@ def _humanize_cron(expr: str, tz_name: str = "", *, name_zone: bool = False) -> 
 
     if get_description is None:
         return expr
-    opts = Options()
-    opts.use_24hour_time_format = False
-    try:
-        desc = get_description(expr, opts)
-    except Exception:
+    desc = _cron_description(expr, Options().locale_code)
+    if desc is None:
         return expr
 
     # Timezone-aware display: evaluate the cron expression in the job's
@@ -356,6 +385,21 @@ def is_valid_timezone(tz_name: str) -> bool:
     except Exception:
         return False
     return True
+
+
+def timezone_setting_error(value: str) -> str | None:
+    """Why *value* is refused as the ``timezone`` setting, or ``None`` when it is taken.
+
+    The setting takes a zone :func:`is_valid_timezone` takes, and ``""``, which clears it
+    to the host's zone. A configured name that cannot load falls back to ``UTC``
+    (:func:`default_timezone_name`), so the Settings page
+    (``config_all_settings._TEXT_CHECKS``) and ``kirocrew config set`` with a key and a
+    value refuse one through this function. It lives here so the command line checks a
+    zone without importing ``kiro_crew.dashboard.handlers``.
+    """
+    if value == "" or is_valid_timezone(value):
+        return None
+    return "must be an IANA timezone name such as America/Los_Angeles, or local"
 
 
 def is_valid_skip_date(value: object) -> bool:
@@ -863,7 +907,7 @@ def _next_cron_boundary_ts(job: CronJob, now: float) -> float | None:
     For TIMER ARMING only. It answers "when is the next minute this expression
     matches" with a single ``croniter.get_next`` -- O(1), no ``skip_dates``
     traversal -- so a job with many ``skip_dates`` cannot make the on-loop
-    re-arm walk up to ``_MAX_SKIP_DATE_LOOKAHEAD`` occurrences. ``skip_dates`` is
+    re-arm walk a step for each skipped date. ``skip_dates`` is
     still enforced at fire time by :meth:`CronService._is_due`, so a wake that
     lands on a skipped boundary is a cheap no-op that re-arms to the following
     boundary. Returns ``None`` for a non-cron or invalid expression, or when the
@@ -956,26 +1000,37 @@ def _compute_next_run_ts_raw(job: CronJob, now: float | None = None) -> float | 
             # Advance past any skip_dates, bounded by a wall-clock horizon so the
             # bound does not depend on schedule granularity (a daily and a */5
             # cron both look ~2 years ahead). The iteration count is only a hard
-            # safety ceiling against a pathological all-skipped sub-minute config.
+            # safety ceiling: a skipped date costs one step, so the horizon ends
+            # the walk first.
             horizon = now + _MAX_SKIP_DATE_HORIZON_SECS
             for _ in range(_MAX_SKIP_DATE_LOOKAHEAD):
                 nxt = _next_wall_clock_ts(cron, tz, now)
                 _BAD_CRON_WARNED.pop(_no_next_run_key(job.id), None)
-                # The slot that repeats the last run's occurrence in a new host zone
-                # is not its next run (see _already_ran_by_wall_clock).
-                if _already_ran_by_wall_clock(job, seams.datetime.fromtimestamp(nxt, tz=tz)):
-                    continue
-                if not job.skip_dates:
-                    return nxt
-                if nxt > horizon:
+                local = seams.datetime.fromtimestamp(nxt, tz=tz)
+                if job.skip_dates and nxt > horizon:
                     logger.warning(
                         "No valid next run within ~2y horizon for job %s (all dates skipped)",
                         job.id,
                     )
                     return None
-                local_date = seams.datetime.fromtimestamp(nxt, tz=tz).strftime("%Y-%m-%d")
-                if local_date not in job.skip_dates:
-                    return nxt
+                if job.skip_dates and local.strftime("%Y-%m-%d") in job.skip_dates:
+                    # No slot of a skipped date is a run, so the walk goes on from
+                    # that date's last second without asking more of the slot: one
+                    # step a skipped date, whatever the schedule's granularity.
+                    # Where the clock jumps forward into midnight, 23:59:59 is a
+                    # wall time it jumps over and the slots there fall on the next
+                    # date; fold=1 reads it as an instant before the jump, and the
+                    # walk goes on from that instant's wall time.
+                    end = local.replace(hour=23, minute=59, second=59, fold=1).timestamp()
+                    cron.set_current(
+                        seams.datetime.fromtimestamp(end, tz=tz).replace(tzinfo=None), force=True
+                    )
+                    continue
+                # The slot that repeats the last run's occurrence in a new host zone
+                # is not its next run (see _already_ran_by_wall_clock).
+                if _already_ran_by_wall_clock(job, local):
+                    continue
+                return nxt
             logger.warning(
                 "No valid next run within %d-iteration safety cap for job %s (all dates skipped)",
                 _MAX_SKIP_DATE_LOOKAHEAD,
@@ -1004,6 +1059,9 @@ def jitter_bound(job: CronJob) -> float:
     - strict_schedule=True, a notify_only reminder or one-shot 'at' jobs: no
       jitter. Jitter spreads agent turns; a reminder runs none, so a wait
       would only deliver it late.
+    - A Bot's Daily Goal Reminder: no jitter. Its page shows the set time, and no page
+      shows a wait. The weekly report and the monthly review share that time and keep
+      theirs: a check-in that finds the Bot busy with an ordinary turn is skipped.
     - Sub-hourly (every < 3600s or cron whose parsed minute field fires
       more than once per hour): no jitter
     - Hourly (every 3600–86399s or cron firing hourly): 0–5 min
@@ -1011,6 +1069,8 @@ def jitter_bound(job: CronJob) -> float:
     - Unrecognized cron patterns (fallback): 0–5 min
     """
     if job.strict_schedule or job.notify_only is True:
+        return 0.0
+    if job.managed_by.startswith(_DAILY_REMINDER_KEY):
         return 0.0
     sched = job.schedule
     if sched.kind == "at":
@@ -1272,8 +1332,8 @@ def next_wake_secs(jobs: Iterable[CronJob], claimed: Container[str], now: float)
             # gap can straddle a cron's single matching minute and drop the
             # occurrence, most visibly on low-frequency crons. Use the
             # skip-free boundary helper: it is O(1), so a job with many
-            # skip_dates cannot make this on-loop re-arm traverse up to
-            # _MAX_SKIP_DATE_LOOKAHEAD occurrences. skip_dates is enforced at
+            # skip_dates cannot make this on-loop re-arm take a step for
+            # each skipped date. skip_dates is enforced at
             # fire time by is_due; a wake on a skipped boundary is a no-op
             # that re-arms to the next one. _effective_delay() still caps the
             # armed delay at _TIMER_POLL_SECS so an externally-added job is

@@ -30,6 +30,17 @@ Provisioning that satisfies all three belongs in `setup[]`; checks belong in
 `gates[]`. Provisioning that cannot satisfy them (the Playwright **system
 libraries**, which need root) belongs to documented one-time host setup instead.
 
+
+## Every gate before every push
+
+Deferring tests to CI defers the full suites, never a gate: every `gates[]` entry
+(lint, types, static ratchets, commit subjects, frontend build) and every check in
+`references/phase-2-gates.md` that applies must exit 0 on the exact head before
+EVERY push, so CI gets no red a local run could show. In a profile other than Kiro
+Crew's, a gate that runs a whole test suite (an auto-detected `python -m pytest -q`)
+is a full suite and stays CI's. A gate whose tool is missing is reported by name, not
+skipped silently. Only a user who forbids every local pytest run in so many words
+turns off the pytest gates; name them as not run in the report.
 ## Copy the whole CI step, not the half that looks like the check
 
 A workflow step is often two commands: the detector's own self-test, then the
@@ -364,6 +375,26 @@ cross-surface path runs only vitest, so **jscpd and the Electron specs are
 explicit floor entries**. Without them they would disappear from the floor as a
 side effect of a speed change.
 
+## Cheap checks CI runs outside the full suites
+
+Three floor entries run tests or a `.github/scripts/` check although the floor
+defers the full suites, because each answers in about a minute and each was a
+red that reached CI after a local gate passed:
+
+- **Fast Gate's source-only ratchets** (`test_security_posture.py` and the others
+  in its `Run the source-only ratchets` step). They read source text and ASTs, and
+  the related-test runner selects them only when a diff names their subject.
+  `test_prepare_pr_profiles.py` reads the file list from `fast-gate.yml`, so the
+  floor cannot lag CI. It runs `-n auto` under a cap of 4 workers for the
+  reason under *Workers* above.
+- **The flake-pattern ratchet.** It resolves its own merge-base from `upstream`
+  or `origin`, so a fork compares with the right base. Its `compared nothing`
+  warning is an error here, as Fast Gate makes it red.
+- **PR Hygiene's commit-subject check** over the commits since the merge-base,
+  with the head commit's subject as `PR_TITLE`. Like CI, it runs the base tip's
+  copy of the checker, so a branch that edits the checker is held to the old
+  rule. The PR title is that subject, so the local run checks the text CI checks.
+
 ## A partial check beside a scan no workstation can run
 
 CI's `Internal Content Scan` judges a change's added lines against a ruleset kept
@@ -380,8 +411,7 @@ path no reader mistakes for a person's.
 ## Checks with no local entry point
 
 Deliberately absent from the floor, because nothing local reproduces them: the
-`Automated Rule Check` greps, the inclusive-language scan, the conventional-commit
-**PR-title** check, and the `Internal Content Scan`, which the home-folder check above
+`Automated Rule Check` greps, the inclusive-language scan, and the `Internal Content Scan`, which the home-folder check above
 sits beside without copying. They are named here so their absence is a decision on
 the record rather than an omission.
 

@@ -1,5 +1,6 @@
 import type { NavigateFunction, NavigationType, Location } from 'react-router-dom'
 import { openingHidesSessionList } from '../../../lib/crewMode'
+import { safeAreaSideX } from '../../../lib/safeAreaSideX'
 import { useState, useRef, useCallback, useEffect, useMemo, type MutableRefObject, type Dispatch, type SetStateAction } from 'react'
 import { useMotionValue, useTransform } from 'framer-motion'
 import { useStore } from 'react-redux'
@@ -78,7 +79,7 @@ interface SessionsDrawerOptions {
  *
  * Called from ChatPage at the position its statements held, so React registers its effects in the same order.
  */
-/** The window width from which a worker view keeps the sessions list open: the
+/** The shell row width from which a worker view keeps the sessions list open: the
  *  left nav, the list, a 560px chat and the side panel all fit. */
 export const CREW_WORKER_ROOMY_PX = 1600
 
@@ -670,7 +671,7 @@ export function useSessionsDrawer({
       // Entering a worker hides the list only on a desktop page with the preview
       // down; with the preview expanded the list is already its hide to restore.
       if (isMobile || embedded || previewExpanded) return
-      if ((window.innerWidth || 0) >= CREW_WORKER_ROOMY_PX) return
+      if (window.innerWidth - safeAreaSideX() >= CREW_WORKER_ROOMY_PX) return
       if (workerAutoHidden.current === null) workerAutoHidden.current = sidebarPinnedRef.current
       setSidebarPinned(false)
       return

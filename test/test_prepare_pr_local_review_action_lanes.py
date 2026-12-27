@@ -99,7 +99,14 @@ def test_each_new_lane_is_briefed_from_its_own_workflow(parity_repo, tmp_path, n
     )
     assert (stage / ".review-prompts" / "first-principles.md").is_file()
     assert (stage / ".review-prompts-scope" / "security-scope.md").is_file()
-    assert summary["samples"]["gpt"] == 3
+    assert summary["samples"]["gpt"] == len(_lenses(parity_repo))
+
+
+def _lenses(repo: Path) -> list[str]:
+    """The catalog the fixture's base commit gives CI's first review."""
+    path = "main:.github/review-prompts/gpt-review-lenses.md"
+    catalog = "\n".join(_git(repo, "show", path).splitlines())
+    return [text.strip() for text in catalog.split("\n===\n")]
 
 
 def test_a_ui_diff_with_no_screenshot_refuses_only_the_ux_brief(parity_repo, tmp_path, no_gh):
@@ -305,7 +312,7 @@ HELD = [
 
 def test_lint_and_coverage_gate_reds_are_attributed_to_the_ai_review_hold():
     rollup = [
-        _row("GPT 6.1 Review"),
+        _row("GPT 6.2 Review"),
         _row("Lint Gate"),
         _row("Coverage Gate"),
         _row("Backend Lint & Type Check", "SUCCESS"),
@@ -320,9 +327,9 @@ def test_lint_and_coverage_gate_reds_are_attributed_to_the_ai_review_hold():
 @pytest.mark.parametrize(
     "rollup, annotations",
     [
-        ([_row("GPT 6.1 Review"), _row("Lint Gate"), _row("Backend Lint & Type Check")], HELD),
+        ([_row("GPT 6.2 Review"), _row("Lint Gate"), _row("Backend Lint & Type Check")], HELD),
         ([_row("Design Review"), _row("Lint Gate", "TIMED_OUT")], ["The job timed out."]),
-        ([_row("GPT 6.1 Review"), _row("Lint Gate")], None),
+        ([_row("GPT 6.2 Review"), _row("Lint Gate")], None),
         ([_row("UX Review"), _row("Coverage Gate")], HELD),
     ],
     ids=["a-lint-job-failed", "no-hold-annotation", "annotations-unreadable", "lint-gate-green"],
@@ -332,7 +339,7 @@ def test_a_red_without_the_hold_annotation_is_not_attributed_to_the_hold(rollup,
 
 
 def test_a_coverage_gate_timeout_is_not_attributed_to_the_hold():
-    rollup = [_row("GPT 6.1 Review"), _row("Lint Gate"), _row("Coverage Gate", "TIMED_OUT")]
+    rollup = [_row("GPT 6.2 Review"), _row("Lint Gate"), _row("Coverage Gate", "TIMED_OUT")]
     assert pr_status_verdict.ai_hold_gates(rollup, lambda entry: HELD) == {("Lint Gate", 7)}
 
 
@@ -455,3 +462,86 @@ def test_unnamed_lanes_keep_distinct_names_when_one_is_skipped(parity_repo, tmp_
     summary = _assemble(parity_repo, tmp_path)
     assert sorted(summary["skipped"]) == ["reviewer1"]
     assert sorted(summary["tasks"]) == ["reviewer2"]
+
+
+def test_the_gpt_brief_numbers_the_lenses_ci_uses(parity_repo, tmp_path, no_gh):
+    """Each local sample takes one lens, as each pass of CI's first review does."""
+    summary = _assemble(parity_repo, tmp_path)
+    brief = Path(summary["tasks"]["gpt"]).read_text(encoding="utf-8")
+    lenses = [f"LENS {n}: {text}" for n, text in enumerate(_lenses(parity_repo), 1)]
+    assert len(lenses) > 1 and [lens for lens in lenses if lens not in brief] == []
+    assert brief.count("\nLENS ") == len(lenses)
+    assert brief.index(lenses[-1]) < brief.index("FALSIFICATION PASS")
+    opus = Path(summary["tasks"]["opus"]).read_text(encoding="utf-8")
+    assert "LENS 1: " not in opus
+
+
+def test_a_brief_names_the_recorded_decisions_near_the_change(
+    parity_repo, tmp_path, no_gh, monkeypatch
+):
+    """The lanes that get the list in CI get it here, and it comes from the target branch's
+    tip: the branch forked before the target had the script or a lane that names it."""
+    _git(parity_repo, "checkout", "-q", "main")
+    record = "docs/decisions/2026-01-01-a-pill-is-round.md"
+    late = "2026-01-02-a-pill-is-red.md"
+    text = b"# A pill is round\n\n## Decision\n\nEvery pill has round ends.\n"
+    action = local_review._action
+    lane = ".github/workflows/codex-review.yml"
+    today = (parity_repo / lane).read_bytes()
+    assert b"project_memory.py" in today
+    before = today.replace(b"project_memory.py", b"absent.py")
+    _commit(parity_repo, {lane: before}, "ci: a lane from before the list")
+    _git(parity_repo, "checkout", "-q", "feature")
+    _git(parity_repo, "merge", "-q", "--no-edit", "main")
+    _commit(parity_repo, {"src/pill.py": b"ROUND = False\n"}, "feat: a square pill")
+    _git(parity_repo, "checkout", "-q", "main")
+    staged = {
+        name: (_lr.REPO_ROOT / name).read_bytes()
+        for name in (action.MEMORY_SCRIPT, action.MEMORY_GUIDE)
+    }
+    _commit(
+        parity_repo,
+        {**staged, lane: today, record: text, f"docs/decisions/{late}": text},
+        "ci: pick the recorded decisions",
+    )
+    _git(parity_repo, "checkout", "-q", "feature")
+    body = tmp_path / "body.md"
+    # First Principles reads the first 8,000 bytes: an entry that is only linked later has no line.
+    shot = "![a shot](shot.png)"
+    body.write_text(f"{shot}Against {record}. {'A long text. ' * 700}{late}\n", encoding="utf-8")
+    ran, run = [], local_review.run
+    monkeypatch.setattr(
+        local_review, "run", lambda args, cwd=None: ran.append(args) or run(args, cwd)
+    )
+    evidence = action.Evidence([], str(body))
+    summary = _assemble(parity_repo, tmp_path, evidence=evidence)
+    picked = next(args for args in ran if "--git" in args)
+    assert Path(picked[picked.index("--git") + 1]).is_absolute(), "never one from the worktree"
+    assert sum(args[:3] == ["gh", "pr", "view"] and "title" in args for args in ran) == 1
+    chosen_by = (Path(summary["stage_dir"]) / "memory-intent.txt").read_text(encoding="utf-8")
+    assert "[image removed]Against docs/" in chosen_by, "CI's GPT lane drops the media first"
+    briefs = {n: Path(p).read_text(encoding="utf-8") for n, p in summary["tasks"].items()}
+    told = {name for name, brief in briefs.items() if record in brief}
+    assert told == {"gpt"}
+    assert "Every pill has round ends." in briefs["gpt"]
+    assert "A long text." in briefs["gpt"], "the draft that chose the records is the intent"
+    assert "the description cites it" in briefs["gpt"], "the draft body, before the PR has it"
+    status = (Path(summary["stage_dir"]) / "rfc-status.txt").read_text(encoding="utf-8")
+    assert f"{record}:status: accepted" in status.splitlines()
+    assert late in briefs["gpt"] and late not in status, "CI takes links from the text"
+    kept = Path(summary["stage_dir"]) / "memory" / Path(record).name
+    assert kept.read_text(encoding="utf-8").startswith("# A pill is round")
+
+
+def test_a_base_that_lost_the_lenses_gets_no_brief(parity_repo, tmp_path, no_gh):
+    """CI stops on the same file; a base from before the lenses does not name it."""
+    _git(parity_repo, "checkout", "-q", "main")
+    _git(parity_repo, "rm", "-q", ".github/review-prompts/gpt-review-lenses.md")
+    _git(parity_repo, "commit", "-q", "-m", "ci: drop the lenses")
+    _git(parity_repo, "checkout", "-q", "feature")
+    _git(parity_repo, "rebase", "-q", "main")
+    with pytest.raises(local_review.ParityError, match="gpt-review-lenses.md"):
+        _assemble(parity_repo, tmp_path)
+    assert (
+        local_review._action.with_lenses(local_review, "a lane", "no lenses here", None) == "a lane"
+    )

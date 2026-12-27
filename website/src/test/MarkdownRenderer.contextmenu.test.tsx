@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { act, render, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, fireEvent, screen, waitFor } from '@testing-library/react'
 import MarkdownRenderer from '../components/MarkdownRenderer'
+import { ChatRunsHereCtx } from '../components/markdown/contexts'
 import MessageContextMenu from '../pages/chat/MessageContextMenu'
 import { __resetPathKindCache } from '../hooks/usePathKind'
 import { stubPathKinds } from './pathKindStub'
@@ -360,14 +361,16 @@ describe('MarkdownRenderer file links — context menu (FilePathMenu)', () => {
 
   afterEach(() => {
     delete (window as { fileOpenAPI?: unknown }).fileOpenAPI
+    delete (window as { folderPickAPI?: unknown }).folderPickAPI
   })
 
   it('right-click on a confirmed file link opens the path menu, headed by the path the link points at', async () => {
     stubKind('file')
     ;(window as { fileOpenAPI?: unknown }).fileOpenAPI = { open: vi.fn() }
+    ;(window as { folderPickAPI?: unknown }).folderPickAPI = { available: async () => true, pick: vi.fn() }
     const onFileOpen = vi.fn()
     const { getByRole } = render(
-      <MarkdownRenderer content={`See [the report](${FILE}).`} onFileOpen={onFileOpen} />,
+      <ChatRunsHereCtx.Provider value><MarkdownRenderer content={`See [the report](${FILE}).`} onFileOpen={onFileOpen} /></ChatRunsHereCtx.Provider>,
     )
 
     // The link's menu turns on once its probe confirms the file, so the
@@ -387,6 +390,8 @@ describe('MarkdownRenderer file links — context menu (FilePathMenu)', () => {
     expect(menu.textContent).toContain('Open with default app')
     expect(menu.textContent).toContain('Show in file manager')
     expect(menu.textContent).toContain('Open in editor')
+    // The row waits for the desktop shell's answer that the gateway runs here.
+    await waitFor(() => expect(menu.textContent).toContain('Open in Kiro IDE'))
     expect(menu.textContent).toContain('Copy path')
     // The menu takes the long press on touch, so the platform's callout is off
     // (the open menu hides the page from the accessibility tree).
@@ -470,6 +475,7 @@ describe('MarkdownRenderer file links — context menu (FilePathMenu)', () => {
     expect(menu.textContent).not.toContain('Open with default app')
     expect(menu.textContent).not.toContain('Show in file manager')
     expect(menu.textContent).not.toContain('Open in editor')
+    expect(menu.textContent).not.toContain('Open in Kiro IDE')
   })
 
   it('a link the probe reads as missing opens no path menu and keeps the long-press callout', async () => {
@@ -679,5 +685,66 @@ describe('MarkdownRenderer path chips — Open in editor (shell.openPath bridge)
       expect(err).not.toBeNull()
       expect(err!.textContent).toContain('no application to open .md')
     })
+  })
+})
+
+// ── "Open in Kiro IDE" affordance (fileOpenAPI shell bridge gate) ────────────
+
+describe('MarkdownRenderer path chips — Open in Kiro IDE', () => {
+  const TEST_PATH = '/home/user/project/notes.md'
+
+  afterEach(() => {
+    delete (window as { fileOpenAPI?: unknown }).fileOpenAPI
+    delete (window as { folderPickAPI?: unknown }).folderPickAPI
+    vi.restoreAllMocks()
+  })
+
+  async function openMenu(path = TEST_PATH, kind: 'file' | 'dir' = 'file') {
+    stubKind(kind, kind === 'file')
+    const { container } = render(<ChatRunsHereCtx.Provider value><MarkdownRenderer content={`\`${path}\``} /></ChatRunsHereCtx.Provider>)
+    const chip = await waitFor(() => {
+      const c = container.querySelector(`code[data-path-kind="${kind}"]`)
+      expect(c).not.toBeNull()
+      return c!
+    })
+    rightClick(chip)
+    await waitFor(() => { expect(document.querySelector('[role="menu"]')).not.toBeNull() })
+  }
+
+  it.each([
+    ['/home/user/project/notes.md', 'kiro://file/home/user/project/notes.md:1'],
+    ['/home/user/project/service.py', 'kiro://file/home/user/project/service.py:1'],
+  ])('shows "Open in Kiro IDE" for %s and opens its kiro link when the bridge is present', async (path, href) => {
+    const open = vi.fn().mockResolvedValue({ ok: true })
+    ;(window as { fileOpenAPI?: unknown }).fileOpenAPI = { open }
+    ;(window as { folderPickAPI?: unknown }).folderPickAPI = { available: async () => true, pick: vi.fn() }
+    const winOpen = vi.spyOn(window, 'open').mockReturnValue(null)
+
+    await openMenu(path)
+
+    // The row waits for the desktop shell's answer that the gateway runs here.
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Open in Kiro IDE' }))
+
+    expect(winOpen).toHaveBeenCalledWith(href, '_blank', 'noopener,noreferrer')
+    expect(open).not.toHaveBeenCalled()
+    await waitForMenuFocusRestore()
+  })
+
+  it('hides "Open in Kiro IDE" when no shell bridge is present (plain browser)', async () => {
+    // No window.fileOpenAPI — the browser/PWA case, or a window whose gateway
+    // runs on another machine. The built-in viewer stays the only handoff.
+    await openMenu()
+    const menu = document.querySelector('[role="menu"]')!
+    expect(menu.textContent).not.toContain('Open in Kiro IDE')
+    // The existing rows are unaffected.
+    expect(menu.textContent).toContain('Copy path')
+  })
+
+  it('hides "Open in Kiro IDE" for a directory even with the bridge present', async () => {
+    ;(window as { fileOpenAPI?: unknown }).fileOpenAPI = { open: vi.fn() }
+    await openMenu('/Users/me/workspace/project', 'dir')
+    const menu = document.querySelector('[role="menu"]')!
+    expect(menu.textContent).not.toContain('Open in Kiro IDE')
+    expect(menu.textContent).toContain('Copy path')
   })
 })

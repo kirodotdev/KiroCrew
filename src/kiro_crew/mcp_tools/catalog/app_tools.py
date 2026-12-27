@@ -20,11 +20,11 @@ _DOMAIN = "app_tools"
 @functools.lru_cache(maxsize=1)
 def _core_tool_names() -> frozenset[str]:
     """Every name the other domains declare. Names are static; descriptions are not read."""
-    from kiro_crew.mcp_tools import DOMAIN_MODULES, _schemas_accepts_names_only
+    from kiro_crew.mcp_tools import DOMAIN_MODULES, GIVEN_DOMAINS, _schemas_accepts_names_only
 
-    names: set[str] = set()
+    names: set[str] = {name for given in GIVEN_DOMAINS.values() for name in given}
     for domain in DOMAIN_MODULES:
-        if domain == _DOMAIN:
+        if domain == _DOMAIN or domain in GIVEN_DOMAINS:
             continue
         schemas = importlib.import_module(f"kiro_crew.mcp_tools.catalog.{domain}").schemas
         for spec in schemas(names_only=True) if _schemas_accepts_names_only(schemas) else schemas():

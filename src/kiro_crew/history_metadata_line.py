@@ -35,6 +35,11 @@ METADATA_LINE_READABLE = "readable"
 METADATA_LINE_TRANSIENT = "transient"
 METADATA_LINE_CORRUPT = "corrupt"
 
+#: How many message rows a dashboard save wrote ahead of its open window. A size
+#: rotation started by another writer's append moves at most these rows, so the
+#: window stays in the live file (``ConversationLog._maybe_rotate``).
+ROWS_BEFORE_WINDOW_KEY = "rows_before_window"
+
 # Metadata reads retry briefly before reporting "no metadata": on Windows a
 # just-written session file can be transiently unopenable while an indexer or AV
 # scanner holds it (ERROR_SHARING_VIOLATION -> PermissionError). Those holds are

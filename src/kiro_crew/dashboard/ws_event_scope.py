@@ -317,6 +317,7 @@ _SLOT_SCOPED_EVENTS = frozenset(
         "subagent_waiting",
         "subagent_resumed",
         "subagent_injection_failed",
+        "subagent_computer_use",
         # Slack-gateway driven, slot-scoped
         "autonudge_state",
         "batch_finished",
@@ -344,6 +345,7 @@ _SUBAGENT_EVENTS = frozenset(
         "subagent_waiting",
         "subagent_resumed",
         "subagent_injection_failed",
+        "subagent_computer_use",
     }
 )
 
@@ -413,6 +415,9 @@ _OWNER_ONLY_EVENTS = MEMBER_LOG_EVENTS | frozenset(
         # ``broadcast_ws_owners``): slot keys and refusal codes across every slot on
         # the install, for the owner who pressed the button and no one else.
         "resume_all_done",
+        # The waits taken off the Smart notification inbox (``broadcast_ws_owners``): their
+        # ids name chats, requests and replies across the install.
+        "notification_inbox_dismissed",
         # A person's steer into a Crew Mode worker was delivered but its ledger record
         # failed in the background (``chat_api.crew_steer.CREW_STEER_UNRECORDED_FRAME``,
         # ``broadcast_ws_owners``). Only the owner's own sends are steers.
@@ -557,6 +562,8 @@ _GLOBAL_EVENT_DECLARATIONS: dict[str, str] = {
     # what the user is building, so it takes an explicit declaration rather
     # than riding Tier 0. Same treatment as artifact_update above.
     "skills.pending_changed": "skills",
+    # A bare {"active": bool}, scoped with the queue it is read from.
+    "skills.drafting_changed": "skills",
     # Metadata only ({action, source, count}): no rule text, no repo scope, no row
     # key, and only for the GLOBAL store an app token's read resolves to
     # (``kiro_crew.lesson_events``). Still an explicit declaration rather than Tier
@@ -1639,8 +1646,9 @@ def filter_slots_for_app(
 
 #: Slot-row fields for a person's dashboard only. The WS app frame is built from
 #: the dashboard-user list, so they are removed here as well as never being put
-#: on the bare list (``slack/code_channels/dashboard_view.py``).
-_PERSON_ONLY_SLOT_KEYS = ("code_channel", "code_channel_pending")
+#: on the bare list (``slack/code_channels/dashboard_view.py``). ``person_asks`` is on the
+#: bare list, and holds the words of a work ledger no app may read (``crew_work``).
+_PERSON_ONLY_SLOT_KEYS = ("code_channel", "code_channel_pending", "person_asks")
 
 
 def _withhold_from_apps(slot_dict: dict[str, Any]) -> dict[str, Any]:

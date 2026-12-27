@@ -61,6 +61,7 @@ from kiro_crew.validation import (
     ASK_WAIT_SLICE_SECS,
     ValidationError,
     format_ask_answers,
+    validate_ask_brief,
     validate_ask_user_question,
 )
 
@@ -324,6 +325,7 @@ async def api_ask_question(request: web.Request) -> web.Response:
         questions = validate_ask_user_question(body)
     except ValidationError as exc:
         return web.json_response({"error": str(exc), "code": "invalid_questions"}, status=400)
+    brief = validate_ask_brief(body)
 
     try:
         timeout_secs = body_int(body.get("timeout_secs") or state._QUESTION_TIMEOUT_DEFAULT)
@@ -351,6 +353,7 @@ async def api_ask_question(request: web.Request) -> web.Response:
             slot_key=slot_key,
             questions=questions,
             timeout=timeout_secs,
+            **({"brief": brief} if brief else {}),
         )
     except ValueError as exc:
         # Raised when redaction collapses two questions into the same key, which
@@ -389,6 +392,8 @@ def pending_question_cards(state: DashboardState, slot_key: str | None = None) -
             "ask_id": ask_id,
             "slot": p.get("slot", ""),
             "questions": p.get("questions", []),
+            # The card's brief rides with it, as on its ``question_card`` frame.
+            **({"brief": p["brief"]} if p.get("brief") else {}),
             "ts": p.get("ts", 0),
         }
         for ask_id, p in state._pending_questions.items()
@@ -836,11 +841,16 @@ async def api_agent_ask_open(request: web.Request) -> web.Response:
                 session_key=session_key,
             )
         return web.json_response({"ask_id": ask_id, "clients": 1})
+    brief: dict[str, str] | None = None
     try:
         if arrived_asking_nobody(request):
             clients: int | None = 0
         else:
-            clients = await state.open_agent_ask(ask_id, slot_key, session_key, questions)
+            brief = validate_ask_brief(body)
+            # A card with no brief is opened exactly as it always was.
+            clients = await state.open_agent_ask(
+                ask_id, slot_key, session_key, questions, **({"brief": brief} if brief else {})
+            )
     except ValueError as exc:
         return web.json_response({"error": str(exc), "code": "duplicate_question_key"}, status=400)
     try:
@@ -881,6 +891,9 @@ async def api_agent_ask_open(request: web.Request) -> web.Response:
             session_key=session_key,
             questions=opened.get("questions") or questions,
             session_title=str(getattr(slot, "display_title", "") or ""),
+            # The card's own copy, redacted whole when the card was stored, before the
+            # note cuts it: a cut first could leave a credential too short to match.
+            brief=(getattr(state, "_pending_questions", {}).get(ask_id) or {}).get("brief") or None,
             ttl_s=float(state._AGENT_ASK_WINDOW_DEFAULT),
         )
     return web.json_response({"ask_id": ask_id if clients else "", "clients": clients})

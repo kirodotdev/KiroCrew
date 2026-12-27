@@ -91,13 +91,13 @@ class TestRefreshAgentConfigTimeout:
 
 class TestUpdateWiring:
     def test_update_git_path_calls_the_refresh_helper(self) -> None:
-        """``_update()`` must keep routing its refresh through the hardened helper.
+        """``_build_and_install()`` must keep routing its refresh through the hardened helper.
 
         Source-level pin (the pattern test_update_git_guard.py already uses):
         driving the whole ``_update()`` flow needs a git checkout, a release
         feed, and an installer, all irrelevant to this contract.
         """
-        src = inspect.getsource(cli_server._update)
+        src = inspect.getsource(cli_server._build_and_install)
         assert "_refresh_agent_config(proj)" in src
 
     def test_the_hardened_helper_is_the_only_agent_only_spawn(self) -> None:

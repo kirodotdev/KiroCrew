@@ -8,8 +8,9 @@ rather than a policy someone can regress.
 
 Two invariants this module enforces, both asserted by tests:
 
-* Every public renderer ENDS with :func:`policy.redact_result`, so no path can
-  emit an unredacted tree. The one thing appended after it is ``render_tree``'s
+* Every credential goes out of the texts of a tree or an app list before any of them is
+  cut or placed (:mod:`credential_fields`), and every public renderer ENDS with
+  :func:`policy.redact_result`, so no path can emit an unredacted tree. The one thing appended after it is ``render_tree``'s
   screenshot note, which holds only this package's own spool path and numbers
   (see the comment there for why it must skip redaction).
 * A ``secure`` record renders :data:`SECURE_PLACEHOLDER` and NEVER its value
@@ -22,38 +23,40 @@ from __future__ import annotations
 
 import bisect
 import itertools
-from dataclasses import dataclass
+import unicodedata
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass, replace
 
-from kiro_crew.computer_use import policy, walk_stop
+from kiro_crew.computer_use import credential_fields, policy, tree_cut, walk_stop
 from kiro_crew.computer_use.types import (
-    AX_SHOW_MENU_ACTION,
     CAPTURE_FAILED_NOTE,
     DEPTH_NOTE,
     FOCUS_MARKER,
     FOCUS_NOTE,
     IMAGE_OMITTED_NOTES,
+    MAX_TEXT_LIMIT,
     NO_APPS_NOTE,
     NO_CAPTURE_ROUTE_CUT_NOTE,
     NO_CAPTURE_ROUTE_NOTE,
     OMITTED_NO_CAPTURE_ROUTE,
+    PAGE_UNSEEN_NOTES,
     SCREENSHOT_NOTE,
     SCREENSHOT_SCALE,
     SCREENSHOT_SCALE_NOTE,
     SECURE_PLACEHOLDER,
     SECURE_WINDOW_NOTE,
     SELECTION_NOTE,
+    TREE_COMPLETE_CLAIM,
     TREE_INDENT,
+    UNLISTED_ACTIONS,
     UNLISTED_APPS_NOTE,
-    UNLISTED_WINDOWS_NOTE,
     WINDOW_ORIGIN_NOTE,
-    WINDOWS_HEADER,
     AppRef,
     ElementRec,
     Snapshot,
     WindowRef,
 )
 from kiro_crew.imessage.plaintext import _grapheme_boundary, _grapheme_end
-from kiro_crew.validation_parts.input_bounds import MAX_RESPONSE_LEN
 
 # Bytes-per-unit ladder for the human-readable screenshot size. Kept local: it
 # is presentation, not business logic.
@@ -66,14 +69,6 @@ _MIB = _KIB * _KIB
 #: flattening it comes with (see ``_clip``) is what stops an embedded newline
 #: forging additional entries.
 _APP_FIELD_LIMIT = 200
-
-#: The macOS scroll-into-view action, named here because only a row's listing reads it.
-AX_SCROLL_TO_VISIBLE_ACTION = "AXScrollToVisible"
-#: Actions a row leaves out, though its record keeps them, so the click ladders and
-#: ``computer_perform_action`` are unchanged. A web page in Chromium or WebKit
-#: advertises both on nearly every node, which repeated the same 31 characters on most
-#: rows of a page; the skill names them once instead.
-UNLISTED_ACTIONS: frozenset[str] = frozenset({AX_SHOW_MENU_ACTION, AX_SCROLL_TO_VISIBLE_ACTION})
 
 #: A window's own frame, as each walk lists it. macOS lists the window row, the
 #: title-bar buttons by subrole and the title text; Windows lists the title bar. A
@@ -93,28 +88,64 @@ DRAWN_CONTENT_NOTE = (
 )
 FRAME_BESIDES = " besides the window frame"
 
-#: Room left under the transport's response cap for what the dispatcher writes around
-#: a tree: an action's own line, its pointer, focus and effect notes, and the
-#: observation notes. The transport keeps only the first ``MAX_RESPONSE_LEN``
-#: characters, so a tree that filled the cap would lose its own notes and trailer.
+#: The longest a whole reply may be, by :func:`reply_length`. KAS gives its model a tool
+#: result only while it is under 30,000 UTF-16 units: from there on it saves the text to
+#: a file and shows the first and last 500, so the model sees no tree at all. No engine
+#: here is known to cut sooner, so every session gets this one, 1,000 under.
+REPLY_LIMIT = 29_000
+#: Room left under :data:`REPLY_LIMIT` for what the dispatcher writes around a tree: an
+#: action's own line, its pointer, focus and effect notes, and the observation notes.
 RESPONSE_RESERVE = 4_000
-#: The most characters one rendered tree takes, its notes and screenshot line included.
-TREE_RESPONSE_BUDGET = MAX_RESPONSE_LEN - RESPONSE_RESERVE
+#: The most one rendered tree takes, its notes and screenshot line included.
+TREE_RESPONSE_BUDGET = REPLY_LIMIT - RESPONSE_RESERVE
 #: The most characters of what a reply writes ahead of a tree (:func:`fit_ahead`), well
 #: inside :data:`RESPONSE_RESERVE` with the line that heads the tree.
 AHEAD_LIMIT = 2_000
 #: The most characters of a title :func:`describe_record` quotes.
 DESCRIBE_TITLE_LIMIT = 120
-#: Says where a tree over :data:`TREE_RESPONSE_BUDGET` stops, why, and what changes it.
-#: The rows after the cut are not cached either, so their indices are refused.
+#: Says what a tree over :data:`TREE_RESPONSE_BUDGET` leaves out, why, and what changes
+#: it. The rows left out are not cached either, so their indices are refused.
 RESPONSE_CUT_NOTE = (
-    "[tree cut after {shown} of {total} elements to fit the response size: the rest "
-    "are not shown and their indices are refused. A lower text_limit fits more rows, "
-    "and a lower max_tree_nodes ends the walk sooner]"
+    "[tree cut to {shown} of {total} elements to fit the response size: the focus and "
+    "selection, what is in view and the first rows of each list come first. The rest, "
+    "counted on the … lines, is not shown and its indices are refused. Scroll to bring "
+    "other rows into view; a lower text_limit fits more rows]"
 )
-#: How many renders :func:`render_tree` measures before it shows no rows at all.
-#: Redaction rewrites the joined text, so a cut planned from the rows' own lengths
-#: can still render over; each render drops the overflow it measured.
+#: Ends an application list over :data:`TREE_RESPONSE_BUDGET`.
+APPS_CUT_NOTE = (
+    "… {count} more, not listed for length. Each still answers to its name; a name that "
+    "several share takes the first of them."
+)
+WINDOWS_HEADER = "{count} on-screen window(s) of '{app}' (rects in screen coordinates):"
+#: Ends a window listing over :data:`TREE_RESPONSE_BUDGET`.
+WINDOWS_CUT_NOTE = "… {count} more, not listed for length."
+#: ``computer_list_windows`` leaves out each window the target policy refuses, so a
+#: listing that does not say so reads as every window the app has, and an empty one
+#: as an app whose windows all closed. Static, like :data:`UNLISTED_APPS_NOTE`: it
+#: names no hidden window and counts none, so nothing refused reaches the model. A
+#: window whose title could not be read is left out too, as that policy could not
+#: judge it. So is a window on another Space, which the listing does not read: the
+#: last sentence says so in the words of ``render.OTHER_SPACE_MARK``, since the app
+#: list can show the same app with that mark.
+UNLISTED_WINDOWS_NOTE = (
+    "Windows blocked in Computer Use settings or by its built-in denylist, and windows "
+    "whose title could not be read, are never listed. Neither is a window that is not "
+    "on the user's screen now."
+)
+#: What a tree over the budget gives each title of its header, its selection, and one row.
+#: Together they leave room for rows whatever the window says.
+TITLE_SHARE = 1_000
+SELECTION_SHARE = 6_000
+ROW_SHARE = 4_000
+#: The most characters a cached text keeps, before the mark that it was cut.
+_KEPT = MAX_TEXT_LIMIT
+#: The most characters of a role or subrole.
+ROLE_LIMIT = 60
+#: Ends a tree that no share could fit.
+HARD_CUT_NOTE = "[the rest of this window's tree does not fit in one reply and is left out]"
+#: How a redaction mark starts, after its bracket.
+_MARK_START = "REDACTED"
+#: How many times a tree is fitted anew because what it measured came out longer.
 _FIT_ATTEMPTS = 8
 
 
@@ -122,9 +153,8 @@ _FIT_ATTEMPTS = 8
 class TreeLines:
     """The lines of a complete rendered tree, cut from its redacted text.
 
-    Only a tree that shows every record of a walk that was not cut has them, and only
-    when redaction left its line count alone, so each line is one row or one trailer
-    line. ``refresh_diff`` compares two of them.
+    Only a tree that shows every record of a walk that was not cut has them, so each line
+    is one row or one trailer line. ``refresh_diff`` compares two of them.
     """
 
     #: The redacted text the lines are cut from: the tree without its screenshot line.
@@ -162,6 +192,17 @@ class RenderedTree(str):
         return tree
 
 
+#: Follows an app or a window header whose window the person does not have on the screen.
+OTHER_SPACE_MARK = " (not on the user's screen now)"
+#: Added when that window holds a web page. Measured with Chromium: the page takes text,
+#: keys and ``sky_click`` at once, its picture stands still and its tree comes seconds late.
+PAGE_ELSEWHERE_NOTE = (
+    " It holds a web page, which is not redrawn there: there is no screenshot of it, and "
+    "the text below can be some seconds old, so read again before you decide that something "
+    'did not work. Click in the page with click_method "sky_click"; typing works'
+)
+
+
 def render_apps(apps: "tuple[AppRef, ...]") -> str:
     """Render the on-screen application list.
 
@@ -171,8 +212,13 @@ def render_apps(apps: "tuple[AppRef, ...]") -> str:
     """
     if not apps:
         return policy.redact_result(NO_APPS_NOTE)
-    lines = [f"{len(apps)} application(s) with on-screen windows:"]
-    for app in apps:
+    kind = "open" if any(app.other_space for app in apps) else "on-screen"
+    lines = [f"{len(apps)} application(s) with {kind} windows:"]
+    texts = credential_fields.clean_rows(
+        [(app.name, app.bundle_id, app.window_title) for app in apps]
+    )
+    for app, (name, bundle_id, title) in zip(apps, texts):
+        app = replace(app, name=name, bundle_id=bundle_id, window_title=title)
         # Flattened for the same reason as the tree header: the name, bundle id and
         # window title all come from the target process and are one-per-line here,
         # so an embedded newline could forge extra "applications" in this list.
@@ -183,9 +229,19 @@ def render_apps(apps: "tuple[AppRef, ...]") -> str:
         line = f"- {parts[0]} [{', '.join(parts[1:])}]"
         if app.window_title:
             line += f' — "{_clip(app.window_title, _APP_FIELD_LIMIT)}"'
+        if app.other_space:
+            line += OTHER_SPACE_MARK
         lines.append(line)
-    lines.append(UNLISTED_APPS_NOTE)
-    return policy.redact_result("\n".join(lines))
+    ends = list(itertools.accumulate(reply_length(line) + 1 for line in lines))
+    keep = len(apps)
+    while True:
+        cut = [APPS_CUT_NOTE.format(count=len(apps) - keep)] if keep < len(apps) else []
+        text = policy.redact_result("\n".join((*lines[: keep + 1], *cut, UNLISTED_APPS_NOTE)))
+        over = reply_length(text) - TREE_RESPONSE_BUDGET
+        if over <= 0 or keep == 0:
+            return text
+        # The apps whose lines sum up to what was too much, at least one.
+        keep = max(0, bisect.bisect_right(ends, ends[keep] - over) - 1)
 
 
 def render_windows(app: AppRef, windows: "tuple[WindowRef, ...]") -> str:
@@ -193,32 +249,38 @@ def render_windows(app: AppRef, windows: "tuple[WindowRef, ...]") -> str:
 
     One line per window: the ``window_id`` that names it, the title, and the screen
     rect. The rect is what tells a 66x20 helper from the real document window, so
-    it is shown even though the title usually suffices. Titles are redacted, then
-    flattened and clipped (:func:`_clip_field`), and the whole listing ends with
+    it is shown even though the title usually suffices. The app label and the titles
+    are cleaned together (:func:`credential_fields.clean_rows`), then flattened and
+    clipped (:func:`_clip`): the clip can cut through a credential and leave a prefix
+    too short for the redaction patterns to match. The leading windows that fit
+    :data:`TREE_RESPONSE_BUDGET` are kept and the rest counted
+    (:data:`WINDOWS_CUT_NOTE`), and the whole listing ends with
     :data:`UNLISTED_WINDOWS_NOTE` and the redaction pass, for the same reasons as
     :func:`render_apps`.
     """
-    label = _clip_field(app.bundle_id or app.name) or "(unnamed)"
-    lines = [WINDOWS_HEADER.format(count=len(windows), app=label)]
-    for win in windows:
+    (label,), *titles = credential_fields.clean_rows(
+        [(app.bundle_id or app.name,), *((win.title,) for win in windows)]
+    )
+    shown = _clip(label, _APP_FIELD_LIMIT) or "(unnamed)"
+    lines = [WINDOWS_HEADER.format(count=len(windows), app=shown)]
+    for win, (title,) in zip(windows, titles):
         line = f"- window_id {win.window_id}"
-        title = _clip_field(win.title)
+        title = _clip(title, _APP_FIELD_LIMIT)
         line += f' "{title}"' if title else " (untitled)"
         if win.bounds is not None:
             line += " " + _render_frame(win.bounds)
         lines.append(line)
-    lines.append(UNLISTED_WINDOWS_NOTE)
-    return policy.redact_result("\n".join(lines))
-
-
-def _clip_field(text: str) -> str:
-    """One listing field, redacted and then flattened and clipped (:func:`_clip`).
-
-    Redacted FIRST: the clip can cut through a credential and leave a prefix too
-    short for the redaction patterns to match, which the pass over the whole listing
-    then lets through.
-    """
-    return _clip(policy.redact_result(text), _APP_FIELD_LIMIT)
+    ends = list(itertools.accumulate(reply_length(line) + 1 for line in lines))
+    keep = len(windows)
+    while True:
+        rest = len(windows) - keep
+        cut = [WINDOWS_CUT_NOTE.format(count=rest)] if rest else []
+        text = policy.redact_result("\n".join((*lines[: keep + 1], *cut, UNLISTED_WINDOWS_NOTE)))
+        over = reply_length(text) - TREE_RESPONSE_BUDGET
+        if over <= 0 or keep == 0:
+            return text
+        # The windows whose lines sum up to what was too much, at least one.
+        keep = max(0, bisect.bisect_right(ends, ends[keep] - over) - 1)
 
 
 def render_tree(snap: Snapshot, *, text_limit: int) -> RenderedTree:
@@ -228,33 +290,22 @@ def render_tree(snap: Snapshot, *, text_limit: int) -> RenderedTree:
     field rather than to the whole body so a single verbose node (a text area
     holding a whole document) cannot crowd out the rest of the tree.
 
-    Ends with the redaction pass — accessibility values are arbitrary user
-    content and can contain credentials verbatim.
+    Shows only texts that every credential was taken out of (:func:`cleaned`), and ends
+    with the redaction pass: accessibility values are arbitrary user content
+    and can contain credentials verbatim.
 
-    Fits in :data:`TREE_RESPONSE_BUDGET` characters. A longer tree keeps its header,
-    its notes, its trailer and its screenshot line, and shows rows from the top until
-    the next one would not fit, followed by :data:`RESPONSE_CUT_NOTE`. Left to the
-    transport, the cut would fall mid-row at ``MAX_RESPONSE_LEN`` and take the notes,
-    the window origin and the screenshot path with it, while every index past it
-    stays addressable. The caller narrows its cache to :attr:`RenderedTree.shown`, so
-    an index the model never saw is refused.
+    Fits in :data:`TREE_RESPONSE_BUDGET`. A longer tree keeps its header, its notes, its
+    trailer and its screenshot line, and shows the rows ``tree_cut.wanted`` puts first
+    (:func:`_fitted`), in the walk's order, followed by :data:`RESPONSE_CUT_NOTE`. Left to
+    the engine, the model would get no more than the two ends of it. The caller narrows
+    its cache to :attr:`RenderedTree.shown`, so an index the model never saw is refused.
     """
-    rows = [_render_record(rec, text_limit=text_limit) for rec in snap.elements]
-    ends = list(itertools.accumulate(len(row) + 1 for row in rows))
+    snap = _headed(cleaned(snap))
     image_note = _render_image_note(snap)
-    room = TREE_RESPONSE_BUDGET - (len(image_note) + 2 if image_note else 0)
-    # Redaction rewrites the joined text, so each try measures what it returns and
-    # drops the overflow it measured, a whole row at a time.
-    keep = len(rows)
-    for _ in range(_FIT_ATTEMPTS):
-        body = policy.redact_result(_tree_text(snap, rows[:keep], text_limit=text_limit))
-        over = len(body) - room
-        if over <= 0 or keep == 0:
-            break
-        keep = bisect.bisect_right(ends, ends[keep - 1] - over)
-    else:
-        keep = 0
-        body = policy.redact_result(_tree_text(snap, [], text_limit=text_limit))
+    room = TREE_RESPONSE_BUDGET - (reply_length(image_note) + 2 if image_note else 0)
+    body, shown = _redacted_tree(snap, room, text_limit=text_limit)
+    if len(shown) < len(snap.elements):
+        image_note = image_note.replace(TREE_COMPLETE_CLAIM, "")
     # The image note is appended AFTER the redaction pass, deliberately. This order
     # is load-bearing: ``TestScreenshotNoteStaysOutsideRedaction`` in
     # ``test/test_computer_use_snapshot.py`` pins both cases below, and fails if
@@ -274,20 +325,287 @@ def render_tree(snap: Snapshot, *, text_limit: int) -> RenderedTree:
     # the per-user root. The tree body above, which DOES carry arbitrary user
     # content, is still fully redacted.
     text = f"{body}\n\n{image_note}" if image_note else body
-    if keep == len(rows):
+    if len(shown) == len(snap.elements):
         return RenderedTree(text, lines=_tree_lines(snap, body, text_limit=text_limit))
-    return RenderedTree(text, frozenset(rec.index for rec in snap.elements[:keep]))
+    return RenderedTree(text, frozenset(snap.elements[at].index for at in shown))
+
+
+def cleaned(snap: Snapshot) -> Snapshot:
+    """*snap* with every credential taken out of its rows and its selection.
+
+    Called once, where a walk comes in (``service.snapshot``), so what is cached, shown,
+    exported or named in a refusal is the same cleaned text, as long at most as the largest
+    ``text_limit`` can show. The app's and the window's own titles stay as they are, since
+    the window is recognised by them, and are shown as ``Snapshot.heading`` has them. A
+    record whose texts changed keeps what it was known by (``ElementRec.identity``).
+    """
+    if snap.heading is not None:
+        return snap
+    picked, source = map(credential_fields.ends, (snap.selected_text, snap.selected_from))
+    rows = [("", "") if rec.secure else (rec.title, rec.value) for rec in snap.elements]
+    ahead = (snap.app.name, snap.app.bundle_id, snap.window_title)
+    searched = [tuple(map(credential_fields.ends, row)) for row in (ahead, *rows)]
+    heading, *texts, source_left, (selection,) = credential_fields.clean_rows(
+        [*searched, (source,), (picked,)]
+    )
+    if source != snap.selected_from or _lost(picked, [(source,)], [source_left]):
+        # A part of a credential, or where in so long a text it lies is not known.
+        selection = credential_fields.WITHHELD
+    elements = []
+    for rec, (title, value) in zip(snap.elements, texts):
+        title, value = _kept(rec.title if rec.secure else title), _kept(value)
+        if (title, value) != (rec.title, rec.value):
+            rec = replace(rec, title=title, value=value, identity=known_by(rec))
+        elements.append(rec)
+    name, bundle_id, window = (_kept(text) for text in heading)
+    shown = _as_a_reply_shows(
+        replace(
+            snap,
+            elements=tuple(elements),
+            selected_text=_kept(selection) if snap.selected_text else "",
+            selected_from="",
+            heading=(name, bundle_id, window),
+        )
+    )
+    # What stands in a row by itself can be selected, or be the window's title, too.
+    left = [
+        # As they were before they were cut to a length, where nothing else was taken out.
+        pair if (rec.title, rec.value) == tuple(map(_kept, pair)) else (rec.title, rec.value)
+        for pair, rec in zip(texts, shown.elements)
+        if not rec.secure
+    ]
+    given = [row for row, rec in zip(searched[1:], snap.elements) if not rec.secure]
+    if _lost(picked, given, left):
+        shown = replace(shown, selected_text=credential_fields.WITHHELD)
+    if shown.heading is not None and _lost(snap.window_title, given, left):
+        shown = replace(shown, heading=(*shown.heading[:2], credential_fields.WITHHELD))
+    return shown
+
+
+def _as_a_reply_shows(snap: Snapshot) -> Snapshot:
+    """The cleaned *snap* without what the final pass would take out of its whole tree.
+
+    A rule of the installed policy can match a label with its value as a line writes them.
+    The text reply loses them there, so whoever reads the snapshot gets no more. This owns
+    every text of it that can leave: of a line that changes, as little goes as is enough,
+    and when two lines join no text is left. A field added to a line belongs here
+    (``TestEveryTextThatLeaves``).
+    """
+    rows = [_render_record(rec, text_limit=0) for rec in snap.elements]
+    text = _tree_text(_headed(snap), rows, list(range(len(rows))), text_limit=0)
+    redacted = policy.redact_result(text)
+    if redacted == text:
+        return snap
+    if redacted.count("\n") != text.count("\n"):
+        return _without_texts(snap)
+    assert snap.heading is not None
+    mark = credential_fields.WITHHELD
+    name, bundle_id, title = snap.heading
+    for heading in ((name, bundle_id, title), (name, bundle_id, mark), (mark, mark, mark)):
+        shown = _headed(replace(snap, heading=heading))
+        if _stays(f"App={shown.app.label}\n{_window_header(shown, text_limit=0)}"):
+            break
+    selection = snap.selected_text
+    if selection and not _stays(SELECTION_NOTE.format(text=_one_line(selection))):
+        selection = mark
+    elements = []
+    for rec in snap.elements:
+        for fewer in _with_less(rec):
+            if _stays(f"{_render_record(fewer, text_limit=0)}\n{describe_record(fewer)}"):
+                break
+        elements.append(fewer)
+    return replace(snap, elements=tuple(elements), heading=heading, selected_text=selection)
+
+
+def _stays(line: str) -> bool:
+    return policy.redact_result(line) == line
+
+
+def _with_less(rec: ElementRec) -> "Iterator[ElementRec]":
+    """*rec*, then without its value, its title, its actions and its role, one after
+    another, known by what the app gave it all the while."""
+    yield rec
+    mark = credential_fields.WITHHELD
+    if rec.value:
+        rec = replace(rec, value=mark, identity=known_by(rec))
+        yield rec
+    if rec.title:
+        rec = replace(rec, title=mark, identity=known_by(rec))
+        yield rec
+    yield (rec := replace(rec, actions=()))
+    yield replace(rec, role="", subrole="")
+
+
+def _lost(
+    part: str, before: "Sequence[tuple[str, ...]]", after: "Sequence[tuple[str, ...]]"
+) -> bool:
+    """Whether *part* stands fewer times in the texts *after* than *before*, or holds one
+    that was withheld whole."""
+    if not part.strip():
+        return False
+    if _times(after, part) < _times(before, part):
+        return True
+    flat = "".join(part.split())
+    texts = zip((t for row in before for t in row), (t for row in after for t in row))
+    return any(
+        left == credential_fields.WITHHELD != given and "".join(given.split()) in flat
+        for given, left in texts
+        if given.strip()
+    )
+
+
+def _times(rows: "Sequence[tuple[str, ...]]", part: str) -> int:
+    """How often the texts of *rows*, read on from one to the next, hold *part*, whatever
+    white space stands in either."""
+    whole = "".join(" ".join(text for row in rows for text in row).split())
+    return whole.count("".join(part.split()))
+
+
+def _kept(text: str) -> str:
+    """*text* as it is cached: one so long that no reply shows its end is one line, cut."""
+    flat = text if len(text) <= _KEPT else _one_line(text)
+    return flat if len(flat) <= _KEPT else _cut(flat, _KEPT) + "…"
+
+
+def known_by(rec: ElementRec) -> tuple[str, str]:
+    """Keys of the title and the value the app gave *rec*, whatever is left of them here."""
+    text_key = credential_fields.text_key
+    return rec.identity or (text_key(rec.title), text_key(rec.value))
+
+
+def _redacted_tree(snap: Snapshot, room: int, *, text_limit: int) -> tuple[str, list[int]]:
+    """The text of *snap*, whose texts hold no credential, in *room*, and the positions of
+    the records it shows.
+
+    The final pass reads the finished text. Each row is a line, so a match that joins two
+    lines would put one row's frame behind another's index: then no text is shown at all.
+    """
+    for source in (snap, _headed(_without_texts(snap))):
+        left = room
+        for _ in range(_FIT_ATTEMPTS):
+            text, shown = _fitted(source, left, text_limit=text_limit)
+            body = policy.redact_result(text)
+            if body.count("\n") != text.count("\n"):
+                break
+            over = reply_length(body) - room
+            if over <= 0:
+                return body, shown
+            left = reply_length(text) - over
+    return HARD_CUT_NOTE, []
+
+
+def _headed(snap: Snapshot) -> Snapshot:
+    """The cleaned *snap* with the app's and the window's titles as they are shown."""
+    assert snap.heading is not None
+    name, bundle_id, title = snap.heading
+    return replace(snap, app=replace(snap.app, name=name, bundle_id=bundle_id), window_title=title)
+
+
+def _without_texts(snap: Snapshot) -> Snapshot:
+    """*snap* with ``credential_fields.WITHHELD`` for each text of it that is shown."""
+
+    def held(text: str) -> str:
+        return credential_fields.WITHHELD if text else ""
+
+    return replace(
+        snap,
+        heading=(held(snap.app.name), held(snap.app.bundle_id), held(snap.window_title)),
+        elements=tuple(
+            replace(rec, title=held(rec.title or rec.value), value="", identity=known_by(rec))
+            for rec in snap.elements
+        ),
+        selected_text=held(snap.selected_text),
+    )
+
+
+def _fitted(snap: Snapshot, room: int, *, text_limit: int) -> tuple[str, list[int]]:
+    """The text of *snap* in *room*, and the positions of the records it shows.
+
+    A tree that fits is written as it is. In one that does not, the titles and the
+    selection take no more than their own share, and no row more than :data:`ROW_SHARE`: a
+    longer one keeps its index, role and actions and loses the end of its texts. When that
+    is enough every row stays. Otherwise what is left goes to the rows in
+    ``tree_cut.wanted``'s order.
+    """
+    every = list(range(len(snap.elements)))
+    rows = [_render_record(rec, text_limit=text_limit) for rec in snap.elements]
+    text = _tree_text(snap, rows, every, text_limit=text_limit)
+    if reply_length(text) <= room:
+        return text, every
+    # Only a header or a row of odd texts needs smaller shares than the first.
+    for part in (1, 4, 16, 64):
+        cut, most = _edges_cut(snap, part), ROW_SHARE // part
+        rows = [_render_record(rec, text_limit=text_limit, most=most) for rec in snap.elements]
+        text = _tree_text(cut, rows, every, text_limit=text_limit)
+        if reply_length(text) <= room:
+            return text, every
+        costs = [reply_length(row) + 1 for row in rows]
+        order = tree_cut.wanted(snap, costs)
+        left = room - reply_length(_tree_text(cut, rows, [], text_limit=text_limit))
+        # Each gap adds a line, so each try gives the rows what they took, less what the
+        # text was over.
+        for _ in range(_FIT_ATTEMPTS):
+            shown = tree_cut.pack(order, costs, left)
+            text = _tree_text(cut, rows, shown, text_limit=text_limit)
+            over = reply_length(text) - room
+            if over <= 0:
+                return text, shown
+            left = min(left, sum(costs[at] for at in shown)) - over
+    return HARD_CUT_NOTE, []
+
+
+def _edges_cut(snap: Snapshot, part: int) -> Snapshot:
+    """*snap* with its titles and selection cut to one *part*-th of their share."""
+    title = TITLE_SHARE // part
+    app = replace(
+        snap.app,
+        name=_clip_units(snap.app.name, title),
+        bundle_id=_clip_units(snap.app.bundle_id, title),
+    )
+    return replace(
+        snap,
+        app=app,
+        window_title=_clip_units(snap.window_title, title),
+        selected_text=_clip_units(snap.selected_text, SELECTION_SHARE // part),
+    )
+
+
+def _clip_units(text: str, limit: int) -> str:
+    """*text* on one line, cut to about *limit* by :func:`reply_length`."""
+    flat = _one_line(text)
+    return flat if reply_length(flat) <= limit else f"{_cut_units(flat, limit)}…"
+
+
+def _cut_units(text: str, limit: int) -> str:
+    """The start of *text* in *limit*, by :func:`reply_length`."""
+    chars = max(1, limit)
+    while chars > 1 and reply_length(text[:chars]) > limit:
+        chars = chars * 3 // 4
+    return _cut(text, chars)
+
+
+def _cut(text: str, chars: int) -> str:
+    """The first *chars* of *text*, with no cluster or redaction mark cut in two."""
+    if len(text) <= chars:
+        return text
+    end = _grapheme_boundary(text, chars) or chars
+    opened = max(text.rfind(mark, 0, end) for mark in "[<")
+    if opened >= 0 and text[opened + 1 :][: len(_MARK_START)].upper() == _MARK_START:
+        closed = text.find("]" if text[opened] == "[" else ">", opened)
+        if closed >= end:
+            return text[:opened]
+    return text[:end]
+
+
+def _one_line(text: str) -> str:
+    return " ".join(text.split())
 
 
 def _tree_lines(snap: Snapshot, body: str, *, text_limit: int) -> "TreeLines | None":
     """*body*'s lines, when it shows a whole walk with one line per row.
 
     ``None`` for a walk cut by its budget or depth, whose notes sit between the rows
-    and the trailer, and whenever the text is not one line per row: a drawn-content
-    note, or redaction that changed the line count. A credential match that spans a
-    line break joins the lines it covers, so no line can be read as one row any more.
-    A cut walk is refused by its flags as well, since one such join can make its note
-    and its rows count as a whole walk's.
+    and the trailer, and for a tree with a drawn-content note.
     """
     if snap.truncated or snap.depth_truncated:
         return None
@@ -308,24 +626,24 @@ def _tree_lines(snap: Snapshot, body: str, *, text_limit: int) -> "TreeLines | N
     )
 
 
-def _tree_text(snap: Snapshot, rows: list[str], *, text_limit: int) -> str:
-    """The unredacted text of *snap* showing *rows*, the first of its records."""
+def _tree_text(snap: Snapshot, rows: list[str], shown: list[int], *, text_limit: int) -> str:
+    """The unredacted text of *snap* showing the *rows* at the positions *shown*."""
     lines: list[str] = [f"App={snap.app.label}"]
     header = _window_header(snap, text_limit=text_limit)
     if header:
         lines.append(header)
     lines.append("")
 
-    lines.extend(rows)
-    if len(rows) < len(snap.elements):
-        lines.append(RESPONSE_CUT_NOTE.format(shown=len(rows), total=len(snap.elements)))
+    lines.extend(tree_cut.shown_lines(snap.elements, rows, shown))
+    if len(shown) < len(rows):
+        lines.append(RESPONSE_CUT_NOTE.format(shown=len(shown), total=len(rows)))
 
     if not snap.elements:
         lines.append(DRAWN_CONTENT_NOTE.format(besides=""))
     elif _frame_only(snap):
         lines.append(DRAWN_CONTENT_NOTE.format(besides=FRAME_BESIDES))
     if snap.truncated:
-        note = walk_stop.truncated_note(snap, response_cut=len(rows) < len(snap.elements))
+        note = walk_stop.truncated_note(snap, response_cut=len(shown) < len(rows))
         if note:
             lines.append(note)
     if snap.depth_truncated:
@@ -381,8 +699,10 @@ def fingerprint(rec: ElementRec) -> str:
     it in would refuse almost every legitimate action. A secure record
     contributes only its role/subrole/title, so fingerprinting never reads
     credential bytes.
+
+    The title is the one the app gave, whatever of it is shown, and counts by its key.
     """
-    return f"{rec.role}|{rec.subrole}|{rec.title}"
+    return f"{rec.role}|{rec.subrole}|{known_by(rec)[0]}"
 
 
 def describe_record(rec: ElementRec) -> str:
@@ -392,18 +712,52 @@ def describe_record(rec: ElementRec) -> str:
     refusal names two records ahead of the window's tree, in the room
     :data:`RESPONSE_RESERVE` leaves, and a title is the desktop's text.
     """
-    label = rec.role or "?"
+    label = clip_alone(rec.role, ROLE_LIMIT) or "?"
     if rec.subrole:
-        label += f"/{rec.subrole}"
+        label += f"/{clip_alone(rec.subrole, ROLE_LIMIT)}"
     if rec.secure:
         return f"{label} {SECURE_PLACEHOLDER}"
     if rec.title:
-        return f'{label} "{_clip(rec.title, DESCRIBE_TITLE_LIMIT)}"'
+        return f'{label} "{clip_alone(rec.title, DESCRIBE_TITLE_LIMIT)}"'
     return label
 
 
-def _render_record(rec: ElementRec, *, text_limit: int) -> str:
+def _named(rec: ElementRec, *, text_limit: int) -> str:
+    """A record's label and content as its line shows them, each clipped to *text_limit*."""
+    text = ""
+    label = rec.title or rec.value
+    if label:
+        text += f' "{_clip(label, text_limit)}"'
+    if rec.title and rec.value and rec.value != rec.title:
+        # A named field's CONTENT, which the label alone would hide: an editor named
+        # "Text Editor" holding typed text must show that text, or the model cannot
+        # read back what it typed.
+        text += f' = "{_clip(rec.value, text_limit)}"'
+    return text
+
+
+def record_words(rec: ElementRec, *, text_limit: int) -> str:
+    """A record as its role, its label and its state, with no index, action or frame.
+
+    The words of :func:`_render_record`'s line for a reader that is not given the line
+    itself (``structured``). A secure record is its role and :data:`SECURE_PLACEHOLDER`.
+    Not redacted: the caller redacts every record's words in one pass.
+    """
+    if rec.secure:
+        return f"{rec.short_role} {SECURE_PLACEHOLDER}"
+    line = rec.short_role + _named(rec, text_limit=text_limit)
+    if not rec.enabled:
+        line += " (disabled)"
+    if rec.traits:
+        line += f" ({', '.join(rec.traits)})"
+    return line
+
+
+def _render_record(rec: ElementRec, *, text_limit: int, most: int = 0) -> str:
     """One tree line: ``<indent><index> <role> "<title>" [<actions>] <traits> <frame>``.
+
+    A line longer than *most*, when that is set, loses the end of its texts, and what
+    stands after them too when that alone is more than half of it.
 
     ``<actions>`` leaves out :data:`UNLISTED_ACTIONS`, and a frame that prints as
     ``0x0`` is left out.
@@ -413,7 +767,7 @@ def _render_record(rec: ElementRec, *, text_limit: int) -> str:
     needs to ACT come last (traits, then geometry). A model scanning for "the Save
     button" reads left-to-right and can stop at the title.
     """
-    line = f"{TREE_INDENT * rec.depth}{rec.index} {rec.short_role}"
+    head = f"{TREE_INDENT * rec.depth}{rec.index} {_role(rec)}"
     if rec.secure:
         # THE security-critical branch. A secure record's value is never
         # rendered — and neither is its title, because a password field's title
@@ -421,31 +775,34 @@ def _render_record(rec: ElementRec, *, text_limit: int) -> str:
         # tells the model an element exists and is unusable. No traits and no
         # frame either: `editable` would confirm the box accepts input, and a
         # rect locates it on screen for a coordinate click.
-        return f"{line} {SECURE_PLACEHOLDER}"
-    label = rec.title or rec.value
-    if label:
-        line += f' "{_clip(label, text_limit)}"'
-    if rec.title and rec.value and rec.value != rec.title:
-        # A named field's CONTENT, which the label alone would hide: an editor named
-        # "Text Editor" holding typed text must show that text, or the model cannot
-        # read back what it typed.
-        line += f' = "{_clip(rec.value, text_limit)}"'
+        return f"{head} {SECURE_PLACEHOLDER}"
+    texts, end = _named(rec, text_limit=text_limit), ""
     listed = [name for name in rec.actions if name not in UNLISTED_ACTIONS]
     if listed:
-        line += f" [{', '.join(listed)}]"
+        end += f" [{', '.join(listed)}]"
     if not rec.enabled:
-        line += " (disabled)"
+        end += " (disabled)"
     if rec.traits:
-        line += f" ({', '.join(rec.traits)})"
+        end += f" ({', '.join(rec.traits)})"
     if rec.focused:
         # Marked inline rather than only in the trailing summary line: the summary
         # says WHICH element has focus, this says "this one" at the point the model
         # is already reading. Both, because a truncated tree may cut the summary's
         # target while still showing this line.
-        line += f" {FOCUS_MARKER}"
+        end += f" {FOCUS_MARKER}"
     if rec.frame is not None and _has_size(rec.frame):
-        line += " " + _render_frame(rec.frame)
-    return line
+        end += " " + _render_frame(rec.frame)
+    if not most or reply_length(head + texts + end) <= most:
+        return head + texts + end
+    if reply_length(end) > most // 2:
+        end = ""
+    return f"{head}{_cut_units(texts, most - reply_length(head + end))}…{end}"
+
+
+def _role(rec: ElementRec) -> str:
+    """*rec*'s compact role. An app can name a role of its own, of any length."""
+    role = rec.short_role
+    return role if len(role) <= ROLE_LIMIT else clip_alone(role, ROLE_LIMIT)
 
 
 def _has_size(frame: tuple[float, float, float, float]) -> bool:
@@ -516,6 +873,10 @@ def _window_header(snap: Snapshot, *, text_limit: int) -> str:
         parts.append(f'Window: "{_clip(snap.window_title, text_limit)}"')
     if snap.app.name:
         parts.append(f"App: {_clip(snap.app.name, text_limit)}")
+    if parts and snap.app.other_space:
+        parts[-1] += OTHER_SPACE_MARK
+        if snap.page_unseen:
+            return ", ".join(parts) + "." + PAGE_ELSEWHERE_NOTE + "."
     return ", ".join(parts) + "." if parts else ""
 
 
@@ -576,6 +937,8 @@ def _render_image_note(snap: Snapshot) -> str:
         return SECURE_WINDOW_NOTE
     if not snap.image_path and cut and requested:
         return walk_stop.window_note(snap)
+    if snap.page_unseen and requested:
+        return PAGE_UNSEEN_NOTES[snap.page_unseen]
     if not snap.image_path:
         if snap.image_omitted and requested:
             return IMAGE_OMITTED_NOTES.get(snap.image_omitted, CAPTURE_FAILED_NOTE)
@@ -630,19 +993,25 @@ def _max_depth(snap: Snapshot) -> int:
     return max((rec.depth for rec in snap.elements), default=0)
 
 
+def reply_length(text: str) -> int:
+    """How long KAS measures *text*: UTF-16 units, after the transport's normalization."""
+    return len(unicodedata.normalize("NFC", text).encode("utf-16-le", "surrogatepass")) // 2
+
+
 def fit_ahead(text: str) -> str:
     """*text*, the redacted lines a reply writes ahead of a tree, in :data:`AHEAD_LIMIT`.
 
     A launch line, an action's line with its notes, or a refusal can quote a window
     title or an app name that nothing else bounds, and the tree under it may already
-    take :data:`TREE_RESPONSE_BUDGET`: a longer text would push the tree's last rows
-    past the transport's cut while the cache keeps them. The middle goes, so the start
-    still names the call and the end its notes and next step. Neither cut splits a
-    grapheme cluster.
+    take :data:`TREE_RESPONSE_BUDGET`: a longer text would push the reply past
+    :data:`REPLY_LIMIT`. The middle goes, so the start still names the call and the end
+    its notes and next step. Neither cut splits a grapheme cluster.
     """
-    if len(text) <= AHEAD_LIMIT:
+    length = reply_length(text)
+    if length <= AHEAD_LIMIT:
         return text
-    half = (AHEAD_LIMIT - 1) // 2
+    # Text with characters the measure counts twice gets half as many of them.
+    half = (AHEAD_LIMIT - 1) // (4 if length > len(text) else 2)
     start = _grapheme_boundary(text, half) or half
     return f"{text[:start]}…{text[_grapheme_end(text, len(text) - half):]}"
 
@@ -654,6 +1023,10 @@ def _clip(text: str, limit: int) -> str:
     multi-line value would otherwise forge tree lines, letting page content
     masquerade as elements the model can address.
 
+    *text* holds no credential: a cut through one would leave a part that the final pass
+    lets through. A text no renderer has cleaned goes through :func:`clip_alone`. The cut
+    does not fall inside a redaction mark either.
+
     The cut is pulled back to a grapheme-cluster boundary so a ZWJ family,
     flag, skin-tone, keycap or accented sequence is never split (this text is
     the user's own desktop, so non-Latin is the normal case).
@@ -664,11 +1037,13 @@ def _clip(text: str, limit: int) -> str:
     enforce — and this text reaches the model's context unbounded, since the
     accessibility fields it clips are never bounded anywhere else.
     """
-    flat = " ".join(text.split())
-    if limit > 0 and len(flat) > limit:
-        cut = _grapheme_boundary(flat, limit) or limit
-        return flat[:cut] + "…"
-    return flat
+    flat = _one_line(text)
+    return _cut(flat, limit) + "…" if 0 < limit < len(flat) else flat
+
+
+def clip_alone(text: str, limit: int) -> str:
+    """:func:`_clip` for a text that is shown outside its tree, cleaned first."""
+    return _clip(credential_fields.clean(text), limit)
 
 
 def _human_bytes(size: int) -> str:

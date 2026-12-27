@@ -28,6 +28,12 @@ DEFAULT_MAX_PARALLEL_STEPS = (
 )
 
 
+#: ``cron.max_workers``: how many script and command crons run at once.
+CRON_MAX_WORKERS_DEFAULT = 4
+CRON_MAX_WORKERS_MIN = 1
+CRON_MAX_WORKERS_MAX = 32
+
+
 @dataclass
 class TaskRunnerConfig:
     enabled: bool = field(
@@ -164,6 +170,28 @@ class CronConfig:
             "whose tools sign in with the host's credential holds a run.",
         ),
     )
+    max_workers: int = field(
+        default=CRON_MAX_WORKERS_DEFAULT,
+        metadata=_meta(
+            "Cron worker pool size",
+            "How many script and command crons run at the same time; more wait in line. "
+            f"From {CRON_MAX_WORKERS_MIN} to {CRON_MAX_WORKERS_MAX}: a value out of range "
+            "is held to the nearest end, and anything that is not a whole number reads as "
+            f"the default, {CRON_MAX_WORKERS_DEFAULT}. Agent crons are not counted here. "
+            "Takes effect at the next gateway start.",
+            restart=True,
+            min=CRON_MAX_WORKERS_MIN,
+            max=CRON_MAX_WORKERS_MAX,
+        ),
+    )
+
+    def __post_init__(self) -> None:
+        # A hand-edited value must not wedge cron dispatch: 0 workers runs nothing.
+        value = self.max_workers
+        if isinstance(value, bool) or not isinstance(value, int):
+            self.max_workers = CRON_MAX_WORKERS_DEFAULT
+        else:
+            self.max_workers = min(max(value, CRON_MAX_WORKERS_MIN), CRON_MAX_WORKERS_MAX)
 
 
 @dataclass
@@ -352,6 +380,7 @@ class WatchdogConfig:
             "host without procfs, or a backend connection that is momentarily "
             "down. Its cost is wedge-recovery latency on a runtime that is "
             "already dead, never lost work.",
+            exclusive_min=0,
         ),
     )
     tool_stall_suspect_secs: float = field(
@@ -373,6 +402,7 @@ class WatchdogConfig:
             "warning, while one that merely exceeds agent.chat_turn_timeout_secs is "
             "warned about but left as set, because the same handle also serves "
             "callers that pass a larger prompt timeout (review and cron turns).",
+            exclusive_min=0,
         ),
     )
     tool_stall_hard_cap_secs: float = field(
@@ -390,6 +420,7 @@ class WatchdogConfig:
             "this cap is consulted and is bounded only by the turn's own ceiling. "
             "Default 2h, clamped against the transport's per-prompt timeout like "
             "the suspect window.",
+            exclusive_min=0,
         ),
     )
     model_silent_probe_secs: float = field(
@@ -401,6 +432,7 @@ class WatchdogConfig:
             "e.g. long xhigh thinks). Probing a live think cancels and regenerates "
             "it, so this window is deliberately generous: 30 min clears the long "
             "end of an extended-effort think.",
+            exclusive_min=0,
         ),
     )
     remote_flat_probe_secs: float = field(

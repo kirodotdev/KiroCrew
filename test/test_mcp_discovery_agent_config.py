@@ -58,7 +58,12 @@ class TestInstallAgentRemote:
         data = json.loads((kiro_dir / "kirocrew.json").read_text(encoding="utf-8"))
         assert "deepwiki" in data["mcpServers"]
         assert data["mcpServers"]["deepwiki"]["url"] == "https://mcp.deepwiki.com/mcp"
-        assert "local-srv" not in data["mcpServers"]
+        # The spec is the agent-only server's one copy: kept, muted, until it resolves.
+        assert data["mcpServers"]["local-srv"] == {
+            "command": "nonexistent-cmd-xyz",
+            "disabled": True,
+            "x-kirocrew-missing": True,
+        }
 
     def test_install_merges_kiro_mcp_json(self, tmp_path, monkeypatch) -> None:
         """install_agent picks up servers from ~/.kiro/settings/mcp.json."""
@@ -572,11 +577,26 @@ class TestManagedToolsInProcessNamesOnly:
         import kiro_crew.mcp_tools.permissions as permission_tools
 
         monkeypatch.setattr(permission_tools, "_somebody_is_listed", lambda: True)
+        # And the schedule tools, for the same reason.
+        import kiro_crew.mcp_tools.automation as automation_tools
+
+        monkeypatch.setattr(automation_tools, "_store_is_set", lambda: True)
+        # And subscribe, listed only while MCP event subscriptions are on.
+        import kiro_crew.mcp_tools.automation_subscribe as subscribe_tool
+
+        monkeypatch.setattr(subscribe_tool, "_switch_on", lambda: True)
         # And the result tool: the full build never lists it (a session's policy adds
         # it), and the names-only build names it.
         import kiro_crew.mcp_tools.catalog.result as result_catalog
 
         monkeypatch.setattr(result_catalog, "advertised", result_catalog.schemas)
+        # And the desktop agent's session and drawing tools, the same way: a desktop agent
+        # chat's policy adds them, and the names-only build names them.
+        import kiro_crew.mcp_tools as mcp_tools
+        import kiro_crew.mcp_tools.catalog.desktop_screen  # noqa: F401 - it reads them once
+        import kiro_crew.mcp_tools.catalog.desktop_sessions  # noqa: F401 - it reads them once
+
+        monkeypatch.setattr(mcp_tools, "GIVEN_DOMAINS", {})
         full = [t["name"] for t in core._list_tools()]
         got = _managed_tools_in_process("kirocrew-core")
         assert got == full

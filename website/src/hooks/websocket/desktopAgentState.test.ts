@@ -12,6 +12,7 @@ const STATE = {
   reason: '',
   screenshots: false,
   speak_replies: true,
+  preview: true,
   slot: 'desktop-1',
   session_key: 'session-1',
   run: { state: 'running', reason: '', target_app: 'Calculator' },
@@ -20,6 +21,13 @@ const STATE = {
 describe('readDesktopAgentState', () => {
   it('reads a whole State', () => {
     expect(readDesktopAgentState(STATE)).toEqual(STATE)
+  })
+
+  it('keeps that helpers of the run still work, and a run ended because nobody could tell', () => {
+    const helped = { ...STATE, run: { ...STATE.run, helpers: true } }
+    expect(readDesktopAgentState(helped)).toEqual(helped)
+    expect(readDesktopAgentState({ ...STATE, run: { ...STATE.run, helpers: 'yes' } })).toEqual(STATE)
+    expect(readDesktopAgentState({ ...STATE, run: { state: 'idle', reason: 'activity_unreadable' } })?.run.reason).toBe('activity_unreadable')
   })
 
   it('drops a value without a boolean available or a known run state', () => {
@@ -31,9 +39,10 @@ describe('readDesktopAgentState', () => {
   })
 
   it('counts only a literal true for the switches and blanks an unknown reason', () => {
-    const read = readDesktopAgentState({ ...STATE, screenshots: 'true', speak_replies: 1, run: { state: 'stopped', reason: 'mystery' } })
+    const read = readDesktopAgentState({ ...STATE, screenshots: 'true', speak_replies: 1, preview: 'true', run: { state: 'stopped', reason: 'mystery' } })
     expect(read?.screenshots).toBe(false)
     expect(read?.speak_replies).toBe(false)
+    expect(read?.preview).toBe(false)
     expect(read?.run).toEqual({ state: 'stopped', reason: '', target_app: '' })
   })
 })

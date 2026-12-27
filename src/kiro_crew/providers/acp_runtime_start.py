@@ -48,6 +48,8 @@ from kiro_crew.acp.mcp_session_report import (
     sanitize_sink_text,
     servers_exposing_no_tools,
 )
+from kiro_crew.acp.no_model_provider import AcpModelListRefused
+from kiro_crew.acp.proxy_refusal import _is_proxy_refusal
 from kiro_crew.acp.runtime import AcpRuntime, AcpRuntimeError
 from kiro_crew.acp.runtime_session_create import _add_start_phase
 from kiro_crew.acp.session_handle import AcpSessionHandle
@@ -236,6 +238,21 @@ def _name_credential_mask(runtime: object, exc: BaseException, *, read_stderr: b
         exc.args = (named,)
 
 
+def _raise_if_answered_signed_out(runtime: AcpRuntime, backend: str, exc: AcpRuntimeError) -> None:
+    """Raise the sign-in message when *exc* is *backend*'s own signed-out answer.
+
+    Called from the adapter-only arms, so the kiro path never reaches it (H13).
+    Reads the error frame alone, never the text of a process death, and leaves out
+    a network proxy's 407, which is worded alike and which no sign-in fixes.
+    """
+    if exc.rpc_error is None:
+        return
+    answer = str(exc.rpc_error)
+    if host_auth.reports_signed_out(backend, answer) and not _is_proxy_refusal(answer):
+        signed_out = _with_credential_mask_note(runtime, host_auth.signed_out_message(backend), exc)
+        raise AcpAuthRequired(signed_out, backend=backend) from exc
+
+
 def _launch_agent(provider: AcpProvider) -> str:
     """The launch copy kiro-cli is asked for in place of *provider*'s agent, or ``""``.
 
@@ -327,6 +344,9 @@ async def _start_kiro_runtime(self: AcpProvider) -> None:
             kiro_signin_hold.note_signed_in(backend)
     except AcpAuthRequired:
         outcome = "auth_required"
+        raise
+    except AcpModelListRefused as exc:
+        outcome = exc.startup_outcome
         raise
     except asyncio.CancelledError as exc:
         # Stop, a closed chat or a reset is "cancelled", a caller's expired
@@ -985,6 +1005,7 @@ async def _start_kiro_runtime_impl(
                     signed_out = _with_credential_mask_note(runtime, signed_out, exc)
                 raise AcpAuthRequired(signed_out, backend=self._client.backend) from exc
             if self._client.backend in ADAPTER_EXPOSED_CREDENTIAL_LEAVES:
+                _raise_if_answered_signed_out(runtime, self._client.backend, exc)
                 _name_credential_mask(runtime, exc)
             raise
 
@@ -1043,6 +1064,7 @@ async def _start_kiro_runtime_impl(
             # handshake apply the values a joiner's key was matched on.
             agent_env=share.spawn_agent_env(),
             kas_telemetry=share.spawn_kas_telemetry(),
+            codex_external_sandbox=share.spawn_codex_external_sandbox(),
             # The founding session's own scope, as the unshared start passes it. Per
             # session: a joiner's key never matches it, so a joiner gets no app.
             governance_scope=(self._owning_session_key(), getattr(self, "owning_app", "") or ""),
@@ -1254,6 +1276,7 @@ async def _start_kiro_runtime_impl(
                             signed_out = _with_credential_mask_note(runtime, signed_out, exc)
                         raise AcpAuthRequired(signed_out, backend=self._client.backend) from exc
                     if self._client.backend in ADAPTER_EXPOSED_CREDENTIAL_LEAVES:
+                        _raise_if_answered_signed_out(runtime, self._client.backend, exc)
                         _name_credential_mask(runtime, exc)
                     raise
                 finally:
@@ -1323,6 +1346,7 @@ async def _start_kiro_runtime_impl(
                         signed_out = _with_credential_mask_note(runtime, signed_out, exc)
                     raise AcpAuthRequired(signed_out, backend=self._client.backend) from exc
                 if self._client.backend in ADAPTER_EXPOSED_CREDENTIAL_LEAVES:
+                    _raise_if_answered_signed_out(runtime, self._client.backend, exc)
                     _name_credential_mask(runtime, exc)
                 raise
             finally:

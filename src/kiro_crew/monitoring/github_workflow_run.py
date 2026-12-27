@@ -55,12 +55,13 @@ from kiro_crew.monitoring.models import (
     ProviderErrorKind,
 )
 from kiro_crew.monitoring.provider_cli import resolve_monitor_gh
+from kiro_crew.monitoring.pull_request import provider_timestamp
 
 _GITHUB_HOST = "github.com"
 _RAW_URL_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 _HEAD_REVISION_RE = re.compile(r"^[0-9a-fA-F]{1,128}$")
 _PROBE_TIMEOUT_SECS = 30.0
-_RUN_FIELDS = "databaseId,status,conclusion,headSha,workflowName,event"
+_RUN_FIELDS = "databaseId,status,conclusion,headSha,workflowName,event,updatedAt"
 _MAX_WORKFLOW_RUN_ID = 9_223_372_036_854_775_807
 
 GitHubResolver = Callable[[], str]
@@ -121,6 +122,8 @@ class GitHubWorkflowRunResponse:
     head_revision: str
     workflow_name: str
     event: str
+    #: ``updatedAt`` (``provider_timestamp``): for a completed run, when it completed.
+    updated_at: str = ""
 
 
 @dataclass(frozen=True)
@@ -133,6 +136,9 @@ class GitHubWorkflowRunProbeResult(MonitorProbeResult):
     """
 
     response: GitHubWorkflowRunResponse | None
+    #: When a completed run completed, or "" while it runs or GitHub sent no time.
+    #: Kept out of ``canonical``, so the fingerprint stays what it was.
+    completed_at: str = ""
 
 
 class GitHubWorkflowRunProvider:
@@ -200,6 +206,7 @@ class GitHubWorkflowRunProvider:
         status, reason_code = _classify_response(response)
         return GitHubWorkflowRunProbeResult(
             response=response,
+            completed_at=response.updated_at if response.status == "completed" else "",
             canonical=canonical,
             observation=MonitorObservation(
                 _fingerprint(canonical),
@@ -302,6 +309,7 @@ def _normalize_response(
         head_revision=head_revision,
         workflow_name=workflow_name,
         event=event,
+        updated_at=provider_timestamp(raw.get("updatedAt")),
     )
 
 

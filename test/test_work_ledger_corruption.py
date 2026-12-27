@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 import work_ledger_helpers
+from stray_line_helpers import too_deep_to_decode
 from work_ledger_helpers import CONDUCTOR, WORKER, _bytes_on_disk, _new_item
 
 from kiro_crew import work_ledger as wl
@@ -69,12 +70,14 @@ def test_one_torn_item_does_not_hide_its_siblings():
 
 
 def test_an_item_nested_too_deep_for_the_parser_reads_as_absent():
-    """A 20 KB item file of ten thousand nested arrays is under the ceiling and
+    """A small item file of nested arrays is under the size ceiling and
     raises ``RecursionError`` from inside ``json.loads``; it reads the way any
     other content the reader cannot trust does — absent — and hides no sibling."""
     good = _new_item(title="good")
     deep = _new_item(title="deep")
-    wl.item_path(CONDUCTOR, deep).write_text("[" * 10_000 + "]" * 10_000, encoding="utf-8")
+    text = too_deep_to_decode()
+    assert len(text) < wl.MAX_RECORD_BYTES, "the size ceiling would refuse it first"
+    wl.item_path(CONDUCTOR, deep).write_text(text, encoding="utf-8")
     assert wl.read_work_item(CONDUCTOR, deep) is None
     assert [item.item_id for item in wl.list_work_items(CONDUCTOR)] == [good]
 

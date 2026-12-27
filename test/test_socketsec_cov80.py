@@ -184,10 +184,10 @@ class TestCheckPeerIsSelf:
 
 
 class TestCheckServerIsSelf:
-    def test_posix_has_no_squatter_question_to_answer(self) -> None:
-        """On POSIX the endpoint lives in a 0700 directory, so no other principal
-        can create a socket at that path."""
-        assert socketsec.check_server_is_self(object()) is socketsec.PeerCredResult.MATCH
+    def test_posix_without_a_socket_is_unverifiable(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """On POSIX the listener's uid is read; an object with no socket has none."""
+        monkeypatch.setattr(pc, "IS_WINDOWS", False)
+        assert socketsec.check_server_is_self(object()) is socketsec.PeerCredResult.UNVERIFIABLE
 
     def test_no_pipe_handle_is_unverifiable(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(pc, "IS_WINDOWS", True)

@@ -291,6 +291,10 @@ async def api_webhooks_switch(request: web.Request) -> web.Response:
             },
             status=503,
         )
+    if not enabled:
+        from kiro_crew.dashboard import webhook_queue
+
+        webhook_queue.drop_connections(request.app["state"], None)
     _sel().log_api_access(
         caller=request.get("user", "dashboard"),
         operation="webhooks.switch",
@@ -308,9 +312,11 @@ def _webhooks_snapshot() -> tuple[list[dict], bool, list[dict], list[dict]]:
     reads stay off the event loop, and grouping them means the returned tokens,
     switch state, contexts and runs all come from one point in time.
     """
+    from kiro_crew.dashboard.handlers.webhook_connections import name_bots
+
     store = webhooks.token_store()
     return (
-        store.public_entries(legacy_token=_legacy_hook_token()),
+        name_bots(store.public_entries(legacy_token=_legacy_hook_token())),
         store.is_switch_on(),
         _list_hook_contexts(),
         _public_runs(webhooks.run_store().list_runs()),
@@ -337,6 +343,8 @@ async def api_webhooks(request: web.Request) -> web.Response:
         # served until an operator fixes the file.
         logger.warning("webhook dashboard read failed: %s", exc)
         return web.json_response({"error": str(exc), "code": "store_unreadable"}, status=503)
+    from kiro_crew.dashboard.handlers.webhook_connections import send_url, with_live_labels
+
     payload = {
         # `enabled` is the effective state the endpoint actually enforces: a token
         # must exist AND the operator switch must be on. `switch_on` is reported
@@ -345,6 +353,7 @@ async def api_webhooks(request: web.Request) -> web.Response:
         "switch_on": switch_on,
         "has_tokens": bool(tokens),
         "url": _webhook_endpoint_url(request),
+        "send_url": send_url(request),
         "slots": {"in_use": _hook_slots_in_use(), "max": _HOOK_MAX_CONCURRENT},
         "limits": {
             "session_key_prefix": _HOOK_SESSION_PREFIX,
@@ -355,7 +364,7 @@ async def api_webhooks(request: web.Request) -> web.Response:
             "max_concurrent": _HOOK_MAX_CONCURRENT,
             "signature_window_seconds": webhooks.SIGNATURE_WINDOW_SECONDS,
         },
-        "tokens": tokens,
+        "tokens": with_live_labels(request.app["state"], tokens),
         "contexts": contexts,
         "runs": runs,
     }
@@ -399,6 +408,11 @@ async def api_webhook_token_create(request: web.Request) -> web.Response:
     if body_error is not None:
         return body_error
     assert body is not None  # (dict, None) on success
+    if "target" in body:
+        # A token bound to one chat or Bot, which starts no run of its own.
+        from kiro_crew.dashboard.handlers.webhook_connections import create_for_owner
+
+        return await create_for_owner(request, body)
     require_signature = body.get("require_signature", True)
     if not isinstance(require_signature, bool):
         return web.json_response(
@@ -508,12 +522,12 @@ async def api_webhook_token_update(request: web.Request) -> web.Response:
     if body_error is not None:
         return body_error
     assert body is not None  # (dict, None) on success
-    allowed = {"agent", "enabled", "label"}
+    allowed = {"agent", "enabled", "instruction", "label"}
     unknown = sorted(set(body) - allowed)
     if unknown or not body:
         return web.json_response(
             {
-                "error": "patch may only contain agent, enabled, or label",
+                "error": "patch may only contain agent, enabled, instruction, or label",
                 "code": "invalid_source_patch",
             },
             status=400,
@@ -554,6 +568,14 @@ async def api_webhook_token_update(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "label must be a string", "code": "label_not_a_string"}, status=400
         )
+    instruction: str | None = None
+    if "instruction" in body:
+        from kiro_crew.webhook_connections import clean_instruction
+
+        try:
+            instruction = clean_instruction(body["instruction"])
+        except webhooks.WebhookError as exc:
+            return web.json_response({"error": str(exc), "code": "invalid_instruction"}, status=400)
 
     def _update() -> dict[str, Any] | None:
         return webhooks.token_store().update(
@@ -561,6 +583,7 @@ async def api_webhook_token_update(request: web.Request) -> web.Response:
             agent=agent,
             enabled=body.get("enabled") if "enabled" in body else None,
             label=body.get("label") if "label" in body else None,
+            instruction=instruction,
         )
 
     try:
@@ -580,10 +603,16 @@ async def api_webhook_token_update(request: web.Request) -> web.Response:
         )
     except webhooks.WebhookStoreUnreadable:
         raise
+    except webhooks.WebhookTokenExpired as exc:
+        return web.json_response({"error": str(exc), "code": "expired"}, status=409)
     except webhooks.WebhookError as exc:
         return web.json_response({"error": str(exc), "code": "source_update_rejected"}, status=400)
     if entry is None:
         return web.json_response({"error": "not found", "code": "credential_not_found"}, status=404)
+    if entry["enabled"] is False:
+        from kiro_crew.dashboard import webhook_queue
+
+        webhook_queue.drop_connections(request.app["state"], {token_id})
     _sel().log_api_access(
         caller=request.get("user", "dashboard"),
         operation="webhooks.token_update",
@@ -628,6 +657,9 @@ async def api_webhook_token_delete(request: web.Request) -> web.Response:
         )
     if not await asyncio.to_thread(webhooks.token_store().delete, token_id):
         return web.json_response({"error": "not found", "code": "credential_not_found"}, status=404)
+    from kiro_crew.dashboard import webhook_queue
+
+    webhook_queue.drop_connections(request.app["state"], {token_id})
     _sel().log_api_access(
         caller=request.get("user", "dashboard"),
         operation="webhooks.token_delete",
