@@ -30,7 +30,8 @@ Every backend test MUST keep these thirteen rules. Each line names the shape to 
 links the class that explains it; the rest of this document is the evidence behind
 them. The shared shapes live in `kiro_crew.testing` (`clock`, `wait`, `ids`), which
 ships in the wheel, so the in-package app suites use them too; the rootdir
-`conftest.py` adds the `manual_clock`, `seeded_rng` and `local_tz` fixtures.
+`conftest.py` adds the `manual_clock`, `frozen_prompt_clock`, `seeded_rng` and
+`local_tz` fixtures.
 `AUTOSDE.yaml`'s `tests-are-deterministic` rule holds review to them, and the SAST
 job's `semgrep/test-determinism.yaml` refuses one of the commonest shapes on a line a
 change adds or rewrites (a fixed sleep in a test body outside a poll loop, a bare
@@ -64,7 +65,11 @@ promise-sleep, `waitForTimeout`); a deliberate one says why with
 - **D2. One clock, injected or frozen at the seam the code reads.** Replace the module's
   own `time` / `datetime` name with a `ManualClock` (`kiro_crew.testing.clock`, or the
   `manual_clock` fixture): `clock.install(monkeypatch, module)`. Never rebind a stdlib
-  clock or `time.sleep` for the whole worker. [Class 2](#2-wall-clock-races),
+  clock or `time.sleep` for the whole worker. Two outputs that each embed a clock
+  reading (a built message's `[CURRENT DATE]` minute, a record's `updated_at` second)
+  are compared for equality only with that clock frozen for both reads:
+  `frozen_prompt_clock` for `build_message`, the store's own clock seam for a record.
+  [Class 2](#2-wall-clock-races),
   [class 4](#4-order-dependence-and-shared-state).
 - **D3. Never sleep to make two timestamps differ: set them** (`os.utime(path, ns=...)`
   as `write_config` in `test/_hot_reload_helpers.py` does, a stepped clock such as
@@ -4456,6 +4461,33 @@ const NOW = Date.now() // flake-ok: read once, then pinned with vi.spyOn(Date, '
 The flake-pattern ratchet counts a bare `Date.now()` in a test file as
 `J3-unpinned-date`, so the line that reads the real clock once carries a
 `flake-ok:` reason naming where the value is pinned.
+
+**Two renders compared whole read the clock twice.** A built message carries the
+`[CURRENT DATE]` line at minute resolution, and a stored record carries an
+`updated_at` in whole seconds. A test that renders or writes twice and compares the
+two outputs for equality fails whenever a minute or a second ends between the reads,
+which a loaded Windows runner hits on main:
+`test_a_repeat_follow_up_rebuilds_no_config_from_the_turn_rail` saw `22:47` against
+`22:48`, and
+`test_a_grant_stopped_before_a_later_turn_keeps_the_callers_conversation` saw
+`updated_at` 1798318319 against 1798318320. Freeze the clock both reads use: request
+the rootdir `frozen_prompt_clock` fixture for `build_message` (it installs
+`manual_clock` on `kiro_crew.context`'s `datetime`), and set a store's own clock seam
+for a record (`monkeypatch.setattr(store, "clock", lambda: now)`). Dropping the date
+line from both sides before the compare is the other correct form, when the test
+compares a block that never holds it. `test/test_prompt_clock_compare_ratchet.py`
+refuses an `==` of two whole `build_message` results whose test freezes no clock; a
+record compare has no scan, so review holds it to this rule.
+
+```python
+# WRONG: two builds a minute apart differ in the date line alone
+first = _follow_up(builder)
+assert _follow_up(builder) == first
+# RIGHT: both builds read one instant
+def test_repeat(builder, frozen_prompt_clock):
+    first = _follow_up(builder)
+    assert _follow_up(builder) == first
+```
 
 **A request budget the test spends in real seconds measures the runner.** A 3 s recall
 deadline with a 1 s `time.sleep` "burn" left the judge's wait at the mercy of every

@@ -112,7 +112,7 @@ class TestTheBuiltMessage:
         assert message.endswith("delete scratch.txt")
         assert split_blocks(message).get("approval_mode", 0) > 0
 
-    def test_normal_mode_is_the_message_it_always_was(self, tmp_path):
+    def test_normal_mode_is_the_message_it_always_was(self, tmp_path, frozen_prompt_clock):
         plain = _message(tmp_path, directive_user_origin=True)
 
         assert _notes(plain) == 0
