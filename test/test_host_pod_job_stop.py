@@ -177,3 +177,31 @@ def test_a_job_whose_start_cannot_be_read_is_not_started(detached, monkeypatch) 
         job_mod.launch(unit_name, "demo", 60, ["status", "demo"])
     assert caught.value.code == "job_not_started" and killed == [pid]
     assert not os.path.exists(job_mod._files(unit_name, "demo")[0])
+
+
+_LIST_OWN_GROUP = """
+import os, sys
+from kiro_crew.cloud import host_pod_job as job_mod
+from kiro_crew.cloud import host_pod_job_stop as job_stop
+
+real = os.path.isdir
+os.path.isdir = lambda path: False if path == "/proc/self" else real(path)
+print(job_stop.members(job_mod, os.getpgrp()), os.getpid())
+"""
+
+
+def test_a_listing_by_ps_does_not_count_its_own_ps() -> None:
+    """macOS has no ``/proc``: a ``ps`` in the job's group would be a member that is always
+    there, and every job would end by killing its own group."""
+    done = subprocess.run(
+        [sys.executable, "-c", _LIST_OWN_GROUP],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        start_new_session=True,
+        env={**os.environ, "PYTHONPATH": str(Path(job_mod.__file__).parents[2])},
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    assert done.returncode == 0, done.stderr
+    members, me = done.stdout.strip().rsplit(" ", 1)
+    assert members == f"[{me}]"

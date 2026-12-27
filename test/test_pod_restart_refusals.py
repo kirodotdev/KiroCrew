@@ -66,7 +66,17 @@ def _halt_fails(cfg: PodConfig, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(lc, "halt_pod", lambda c, n: _cp(returncode=1, stderr="stuck"))
 
 
-@pytest.mark.parametrize("refuse", [_live_port, _bad_recorded_limit, _no_venv, _halt_fails])
+def _env_file_is_a_link(cfg: PodConfig, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = cfg.env_file("demo")
+    kept = env.with_name("kept.env")
+    env.rename(kept)
+    env.symlink_to(kept)
+    monkeypatch.setattr(lc, "halt_pod", lambda c, n: pytest.fail("must not stop"))
+
+
+@pytest.mark.parametrize(
+    "refuse", [_live_port, _bad_recorded_limit, _no_venv, _halt_fails, _env_file_is_a_link]
+)
 def test_a_refused_restart_leaves_the_env_file_as_it_was(
     cfg: PodConfig, monkeypatch: pytest.MonkeyPatch, refuse
 ) -> None:
@@ -108,3 +118,20 @@ def test_a_checkout_without_its_venv_keeps_the_running_pod(
     cp = lc.restart_pod(cfg, "demo")
     assert cp.returncode == 1
     assert "has no runnable" in cp.stderr and "Nothing was stopped" in cp.stderr
+
+
+def test_limits_that_cannot_be_written_after_the_halt_still_start_the_pod(
+    cfg: PodConfig, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    started: list[str] = []
+    monkeypatch.setattr(lc, "halt_pod", lambda c, n: _cp())
+    monkeypatch.setattr(lc, "start_pod", lambda c, n: started.append(n) or _cp())
+
+    def full(*_a: object, **_k: object) -> None:
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(rt, "write_env_file", full)
+    with pytest.raises(SystemExit):
+        _restart(cfg)
+    assert started == ["demo"]
+    assert "the new limits were not recorded" in "".join(capsys.readouterr())

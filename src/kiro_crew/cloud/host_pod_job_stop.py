@@ -91,6 +91,8 @@ def _ps(j: Any, args: list) -> "str | None":
             encoding="utf-8",
             errors="replace",
             timeout=10,
+            # Outside this job's group, so a listing of the group never counts itself.
+            start_new_session=True,
         )
     except (OSError, subprocess.SubprocessError):
         return None

@@ -346,11 +346,28 @@ def restart_pod(
             return subprocess.CompletedProcess(
                 args=[], returncode=1, stdout="", stderr=f"{refusal} Nothing was stopped."
             )
+        if updates:
+            try:
+                runtime.check_env_file_writable(cfg, name)
+            except runtime.PodError as exc:
+                return subprocess.CompletedProcess(
+                    args=[], returncode=1, stdout="", stderr=f"{exc}. Nothing was stopped."
+                )
         halted = halt_pod(cfg, name)
         if halted.returncode != 0:
             return halted
         if updates:
-            runtime.write_env_file(cfg, name, updates)
+            try:
+                runtime.write_env_file(cfg, name, updates)
+            except (runtime.PodError, OSError) as exc:
+                # The pod is stopped by now: start it again with the limits it had.
+                started = start_pod(cfg, name)
+                return subprocess.CompletedProcess(
+                    args=[],
+                    returncode=started.returncode or 1,
+                    stdout=started.stdout,
+                    stderr=f"the new limits were not recorded: {exc}. {started.stderr or ''}",
+                )
         return start_pod(cfg, name)
 
 
