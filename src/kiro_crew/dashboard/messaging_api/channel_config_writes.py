@@ -455,6 +455,10 @@ def _write_env_updates(
             store.rollback()
             raise
         store.finish()
+        # These lines are now Kiro Crew's own, not a container launch's.
+        from kiro_crew.config import launch_cred_keys
+
+        launch_cred_keys.forget(updates)
     finally:
         platform_compat.release_lock(lock_fd)
         os.close(lock_fd)

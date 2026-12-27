@@ -150,6 +150,15 @@ class TestStoreDurability:
         assert s.get(a.id) is None
         assert len(s.list()) == 1
 
+    def test_delete_forgets_the_job_in_memory_too(self, tmp_path):
+        s = _store(tmp_path)
+        job = s.create(profile="dev", region="us-east-1", size_key="light")
+        s.keep_request(job.id, "cancel_requested")
+        s.keep_removal_request(job.id, 1000.0)
+        assert s.delete(job.id) is True
+        for held in (s._owned, s._requests, s._removals, s._removed):
+            assert job.id not in held
+
     def test_bad_job_id_cannot_escape_store(self, tmp_path):
         s = _store(tmp_path)
         assert s.get("../etc/passwd") is None

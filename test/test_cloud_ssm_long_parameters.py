@@ -63,3 +63,30 @@ def test_a_long_command_on_windows_reads_its_parameters_from_a_private_file(monk
     if sys.platform != "win32":
         assert sent["mode"] == 0o600
     assert not os.path.exists(sent["path"]), "the file is deleted once the call returns"
+
+
+def test_a_command_with_a_start_deadline_is_sent_with_it(monkeypatch) -> None:
+    sent: list = []
+    monkeypatch.setattr(aws, "checked_json", lambda args, *_a, **_k: sent.append(args) or {})
+    ssm._send_command("i-0123456789abcdef0", "echo hi", "", "", 570)
+    ssm._send_command("i-0123456789abcdef0", "echo hi", "", "")
+    with_deadline, without = sent
+    assert with_deadline[with_deadline.index("--timeout-seconds") + 1] == "570"
+    assert "--timeout-seconds" not in without
+
+
+def test_a_pod_command_never_starts_after_its_caller_stopped_waiting(monkeypatch) -> None:
+    """A ``down`` SSM delivers late must not run after an ``up`` that started since."""
+    from kiro_crew.cloud import ec2_pod_transport
+
+    seen: dict = {}
+
+    def _run_command(*_a: Any, **kw: Any) -> ssm.CommandResult:
+        seen.update(kw)
+        return ssm.CommandResult(status="Success", stdout="", stderr="", exit_code=0)
+
+    monkeypatch.setattr(ssm, "run_command", _run_command)
+    ec2_pod_transport.Ec2PodTransport("i-0123456789abcdef0", "", "").run(
+        "true", timeout_secs=600
+    )  # flake-ok: a stubbed call, read only
+    assert 30 <= seen["start_within"] <= 600 - ec2_pod_transport.START_MARGIN_SECS

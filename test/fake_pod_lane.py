@@ -31,6 +31,21 @@ from kiro_crew.testing.wait import default_timeout
 #: The token the stub ``kirocrew pod token`` prints.
 FAKE_POD_TOKEN = "fake-lane-token-0123456789abcdef"
 
+#: The stub ``kiro_crew.pod.config``: a service pinned to the data home the CLI uses.
+_STUB_CONFIG = """import os
+
+
+class PodConfig:
+    @classmethod
+    def load(cls):
+        return cls()
+
+
+def environment_vars(cfg):
+    home = os.environ.get("KIROCREW_HOME")
+    return {"KIROCREW_HOME": home} if home else {}
+"""
+
 #: The stub ``kirocrew``: the ``pod`` verbs the host job runs, on one HTTP server per pod.
 _STUB = r'''
 import json, os, signal, subprocess, sys, time, urllib.request
@@ -139,7 +154,14 @@ elif verb == "status":
     port = d.get("port", 0)
     up = bool(port) and health(port) == 200
     pin = {"pin": "pinned", "checkout": d["checkout"]} if d.get("checkout") else {"pin": "absent", "checkout": None}
-    out({"status": "up" if up else "down", "port": port, "health": health(port) if port else 0, **pin})
+    # The boot's sign-in mode, as a real ``pod status --json`` reports it (``pod/read_json.py``).
+    try:
+        with open(os.path.join(STATE, name + ".sign-in")) as fh:
+            booted = {"pod_key": "api_key", "none": "none", "key": "host"}.get(fh.read().strip())
+    except OSError:
+        booted = None
+    mode = {"sign_in": booted} if booted else {}
+    out({"status": "up" if up else "down", "port": port, "health": health(port) if port else 0, **pin, **mode})
 elif verb == "url":
     port = doc(name).get("port", 0)
     out({"port": port, "status": "up" if port and health(port) == 200 else "down"})
@@ -189,6 +211,10 @@ class FakeHost:
             init.write_text("", encoding="utf-8")
         for runner in ("unit", "launchd", "detached"):
             (site / f"{runner}.py").write_text("", encoding="utf-8")
+        # Its pod CLI runs detached even on a systemd boot, as the job asks (``able``).
+        (site / "detached.py").write_text("def selected():\n    return True\n", encoding="utf-8")
+        # Its pod service is given the data home the CLI uses, as the job asks (``able``).
+        (site / "config.py").write_text(_STUB_CONFIG, encoding="utf-8")
         self.site = root / "stub-site"
         stub.chmod(0o755)
         # The preflight needs a Node.js at the dashboard's floor whatever the test computer

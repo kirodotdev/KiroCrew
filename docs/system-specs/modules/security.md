@@ -8784,10 +8784,15 @@ the named pod's main process (`pod.runtime.main_pid`), the host gateway's namesp
 `/api/pods/host-sign-in/*`, the per-peer rate limit, no sign-in on a start URL an edition registers (`stored_sign_in_registered`), an access token
 and its account metadata only, never a refresh token, and a Security Event Log row for
 each decision with no token in it. With the preview off, the consent answers only a pod
-whose last boot recorded `host_login` (`403 not_host_login` otherwise), so a pod the
-preview lent to stops borrowing once the preview goes off. That record is a guardrail, not
-a boundary: the pod's env file and home are not protected from sandboxed code, so the
-consent's reach is the preview's. What a pod gateway gains is an access
+whose running gateway booted in `host_login` (`403 not_host_login` otherwise), so a pod the
+preview lent to stops borrowing once the preview goes off. The lend reads that from the
+boot's record in the host's data home, `run/pod-sign-in-<name>`
+(`pod.sign_in.record_boot`), never from `<pod home>/pod-sign-in`: `run` is read-only to
+the host's sandboxed code and masked in a pod's, and the record names the pid and start
+identity of the process the boot `exec`s, so a record an earlier boot left, or a
+reused pid, answers no lend. The pod's env file is still not protected from sandboxed
+code, so a pod whose `SIGN_IN=` is rewritten to `host_login` borrows by consent from
+its next boot. What a pod gateway gains is an access
 token for the owner's sign-in. That is code from a worktree an agent may have written,
 running as the owner outside the sandbox, which in `api_key` mode already holds the
 owner's long-lived key in its environment. Only the machine owner's own dashboard request sets, replaces or removes

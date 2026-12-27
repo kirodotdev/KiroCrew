@@ -292,10 +292,8 @@ def test_a_lane_that_says_nothing_reads_as_no_pods_not_billed_and_every_size() -
         "label": "Another lane",
         "short_label": "Another lane",
         "pods": False,
-        "carries_pods": False,
         "bills": False,
         "sizes": ["light", "balanced"],
-        "default_size": "light",
         "attach": False,
         "removal": "delete",
     }
@@ -311,20 +309,17 @@ def test_a_lane_row_carries_its_descriptor_facts() -> None:
         short_label="Other",
     )
     row = hosts.lane_row(lane, ["balanced", "light"])
-    assert row["pods"] == {"send": False, "open": False} and row["carries_pods"] is True
+    assert row["pods"] == {"send": False, "open": False}
     assert row["bills"] is True and row["short_label"] == "Other"
-    assert row["sizes"] == ["balanced", "light"] and row["default_size"] == "balanced"
-    assert hosts.lane_row(lane, [])["default_size"] == ""
+    assert row["sizes"] == ["balanced", "light"]
     assert set(row) == {
         "id",
         "kind",
         "label",
         "short_label",
         "pods",
-        "carries_pods",
         "bills",
         "sizes",
-        "default_size",
         "attach",
         "removal",
     }
@@ -376,6 +371,6 @@ def test_an_attaching_lane_row_says_attach_detach_and_no_sizes() -> None:
     }
     assert "{user}" in ATTACH_NOTICE and "{user}" in ATTACH_KEY_NOTICE
     assert row["removal"] == "detach" and row["bills"] is False
-    assert row["sizes"] == [] and row["default_size"] == ""
+    assert row["sizes"] == []
     assert row["pods"] == {"send": True, "open": True}
     assert "confirms_launch" not in row and "size_keys" not in row

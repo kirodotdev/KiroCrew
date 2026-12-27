@@ -155,6 +155,22 @@ def test_a_pid_that_is_not_the_jobs_process_reads_dead(detached) -> None:
     assert job_mod.job_info("other")["LoadState"] == "not-found"
 
 
+def test_a_job_is_read_and_stopped_by_the_runner_that_launched_it(detached, monkeypatch) -> None:
+    """D5: lingering turned on after a detached launch; every verb still finds that job."""
+    _launch_receiver(job_mod.JOB_MAX_SECS)
+    monkeypatch.setattr(job_mod, "backend", lambda: "systemd")
+
+    def _no_systemctl(argv: list, **_k: object) -> None:
+        raise AssertionError(argv)
+
+    monkeypatch.setattr(job_mod, "run", _no_systemctl)
+    assert job_mod.unit_active(POD)
+    job_mod.stop_job(job_mod.unit(POD), POD, if_active=True)
+    assert not job_mod.unit_active(POD)
+    job_mod.reset_job(job_mod.unit(POD), POD)
+    assert isinstance(job_mod.job_log(POD, 5), str)  # the job's own log file, not the journal
+
+
 def test_down_stops_and_forgets_a_detached_job(detached, monkeypatch) -> None:
     _launch_receiver(job_mod.JOB_MAX_SECS)
     monkeypatch.setattr(job_mod, "kirocrew", lambda: "/bin/true")
@@ -180,7 +196,17 @@ def _shell_with(tmp_path: Path, tools: tuple[str, ...]) -> tuple[Path, dict]:
         (bin_dir / tool).symlink_to(found)
     home = tmp_path / "shell-home"
     home.mkdir()
-    return bin_dir, {"HOME": str(home), "PATH": str(bin_dir)}
+    # The user's login shell adds nothing to ``PATH``, so no profile of this machine is read.
+    shell = _login_shell(tmp_path, "")
+    return bin_dir, {"HOME": str(home), "PATH": str(bin_dir), "SHELL": str(shell)}
+
+
+def _login_shell(tmp_path: Path, adds: str) -> Path:
+    """A stand-in login shell whose profile puts *adds* on ``PATH``."""
+    shell = tmp_path / "login-shell"
+    shell.write_text(f"#!/bin/sh\nprintf 'KCHP-PATH:%s\\n' \"$PATH:{adds}\"\n", encoding="utf-8")
+    shell.chmod(0o755)
+    return shell
 
 
 def _run_script(tmp_path: Path, text: str, bin_dir: Path, env: dict) -> tuple[int, dict]:
@@ -222,6 +248,7 @@ def test_the_job_finds_git_on_the_login_path(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(job_mod.job_env, "search_dirs", lambda _folder="": [str(login)])
     assert job_mod.git_bin() == str(git)
     monkeypatch.setattr(job_mod.job_env, "search_dirs", lambda _folder="": [])
+    job_mod.job_env._READ.clear()  # the Git is chosen once a process (``best_git``)
     with pytest.raises(job_mod.JobError) as caught:
         job_mod.git_bin()
     assert caught.value.code == "no_tools" and caught.value.detail == "missing: git"
@@ -254,6 +281,18 @@ def test_a_host_without_python_is_refused_no_python_with_nothing_run(tmp_path) -
     code, answer = _run_script(tmp_path, hps.script("status", POD), bin_dir, env)
     assert code == host_python.NO_PYTHON_EXIT and answer["code"] == host_python.NO_PYTHON
     assert not (Path(env["HOME"]) / "kirocrew-host-pods").exists()
+
+
+def test_a_python_only_the_login_path_has_runs_the_job(tmp_path) -> None:
+    """DC1: a Python the login profile alone puts on ``PATH`` is found before ``no_python``."""
+    tools = ("base64", "gunzip", "gzip", "git", "head", "dirname", "mkdir", "mv", "rm", "sleep")
+    bin_dir, env = _shell_with(tmp_path, tools)
+    login = tmp_path / "login-bin"
+    login.mkdir()
+    (login / "python3").symlink_to(sys.executable)
+    _login_shell(tmp_path, str(login))
+    code, answer = _run_script(tmp_path, hps.script("status", POD), bin_dir, env)
+    assert code == 0 and answer["ok"] is True, answer
 
 
 def test_the_interpreter_of_the_hosts_kirocrew_runs_the_job(tmp_path) -> None:
@@ -359,6 +398,50 @@ def test_a_stopped_job_stops_and_reaps_the_command_it_runs(detached, tmp_path) -
             job.wait()
 
 
+#: Stands in for a detached job that ends while a command it started still runs.
+_ENDS_WITH_A_COMMAND_LEFT = (
+    "import os, subprocess, sys, time\n"
+    "from kiro_crew.cloud import host_pod_job as job_mod\n"
+    "job_mod.STOP_SECS = 1\n"
+    "subprocess.Popen(['sh', '-c', 'trap \"\" TERM; echo $$ > \"$PIDFILE\"; exec sleep 60'])\n"
+    "for _ in range(600):\n"
+    "    if os.path.exists(os.environ['PIDFILE']) and open(os.environ['PIDFILE']).read().strip():\n"
+    "        break\n"
+    "    time.sleep(0.05)\n"
+    "sys.exit(job_mod.main(['no_such_verb']))\n"
+)
+
+
+def test_a_detached_job_ends_the_commands_it_leaves_as_it_exits(detached, tmp_path) -> None:
+    """A command a timeout left (its own children stay when it is killed) does not outlive
+    the job: the job ends its group as it exits."""
+    pid_file = tmp_path / "command.pid"
+    env = {**os.environ, "PIDFILE": str(pid_file), job_mod.UNIT_ENV: job_mod.unit(POD)}
+    env["PYTHONPATH"] = os.pathsep.join(
+        [str(Path(job_mod.__file__).resolve().parents[2]), env.get("PYTHONPATH", "")]
+    )
+    with unblocked_signals():
+        job = subprocess.Popen(
+            [sys.executable, "-c", _ENDS_WITH_A_COMMAND_LEFT],
+            env=env,
+            stdout=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            start_new_session=True,
+        )
+    try:
+        out, _err = job.communicate(timeout=default_timeout())
+        assert job_mod.MARK in out and "invalid_argument" in out
+        assert job_mod.read_json(job_mod._files(job_mod.unit(POD), POD)[2])["status"] == 1
+        # Nothing of the job's group is left once the host reaped the killed command.
+        wait_until(lambda: job_mod.job_stop.members(job_mod, job.pid) == [])
+    finally:
+        _reap_group(pid_file)
+        if job.poll() is None:
+            job.kill()
+            job.wait()
+
+
 def _cli(tmp_path: Path, help_text: str, refusal: str = "") -> str:
     """A stub ``kirocrew`` whose ``pod <verb> --help`` prints *help_text*; any other call
     prints *refusal* to stderr and exits 2, as an argparse refusal does."""
@@ -376,7 +459,7 @@ def _cli(tmp_path: Path, help_text: str, refusal: str = "") -> str:
 def _start_on(monkeypatch: pytest.MonkeyPatch, launched: list) -> None:
     """``_start`` with the clone and its checks stubbed: only what decides here runs."""
     monkeypatch.setattr(job_mod, "pods_on_other_upstream", lambda *_a: [])
-    monkeypatch.setattr(job_mod, "kept", lambda _c: [])
+    monkeypatch.setattr(job_mod, "kept", lambda *_a: [])
     monkeypatch.setattr(job_mod, "reset_job", lambda *_a: None)
     monkeypatch.setattr(job_mod, "launch", lambda *a: launched.append(a))
 

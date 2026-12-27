@@ -28,6 +28,7 @@ from kiro_crew._llama_lib_path import drop_inherited_lib_path
 from kiro_crew._ssl_compat import _ensure_ssl_certs
 from kiro_crew.desktop_stdio import redirect_desktop_stdio
 from kiro_crew.inherited_signal_ignores import release_inherited_ignores
+from kiro_crew.pythonpath_anchor import anchor_pythonpath
 from kiro_crew.stdlib_shadow import refuse_if_stdlib_shadowed
 
 if __name__ == "__main__":
@@ -37,6 +38,9 @@ if __name__ == "__main__":
     # Before the prelude below edits os.environ: under a legacy POSIX locale the
     # process restarts itself in UTF-8 mode, as the console script does.
     reexec_in_utf8_mode()
+    # Before anything changes directory or spawns: a child started elsewhere must
+    # find what a relative PYTHONPATH named here.
+    anchor_pythonpath()
 
 # Windows desktop: aim stdout/stderr at the shell's launch log before anything
 # prints, so a traceback from the steps below still reaches it (no-op otherwise).

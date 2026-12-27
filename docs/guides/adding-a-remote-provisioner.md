@@ -348,10 +348,12 @@ a Session Manager port forward for `forward`, about 80 lines.
 
 ### A lane with `run` only
 
-It runs pods of a commit the host can fetch itself, restarts and stops them. It cannot
-receive a bundle or answer a pod's `status`, `logs` or `pod_api` (`pod_send_unsupported`),
-or open a pod in a browser (`pod_open_unsupported`): a forward carries the bundle, the
-pod's token and every answer that holds the pod's own text, and core has no other way to
+It runs pods of a commit the host can fetch itself from the public repository, restarts
+and stops them. It cannot receive a bundle, take an upstream other than the public
+repository (its URL may grant access by itself, so it too crosses a forward), or answer a
+pod's `status`, `logs` or `pod_api` (`pod_send_unsupported`), or open a pod in a browser
+(`pod_open_unsupported`): a forward carries the bundle, the pod's token and every answer
+that holds the pod's own text, and core has no other way to
 send any of them without a script's output carrying it. An app reads which from the lane's `providers()`
 row (`pods`: `false`, or `{"send", "open"}`).
 

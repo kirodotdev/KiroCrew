@@ -32,11 +32,13 @@ import json
 import re
 import time
 from collections.abc import Iterator, Mapping
+from types import SimpleNamespace
 from typing import Any
 
 from kiro_crew import mcp_core
 from kiro_crew.apps import app_agent_tools
 from kiro_crew.apps.manifest_agent_tools import (
+    DEFAULT_TIMEOUT_SECONDS,
     MAX_RESULT_CHARS,
     MAX_TIMEOUT_SECONDS,
     tool_namespace,
@@ -174,6 +176,7 @@ def _undeclared_call(name: str, args: dict[str, Any]) -> str:
     timeout and cap are not known here, so the post waits as long as any tool may and
     the answer is cut at the largest cap any tool may declare.
     """
+    started = time.monotonic()
     resp = mcp_core._post(
         _CALL_PATH, {"tool": name, "arguments": args}, timeout=MAX_TIMEOUT_SECONDS
     )
@@ -184,7 +187,14 @@ def _undeclared_call(name: str, args: dict[str, Any]) -> str:
     if "error" in resp or "credential" in resp:  # a refusal, a failed post, or held
         text = _text_answer(name, resp, credential_passthrough=False)
     else:
-        text = redact(_answer_text(resp))
+        # An answer that asks for an owner action is relayed here too. The tool's own
+        # timeout is not known, so the default one bounds the wait for the owner.
+        from kiro_crew.mcp_tools import app_tools_owner_actions
+
+        stand_in = SimpleNamespace(
+            decl=SimpleNamespace(timeout_seconds=DEFAULT_TIMEOUT_SECONDS, result="json")
+        )
+        text = redact(_answer_text(app_tools_owner_actions.relay(name, stand_in, resp, started)))
     if len(text) > MAX_RESULT_CHARS:
         text = text[:MAX_RESULT_CHARS] + f"\n… truncated ({len(text)} chars total)."
     return text

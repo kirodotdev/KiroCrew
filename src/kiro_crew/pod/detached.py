@@ -600,16 +600,7 @@ def boot_refusal(name: str, checkout: str) -> str:
     (``provision.venv_bin``), which the detached boot execs. ``pod restart`` asks this
     before its halt, so a checkout that cannot boot never leaves a healthy pod stopped.
     """
-    refusal = old_checkout_refusal(name, checkout)
-    if refusal or not checkout:
-        return refusal
-    entry = prov.venv_bin(Path(checkout).expanduser())
-    if entry.is_file() and os.access(entry, os.X_OK):
-        return ""
-    return (
-        f"the checkout {checkout} of pod {name!r} has no runnable {entry}, so its boot "
-        f"cannot start. Build it (`kirocrew pod provision {name} --venv-only`), then retry."
-    )
+    return old_checkout_refusal(name, checkout) or prov.entry_refusal(name, checkout)
 
 
 def start(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:

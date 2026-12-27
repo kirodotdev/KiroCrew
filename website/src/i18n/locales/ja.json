@@ -7242,7 +7242,7 @@
         "attach_notice": "そこの Pod は {{user}} として動作し、そのユーザーのファイルを読み書きできます。",
         "attach_key_notice": "そこの Pod は {{user}} として動作し、そのユーザーのファイルを読み書きでき、Pod 用の Kiro API キーを受け取ります。"
       },
-      "owner_action_pod_hint": "Pod は、このアプリの作業をする {{productName}} のコピーです。{{user}} は、そのマシンで Pod が使うアカウントです。",
+      "owner_action_pod_hint": "{{user}} は、そのマシンで Pod が使うアカウントです。",
       "owner_action_undo_attach": "あとで取り消すには、このマシンの接続解除をアプリに頼んでください。",
       "owner_action_undo_key": "あとで取り消すには、保存した Pod 用キーの削除をアプリに頼んでください。キーは接続したすべてのマシンから消えますが、すでに動いている Pod は再起動するまでそのキーでサインインし続けます。",
       "owner_action_key_hint": "新しい Pod はそれぞれ、このキーのコピーを自分のマシンに保存し、それを使って Kiro にサインインします。Pod は、アプリの作業をする {{productName}} のコピーです。",

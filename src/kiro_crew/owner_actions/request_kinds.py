@@ -29,6 +29,7 @@ tool stopped waiting): a fact that differs refuses the action as ``facts_changed
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Optional
@@ -39,6 +40,8 @@ from kiro_crew.cloud.attach_engine import (
     attach_notice,
     attach_notice_id,
 )
+
+logger = logging.getLogger(__name__)
 
 INVALID_ARGUMENT = "invalid_argument"
 NOT_THIS_APP = "not_this_app"
@@ -79,9 +82,20 @@ def shown(value: Any) -> str:
 
 def whole(value: Any) -> str:
     """*value* as one line for the owner, never cut: a path the action acts on is shown in
-    full, so two paths that differ only at the end never read alike."""
+    full, so two paths that differ only at the end never read alike. A character that does
+    not print is written as its escape (``\\u200b``), never dropped, so the line names the
+    file the action acts on."""
     text = " ".join(str(value if value is not None else "").split())
-    return "".join(ch for ch in text if ch.isprintable())
+    if text.isprintable():
+        return text
+    # Redacted first: a credential split by an invisible character is still one to the
+    # display redactor, and its escaped form would not be. Every carrier's own redaction
+    # relies on no invisible character reaching it raw.
+    from kiro_crew.messaging.display_safety import redact_for_display
+    from kiro_crew.messaging.renderer import _default_redactor
+
+    text, _ = redact_for_display(text, _default_redactor)
+    return "".join(ch if ch.isprintable() else ascii(ch)[1:-1] for ch in text)
 
 
 def _only(args: dict[str, Any], allowed: set[str]) -> None:
@@ -241,11 +255,14 @@ def attach_rows(facts: dict[str, Any]) -> list[tuple[str, str]]:
 
 
 def attach_title(facts: dict[str, Any], app_label: str) -> str:
-    """What a ``host.attach`` does, for a card whose rows carry :func:`attach_rows` and
-    whose body the risk sentence: ``<App> asks to run a pod on <host>[ for <app>]``."""
+    """What a yes to ``host.attach`` does, for a card whose rows carry :func:`attach_rows`
+    and whose body the risk sentence. It says what a pod is, so the body need not."""
     name = str(facts.get("name") or "") or str(facts.get("destination") or "")
-    target = f" for {shown(facts['for_label'])}" if facts.get(FOR_APP) else ""
-    return f"{app_label} asks to run a pod on {shown(name)}{target}."
+    whose = f"{shown(facts['for_label'])}'s" if facts.get(FOR_APP) else "its"
+    return (
+        f"Let {app_label} run a pod, a copy of Kiro Crew that does {whose} work, "
+        f"on {shown(name)}."
+    )
 
 
 def _line_attach(facts: dict[str, Any], app_label: str) -> str:
@@ -258,8 +275,10 @@ def _line_attach(facts: dict[str, Any], app_label: str) -> str:
         words.get(label, "{label} {value}").format(label=label, value=value)
         for label, value in attach_rows(facts)
     )
-    return f"{app_label} asks to attach {shown(name)}{target} ({rows}). " + attach_notice(
-        user, key=facts.get("key") is True
+    return (
+        f"{app_label} asks to attach {shown(name)}{target} ({rows}). "
+        "A pod is a copy of Kiro Crew that does the app's work. "
+        + attach_notice(user, key=facts.get("key") is True)
     )
 
 
@@ -274,6 +293,12 @@ def _attach_args(args: dict[str, Any], facts: dict[str, Any], app: str) -> dict[
         "acknowledged": True,
         # The sentence the card showed, by id: the attach checks it is the one that applies.
         "notice_id": attach_notice_id(key=facts.get("key") is True),
+        # And the account it showed: one the ssh configuration resolves to now instead is not.
+        **{
+            k: facts[f]
+            for k, f in (("remote_user", "user"), ("hostname", "hostname"))
+            if f in facts
+        },
     }
 
 
@@ -329,11 +354,13 @@ async def _resolve_attached(state: Any, args: dict[str, Any], app: str) -> dict[
     job = await _own_job(state, args["job_id"], target)
     if not is_attached(job):
         raise BadRequest(UNKNOWN_HOST, "no such attached host")
+    # No pod list: the owner's line says "stop its pods there", and the detach stops every
+    # pod the host has once it is marked (``hosts_attach._detach``), so a pod started or
+    # ended since the ask changes nothing the owner was shown and refuses no yes.
     facts: dict[str, Any] = {
         "job_id": job.id,
         "label": job.label or job.profile,
         "destination": job.profile,
-        "pods": sorted(job.app_pods),
         "clean": bool(args.get("clean", False)),
     }
     if target != app:
@@ -501,17 +528,55 @@ def _clean_mode(args: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+#: The most attached machines a key card names; the rest is a count.
+_MACHINES_SHOWN = 20
+
+
+async def _key_machines(state: Any) -> dict[str, Any]:
+    """``{"key_machines": [name, ...]}``: the attached machines whose new pods get the
+    saved key (the owner allowed it on each, ``apps.host_pods_key.carry``), for the card
+    that hands the key to the pods. ``{}`` when the records cannot be read."""
+    from kiro_crew.apps.hosts_attach import attached_jobs
+    from kiro_crew.owner_actions.kinds_hosts import launch_jobs
+
+    try:
+        jobs = attached_jobs(await launch_jobs(state))
+    except Exception:  # noqa: BLE001 - an unread list names no machine, and refuses nothing
+        logger.warning("attached machines unreadable; a key card names none", exc_info=True)
+        return {}
+    names = sorted(
+        shown(job.label or job.profile)
+        for job in jobs
+        if (getattr(job, "attach", None) or {}).get("key_acknowledged") is True
+    )
+    more = len(names) - _MACHINES_SHOWN
+    if more > 0:
+        names = [*names[:_MACHINES_SHOWN], f"and {more} more"]
+    return {"key_machines": names}
+
+
+def machines_that_get_the_key(facts: dict[str, Any]) -> str:
+    """The card's words for ``key_machines``, ``""`` for a fact set without it."""
+    names = facts.get("key_machines")
+    if not isinstance(names, list):
+        return ""
+    return ", ".join(str(n) for n in names) or "none yet"
+
+
 async def _resolve_mode(state: Any, args: dict[str, Any], app: str) -> dict[str, Any]:
     from kiro_crew.dashboard.handlers import pod_sign_in
 
-    del state, app
+    del app
     now = await asyncio.to_thread(pod_sign_in.state)
-    return {
+    facts = {
         "mode": args["mode"],
         "withdraw": "host_login_allowed" in args,
         "current_mode": now.get("mode"),
         "lend_allowed": now.get("host_login_allowed") is True,
     }
+    if args["mode"] == "api_key":
+        facts.update(await _key_machines(state))
+    return facts
 
 
 _MODE_WORDS = {
@@ -527,7 +592,9 @@ def _line_mode(facts: dict[str, Any], app_label: str) -> str:
         line += ": each pod then acts as you in Kiro"
     if facts.get("withdraw"):
         line += ", and to stop lending this computer's sign-in"
-    return line + "."
+    machines = machines_that_get_the_key(facts)
+    tail = f" Attached machines that get a copy of the key: {machines}." if machines else ""
+    return line + "." + tail
 
 
 def _clean_none(args: dict[str, Any]) -> dict[str, Any]:
@@ -561,9 +628,9 @@ def _same_args(args: dict[str, Any], facts: dict[str, Any], app: str) -> dict[st
 async def _resolve_key_slot(state: Any, args: dict[str, Any], app: str) -> dict[str, Any]:
     from kiro_crew.dashboard.handlers import pod_sign_in
 
-    del state, args, app
+    del args, app
     now = await asyncio.to_thread(pod_sign_in.state)
-    return {"has_key": bool(now.get("has_key"))}
+    return {"has_key": bool(now.get("has_key")), **await _key_machines(state)}
 
 
 def _line_set_key(facts: dict[str, Any], app_label: str) -> str:

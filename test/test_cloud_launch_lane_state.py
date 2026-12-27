@@ -107,3 +107,20 @@ def test_the_record_keeps_plain_values_only(tmp_path) -> None:
         {"id": "a", "profile": "p", "region": "r", "lane_state": {"ok": 1, "bad": [1]}}
     )
     assert job.lane_state == {"ok": 1}
+
+
+class _CancelAwareLane(_Lane):
+    def resume_provision(self, *, tag, profile, region, on_progress, lane_state, cancelled):
+        self.resumed_with = {"cancelled": cancelled()}
+        return str(lane_state.get("node"))
+
+
+def test_a_resumed_provision_reads_the_jobs_cancel(tmp_path) -> None:
+    store = _store(tmp_path)
+    job = store.create(profile="p", region="us-east-1", size_key="light")
+    with pytest.raises(_Died):
+        lj.run_launch(job, store, _Lane(die=True))
+    lane = _CancelAwareLane()
+    done = lj.run_launch(lj.LaunchJobStore(root=store.root).get(job.id), store, lane)
+    assert done.status == lj.DONE
+    assert lane.resumed_with == {"cancelled": False}

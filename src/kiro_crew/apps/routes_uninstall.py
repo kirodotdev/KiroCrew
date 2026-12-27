@@ -261,6 +261,7 @@ async def _leave_attached_hosts(request: web.Request, name: str) -> list[str]:
     """Ask for the machines attached for the removed app to be detached; what to tell of them."""
     from kiro_crew.apps.hosts_attach import RETRIES, ask_to_detach
     from kiro_crew.dashboard import handlers_cloud
+    from kiro_crew.dashboard.cloud_launch_start import announce_launch_change
 
     state = request.app.get("state")
     if state is None:
@@ -268,7 +269,9 @@ async def _leave_attached_hosts(request: web.Request, name: str) -> list[str]:
     try:
         store = await handlers_cloud._astore(state)
         async with handlers_cloud._launch_lock(state):
-            return await asyncio.to_thread(ask_to_detach, store, name)
+            told = await asyncio.to_thread(ask_to_detach, store, name)
+        announce_launch_change(state)
+        return told
     except Exception as exc:  # noqa: BLE001 - the app is gone; the uninstall stands
         logger.warning("could not detach the machines of %r", name, exc_info=True)
         return [_redact_warning(f"machines attached for {name}: {exc}. {RETRIES}")]

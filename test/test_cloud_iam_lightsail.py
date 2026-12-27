@@ -142,7 +142,42 @@ def test_the_session_data_channel_is_the_callers_own() -> None:
 def test_nodes_cannot_be_tagged_as_the_lanes() -> None:
     deny = _by_sid("DenyNodeTagging")
     assert deny["Effect"] == "Deny" and _actions(deny) == ["ssm:AddTagsToResource"]
-    assert iam_lightsail.MANAGED_INSTANCE_ARN in deny["Resource"]
+    assert deny["Resource"] == iam_lightsail.SSM_TAGGABLE_ARNS
+
+
+@pytest.mark.parametrize(
+    "resource",
+    [
+        "arn:aws:ssm:us-east-1:000000000000:managed-instance/mi-0123456789abcdef0",
+        "arn:aws:ssm:us-east-1:000000000000:document/Shared",
+        "arn:aws:ssm:us-east-1:000000000000:parameter/app/secret",
+        "arn:aws:ssm:us-east-1:000000000000:maintenancewindow/mw-0123456789abcdef0",
+        "arn:aws:ssm:us-east-1:000000000000:patchbaseline/pb-0123456789abcdef0",
+        "arn:aws:ssm:us-east-1:000000000000:opsitem/oi-0123456789ab",
+        "arn:aws:ssm:us-east-1:000000000000:association/0123",
+        "arn:aws:ec2:us-east-1:000000000000:instance/i-0123456789abcdef0",
+        "arn:aws:ecs:us-east-1:000000000000:task/cluster/0123",
+    ],
+)
+def test_the_activation_tag_grant_tags_nothing_else(resource: str) -> None:
+    from lightsail_fake_aws import EXPLICIT_DENY, decide
+
+    tags = {
+        "aws:RequestTag/kirocrew:managed": "true",
+        "aws:RequestTag/kirocrew:lane": "aws_lightsail",
+        "aws:TagKeys": ["kirocrew:managed", "kirocrew:lane"],
+    }
+    policy = iam_lightsail.launcher_policy_document()
+    assert decide(policy, "ssm:AddTagsToResource", resource, tags) == EXPLICIT_DENY
+    assert decide(policy, "ssm:AddTagsToResource", "*", tags) != EXPLICIT_DENY
+
+
+def test_a_dropped_forward_may_resume_the_callers_own_session_only() -> None:
+    resuming = [
+        s for s in _statements() if s["Effect"] == "Allow" and "ssm:ResumeSession" in _actions(s)
+    ]
+    assert [s["Sid"] for s in resuming] == ["SsmOwnDataChannel"]
+    assert "ssm:TerminateSession" not in {a for s in _statements() for a in _actions(s)}
 
 
 def test_the_node_policy_has_no_parameter_reads() -> None:
@@ -207,6 +242,18 @@ def test_single_valued_iam_lists_match_without_accepting_nested_values() -> None
     assert iam_lightsail.node_role_problems(**case)
 
 
+def test_a_statement_label_is_not_a_change() -> None:
+    case = _healthy()
+    doc = iam_lightsail.node_policy_document("000000000000")
+    for n, statement in enumerate(doc["Statement"]):
+        statement["Sid"] = f"Label{n}"
+    case["inline_document"] = doc
+    trust = iam_lightsail.node_trust_document("000000000000")
+    trust["Statement"][0]["Sid"] = "Trust"
+    case["role"] = {"AssumeRolePolicyDocument": trust}
+    assert iam_lightsail.node_role_problems(**case) == []
+
+
 def test_a_widened_inline_policy_is_named() -> None:
     case = _healthy()
     doc = iam_lightsail.node_policy_document("000000000000")
@@ -239,6 +286,15 @@ def test_the_cli_prints_each_part(capsys, monkeypatch) -> None:
     args.part = "node-trust"
     assert cli_cloud._cloud_iam_policy(args) == 0
     assert json.loads(capsys.readouterr().out) == iam_lightsail.node_trust_document("000000000000")
+
+
+def test_the_lightsail_lane_refuses_host_policies(capsys) -> None:
+    args = _args()
+    args.host_policies = True
+    assert cli_cloud._cloud_iam_policy(args) == 2
+    out = capsys.readouterr()
+    assert "{" not in out.out, "no policy document is printed"
+    assert "--host-policies" in out.out + out.err
 
 
 def test_the_default_lane_still_prints_the_ec2_policy(capsys) -> None:

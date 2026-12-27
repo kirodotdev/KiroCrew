@@ -303,7 +303,7 @@ def test_the_hand_over_saves_the_key_on_the_box_and_aws_never_sees_it(
     env, agent = _saved(_home)
     assert f"KIRO_API_KEY={KEY}" in env and agent["kas_api_key_sign_in"] is True
     # The receive key is deleted, so the payload kept in AWS's history cannot be opened.
-    assert not cli_kas_api_key.receive_key_path().exists()
+    assert cli_kas_api_key.pending_receive_keys() == []
 
 
 def test_a_box_too_old_for_the_flag_is_named(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -646,7 +646,8 @@ async def test_the_route_refuses_with_nothing_created(tmp_path: Path, _home: Pat
     assert json.loads(resp.body.decode("utf-8"))["code"] == "api_key_sign_in_unsupported"
     for body in (
         {**BODY, "sign_in": "telepathy"},
-        {**BODY, "sign_in": "api_key", "skip_signin": True},
+        {**BODY, "sign_in": "skip"},
+        {**BODY, "sign_in": "device_code"},
     ):
         resp = await hc.api_cloud_launch_create(_req(state, body))
         assert (
@@ -663,19 +664,23 @@ async def test_the_route_refuses_with_nothing_created(tmp_path: Path, _home: Pat
 
 
 @pytest.mark.asyncio
-async def test_the_route_keeps_device_code_and_skip(tmp_path: Path, audit) -> None:
-    for body, skipped in (
-        ({**BODY, "sign_in": "skip"}, True),
-        ({**BODY, "sign_in": "device_code"}, False),
-        (BODY, False),
+async def test_the_route_keeps_device_code_and_skip(tmp_path: Path, _home: Path, audit) -> None:
+    _save_key_here(_home)
+    for i, (body, skipped, mode) in enumerate(
+        (
+            ({**BODY, "skip_signin": True}, True, "device_code"),
+            (BODY, False, "device_code"),
+            # sign_in="api_key" decides; skip_signin does not refuse it.
+            ({**BODY, "sign_in": "api_key", "skip_signin": True}, False, "api_key"),
+        )
     ):
         eng = _Engine()
-        state = _state(tmp_path / str(len(body)) / str(skipped), eng)
+        state = _state(tmp_path / str(i), eng)
         resp = await hc.api_cloud_launch_create(_req(state, body))
         assert resp.status == 202
         job = state.cloud_launch_store.get(json.loads(resp.body.decode("utf-8"))["id"])
-        assert job.signin_skipped is skipped and job.signin_mode == "device_code"
-        assert ("begin_signin" in eng.calls) is not skipped
+        assert job.signin_skipped is skipped and job.signin_mode == mode
+        assert ("begin_signin" in eng.calls) is (mode == "device_code" and not skipped)
 
 
 # ── ctx.hosts.launch(sign_in="api_key") ───────────────────────────────────────
@@ -712,9 +717,10 @@ def test_an_app_launches_a_host_signed_in_with_the_saved_key(
         _run(sdk.launch("aws_ec2", "dev", size_key="light", sign_in="api_key"))
     assert caught.value.code == hosts.NO_SAVED_KEY
     assert state.cloud_launch_store.list() == []
-    with pytest.raises(hosts.AppHostRefused) as caught:
-        _run(sdk.launch("aws_ec2", "dev", size_key="light", sign_in="telepathy"))
-    assert caught.value.code == hosts.INVALID_ARGUMENT
+    for word in ("telepathy", "skip", "device_code"):
+        with pytest.raises(hosts.AppHostRefused) as caught:
+            _run(sdk.launch("aws_ec2", "dev", size_key="light", sign_in=word))
+        assert caught.value.code == hosts.INVALID_ARGUMENT
     _save_key_here(_home)
     host = _run(sdk.launch("aws_ec2", "dev", size_key="light", sign_in="api_key"))
     assert host["sign_in"] == "api_key" and host["status"] == lj.DONE
@@ -729,7 +735,7 @@ def test_the_seam_keeps_its_old_skip_default(tmp_path: Path, seam: list[dict]) -
     sdk = hosts.AppHostsSDK("host-app", http_app={"state": state})
     host = _run(sdk.launch("aws_ec2", "dev", size_key="light"))
     assert host["sign_in"] == "skip" and "sign_in_with_api_key" not in eng.calls
-    host = _run(sdk.launch("aws_ec2", "dev", size_key="light", sign_in="device_code"))
+    host = _run(sdk.launch("aws_ec2", "dev", size_key="light", skip_signin=False))
     assert host["sign_in"] == "device_code" and "begin_signin" in eng.calls
 
 
@@ -790,7 +796,7 @@ def test_a_failed_hand_over_reads_apart_from_a_skip_without_the_error_text(
     eng = _Engine(result=api_key_handoff.Handoff(False, api_key_handoff.TOO_OLD))
     sdk = hosts.AppHostsSDK("host-app", http_app={"state": _state(tmp_path, eng)})
     failed = _run(sdk.launch("aws_ec2", "dev", size_key="light", sign_in="api_key"))
-    skipped = _run(sdk.launch("aws_ec2", "dev", size_key="light", sign_in="skip"))
+    skipped = _run(sdk.launch("aws_ec2", "dev", size_key="light"))
 
     def _signin(host: dict) -> str:
         return next(s["state"] for s in host["steps"] if s["key"] == lj.STEP_SIGNIN)
@@ -806,3 +812,111 @@ def test_a_failed_hand_over_reads_apart_from_a_skip_without_the_error_text(
         True,
         lj.STEP_SKIPPED,
     )
+
+
+# ── a launch a restart stopped (KH3, KH4, KH5) ────────────────────────────────
+
+
+class _KeepsStackIds(_Engine):
+    """An engine that keeps the id of the stack it creates, as the built-in one does."""
+
+    def provision(self, *, tag: str, size_key: str, profile: str, region: str, on_stack_id: Any):
+        on_stack_id("arn:stack/" + tag)
+        return super().provision(tag=tag, size_key=size_key, profile=profile, region=region)
+
+    def resume_provision(self, *, tag: str, profile: str, region: str, on_progress: Any = None):
+        self.calls.append("resume_provision")
+        return INSTANCE
+
+
+def _stopped_mid_provision(store: lj.LaunchJobStore) -> lj.LaunchJob:
+    job = store.create(
+        profile="dev", region="us-east-1", size_key="balanced", signin_mode="api_key"
+    )
+    job.tag = "kc-resume1"
+    job.step(lj.STEP_PREFLIGHT).state = lj.STEP_DONE
+    job.step(lj.STEP_PROVISION).state = lj.STEP_ACTIVE
+    store.save(job)
+    return job
+
+
+def test_a_launch_that_kept_its_stack_id_hands_the_key_over(tmp_path: Path, _home: Path) -> None:
+    _save_key_here(_home)
+    store = _store(tmp_path)
+    eng = _KeepsStackIds()
+    out = lj.run_launch(
+        store.create(profile="dev", region="us-east-1", size_key="balanced", signin_mode="api_key"),
+        store,
+        eng,
+    )
+    assert out.stack_id and eng.keys == [KEY]
+    assert out.step(lj.STEP_SIGNIN).state == lj.STEP_DONE
+
+
+def test_a_resume_by_name_does_not_hand_the_key_over(tmp_path: Path, _home: Path) -> None:
+    _save_key_here(_home)
+    store = _store(tmp_path)
+    job = _stopped_mid_provision(store)
+    eng = _KeepsStackIds()
+    out = lj.run_launch(job, lj.LaunchJobStore(root=tmp_path / "launch-jobs"), eng)
+    assert "resume_provision" in eng.calls and eng.keys == []
+    step = out.step(lj.STEP_SIGNIN)
+    assert step.state == lj.STEP_FAILED and step.detail == launch_api_key.BY_NAME_DETAIL
+    assert out.status == lj.DONE and out.error == launch_api_key.BY_NAME_DETAIL
+
+
+def test_a_hand_over_done_before_a_restart_is_not_repeated(tmp_path: Path, _home: Path) -> None:
+    _save_key_here(_home)
+    store = _store(tmp_path)
+    job = store.create(
+        profile="dev", region="us-east-1", size_key="balanced", signin_mode="api_key"
+    )
+    job.tag = "kc-resume1"
+    job.instance_id = INSTANCE
+    job.signin_detected = True
+    for key in (lj.STEP_PREFLIGHT, lj.STEP_PROVISION, lj.STEP_SIGNIN):
+        job.step(key).state = lj.STEP_DONE
+    job.step(lj.STEP_SIGNIN).detail = launch_api_key.SIGNED_IN_DETAIL
+    job.step(lj.STEP_CONNECT).state = lj.STEP_ACTIVE
+    store.save(job)
+    eng = _Engine()
+    out = lj.run_launch(job, lj.LaunchJobStore(root=tmp_path / "launch-jobs"), eng)
+    assert eng.calls == ["register"] and eng.keys == []
+    step = out.step(lj.STEP_SIGNIN)
+    assert step.state == lj.STEP_DONE and step.detail == launch_api_key.SIGNED_IN_DETAIL
+    assert out.status == lj.DONE and out.signin_detected is True
+
+
+def test_a_restart_after_a_failed_hand_over_keeps_the_host_launched(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    job = store.create(
+        profile="dev", region="us-east-1", size_key="balanced", signin_mode="api_key"
+    )
+    job.status = lj.RUNNING
+    for key in (lj.STEP_PREFLIGHT, lj.STEP_PROVISION, lj.STEP_CONNECT):
+        job.step(key).state = lj.STEP_DONE
+    job.step(lj.STEP_SIGNIN).state = lj.STEP_FAILED
+    job.step(lj.STEP_SIGNIN).detail = api_key_handoff.TOO_OLD
+    store.save(job)
+    restarted = lj.LaunchJobStore(root=tmp_path / "launch-jobs")
+    assert restarted.reap_orphans() == [job.id]
+    out = restarted.get(job.id)
+    assert out.status == lj.DONE and out.error == api_key_handoff.TOO_OLD
+    assert out.step(lj.STEP_SIGNIN).state == lj.STEP_FAILED
+
+
+def test_a_key_a_container_launch_wrote_is_not_handed_over_after_a_recreate(
+    _home: Path,
+) -> None:
+    from kiro_crew.config import launch_cred_keys
+    from kiro_crew.dashboard.messaging_api.channel_config_writes import _write_env_updates
+
+    _save_key_here(_home)
+    assert launch_api_key.saved_key() == KEY
+    # An earlier start of the container wrote the line; this one sets no key.
+    (_home / launch_cred_keys.FILE_NAME).write_text("SLACK_BOT_TOKEN\nKIRO_API_KEY\n")
+    assert launch_api_key.saved_key() == "" and not launch_api_key.has_saved_key()
+    # The owner saving it in Settings makes the line theirs.
+    _write_env_updates({"KIRO_API_KEY": KEY})
+    assert launch_api_key.saved_key() == KEY
+    assert (_home / launch_cred_keys.FILE_NAME).read_text() == "SLACK_BOT_TOKEN\n"

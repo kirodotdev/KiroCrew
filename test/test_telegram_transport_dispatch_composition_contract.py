@@ -548,7 +548,8 @@ BASE_MEMBERS = {
         "function",
         "(self, request_id: 'str', description: 'str', "
         "parent_session_key: 'str', *, header: 'str' = '', "
-        "one_time_only: 'bool' = False) -> 'bool | HostSpawnDecision | None'",
+        "one_time_only: 'bool' = False, on_posted: 'Callable[[], None] | None' = None) "
+        "-> 'bool | HostSpawnDecision | None'",
     ),
     "handle_message": (
         "function",

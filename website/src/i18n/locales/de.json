@@ -7370,7 +7370,7 @@
         "attach_notice": "Ein Pod dort läuft als {{user}} und kann die Dateien dieses Benutzers lesen und ändern.",
         "attach_key_notice": "Ein Pod dort läuft als {{user}}, kann die Dateien dieses Benutzers lesen und ändern und erhält den Kiro-API-Schlüssel der Pods."
       },
-      "owner_action_pod_hint": "Ein Pod ist eine Kopie von {{productName}}, die die Arbeit dieser App erledigt; {{user}} ist das Konto, das er auf diesem Rechner nutzt.",
+      "owner_action_pod_hint": "{{user}} ist das Konto, das der Pod auf diesem Rechner nutzt.",
       "owner_action_undo_attach": "Zurücknehmen kannst du das später, indem du die App bittest, diesen Rechner zu trennen.",
       "owner_action_undo_key": "Zurücknehmen kannst du das später, indem du die App bittest, den gespeicherten Pod-Schlüssel zu entfernen: Er wird dann von jedem angebundenen Rechner gelöscht, und ein bereits laufender Pod meldet sich damit an, bis er neu startet.",
       "owner_action_key_hint": "Jeder neue Pod behält eine Kopie dieses Schlüssels auf seinem Rechner und meldet sich damit bei Kiro an. Ein Pod ist eine Kopie von {{productName}}, die die Arbeit einer App erledigt.",

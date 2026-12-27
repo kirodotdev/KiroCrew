@@ -342,7 +342,7 @@ async def test_a_detach_that_an_up_outlasts_is_refused_and_keeps_the_host(
     status, body = await _call(world, "owner", "POST", path, {"app": APP})
     assert status == 409 and body["code"] == hp.POD_BUSY and body["error"] == ha.STILL_BUSY_TEXT
     status, body = await _call(world, "owner", "POST", path, {"app": APP, "clean": True})
-    assert status == 409 and body["error"].endswith("~/kirocrew-host-pods stays on it.")
+    assert status == 409 and body["error"] == ha.STILL_BUSY_TEXT + ha.NOT_CLEANED_TEXT
     assert not world.state.cloud_launch_store.get(jid).removed_at
     said = [(r["outcome"], r["error"]) for r in _ops(world, routes.DETACH_OPERATION)]
     assert said == [("denied", hp.POD_BUSY)] * 2

@@ -30,6 +30,7 @@ from typing import Any
 
 import pytest
 from host_pod_git_helpers import git as _git
+from host_pod_git_helpers import git_env
 
 from kiro_crew.cloud import host_pod_bundle as hb
 from kiro_crew.testing.wait import default_timeout
@@ -39,6 +40,9 @@ PUBLIC_URL = "https://github.com/kirodotdev/KiroCrew.git"
 _LAUNCHER = "import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:]))"
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups and sh")
+#: The cases that start ``sys.executable`` run on one worker, one after the other, so their
+#: cold interpreter starts never land on several workers at once (D8).
+interpreter_child = pytest.mark.xdist_group("host_pod_bundle_git_interpreter")
 
 
 @pytest.fixture()
@@ -104,6 +108,7 @@ def bare(tmp_path: Path, unsandboxed: None) -> tuple[Path, Path, str, str]:
 
 
 @posix_only
+@interpreter_child
 def test_an_overflowing_read_kills_the_git_a_launcher_forked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -143,6 +148,7 @@ _CHATTY = (
 )
 
 
+@interpreter_child
 def test_a_call_that_writes_a_long_stderr_first_answers_with_its_newest_stderr(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -494,3 +500,123 @@ def test_a_listing_over_its_cap_is_refused_whatever_gits_exit_code(
     assert caught.value.code == "git_failed" and "over the listing cap" in caught.value.detail
     monkeypatch.setattr(hb, "_git", lambda *a, **k: (0, b"a" * 100, b""))
     assert hb._text("/nowhere", "rev-list", limit=100) == "a" * 100
+
+
+def _recording_threading(intervals: list, start: Any = None) -> Any:
+    """``threading`` as ``host_pod_bundle`` binds it, its ``Timer`` recorded (and *start* run)."""
+    from types import SimpleNamespace
+
+    class _Timer(threading.Timer):
+        def __init__(self, interval: float, function: Any) -> None:
+            intervals.append(interval)
+            super().__init__(interval, function)
+
+        def start(self) -> None:
+            if start is not None:
+                start()
+            super().start()
+
+    return SimpleNamespace(Timer=_Timer, Thread=threading.Thread, Event=threading.Event)
+
+
+def test_the_setup_before_git_starts_is_taken_from_its_deadline(
+    tmp_path: Path, unsandboxed: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The env and the sandbox take five seconds of a thirty-second deadline; the timer gets 25."""
+    real_time, real_env = hb.time, hb.git_command_env
+    jump = [0.0]
+
+    def _slow_env() -> Any:
+        jump[0] = 5.0
+        return real_env()
+
+    intervals: list = []
+    monkeypatch.setattr(hb, "git_command_env", _slow_env)
+    monkeypatch.setattr(hb, "threading", _recording_threading(intervals))
+    monkeypatch.setattr(
+        hb,
+        "time",
+        type("_Clock", (), {"monotonic": staticmethod(lambda: real_time.monotonic() + jump[0])}),
+    )
+    deadline = real_time.monotonic() + 30  # flake-ok: a fake clock jump is what is measured
+    answer = hb._git(str(tmp_path), "--version", deadline=deadline)  # flake-ok: no wait on it
+    assert answer[0] == 0
+    assert len(intervals) == 1 and intervals[0] <= 25.0
+
+
+#: A git that would run a minute; the test kills it, so nothing waits that long.
+_SLEEPER = "import time; time.sleep(60)"  # flake-ok: killed by the test, never awaited
+
+
+def test_a_timer_that_cannot_start_leaves_no_git_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import kiro_crew.sandbox as sandbox
+    import kiro_crew.sandbox_rlimit as rlimit
+
+    monkeypatch.setattr(
+        sandbox,
+        "sandboxed_spawn_argv",
+        lambda argv, mode, env=None: ([sys.executable, "-c", _SLEEPER], dict(env or {}), None),
+    )
+    started: list = []
+    real = rlimit.popen_limited
+    monkeypatch.setattr(
+        rlimit, "popen_limited", lambda argv, **kw: started.append(real(argv, **kw)) or started[-1]
+    )
+
+    def _no_thread() -> None:
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(hb, "threading", _recording_threading([], _no_thread))
+    try:
+        with pytest.raises(hb.BundleRefused) as caught:
+            hb._git(str(tmp_path), "x")
+        assert caught.value.code == "git_failed" and "can't start new thread" in caught.value.detail
+        assert started[0].poll() is not None, "the git it started is still running"
+    finally:
+        for proc in started:
+            hb.platform_compat.kill_popen_tree(proc)
+            proc.wait(default_timeout())
+
+
+@posix_only
+def test_a_checkout_whose_folder_name_ends_in_a_space_is_its_own_top_level(
+    tmp_path: Path, unsandboxed: None
+) -> None:
+    work = tmp_path / "work "
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    _git(work, "commit", "-q", "--allow-empty", "-m", "a")
+    assert hb.check_checkout(str(work), _git(work, "rev-parse", "HEAD")) == "main"
+
+
+def test_a_range_of_many_commits_with_few_boundaries_is_not_refused_for_its_length(
+    tmp_path: Path, unsandboxed: None
+) -> None:
+    """``rev-list --boundary`` names each commit too; only its boundary lines count to the cap."""
+    work = tmp_path / "work"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    _git(work, "commit", "-q", "--allow-empty", "-m", "base")
+    _git(work, "remote", "add", "origin", PUBLIC_URL)
+    _git(work, "update-ref", "refs/remotes/origin/main", "HEAD")
+    # Enough commits that their ids alone (41 bytes a line) are over the 1 MiB listing cap.
+    count = (1 << 20) // 41 + 100
+    stream = "".join(
+        f"commit refs/heads/main\ncommitter t <t@example.test> {n} +0000\ndata 0\n"
+        + ("from refs/heads/main^0\n" if n == 0 else "")
+        + "\n"
+        for n in range(count)
+    )
+    subprocess.run(
+        ["git", "fast-import", "--quiet"],
+        cwd=work,
+        input=stream.encode("ascii"),
+        env=git_env(),
+        check=True,
+        timeout=default_timeout(),
+    )
+    head = _git(work, "rev-parse", "main")
+    bundle = hb.build(str(work), head)
+    assert bundle.mode == "bundle" and bundle.data.startswith(b"# v2 git bundle\n-")

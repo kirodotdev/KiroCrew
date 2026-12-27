@@ -756,6 +756,14 @@ PROXY_TOOL_MISSING_SIGNALS: tuple[str, ...] = (
     ": not found",
     "posix_spawnp: no such file or directory",
 )
+#: A shell's line for a ProxyCommand program given by a path that does not exist: bash's
+#: ``bash: line 1: /opt/x: No such file or directory`` and zsh's
+#: ``zsh:1: no such file or directory: /opt/x``. Only a shell's line: ssh's own warnings
+#: (an identity file not found) name the same error too.
+PROXY_TOOL_ABSENT = re.compile(
+    r"^(?:/[\w./-]*/)?(?:ba|z|k|da)?sh(?::\d+)?: (?:.*: )?no such file or directory",
+    re.IGNORECASE | re.MULTILINE,
+)
 
 # The PATH is named in the message so the reader can see what was searched; a
 # very long one keeps its tail, where the widened dirs are appended.

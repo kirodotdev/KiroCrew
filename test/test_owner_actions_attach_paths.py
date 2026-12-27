@@ -22,6 +22,7 @@ from kiro_crew.apps import hosts_attach as ha
 from kiro_crew.dashboard import handlers_hosts_attach as routes
 from kiro_crew.owner_actions import executor
 from kiro_crew.owner_actions.model import Actor
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the attach lane is POSIX")
 
@@ -128,11 +129,16 @@ async def test_both_paths_attach_for_the_install_they_looked_at(
 async def test_a_machine_detached_while_it_is_checked_is_no_success(
     world, path, end, monkeypatch  # noqa: F811
 ) -> None:
-    """An uninstall only asks for the detach; the sweep does it later."""
+    """An uninstall only asks for the detach; the sweep does it later. A detach that starts
+    while the check runs waits for it to end."""
+    detaches: list[Any] = []
 
     async def detached_meanwhile(job: Any) -> dict:
         if end == "detached":
-            await ha.detach(world.state, job)
+            detaches.append(asyncio.ensure_future(ha.detach(world.state, job)))
+            store = world.state.cloud_launch_store
+            await async_wait_until(lambda: store.get(job.id).removal_requested_at)
+            assert not detaches[0].done()
         else:
             ha.ask_to_detach(world.state.cloud_launch_store, APP)
         return {"ok": True, "reached": True}
@@ -145,6 +151,47 @@ async def test_a_machine_detached_while_it_is_checked_is_no_success(
         body.pop("page_app")
         status, answer = await _by_card(world, "host.attach", body)
     assert status == 409 and answer["code"] == "unknown_host"
+    for detach in detaches:
+        assert (await asyncio.wait_for(detach, FALLBACK_TIMEOUT_SECS))[0].removed_at
+
+
+@pytest.mark.asyncio
+async def test_a_detach_waits_for_the_first_check_of_the_machine(
+    world, monkeypatch  # noqa: F811
+) -> None:
+    """The first check makes the pods folder: a detach during it says that it did."""
+    read, waited = asyncio.Event(), asyncio.Event()
+    real_made, real_runs = ha.folder_made, getattr(ha, "work_runs", None)
+
+    def made(job: Any) -> bool:
+        read.set()
+        return real_made(job)
+
+    def runs(state: Any, job_id: str) -> bool:
+        said = bool(real_runs is not None and real_runs(state, job_id))
+        if said:
+            waited.set()
+        return said
+
+    async def checking(_job: Any) -> dict:
+        # Ends once the detach read what was made, or waits for this check: whichever first.
+        ends = [asyncio.ensure_future(read.wait()), asyncio.ensure_future(waited.wait())]
+        await asyncio.wait(ends, return_when=asyncio.FIRST_COMPLETED)
+        for each in ends:
+            each.cancel()
+        return {"ok": True, "reached": True}
+
+    monkeypatch.setattr(ha, "folder_made", made)
+    monkeypatch.setattr(ha, "work_runs", runs, raising=False)
+    monkeypatch.setattr(ha, "preflight", checking)
+    body = _attach_body(acknowledged=True)
+    attach = asyncio.ensure_future(_call(world, "owner", "POST", routes.ATTACHED_PATH, body))
+    await async_wait_until(lambda: world.state.cloud_launch_store.list())
+    (job,) = world.state.cloud_launch_store.list()
+    where = f"{routes.ATTACHED_PATH}/{job.id}/detach"
+    status, answer = await _call(world, "owner", "POST", where, {"app": APP})
+    assert status == 200 and answer["left_behind"] != ha.NOTHING_MADE
+    assert (await asyncio.wait_for(attach, FALLBACK_TIMEOUT_SECS))[0] == 409
 
 
 @pytest.mark.asyncio

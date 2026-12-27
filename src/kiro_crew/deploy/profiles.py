@@ -352,6 +352,23 @@ def load_registry() -> dict[str, Any]:
     return {"version": 2, "profiles": [], "default": ""}
 
 
+def load_registry_strict() -> dict[str, Any]:
+    """The registry as an admission must read it: a present file that cannot be read or
+    parsed raises :class:`RegistryUnreadableError`, instead of answering from the legacy
+    files, which may still list a profile the owner removed. An absent file migrates as
+    :func:`load_registry` does."""
+    path = _registry_path()
+    try:
+        raw = json.loads(read_bytes_with_retry(path).decode("utf-8-sig"))
+    except FileNotFoundError:
+        return load_registry()
+    except (OSError, ValueError, RecursionError) as e:
+        raise RegistryUnreadableError(f"{path} could not be read ({e})") from e
+    if not isinstance(raw, dict) or not isinstance(raw.get("profiles", []), list):
+        raise RegistryUnreadableError(f"{path} is not a profile registry")
+    return _parse_registry(raw)
+
+
 def save_registry(reg: dict[str, Any]) -> dict[str, Any]:
     _data_dir().mkdir(parents=True, exist_ok=True)
     lock_path = _registry_path().with_suffix(".lock")
@@ -369,14 +386,15 @@ def get_entry(reg: dict[str, Any], name: str) -> dict[str, str] | None:
     return None
 
 
-def resolve_profile(requested: str = "") -> tuple[str, str] | None:
+def resolve_profile(requested: str = "", *, strict: bool = False) -> tuple[str, str] | None:
     """Resolve a deploy-time profile choice to ``(name, region)``.
 
     ``requested`` must already be schema-validated by the caller. An empty
     request resolves to the registry default. Unknown names resolve to ``None``
-    (callers 400) — a deploy may only ever run with a *registered* profile.
+    (callers 400) — a deploy may only ever run with a *registered* profile. *strict*
+    reads with :func:`load_registry_strict`, for an admission nobody is watching.
     """
-    reg = load_registry()
+    reg = load_registry_strict() if strict else load_registry()
     name = requested or reg["default"]
     if not name:
         return None

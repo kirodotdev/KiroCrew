@@ -305,9 +305,11 @@ def _saved_pods() -> tuple[str, bool]:
 async def _commit(values: dict[str, Any], env: dict[str, str | None]) -> web.Response | None:
     """Write the ``pods`` values, then ``.env``; put them back when ``.env`` fails."""
     from kiro_crew.config.loader_document import PendingEditBlocksSave
+    from kiro_crew.dashboard.handlers import key_save_txn
     from kiro_crew.dashboard.handlers.messaging import _write_env_or_roll_back
 
     try:
+        await asyncio.to_thread(key_save_txn.begin, "pods", values, env)
         before = await asyncio.to_thread(_write_pods, values)
     except PendingEditBlocksSave as exc:
         # The owner applies or discards that edit first; the dashboard's own answer.
@@ -322,6 +324,7 @@ async def _commit(values: dict[str, Any], env: dict[str, str | None]) -> web.Res
 
     async def _rollback() -> None:
         await asyncio.to_thread(_restore_pods, before, values)
+        await asyncio.to_thread(key_save_txn.end)
 
     try:
         await _write_env_or_roll_back(env, rollback=_rollback)
@@ -333,6 +336,7 @@ async def _commit(values: dict[str, Any], env: dict[str, str | None]) -> web.Res
         return web.json_response(
             {"error": "Could not save the key.", "code": "env_write_failed"}, status=500
         )
+    await asyncio.to_thread(key_save_txn.end)
     return None
 
 
@@ -397,7 +401,7 @@ async def save_choice(body: Any, caller: str, *, owner: bool) -> web.Response:
         POD_SIGN_IN_HOST_LOGIN,
         POD_SIGN_IN_MODES,
     )
-    from kiro_crew.dashboard.handlers import agents
+    from kiro_crew.dashboard.handlers import agents, key_save_txn
     from kiro_crew.dashboard.handlers.kas_api_key import key_problem
     from kiro_crew.edition import is_lts
 
@@ -447,7 +451,8 @@ async def save_choice(body: Any, caller: str, *, owner: bool) -> web.Response:
         )
     env: dict[str, str | None] = {}
     values: dict[str, Any] = {"sign_in": mode}
-    async with agents._get_config_lock():
+    # The key-save lock too: a terminal save on this host takes it (``key_save_txn``).
+    async with agents._get_config_lock(), key_save_txn.held_async():
         _saved_mode, allowed = await asyncio.to_thread(_saved_pods)
         if withdraw is False:
             values["host_login_allowed"] = False
@@ -577,7 +582,7 @@ async def remove_key(caller: str, *, owner: bool) -> web.Response:
     decision."""
     from kiro_crew.config.loader_credentials import CRED_POD_KIRO_API_KEY
     from kiro_crew.config.sections_pods import POD_SIGN_IN_API_KEY, POD_SIGN_IN_HOST
-    from kiro_crew.dashboard.handlers import agents
+    from kiro_crew.dashboard.handlers import agents, key_save_txn
 
     if not owner:
         return await asyncio.to_thread(
@@ -588,7 +593,7 @@ async def remove_key(caller: str, *, owner: bool) -> web.Response:
             "key_needs_owner",
             "Only the machine owner's own dashboard can remove the key.",
         )
-    async with agents._get_config_lock():
+    async with agents._get_config_lock(), key_save_txn.held_async():
         definitive: list[bool] = []
         saved = await asyncio.to_thread(_saved_key, definitive)
         if definitive != [True]:

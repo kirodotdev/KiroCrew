@@ -84,6 +84,20 @@ _EXCLUDE_DIRS = {
     ".ssh",
     ".gnupg",
 }
+# Tests and design documents, by path from the source root: a host installs, builds the
+# dashboard and runs without them, and they are about half of the upload.
+_DEV_ONLY_PREFIXES = (
+    ".github/",
+    "docs/architecture/",
+    "docs/decisions/",
+    "docs/request-for-change/",
+    "docs/system-specs/",
+    "test/",
+    "website/capture/",
+    "website/integration/",
+    "website/playwright/",
+    "website/src/test/",
+)
 # File suffixes / names never shipped (build artifacts + credential material).
 _EXCLUDE_SUFFIXES = (".pyc", ".pyo", ".pem", ".key", ".p12", ".keystore")
 # .env itself plus dotted variants (.env.local, .env.production). The dot in
@@ -148,8 +162,15 @@ def repo_root() -> Path:
     )
 
 
+def _dev_only(name: str) -> bool:
+    """Whether the archive path *name* is under :data:`_DEV_ONLY_PREFIXES`."""
+    return f"{name.rstrip('/')}/".startswith(_DEV_ONLY_PREFIXES)
+
+
 def _exclude_filter(ti: tarfile.TarInfo) -> Optional[tarfile.TarInfo]:
     """Shared tar member filter: drop excluded dirs + credential-shaped files."""
+    if _dev_only(ti.name):
+        return None
     parts = set(Path(ti.name).parts)
     if parts & _EXCLUDE_DIRS:  # excluded / secret-bearing directory anywhere in path
         return None
@@ -666,7 +687,7 @@ def _refilter_archive(archive: Any, *, digest: Optional["hashlib._Hash"] = None)
             with tarfile.open(fileobj=archive, mode="r:*") as src:
                 for member in src:
                     if _exclude_filter(member) is None:
-                        logger.info("excluding %s from source tarball", member.name)
+                        logger.debug("excluding %s from source tarball", member.name)
                         continue
                     fh = src.extractfile(member) if member.isreg() else None
                     dst.addfile(member, fh)
@@ -841,6 +862,8 @@ def _tar_fallback(root: Path, *, digest: Optional["hashlib._Hash"] = None) -> Pa
         if rel in export_ignored or any(
             parent.as_posix() in export_ignored for parent in Path(rel).parents
         ):
+            return True
+        if _dev_only(rel):
             return True
         parts = Path(rel).parts
         if set(parts) & _EXCLUDE_DIRS:
@@ -1728,8 +1751,35 @@ def upload_source(
     return bucket, key
 
 
-def delete_source(tag: str, profile: str = "", region: str = "", *, key: str = "") -> dict:
+def _delete_versions(
+    rm: list[str], bucket: str, key: str, account: str, profile: str, region: str
+) -> tuple[int, str]:
+    """Delete every version and delete marker of *key*: ``(rc, stderr)`` of the first failure."""
+    listing = ["s3api", "list-object-versions", "--bucket", bucket, "--prefix", key]
+    listing += ["--expected-bucket-owner", account]
+    try:
+        data = aws.checked_json(listing, profile, region, action="s3:ListBucketVersions")
+    except aws.AWSError as exc:
+        return exc.returncode or 1, exc.stderr or str(exc)
+    data = data if isinstance(data, dict) else {}
+    rows = [*(data.get("Versions") or []), *(data.get("DeleteMarkers") or [])]
+    for row in rows:
+        ours = isinstance(row, dict) and row.get("Key") == key
+        version = str(row.get("VersionId") or "") if ours else ""
+        if version:
+            rc, _out, err = aws.run_aws([*rm, "--version-id", version], profile, region)
+            if rc != 0:
+                return rc, err
+    return 0, ""
+
+
+def delete_source(
+    tag: str, profile: str = "", region: str = "", *, key: str = "", all_versions: bool = False
+) -> dict:
     """Remove a launch's uploaded source object (part of teardown).
+
+    *all_versions* also deletes every stored version of the key and its delete markers,
+    so a bucket the owner put versioning on keeps no copy of the archive.
 
     Returns ``{"removed": bool, "uri": str, "error": str}``. ``s3api delete-object``
     succeeds silently even when the key is already gone, and answers ``NoSuchBucket``
@@ -1783,6 +1833,8 @@ def delete_source(tag: str, profile: str = "", region: str = "", *, key: str = "
     rc, _out, err = aws.run_aws(rm, profile, region)
     # The code only: a denial's message quotes the object ARN, and the tag in it may spell this.
     no_bucket = rc != 0 and aws.service_error_code(err or "") == "NoSuchBucket"
+    if rc == 0 and all_versions:
+        rc, err = _delete_versions(rm, bucket, key, account, profile, region)
     removed = rc == 0 or no_bucket
     return {
         "removed": removed,
@@ -1790,3 +1842,27 @@ def delete_source(tag: str, profile: str = "", region: str = "", *, key: str = "
         "error": "" if removed else (err or "").strip(),
         "no_bucket": no_bucket,
     }
+
+
+def discard_source(tag: str, profile: str = "", region: str = "") -> str:
+    """:func:`delete_source` for a cleanup nobody is waiting on. Never raises.
+
+    ``""`` once the archive is gone. Else one sentence naming what may be left, also
+    logged as a warning, for the caller to show the owner.
+    """
+    try:
+        res: Any = delete_source(tag, profile, region)
+    except Exception as exc:  # noqa: BLE001 - reported, never raised into a teardown
+        res = {"removed": False, "uri": "", "error": str(exc)}
+    if not isinstance(res, dict) or res.get("removed", True):
+        return ""
+    uri = str(res.get("uri") or "")
+    what = uri or f"under {tag}/ in your {_BUCKET_PREFIX}* bucket"
+    remedy = f"; remove it with: aws s3 rm {uri}" if uri else ""
+    logger.warning(
+        "Could not remove the uploaded source archive %s: %s", what, res.get("error") or "refused"
+    )
+    return (
+        f"The source archive uploaded for {tag} could not be deleted and may still be in "
+        f"S3 ({what}){remedy}"
+    )

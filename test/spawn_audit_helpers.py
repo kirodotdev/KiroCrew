@@ -764,7 +764,12 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # `loginctl show-user`, `sudo -n loginctl enable-linger` and the host's
         # `kirocrew pod` verbs. Every variable part is checked against a fixed pattern by the gateway
         # (`cloud/host_pod_scripts.py`) and again by the job, and no shell is used.
-        "cloud/host_pod_job.py::run",
+        # Every command of that program goes through this one bounded runner (the same fixed
+        # argvs), with its sibling's `ps` and `/bin/rm -rf` of a path under the job's own
+        # folder for a `down`.
+        "cloud/host_pod_job_env.py::run_bounded",
+        "cloud/host_pod_job_stop.py::_ps",
+        "cloud/host_pod_job_stop.py::remove",
         # The same program starting ITSELF (`sys.executable` and its own file, with a verb
         # and arguments it checked) as a detached job on a host not booted with systemd.
         "cloud/host_pod_job.py::launch",

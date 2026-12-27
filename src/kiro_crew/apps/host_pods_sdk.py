@@ -27,7 +27,8 @@ pod of a commit there, read it, and let the owner open it. Behind the same grant
   from the checkout's own git config, never from the app, and the host fetches the rest
   from it) and sends them over a port forward to a
   receiver the host's job runs on its loopback (``cloud/host_pod_transport.py``). No
-  script carries a byte of it, or any secret.
+  script carries a byte of it, or any secret; an upstream other than the public one is
+  named there by its SHA-256, and its URL goes first on that forward.
 * **Reads without a credential.** :func:`pod_api` sends GET or HEAD only, refuses the
   routes ``ctx.pods`` refuses, runs the host's own ``kirocrew pod api`` (which spends
   the pod's token on the host and scrubs it), and passes the answer through
@@ -38,9 +39,10 @@ pod of a commit there, read it, and let the owner open it. Behind the same grant
   the browser sends the pod no dashboard cookie), through a forward whose relay listens at
   the pod's own port on ``127.0.0.1`` and ``[::1]`` and passes on only that link's
   requests (``host_pod_transport.open_browser_forward``). The forward closes after
-  :data:`FORWARD_SECS`, on :func:`pod_close`, on ``down``, and when the host is asked to
-  go (each removal pass closes them; a host that is ``removing`` takes no new pod call,
-  and a confirmed removal empties ``app_pods``).
+  :data:`FORWARD_SECS`, on :func:`pod_close`, on ``down``, when the app is turned off,
+  and when the host is asked to go (each removal pass closes them; a host that is
+  ``removing`` takes no new pod call, and a confirmed removal empties ``app_pods``). An
+  open still running when one of those closes its pod publishes nothing.
   The token never passes through a script: the host's handout gets only the SHA-256 of
   a one-time secret, and the secret and the token cross a second, short-lived forward
   (``host_pod_transport.fetch_token``).
@@ -57,6 +59,7 @@ from __future__ import annotations
 import asyncio
 import atexit
 import contextvars
+import copy
 import functools
 import hashlib
 import logging
@@ -147,6 +150,16 @@ _MAX_PASSED_CHARS = 4000
 
 _NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}\Z")
 _COMMIT_RE = re.compile(r"[0-9a-f]{40}\Z")
+#: What a host's answer may say in each field the app reads; any other value reaches the
+#: app as ``unknown`` (a commit as ``""``, an error code as ``host_failed``). The phases
+#: are the host job's (``host_pod_job.LIVE_PHASES``, ``up``, ``failed``; a test pins them).
+_PHASES = frozenset(
+    {"", "starting", "receiving", "fetching", "provisioning", "key_wait", "up", "failed"}
+)
+_POD_STATUSES = frozenset({"up", "down", "starting", "unknown"})
+_UP_OUTCOMES = frozenset({"already_running", "rebuilding", "starting"})
+_DOWN_OUTCOMES = frozenset({"stopped", "reclaimed", "nothing_found"})
+_CODE_RE = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
 #: The job's codes that are refusals (nothing was done), and the code each becomes.
 _HOST_REFUSALS = {
     "pod_busy": POD_BUSY,
@@ -157,8 +170,18 @@ _HOST_REFUSALS = {
 
 #: The host's answers about the commits a bundle was cut against, each named in its detail:
 #: ``bases_gone`` it does not keep them, ``bases_pending`` another job there is still
-#: bringing them, ``bases_better`` it keeps these, which the bundle was not cut against.
-_BASES_CODES = ("bases_gone", "bases_pending", "bases_better", "port_busy")
+#: bringing them, ``bases_better`` it keeps these, which the bundle was not cut against;
+#: ``not_kept`` it keeps neither the commit nor a better base for an ``up`` that only asked
+#: (a bundle it cannot send), and ``not_upstream`` the upstream's branch, at the commit
+#: named, lacks the commit, so the bundle is cut against that commit instead.
+_BASES_CODES = (
+    "bases_gone",
+    "bases_pending",
+    "bases_better",
+    "port_busy",
+    "not_kept",
+    "not_upstream",
+)
 #: The host's answers to ``start`` that say no pod of that name runs from it. After any
 #: other failure (a lost answer, ``job_not_started``) the pod may still come up, so its name
 #: stays on the job for ``down`` and for a detach.
@@ -166,17 +189,28 @@ _NOTHING_STARTED = frozenset(
     {
         hs.INVALID_ARGUMENT,
         "driver_unsupported",
+        # The pod's name lock could not be opened: ``start`` launched nothing.
+        "lock_failed",
         "no_linger",
         "no_python",
         "no_tools",
         "no_user_manager",
         "port_busy",
+        # The pod of that name was started for another host record on that account.
+        NOT_THIS_APPS_POD,
+        # A later up or down of the name reached the host first (``host_pod_job.fence``).
+        "superseded",
+        # The host pods folder was cleaned away since this record's preflight.
+        "host_folder_gone",
     }
 )
 #: The most times one ``up`` builds and starts again after such an answer.
 _MAX_UP_TRIES = 3
 #: Seconds the ``start`` call may take: the host waits up to 60 for a pending base.
 _START_WAIT_SECS = 150
+#: Seconds the ``url`` call may take: past the host's own bound on it
+#: (``host_pod_job.URL_SECS``; a test pins it).
+URL_WAIT_SECS = 90
 
 
 class _BasesGone(Exception):
@@ -323,47 +357,88 @@ def pod_work_runs(state: Any, job_id: str) -> bool:
     return any(jid == job_id for jid, _ in _pending_names(state))
 
 
-async def _reserve(state: Any, job_id: str, name: str, row: hs._Row) -> bool:
-    """Record *name* on the job under the launch lock and mark its up running; return
-    whether the name was new. The caller drops the mark when its up ends.
+def _calls(state: Any) -> dict[str, int]:
+    """How many calls that may reach each host run now (:func:`_host` counts them)."""
+    calls = getattr(state, "app_host_calls_running", None)
+    if calls is None:
+        calls = state.app_host_calls_running = {}
+    return calls
+
+
+def host_calls_run(state: Any, job_id: str) -> bool:
+    """Whether a call of an app that may run a script on host *job_id* still runs."""
+    return _calls(state).get(job_id, 0) > 0
+
+
+def _call_ended(row: hs._Row) -> None:
+    if row.host_call is not None:
+        state, jid = row.host_call
+        calls = _calls(state)
+        calls[jid] -= 1
+        if calls[jid] <= 0:
+            del calls[jid]
+        row.host_call = None
+
+
+def _fits(job: Any, job_id: str, name: str, pending: set, row: hs._Row) -> None:
+    """Refuse an up of *name* on *job* that is going, not ready, or past the pod limit,
+    counting the new names other ups of the host still hold (*pending*)."""
+    from kiro_crew.cloud import launch_job as lj
+
+    # What may have changed after the caller's ready check: a removal, or a sign-in
+    # started again, whose worker saves its own copy of the job.
+    _refuse_going(job, row)
+    if job.status != lj.DONE:
+        raise hs._refuse(row, HOST_NOT_READY, f"the host is {job.status}")
+    # A Check may have replaced the preflight since: admit on the one that holds now.
+    _preflight_refusal(job, row)
+    held = set(job.app_pods) | {n for jid, n in pending if jid == job_id and n != name}
+    if name not in job.app_pods and len(held) >= MAX_PODS_PER_HOST:
+        raise hs._refuse(row, POD_LIMIT_REACHED, f"at most {MAX_PODS_PER_HOST} pods a host")
+
+
+async def _reserve(state: Any, job_id: str, name: str, row: hs._Row) -> None:
+    """Mark *name*'s up running under the launch lock, refused as :func:`_fits` says; the
+    caller drops the mark when its up ends. The name goes on the job only right before the
+    first ``start`` is sent (:func:`_record`): a gateway that stops while the bundle is
+    built leaves no name for a job the host never got."""
+    hc = hs._hc()
+    store = await hc._astore(state)
+    pending = _pending_names(state)
+    async with hc._launch_lock(state):
+        if (job_id, name) in pending:
+            raise hs._refuse(row, POD_BUSY, "an up or down of this pod is still running")
+        fresh = await asyncio.to_thread(store.get, job_id)
+        if fresh is None:
+            raise hs._refuse(row, hs.UNKNOWN_HOST)
+        _fits(fresh, job_id, name, pending, row)
+        pending.add((job_id, name))
+
+
+async def _record(state: Any, job_id: str, name: str, row: hs._Row) -> bool:
+    """Put *name* on the job, synced to disk, right before a ``start`` of it is sent;
+    return whether it was new. Refused as :func:`_fits` says: nothing may start on a host
+    its owner detached while the bundle was built.
 
     ``LaunchJobStore.update`` reads and saves under the store's own lock, which the sign-in
     worker's saves take too, so neither writes back a copy older than the other's.
     """
-    from kiro_crew.cloud import launch_job as lj
-
     hc = hs._hc()
     store = await hc._astore(state)
-    pending = _pending_names(state)
     added = False
 
     def change(fresh: Any) -> None:
         nonlocal added
-        # What may have changed after the caller's ready check: a removal, or a sign-in
-        # started again, whose worker saves its own copy of the job.
-        _refuse_going(fresh, row)
-        if fresh.status != lj.DONE:
-            raise hs._refuse(row, HOST_NOT_READY, f"the host is {fresh.status}")
-        # A name already there is a rebuild: the pod runs again once this up starts it, so
-        # a down waits too.
+        _fits(fresh, job_id, name, _pending_names(state), row)
+        # A name already there is a rebuild: the pod runs again once this up starts it.
         if name not in fresh.app_pods:
-            if len(fresh.app_pods) >= MAX_PODS_PER_HOST:
-                raise hs._refuse(row, POD_LIMIT_REACHED, f"at most {MAX_PODS_PER_HOST} pods a host")
             fresh.app_pods = [*fresh.app_pods, name]
             added = True
 
     async with hc._launch_lock(state):
-        if (job_id, name) in pending:
-            raise hs._refuse(row, POD_BUSY, "an up or down of this pod is still running")
-        # Marked before the save: a call that reads the name on the job sees the mark too.
-        pending.add((job_id, name))
-        try:
-            if await asyncio.to_thread(store.update, job_id, change) is None:
-                raise hs._refuse(row, hs.UNKNOWN_HOST)
-        except BaseException:
-            pending.discard((job_id, name))
-            raise
-        return added
+        if await asyncio.to_thread(store.update, job_id, change, durable=True) is None:
+            raise hs._refuse(row, hs.UNKNOWN_HOST)
+    return added
 
 
 def _refuse_going(job: Any, row: hs._Row) -> None:
@@ -390,7 +465,7 @@ async def _release(state: Any, job_id: str, name: str) -> None:
         fresh.app_pods = [p for p in fresh.app_pods if p != name]
 
     async with hc._launch_lock(state):
-        await asyncio.to_thread(store.update, job_id, change)
+        await asyncio.to_thread(store.update, job_id, change, durable=True)
 
 
 # ── calls to the host ──
@@ -451,6 +526,7 @@ async def _transport(state: Any, job: Any, row: hs._Row) -> Any:
 
     def make() -> Any:
         from kiro_crew.cloud import attach_engine
+        from kiro_crew.cloud import host_pod_transport as tr
 
         if attach_engine.is_attached(job):
             engine: Any = attach_engine.engine_for_job(job)
@@ -459,9 +535,10 @@ async def _transport(state: Any, job: Any, row: hs._Row) -> Any:
         factory = getattr(engine, "pod_transport", None)
         if not callable(factory):
             return None
-        return factory(
+        made = factory(
             instance_id=job.instance_id, tag=job.tag, profile=job.profile, region=job.region
         )
+        return None if made is None else tr.owned_by(made, job.id)
 
     try:
         transport = await asyncio.to_thread(make)
@@ -500,7 +577,9 @@ async def _verb(
 
 
 def _host_refused(row: hs._Row, code: str, detail: str) -> Exception:
-    """The job's own refusal *code* as the app reads it."""
+    """The job's own refusal *code* as the app reads it; a code off :data:`_CODE_RE` is
+    ``host_failed``."""
+    code = code if _CODE_RE.match(code) else hs.HOST_FAILED
     if code in _BASES_CODES:
         return _BasesGone(code, detail)
     refusal = _HOST_REFUSALS.get(code)
@@ -544,6 +623,38 @@ async def _answer(
     return doc
 
 
+async def _status_read(
+    state: Any, jid: str, name: str, lane: Any, parts: Any, row: hs._Row
+) -> dict[str, Any]:
+    """Pod *name*'s status from the host, kept as its lane allows (``status_cache``).
+
+    On a lane that bills each call (``status_cache.billed``) a read that finds another
+    read of the pod running waits for that one's answer, and on its failure takes that
+    read's outcome onto its own row, instead of paying for a Run Command and a session.
+    """
+
+    async def read(on: hs._Row) -> dict[str, Any]:
+        generation = status_cache.generation(state, jid, name)
+        answer = await _answer(lane, parts, "status", name, "-", "-", on)
+        keep = status_cache.keep_secs(lane, answer)
+        status_cache.remember(state, jid, name, answer, keep, observed=generation)
+        return answer
+
+    if not status_cache.billed(lane):
+        return await read(row)
+    shared = status_cache.in_flight(state, jid, name)
+    if shared is None:
+        own = hs._Row(row.operation, row.resources)
+        own.hide = row.hide
+        shared = status_cache.share(state, jid, name, asyncio.ensure_future(read(own)), own)
+    task, own = shared
+    try:
+        return copy.deepcopy(await asyncio.shield(task))
+    except (hs.AppHostRefused, hs.AppHostFailed):
+        row.outcome, row.error = own.outcome, own.error
+        raise
+
+
 def _resources(job_id: str, name: str, extra: str = "") -> str:
     return f"job={job_id} pod={name}" + (f" {extra}" if extra else "")
 
@@ -568,6 +679,10 @@ async def _host(
 
     await sdk._granted(row)
     state = sdk._state(row)
+    # Counted before the record is read: a detach that marks the host after that read
+    # waits for this call (``hosts_attach._after_running_ups``); one before it is refused.
+    _calls(state)[jid] = _calls(state).get(jid, 0) + 1
+    row.host_call = (state, jid)
     job = await sdk._own_job(state, jid, row)
     parts = await asyncio.to_thread(lane_pod_parts, job.provider_id)
     _ready(job, row, parts)
@@ -597,6 +712,7 @@ async def _run_call(sdk: "AppHostsSDK", row: hs._Row, body: Callable[[], Awaitab
         except Exception as exc:  # noqa: BLE001 - an unforeseen failure is still one row
             raise hs._failed(row, exc, _hidden(row)) from None
         finally:
+            _call_ended(row)
             await sdk._finish(row)
 
     return await run_to_completion(audited())
@@ -644,10 +760,7 @@ async def pod(
         if verb == "status":
             answer = status_cache.read(state, jid, pod_name)
             if answer is None:
-                generation = status_cache.generation(state, jid, pod_name)
-                answer = await _answer(lane, parts, "status", pod_name, "-", "-", row)
-                keep = status_cache.keep_secs(lane, answer)
-                status_cache.remember(state, jid, pod_name, answer, keep, observed=generation)
+                answer = await _status_read(state, jid, pod_name, lane, parts, row)
             view = _status_view(jid, pod_name, answer)
             from kiro_crew.cloud.attach_engine import is_attached
 
@@ -687,12 +800,23 @@ async def pod(
             running.add((jid, pod_name))
         try:
             await close_forward(state, sdk.app_name, jid, pod_name)
-            answer = await _verb(lane, "down", pod_name, row=row, wait=DOWN_WAIT_SECS)
+            try:
+                answer = await _verb(lane, "down", pod_name, row=row, wait=DOWN_WAIT_SECS)
+            except hs.AppHostRefused:
+                # The pod of that name there was started for another host record: nothing
+                # of this one runs under it, so the name goes and that pod stays.
+                if row.error == NOT_THIS_APPS_POD:
+                    await _release(state, jid, pod_name)
+                raise
             status_cache.forget(state, jid, pod_name)
             await _release(state, jid, pod_name)
         finally:
             _pending_names(state).discard((jid, pod_name))
-        return {"job_id": jid, "name": pod_name, "outcome": str(answer.get("outcome") or "")}
+        return {
+            "job_id": jid,
+            "name": pod_name,
+            "outcome": _known(answer, "outcome", _DOWN_OUTCOMES),
+        }
 
     return await _run_call(sdk, row, body)
 
@@ -701,11 +825,24 @@ def _dict(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def _known(doc: dict[str, Any], key: str, known: frozenset, empty: str = "") -> str:
+    """*doc*'s *key* when it is one of *known*, *empty* when it is missing, else ``unknown``."""
+    value = doc.get(key)
+    if value is None or value == "":
+        return empty
+    return value if isinstance(value, str) and value in known else "unknown"
+
+
+def _commit_of(doc: dict[str, Any], key: str = "commit") -> str:
+    value = doc.get(key)
+    return value if isinstance(value, str) and _COMMIT_RE.match(value) else ""
+
+
 def _pod_fields(doc: dict[str, Any]) -> dict[str, Any]:
     port = doc.get("port")
     health = doc.get("health")
     return {
-        "status": str(doc.get("status") or "down"),
+        "status": _known(doc, "status", _POD_STATUSES, "down"),
         "port": port if isinstance(port, int) and not isinstance(port, bool) else 0,
         "health": health if isinstance(health, int) and not isinstance(health, bool) else 0,
     }
@@ -746,8 +883,8 @@ def _status_view(jid: str, name: str, answer: dict[str, Any]) -> dict[str, Any]:
     view = {
         "job_id": jid,
         "name": name,
-        "phase": str(answer.get("phase") or ""),
-        "commit": str(answer.get("commit") or ""),
+        "phase": _known(answer, "phase", _PHASES),
+        "commit": _commit_of(answer),
         "job_running": answer.get("job_running") is True,
         "error": hs._redacted(str(answer.get("error") or "")),
         "log_tail": hs._redacted(str(answer.get("log_tail") or "")),
@@ -810,8 +947,9 @@ async def _up(
     timings: dict[str, float] = {}
     tips = [c for c in job.app_pod_tips if _COMMIT_RE.match(c)]
     skip: set[str] = set()
-    sent = False
-    added = await _reserve(state, job.id, name, row)
+    stale = ""
+    sent = added = answered = False
+    await _reserve(state, job.id, name, row)
     try:
         port = random.SystemRandom().randint(*tr.RECEIVER_PORTS)
         for attempt in range(1, _MAX_UP_TRIES + 1):
@@ -824,17 +962,36 @@ async def _up(
                     commit,
                     sent=tuple(c for c in tips if c not in skip),
                     fetch_bases=fetch_bases,
+                    upstream_tip=stale,
                 )
             except hb.BundleRefused as exc:
                 raise hs._refuse(row, exc.code, hs._redacted(exc.detail)) from None
             timings["build"] = round(timings.get("build", 0) + time.monotonic() - clock, 1)
-            if bundle.mode == "bundle" and POD_FORWARD not in parts:
+            # One up fetches the versions a thin bundle needs at most once, whatever the tries.
+            fetch_bases = fetch_bases and not bundle.fill_ran
+            upstream = bundle.upstream_url or hps.REPO_URL
+            # Another upstream's URL may grant access by itself: it crosses the forward,
+            # and the script names it by its SHA-256 (``host_pod_scripts.upstream_ref``).
+            carried = hps.upstream_ref(upstream) != upstream
+            if carried and POD_FORWARD not in parts:
                 raise hs._refuse(
                     row,
                     POD_SEND_UNSUPPORTED,
-                    "this host's lane cannot send a bundle: up a commit the host can fetch",
+                    "this host's lane cannot send this upstream's address: up a commit of "
+                    "the public repository",
                 )
-            await _still_standing(state, job.id, row)
+            # A bundle this up cannot send (over the cap, or a lane with no forward) still
+            # asks the host first: it may keep the commit, or a base that makes it smaller.
+            cannot: tuple[str, ...] = ()
+            if bundle.mode == "bundle" and bundle.too_large:
+                cannot = ("bundle_too_large", bundle.too_large)
+            elif bundle.mode == "bundle" and POD_FORWARD not in parts:
+                cannot = (
+                    POD_SEND_UNSUPPORTED,
+                    "this host's lane cannot send a bundle or an upstream other than the "
+                    "public one: up a commit of the public repository",
+                )
+            added = await _record(state, job.id, name, row) or added
             clock = time.monotonic()
             sent = True
             try:
@@ -846,10 +1003,11 @@ async def _up(
                     name,
                     commit,
                     "bundle" if bundle.mode == "bundle" else "github",
-                    str(port if bundle.mode == "bundle" else 0),
-                    str(len(bundle.data)),
+                    # A size of 0 only asks (the host answers ``not_kept`` and starts nothing).
+                    str(port if (bundle.mode == "bundle" and not cannot) or carried else 0),
+                    str(0 if cannot else len(bundle.data)),
                     bundle.sha256 or "-",
-                    bundle.upstream_url or hps.REPO_URL,
+                    hps.upstream_ref(upstream),
                     ",".join(bundle.bases) or "-",
                     bundle.branch or "main",
                     ",".join(bundle.asks) or "-",
@@ -860,6 +1018,8 @@ async def _up(
             except _BasesGone as exc:
                 sent = False
                 named = exc.commits or bundle.bases
+                if exc.code == "not_kept" and cannot:
+                    raise hs._refuse(row, cannot[0], hs._redacted(cannot[1])) from None
                 if attempt == _MAX_UP_TRIES:
                     row.outcome, row.error = "failure", exc.code
                     raise hs.AppHostFailed(
@@ -873,32 +1033,43 @@ async def _up(
                 elif exc.code == "bases_better":
                     tips = await _remember_sent(state, job.id, add=tuple(named))
                     skip.difference_update(named)
+                elif exc.code == "not_upstream":
+                    # The upstream's branch lacks the commit this checkout's copy of it has:
+                    # send it, cut against the branch's commit the host named.
+                    stale = exc.commits[0] if exc.commits else stale
                 else:
                     skip.update(named)
                 continue
             finally:
                 timings["start"] = round(timings.get("start", 0) + time.monotonic() - clock, 1)
             break
-        outcome = str(answer.get("outcome") or "")
+        outcome = _known(answer, "outcome", _UP_OUTCOMES)
+        answered = True
         if outcome != "already_running":
             # The pod is rebuilt or started: an open link to it would reach nothing. A pod
             # left running keeps the owner's open link.
             await close_forward(state, job.launched_by, job.id, name)
         held = outcome == "already_running" or answer.get("mode") == "present"
-        if bundle.mode == "bundle" and not held:
+        sending = bundle.mode == "bundle" and not held
+        if sending or (carried and outcome != "already_running"):
+            # The job's receiver takes the upstream's URL line first when it is carried.
+            head = upstream.encode("ascii") + b"\n" if carried else b""
             clock = time.monotonic()
             try:
-                await _on_lane(tr.send_bundle, lane, port, bundle.data)
+                await _on_lane(tr.send_bundle, lane, port, head + (bundle.data if sending else b""))
             except Exception as exc:  # noqa: BLE001 - whatever the lane raised fails the up
                 raise _lane_failed(row, exc) from None
             timings["send"] = round(time.monotonic() - clock, 1)
-            await _remember_sent(state, job.id, commit)
-        elif held and bundle.mode == "bundle":
+        if bundle.mode == "bundle":
             await _remember_sent(state, job.id, commit)
     except BaseException:
         # ``row.error`` is the host's own code when it answered the start with a refusal.
-        if added and (not sent or row.error in _NOTHING_STARTED):
+        started = sent and row.error not in _NOTHING_STARTED
+        if added and not started:
             await _release(state, job.id, name)
+        if started and not answered:
+            # A start whose answer was lost may have rebuilt the pod: its link goes too.
+            await close_forward(state, job.launched_by, job.id, name)
         raise
     finally:
         _pending_names(state).discard((job.id, name))
@@ -929,14 +1100,13 @@ async def _up(
         # The note's command as data, never through the redactor (its masks match every
         # 40-hex object id): only ids and a remote name from this gateway's own git reads.
         **({} if held or fill is None else {"fill": fill}),
-        "upstream": hpu.shown(bundle.upstream_url or hps.REPO_URL),
+        "upstream": hpu.shown(upstream),
         "branch": bundle.branch or "main",
         "timings": timings,
-        "phase": ("fetching" if mode == "bundle" else str(answer.get("phase") or "")),
+        "phase": ("fetching" if mode == "bundle" else _known(answer, "phase", _PHASES)),
     }
     if outcome == "rebuilding":
-        previous = str(answer.get("previous_commit") or "")
-        view["previous_commit"] = previous if _COMMIT_RE.match(previous) else ""
+        view["previous_commit"] = _commit_of(answer, "previous_commit")
     if outcome == "already_running":
         view.update(_pod_fields(_dict(answer.get("pod"))))
     if carry is not None:
@@ -1025,42 +1195,81 @@ async def pod_api(
 
 
 class _Forward:
-    """One open forward for the owner's browser, and how it closes."""
+    """One forward for the owner's browser, and how it closes."""
 
-    def __init__(self, forward: Any, local_port: int, expires_at: float) -> None:
+    def __init__(self, forward: Any, local_port: int) -> None:
         self.forward = forward
         self.local_port = local_port
-        self.expires_at = expires_at
+        self.expires_at = 0.0
         self.timer: Optional[asyncio.TimerHandle] = None
         self.at_exit: Callable[[], None] = lambda: _kill(forward)
 
 
-#: Every forward open for an owner's browser, whichever gateway state holds it.
+class _Opening:
+    """One ``pod_open`` still running. A close or a removal of its pod meanwhile sets
+    :attr:`stopped` (the refusal's code and text), and the open then publishes nothing."""
+
+    def __init__(self) -> None:
+        self.stopped: Optional[tuple[str, str]] = None
+
+
+#: Every forward open for an owner's browser, whichever gateway state holds it, from the
+#: moment it opens (its token not taken yet) until its kill has returned.
 _OPEN: set["_Forward"] = set()  # process-cache-ok: live forwards, closed on every exit
 PRE_EXEC_NAME = "app-host-pod-forwards"
+#: What an open stopped by a close of its pod, or by its app's disable, is refused with.
+_CLOSED_MEANWHILE = (POD_BUSY, "the pod's link was closed while it opened")
 
 
 def _keep_open(entry: "_Forward") -> None:
-    """Track *entry* and make sure the one pre-exec stop that ends every forward is set.
+    """Track *entry* and make sure the stops that end every forward are set.
 
     An ``atexit`` hook alone does not run when the gateway ends in ``os._exit`` or
     restarts in place (``os.execv``), and the new gateway does not know the forward, so
-    ``pod_close``, ``down`` and the time limit cannot end it there.
+    ``pod_close``, ``down`` and the time limit cannot end it there. The second signal's
+    force exit runs no pre-exec stop, so it has a blocking one of its own.
     """
-    from kiro_crew.pre_exec_stops import register_pre_exec_stop
+    from kiro_crew.pre_exec_stops import register_force_exit_stop, register_pre_exec_stop
 
     _OPEN.add(entry)
+    atexit.register(entry.at_exit)
     register_pre_exec_stop(PRE_EXEC_NAME, close_every_forward)
+    register_force_exit_stop(PRE_EXEC_NAME, close_every_forward_blocking)
+
+
+def _untrack(entry: "_Forward") -> None:
+    if entry.timer is not None:
+        entry.timer.cancel()
+    atexit.unregister(entry.at_exit)
+    _OPEN.discard(entry)
+
+
+async def _end(entry: "_Forward") -> None:
+    """Kill *entry*'s forward. It stays tracked until the kill returns, so an exec or an
+    exit meanwhile still ends it."""
+    if entry.timer is not None:
+        entry.timer.cancel()
+    await asyncio.to_thread(_kill, entry.forward)
+    _untrack(entry)
 
 
 async def close_every_forward() -> None:
-    """Close every open forward (the gateway is about to exec or exit). Safe to repeat."""
-    for entry in list(_OPEN):
-        _OPEN.discard(entry)
-        if entry.timer is not None:
-            entry.timer.cancel()
-        atexit.unregister(entry.at_exit)
-        await asyncio.to_thread(_kill, entry.forward)
+    """Close every open forward, all at once (the gateway is about to exec or exit), so
+    one stuck close does not use up the others' time. Safe to repeat."""
+    await asyncio.gather(*(_end(entry) for entry in list(_OPEN)))
+
+
+def close_every_forward_blocking() -> None:
+    """:func:`close_every_forward` for the force exit's own thread, where the loop may be
+    stuck: every kill at once, waited for at most one ``FORWARD_GRACE_SECS`` in all."""
+    from kiro_crew.cloud import host_pod_transport as tr
+
+    stops = [threading.Thread(target=e.at_exit, daemon=True) for e in list(_OPEN)]
+    for stop in stops:
+        stop.start()
+    deadline = time.monotonic() + tr.FORWARD_GRACE_SECS + 1.0
+    for stop in stops:
+        stop.join(max(0.0, deadline - time.monotonic()))
 
 
 def _kill(forward: Any) -> None:
@@ -1071,6 +1280,13 @@ def _kill(forward: Any) -> None:
     tr.close_forward(forward)
 
 
+def _alive(entry: "_Forward") -> bool:
+    try:
+        return bool(entry.forward.alive())
+    except Exception:  # noqa: BLE001 - a forward that cannot say is not carrying a tab
+        return False
+
+
 def _forwards(state: Any) -> dict[tuple[str, str, str], _Forward]:
     table = getattr(state, "app_host_pod_forwards", None)
     if not isinstance(table, dict):
@@ -1079,62 +1295,79 @@ def _forwards(state: Any) -> dict[tuple[str, str, str], _Forward]:
     return table
 
 
-async def close_forward(
-    state: Any, app: str, job_id: str, name: str, *, expected: Optional[_Forward] = None
+async def _drop(
+    state: Any, key: tuple[str, str, str], *, expected: Optional[_Forward] = None
 ) -> bool:
-    """Close the forward of *app*'s pod *name* on host *job_id*; return whether one was open."""
-    key = (app, job_id, name)
+    """Close the published forward at *key* (*expected* alone, when given)."""
     table = _forwards(state)
     if expected is not None and table.get(key) is not expected:
         return False
     entry = table.pop(key, None)
     if entry is None:
         return False
-    if entry.timer is not None:
-        entry.timer.cancel()
-    atexit.unregister(entry.at_exit)
-    _OPEN.discard(entry)
-    await asyncio.to_thread(_kill, entry.forward)
+    await _end(entry)
     return True
 
 
-def _removing(state: Any) -> dict[str, float]:
-    """When a removal last closed each host's forwards (``time.monotonic``).
+async def _close_where(
+    state: Any, match: Callable[[tuple[str, str, str]], bool], why: tuple[str, str]
+) -> bool:
+    """Stop every open still running and close every forward whose key *match*es; True if
+    any was found. The opens are stopped first, with no ``await`` before it, so one that
+    runs on publishes nothing (:func:`_open`), and nothing is kept once this returns."""
+    found = False
+    for key, opening in _opening(state).items():
+        if match(key) and opening.stopped is None:
+            opening.stopped, found = why, True
+    for key in [k for k in _forwards(state) if match(k)]:
+        found = await _drop(state, key) or found
+    return found
 
-    An open that began before that time publishes no forward. A removal that then fails
-    leaves the host live, and an open that begins after it works again.
-    """
-    hosts = getattr(state, "app_host_pod_removing", None)
-    if hosts is None:
-        hosts = state.app_host_pod_removing = {}
-    return hosts
+
+async def close_forward(state: Any, app: str, job_id: str, name: str) -> bool:
+    """Close the forward of *app*'s pod *name* on host *job_id*, and stop an open of it
+    still running; return whether either was there."""
+    key = (app, job_id, name)
+    return await _close_where(state, lambda k: k == key, _CLOSED_MEANWHILE)
 
 
 async def close_job_forwards(state: Any, job_id: str) -> None:
-    """Close every forward to host *job_id*, whoever opened it (a removal calls it).
+    """Close every forward to host *job_id*, whoever opened it (a removal calls it)."""
+    why = (HOST_NOT_READY, "the host is being removed")
+    await _close_where(state, lambda k: k[1] == job_id, why)
 
-    The host is marked first, with no ``await`` before it: an open still running then
-    sees the mark where it would publish its forward (:func:`_open`) and closes it.
-    """
-    _removing(state)[job_id] = time.monotonic()
-    for app, jid, name in [key for key in _forwards(state) if key[1] == job_id]:
-        await close_forward(state, app, jid, name)
+
+async def close_app_forwards(app: str, *, state: Any = None) -> None:
+    """Close every forward *app* opened (the app is turned off or removed). Never raises:
+    the disable teardown calls it, and it must complete."""
+    try:
+        if state is None:
+            from kiro_crew.slack.handler import get_dashboard_state
+
+            state = get_dashboard_state()
+        if state is not None:
+            await _close_where(state, lambda k: k[0] == app, _CLOSED_MEANWHILE)
+    except Exception:  # noqa: BLE001 - the teardown must complete regardless
+        logger.warning("could not close the pod links of app %s", app, exc_info=True)
 
 
 def browser_here(request: Any) -> bool:
     """Whether *request* came from this gateway machine, before any token exists.
 
     ``dashboard.origin.is_direct_local_request`` (a loopback peer with no forwarding
-    header, not admitted by the SSM listener or the entry port), or a request on the
+    header, not admitted by the SSM listener or the entry port) whose ``Host`` names the
+    port it arrived on (``origin.names_its_own_port``: a relay from another computer such
+    as ``cloud connect`` delivers the browser's own port), or a request on the
     dashboard's own unix socket (``request_is_unix_socket``: the pod CLI's and the local
-    clients' transport, peer-checked) with no forwarding header. A relay set up on this
-    machine itself (``ssh -L``, socat) reads as local, as that function documents.
+    clients' transport, peer-checked) with no forwarding header. A relay that keeps the
+    port number still reads as local; its browser gets a link whose hand-over target is
+    worth nothing on its own computer (:func:`_open`).
     """
     from kiro_crew.dashboard import origin
 
     try:
         if origin.is_direct_local_request(request):
-            return True
+            return origin.names_its_own_port(request)
         forwarded = any(h in request.headers for h in origin._PROXY_FORWARD_HEADERS)
         return (
             not forwarded
@@ -1168,75 +1401,94 @@ async def pod_open(sdk: "AppHostsSDK", job_id: Any, name: Any, *, request: Any) 
             # would send the pod's token to that computer's own port.
             raise hs._refuse(row, POD_OPEN_NOT_LOCAL, "open it from the gateway machine")
         key = (app, jid, pod_name)
+        # A forward whose session ended carries no tab: it frees its slot.
+        for k, entry in list(_forwards(state).items()):
+            if k[0] == app and k != key and not _alive(entry):
+                await _drop(state, k, expected=entry)
         pending = _opening(state)
         if key in pending:
             raise hs._refuse(row, POD_BUSY, "an open of this pod is still running")
-        held = {k for k in _forwards(state).keys() | pending if k[0] == app and k != key}
+        held = {k for k in _forwards(state).keys() | pending.keys() if k[0] == app and k != key}
         if len(held) >= MAX_FORWARDS_PER_APP:
             raise hs._refuse(row, FORWARD_LIMIT_REACHED, f"at most {MAX_FORWARDS_PER_APP} open")
-        pending.add(key)
+        opening = pending[key] = _Opening()
         try:
-            return await _open(state, key, lane, row)
+            return await _open(state, key, lane, row, opening)
         finally:
-            pending.remove(key)
+            if pending.get(key) is opening:
+                del pending[key]
 
     return await _run_call(sdk, row, call)
 
 
-def _opening(state: Any) -> set[tuple[str, str, str]]:
+def _opening(state: Any) -> dict[tuple[str, str, str], _Opening]:
     """``(app, job_id, name)`` of each ``pod_open`` still running."""
     pending = getattr(state, "app_host_pod_opening", None)
     if pending is None:
-        pending = state.app_host_pod_opening = set()
+        pending = state.app_host_pod_opening = {}
     return pending
 
 
-async def _open(state: Any, key: tuple[str, str, str], lane: Any, row: hs._Row) -> dict[str, Any]:
+async def _open(
+    state: Any, key: tuple[str, str, str], lane: Any, row: hs._Row, opening: _Opening
+) -> dict[str, Any]:
     from kiro_crew.cloud import host_pod_transport as tr
     from kiro_crew.dashboard.urls import pod_link_origin
 
     app, jid, pod_name = key
-    began = time.monotonic()
-    where = await _verb(lane, "url", pod_name, row=row)
+    where = await _verb(lane, "url", pod_name, row=row, wait=URL_WAIT_SECS)
     port = where.get("port")
     if where.get("status") != "up" or not isinstance(port, int) or not 0 < port < 65536:
         raise hs._refuse(row, POD_NOT_UP)
-    await close_forward(state, app, jid, pod_name)
     # One link name per host: a pod of the same name, and so the same port, on another host
     # gets a cookie jar of its own in the browser, and the forward passes on that name alone.
     link = pod_link_origin(port, jid)
-    try:
-        forward, local_port = await _on_lane(
-            tr.open_browser_forward, lane, port, link.split("://", 1)[1]
-        )
-    except Exception as exc:  # noqa: BLE001 - whatever the lane raised fails the open
-        raise _lane_failed(row, exc) from None
+    held = _forwards(state).get(key)
+    if held is not None and held.local_port == port and _alive(held):
+        # A reopen keeps the forward the owner's tab already uses, so a reopen that fails
+        # leaves that tab working.
+        entry = _Forward(held.forward, port)
+    else:
+        held = None
+        await _drop(state, key)
+        try:
+            forward, local_port = await _on_lane(
+                tr.open_browser_forward, lane, port, link.split("://", 1)[1]
+            )
+        except Exception as exc:  # noqa: BLE001 - whatever the lane raised fails the open
+            raise _lane_failed(row, exc) from None
+        entry = _Forward(forward, local_port)
+        # Tracked from here, so an exec while the token is taken still ends it.
+        _keep_open(entry)
     try:
         token = await _take_token(lane, pod_name, row)
+        if opening.stopped is not None:
+            # A close or a removal of this pod came while this open ran (_close_where).
+            raise hs._refuse(row, *opening.stopped)
+        if not _alive(entry) or (held is not None and _forwards(state).get(key) is not held):
+            raise _lane_failed(row, tr.TransportFailed("the port forward closed"))
     except BaseException:
-        await asyncio.to_thread(_kill, forward)
+        if held is None:
+            await _end(entry)
         raise
-    if _removing(state).get(jid, float("-inf")) >= began:
-        # The host's removal closed its forwards while this one opened. The check and the
-        # publication below share one step of the loop, so either the removal finds this
-        # forward in the table or this open sees the mark.
-        await asyncio.to_thread(_kill, forward)
-        raise hs._refuse(row, HOST_NOT_READY, "the host is being removed")
-    entry = _Forward(forward, local_port, time.time() + FORWARD_SECS)
+    if held is not None:
+        _untrack(held)
+        _keep_open(entry)
+    entry.expires_at = time.time() + FORWARD_SECS
     _forwards(state)[key] = entry
-    atexit.register(entry.at_exit)
-    _keep_open(entry)
     loop = asyncio.get_running_loop()
     entry.timer = loop.call_later(
         FORWARD_SECS,
-        lambda: loop.create_task(close_forward(state, *key, expected=entry)),
+        lambda: loop.create_task(_drop(state, key, expected=entry)),
     )
-    row.resources = _resources(jid, pod_name, f"local_port={local_port}")
+    row.resources = _resources(jid, pod_name, f"local_port={entry.local_port}")
     return {
         # The pod's own browser origin, never the dashboard's host, so the browser sends
-        # the pod no dashboard cookie (``dashboard.urls.pod_link_origin``).
-        "url": f"{link}/?token={token}",
-        "local_port": local_port,
+        # the pod no dashboard cookie (``dashboard.urls.pod_link_origin``). The link holds
+        # a hand-over target, never the token: only a browser that reaches this machine's
+        # relay is sent on to it (``host_pod_link_relay.LinkRelay.hand_over``).
+        "url": entry.forward.link_url(token),
+        "local_port": entry.local_port,
         "expires_at": entry.expires_at,
     }
 
@@ -1297,6 +1549,9 @@ def _listen_then_take(
             raise _lane_failed(row, exc) from None
     try:
         return take(port)
+    except tr.HostPodError as exc:
+        # The host refused on the forward (a mint that failed): its own code, at once.
+        raise _host_refused(row, exc.code, exc.detail) from None
     except Exception as exc:  # noqa: BLE001 - whatever the lane raised fails this call
         raise _lane_failed(row, exc) from None
 
@@ -1338,6 +1593,7 @@ __all__ = [
     "UNKNOWN_VERB",
     "VERBS",
     "can_run_pods",
+    "close_app_forwards",
     "close_forward",
     "close_job_forwards",
     "lane_pod_parts",

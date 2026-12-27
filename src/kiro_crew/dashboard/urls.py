@@ -971,18 +971,36 @@ def pod_link_origin(port: int, tag: str = "") -> str:
     return f"http://{name}.localhost:{port}"
 
 
-_TAGGED_POD_LINK = re.compile(r"http://kc-pod-([1-9][0-9]{0,4})-[a-z0-9]{1,16}\.localhost:\1\Z")
+_TAGGED_POD_LINK = re.compile(
+    r"http://kc-pod-([1-9][0-9]{0,4})-[a-z0-9]{1,16}\.localhost(?::([0-9]{1,5}))?\Z"
+)
 
 
 def untagged_pod_link_origin(origin: str) -> str:
     """The port-only link origin a tagged one (``kc-pod-<port>-<tag>``) stands for, or ``""``.
 
-    A gateway that serves its pod link (:func:`_served_pod_link`) admits every tag of it:
-    each name is ``*.localhost`` on the same port, so whatever serves one serves them all,
-    and admitting a tag lets no other server in.
+    The port written after the name must be the name's own; port 80 may also go
+    unwritten, as a browser sends HTTP's default port.
     """
     match = _TAGGED_POD_LINK.match(origin)
-    return pod_link_origin(int(match.group(1))) if match else ""
+    if not match:
+        return ""
+    port, written = match.group(1), match.group(2)
+    if written != port and not (written is None and port == "80"):
+        return ""
+    return pod_link_origin(int(port))
+
+
+def served_pod_link_tag(origin: str, port: int) -> bool:
+    """Whether *origin* is a tag of the link this gateway serves on *port*.
+
+    Only a pod gateway serves its link (:func:`_served_pod_link`), and it admits every tag
+    of it: each name is ``*.localhost`` on the same port, so whatever serves one serves
+    them all, and admitting a tag lets no other server in. An extra origin an operator
+    added that names a pod link admits no tag of it.
+    """
+    untagged = untagged_pod_link_origin(origin)
+    return bool(untagged) and untagged in _served_pod_link(port)
 
 
 def _served_pod_link(port: int) -> tuple[str, ...]:

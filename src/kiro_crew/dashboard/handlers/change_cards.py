@@ -593,12 +593,14 @@ async def _show_waiting_card_again(
     await chat_cards.load_conversation_window(state, public)
     if not chat_cards.record_change_shown_again(state, public):
         return exc
-    return CardError(
+    again = CardError(
         409,
         "duplicate_card",
         f"the same change is already on card {same['id']}, waiting for the person: "
         "it is shown again at the end of the chat",
     )
+    again.card_id = same["id"]
+    return again
 
 
 async def api_cards_agent_status(request: web.Request) -> web.Response:
@@ -733,6 +735,7 @@ async def _propose_import_card(app: web.Application, slot_key: str, params: Any)
     except CardError as exc:
         store.discard(rec["id"])
         raise CardError(exc.status, exc.code, "the change card could not be saved") from None
+    store.take_replaced(rec["id"])
     _audit(slot_key, "cards.propose", "ok")
     return store.public(rec)
 
@@ -1579,7 +1582,9 @@ async def _run_card_step(
         handler_started = True
         request[_REQ_CARD_STEP_RAN] = True
         _arm_card_undo_cron_guard(request, rec, op, plan_step)
-        resp = await handler(request)
+        # Held while the route runs, so a slow step is not read as one that stopped.
+        with store.running_here(rec):
+            resp = await handler(request)
     except web.HTTPException as exc:
         if handler_started and mutates and exc.status >= 400:
             # A route that RAISES its refusal answered the same as one that
