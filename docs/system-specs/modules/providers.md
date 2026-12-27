@@ -1740,10 +1740,8 @@ or its caller read the re-injection mark (`needs_reinjection` not `None`). Under
 same condition it binds the standing guidance its request prefix starts with
 (`build_message`'s `once_prefix_context`, a Bot conversation's reply-first
 paragraph) in `PREFIX_GUIDANCE_SLOT`. A turn
-that carries the `[APPROVAL MODE]` note binds all but its first line in
-`APPROVAL_SLOT`, and a turn a person sent without the note forgets that slot. A turn
 in a Slack thread binds the block that only names the thread in `THREAD_SLOT`. These
-seven are `SEND_ONCE_SLOTS`. A start binds its own `[RUNTIME]` header in
+six are `SEND_ONCE_SLOTS`. A start binds its own `[RUNTIME]` header in
 `RUNTIME_SLOT` with `stands_for` set to the follow-up line: the receipt records
 that line's digest, so the first follow-up on the start's surface is not sent it. A
 channel's follow-up line brings the channel's diff rule, so its digest is recorded
@@ -1769,10 +1767,8 @@ the session start (the re-injection mark read and unset, on a provider that
 reports compaction) adopts them for its own incarnation
 (`EssentialDelivery.adopt_retained`) and binds its essentials unforced, so an
 unchanged snapshot and unchanged send-once lines are not sent again after an idle
-expiry; a changed one still differs in digest and goes out. It does not adopt two
-receipts. The approval note's (`APPROVAL_SLOT`) is one, so a resumed chat is told in
-full what it may do without asking. The `[RUNTIME]`
-line's (`RUNTIME_SLOT`) is the other: a resume builds no
+expiry; a changed one still differs in digest and goes out. It does not adopt the
+`[RUNTIME]` line's receipt (`RUNTIME_SLOT`): a resume builds no
 `[RUNTIME]` follow-up line, while its session header names the resume's own
 surface, so the earlier provider's digest would take the line out of the next
 turn when that turn is back on the earlier surface (a resume from a linked Slack

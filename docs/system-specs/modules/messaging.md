@@ -6088,8 +6088,7 @@ call still does, but the model is told only that a hook refused it. The owner re
 name and words in the activity feed. The channel's own group turn puts in no output of the
 Hooks page either. Only that page's PreToolUse guard runs there, and the model is told its
 reason when it refuses a call, as on every channel turn. What the agent's own hooks print does
-go in there. Trust and YOLO work in the tab as in every other dashboard chat, the
-`[APPROVAL MODE]` note included. Claude Code runs such a session with its auto-memory off,
+go in there. Trust and YOLO work in the tab as in every other dashboard chat. Claude Code runs such a session with its auto-memory off,
 whoever starts it ([claude-code-provider](claude-code-provider.md), "An incognito or temporary
 chat").
 
