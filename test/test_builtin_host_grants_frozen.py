@@ -41,7 +41,6 @@ def _fresh_reads():
     """Each test reads its own pin table. The shared floor (``conftest_floor_restores``'
     ``_clear_adoption_pin_caches``) re-fills the frozen grants from the shipped table
     after the test, so nothing here is cleared on the way out."""
-    seam.builtin_host_grants.cache_clear()
     seam._read_frozen_host_grants.cache_clear()
 
 
@@ -100,19 +99,19 @@ def test_a_table_that_names_no_frozen_grants_is_never_loaded(monkeypatch, tmp_pa
 
 
 def test_the_freeze_carries_a_copys_grants_as_the_seam_reads_them(tmp_path: Path):
-    """A copy granting what the fixture row froze: the frozen object is its shipped row,
-    field for field."""
+    """A copy granting what the fixture row froze: the frozen object is what the copy
+    granted, field for field."""
     literal = {k: tuple(v) if isinstance(v, list) else v for k, v in FROZEN.items()}
     copy = write_tree(
         tmp_path / PACKAGE,
         repository_manifest(),
         {"host_grants.py": f"HOST_GRANTS = {literal!r}\n"},
     )
-    shipped = seam._parse(PACKAGE, literal)
+    granted = seam._parse_row(literal, NAME, "copy", sequences=(tuple, list))
     frozen = seam.freeze_copy_host_grants(copy, NAME)
     assert frozen == FROZEN
     assert seam.frozen_host_grants_error(frozen, NAME) == ""
-    assert seam._parse_row(frozen, NAME, "test", sequences=(list,)) == shipped
+    assert seam._parse_row(frozen, NAME, "test", sequences=(list,)) == granted
     assert all(isinstance(v, (str, bool, list)) for v in frozen.values())
     assert freeze_deleted_copy(copy)[pins_mod.HOST_GRANTS_KEY] == frozen
 
@@ -254,14 +253,12 @@ def test_a_frozen_read_that_raises_grants_nothing(monkeypatch, tmp_path: Path):
         assert seam.frozen_host_grants() == ()
         assert NAME not in seam.build_rlimit_apps()
         assert f"/api/apps/{NAME}/pod/up" not in seam.strict_internal_paths()
-        assert seam.relay_credential_paths() == frozenset(
-            p for g in seam.builtin_host_grants() for p in g.relay_credential_paths
-        )
+        assert seam.relay_credential_paths() == frozenset()
         assert seam.is_relay_credential_path(f"/apps/{NAME}/api/pod/token")
 
 
 def test_a_frozen_row_beside_a_shipped_copy_is_never_read(monkeypatch, tmp_path: Path):
-    """One source of truth: while an app's copy ships, its shipped row answers."""
+    """A row freezes what a deleted copy granted, so it grants nothing while one ships."""
     shipped_root = tmp_path / "builtins"
     write_tree(shipped_root / PACKAGE, repository_manifest())
     monkeypatch.setattr(builtins, "__file__", str(shipped_root / "__init__.py"))

@@ -165,7 +165,7 @@ def test_find_capabilities_answers_worker_then_gateway_then_registry(crewmate, m
     _thread(state)
     status, body = _post(state, FIND, "/api/member/self/capabilities", {"query": "acme"})
     assert status == 200, body
-    assert list(body) == ["worker", "gateway", "registry", "next"]
+    assert list(body) == ["worker", "gateway", "registry", "registry_note", "next"]
     assert [s["name"] for s in body["worker"]["servers"]] == ["jira", "kirocrew-core"]
     assert [s["name"] for s in body["gateway"]["servers"]] == ["github", "slack"]
     assert body["registry"][0]["id"] == "io.github/acme-mcp"

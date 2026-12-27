@@ -458,6 +458,12 @@ async def _start_channel_transports(
         from kiro_crew.scheduling.chat_wakes import start_chat_wakes
 
         await start_chat_wakes(self, self._cfg.channel_servers.wakes)
+    # Webhook messages kept across a restart (``channel_servers.webhook_inbox``, off by
+    # default): with it off, nothing is imported.
+    if self._cfg.channel_servers.webhook_inbox:
+        from kiro_crew.dashboard.webhook_inbox import start_webhook_inbox
+
+        await start_webhook_inbox(self)
     # Tell the sender of whatever the SHUTDOWN GATE refused on the way down
     # that it was never processed. Ordered AFTER the transports
     # because the notice is sent through the channel that received the

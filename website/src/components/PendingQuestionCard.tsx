@@ -10,6 +10,7 @@ import { api, ApiError } from '../api/client'
 import { RaisedBy } from './chat-input/TypingLockBanner'
 import { useRaisedBy } from '../pages/chat/shared-crew/useRaisedBy'
 import { answerFailureKey, answerRejectedMessage, answerRejectionReason, answersAsText, type DraftAnswers } from '../utils/questionAnswers'
+import { handBackQuestionDraft, questionCardById } from '../lib/questionDraftHandBack'
 
 interface PendingQuestionCardBase {
   /** Slot this card belongs to. Cards are keyed per slot, so the single-chat
@@ -174,6 +175,22 @@ export default function PendingQuestionCard(props: PendingQuestionCardProps) {
     } else dispatch(clearQuestionCard({ slot: cardSlot }))
   }
 
+  /* A dismissed card's unsent picks go back to the composer, as an expired card's
+     do, with no notice: the user dismissed it, so the text in their composer is
+     expected. The draft is read from the store when the request ends, never from the press:
+     an edit made while the request ran is part of it, and a card a newer one took
+     off screen meanwhile still holds its draft in `displacedQuestions`. A card in
+     neither place was retired during the request (the server broadcasts a dismissed
+     ask's retirement before it replies): composerCards stashed the draft (if any) as it stood
+     at that frame and hands it back when the dismiss settles, so a blocking card never
+     falls back to the press's copy. Only a stateless card, which composerCards does
+     not stash, falls back to it. */
+  const handBackDraft = ({ fromPress = !askId } = {}) => {
+    const id = askId || pending.serverCardId
+    const held = id ? questionCardById(chatStore.getState().chat, id) : undefined
+    handBackQuestionDraft(held ?? (fromPress ? pending : undefined), dispatch, { notice: false })
+  }
+
   const resolve = (answers: Record<string, string> | undefined) => {
     if (!askId || busy || !open()) return
     setBusyFor(askId)
@@ -182,7 +199,10 @@ export default function PendingQuestionCard(props: PendingQuestionCardProps) {
     const failureId = lockKey
     api
       .answerQuestion(askId, answers)
-      .then(() => clearThisCard())
+      .then(() => {
+        if (!answers) handBackDraft()
+        clearThisCard()
+      })
       .catch((err) => {
         const retiredElsewhere = () => !Object.values(chatStore.getState().chat.pendingQuestions ?? {})
           .some((card) => card.ask_id === askId)
@@ -191,6 +211,9 @@ export default function PendingQuestionCard(props: PendingQuestionCardProps) {
         if (err instanceof ApiError && err.status === 404) {
           const answered = isAnsweredQuestionEnding(answerRejectionReason(err))
           const retired = retiredElsewhere()
+          // A dismiss that 404s while its card is still held (on screen or displaced):
+          // nothing else hands its draft back, and the clear below deletes it.
+          if (!answers && !answered) handBackDraft({ fromPress: false })
           clearThisCard(answered)
           if (!answered && !retired && typed) {
             onFallbackSend(asText(typed), pending.questions)
@@ -252,11 +275,15 @@ export default function PendingQuestionCard(props: PendingQuestionCardProps) {
     if (busy || !open()) return
     const serverCardId = pending.serverCardId
     if (!serverCardId) {
+      handBackDraft()
       clearThisCard()
       return
     }
-    /** Retire THIS card, never whatever currently occupies the slot. */
-    const retireThisDelivery = () => dispatch(clearQuestionCard({ slot: cardSlot, card_id: serverCardId }))
+    /** Retire THIS card, never whatever currently occupies the slot, and hand its draft back. */
+    const retireThisDelivery = () => {
+      handBackDraft()
+      dispatch(clearQuestionCard({ slot: cardSlot, card_id: serverCardId }))
+    }
     setBusyFor(lockKey)
     setFailure(null)
     const failureId = lockKey

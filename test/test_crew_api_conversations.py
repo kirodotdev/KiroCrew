@@ -8,6 +8,7 @@ The routes run around the same stand-in for ``_run_chat`` as ``test_crew_api_res
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import os
 import re
@@ -242,6 +243,62 @@ def test_a_record_too_large_to_read_back_is_not_written(store, monkeypatch) -> N
 
 
 # ── the two routes ───────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_an_unused_conversation_is_removed_whole_though_its_turn_is_cancelled(
+    store, tmp_path, monkeypatch
+) -> None:
+    made = store.create({}, OWNER)["id"]
+    delete = store.delete
+    loop = asyncio.get_running_loop()
+    deleting: asyncio.Future[None] = loop.create_future()
+    go_on = Event()
+
+    def held(*args):
+        loop.call_soon_threadsafe(deleting.set_result, None)
+        assert go_on.wait(default_timeout())
+        return delete(*args)
+
+    monkeypatch.setattr(store, "delete", held)
+    kept = ResponseStore(directory=tmp_path / "responses")
+    removing = asyncio.create_task(store.discard_unused(made, OWNER, kept))
+    try:
+        await asyncio.wait_for(deleting, timeout=default_timeout())
+        removing.cancel()
+        await asyncio.sleep(0)
+        assert not removing.done()  # its caller still holds the conversation
+    finally:
+        go_on.set()
+    gone, cancelled = await asyncio.wait_for(removing, timeout=default_timeout())
+    assert gone is True
+    assert isinstance(cancelled, asyncio.CancelledError)  # for its caller to raise
+    assert not store._path(made).exists()
+
+
+@pytest.mark.asyncio
+async def test_a_write_that_fails_after_its_cancel_is_logged_and_not_left_unhandled(
+    caplog,
+) -> None:
+    loop = asyncio.get_running_loop()
+    unhandled: list[str] = []
+    loop.set_exception_handler(lambda _loop, context: unhandled.append(context["message"]))
+
+    async def cancelled_then_failed() -> None:
+        write: asyncio.Future[None] = loop.create_future()
+        waiting = asyncio.create_task(conversations.whole(write))
+        await asyncio.sleep(0)
+        waiting.cancel()
+        await asyncio.sleep(0)
+        assert not waiting.done()
+        write.set_exception(OSError("the disk is full"))
+        await asyncio.wait({waiting})
+        assert waiting.cancelled()
+
+    await cancelled_then_failed()
+    gc.collect()  # asyncio reports an exception nobody read when its future is freed
+    assert unhandled == []
+    assert "failed after its caller was cancelled: OSError" in caplog.text
 
 
 def _conversations(client) -> ConversationStore:

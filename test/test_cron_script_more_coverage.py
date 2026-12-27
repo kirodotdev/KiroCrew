@@ -171,6 +171,8 @@ def posix_kill_stubs(monkeypatch):
     identically on every platform CI runs.
     """
     monkeypatch.setattr(cron_script.platform_compat, "IS_POSIX", True)
+    # The stand-ins' pids are made up: never read the host's process of that number.
+    monkeypatch.setattr(cron_script.platform_compat, "pid_is_zombie", lambda pid: False)
     state = SimpleNamespace(pgids={0: 900}, killpg_calls=[], getpgid_exc=None, killpg_exc=None)
 
     def _getpgid(pid):

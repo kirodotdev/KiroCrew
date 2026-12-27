@@ -38,13 +38,16 @@ import secrets
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from aiohttp import web
 
 from kiro_crew.dashboard import crew_api_approval_records as record_file
 from kiro_crew.dashboard import crew_api_owner_remote
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
+
+if TYPE_CHECKING:
+    from kiro_crew.dashboard.deferred_approvals import YesHolds
 
 logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
@@ -855,7 +858,7 @@ def _answer(
     request: web.Request | None,
     record: dict[str, Any],
     allow: bool,
-    yes_holds: Callable[[], bool] | None = None,
+    yes_holds: YesHolds | None = None,
 ) -> bool:
     """Answer the request *record* names, if it is still the one waiting.
 
@@ -891,7 +894,7 @@ def _answer(
     return reply is not None and reply[0] == 200
 
 
-def _hold_to(future: Any, allow: bool, yes_holds: Callable[[], bool] | None) -> None:
+def _hold_to(future: Any, allow: bool, yes_holds: YesHolds | None) -> None:
     if allow and future is not None and yes_holds is not None:
         from kiro_crew.dashboard import deferred_approvals
 
@@ -997,7 +1000,7 @@ async def answer(
     operation: str,
     via: str = "api",
     still_allowed: Callable[[], bool] | None = None,
-    yes_holds: Callable[[], bool] | None = None,
+    yes_holds: YesHolds | None = None,
 ) -> tuple[tuple[int, str, str] | None, dict[str, Any]]:
     """Answer the approval *approval_id* for the owner *principal*; the first answer wins.
 

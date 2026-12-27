@@ -88,6 +88,9 @@ _NOT_VERIFIED: Final = "reported by the app, not verified"
 #: socket before any request bytes were written. Any other failure is unknown.
 _NOT_APPROVED: Final = frozenset({"gateway-refused", "gateway-not-verified"})
 _AUDIT_TEXT_MAX: Final = 64
+#: The same for a row that names a credential by its name: the longest name the gateway
+#: takes (``local_authorization.CLIENT_NAME_MAX``).
+_AUDIT_NAME_MAX: Final = 80
 
 
 class _Refused(Exception):
@@ -369,8 +372,9 @@ def _described(row: dict[str, Any], now: float, giving: dict[str, Any] | None) -
     return lines
 
 
-def _audit_text(value: str) -> str:
-    return "".join(c for c in value if " " <= c <= "~")[:_AUDIT_TEXT_MAX]
+def _audit_text(value: str, kind: str) -> str:
+    most = _AUDIT_NAME_MAX if kind == "name" else _AUDIT_TEXT_MAX
+    return "".join(c for c in value if " " <= c <= "~")[:most]
 
 
 def _audit_refused(
@@ -386,7 +390,7 @@ def _audit_refused(
             operation=f"{OPERATION}.{verb}",
             outcome="denied",
             source="cli",
-            resources=f"{kind}={_audit_text(target_id)}",
+            resources=f"{kind}={_audit_text(target_id, kind)}",
             error=reason,
         )
     except Exception:  # noqa: BLE001 -- the audit row must never change the outcome

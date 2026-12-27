@@ -256,7 +256,38 @@ replaced version was kept. With no room even for the new file it changes nothing
 free. It says that a version also brings back the keys and tokens it was saved with. The version's own
 `meta` stays, because the one-shot migrations read it. Only settings go back,
 never chats, memories or Bot folders. `config.local.json` and the other protected files have no
-history.
+history. The write itself is `config_put_back.put_back`, which the dashboard card below also uses.
+
+**Bots that something else took out.** `config/bots_missing.py` keeps the Bots the gateway last knew.
+The watcher shows it each version it loads (`loaded`), and each save of the gateway's own process shows
+it the version the save replaces (`own_save`). Bots missing there were taken by an editor, a script or
+another process. Half of them or more, one of one included, is a loss. What the gateway's own save
+removes is never one, however many, so an owner who deletes Bots in the dashboard hears nothing; a
+**Replace** import is the owner's too (`owner_replaces`). A Bot is the same when its row, its `member_id`
+or else its name is there, so a rename is no loss, and one Bot stands for one other only, two rows with
+one `member_id` included. A load that ran beside
+a save says nothing, because it may hold the version from before it. At a start the version that was
+newest in the history before the gateway's first save is compared with the file (`started`), so a write
+made while the gateway was down counts, unless another Kiro Crew process saved over it before the start.
+When the file does not parse then, the first load that does is compared, unless the owner was told of that
+version or kept it. No version is kept of "no file", so after a deletion the owner was told of or kept, a
+newest version from before it (the mark names it) is not compared with at the next start. What the owner
+kept counts at a start only while that named version is still the newest; once another version is saved, the
+same file is a loss of what that one held. A second loss before the owner answers keeps the way back to the version from before the first.
+A loss holds times, counts and version ids, never a name or a setting. It ends when the owner answers, or
+when more than half of its Bots are back in a version this process saw, never in a kept one alone. It
+opens, and an undo opens it again, only once it is written down; until then each heartbeat tries. The same holds for the end of
+one: a card whose record cannot be removed stays until it can. While it is
+open it notes each version that takes effect, so a start on that version finds nothing new. The open loss, or the version the owner chose to keep, outlasts
+a restart in the `open-loss` mark in `config-history`, which every sandbox hides. It is never read from
+the notification log, because an agent can write there.
+`notifications/config_loss_notes.py` tells the owner, in the heartbeat's 30-second config sync, on
+`system.approval`. Three notes exist: Bots are missing (with a link to the card,
+[security](security.md)); a save that would remove every Bot or every named memory store was refused
+(once per run, no button, because nothing was lost); and the sandbox is off on a host that can run one
+(once each time it goes off, restarts included; not with `agent.sandbox_allow_no_isolation`). The refused
+save can be another process's, so `config/owner_marks.py` leaves a one-word file for it in
+`config-history`, and another one there remembers that the sandbox note was sent. A mark never fails a save.
 
 **Sandbox-loosening content provenance.** `config/loosening_provenance.py` stores the exact
 bytes of every gateway write of `config.json` / `config.local.json` (at
@@ -1094,7 +1125,7 @@ A `memory_version: 2` record whose `owner_member_id` is empty is a member store
 written before identities existed; the loader keeps it verbatim and every
 resolver refuses it. `repair_legacy_member_stores()` runs in the `cli.main`
 prologue after `boot_platform` for every CLI subcommand except `gateway`,
-`doctor`, `security report` and the `mcp-*` servers, and for the gateway in its post-readiness
+`doctor`, `slack-posts`, `security report` and the `mcp-*` servers, and for the gateway in its post-readiness
 memory preparation worker (never on the boot path), so both
 surfaces publish the missing `member_id` / `owner_member_id` pair before any
 member is resolved. It writes through `update_config_locked`, skips a config
@@ -2324,10 +2355,10 @@ made; the dashboard's Replace confirmation says so.
 `config/sections_shared_crew.py` owns the section. Every integer is clamped to
 `SHARED_CREW_BOUNDS` and a wrong-typed value reads as its default, so an edit can
 narrow or widen a limit but never remove one. The exposure switches `tailnet_direct` and `ssm`
-read fail-narrow: each turns on only for a literal `true`. `ssm_port` is 1024 to 65535. Its one runtime reader, `load_shared_crew_config`, answers every
+read fail-narrow: each turns on only for a literal `true`. `ssm_port` is 1024 to 65535. `tailnet_direct_https_port` is `0` (off) or 1024 to 65535; any other value leaves the HTTPS listener off at start, with a warning. Its one runtime reader, `load_shared_crew_config`, answers every
 value as its default until Shared Crew is turned on in Feature Previews
 (`shared_crew.preview`), and every help text says so; the listener fields
-(`tailnet_direct`, `ssm`, `ssm_port`) and `typing_idle_seconds` are marked
+(`tailnet_direct`, `tailnet_direct_https_port`, `ssm`, `ssm_port`) and `typing_idle_seconds` are marked
 `restart=True`. `effective_limits`
 resolves `0` (auto) values against a caller-supplied automatic Crew width and caps
 per-person limits at the Crew's. Every switch that changes behaviour is off by
@@ -6402,6 +6433,11 @@ corrupt existing document as described above.
   its unset default validates silently; the flattened `ConfigEntry.enum_values`
   leaves `null` out and `nullable` says it instead
 - An out-of-range number → clamped (see "Security-Bounded Config Clamp")
+
+### The `path` field
+
+`PATCH /api/config/kirocrew` takes one dotted key as a string. Any other JSON type is a 400
+`path must be a string` (`invalid_field_type`), with nothing written.
 
 ### Editable choices (`enum`)
 

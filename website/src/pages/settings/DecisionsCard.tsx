@@ -445,6 +445,7 @@ export function DecisionsCard() {
     'nudge.wake': i18nT('pages.developer.featurePreviewsTab.decisions_point_nudge_wake'),
     'browser.step': i18nT('pages.developer.featurePreviewsTab.decisions_point_browser_step'),
     'voice.addressed': i18nT('pages.developer.featurePreviewsTab.decisions_point_voice_addressed'),
+    'computer.task': i18nT('pages.developer.featurePreviewsTab.decisions_point_computer_task'),
   }
   const POINT_WHAT: Record<string, string> = {
     'skills.select': i18nT('pages.developer.featurePreviewsTab.decisions_what_skills_select'),
@@ -459,6 +460,7 @@ export function DecisionsCard() {
     'nudge.wake': i18nT('pages.developer.featurePreviewsTab.decisions_what_nudge_wake'),
     'browser.step': i18nT('pages.developer.featurePreviewsTab.decisions_what_browser_step'),
     'voice.addressed': i18nT('pages.developer.featurePreviewsTab.decisions_what_voice_addressed'),
+    'computer.task': i18nT('pages.developer.featurePreviewsTab.decisions_what_computer_task'),
   }
   const STATUS_WORD: Record<string, string> = {
     [POINT_ACTIVE]: i18nT('pages.developer.featurePreviewsTab.decisions_status_active'),
@@ -486,6 +488,7 @@ export function DecisionsCard() {
     memory_text: i18nT('pages.developer.featurePreviewsTab.decisions_memory_text'),
     nudge_evidence: i18nT('pages.developer.featurePreviewsTab.decisions_nudge_evidence'),
     desktop_text: i18nT('pages.developer.featurePreviewsTab.decisions_desktop_text'),
+    desktop_app_text: i18nT('pages.developer.featurePreviewsTab.decisions_desktop_app_text'),
     browser: i18nT('pages.developer.featurePreviewsTab.decisions_browser'),
   }
   // An older gateway may send a known key whole, so nothing is said of keys there.
@@ -526,6 +529,7 @@ export function DecisionsCard() {
       </>
     ),
     desktop_text: i18nT('pages.developer.featurePreviewsTab.decisions_desktop_text_desc'),
+    desktop_app_text: inBlocks(i18nT('pages.developer.featurePreviewsTab.decisions_desktop_app_text_desc'), textLimits),
     browser: inBlocks(
       i18nT('pages.developer.featurePreviewsTab.decisions_browser_desc'),
       i18nT('pages.developer.featurePreviewsTab.decisions_browser_desc_limits'),
@@ -542,6 +546,7 @@ export function DecisionsCard() {
     ].join(' '),
     browser: i18nT('pages.developer.featurePreviewsTab.decisions_browser_hint'),
     desktop_text: i18nT('pages.developer.featurePreviewsTab.decisions_desktop_text_hint'),
+    desktop_app_text: i18nT('pages.developer.featurePreviewsTab.decisions_desktop_app_text_hint'),
   }
   const BROWSER_LINE: Record<BrowserEgressLine, string> = {
     start_both: i18nT('pages.developer.featurePreviewsTab.decisions_egress_start_both'),
@@ -589,6 +594,7 @@ export function DecisionsCard() {
     memory_text: view.memoryText,
     nudge_evidence: view.nudgeEvidence,
     desktop_text: view.desktopText,
+    desktop_app_text: view.desktopAppText,
     browser: view.browser,
   }
 

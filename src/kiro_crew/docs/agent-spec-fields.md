@@ -578,6 +578,10 @@ is the part worth knowing before you switch:
   `permissions` deny that withholds a server whole (the opt-outs under Ownership
   and refresh) leaves that server out of the array every mirror is handed, with
   the exceptions listed there; a per-tool entry does not (the bullet above).
+  On `strands` the session-start notice names each `excludedTools` entry that
+  withholds no server whole (`@srv/tool`, a built-in's name) as
+  `excludedTools[<entry>]`, since that tool stays on
+  (`mirrors.strands.unapplied_excluded_tools`).
 - **`autoApprove` and the rest of a spec-written `permissions` block travel
   nowhere.** Deliberately, and this is the one degradation you want: every call
   reaches Crew's gate instead of being pre-approved inside the harness.

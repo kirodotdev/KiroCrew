@@ -265,6 +265,12 @@ checks whether the app needs its accessibility turned on. When that check finds
 nothing more, the same app's small windows are read without the wait for the next
 minute. A small window of any other app, such as an alert, is read at once.
 
+On a Mac, the agent's first press on a web page takes about four seconds in Chrome and in
+apps built on Electron. The page ignores such a press until the app's full accessibility
+support is on, so Kiro Crew turns it on first. It stays on until you quit that app, which
+costs the app some extra work on large pages. Reading a page does not turn it on, except in
+a Chrome window that shows the agent no page at all.
+
 ### The desktop check on macOS
 
 With the built-in macOS driver, setup says Ready only after a desktop check
@@ -968,6 +974,18 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   chat, and cannot open it for you. With
   `session.semantic_search` on, it also finds a session by what it was about. The
   panel itself looks the same: no list is added to it.
+- **Short tasks, fast.** A short task in one app, such as "pause the music in Music" or
+  "open Notes and write hello", can be done in seconds, without waiting for the agent. Turn
+  on **Do short desktop tasks without asking at each step** for **Desktop: short tasks done fast**, on the
+  Decisions card under Settings > Developer > Feature Previews. You need a decision model that answers within half a second;
+  Kiro Crew comes with none set up. The model then gets your request, the app's name and the
+  text of the window. To have it work in an app that is not in front, write the app's name as
+  the app does, such as "in Notes". No permission card shows. Stop ends it. Pause, or taking the app back, ends it too: the agent takes over and
+  waits until you resume. It types only words from your request. If you ask to send, buy,
+  delete or sign in, the agent does it as usual. If such a step comes up on the way, or the
+  window asks for a password, it stops there, leaves the step to you, and reads Needs you. It never changes
+  System Settings. A request it is not sure about goes to the agent as usual, about a second
+  later at most. If it gets stuck, the agent goes on from there.
 - **Its steps.** Each step it took is listed with a check once it did what it asked.
   A step whose approval was denied, that Kiro Crew refused, or that failed has a cross
   instead, read out as Not done. When you pause or stop the run, its last step says

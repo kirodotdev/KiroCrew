@@ -1109,6 +1109,13 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                 slot._queue[:] = [
                     entry for entry in slot._queue if entry["id"] not in discarded_queue_ids
                 ]
+                # A discarded webhook message the webhook inbox keeps never runs again from
+                # this process, and the drop is written to disk at once (``webhook_inbox``).
+                from sys import modules as _loaded
+
+                _webhook_inbox = _loaded.get("kiro_crew.dashboard.webhook_inbox")
+                if _webhook_inbox is not None:
+                    _webhook_inbox.note_dropped(slot.key, removed_queue)
                 from kiro_crew.dashboard import stop_report_hold
 
                 stop_report_hold.drop(state, slot, discarded_queue_ids)

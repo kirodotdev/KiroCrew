@@ -288,6 +288,14 @@ at that notice, described just above, so a hook that counts, rate-limits or
 audits calls sees a call that asks for approval twice there: once at the notice
 and once at its approval request.
 
+The same holds for a turn an app runs on its own bot, when a call runs without
+asking only because the owner approved that tool for the app. The hook is asked
+again at the approval request, and only that second answer counts. If the hook
+blocks then, fails, times out or cannot be read, the call waits for the owner. A
+call the gateway approves by itself, such as a plain file read or a tool in
+`auto_approve_tools`, does not get that second run in such a turn: there the hook
+is informational.
+
 On every other event a non-zero exit is warn-only: the run is recorded against
 the hook with its error, and the turn continues. Any exit other than 0 or 2, on
 any event, also leaves one WARNING in the gateway log,

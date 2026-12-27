@@ -7837,7 +7837,7 @@ because declaring a server is not mounting it);
 editor's own catalog) loaded here that the worker lacks (`gateway_lacks`; a server
 declared but not selected is one it lacks, so a card can switch it on); and,
 for a `query`, `registry` -- `mcp_discover.search_registry`, the search behind
-`/api/mcp/discover`, with every provider field redacted. It never returns a
+`/api/mcp/discover`, with every provider field redacted. Each row's descriptive strings then lose C0/C1 controls (tab and newline stay) and the bidi override and isolate controls, RTL letters kept, and are redacted again when that changed them (`_registry_text`); a row with a control or bidi override/isolate in its lookup `id` is omitted rather than renamed. An answer with rows carries `registry_note`, one sentence naming them third-party text to read as data. It never returns a
 transport. The conductor then calls `request_capabilities` with a draft naming
 `additions`: `{server, source: "gateway"}` copies this gateway's own entry
 (`_find_server_spec_anywhere`, minus `autoApprove`, `disabled`,

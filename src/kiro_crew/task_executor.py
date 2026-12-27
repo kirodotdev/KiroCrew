@@ -1593,7 +1593,7 @@ async def build_task_prompt(run: Project, task: Task, attempt: int, work_dir: Pa
     if run.branch_name:
         role += (
             f"Your changes are tracked on git branch `{run.branch_name}`.\n"
-            "A separate review agent will verify your work against the actual diff.\n"
+            "A fresh session of this run's agent will review your work against the actual diff.\n"
             "Check what already exists before creating files — prior tasks may have created them.\n"
         )
     if attempt > 1:

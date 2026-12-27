@@ -77,7 +77,8 @@ def test_a_pause_is_stored_and_the_token_verifies_marked_paused(store, clock, au
     credential = store.verify(tokens["access_token"])
     assert credential is not None and credential.paused is True
     assert audit.log_api_access.call_args.kwargs["operation"] == "local_auth.pause"
-    assert audit.log_api_access.call_args.kwargs["critical"] is True
+    asked, _done = audit.log_api_access.call_args_list[-2:]
+    assert (asked.kwargs["outcome"], asked.kwargs["critical"]) == ("requested", True)
 
 
 def test_a_pause_holds_across_a_restart(store, clock, tmp_path):

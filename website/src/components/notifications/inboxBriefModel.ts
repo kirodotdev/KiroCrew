@@ -19,11 +19,13 @@
  */
 import type { ChatSlot } from '../../types'
 import { stripMd } from './notifMeta'
+import { approvalWaitId } from './notificationInboxCount'
 import type { NotificationInboxServerItem } from '../../api/client/notifications'
 import type { InboxItemContext, InboxServerBrief, InboxText, QuestionCardBrief } from '../../types/questionBrief'
 import { stripOptionMarkers } from '../../app-sdk/protocol/optionMarker'
 import { showInvisible } from '../../utils/invisibleText'
 import { spawnHoldReason } from '../../utils/spawnApprovalText'
+import { askWaitIds } from '../../pages/chat/command-center/model'
 import type { InboxItem } from './notificationInboxModel'
 
 /** What the server says about one client item. */
@@ -43,13 +45,14 @@ export interface InboxItemExtra {
  *  chat that waits only in the chat by its slot, which no other item's is. */
 export function serverIdsFor(item: InboxItem, slotByKey: ReadonlyMap<string, ChatSlot>): string[] {
   if (item.kind === 'note') return [`note:${item.note.ts}`]
-  if (item.kind === 'approval_row') return [`approval:${item.note.approval_id ?? ''}:${item.note.approval_instance ?? ''}`]
+  if (item.kind === 'approval_row') return [approvalWaitId(item.note)]
   const a = item.attention
   const ids: string[] = []
   if (a.approval && a.native) ids.push(`native:${a.slot}:${a.approval.id}:${a.approval.request_mid ?? ''}`)
   else if (a.approval) ids.push(`approval:${a.approval.id}:${a.approval.instance ?? ''}`)
   const q = a.question
-  if (q?.followUp) ids.push(`options:${a.slot}:${slotByKey.get(a.slot)?.options_ts ?? ''}`)
+  if (q?.ledger_ask) ids.push(q.ledger_ask.id)
+  else if (q?.followUp) ids.push(`options:${a.slot}:${slotByKey.get(a.slot)?.options_ts ?? ''}`)
   else if (q && (q.ask_id || q.card_id)) ids.push(`question:${q.slot}:${q.ask_id || q.card_id}`)
   const chat = ids.length ? [] : [`chat:${a.slot}`]
   return [...ids, ...item.noteTs.map(ts => `note:${ts}`), ...chat]
@@ -104,10 +107,28 @@ export function waitKey(item: InboxItem, slotByKey: ReadonlyMap<string, ChatSlot
   return `${item.id}@${s?.last_activity_ts || s?.last_turn_ts || ''}`
 }
 
-/** Whether a server id names what its chat waits for now. A note and a coordinator
- *  approval can outlive the turn they came from, so the gateway gives each the chat as it
- *  was then: that context is no other item's. */
-const isChatsOwnWait = (id: string) => !/^(note|approval):/.test(id)
+/** The ids that take *item* off the inbox when the person dismisses it: the ids the server
+ *  gives the wait itself, a chat's with its activity (`waitKey`'s rule and the gateway's
+ *  `chat_wait_id`), so the next wait in that chat is listed. The first names the wait; a
+ *  recorded question adds the reply that passes it on (`askWaitIds`). None for a stored
+ *  note: that one is deleted (`dismissedNotes`). */
+export function dismissIdsFor(item: InboxItem, slotByKey: ReadonlyMap<string, ChatSlot>): string[] {
+  const q = item.kind === 'attention' ? item.attention.question : undefined
+  if (q?.ledger_ask) return askWaitIds({ ...q, ledger_ask: q.ledger_ask }, slotByKey.get(item.slot ?? ''))
+  return serverIdsFor(item, slotByKey).filter(id => !id.startsWith('note:')).map(id => {
+    if (!id.startsWith('chat:')) return id
+    const s = slotByKey.get(item.slot ?? '')
+    return `${id}@${s?.last_activity_ts || s?.last_turn_ts || ''}`
+  })
+}
+
+/** The rows of the notification store *item* stands for, which leave with it. */
+export const dismissedNotes = (item: InboxItem): readonly string[] => item.kind === 'attention' ? item.noteTs : [item.note.ts]
+
+/** Whether a server id names what its chat waits for now. A note, a coordinator approval
+ *  and a work ledger's question can outlive the turn they came from, so the gateway gives
+ *  each the chat as it was then: that context is no other item's. */
+const isChatsOwnWait = (id: string) => !/^(note|approval|ledger-ask):/.test(id)
 
 /**
  * The server's brief and context for each client item, keyed by the client

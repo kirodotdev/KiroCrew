@@ -432,6 +432,7 @@ const SessionTabStrip = memo(function SessionTabStrip({ tabs, pinned = NO_PINS, 
         // would leave the refused click showing only the session name and
         // no reason. Closing still works: it is local.
         {...offlineProps(connected, i18nT('utils.offline.switch_sessions'), tooltip, gatewayConnecting)}
+        data-offline-readable=""
         onClick={() => onSelect(key)}
         // Middle-click closes, the other half of the convention this PR
         // already imports for OPENING on a sidebar row. A user who learned

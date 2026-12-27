@@ -77,6 +77,11 @@ exists and `clean=False`, so any server the user already customized survives
 kirocrew`), except an entry Kiro Crew copied from the Kiro global or the
 `~/.kiro/crew/mcp.json` store, which leaves with its source (*A server renamed or
 removed in the Kiro global* below; deleting its `x-kirocrew-copied` key keeps it).
+A stdio entry that only this file declares stays when its program is not found:
+the pass writes it with `disabled: true` and the record `x-kirocrew-missing`
+(`mcp_rebuild_mutes.py`), keeping its `args`, `env` and
+`disabledTools`, and the first pass that finds the program lifts that mute. An
+entry the user switched off there is kept as it is and stays off.
 Onto that base:
 
 1. **App-contributed servers** (`_collect_app_mcp_servers()`), keyed
@@ -1748,7 +1753,10 @@ with every server that pass left out because its declared command was not found
 is not a drop: it is not recorded and gets no log WARNING, and its `tools` refs
 are kept like any other server whose command did not resolve. Switched back on,
 the next rebuild records it. A dropped raw key is
-not recorded when its canonical alias survives in the final spec. The record is
+not recorded when its canonical alias survives in the final spec, unless that
+entry carries only the rebuild's missing-program mute (`x-kirocrew-missing`,
+*Merge order* above): it is still a drop, so the row keeps its note, a session
+names it as not found, and the program's return reruns the rebuild. The record is
 written immediately after the spec under the same agent-spec lock, so concurrent
 rebuilds cannot reorder their reports relative to their spec writes. The log WARNING
 for each drop is unchanged. Each response refreshes `agentDropped: {command, reason}`
@@ -4663,6 +4671,82 @@ answers `tools/list` from):
   Behind `mcp_gateway.resource_subscriptions.enabled`, refusing as `disabled`
   when it is off. Contract:
   [rfc-mcp-resource-subscriptions](../request-for-change/rfc-mcp-resource-subscriptions.md) §4.9.3)
+- **Resource wakes through the Event service:** with
+  `mcp_gateway.resource_subscriptions.event_service` on (default off) and
+  `channel_servers.wakes` set, `resource_subscribe` stays as it is and each of its
+  wakes is one event the Event service (`kiro_crew.events`) sends to the chat's
+  durable inbox, so an owed or waiting wake survives a restart; the 60 s fold
+  and 48 a day stay (`events/resource_source.py`). An update the store fails to
+  take (reading, making or writing its row, or the row limit) stays at the head of
+  its URI's queue (256 at most, then one "may have changed" mark, queued the same
+  way) and is retried with backoff from 1 s to 60 s while its subscription is held;
+  a stop keeps what is still queued owed. A holder pause posts its one notice also
+  for a URI with no row
+- **MCP events through the Event service** (`rfc-mcp-events` phases 1 to 3, stdio
+  servers the gateway fronts, poll delivery): `list(kind=sources)` pages through the
+  session's servers that offer events (50 servers, 50 names each, `after` to page;
+  with `server`, `after` goes on from that server's `events_next`; each call reads
+  `events/list` from its start, up to the 32 pages a lookup by name reads, and past
+  them the entry says `more_events_unlisted`; a server that offers no events is not
+  listed), and `list(kind=event, server, event)` gives one event's description (2,000
+  characters) and `inputSchema` (16 KiB), all marked as outside data.
+  `subscribe(server, event, arguments, text)` (MCP events only; resources keep
+  `resource_subscribe`) leaves the arguments to the server: its refusal of the first
+  poll is the call's answer (no `jsonschema` in the gateway); `list(kind=subscriptions)` shows each row's health, and `cancel(evs_...)`
+  ends one. The connection is a gateway holder per (session, server)
+  (`mcp_gateway/event_holder.py`), registered as the session's caller with the
+  Register `describe-session` gave, as the resource holder is
+  (`resource_holder.register_holder`), and kept in an owner-only
+  `events/mcp-event-holders.json` so it registers again after a restart, only while a live row of that (session, server) may need it. The row, the
+  server's cursor and the last 256 `eventId`s are the Event service's
+  (`events/mcp_source.py`, `events.db`). A page is taken in ONE transaction: each new
+  event goes into the row's outbox (table `outbox`, unique on row and event id), the
+  server's gap warning on the first of them, and the cursor is saved; only then does
+  the holder move on. One sender per row sends the outbox in order and removes an
+  entry only on the inbox's answer; it alone applies the daily limit (also after the
+  row ended), pauses the row at it and lifts the pause the next UTC day. While a row's
+  outbox holds a page, the row reads no other. An end notice is the outbox's last
+  entry. A cancel deletes the row and its outbox, so nothing more from it wakes the
+  chat. So a restart of the harness, the server or the gateway wakes the chat once
+  per event. 20 live rows per session beside 20 resource rows (an ended row counts
+  toward neither), 48 wakes per subscription key (session, server, event, arguments)
+  per UTC day, counted in table `wakes` only for an event the inbox stored and kept
+  after a cancel until the day ends; a repeated subscribe on a paused row says until
+  when. A wake is signed as
+  never following the chat's mode, so it is an untrusted turn held under YOLO and
+  Trust; the `mcp` ceiling for the server, with the chat's own agent and app, is asked
+  before discovery and before each request a holder sends for a row (reused for 30 s):
+  a deny stops the row with one notice, and no answer (a chat not loaded) sends nothing.
+  A deleted or replaced chat ends its rows. A server that refuses the first poll (an
+  invalid subscription, SEP-3415, such as kirocrew-watch's `already_ended`) is the
+  subscribe's answer, `refused_by_server`, with no row left, unless the error says it is
+  temporary (`data.retryAfterMs`, or a `data.kind` of `rate_limited` or `transient`):
+  then the row is tried again and the subscribe says so with the server's words; an absent or null cursor keeps no position, so the next poll sends null.
+  An event past what `events/list` was read to is never said to be absent. The
+  server's words pass the URL and credential redactors before a wake is signed, an
+  `eventId` past 200 characters is kept as `sha256:<hex>` of the whole id, a first or
+  changed policy answer goes to the SEL trail, and a holder registers, starts or
+  reconnects (which launches the server) only for a row ready to poll whose maker the
+  policy allows then, or for a call holding it whose own policy check says yes then; a
+  row paused for the day starts nothing until its resume asks the policy again. A
+  lookup by name asks the caller's policy again before each `events/list` page, and
+  each call's hold carries and removes its own policy check. A
+  `list(kind=sources)` page is built from one set only: servers whose policy check and
+  attachment check both said yes in that call (`sources_page` is the only writer of
+  names). A no, an error or a timeout of either check never names a server, in an
+  entry, an error, a count or `next`, and nothing on the page depends on it, so asking for a hidden server
+  answers as asking for one that does not exist. Every server's checks run at once, so
+  one slow to answer holds up no other, and a named server is checked on the same path
+  whether this gateway fronts it or not. A server's trouble reaches the chat through
+  the URL and credential redactors. The caller's binding is asked again right
+  before `events/list`; a server hidden then is left out and the next one takes its
+  place, since only written entries count toward the 50. The page ends inside the tool's deadline: a shown
+  server asked and not answered is `unreachable`, one not asked waits for the next page. The `events` directory is HIDDEN in every
+  sandbox mode (security.md). One holder per server, so a broken server marks only its own rows
+  (`retrying`, `gone`, `denied`). Listed while `mcp_gateway.event_subscriptions.enabled`
+  is on and `channel_servers.wakes` names a store. Not yet: remote servers,
+  `events/stream`, Bot rows from `auto_event_subscriptions`, and the per-subscription
+  approval card (RFC §4.1)
 - **AWS access:** `aws_access` (optional `profile`, a profile name the owner gave,
   the default setup when left out; optional `task`, one line the person reads.
   Strict session identity only, and the gateway
@@ -4958,6 +5042,34 @@ change card, and the server is written to the template's additions record
   which points at `request_capabilities`. On Codex, the Bot's own chat has
   that tool only while `kirocrew-core` is shared, so its refusal also names
   that row's Share switch on the MCP Servers page.
+- **A card that adds a server to the MCP page grants nothing either.** The
+  `mcp.server` card's add is `POST /api/mcp/custom` with `mount_only: true`,
+  which stamps each entry `x-kirocrew-mount-only`
+  (`mcp_provenance.MOUNT_ONLY_KEY`). The rebuild reads a stamped entry in any
+  scope as mount-only (`mcp_provenance.mount_only_entry_names`, joined to the
+  record's set before `mcp_sources.sync_shared_server_refs`): the server joins `tools`, the bare `@server` grant a page add gets
+  is withheld (and stripped if an earlier rebuild wrote it), and a per-tool grant
+  the user wrote stays. The stamp rides along wherever the entry goes: an edit
+  on the MCP page carries it (`_update_carried`), and the card's `kiro-cli`
+  target copies it into kiro-cli's file, so an unstamped copy there does not
+  hand the grant back. Switching the server off and on again on the MCP page
+  mounts it the same way (`mcp_agent_sync._page_withholds_grant`). A server
+  added on the MCP page itself carries no stamp and keeps its grant. The stamp
+  is bookkeeping, never launch identity: alias dedup
+  (`mcp_aliases._norm_mcp_spec`), the KAS pooled-launch comparison and a
+  crewmate file's transport (`mate_capability_catalog.transport_for_file`)
+  leave it out. When a stamped and an unstamped entry with one launch collapse
+  onto one alias, the alias stays stamped and mount-only: withholding wins.
+  Switching either row off and on reads the stamp on that mount too, so it
+  stays mount-only, and drops a whole-server grant an earlier enable wrote.
+  The switch grants a row only when it stands for exactly one server: no
+  second key of its config files shares the alias, the spec holds no
+  `<alias>-<n>` sibling, and a raw name (`ns/notes`) finds its alias free or
+  holding a copy of a config-file server. Otherwise the server is mounted and
+  granted nothing until the next rebuild
+  (`mcp_page_grant.row_maps_to_one_mount`).
+  Removing the server removes the stamp with it; to approve the whole server, remove it
+  and add it again on the MCP page.
 - **The default agent and the worker get a mount-only card.** Both normally
   take their servers from the MCP page
   (`template_mcp_additions.DEFAULT_TEMPLATES`), whose add also approves every

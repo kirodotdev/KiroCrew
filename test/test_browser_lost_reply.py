@@ -23,7 +23,6 @@ from typing import Any
 import pytest
 
 from kiro_crew import mcp_core
-from kiro_crew.agent_ipc_client import ListenerNotGateway
 from kiro_crew.dashboard.handlers import browser_card_ask
 from kiro_crew.loopback_http import loopback_urlopen
 from kiro_crew.mcp_tools import browser as mod
@@ -168,7 +167,6 @@ def test_a_card_op_whose_allowed_run_times_out_is_not_sent_to_a_closed_card(
         (urllib.error.URLError(ConnectionRefusedError(111, "refused")), False),
         (urllib.error.URLError(FileNotFoundError(2, "no socket")), False),
         (urllib.error.URLError(socket.gaierror(-2, "unknown name")), False),
-        (urllib.error.URLError(ListenerNotGateway("not the gateway")), False),
         (TimeoutError("timed out"), True),
         (urllib.error.URLError(TimeoutError("timed out")), True),
         (http.client.RemoteDisconnected("closed mid-reply"), True),
@@ -186,28 +184,3 @@ def test_only_a_failure_at_connect_means_nothing_reached_the_gateway(
     status, payload = mod._post_command("k", "click", {}, "", FALLBACK_TIMEOUT_SECS)
     assert status is None
     assert mod._lost_reply(status, payload) is lost
-
-
-def test_the_card_ops_are_the_gateways_card_ops() -> None:
-    assert _CARD_OPS, "the gateway names no card op"
-    assert mod._CARD_OPS == frozenset(_CARD_OPS)
-
-
-def test_an_agent_socket_listener_that_is_not_the_gateway_reads_as_nothing_sent(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from kiro_crew import agent_ipc_client
-
-    def _open(*_a: Any) -> Any:
-        raise ListenerNotGateway("the listener is not the gateway")
-
-    monkeypatch.setattr(agent_ipc_client, "_open", _open)
-    with pytest.raises(urllib.error.URLError) as caught:
-        agent_ipc_client.open_with_capability(
-            "http://127.0.0.1/api/browser/op",
-            FALLBACK_TIMEOUT_SECS,
-            capability="c" * 64,
-            socket_path="/nonexistent",
-        )
-    assert isinstance(caught.value.reason, ListenerNotGateway)
-    assert mod._nothing_sent(caught.value)

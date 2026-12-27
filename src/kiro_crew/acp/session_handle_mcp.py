@@ -611,6 +611,7 @@ class KasGovernanceOffError(AcpRuntimeError):
     """
 
     transient = True
+    new_start_reads_again = False
 
 
 def _governance_off_message() -> str:

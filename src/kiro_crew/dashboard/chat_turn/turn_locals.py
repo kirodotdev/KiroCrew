@@ -375,6 +375,8 @@ class _ChatTurn:
     # cards) or reached it while it ran, so the turn does not report as a sub-agent
     # run's agent (``queue_report.turn_reported_agent``).
     _carries_others_words: "bool"
+    # The slot's ``_desktop_run`` that this turn's prompt carries.
+    _desktop_run_told: "tuple[dict[str, Any], ...]"
     _recovery_turn_id: "str"
     _refusal_notices: "list[str]"
     _refusal_notices_settled: "int"
@@ -683,6 +685,7 @@ class _ChatTurn:
         self._refused_segment = None
         self._queued_entries = _queued_entries
         self._carries_others_words = False
+        self._desktop_run_told = ()
         self._router_marker = _router_marker
         self._message_is_typed = _message_is_typed
         self._approval_deferred = False

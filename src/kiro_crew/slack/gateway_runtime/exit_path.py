@@ -438,6 +438,12 @@ async def _stop_services_and_sessions(
         await stop_inboxes(self)
     if wakes := getattr(self, "_wakes", None):
         await wakes.stop()
+    # A no-op while it is off.
+    import sys
+
+    webhook_inbox = sys.modules.get("kiro_crew.dashboard.webhook_inbox")
+    if webhook_inbox is not None:
+        await webhook_inbox.stop_webhook_inbox()
 
     # Stop the pooled MCP gateway broker + its backends. gatewayd is
     # spawned with start_new_session (and no PR_SET_PDEATHSIG), so it and its

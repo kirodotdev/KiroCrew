@@ -306,6 +306,9 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     // Off while a cancel is settling: the id is about to become unknown, and an
     // error answer here must not read as a loopback failure to degrade from.
     enabled: !!session && !settling,
+    // A transport failure stops the poll below; once the link is back it is
+    // fetched again, so a sign-in finished meanwhile still lands.
+    meta: { refetchAfterOutage: true },
     // Poll at the server-requested cadence and STOP on any terminal answer —
     // an authorized/expired login has nothing left to poll, and a transport
     // failure should surface as the problem screen rather than retry forever.

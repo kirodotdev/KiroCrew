@@ -7,7 +7,7 @@ import json
 import os
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -138,14 +138,16 @@ async def test_the_decision_row_names_the_host_owner_who_answered(client, decisi
         _decision(request_id), json={"decision": decision}, headers=AS_OWNER
     )
     assert answered.status == 200
-    client.audit.log_api_access.assert_called_once_with(
+    row = dict(
         caller=OWNER,
         operation="local_auth.decide",
-        outcome="approved" if decision == "approve" else "denied",
         source="local-authorization",
         resources=f"request={request_id}",
-        critical=True,
     )
+    assert client.audit.log_api_access.call_args_list == [
+        call(**row, outcome="requested", critical=True),
+        call(**row, outcome="approved" if decision == "approve" else "denied", critical=False),
+    ]
 
 
 @pytest.mark.asyncio
@@ -475,14 +477,16 @@ async def test_the_owner_revokes_a_grant_and_its_tokens_stop_working(client, clo
     _valid("Deleted", body)
     assert body == {"id": tokens["grant_id"], "object": "grant", "deleted": True}
     assert revoked.headers["X-Request-Id"].startswith("req_")
-    client.audit.log_api_access.assert_called_once_with(
+    row = dict(
         caller=OWNER,
         operation="local_auth.revoke",
-        outcome="revoked",
         source="local-authorization",
         resources=f"grant={tokens['grant_id']}",
-        critical=True,
     )
+    assert client.audit.log_api_access.call_args_list == [
+        call(**row, outcome="requested", critical=True),
+        call(**row, outcome="revoked", critical=False),
+    ]
     assert client.store.verify(tokens["access_token"]) is None
     with pytest.raises(la.AuthError):
         client.store.refresh(ASK["client_id"], tokens["refresh_token"], "", ISSUER)

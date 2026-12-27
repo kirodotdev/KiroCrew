@@ -54,12 +54,11 @@ function createIpcRegistrar({
   // This launch's `initNativeLogging` result; only its cause code reaches the renderer.
   nativeLoggingStatus = null,
   glog,
-  // Close/reopen the Crew Companion overlay around an update install so it does
-  // not float orphaned over the vanished dashboard during the quit handoff.
-  // Optional and no-op by default: an updater path must never depend on the
-  // companion being wired.
-  closeCrewCompanionForUpdate = () => {},
-  reopenCrewCompanionAfterUpdate = () => {},
+  // Close/reopen the windows apps declare around an update install so none floats
+  // orphaned over the vanished dashboard during the quit handoff. Optional and
+  // no-op by default: an updater path must never depend on them being wired.
+  closeAppWindowsForUpdate = () => {},
+  reopenAppWindowsAfterUpdate = () => {},
   // Shared single-use registry of downloads the renderer explicitly announced,
   // consumed by the will-download handler (see download-expectations.js). When
   // absent the download:expect channel is simply not registered.
@@ -525,20 +524,20 @@ function createIpcRegistrar({
         // the intentional shutdown and disarms probing throughout bundle swap.
         // auto-update invokes onInstallDispatched before awaiting stopGateway;
         // keep these as separate callbacks so that ordering remains explicit.
-        // Closing the companion overlay here — before the gateway stops — keeps a
-        // reconcile tick from reopening it in the window where it is still up.
+        // Closing the app windows here — before the gateway stops — keeps a
+        // reconcile tick from reopening one in the window where it is still up.
         onInstallDispatched: () => {
           gateway.onInstallDispatched();
-          closeCrewCompanionForUpdate();
+          closeAppWindowsForUpdate();
         },
         // WHY failure recovery is active: dispatch stopped both the watchdog and
         // gateway. A failed swap does not quit, so nothing else can restore the
         // dashboard; the supervisor clears the flag, respawns, reconnects, and
-        // re-arms liveness in that order. The companion closed at dispatch is
-        // reopened to match — its loop self-heals once the restored gateway answers.
+        // re-arms liveness in that order. The app windows closed at dispatch reopen
+        // to match — the host's loop self-heals once the restored gateway answers.
         onInstallFailed: () => {
           gateway.onInstallFailed();
-          reopenCrewCompanionAfterUpdate();
+          reopenAppWindowsAfterUpdate();
         },
         onUpdateState: broadcastUpdateState,
         isOsSessionEnding,

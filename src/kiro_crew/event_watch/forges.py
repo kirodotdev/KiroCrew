@@ -70,6 +70,8 @@ class _Cursor:
     newest: dict[str, str] = field(default_factory=dict)
     #: Every open request has a version here, so an open one without was closed before.
     complete: bool = False
+    #: Set by a first poll that found more open requests than it reads. Not stored.
+    partial: bool = False
 
     @classmethod
     def load(cls, raw: str) -> _Cursor:
@@ -327,7 +329,7 @@ class _Forge:
         if first:
             # The forge's own clock when it gave one: this machine's may be ahead of it.
             position.start = newest or started
-        return PollResult(tuple(items), position.dump())
+        return PollResult(tuple(items), position.dump(), position.partial)
 
     def _read(
         self, params: dict[str, str], position: _Cursor, first: bool
@@ -411,7 +413,7 @@ class GitHubSource(_Forge):
             if first:
                 # The versions of the open ones, so the first push to an old one is seen.
                 open_ones, more = _pages(pulls_in("open", 100), 100, by="", since=_BEGINNING)
-                position.complete = not more
+                position.complete, position.partial = not more, more
                 listed = {row["number"] for row in pulls}
                 pulls = [*(r for r in open_ones if r["number"] not in listed), *pulls]
         else:
@@ -622,7 +624,7 @@ class GitLabSource(_Forge):
                         lambda page: _glab_api(host, f"{query}&state=opened&per_page=100{page}"),
                         100, by="", since=_BEGINNING,
                     )  # fmt: skip
-                    position.complete = not more
+                    position.complete, position.partial = not more, more
                     listed = {row["iid"] for row in merges}
                     merges = [*(r for r in open_ones if r["iid"] not in listed), *merges]
             stamps += [_stamp(row.get("updated_at")) for row in merges]

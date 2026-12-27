@@ -34,10 +34,10 @@ const HOST_FILES = [
 ];
 
 /** App-owned directories under website/electron/. Shrink only. */
-const APP_SHELL_DIRS = ["crew-companion", "mochi"];
+const APP_SHELL_DIRS = ["mochi"];
 
 /** main.js's requires of app-owned shell code. Shrink only. */
-const APP_SHELL_REQUIRES = ["./crew-companion/index", "./mochi-session-token", "./mochi/index"];
+const APP_SHELL_REQUIRES = ["./mochi/index"];
 
 /**
  * Every built-in app name: the packages the wheel still ships, and every app its

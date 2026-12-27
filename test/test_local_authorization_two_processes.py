@@ -273,35 +273,42 @@ def source(tmp_path, app_home, _floor_monkeypatch):
 def test_an_update_another_process_finishes_while_a_start_judges_the_app_keeps_its_grant(
     tmp_path, source, monkeypatch
 ):
-    """The start lists the Apps while the App's files are moved aside, so it misses the App;
-    the update then ends before the start looks for the update's marker."""
+    """The start begins while the App's files are moved aside, so the App is not listed. The
+    update ends while the start waits for the App's record lock, and the start then judges
+    the App as the update left it."""
     assert manager.install_app(source("1.0.0", "responses:write")).ok
     assert manager.enable_app("crew-app").ok
     store = la.gateway_local_authorization()
     token = installed.access_token(store, "crew-app", "http://127.0.0.1")["access_token"]
-    list_apps, in_progress = manager.list_apps, manager._update_in_progress
-    listed, said = [], []
+    with_grant, judge = installed.apps_with_grant, crew_api_grant._reconcile_app
+    file_lock, listed, judged = platform_compat.file_lock, [], []
     with _process(tmp_path, UPDATES, str(source("1.1.0", "responses:write"))) as other:
         assert other.stdout.readline() == "moved out\n"
 
-        def finish() -> None:
-            if not said:
-                said.append(other.communicate("go\n", timeout=FALLBACK_TIMEOUT_SECS)[0])
+        def names(store):
+            listed.append((manager.list_apps(), with_grant(store)))
+            start.setattr(platform_compat, "file_lock", lets_the_update_end)
+            return listed[0][1]
 
-        def marker(name: str) -> bool:
-            finish()
-            return in_progress(name)
+        def lets_the_update_end(*args, **kwargs):
+            start.setattr(platform_compat, "file_lock", file_lock)
+            other.stdin.write("go\n")
+            other.stdin.flush()
+            return file_lock(*args, **kwargs)
 
-        def lists():
-            listed.append(list_apps())
-            start.setattr(manager, "_update_in_progress", marker)
-            return listed[0]
+        def judges(name: str) -> None:
+            judged.append((name, manager._update_in_progress(name)))
+            judge(name)
 
         with monkeypatch.context() as start:
-            start.setattr(manager, "list_apps", lists)
+            start.setattr(installed, "apps_with_grant", names)
+            start.setattr(crew_api_grant, "_reconcile_app", judges)
+            # The update ends in its own time, also on a slow machine.
+            start.setattr(la, "RECORD_LOCK_SECS", FALLBACK_TIMEOUT_SECS)
             asyncio.run(crew_api_grant.reconcile_after_listen())
-        finish()
-    assert (listed, said, other.returncode) == ([[]], ["updated\n"], 0)
+        said, _ = other.communicate(timeout=FALLBACK_TIMEOUT_SECS)
+    assert (listed, said, other.returncode) == ([([], ["crew-app"])], "updated\n", 0)
+    assert judged == [("crew-app", False)]
     (grant,) = store.grants()
     assert (grant["status"], grant["scopes"]) == (la.ACTIVE, ["responses:write"])
     assert store.verify(token).paused is False

@@ -619,6 +619,16 @@ async def stop_slot_turn(
         # when it was pressed, and a later send stays queued for the next turn.
         discarded = list(slot._queue)
         slot._queue.clear()
+        # The webhook messages that wait on disk for this chat go with it: none that came
+        # in by now is delivered from here on, and the cutoff is written once the turn is
+        # stopped (``channel_servers.webhook_inbox``; a no-op while it is off).
+        from datetime import datetime as _clock
+        from sys import modules as _loaded
+
+        _webhook_inbox = _loaded.get("kiro_crew.dashboard.webhook_inbox")
+        _webhook_cutoff = _clock.now().timestamp()
+        if _webhook_inbox is not None:
+            _webhook_inbox.note_hard_stop(slot.key, _webhook_cutoff)
         # A drop reported while the settle below suspends must find no take-back,
         # or Queue instead would queue text this kill already discarded.
         from kiro_crew.dashboard import steer_retract
@@ -762,6 +772,15 @@ async def stop_slot_turn(
             # the backend actually performed (always a hard kill here).
             metadata={"slot": name, "via": source, "force": force, "escalated": True},
         )
+        if _webhook_inbox is not None and not await _webhook_inbox.on_hard_stop(
+            slot.key, _webhook_cutoff
+        ):
+            return {
+                "ok": True,
+                "warning": "the turn stopped, but its waiting webhook messages could not be "
+                "cleared: they may run after a restart",
+                "code": "webhook_messages_not_cleared",
+            }
         return {"ok": True}
 
     # A turn another path runs on this slot's linked session (the Slack thread a

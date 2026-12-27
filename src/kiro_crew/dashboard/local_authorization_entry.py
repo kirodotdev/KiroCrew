@@ -32,12 +32,12 @@ import re
 import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass
-from functools import partial
 from types import MappingProxyType
 from typing import Any, Final
 
 from kiro_crew.dashboard import crew_api_owner_remote as owner_remote
 from kiro_crew.dashboard import local_authorization as la
+from kiro_crew.dashboard.local_authorization_audit import Change, write_audited
 from kiro_crew.sel import sel
 
 #: How long a grant lasts when the owner does not say, and the longest it may last.
@@ -154,32 +154,6 @@ def _checked_remote(terms: EntryTerms) -> None:
         raise TermsRefused(f"expires_in_days must be 1 to {REMOTE_MAX_DAYS}")
 
 
-def _write_audited(
-    store: la.LocalAuthorization,
-    serialized: str,
-    *,
-    caller: str,
-    operation: str,
-    done: str,
-    resources: str,
-) -> None:
-    """Write the record between two audit rows.
-
-    ``requested`` comes first and must be stored, or nothing is written. *done* follows
-    only a write that succeeded, so the log never reports a change that did not happen."""
-    row = partial(
-        sel().log_api_access,
-        caller=caller,
-        operation=operation,
-        source="local-authorization",
-        resources=resources,
-    )
-    row(outcome="requested", critical=True)
-    store._write(serialized)
-    # Not critical: the change is made, and a lost row must not withhold the new secret.
-    row(outcome=done)
-
-
 def create(
     store: la.LocalAuthorization, terms: EntryTerms, *, caller: str
 ) -> tuple[dict[str, Any], str, str]:
@@ -225,13 +199,13 @@ def create(
         grant.update(created_at=now, expires_at=expires_at, refresh_expires_at=expires_at)
         state = store._load()
         state["grants"][grant_id] = grant
-        _write_audited(
+        resources = f"grant={grant_id} client_id={client_id} kind={terms.kind}"
+        write_audited(
             store,
             store._encode(state, now),
+            [Change("local_auth.entry.create", "created", resources)],
             caller=caller,
-            operation="local_auth.entry.create",
-            done="created",
-            resources=f"grant={grant_id} client_id={client_id} kind={terms.kind}",
+            log=sel().log_api_access,
         )
     events = store._instance_events
     if events is not None and la._lists_chats(grant):
@@ -263,13 +237,13 @@ def renew(
         grant["secret_sha256"] = la._digest(secret)
         grant["expires_at"] = grant["refresh_expires_at"] = now + days * _DAY_SECS
         grant[la.RENEWALS] = grant.get(la.RENEWALS, 0) + 1
-        _write_audited(
+        resources = f"grant={grant_id} client_id={grant['client_id']} days={days}"
+        write_audited(
             store,
             store._encode(state, now),
+            [Change("local_auth.entry.renew", "renewed", resources)],
             caller=caller,
-            operation="local_auth.entry.renew",
-            done="renewed",
-            resources=f"grant={grant_id} client_id={grant['client_id']} days={days}",
+            log=sel().log_api_access,
         )
     return la._grant_view(grant_id, grant), str(grant["client_id"]), secret
 
