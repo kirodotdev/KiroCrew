@@ -13,11 +13,11 @@ matches the redacted text shown in results and nothing else is kept.
 
 When a cache is built. Only after a chat is searched, never for a chat nobody
 searched: most chats (worker sessions) are never searched, and indexing them all
-would cost disk and CPU for nothing. The first search of a chat in this process
-(:meth:`ChatSearchCache.holds` is False, whether a file is on disk or not) is
-answered by the paged scan, and only then does the caller start the update in a
-worker thread; later searches read the cache. Updates run one at a time across
-the process (``_BUILD_LOCK``), reading ``BUILD_PAGE_ROWS`` rows per page; each page
+would cost disk and CPU for nothing. The first search of a chat with no cache on disk
+is answered by the paged scan, and only then does the caller start the update in a
+worker thread; later searches read the cache. The first search in a new process
+of a chat whose cache is on disk checks that cache first, for a bounded time. Updates
+run one at a time across the process (``_BUILD_LOCK``), reading ``BUILD_PAGE_ROWS`` rows per page; each page
 is committed with the count of rows it covers, so a build a write interrupts keeps
 what it read.
 
@@ -29,7 +29,11 @@ the rows it already holds against the transcript by content, not by inode: the
 dashboard's save replaces the file on every turn, so an inode or mtime test would
 rebuild every chat after every turn. Row 0, the last ``VERIFY_ROWS`` rows it
 covers and every row the chat may still edit in place (:func:`editable`) are
-compared by digest. A changed row 0, a changed oldest row of that window, a
+compared by digest. The older rows are compared by their bytes, once a
+process: a cache stores a digest of each transcript file up to the rows checked one by
+one (:class:`Span`), and the first update in a new process rebuilds a cache whose digest
+differs. That is what lets a new process use the cache it finds on disk
+(:meth:`ChatSearchCache.vouched`). Later updates hash only the bytes added since. A changed row 0, a changed oldest row of that window, a
 different chain of files, fewer rows than before (a
 rewind or a compaction), another format version or other redaction rules
 (``history_index.loaded_rules_marker``) rebuild the cache; a changed row inside the
@@ -88,6 +92,7 @@ from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from kiro_crew import message_search_rows
 from kiro_crew._sqlite_compat import fts5_available, sqlite3
 from kiro_crew.history_files import _safe_key
 from kiro_crew.history_index import loaded_rules_marker
@@ -129,11 +134,15 @@ OPEN_MAX = 8
 #: rows stored under 5 without them are rebuilt.
 #: 7: an attached picture's path keeps its ``#`` and ``?`` (``local_path``), so
 #: hits stored under 6 with the cut path are rebuilt.
-FORMAT_VERSION = 7
+#: 8: the state holds the digests of the rows older than the window (``spans``), which
+#: a file stored under 7 has none of.
+FORMAT_VERSION = 8
 #: The steer states a row can still leave for ``superseded`` (``chat_delivery``).
 _OPEN_STEER_STATES = frozenset({"written", "requeued"})
 #: Watched rows at most this far apart are read in one page.
 _WATCH_SPAN_ROWS = 64
+#: Bytes read at a time while a transcript file is hashed.
+_SPAN_BLOCK_BYTES = 1024 * 1024
 
 #: The ``rows`` columns, in the order ``entry_of`` returns them. ``body`` is the
 #: case-folded text a query matches (what ``rows_fts`` indexes); ``msg`` is 0 for a
@@ -189,6 +198,120 @@ def row_digest(msg: Any) -> str:
     return hashlib.blake2b(raw.encode("utf-8", "surrogatepass"), digest_size=12).hexdigest()
 
 
+class Span(NamedTuple):
+    """What one transcript file held older than the window, and its archive segments."""
+
+    #: The file's rotation generation: a rotation moves rows out of it, so the bytes
+    #: before and after one cannot be compared.
+    generation: int
+    #: Bytes from :func:`rows_start` on.
+    length: int
+    digest: str
+    #: Digest of the name, size, times and inode of each archive segment of the file.
+    archive: str
+
+
+def _archive_digest(path: Path) -> str:
+    """:attr:`Span.archive` of the transcript at *path* now."""
+    from kiro_crew.history_archive_text import rotated_segment_paths
+
+    held = []
+    for segment in rotated_segment_paths(path.parent, path.stem):
+        st = segment.stat()
+        held.append((segment.name, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino))
+    return hashlib.blake2b(repr(held).encode("utf-8", "surrogatepass"), digest_size=16).hexdigest()
+
+
+def _window_start(handle: Any, first: int) -> int:
+    """Where the newest ``VERIFY_ROWS`` lines of the open file start, at least *first*.
+
+    A row is one line, so at most the rows of the window lie past it."""
+    at = handle.seek(0, os.SEEK_END)
+    lines = 0
+    if at > first:
+        handle.seek(at - 1)
+        # A last line cut before its newline is a line of the window too.
+        lines = int(handle.read(1) != b"\n")
+    while at > first:
+        size = min(_SPAN_BLOCK_BYTES, at - first)
+        at -= size
+        handle.seek(at)
+        block = handle.read(size)
+        found = len(block)
+        while (found := block.rfind(b"\n", 0, found)) >= 0:
+            lines += 1
+            # The newest newline ends the last line, so one more starts the window.
+            if lines > VERIFY_ROWS:
+                return at + found + 1
+    return first
+
+
+def rows_start(handle: Any) -> int | None:
+    """Where the rows of the open transcript start: past the chat's metadata line, which
+    each save rewrites, or 0 in a file without one. None without a complete first line."""
+    from kiro_crew.history_page_index import head_length
+
+    first = head_length(handle)
+    if first is None:
+        return None
+    handle.seek(0)
+    try:
+        head = json.loads(handle.read(first))
+    except ValueError:
+        return 0
+    return first if isinstance(head, dict) and head.get("_type") == "metadata" else 0
+
+
+class HashedSpan(NamedTuple):
+    """A span this process hashed, and the hash to go on from."""
+
+    span: Span
+    digest: Any
+
+
+def read_span(
+    path: Path, generation: int, old: Span | None, held: Any = None, *, last: bool
+) -> tuple[HashedSpan | None, bool]:
+    """``(hashed, same)``: *path*'s span now, and whether the file still starts with *old*'s
+    bytes and has its archive (False without *old*). Only the *last* file of a chain ends
+    in the window, so an earlier one is hashed to its end. None when the file has no
+    complete first line.
+
+    *held* is the hash of *old*'s bytes, from this process: only the bytes after them are
+    read, and *old*'s are taken as unchanged. Without it the file is read once, whole.
+    The hash runs outside the interpreter lock."""
+    archive = _archive_digest(path)
+    with open(path, "rb") as handle:
+        first = rows_start(handle)
+        if first is None:
+            return None, False
+        size = os.fstat(handle.fileno()).st_size - first
+        length = _window_start(handle, first) - first if last else size
+        digest = hashlib.blake2b(digest_size=16)
+        at = 0
+        same = False
+        if held is not None and old is not None and old.length <= length:
+            digest = held.copy()
+            at = old.length
+        handle.seek(first + at)
+        kept = digest
+        for end in sorted({length, old.length if old is not None else 0}):
+            while at < end:
+                block = handle.read(min(_SPAN_BLOCK_BYTES, end - at))
+                if not block:
+                    break
+                digest.update(block)
+                at += len(block)
+            if end == length:
+                if at != length:
+                    return None, False
+                kept = digest.copy()
+            if old is not None and end == old.length:
+                same = at == end and digest.hexdigest() == old.digest
+    span = Span(generation, length, kept.hexdigest(), archive)
+    return HashedSpan(span, kept), same and old is not None and old.archive == archive
+
+
 class _State(NamedTuple):
     key: str
     chain: list[str]
@@ -197,6 +320,9 @@ class _State(NamedTuple):
     tail: dict[int, str]
     #: ``{index: digest}`` of the rows the chat may still edit in place.
     watch: dict[int, str]
+    #: One per file of ``chain``: every cached row older than the window is in them as
+    #: it was read. None when that is not known: the next update rebuilds.
+    spans: list[Span] | None = None
 
 
 def editable(msg: Any) -> bool:
@@ -207,7 +333,8 @@ def editable(msg: Any) -> bool:
     and marking a requeued steer superseded once its successor lands
     (``superseded_steer``). Every other in-place edit is to the turn being
     written, which the verify window covers.
-    shortcut: a new kind of in-place edit to old rows must be named here.
+    shortcut: a new kind of in-place edit to old rows must be named here, or only
+    the next process sees it (:class:`Span`).
     """
     if not isinstance(msg, dict):
         return False
@@ -309,6 +436,10 @@ def _init_schema(conn: Any) -> None:
         conn.execute(f"PRAGMA user_version={FORMAT_VERSION}")
 
 
+def _spans_of(raw: Any) -> list[Span] | None:
+    return None if raw is None else [Span(int(g), int(n), str(d), str(a)) for g, n, d, a in raw]
+
+
 def _read_state(conn: Any) -> _State | None:
     meta = dict(conn.execute("SELECT name, value FROM meta").fetchall())
     if "total" not in meta:
@@ -321,6 +452,7 @@ def _read_state(conn: Any) -> _State | None:
             meta["head"],
             {int(i): str(d) for i, d in json.loads(meta["tail"])},
             {int(i): str(d) for i, d in json.loads(meta["watch"])},
+            _spans_of(json.loads(meta.get("spans", "null"))),
         )
     except (KeyError, TypeError, ValueError):
         return None
@@ -351,6 +483,7 @@ def _write_state(conn: Any, state: _State) -> None:
             ("head", state.head),
             ("tail", json.dumps(sorted(state.tail.items()))),
             ("watch", json.dumps(sorted(state.watch.items()))),
+            ("spans", json.dumps(state.spans)),
         ],
     )
 
@@ -416,6 +549,10 @@ class ChatSearchCache:
         #: Per key, ``(revision, gen, rules, chain stems)`` the cache was last
         #: brought to. Only a key held here is read (:meth:`reading`).
         self._current: dict[str, tuple] = {}
+        #: Keys whose cache is being built from nothing now.
+        self._building: set[str] = set()
+        #: Per key, ``(revision, spans)`` this process hashed last (:meth:`_read_spans`).
+        self._hashed: dict[str, tuple[Any, list[HashedSpan]]] = {}
         #: Stems moved to the trash (``drop(..., trashed=True)``), until
         #: :meth:`untrash`: no build starts on a chain that reads one, since the
         #: move drops the cache before it moves the transcript out. In memory only:
@@ -489,6 +626,25 @@ class ChatSearchCache:
         with self._lock:
             held = self._current.get(key)
             return held is not None and held[1] == self._gen.get(stem, 0)
+
+    def vouched(self, key: str) -> bool:
+        """Whether *key*'s cache file, left by an earlier process, can be checked against
+        every row it holds, so an update either proves it or rebuilds it. False while
+        this process builds it from nothing: a search does not wait for that. Blocking IO."""
+        stem = _safe_key(key)
+        if not self.path(key).exists():
+            return False
+        with self._lock:
+            gen = self._gen.get(stem, 0)
+        try:
+            with self._use(key, gen) as conn:
+                state = _read_state(conn)
+        except (CacheDropped, OSError, sqlite3.Error):
+            return False
+        with self._lock:
+            if key in self._building:
+                return False
+        return state is not None and state.total > 0 and state.spans is not None
 
     def touch(self, key: str) -> None:
         """Mark *key*'s cache as searched now, at most once a ``TOUCH_EVERY_SECS``."""
@@ -565,14 +721,18 @@ class ChatSearchCache:
             in_flight = getattr(log, "delete_in_flight", None)
             if trashed or (in_flight is not None and any(in_flight(k) for k in keys)):
                 raise CacheDropped(key)
-            for attempt in range(1, UPDATE_ATTEMPTS + 1):
-                try:
-                    revision, total = self._update_once(log, key, gen, gens, entry_of, pause)
-                    break
-                except TranscriptRevisionChanged:
-                    if attempt == UPDATE_ATTEMPTS:
-                        raise
-                    logger.debug("search cache: %s moved while it was read; again", key)
+            try:
+                for attempt in range(1, UPDATE_ATTEMPTS + 1):
+                    try:
+                        revision, total = self._update_once(log, key, gen, gens, entry_of, pause)
+                        break
+                    except TranscriptRevisionChanged:
+                        if attempt == UPDATE_ATTEMPTS:
+                            raise
+                        logger.debug("search cache: %s moved while it was read; again", key)
+            finally:
+                with self._lock:
+                    self._building.discard(key)
             chain = {stem, *(_safe_key(item[0]) for item in revision)}
             with self._lock:
                 if self._gen.get(stem, 0) != gen:
@@ -607,15 +767,36 @@ class ChatSearchCache:
             state = _read_state(conn)
         if state is not None and (state.key != key or state.chain != chain or total < state.total):
             state = None
+        hashed, same = self._read_spans(log, key, revision, state)
+        if log.read_messages_chained_page(key, limit=0).revision != revision:
+            raise TranscriptRevisionChanged(key)
+        spans = None if hashed is None else [h.span for h in hashed]
+        # Rows that were not checked against the files are built again, also when a
+        # file has no span (``same`` is then False).
+        if not same:
+            state = None
+        with self._lock:
+            if spans is None or hashed is None:
+                self._hashed.pop(key, None)
+            else:
+                self._hashed[key] = (revision, hashed)
         if state is not None and state.total:
             state = self._verify(log, key, gen, gens, state, revision, entry_of)
+        if state is not None and state.spans != spans:
+            # The rows read below are of this revision, so the spans hold for them too.
+            state = state._replace(spans=spans)
+            with self._use(key, gen) as conn, conn:
+                conn.execute("BEGIN IMMEDIATE")
+                _write_state(conn, state)
+            self._after_commit(key, gens, state.chain)
         if state is None:
             # The reset empties the table in place: no earlier snapshot may read it.
             stem = _safe_key(key)
             with self._lock:
+                self._building.add(key)
                 for k in [k for k in self._current if _safe_key(k) == stem]:
                     del self._current[k]
-            state = _State(key, chain, 0, "", {}, {})
+            state = _State(key, chain, 0, "", {}, {}, spans)
             with self._use(key, gen) as conn, conn:
                 conn.execute("BEGIN IMMEDIATE")
                 conn.execute("INSERT INTO rows_fts(rows_fts) VALUES ('delete-all')")
@@ -631,6 +812,41 @@ class ChatSearchCache:
             )
             state = self._append(key, gen, gens, state, page.next_before, page.messages, entry_of)
         return revision, total
+
+    def _read_spans(
+        self, log: Any, key: str, revision: Any, state: _State | None
+    ) -> tuple[list[HashedSpan] | None, bool]:
+        """``(hashed, same)`` of the chain's files at *revision*: *same* is whether they
+        are known to hold the bytes *state*'s spans were read from, which a file rotated
+        since is not. None when a file has no span.
+
+        Spans this process hashed itself are gone on from: a turn then costs the bytes it
+        added, not the file. An earlier file of the chain is gone on from only while it
+        is the same file."""
+        old = state.spans if state is not None else None
+        with self._lock:
+            was_revision, held = self._hashed.get(key, ((), []))
+        if old is None or [h.span for h in held] != old:
+            held = []
+        out: list[HashedSpan] = []
+        same = old is not None
+        for at, item in enumerate(revision):
+            name, last = item[0], at == len(revision) - 1
+            generation = log.rotation_generation(name)
+            was = old[at] if old is not None and at < len(old) else None
+            if was is not None and was.generation != generation:
+                was, same = None, False
+            digest = held[at].digest if held and (last or was_revision[at] == item) else None
+            try:
+                hashed, holds = read_span(log._path(name), generation, was, digest, last=last)
+            except FileNotFoundError:
+                return None, False
+            if hashed is None:
+                return None, False
+            if was is not None and not holds:
+                same = False
+            out.append(hashed)
+        return out, same
 
     def _after_commit(self, key: str, gens: dict[str, int], chain: Iterable[str]) -> None:
         """The step after every commit of a build or update. A stem of *key*'s chain
@@ -757,6 +973,7 @@ class ChatSearchCache:
             self._touched.pop(stem, None)
             for key in [k for k in self._current if _safe_key(k) == stem]:
                 del self._current[key]
+                self._hashed.pop(key, None)
         if handle is not None:
             with handle.lock:
                 handle.close()
@@ -806,6 +1023,12 @@ class ChatSearchCache:
         stems = {_safe_key(name) for name in names}
         with self._lock:
             self._trashed -= stems
+
+    def trashed(self, names: Iterable[str]) -> bool:
+        """Whether one of *names* is moving to the trash or in it. No IO."""
+        stems = {_safe_key(name) for name in names}
+        with self._lock:
+            return not self._trashed.isdisjoint(stems)
 
     def _holders(self, stems: set[str]) -> set[str] | None:
         """The other cache files whose stored chain names a transcript in *stems*;
@@ -902,6 +1125,7 @@ class ChatSearchCache:
             handles = list(self._open.values())
             self._open.clear()
             self._current.clear()
+            self._hashed.clear()
         for handle in handles:
             with handle.lock:
                 handle.close()
@@ -927,8 +1151,12 @@ def store_for(sessions_dir: Path) -> ChatSearchCache:
 
 
 def drop(sessions_dir: Path, names: Iterable[str], *, trashed: bool = False) -> bool:
-    """Remove the search caches of *names* under *sessions_dir*; see :meth:`ChatSearchCache.drop`."""
-    return store_for(sessions_dir).drop(names, trashed=trashed)
+    """Remove the search caches of *names* under *sessions_dir*; see :meth:`ChatSearchCache.drop`.
+    The rows a message search keeps of them in memory go too."""
+    names = list(names)
+    ok = store_for(sessions_dir).drop(names, trashed=trashed)
+    message_search_rows.forget(sessions_dir, names)
+    return ok
 
 
 def untrash(sessions_dir: Path, names: Iterable[str]) -> None:

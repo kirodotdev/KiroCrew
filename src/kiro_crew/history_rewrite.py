@@ -965,6 +965,9 @@ class HistoryRewriteCoordinator:
         _report_kept(key, "compacting", kept_copy)
         _history_facade()._restore_mtime(path, prev_mtime)
         self._log._invalidate_cache(key)
+        from kiro_crew import message_search_rows
+
+        message_search_rows.forget(self._log._dir, [key])
 
     def _waits_for_expiry(self, path: Path, drop_limit: int) -> bool:
         """Whether the segment the last save of *path* waited for still holds other rows.

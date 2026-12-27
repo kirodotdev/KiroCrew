@@ -107,7 +107,8 @@ def _reset_chat_search_cache_stores():
     emptied by ``reset_stores``) with its open
     SQLite connections and the transcript revision each chat was last brought to,
     and ``chat_history_cached`` keeps the builds in flight. A store one test left
-    would hold a connection into that test's removed ``tmp_path``.
+    would hold a connection into that test's removed ``tmp_path``. The rows
+    ``message_search_rows`` keeps of large chats are forgotten too.
     """
 
     def clear():
@@ -121,6 +122,9 @@ def _reset_chat_search_cache_stores():
             if executor is not None:
                 # A build a test left running finishes before the next test.
                 executor.shutdown(wait=True)
+        kept = sys.modules.get("kiro_crew.message_search_rows")
+        if kept is not None:
+            kept.clear()
 
     clear()
     try:

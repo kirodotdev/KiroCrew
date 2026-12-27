@@ -820,6 +820,14 @@ def _save_slot_to_history(
                 _display_verdicts.take_pending()
                 drop_archives()
                 raise
+            from kiro_crew import message_search_rows
+
+            # Before the steps below, which can raise: the file is written, so rows a
+            # rewrite took out, or a chat it made private or closed, leave the search's
+            # memory whatever becomes of the rest of this save.
+            message_search_rows.written(state.conversation_log, history_key)
+            if rewrite:
+                message_search_rows.forget(state.conversation_log._dir, [history_key])
             # The rows just written are judged for display once, now, on the
             # verdict worker (display_verdicts); a cheap hand-off, not the work.
             # The write has committed, so a failed hand-off (a worker thread that

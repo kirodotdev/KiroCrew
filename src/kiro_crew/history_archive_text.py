@@ -1378,6 +1378,7 @@ def remove_expired_segments(
     shortcut: a long-lived second process keeps its own warm fold memo of a
     purged chat until its next write to that chat.
     """
+    from kiro_crew import message_search_rows
     from kiro_crew.history import ConversationLog, HistoryLockTimeout
 
     removed = 0
@@ -1416,6 +1417,7 @@ def remove_expired_segments(
                         verdicts = {p: judged[p][1] for p in due}
                         removed += _unlink_all(_note_verdicts(sessions_dir, stem, verdicts))
                     log._invalidate_cache(stem)
+                    message_search_rows.forget(sessions_dir, [stem])
             except HistoryLockTimeout:
                 _LOGGER.info("Expired archive of %s kept until the next sweep: chat busy", stem)
             except OSError:

@@ -329,6 +329,11 @@ class _LRUCache(Generic[_V]):
             self._weights.clear()
             self._total_weight = 0
 
+    def items(self) -> list[tuple[str, _V]]:
+        """The resident entries now, unread ones staying as old as they were."""
+        with self._lock:
+            return list(self._data.items())
+
     def total_weight(self) -> int:
         """Summed weight of the resident entries (0 without a weight bound)."""
         with self._lock:
@@ -736,6 +741,10 @@ class HistoryCacheCoordinator:
             self._log._folded_cache.pop(ident, None)
             self._log._snippet_cache.pop(ident, None)
             self._log._recent_cache.pop_prefix(f"{ident}\x00")
+        # Call-time import: that module imports this one.
+        from kiro_crew import message_search_rows
+
+        message_search_rows.written(self._log, key)
         # The tab-id rebuild samples this counter before a metadata read. One
         # bump per invalidation prevents a late store from resurrecting a stale
         # id after the identity-wide pops above.

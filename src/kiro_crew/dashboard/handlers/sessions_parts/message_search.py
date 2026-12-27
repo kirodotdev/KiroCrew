@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Iterable, Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
@@ -17,6 +18,7 @@ from typing import Any, NamedTuple
 from aiohttp import web
 
 from kiro_crew import history_search
+from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.handlers._shared import guard_owner_surface_routes
 from kiro_crew.dashboard.handlers.sessions_parts.app_scope import _audit_app_allow
 from kiro_crew.dashboard.handlers.sessions_parts.history_reads import (
@@ -32,6 +34,7 @@ from kiro_crew.history import (
     transcript_stem,
 )
 from kiro_crew.history_search import search_candidate_cap, search_coverage
+from kiro_crew.message_search_rows import IndexedRows, SearchedRows
 from kiro_crew.search_shown_text import installed_text, rules_added, shown_text
 from kiro_crew.security import redact
 from kiro_crew.validation import sanitize_string
@@ -143,6 +146,7 @@ def message_hits(
     roles: frozenset[str],
     since: float | None = None,
     max_hits: int = MAX_HITS_PER_SESSION,
+    indexes: Sequence[int] | None = None,
 ) -> tuple[list[dict], int]:
     """``(hits, hit_count)`` for the messages of one transcript that match *query*.
 
@@ -150,15 +154,18 @@ def message_hits(
     shows it, passes the session search's own gate on its own
     (``needles_match_text``: every required term, the adjacency floor, no
     excluded term), its role is in *roles*, and, with *since*, its ``ts`` is not
-    older. ``index`` is the message's position in *messages*, which callers
-    pass as the paging corpus (``read_messages_chained_full``). Hits are in
-    transcript order; only the first *max_hits* carry an excerpt, all are counted.
+    older. ``index`` is the message's position in the paging corpus
+    (``read_messages_chained_full``): *indexes* names it for each of *messages*,
+    which without *indexes* are that corpus. Hits are in transcript order; only the
+    first *max_hits* carry an excerpt, all are counted. BLOCKING: it sleeps between
+    messages, so call it off the loop.
     """
     hits: list[dict] = []
     count = 0
     if not query.needles:
         return hits, count
-    for index, msg in enumerate(messages):
+    rested = time.monotonic()
+    for index, msg in enumerate(messages) if indexes is None else zip(indexes, messages):
         if not isinstance(msg, dict) or msg.get("role") not in roles:
             continue
         content = msg.get("content")
@@ -172,6 +179,11 @@ def message_hits(
         # excerpt's edge loses the shape the redactor recognizes. Memoized, so a
         # message read again is not redacted again.
         text = shown_text(content)
+        # The first search redacts thousands of messages in a row, and pure Python work
+        # on this thread keeps the event loop waiting for its turn at every step.
+        if time.monotonic() - rested > 0.01:
+            time.sleep(0.0005)
+            rested = time.monotonic()
         if not history_search.needles_match_text(
             query.needles, history_search.fold_text(text), query.adjacency_floor
         ):
@@ -197,9 +209,14 @@ def message_hits(
 
 
 def _read_chain(
-    log: ConversationLog, key: str, chain: list[str], keys: _AppOwnedKeys | None
-) -> list[dict] | None:
-    """*key*'s paging corpus, or None when it cannot be read for this caller.
+    log: ConversationLog,
+    key: str,
+    chain: list[str],
+    keys: _AppOwnedKeys | None,
+    reads: SearchedRows,
+) -> IndexedRows | None:
+    """The rows of *key*'s paging corpus a message can be found in, or None when it
+    cannot be read for this caller.
 
     An app reads a chain only when it owns every transcript in it. That verdict and
     the read run under one hold of the chain's transcript locks, as
@@ -208,14 +225,14 @@ def _read_chain(
     """
     try:
         if keys is None:
-            return log.read_messages_chained_full(key)
+            return reads.read(key, chain)
         if any(k not in keys for k in chain):
             return None
         stems = [stem for k in chain for stem in transcript_lock_stems(k)]
         with log.locked_stems(stems):
             if (log.chained_keys(key) or [key]) != chain or any(k not in keys for k in chain):
                 return None
-            return log.read_messages_chained_full(key)
+            return reads.read(key, chain)
     except (OSError, HistoryLockTimeout):
         return None
     except UnicodeDecodeError:
@@ -232,11 +249,13 @@ def _search(
     since: float | None,
     roles: frozenset[str],
     limit: int,
+    state: DashboardState | None = None,
 ) -> tuple[list[dict], object, list[str]]:
     """Ranked, filtered sessions with their hits, and the Bots of every ranked chat.
 
     The Bot list comes from the whole ranked window, not the listed rows, so a Bot
     whose chats rank below the first ``limit`` can still be chosen as a filter.
+    *state* names the open private chats, whose rows are not kept in memory.
     Blocking file IO; off the loop.
     """
     keys = _AppOwnedKeys(log, request_app) if request_app else None
@@ -258,6 +277,7 @@ def _search(
     # stems because ranked rows carry the stem (`dashboard_chat-x`) while the tab
     # index spells the same transcript `dashboard:chat-x`.
     listed: set[str] = set()
+    reads = SearchedRows(log, lambda: _private_chats(state))
     for row in ranked:
         if len(out) >= limit:
             break
@@ -270,11 +290,11 @@ def _search(
             chain = log.chained_keys(key) or [key]
         except OSError:
             continue
-        messages = _read_chain(log, key, chain, keys)
-        if messages is None:
+        found = _read_chain(log, key, chain, keys, reads)
+        if found is None:
             continue
         listed.update(transcript_stem(k) for k in chain)
-        hits, count = message_hits(messages, query, roles, since)
+        hits, count = message_hits(found.rows, query, roles, since, indexes=found.indexes)
         if not hits:
             continue
         result = {f: row[f] for f in _ROW_FIELDS if f in row}
@@ -282,6 +302,12 @@ def _search(
         result["hit_count"] = count
         out.append(result)
     return out, ranked, agents
+
+
+def _private_chats(state: DashboardState | None) -> list[str]:
+    """The transcript of every open incognito or temporary chat. Any thread."""
+    slots = [] if state is None else list(state._slots.values())
+    return [slot_history_key(slot) for slot in slots if slot.is_restricted]
 
 
 def _redacted(rows: Iterable[dict]) -> None:
@@ -339,6 +365,7 @@ async def api_sessions_search_messages(request: web.Request) -> web.Response:
         since if isinstance(since, float) else None,
         ROLE_FILTERS[role],
         _limit_param(request),
+        state,
     )
     if request_app:
         _audit_app_allow(request_app, "session_message_search", f"sessions={len(results)}")

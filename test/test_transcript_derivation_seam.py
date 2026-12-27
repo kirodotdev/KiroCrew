@@ -146,7 +146,7 @@ PLUMBING: frozenset[tuple[str, str]] = frozenset(
         # Search all chats: excerpts of the owner's own transcripts on the same
         # dashboard history surface, read in the paging corpus the jump addresses.
         (
-            "kiro_crew/dashboard/handlers/sessions_parts/message_search.py",
+            "kiro_crew/message_search_rows.py",
             "read_messages_chained_full",
         ),
         ("kiro_crew/decisions/points/compaction_keep.py", "read_messages"),

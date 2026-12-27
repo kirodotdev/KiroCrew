@@ -25,6 +25,7 @@ import asyncio
 import logging
 import threading
 from collections.abc import Callable, Iterable, Mapping
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from kiro_crew.dashboard import prompt_above
@@ -646,6 +647,9 @@ class CorpusPages:
         self._dir = conv_log._dir
         self._counted: tuple[str, ChainRevision, int | None] | None = None
         self._held: tuple[str, ChainRevision, list[dict]] | None = None
+
+    def _path(self, key: str) -> Path:
+        return self._log._path(key)
 
     def chained_keys(self, key: str) -> list[str]:
         return self._log.chained_keys(key)
