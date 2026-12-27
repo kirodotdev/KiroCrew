@@ -7322,9 +7322,10 @@ verbatim; with a string selector the replace path names `learn_remove` with that
 the `learn_list` wording. The `semantic_similarity` and `higher_authority_overlap`
 replies, whose winner outranks the write, never suggest removing the protected lesson;
 the `higher_authority_overlap` and `stored_clause_kept` replies name it as the lesson kept,
-since a keyword match can say the opposite of the submission. The `learn add` CLI prints no
-winner text; for those two reasons it says the stored lesson was kept, not that one covers
-the submission. The `learn_add` tool's `stored_clause_kept` reply says the lesson was kept,
+since a keyword match can say the opposite of the submission. The `learn add` CLI prints the
+winner too, cleaned and indented as the removed rules are, and no reason code; for those
+two reasons it says the stored lesson was kept, not that one covers the submission.
+The `learn_add` tool's `stored_clause_kept` reply says the lesson was kept,
 NOT-clause included, and not to remove or replace it on the user's behalf; it does not
 coach the remove-and-re-add path the reply names for a covering lesson
 (`substring_covered`). For `stored_clause_kept` the Memory page's lesson adds, which have

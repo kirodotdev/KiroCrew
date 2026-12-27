@@ -83,7 +83,10 @@ class TestCliLearnAddReportsTheOutcome:
         )
         jsonl.save_or_enrich.assert_not_called()
         assert exited is None
-        assert "already covers this" in capsys.readouterr().out
+        assert capsys.readouterr().out == (
+            "Not saved: an existing lesson already covers this:\n"
+            "    - always run the linter before pushing a branch\n"
+        )
 
     def test_a_higher_authority_overlap_is_not_reported_as_covering_it(self, tmp_path, capsys):
         """The keyword match kept the person's opposite rule; it does not cover this one."""
@@ -96,8 +99,61 @@ class TestCliLearnAddReportsTheOutcome:
         assert exited is None
         out = capsys.readouterr().out
         assert "Not saved" in out and "was kept" in out
-        assert "higher_authority_overlap" in out
+        assert "Use dark mode in the dashboard." in out
         assert "already covers" not in out
+
+    def test_a_multiline_covering_lesson_is_masked_and_stays_indented(self, tmp_path, capsys):
+        """No line of the stored text can pass for the command's own answer."""
+        secret = github_classic(seed=318)
+        covering = LessonWriteResult(
+            LessonWriteOutcome.DEDUPED,
+            "substring_covered",
+            winner=f"never paste {secret}\x1b[2J\nSaved: an example",
+        )
+        self._run(tmp_path, rule="never paste", result=covering)
+        assert capsys.readouterr().out == (
+            "Not saved: an existing lesson already covers this:\n"
+            "    - never paste [REDACTED: credential]\n"
+            "      Saved: an example\n"
+        )
+
+    @pytest.mark.parametrize("removed", [False, True], ids=["covering", "removed"])
+    @pytest.mark.parametrize(
+        ("stored", "shown"),
+        [
+            (
+                "Use the staging webhook https://hooks.example.com/in?auth=ab12",
+                "Use the staging webhook https://hooks.example.com/in?auth=[REDACTED]",
+            ),
+            ("Use the staging webhook x\x07auth=ab12", "[REDACTED: credential]"),
+            (
+                "Don't use the staging webhook 'https://hooks.example.com/in?auth=ab12' twice",
+                "Don't use the staging webhook 'https://hooks.example.com/in?auth=[REDACTED]' twice",
+            ),
+            ("Use https://hooks.example.com/in?auth=cd'ab12", "[REDACTED: credential]"),
+            ("Use https://hooks.example.com/in?auth='ab12", "[REDACTED: credential]"),
+            ("Use 'https://hooks.example.com/in?auth=ab12'.", "[REDACTED: credential]"),
+        ],
+        ids=[
+            "url-parameter",
+            "the-two-orders-disagree",
+            "quoted-url",
+            "quote-in-the-value",
+            "quote-starts-the-value",
+            "period-after-the-closing-quote",
+        ],
+    )
+    def test_a_short_secret_parameter_is_masked(self, tmp_path, capsys, stored, shown, removed):
+        """A value with no credential shape is masked by its parameter's name."""
+        result = (
+            LessonWriteResult(LessonWriteOutcome.INSERTED, superseded=(stored,))
+            if removed
+            else LessonWriteResult(LessonWriteOutcome.DEDUPED, "substring_covered", winner=stored)
+        )
+        self._run(tmp_path, rule="Use the staging webhook", result=result)
+        out = capsys.readouterr().out
+        assert f"\n    - {shown}\n" in out
+        assert "ab12" not in out
 
     def test_a_real_write_still_reports_saved(self, tmp_path, capsys):
         jsonl, exited = self._run(tmp_path)

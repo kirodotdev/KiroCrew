@@ -298,8 +298,10 @@ def _learn(args: argparse.Namespace) -> None:
             # full for every outcome that can carry it, because the row is a
             # tombstone: `learn list` cannot show it and this is the last readable
             # copy.
-            lost = ""
-            if result.superseded:
+            lost = lines = ""
+            # A declined write removes nothing: there the answer names the lesson in its way.
+            named = result.superseded or ((result.winner,) if result.winner else ())
+            if named:
                 # Redact, strip terminal controls, then redact again. The first pass
                 # reads the rule with its control codes in place, which is where a code's
                 # own printable characters can still be told from the rule's. The
@@ -323,7 +325,7 @@ def _learn(args: argparse.Namespace) -> None:
                 # disagree about whether a superseded rule may carry a secret. A lesson
                 # written by history consolidation also holds model output the user
                 # never typed, so "their own store" is not "their own knowledge".
-                from kiro_crew.external_text import scrub_untrusted_text
+                from kiro_crew.external_text import redact_url_secret_params, scrub_untrusted_text
                 from kiro_crew.security import redact_exfiltration_urls_then_credentials
                 from kiro_crew.security.redaction import REDACTED_CREDENTIAL_TAG
 
@@ -333,14 +335,27 @@ def _learn(args: argparse.Namespace) -> None:
                 # no control character left to remove.
                 def _safe(text: str) -> str:
                     redacted = redact_exfiltration_urls_then_credentials(text)
+                    redacted = redact_url_secret_params(redacted)
                     printed = _TERMINAL_CTRL_RE.sub("", redacted)
-                    shown = scrub_untrusted_text(printed if printed != redacted else text)
+                    first = printed if printed != redacted else text
+                    shown = scrub_untrusted_text(first, url_secret_params=True)
                     text = _TERMINAL_CTRL_RE.sub("", text)
-                    if shown != scrub_untrusted_text(text):
+                    if shown != scrub_untrusted_text(text, url_secret_params=True):
+                        return REDACTED_CREDENTIAL_TAG
+                    # A quote inside a value ends its match early and leaves the rest in
+                    # sight, so the rule must read the same with its quotes taken out.
+                    # This also hides a rule with punctuation behind a closing quote
+                    # ('auth=basic'.). Deliberate: nothing tells that punctuation from the end
+                    # of a real value, and an exception could leave part of a secret in sight.
+                    quotes = str.maketrans("", "", "\"'")
+                    bare = scrub_untrusted_text(text.translate(quotes), url_secret_params=True)
+                    if shown.translate(quotes) != bare:
                         return REDACTED_CREDENTIAL_TAG
                     return shown
 
-                lines = "".join(f"\n    - {_safe(s)}" for s in result.superseded)
+                # Later lines are indented too, so none reads as this command's own answer.
+                lines = "".join("\n    - " + _safe(s).replace("\n", "\n      ") for s in named)
+            if result.superseded:
                 # Inside an agent session a re-add of a removed lesson is refused
                 # too, so the restore path is the owner's own terminal.
                 # The restore deletes this rule's own row on the Memory page: that
@@ -406,16 +421,16 @@ def _learn(args: argparse.Namespace) -> None:
                     # stored lesson was kept, it does not cover it.
                     covered = (
                         "Not saved: a stored lesson with higher authority overlaps this "
-                        f"one and was kept ({result.reason}); `learn list` shows it"
+                        "one and was kept:"
                     )
                 elif result.reason == "stored_clause_kept":
                     covered = (
                         "Not saved: a stored lesson with a NOT-clause overlaps this one and "
-                        f"was kept ({result.reason}); `learn list` shows it"
+                        "was kept:"
                     )
                 else:
-                    covered = f"Not saved: an existing lesson already covers this ({result.reason})"
-                print(f"{covered}{lost}")
+                    covered = "Not saved: an existing lesson already covers this:"
+                print(f"{covered}{lines}")
             elif result.proposal_id is not None:
                 # The store kept the write as a review proposal: name it and who can
                 # act on it, so the refusal is not read as a wording problem.

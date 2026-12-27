@@ -91,10 +91,10 @@ def test_learn_add_says_the_persons_lesson_was_kept(tmp_path, capsys):
         cli_commands._learn(args)
     jsonl.save_or_enrich.assert_not_called()
     out = capsys.readouterr().out
-    assert out.splitlines()[0] == (
-        "Not saved: a stored lesson with a NOT-clause overlaps this one and was kept "
-        "(stored_clause_kept); `learn list` shows it"
-    )
+    assert out.splitlines() == [
+        "Not saved: a stored lesson with a NOT-clause overlaps this one and was kept:",
+        f"    - {REWORDED} \u2014 NOT: {CLAUSE}",
+    ]
     # A re-add with a clause retires every lesson the keyword rule matches, a
     # delete-then-add can meet another overlapping lesson's decline, and the Memory
     # page's Edit of a string-backed lesson replaces its whole value: none is advised.
