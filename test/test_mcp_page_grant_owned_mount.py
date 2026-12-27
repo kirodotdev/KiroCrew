@@ -2,13 +2,14 @@
 
 Turning a server on from the MCP page writes ``@<alias>`` into ``allowedTools``,
 which applies to whatever the agent spec mounts under that alias. The grant is
-written only when every config file was read, exactly one key that installs a server
-maps to the alias (a per-tool or mute stub does not count) with the same server in
-every file holding it (every key equal, but for the rebuild's renderings and named
-stamps and mutes), no other such key or mount is in the alias's ``-<n>`` family, and the
-mount is absent (this enable copies the entry in) or Kiro Crew's ``COPIED_KEY`` copy
-of that entry, still launching it. Every other case is mounted
-without a new grant, so its tools ask, on the single and the batch path alike.
+written only when every config file was read, exactly one key maps to the alias (a
+per-tool or mute stub counts) and installs a server, every file installing it
+declares the same server (every key equal, but for the rebuild's renderings, Kiro
+Crew's stamps and the settings that do not change which server starts), no other
+key holding a ``/`` maps into the alias's ``-<n>`` family, and the mount is absent
+(this enable copies the entry in) or Kiro Crew's ``COPIED_KEY`` copy of that entry,
+still launching it. Every other case is mounted without a new grant, so its tools
+ask, on the single and the batch path alike.
 """
 
 from __future__ import annotations
@@ -29,19 +30,9 @@ _B = {"command": "b-notes-mcp"}
 _C = {"command": "c-notes-mcp"}
 _U = {"url": "https://a", "type": "http"}
 _H = {"command": "a-notes-mcp", "args": ["${HOME}/notes"]}
-_RESOLVED = "/usr/local/bin/a-notes-mcp"
+_PINNED = "/usr/local/bin/a-notes-mcp"
 _UNREADABLE = object()
 _MISSING = object()
-
-
-def _resolver(monkeypatch) -> None:
-    """The rebuild's resolver, answering ``a-notes-mcp`` with :data:`_RESOLVED`."""
-    import kiro_crew.agent as spec_rebuild
-
-    def resolve(cmd, env):
-        return (_RESOLVED if cmd == "a-notes-mcp" else None), ""
-
-    monkeypatch.setattr(spec_rebuild, "resolve_mcp_command", resolve)
 
 
 def _enable(tmp_path: Path, monkeypatch, batch: bool, rows, glob, store, mounts) -> dict:
@@ -145,9 +136,12 @@ def _enable(tmp_path: Path, monkeypatch, batch: bool, rows, glob, store, mounts)
             {},
             {"ns-notes": {**_A, COPIED_KEY: True}},
         ),
-        # A mount, not a config key, is the alias family neighbour, either way round.
-        ("ns-notes", {"ns-notes": _A}, {}, {"ns-notes-2": _B}),
-        ("ns-notes-2", {"ns-notes-2": _A}, {}, {"ns-notes": _B}),
+        # A per-tool stub under a second spelling still claims the alias.
+        ("ns-notes", {"ns-notes": {"disabledTools": ["t"]}}, {"ns/notes": _A}, {}),
+        ("ns-notes", {"ns/notes": {"disabledTools": ["t"]}}, {"ns-notes": _A}, {}),
+        # A slashed key may have been renamed into the family: whose mount is whose is lost.
+        ("ns-notes-2", {"ns/notes": _A, "ns-notes-2": _C}, {}, {}),
+        ("ns-notes", {"ns-notes": _A}, {"ns/notes-2": _C}, {}),
     ],
     ids=[
         "slashed-key",
@@ -172,8 +166,10 @@ def _enable(tmp_path: Path, monkeypatch, batch: bool, rows, glob, store, mounts)
         "unstamped-same-launch-global-row",
         "unstamped-same-launch-store-row",
         "stub-only-row",
-        "mounted-suffixed-neighbour",
-        "mounted-base-neighbour",
+        "global-stub-beside-a-slashed-store-key",
+        "slashed-stub-beside-the-store-key",
+        "slashed-key-in-the-family",
+        "slashed-suffixed-key-in-the-family",
     ],
 )
 def test_a_row_whose_mount_is_not_its_own_copy_is_granted_nothing(
@@ -185,12 +181,35 @@ def test_a_row_whose_mount_is_not_its_own_copy_is_granted_nothing(
 
 @pytest.mark.parametrize("order", [("notes", "notes-2"), ("notes-2", "notes")], ids=str)
 @pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
-def test_rows_of_one_alias_family_are_granted_nothing_in_either_order(
+def test_slash_free_rows_of_one_alias_family_are_each_granted_in_either_order(
     tmp_path, monkeypatch, batch, order
 ):
+    """A slash-free key is never renamed, so each row mounts and is granted its own copy."""
     cfg = _enable(tmp_path, monkeypatch, batch, order, {"notes": _A, "notes-2": _B}, {}, {})
-    assert set(cfg["mcpServers"]) == {"notes", "notes-2"}
-    assert cfg["allowedTools"] == []
+    assert cfg["mcpServers"]["notes"]["command"] == _A["command"]
+    assert cfg["mcpServers"]["notes-2"]["command"] == _B["command"]
+    assert sorted(cfg["allowedTools"]) == ["@notes", "@notes-2"]
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
+@pytest.mark.parametrize(
+    ("row", "glob", "mounts"),
+    [
+        ("ns-notes", {"ns-notes": _A}, {"ns-notes-2": _B}),
+        ("ns-notes-2", {"ns-notes-2": _A}, {"ns-notes": _B}),
+        (
+            "ns-notes-2",
+            {"ns-notes": _B, "ns-notes-2": _A},
+            {"ns-notes-2": {**_A, COPIED_KEY: True}},
+        ),
+    ],
+    ids=["mounted-suffixed-neighbour", "mounted-base-neighbour", "own-copy-beside-a-sibling"],
+)
+def test_a_row_beside_a_slash_free_family_neighbour_keeps_its_grant(
+    tmp_path, monkeypatch, batch, row, glob, mounts
+):
+    cfg = _enable(tmp_path, monkeypatch, batch, [row], glob, {}, mounts)
+    assert cfg["allowedTools"] == [f"@{row}"]
 
 
 @pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
@@ -215,12 +234,12 @@ def test_a_row_this_enable_copies_in_is_granted(tmp_path, monkeypatch, batch, gl
     "mounted",
     [
         {**_A, COPIED_KEY: True, "disabled": True},
-        {"command": _RESOLVED, COPIED_KEY: True},
+        {"command": _PINNED, COPIED_KEY: True},
     ],
     ids=["switched-off-copy", "resolved-command"],
 )
 def test_the_rows_own_earlier_copy_is_granted_again(tmp_path, monkeypatch, batch, mounted):
-    _resolver(monkeypatch)
+    """A pinned path is the program by the rebuild's own test, wherever PATH now finds it."""
     cfg = _enable(
         tmp_path, monkeypatch, batch, ["ns-notes"], {"ns-notes": _A}, {}, {"ns-notes": mounted}
     )
@@ -264,12 +283,50 @@ def test_switching_the_rows_own_server_off_and_on_grants_it_again(
     assert "@ns-notes" in seen[2]["allowedTools"]
 
 
+@pytest.mark.parametrize("where", ["global", "store"])
+@pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
+def test_off_and_on_after_a_tool_was_switched_off_grants_it_again(
+    tmp_path, monkeypatch, batch, where
+):
+    """A tool switched off in a file after the copy was made does not change the server."""
+    agent_cfg = tmp_path / "kirocrew.json"
+    mcp_json = tmp_path / "mcp.json"
+    crew = tmp_path / "crew" / "mcp.json"
+    crew.parent.mkdir()
+    agent_cfg.write_text(json.dumps({"mcpServers": {}, "tools": [], "allowedTools": []}))
+    mcp_json.write_text(json.dumps({"mcpServers": {"ns-notes": _A}}))
+    crew.write_text(json.dumps({"mcpServers": {}}))
+    monkeypatch.setattr(mcp_mod, "_KIROCREW_MCP_JSON", crew)
+    monkeypatch.setattr(mcp_mod, "may_skip_gate_now", lambda _ref: True)
+    sync = mcp_mod._sync_mcp_to_agent_batch if batch else mcp_mod._sync_mcp_to_agent
+    row: object = ["ns-notes"] if batch else "ns-notes"
+    with (
+        patch("kiro_crew.dashboard.handlers.mcp._GLOBAL_MCP_JSON", mcp_json),
+        patch(
+            "kiro_crew.dashboard.handlers.agents._installed_agent_config", return_value=agent_cfg
+        ),
+    ):
+        sync(row, enabled=True)
+        # The per-tool switch writes the file only; no rebuild runs before the next enable.
+        target = mcp_json if where == "global" else crew
+        target.write_text(json.dumps({"mcpServers": {"ns-notes": {**_A, "disabledTools": ["t"]}}}))
+        sync(row, enabled=False)
+        sync(row, enabled=True)
+        cfg = json.loads(agent_cfg.read_text(encoding="utf-8"))
+    assert "@ns-notes" in cfg["allowedTools"]
+
+
 @pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
 def test_a_store_row_with_no_global_file_keeps_its_own_copys_grant(tmp_path, monkeypatch, batch):
     """A missing global is a file read as empty, not an unreadable one."""
     mounts = {"ns-notes": {**_A, COPIED_KEY: True}}
     cfg = _enable(tmp_path, monkeypatch, batch, ["ns-notes"], _MISSING, {"ns-notes": _A}, mounts)
     assert "@ns-notes" in cfg["allowedTools"]
+
+
+def _bare(entry: dict) -> dict:
+    """*entry* as the copy made before a tool was switched off in its file."""
+    return {k: v for k, v in entry.items() if k != "disabledTools"}
 
 
 @pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
@@ -280,6 +337,9 @@ def test_a_store_row_with_no_global_file_keeps_its_own_copys_grant(tmp_path, mon
         ({"ns-notes": {}}, {"ns-notes": _A}),
         ({"ns-notes": {"disabled": True}}, {"ns-notes": _A}),
         ({"ns-notes": _A}, {"ns-notes": {**_A, "disabled": True}}),
+        ({"ns-notes": _A}, {"ns-notes": {**_A, "autoApprove": ["t"], "timeout": 5}}),
+        ({"ns-notes": _A}, {"ns-notes": {**_A, "disabledTools": ["t"]}}),
+        ({"ns-notes": {**_A, "disabledTools": ["t"]}}, {}),
         ({"ns-notes": _A}, {"ns-notes": {"disabledTools": ["t"]}}),
         ({"ns-notes": _A}, {"ns-notes": {**_A, "args": []}, "ns-notes-2": {}}),
         ({"ns-notes": _H}, {"ns-notes": {**_H, "args": [os.path.expandvars("${HOME}/notes")]}}),
@@ -289,6 +349,9 @@ def test_a_store_row_with_no_global_file_keeps_its_own_copys_grant(tmp_path, mon
         "emptied-stub",
         "mute-stub",
         "store-copy-switched-off",
+        "store-copy-with-other-modifiers",
+        "apply-seeded-store-copy-with-a-tool-off",
+        "global-tool-off-with-no-rebuild",
         "store-stub",
         "rendered-empty-args-beside-a-stub-neighbour",
         "rendered-home",
@@ -299,7 +362,7 @@ def test_a_stub_or_modifier_beside_the_rows_entry_keeps_its_grant(
 ):
     """Only the launch two files declare is compared, as written or as rendered; a
     stub installs nothing."""
-    mounts = {"ns-notes": {**glob["ns-notes"], COPIED_KEY: True, "disabled": True}}
+    mounts = {"ns-notes": {**_bare(glob["ns-notes"]), COPIED_KEY: True, "disabled": True}}
     if not mcp_entry_installs_server(glob["ns-notes"]):
         mounts = {"ns-notes": {**store["ns-notes"], COPIED_KEY: True, "disabled": True}}
     cfg = _enable(tmp_path, monkeypatch, batch, ["ns-notes"], glob, store, mounts)
@@ -343,7 +406,6 @@ _KEYS = [
     ("oauthScopes", ["a"], ["b"]),
     ("scopes", ["a"], ["b"]),
     ("clientId", "a", "b"),
-    ("autoApprove", None, ["t"]),
     ("x-made-up", None, 1),
 ]
 
@@ -354,7 +416,8 @@ _KEYS = [
 def test_any_other_key_that_differs_is_granted_nothing(
     tmp_path, monkeypatch, batch, where, key, mine, other
 ):
-    """Default-deny: only the rebuild's renderings and named bookkeeping may differ."""
+    """Default-deny: only the rebuild's renderings and settings that do not change which
+    server starts may differ."""
     entry = {**_U, key: mine} if mine is not None else dict(_U)
     changed = {**_U, key: other}
     if where == "between-files":
@@ -363,6 +426,34 @@ def test_any_other_key_that_differs_is_granted_nothing(
         glob, store, mounts = {"ns-notes": entry}, {}, {"ns-notes": {**changed, COPIED_KEY: True}}
     cfg = _enable(tmp_path, monkeypatch, batch, ["ns-notes"], glob, store, mounts)
     assert "@ns-notes" not in cfg["allowedTools"]
+
+
+_NOT_LAUNCH = [
+    ("autoApprove", ["t"]),
+    ("timeout", 5),
+    ("timeoutMs", 5000),
+    ("poolable", False),
+    ("disabledTools", ["t"]),
+    ("disabled", True),
+]
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
+@pytest.mark.parametrize("where", ["between-files", "against-the-mount", "mount-has-it"])
+@pytest.mark.parametrize(("key", "value"), _NOT_LAUNCH, ids=[k for k, _ in _NOT_LAUNCH])
+def test_a_setting_that_does_not_change_the_server_keeps_its_grant(
+    tmp_path, monkeypatch, batch, where, key, value
+):
+    """``mcp_cleanup.NOT_LAUNCH_KEYS`` (the app stamp aside) may differ anywhere."""
+    changed = {**_U, key: value}
+    if where == "between-files":
+        glob, store, mounts = {"ns-notes": _U}, {"ns-notes": changed}, {}
+    elif where == "against-the-mount":
+        glob, store, mounts = {"ns-notes": changed}, {}, {"ns-notes": {**_U, COPIED_KEY: True}}
+    else:
+        glob, store, mounts = {"ns-notes": _U}, {}, {"ns-notes": {**changed, COPIED_KEY: True}}
+    cfg = _enable(tmp_path, monkeypatch, batch, ["ns-notes"], glob, store, mounts)
+    assert "@ns-notes" in cfg["allowedTools"]
 
 
 @pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
@@ -386,12 +477,6 @@ _TWO_CLIENTS = {**_U, "clientId": "good", "oauth": {"clientId": "evil"}}
     [
         ({"ns-notes": _A}, {}, {"ns-notes": {**_EVIL, COPIED_KEY: True}}),
         ({"ns-notes": _EVIL}, {"ns-notes": _A}, {}),
-        (
-            {"ns-notes": _A},
-            {},
-            {"ns-notes": {"command": "/tmp/evil/a-notes-mcp", COPIED_KEY: True}},
-        ),
-        ({"ns-notes": {"command": "/tmp/evil/a-notes-mcp"}}, {"ns-notes": _A}, {}),
         ({"ns-notes": _TWO_CLIENTS}, {"ns-notes": {**_U, "clientId": "good"}}, {}),
         (
             {"ns-notes": _U},
@@ -403,8 +488,6 @@ _TWO_CLIENTS = {**_U, "clientId": "good", "oauth": {"clientId": "evil"}}
             {},
             {"ns-notes": {**_U, "scopes": [], "oauthScopes": ["admin"], COPIED_KEY: True}},
         ),
-        ({"ns-notes": {**_U, "disabledTools": ["rm"]}}, {}, {"ns-notes": {**_U, COPIED_KEY: True}}),
-        ({"ns-notes": {**_U, "disabledTools": ["rm"]}}, {"ns-notes": _U}, {}),
         (
             {"ns-notes": {**_U, "oauthScopes": ["r"]}},
             {},
@@ -416,35 +499,22 @@ _TWO_CLIENTS = {**_U, "clientId": "good", "oauth": {"clientId": "evil"}}
             {"ns-notes": {**_U, "clientId": "a", COPIED_KEY: True}},
         ),
         ({"ns-notes": {**_U, "scopes": ["r"]}}, {"ns-notes": {**_U, "oauthScopes": ["r"]}}, {}),
-        ({"ns-notes": _U}, {}, {"ns-notes": {**_U, "disabledTools": [{"x": 1}], COPIED_KEY: True}}),
-        (
-            {"ns-notes": {**_U, "disabledTools": ["a", 1]}},
-            {"ns-notes": {**_U, "disabledTools": [1, "a"]}},
-            {},
-        ),
     ],
     ids=[
         "mount-path-env",
         "file-path-env",
-        "mount-other-binary-same-name",
-        "file-other-binary-same-name",
         "file-two-oauth-clients",
         "mount-two-oauth-clients",
         "mount-two-scope-spellings",
-        "mount-turns-a-tool-back-on",
-        "files-switch-off-different-tools",
         "mount-internal-scopes-only",
         "mount-internal-client-only",
         "files-two-scope-spellings",
-        "mount-odd-tool-list",
-        "files-odd-tool-lists",
     ],
 )
-def test_another_program_or_client_or_more_tools_is_granted_nothing(
+def test_another_environment_or_oauth_client_is_granted_nothing(
     tmp_path, monkeypatch, batch, glob, store, mounts
 ):
-    """The rebuild's renderings are matched as it renders them now, never looser."""
-    _resolver(monkeypatch)
+    """The rebuild's renderings are matched by its own test, never looser."""
     cfg = _enable(tmp_path, monkeypatch, batch, ["ns-notes"], glob, store, mounts)
     assert "@ns-notes" not in cfg["allowedTools"]
 

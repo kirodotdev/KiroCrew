@@ -305,9 +305,6 @@ def test_a_row_that_may_stand_for_two_servers_is_granted_nothing(
 @pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
 def test_a_row_whose_command_the_rebuild_resolved_keeps_its_grant(tmp_path, monkeypatch, batch):
     """The row's own copy, with the command the rebuild resolved, is granted again."""
-    import kiro_crew.agent as spec_rebuild
-
-    monkeypatch.setattr(spec_rebuild, "resolve_mcp_command", lambda cmd, env: ("/usr/bin/npx", ""))
     cfg = _enable_with(
         tmp_path,
         monkeypatch,

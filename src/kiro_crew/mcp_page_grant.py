@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from kiro_crew.mcp_cleanup import NOT_LAUNCH_KEYS
 from kiro_crew.mcp_provenance import (
     COPIED_KEY,
     DERIVED_KEY,
@@ -26,41 +27,43 @@ def row_maps_to_one_mount(name: str, mounts: Any, *scopes: Any) -> bool:
     """Whether the grant for row *name* lands on the row's own copy of its server.
 
     Yes only when every config file in *scopes* was read (``None`` is a failed read),
-    exactly one key of them that installs a server (a per-tool or mute stub does
-    not count) maps to the alias and every file holding it declares the same server
-    (:func:`_one_launch`),
-    and no other such config key or mount of the agent spec's *mounts* shares a
-    ``<base>-<n>`` family with the alias (either way round). The mount under the alias
-    must then be absent (this enable copies the entry in) or Kiro Crew's own copy of
-    it: stamped :data:`~kiro_crew.mcp_provenance.COPIED_KEY`, carrying no app or
+    exactly one key of them maps to the alias, a per-tool or mute stub included (the
+    rebuild reconciles a stub's values onto the same mount), at least one file holding
+    it installs a server, and every file installing it declares the same server
+    (:func:`_one_launch`). No other key holding a ``/`` may map into the alias's
+    ``<base>-<n>`` family (either way round): key normalization gives such a key the
+    lowest free ``<base>-<n>`` (``mcp_aliases._is_alias_family``), so which mount is
+    whose is not recoverable. A slash-free key is never renamed, so ``notes`` beside
+    ``notes-2`` is two rows, each with its own mount. The mount under the alias must
+    then be absent (this enable copies the entry in) or Kiro Crew's own copy of it:
+    stamped :data:`~kiro_crew.mcp_provenance.COPIED_KEY`, carrying no app or
     provenance stamp, and the same server by the same :func:`_one_launch` test. A
     ``null`` or any other mount gets nothing.
     """
     from kiro_crew.agent import _is_alias_family  # the materialization's facade
+    from kiro_crew.mcp_cleanup import mcp_entry_installs_server
 
     alias = mcp_server_alias(name)
     if any(scope is None for scope in scopes) or not isinstance(mounts, dict):
         return False
-    from kiro_crew.mcp_cleanup import mcp_entry_installs_server
-
-    named = [
+    keyed = [
         (k, v)
         for scope in scopes
         if isinstance(scope, dict)
         for k, v in scope.items()
-        if isinstance(k, str) and mcp_entry_installs_server(v)
+        if isinstance(k, str)
     ]
-    own = [(k, v) for k, v in named if mcp_server_alias(k) == alias]
-    if len({k for k, _ in own}) != 1:
+    if len({k for k, _ in keyed if mcp_server_alias(k) == alias}) != 1:
+        return False
+    own = [v for k, v in keyed if mcp_server_alias(k) == alias and mcp_entry_installs_server(v)]
+    if not own:
         return False
     # A second file may hold a rendered copy (an Apply seeds one from the spec).
-    first = own[0][1]
-    if not all(_one_launch(v, first, alias) or _one_launch(first, v, alias) for _, v in own):
+    first = own[0]
+    if not all(_one_launch(v, first, alias) or _one_launch(first, v, alias) for v in own):
         return False
-    others = {mcp_server_alias(k) for k, _ in named} | set(mounts)
-    if any(
-        o != alias and (_is_alias_family(o, alias) or _is_alias_family(alias, o)) for o in others
-    ):
+    renamed = {mcp_server_alias(k) for k, _ in keyed if "/" in k and mcp_server_alias(k) != alias}
+    if any(_is_alias_family(o, alias) or _is_alias_family(alias, o) for o in renamed):
         return False
     if alias not in mounts:
         return True
@@ -76,17 +79,12 @@ def row_maps_to_one_mount(name: str, mounts: Any, *scopes: Any) -> bool:
 #: alone may differ as written and still match through ``mcp_sources._same_launch``.
 _RENDERED_KEYS = frozenset({"command", "args", "env"})
 
-#: Keys that neither name the server nor widen what it may do, so they may differ.
-#: Every other key, a new or unknown one included, must match as written.
-_BOOKKEEPING_KEYS = frozenset(
-    {
-        COPIED_KEY,  # Kiro Crew's own copy stamp; the mount check reads it itself
-        MARKER_KEY,  # Kiro Crew's ownership marker, dropped when the entry is copied
-        MISSING_KEY,  # a mute stamp: the server is not started
-        WITHHELD_KEY,  # a mute stamp: the server is not started
-        "disabled",  # the switch's mute: whether it starts, not what starts
-        "disabledTools",  # only takes tools away, never adds one
-    }
+#: Keys that do not change which server starts, so they may differ: Kiro Crew's own
+#: stamps, and the settings ``mcp_cleanup.NOT_LAUNCH_KEYS`` names (a timeout, the
+#: mute, switched-off tools, ``autoApprove``), but for the app stamp, which says the
+#: server is an app's. Every other key, a new or unknown one included, must match.
+_BOOKKEEPING_KEYS = frozenset({COPIED_KEY, MARKER_KEY, MISSING_KEY, WITHHELD_KEY}) | (
+    NOT_LAUNCH_KEYS - {SOURCE_KEY}
 )
 
 
@@ -102,13 +100,13 @@ def _one_launch(rendered: Any, entry: Any, alias: str, *, mount: bool = False) -
     *mount* in the spelling the rebuild writes, the entry's OAuth hints are first
     put in that spelling (``mcp_utils.kiro_oauth_wire_entry``); a mount in the
     internal spelling is the enable's raw copy and is compared raw. An entry
-    holding both spellings of one hint matches nothing. Only :data:`_RENDERED_KEYS` may instead match as the
-    rebuild renders them: ``command`` as ``agent.resolve_mcp_command`` resolves it
-    now, ``args`` and ``env`` as ``mcp_sources._same_launch`` expands them.
-    ``disabledTools`` is equal between two files; a *mount* may switch off more
-    tools than *entry*, never fewer. An entry that installs nothing never matches.
+    holding both spellings of one hint matches nothing. Only :data:`_RENDERED_KEYS`
+    may instead match as the rebuild renders them, by the test the rebuild itself
+    uses to keep a rendering (``mcp_sources._same_launch``: the same program by its
+    resolved path, ``args`` and ``env`` expanded). An entry that installs nothing
+    never matches.
     """
-    from kiro_crew.agent import mcp_sources, resolve_mcp_command
+    from kiro_crew.agent import mcp_sources
     from kiro_crew.mcp_cleanup import mcp_entry_installs_server
     from kiro_crew.mcp_utils import kiro_oauth_wire_entry
 
@@ -128,25 +126,11 @@ def _one_launch(rendered: Any, entry: Any, alias: str, *, mount: bool = False) -
     strict = (set(a) | set(b)) - _RENDERED_KEYS - _BOOKKEEPING_KEYS
     if any(a.get(k) != b.get(k) for k in strict):
         return False
-    off, wanted = a.get("disabledTools") or [], b.get("disabledTools") or []
-    if not all(isinstance(t, list) and all(isinstance(n, str) for n in t) for t in (off, wanted)):
-        return False
-    if (not set(wanted) <= set(off)) if mount else sorted(off) != sorted(wanted):
-        return False
     # The launch keys are read off *entry* itself: the OAuth spelling change above
     # touches none of them, and the launch never passes through the OAuth hints.
     if all(rendered.get(k) == entry.get(k) for k in _RENDERED_KEYS):
         return True
-    command, source = rendered.get("command"), entry.get("command")
-    if command != source:
-        resolved = None
-        if isinstance(source, str) and source:
-            resolved = mcp_sources._resolve_spec_command(
-                source, entry.get("env"), resolve_mcp_command, server=alias
-            )[0]
-        if not resolved or command != resolved:
-            return False
-    return mcp_sources._same_launch({**rendered, "command": source}, entry, server=alias)
+    return bool(mcp_sources._same_launch(rendered, entry, server=alias))
 
 
 def strip_whole_server_grant(cfg: dict, alias: str) -> bool:
