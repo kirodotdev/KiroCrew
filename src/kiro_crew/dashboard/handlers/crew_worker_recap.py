@@ -287,6 +287,8 @@ def _parent_row_ids(log: Any, parent: str, identity: Any, worker: str) -> set[st
     from kiro_crew.dashboard.slot_buffers import MAX_FORK_PARENT_KEY_CHARS
     from kiro_crew.dashboard.state import row_mid
     from kiro_crew.history import transcript_stems
+    from kiro_crew.history_archive_tail import segment_rows_newest_first
+    from kiro_crew.history_archive_text import rotated_segment_paths
     from kiro_crew.jsonl_util import strict_raw_records_with_offsets
 
     child_stems = set(transcript_stems(f"dashboard:{worker}"))
@@ -334,6 +336,15 @@ def _parent_row_ids(log: Any, parent: str, identity: Any, worker: str) -> set[st
             ):
                 return set()
             if not remaining or first:
+                break
+            # This file was read whole, so its rotated rows come next.
+            try:
+                for segment in reversed(rotated_segment_paths(log._dir, path.stem)):
+                    for row in islice(segment_rows_newest_first(segment), remaining):
+                        remaining -= 1
+                        if mid := row_mid(row):
+                            ids.add(mid)
+            except OSError:
                 break
         return ids
 

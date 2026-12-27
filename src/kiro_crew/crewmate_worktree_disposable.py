@@ -484,9 +484,8 @@ def _commit_keep_reason(wt, repo: str, dest: str) -> str:
     looked for, as that would read every shared tree, so naming one keeps the
     worktree too.
 
-    shortcut: the names go on one command line, so a reflog past the argument-size
-    limit fails the read and keeps the worktree; pass them on stdin if that ever
-    happens.
+    The names go to git on standard input, so a history of any length stays under
+    the platform's command-line limit (32,767 characters on Windows).
     """
     refs = wt._run_git(
         ["for-each-ref", "--format=%(objectname) %(refname)", *_PER_WORKTREE_REFS], dest
@@ -514,15 +513,19 @@ def _commit_keep_reason(wt, repo: str, dest: str) -> str:
     names = sorted(reached)
     if not names:
         return ""
-    shared = ["--not", "--single-worktree", "--all", "--reflog"]
+    shared = ["--stdin", "--not", "--single-worktree", "--all", "--reflog"]
+    listed_names = "".join(f"{name}\n" for name in names).encode()
     env = _offline_env()
-    commits = wt._run_git(["rev-list", "-n", "1", *names, *shared], repo, env=env)
+    commits = wt._run_git(["rev-list", "-n", "1", *shared], repo, env=env, stdin=listed_names)
     if commits.returncode != 0:
         return "git could not read its history"
     if lost := commits.stdout.split(None, 1):
         return f"it holds a commit no shared branch, tag or reflog keeps ({lost[0][:12]})"
     others = wt._run_git(
-        ["rev-list", "-n", "1", "--objects", "--filter=tree:0", *names, *shared], repo, env=env
+        ["rev-list", "-n", "1", "--objects", "--filter=tree:0", *shared],
+        repo,
+        env=env,
+        stdin=listed_names,
     )
     if others.returncode != 0:
         return "git could not read its history"

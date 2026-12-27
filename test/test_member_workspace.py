@@ -103,6 +103,46 @@ class TestProvision:
         assert provision_member_workspace(cfg, "atlas") == "member-atlas-2"
         assert cfg.workspaces["member-atlas-2"].dir == "workspace-member-atlas-2"
 
+    def test_a_folder_a_deleted_bot_left_behind_is_skipped(self):
+        # Deleting a Bot and then its workspace entry leaves the folder; a namesake
+        # must not start with that Bot's files.
+        left = config_dir() / "workspace-member-atlas"
+        left.mkdir()
+        (left / "HEARTBEAT.md").write_text("old Bot's heartbeat", encoding="utf-8")
+        cfg = _config(atlas=KiroCrewAgentConfig(workspace=AUTO_WORKSPACE))
+        assert provision_member_workspace(cfg, "atlas") == "member-atlas-2"
+        assert cfg.workspaces["member-atlas-2"].dir == "workspace-member-atlas-2"
+        assert (left / "HEARTBEAT.md").read_text(encoding="utf-8") == "old Bot's heartbeat"
+
+    def test_an_empty_folder_a_failed_create_left_is_taken_as_on_main(self):
+        (config_dir() / "workspace-member-atlas").mkdir()
+        cfg = _config(atlas=KiroCrewAgentConfig(workspace=AUTO_WORKSPACE))
+        assert provision_member_workspace(cfg, "atlas") == "member-atlas"
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX ownership")
+    def test_an_empty_folder_another_account_owns_is_walked_past(self, monkeypatch):
+        # Publishing could not make it owner-only, so taking it would refuse the create.
+        left = config_dir() / "workspace-member-atlas"
+        left.mkdir()
+        (left / "HEARTBEAT.md").write_text("old Bot's heartbeat", encoding="utf-8")
+        (config_dir() / "workspace-member-atlas-2").mkdir()
+        from kiro_crew import platform_compat
+
+        owner = os.stat(left).st_uid
+        monkeypatch.setattr(platform_compat, "effective_uid", lambda: owner + 1)
+        cfg = _config(atlas=KiroCrewAgentConfig(workspace=AUTO_WORKSPACE))
+        assert provision_member_workspace(cfg, "atlas") == "member-atlas-3"
+
+    def test_leftover_folders_on_every_free_name_never_refuse_a_create(self, monkeypatch):
+        # Control, as on main: past the suffix cap the pick is main's, never a refusal.
+        monkeypatch.setattr("kiro_crew.member_workspace._SUFFIX_LIMIT", 3)
+        for leaf in ("", "-2", "-3"):
+            (config_dir() / f"workspace-member-atlas{leaf}").mkdir()
+            heartbeat = config_dir() / f"workspace-member-atlas{leaf}" / "HEARTBEAT.md"
+            heartbeat.write_text("x", encoding="utf-8")
+        cfg = _config(atlas=KiroCrewAgentConfig(workspace=AUTO_WORKSPACE))
+        assert provision_member_workspace(cfg, "atlas") == "member-atlas"
+
     def test_a_case_variant_of_the_directory_is_skipped(self, monkeypatch):
         # The folder a hand-written ``WORKSPACE-MEMBER-ATLAS`` entry names.
         (config_dir() / "workspace-member-atlas").mkdir()

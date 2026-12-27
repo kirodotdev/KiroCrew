@@ -169,7 +169,16 @@ def load_plan(path):
         raise Refusal("the sandbox plan has a version this launcher does not know")
     if not _abs_list(plan.get("hide")) or not plan["hide"]:
         raise Refusal("the sandbox plan hides nothing")
-    for key in ("expose", "write", "grant", "program", "ceiling", "kiro_cli", "kiro_home"):
+    for key in (
+        "expose",
+        "write",
+        "grant",
+        "program",
+        "ceiling",
+        "kiro_cli",
+        "kiro_hooks",
+        "kiro_home",
+    ):
         if not _abs_list(plan.get(key, [])):
             raise Refusal(f"the sandbox plan has a malformed {key!r} list")
     for key in ("home", "data_home"):
@@ -428,8 +437,9 @@ def project_refusal(
     A folder that only holds one of them, or what a link at one of them leads to, is
     not refused: an ordinary repository can hold its ``KIRO_HOME``, and a dotfiles
     folder the target of such a link. Its label reaches what it holds, so the mask
-    does not cover that layout. The rule is the same for every folder the harness is
-    given, and *what* names which one the sentence is about: a state folder comes from
+    does not cover that layout, except that the configured hooks folder in it keeps Low
+    out (:meth:`Mask._write_label`) while its own name can still be replaced. The rule
+    is the same for every folder the harness is given, and *what* names which one the sentence is about: a state folder comes from
     a variable (``CODEX_HOME``) that can point anywhere.
     """
     if not project:
@@ -504,6 +514,18 @@ def shuts_low_out(label):
     if not rules & NO_WRITE_UP or len(level) < 4:
         return False
     return struct.unpack("<I", level[-4:])[0] > LOW_RID
+
+
+def read_only_keeping(label):
+    """The label that keeps Low from writing an object labelled *label* (from
+    :func:`parse_label`) and lifts nothing it already denies: its rules gain no-write-up,
+    and its level rises to Medium, never falls."""
+    if label is None:
+        return EXPOSE
+    rules, level, _flags = label
+    if len(level) >= 4 and struct.unpack("<I", level[-4:])[0] > MEDIUM_RID:
+        return (rules | NO_WRITE_UP, level)
+    return (rules | NO_WRITE_UP, MEDIUM)
 
 
 def exposed_by_plans(folder):
@@ -878,6 +900,9 @@ class Mask:
         self._plans_seen: object = False
         self._hide = [os.path.normpath(p) for p in plan["hide"]]
         self._hidden = {os.path.normcase(_fold_loopback_admin_share(p)) for p in self._hide}
+        #: The configured hooks folder, links resolved, which a write folder labels
+        #: read-only instead of writable (:meth:`_write_label`).
+        self._kiro_hooks = [os.path.normpath(p) for p in plan.get("kiro_hooks", [])]
         #: The policy files the governance variables name, as spelled (:meth:`_ceiling_held`).
         self._ceiling_paths = [os.path.normpath(p) for p in plan.get("ceiling", [])]
         self._ceiling = {os.path.normcase(path) for path in self._ceiling_paths}
@@ -948,8 +973,10 @@ class Mask:
                 self.grant(os.path.realpath(folder), user)
             for folder in self._state:
                 os.makedirs(folder, exist_ok=True)
+            self._make_kiro_hooks()
             for folder in self.write_folders():
                 self.label_writable(folder)
+            self.label_kiro_hooks()
         except OSError as exc:
             raise Refusal(
                 "a folder the harness must write could not be prepared "
@@ -1070,7 +1097,8 @@ class Mask:
         that is gone by the time it is opened is skipped. A link below *path* is
         passed by, and named to *on_link(path)* when one is given.
 
-        A file with more than one name (a hard link) is never made writable. Its
+        A file with more than one name (a hard link) is never made writable, nor
+        relabelled read-only by a write folder's walk. Its
         names share one label, and the other names are not this walk's to judge:
         package managers link a project's packages to a shared store, and a gateway
         installed from the same store runs those files. It stays readable and can be
@@ -1084,8 +1112,12 @@ class Mask:
             wanted = wanted_for(path, is_dir)
             if wanted is None:
                 return True
-            if wanted == WRITABLE and not is_dir and link_count(self._kernel32, handle) > 1:
+            write_walk = wanted == WRITABLE or wanted_for == self._write_label
+            if write_walk and not is_dir and link_count(self._kernel32, handle) > 1:
                 return True
+            if wanted == EXPOSE and wanted_for == self._write_label:
+                # A hooks entry: what its own label already denies Low stays denied.
+                wanted = read_only_keeping(read_label(self._advapi32, handle))
             write_label(self._advapi32, handle, wanted, is_dir)
             if is_dir:
                 for name in os.listdir(path):
@@ -1189,9 +1221,106 @@ class Mask:
 
     def _write_label(self, path, _is_dir):
         """Everything in a write folder is writable, but a hidden path inside it, also
-        when the folder is named through a loopback share, which is left to the hide pass."""
+        when the folder is named through a loopback share, which is left to the hide pass,
+        and the configured hooks folder (the plan's ``kiro_hooks``) with everything in it,
+        which keeps Low out and lifts nothing its label already denies
+        (:func:`read_only_keeping`).
+
+        shortcut: the hooks folder's own name is still in a Low folder, so the harness can
+        rename or replace it from there, as it can the default hooks folder. A name holds
+        only when every folder above it keeps Low out too (:meth:`_ceiling_held`), so
+        refusing the session is the only stronger answer, and a project start is never
+        refused for it.
+        """
         hidden = os.path.normcase(_fold_loopback_admin_share(path)) in self._hidden
-        return None if hidden else WRITABLE
+        if hidden:
+            return None
+        return EXPOSE if any(is_under(path, hooks) for hooks in self._kiro_hooks) else WRITABLE
+
+    def _make_kiro_hooks(self):
+        """Create each absent configured hooks folder before anything is labelled, as the
+        Linux and macOS launchers do, so the labels below reach it: one the harness made
+        after the start would inherit a write folder's writable label. A folder that
+        cannot be made is passed by, since nothing here refuses a session."""
+        for hooks in self._kiro_hooks:
+            if any(is_under(hooks, hidden) for hidden in self._hide):
+                continue
+            try:
+                self._make_folder(hooks)
+            except OSError:
+                continue
+
+    def _make_folder(self, path):
+        """Create *path* and its missing parents without following a link on the way.
+
+        The nearest folder that exists is opened (:func:`open_entry`) and must sit where
+        it is named; while its handle is held neither it nor a folder above it can be
+        renamed or replaced. Each missing name is then created in the held folder above
+        it and opened in turn, so a link another session puts at a name is never
+        entered: creating stops there and nothing below it is made.
+        """
+        missing = []
+        here = path
+        while not os.path.lexists(here):
+            parent = os.path.dirname(here)
+            if parent == here:
+                return
+            missing.append(os.path.basename(here))
+            here = parent
+        if not missing:
+            return
+        held = []
+        try:
+            for name in [None, *reversed(missing)]:
+                if name is not None:
+                    here = os.path.join(here, name)
+                    try:
+                        os.mkdir(here)
+                    except FileExistsError:
+                        pass  # Made meanwhile: judged below as one made here would be.
+                entry = open_entry(self._kernel32, here)
+                if entry is None:
+                    return
+                held.append(entry[0])
+                real = final_path(self._kernel32, entry[0])
+                if not entry[1] or os.path.normcase(real) != os.path.normcase(here):
+                    return
+        finally:
+            for handle in held:
+                close_entry(self._kernel32, handle)
+
+    def label_kiro_hooks(self):
+        """Label each configured hooks folder that no write folder holds read-only, with
+        what is in it, as :meth:`_write_label` does inside one. An earlier session whose
+        project held the folder left it writable, and this session's walk never reaches it.
+
+        A hidden path and a file with a second name are left as they are, as in a write
+        folder's walk, and a hooks folder on the credential mask is left to the hide pass.
+        A missing folder, a link, or an entry that cannot be labelled is passed by, since
+        nothing here refuses a session.
+        """
+        writes = self.write_folders()
+        for hooks in self._kiro_hooks:
+            if any(is_under(hooks, folder) for folder in writes):
+                continue  # Its write folder's walk has labelled it.
+            if any(is_under(hooks, hidden) for hidden in self._hide):
+                continue
+            try:
+                held = open_entry(self._kernel32, hooks)
+            except OSError:
+                continue
+            if held is None:
+                continue
+            try:
+                # Held, it and every folder above it stay put, so the walk labels the
+                # folder named and not one a link put on the way meanwhile.
+                real = final_path(self._kernel32, held[0])
+                if os.path.normcase(real) == os.path.normcase(hooks):
+                    self._walk(hooks, self._write_label, lambda _entry, _error: None)
+            except OSError:
+                continue
+            finally:
+                close_entry(self._kernel32, held[0])
 
     def label_writable(self, folder):
         """Make *folder* writable from Low integrity, with everything in it.

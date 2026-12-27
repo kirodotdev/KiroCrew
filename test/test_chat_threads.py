@@ -23,7 +23,7 @@ from chat_test_helpers import _make_state
 from redaction_structured_cases import github_classic
 
 from kiro_crew import history_projection, name_grant, pinned_fs, platform_compat, session_directive
-from kiro_crew.acp_backends import ACP_BACKEND_KIRO
+from kiro_crew.acp_backends import ACP_BACKEND_CODEX, ACP_BACKEND_KIRO
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import chat_threads, ws
 from kiro_crew.dashboard.chat_threads import (
@@ -1957,24 +1957,31 @@ async def test_a_crewmate_written_after_the_snapshot_warmed_answers_after_one_re
 
 
 @pytest.mark.asyncio
-async def test_a_signed_out_harness_says_so(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("backend", "latched"), [(ACP_BACKEND_KIRO, 1), (ACP_BACKEND_CODEX, 0)])
+async def test_a_signed_out_harness_says_so(tmp_path, monkeypatch, backend, latched):
     state = _make_state(tmp_path)
     events = _capture_broadcasts(state)
     slot, mid = _member_slot(state)
-    _arm_turn(state, monkeypatch, answer="never")
+    _arm_turn(state, monkeypatch, answer="never", backend=backend)
 
     class AcpAuthRequired(Exception):
         """Stands in for the harness's own signed-out error, matched by name."""
 
+    error = AcpAuthRequired("signed out; the mask hides ~/.aws")
+    error.backend = backend
+
     async def _signed_out(*args, **kwargs):
-        raise AcpAuthRequired("signed out")
+        raise error
 
     monkeypatch.setattr(chat_threads, "stream_and_collect", _signed_out)
-    monkeypatch.setattr("kiro_crew.dashboard.chat_runner._mark_kiro_signed_out", lambda state: None)
+    latch = MagicMock()
+    monkeypatch.setattr("kiro_crew.dashboard.chat_runner._mark_kiro_signed_out", latch)
     await _run_thread_turn(
         state, slot, mid, "run-1", "hi", _parent(), [], f"{slot.key}:{mid}", _identity(state, slot)
     )
+    # Codex signs in on its own, so its sign-out never latches Kiro signed-out.
+    assert latch.call_count == latched
     final = _finals(events)[-1]
     assert final["is_error"] is True
-    assert final["content"]
+    assert final["content"] == str(error)
     assert _threads(state, slot) == {}

@@ -1131,21 +1131,67 @@ def test_probe_carries_the_level_without_moving_the_posture(monkeypatch) -> None
     assert status.posture == rs.POSTURE_AMPLE
 
 
-def test_ample_figure_under_pressure_still_injects_a_line(monkeypatch) -> None:
-    monkeypatch.setattr(rs, "_read_available_gb", lambda: 8.0)
+#: Ample, tight, critical and unreadable against the 4 GB / 2 GB lines.
+_FIGURES = [8.0, 3.0, 1.5, -1.0]
+
+
+@pytest.mark.parametrize("figure", _FIGURES)
+def test_at_normal_pressure_a_mac_gets_no_line_whatever_the_figure(monkeypatch, figure) -> None:
+    monkeypatch.setattr(rs, "_read_available_gb", lambda: figure)
+    _pressure(monkeypatch, platform_compat.MEMORY_PRESSURE_NORMAL)
+    status = rs.probe(_cfg(4.0, 2.0))
+    assert status.context_line() == ""
+    assert status.context_line(remote=True) == ""
+
+
+@pytest.mark.parametrize("figure", _FIGURES)
+def test_at_warn_a_mac_is_told_of_the_queue_and_not_to_do_lighter_work(monkeypatch, figure) -> None:
+    monkeypatch.setattr(rs, "_read_available_gb", lambda: figure)
     _pressure(monkeypatch, platform_compat.MEMORY_PRESSURE_WARN)
-    line = rs.probe(_cfg(4.0, 2.0)).context_line()
-    assert line.startswith("[RESOURCES] Host memory reads ~8.0 GB free")
-    assert "macOS reports memory pressure (WARN)" in line
-    assert rs.PRESSURE_QUEUE_NOTE in line
+    status = rs.probe(_cfg(4.0, 2.0))
+    sentence = f"macOS reports memory pressure (WARN): {rs.PRESSURE_QUEUE_NOTE}."
+    assert status.context_line() == f"[RESOURCES] {sentence}"
+    remote = status.context_line(remote=True)
+    assert remote.startswith(f"[RESOURCES] On the gateway machine, {sentence}")
+    assert "tight" not in remote and "waves small" not in remote and "GB" not in remote
 
 
-def test_pressure_rides_a_tight_line_as_a_clause(monkeypatch) -> None:
-    monkeypatch.setattr(rs, "_read_available_gb", lambda: 3.0)
+@pytest.mark.parametrize("figure", _FIGURES)
+def test_at_critical_pressure_a_mac_gets_the_lighter_path_and_no_figure(
+    monkeypatch, figure
+) -> None:
+    monkeypatch.setattr(rs, "_read_available_gb", lambda: figure)
     _pressure(monkeypatch, platform_compat.MEMORY_PRESSURE_CRITICAL)
+    status = rs.probe(_cfg(4.0, 2.0))
+    line = status.context_line()
+    assert line.startswith("[RESOURCES] macOS reports memory pressure (CRITICAL): ")
+    assert "prefer the lighter path" in line and "GB" not in line
+    remote = status.context_line(remote=True)
+    assert "is tight on memory, so keep sub-agent waves small." in remote
+    assert "macOS reports memory pressure (CRITICAL)" in remote and "GB" not in remote
+
+
+def test_a_critical_pill_at_a_kernel_level_forbids_heavy_work(monkeypatch) -> None:
+    from kiro_crew import resource_status_advice
+
+    monkeypatch.setattr(
+        resource_status_advice,
+        "memory_pill",
+        lambda _s: {"level": "critical", "available_gb": None},
+    )
+    monkeypatch.setattr(rs, "_read_available_gb", lambda: 8.0)
+    _pressure(monkeypatch, platform_compat.MEMORY_PRESSURE_CRITICAL)
+    status = rs.probe(_cfg(4.0, 2.0))
+    assert "Do NOT start heavy work now" in status.context_line()
+    assert "is CRITICALLY low on memory, so keep" in status.context_line(remote=True)
+
+
+@pytest.mark.parametrize("figure,word", [(3.0, "is tight ("), (1.5, "is CRITICALLY low (")])
+def test_with_an_unreadable_level_the_figure_decides(monkeypatch, figure, word) -> None:
+    monkeypatch.setattr(rs, "_read_available_gb", lambda: figure)
+    _pressure(monkeypatch, None)
     line = rs.probe(_cfg(4.0, 2.0)).context_line()
-    assert line.startswith("[RESOURCES] Host memory is tight")
-    assert "macOS reports memory pressure (CRITICAL)" in line
+    assert line.startswith(f"[RESOURCES] Host memory {word}~{figure:.1f} GB free")
 
 
 @pytest.mark.parametrize("level", [None, 1])
@@ -1189,10 +1235,45 @@ def test_tool_guidance_never_says_heavy_work_is_fine_under_pressure(monkeypatch)
     out = mcp_core._call_tool_inner("resource_status", {})
     assert "Posture: AMPLE" in out
     assert "Kernel memory pressure: WARN" in out
-    assert "Guidance: macOS reports memory pressure — prefer the lighter path" in out
+    assert "Guidance: macOS reports memory pressure, short of critical" in out
     # The queue note is said once, on the level line, not again in the guidance.
     assert out.count(rs.PRESSURE_QUEUE_NOTE) == 1
     assert "nothing is reserved" not in out
+
+
+@pytest.mark.parametrize("posture,figure", [(rs.POSTURE_TIGHT, 3.0), (rs.POSTURE_CRITICAL, 1.5)])
+def test_tool_guidance_at_normal_pressure_asks_for_no_lighter_work(
+    monkeypatch, posture, figure
+) -> None:
+    from kiro_crew import mcp_core
+
+    fake = rs.ResourceStatus(
+        available_gb=figure,
+        cpu_count=8,
+        load_per_cpu=0.5,
+        posture=posture,
+        pressure_gb=4.0,
+        critical_gb=2.0,
+        memory_pressure_level=platform_compat.MEMORY_PRESSURE_NORMAL,
+    )
+    monkeypatch.setattr(rs, "probe", lambda cfg=None: fake)
+    monkeypatch.setattr(
+        rs,
+        "spawn_floor_reading",
+        lambda **_kw: rs.SpawnFloorReading(floor_gb=2.0, available_gb=16.0, min_start_gb=2.15),
+    )
+    out = mcp_core._call_tool_inner("resource_status", {})
+    assert f"Posture: {posture.upper()} (by available memory only)" in out
+    assert "Guidance: macOS reports normal memory pressure" in out
+    assert "lighter path" not in out and "do NOT start heavy work" not in out
+
+
+@pytest.mark.parametrize("level", [1, 2, 4])
+@pytest.mark.parametrize("figure", [3.0, 1.5])
+def test_admission_keeps_the_figure_at_every_level(monkeypatch, level: int, figure) -> None:
+    monkeypatch.setattr(rs, "_read_available_gb", lambda: figure)
+    _pressure(monkeypatch, level)
+    assert rs.admission_check(_cfg(4.0, 2.0)).admitted is (figure > 2.0)
 
 
 @pytest.mark.parametrize("level", [2, 4])
@@ -1203,14 +1284,6 @@ def test_prewarm_bands_ignore_the_level(monkeypatch, level: int) -> None:
     monkeypatch.setattr(rs, "_read_available_gb", lambda: 32.0)
     _pressure(monkeypatch, level)
     assert rs.prewarm_allowance(cfg=_cfg(4.0, 2.0)) == rs.PREWARM_MAX_LIVE
-
-
-def test_an_unreadable_figure_under_pressure_still_injects_a_line(monkeypatch) -> None:
-    monkeypatch.setattr(rs, "_read_available_gb", lambda: -1.0)
-    _pressure(monkeypatch, platform_compat.MEMORY_PRESSURE_WARN)
-    line = rs.probe(_cfg(4.0, 2.0)).context_line()
-    assert line.startswith("[RESOURCES] Host memory reads an unreadable figure")
-    assert "macOS reports memory pressure (WARN)" in line
 
 
 def test_an_unreadable_level_on_macos_is_reported_once(monkeypatch, caplog) -> None:

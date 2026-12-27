@@ -225,16 +225,128 @@ def test_a_gateway_gone_before_the_childs_first_look_ends_it_at_the_first_check(
 
     _exits.clear()
     with pytest.raises(_Exited):
-        build_child.main(["build", "store.db", str(tmp_path / "out.sqlite"), gone_gateway])
+        build_child.main(["build", "store.db", str(tmp_path / "out.sqlite"), gone_gateway, ""])
 
     assert _exits[0] == build_child.OWNER_GONE_EXIT
     assert built == []
     assert _Thread.started == _WATCHERS[platform]
 
 
-@pytest.mark.parametrize("argv", [["build", "a", "b"], ["build", "a", "b", "x12"]])
-def test_a_missing_or_non_numeric_gateway_pid_is_a_usage_error(argv):
+#: A fake gateway pid, distinct from this process and its parent, so a fake
+#: liveness or token answer never stands for a real process here.
+_GATEWAY = max(os.getpid(), os.getppid()) + 1_000_000
+
+
+@pytest.mark.parametrize("ppid_alive", [False, True], ids=["plain", "live-venv-launcher"])
+def test_a_windows_gateway_pid_taken_by_another_process_ends_the_build(
+    tmp_path, monkeypatch, ppid_alive
+):
+    from kiro_crew import embeddings_child
+    from kiro_crew import memory_graph_layout as gl
+
+    # The gateway at its first check, then another process Windows gave its pid
+    # to. The child's own parent (a venv redirector, when alive) is not asked.
+    tokens = iter(["1000", "2000"])
+    launcher = _GATEWAY + 1
+    monkeypatch.setattr(embeddings_child, "_IS_WINDOWS", True)
+    monkeypatch.setattr(
+        platform_compat,
+        "pid_exists",
+        lambda pid: pid == _GATEWAY or (ppid_alive and pid == launcher),
+    )
+    monkeypatch.setattr(
+        platform_compat,
+        "process_start_time",
+        lambda pid: next(tokens, None) if pid == _GATEWAY else None,
+    )
+    sleeps: list[float] = []
+
+    def slept(secs):
+        if len(sleeps) == 3:
+            raise AssertionError("the parent watcher kept a reused gateway pid")
+        sleeps.append(secs)
+
+    built: list[tuple] = []
+    _Thread.started = []
+    monkeypatch.setattr(build_child, "sys", types.SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(build_child, "threading", types.SimpleNamespace(Thread=_Thread))
+    monkeypatch.setattr(build_child, "time", types.SimpleNamespace(sleep=slept))
+    monkeypatch.setattr(
+        build_child, "os", types.SimpleNamespace(getppid=lambda: launcher, _exit=_exit)
+    )
+    monkeypatch.setattr(gl, "build_sidecar", lambda *a: built.append(a))
+
+    _exits.clear()
+    with pytest.raises(_Exited):
+        build_child.main(["build", "store.db", str(tmp_path / "out.sqlite"), str(_GATEWAY), "1000"])
+
+    assert _exits[0] == build_child.OWNER_GONE_EXIT
+    assert built == []
+    assert len(sleeps) == 1
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected_started"),
+    [
+        (["build", "store.db", "out.sqlite", "123"], None),
+        (["build", "store.db", "out.sqlite", "123", "1000"], "1000"),
+    ],
+    ids=["older-gateway", "creation-token"],
+)
+def test_supported_command_lines_watch_the_given_gateway_identity(
+    monkeypatch, argv, expected_started
+):
+    from kiro_crew import embeddings_child
+
+    watched: list[tuple[int, str | None]] = []
+
+    def parent_gone(parent, started):
+        watched.append((parent, started))
+        return True
+
+    _Thread.started = []
+    monkeypatch.setattr(embeddings_child, "_parent_gone", parent_gone)
+    monkeypatch.setattr(build_child, "sys", types.SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(build_child, "threading", types.SimpleNamespace(Thread=_Thread))
+    monkeypatch.setattr(build_child, "os", types.SimpleNamespace(_exit=_exit))
+
+    _exits.clear()
+    with pytest.raises(_Exited):
+        build_child.main(argv)
+
+    assert watched == [(123, expected_started)]
+    assert _exits[0] == build_child.OWNER_GONE_EXIT
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["build", "a", "b"],
+        ["other", "a", "b", "12"],
+        ["build", "a", "b", "x12"],
+        ["build", "a", "b", "x12", ""],
+        ["build", "a", "b", "12", "", "extra"],
+    ],
+)
+def test_an_invalid_command_line_is_a_usage_error(argv):
     assert build_child.main(argv) == 2
+
+
+def test_the_spawn_gives_the_child_the_gateway_identity(tmp_path, monkeypatch) -> None:
+    from kiro_crew import embeddings_child
+    from kiro_crew import memory_graph_layout as gl
+
+    monkeypatch.setattr(embeddings_child, "_IS_WINDOWS", True)
+    monkeypatch.setattr(
+        platform_compat,
+        "process_start_time",
+        lambda pid: "1000" if pid == os.getpid() else None,
+    )
+    seen: dict = {}
+    monkeypatch.setattr(gl.subprocess, "Popen", lambda argv, **kw: seen.update(argv=argv))
+    gl.spawn_rebuild(tmp_path / "memory.db", tmp_path / "out.sqlite")
+
+    assert seen["argv"][-2:] == [str(os.getpid()), "1000"]
 
 
 def test_a_finished_build_exits_0_without_the_interpreters_shutdown(tmp_path, monkeypatch):
@@ -256,7 +368,7 @@ def test_a_finished_build_exits_0_without_the_interpreters_shutdown(tmp_path, mo
     )
 
     with pytest.raises(_Exited) as caught:
-        build_child.main(["build", "store.db", str(out), str(os.getppid())])
+        build_child.main(["build", "store.db", str(out), str(os.getppid()), ""])
 
     assert caught.value.args == (0,)
     assert [a[:2] for a in built] == [(Path("store.db"), out)]
@@ -296,7 +408,7 @@ def test_the_first_status_is_written_before_the_chain_loads(tmp_path, monkeypatc
     _exits.clear()
 
     with pytest.raises(_Exited):
-        build_child.main(["build", "store.db", str(out), str(os.getpid())])
+        build_child.main(["build", "store.db", str(out), str(os.getpid()), ""])
 
     assert _exits == [0]
     assert seen == ["warm", "build"]
@@ -326,7 +438,7 @@ def test_a_build_that_raises_exits_1_without_the_interpreters_shutdown(tmp_path,
     _exits.clear()
 
     with pytest.raises(_Exited):
-        build_child.main(["build", "store.db", str(tmp_path / "out.sqlite"), str(os.getppid())])
+        build_child.main(["build", "store.db", str(tmp_path / "out.sqlite"), str(os.getppid()), ""])
 
     assert _exits == [1]
 
@@ -354,7 +466,7 @@ def test_the_child_removes_its_status_file_when_its_build_ends(tmp_path, monkeyp
     _exits.clear()
 
     with pytest.raises(_Exited):
-        build_child.main(["build", "store.db", str(out), str(os.getpid())])
+        build_child.main(["build", "store.db", str(out), str(os.getpid()), ""])
 
     assert _exits == [1 if fails else 0]
     assert sorted(tmp_path.iterdir()) == []

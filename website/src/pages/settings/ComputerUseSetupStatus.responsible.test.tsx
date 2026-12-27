@@ -22,7 +22,7 @@ const HINT_UNKNOWN = 'macOS gives this permission to the app that started Kiro C
 
 async function holderLine(
   responsible: ComputerUseResponsibleApp,
-  driver: 'native' | 'upstream' = 'native',
+  driver: 'native' | 'none' = 'native',
   accessibility: 'granted' | 'missing' = 'missing',
 ) {
   // At the desktop check, where a missing grant is a step: after a passed check the
@@ -31,7 +31,7 @@ async function holderLine(
     setupDoc('not_configured', {
       platform: 'macos',
       session: { kind: 'aqua' },
-      driver: { kind: driver, version: '' },
+      driver: { kind: driver, installed: driver === 'native' },
       steps: [{ id: 'verify', status: 'current' }, { id: 'ready', status: 'pending' }],
     }),
   )
@@ -120,7 +120,7 @@ describe('ComputerUseSetupStatus names the app macOS holds responsible for the g
   })
 
   it('shows no holder line outside the native driver', async () => {
-    expect(await holderLine({ kind: 'terminal', name: 'Terminal' }, 'upstream')).not.toBeInTheDocument()
+    expect(await holderLine({ kind: 'terminal', name: 'Terminal' }, 'none')).not.toBeInTheDocument()
   })
 })
 

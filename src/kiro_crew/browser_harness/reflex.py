@@ -55,6 +55,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from kiro_crew.browser_harness import decide as _decide
+from kiro_crew.browser_harness import frame_check
 from kiro_crew.browser_harness import judge as _judge
 from kiro_crew.browser_harness import ops as _ops
 from kiro_crew.browser_harness import reflex_space as _space
@@ -62,6 +63,18 @@ from kiro_crew.browser_harness.frames import cut_text, shown_text, whole_text
 from kiro_crew.browser_harness.keys import NAMED_KEYS, unknown_key_error
 from kiro_crew.browser_harness.reflex_space import Move, Space
 from kiro_crew.credential_cut import MARK, cut_head, without_unread_keys
+
+# The step, second and decision budgets and the risk stop are judgments about the
+# decision model, not about this loop: one module holds them for every caller.
+from kiro_crew.decision_thresholds import (
+    DEFAULT_DECISIONS,
+    DEFAULT_SECONDS,
+    DEFAULT_STEPS,
+    MAX_DECISIONS,
+    MAX_SECONDS,
+    MAX_STEPS,
+    RISK_STOP,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -72,14 +85,7 @@ MODES = ("step", "realtime", "virtual_time")
 MAX_ACTIONS = 40
 #: Values the targeted ``type`` may pick from; more are dropped.
 MAX_VALUES = 20
-MAX_STEPS = 300
-DEFAULT_STEPS = 60
-MAX_SECONDS = 45.0
-DEFAULT_SECONDS = 20.0
 MAX_SETTLE_MS = 1000
-#: Decision requests per call, whatever the mode: the hard bound on spend.
-DEFAULT_DECISIONS = 600
-MAX_DECISIONS = 2000
 #: ``realtime``: the ask clock and the requests in flight.
 MIN_TICK_MS = 50
 DEFAULT_TICK_MS = 50
@@ -102,8 +108,6 @@ LEAD_WINDOW = 20
 WAIT_S = 0.1
 #: Risk questions asked per request; the rest are asked on later decisions.
 RISK_PER_REQUEST = 8
-#: A risk Noul at or above this stops the loop before the action runs.
-RISK_STOP = 0.5
 #: The grid sent as state is cut to this size.
 GRID_CELL_CAP = 64
 #: The characters of one cell a request holds, and the walker's own cap on a cell
@@ -769,6 +773,8 @@ class Loop:
         ref = move.args["ref"]
         kind = "click" if move.kind == "hover" else move.kind
         seen = guard if guard is not None else move.guard
+        if refused := await frame_check.refuse_refs(self.ctx, ref):
+            return refused
         found = await _ops._page(
             self.ctx, "check", ref, kind, seen or None, move.args.get("index", -1)
         )
@@ -778,7 +784,10 @@ class Loop:
                 return _ops._password_refusal(ref)
             return _ops.refusal(str(code or "gone"), f"{ref} changed before the answer was used")
         if move.kind in ("click", "hover"):
-            x, y = float(found["x"]), float(found["y"])
+            aimed = await frame_check.aim(self.ctx, (float(found["x"]), float(found["y"])))
+            if isinstance(aimed, dict):
+                return aimed
+            ((x, y),) = aimed
             await _ops._step(inner, move.said)
             if move.kind == "click":
                 await self.ctx.helper("click", x=x, y=y, button="left", clicks=1)

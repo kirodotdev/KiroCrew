@@ -1821,7 +1821,7 @@ async def test_a_pending_update_is_discarded_when_the_connection_is_lost() -> No
     assert updates == []
     assert holder.uris == []
     assert holder._pending_uris == set()
-    assert holder._held_updates == set()
+    assert not holder._held_updates
 
 
 @pytest.mark.asyncio

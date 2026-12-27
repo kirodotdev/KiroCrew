@@ -618,7 +618,7 @@ def _stem_target(path, facts, packages, folders, read):
     counts only when the test names that folder (``_names_folder``): folder names
     repeat across trees (``ci`` is ``docs/ci/`` and ``scripts/ci/``), and short ones
     are often common words (``test_crew_*`` is about Kiro Crew's crews, not
-    ``src/kiro_crew/apps/builtins/aws_control/crew/``).
+    a folder named ``crew/`` inside some package).
     """
     text = None
     for prefix in test_stem_prefixes(path):

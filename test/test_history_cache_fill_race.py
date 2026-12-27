@@ -686,7 +686,9 @@ class TestPreservedMtimeFillRace:
         assert proxy.fired, "the racing rotation was never injected"
         # Rotation at this byte cap keeps only the newest message; a stale memo
         # would keep answering with the pre-rotation three-message window.
-        assert log.recent(canonical, max_messages=3) == [{"role": "user", "content": "m5"}]
+        # ``recent`` itself goes on into the archived rows.
+        live = log._read_projection.recent
+        assert live(canonical, max_messages=3) == [{"role": "user", "content": "m5"}]
 
     def test_rotation_invalidates_logical_keyed_entries_on_canonical_file(
         self, tmp_path: Path, monkeypatch: Any
@@ -711,7 +713,9 @@ class TestPreservedMtimeFillRace:
             log._maybe_rotate(log._path(key), key)
         # Rotation at this byte cap keeps only the newest message; a surviving
         # memo would keep answering with the pre-rotation three-message window.
-        assert log.recent(key, max_messages=3) == [{"role": "user", "content": "m5"}]
+        # ``recent`` itself goes on into the archived rows.
+        live = log._read_projection.recent
+        assert live(key, max_messages=3) == [{"role": "user", "content": "m5"}]
 
     def test_invalidate_bumps_generation_before_dropping_entries(self, tmp_path: Path) -> None:
         """Bump-before-pop ordering: a fill storing between the pop and a

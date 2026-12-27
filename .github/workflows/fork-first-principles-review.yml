@@ -605,8 +605,9 @@ jobs:
       # credentials are live, and the verdict would then describe attacker-chosen
       # input. So this step fetches the prose on the runner, into a bounded data
       # file, and the model is granted read-only tools only.
+      # It runs under a human override too: the lane then remembers which goal the person
+      # released, and judges again when that goal changes.
       - name: Fetch PR intent (untrusted data file)
-        if: steps.human_override.outputs.active != 'true'
         id: intent
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -665,6 +666,43 @@ jobs:
             | sed -E 's/^[0-9a-f]+://' > "$RFC_STATUS" || true
           echo "RFC status list from $BASE_SHA: $(wc -l < "$RFC_STATUS") documents."
 
+      # What this lane judged before, and so whether this run judges again. A pass stays
+      # until the pull request is a different change: its goal text changed, or much of
+      # the patch did. review_rounds.py decides, from the BASE commit. A base without
+      # `round_carry` gets the full review every time, as before. See
+      # docs/ci/ci-and-reviews.md, "Review rounds".
+      - name: Plan the review round
+        id: round
+        if: >-
+          steps.scope.outputs.surface == 'true'
+          && steps.contract.outputs.available == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR: ${{ steps.pr.outputs.pr }}
+          HEAD: ${{ steps.pr.outputs.head_sha }}
+          BASE_SHA: ${{ steps.pr.outputs.base_sha }}
+          RANGE: ${{ steps.authentic.outputs.merge_base }}..${{ steps.pr.outputs.head_sha }}
+          HUMAN_OVERRIDE: ${{ steps.human_override.outputs.active }}
+        run: |
+          set -uo pipefail
+          round="$RUNNER_TEMP/review-round"
+          rm -rf "$round"
+          mkdir "$round"
+          for f in scripts/review-round.sh scripts/review_rounds.py scripts/review-merge-base.sh; do
+            git show "$BASE_SHA:.github/$f" > "$round/${f##*/}" 2>/dev/null || true
+          done
+          if ! grep -q '^round_carry()' "$round/review-round.sh"; then
+            echo "::warning::The base commit ($BASE_SHA) has no memory for this lane; this run reviews the whole change and remembers nothing."
+            rm -rf "$round"
+            exit 0
+          fi
+          . "$round/review-round.sh"
+          round_plan "$round" first-principles "<!-- first-principles-review -->" "$RUNNER_TEMP/pr-intent.txt" || exit 1
+          ! declare -F round_decided > /dev/null \
+            || round_decided "$round" "$RUNNER_TEMP/pr-intent.txt" >> "$RUNNER_TEMP/rfc-status.txt"
+          round_carry "$round" first-principles
+
       # Mint short-lived, Bedrock-only creds immediately before the model call,
       # via the SAME dedicated least-privilege role the same-repo lane uses. No
       # dependabot special-casing: forks never run as dependabot[bot].
@@ -674,6 +712,7 @@ jobs:
           && (
           steps.scope.outputs.surface == 'true'
           && steps.contract.outputs.available == 'true'
+          && steps.round.outputs.mode != 'carry'
           )
         with:
           role-to-assume: ${{ secrets.AWS_BEDROCK_ROLE_ARN }}
@@ -690,6 +729,7 @@ jobs:
           && (
           steps.scope.outputs.surface == 'true'
           && steps.contract.outputs.available == 'true'
+          && steps.round.outputs.mode != 'carry'
           )
         uses: anthropics/claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210b # v1.0.247
         with:
@@ -738,8 +778,9 @@ jobs:
               - the author's title and description, as fetched by the workflow:
                 ${{ runner.temp }}/pr-intent.txt
               - the RFC status list, one `<path>:status: <value>` line per
-                document under docs/request-for-change/ as it stands on the
-                BASE commit (the contract's lens 9 reads RFC status from here,
+                document under docs/request-for-change/ and per
+                docs/decisions/ entry the description links, as it stands on
+                the BASE commit (the contract's lens 9 reads RFC status from here,
                 never from the checkout or the diff):
                 ${{ runner.temp }}/rfc-status.txt
             The checked-out directory is the UNMODIFIED trusted base. Read the intent
@@ -761,7 +802,7 @@ jobs:
         id: verdict
         if: always()
         env:
-          EXEC_FILE: ${{ steps.review.outputs.execution_file }}
+          EXEC_FILE: ${{ steps.round.outputs.exec_file || steps.review.outputs.execution_file }}
           SURFACE: ${{ steps.scope.outputs.surface }}
           CONTRACT: ${{ steps.contract.outputs.available }}
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
@@ -981,12 +1022,17 @@ jobs:
           UNSUBSTANTIATED: ${{ steps.verdict.outputs.unsubstantiated }}
           WITHHELD: ${{ steps.redact.outputs.withheld }}
           REVIEW_OUTCOME: ${{ steps.review.outcome }}
-          DESCRIPTION_DIGEST: ${{ steps.intent.outputs.description_digest }}
+          # A carried verdict read no description, so it names none.
+          DESCRIPTION_DIGEST: ${{ steps.round.outputs.mode != 'carry' && steps.intent.outputs.description_digest || '' }}
         run: |
           set -uo pipefail
           [ -z "${PR:-}" ] && { echo "no PR resolved; skipping comment"; exit 0; }
           f="$RUNNER_TEMP/first-principles-output.md"
           MARKER="<!-- first-principles-review -->"
+          # This lane's memory goes on the comment's second line; see review-round.sh.
+          round="${RUNNER_TEMP:-/tmp}/review-round"
+          round_save() { :; }
+          [ ! -f "$round/review-round.sh" ] || . "$round/review-round.sh"
           # Whether this lane's slot is already taken GATES every comment write
           # below, so the read that answers it carries the same six-attempt, 5s
           # linear-backoff budget as the reads that gate a verdict. A single
@@ -1728,11 +1774,12 @@ jobs:
               echo "$MARKER"
               echo "## First Principles Review (Opus 5.5, fork) — ✅ human override accepted"
               echo
-              echo "_@$OVERRIDE_ACTOR overrode this lane for \`$HEAD\` ([the recorded decision](https://github.com/$REPO/pull/$PR#issuecomment-$OVERRIDE_SOURCE), this commit only); the model review was skipped._"
+              echo "_@$OVERRIDE_ACTOR overrode this lane for \`$HEAD\` ([the recorded decision](https://github.com/$REPO/pull/$PR#issuecomment-$OVERRIDE_SOURCE); later pushes keep it until the goal or most of the patch changes); the model review was skipped._"
               echo
               echo "[FIRST-PRINCIPLES-OVERRIDE] $HEAD"
             } > "$RUNNER_TEMP/fp-comment.md"
             echo "verdict=OVERRIDE" >> "$GITHUB_OUTPUT"
+            round_save "$round" first-principles "$MARKER" override "$RUNNER_TEMP/fp-comment.md"
             guarded_comment_upsert "$MARKER" "[FIRST-PRINCIPLES-OVERRIDE]" "Fork First Principles Review" "$RUNNER_TEMP/fp-comment.md"
             exit 0
           fi
@@ -1866,6 +1913,7 @@ jobs:
               echo "_That sha256 names the PR description this verdict read. Recompute it with \`.github/scripts/pr-description-capture.sh\`; if it differs, the description changed after this verdict was formed and any finding drawn from the description is unproven._"
             } >> "$RUNNER_TEMP/fp-comment.md"
           fi
+          round_save "$round" first-principles "$MARKER" "${VERDICT:-UNKNOWN}" "$RUNNER_TEMP/fp-comment.md"
           guarded_comment_upsert "$MARKER" "[FIRST-PRINCIPLES-REVIEWED]" "Fork First Principles Review" "$RUNNER_TEMP/fp-comment.md"
 
       # Finalize the "First Principles Review" check-run, keyed to head_sha.
@@ -1961,7 +2009,7 @@ jobs:
           if [ "${HUMAN_OVERRIDE:-}" = "true" ]; then
             VERDICT="OVERRIDE"
             conclusion="success"; title="human override accepted"
-            summary="Human judgment by @${OVERRIDE_ACTOR:-} overrides this lane for $HEAD via \`/ai-review override\` (this commit only), so the model review was skipped."
+            summary="Human judgment by @${OVERRIDE_ACTOR:-} overrides this lane for $HEAD via \`/ai-review override\` (later pushes keep it until the goal or most of the patch changes), so the model review was skipped."
           fi
           # complete <check-run id> <conclusion> <title> — one retry, because a
           # single transient 5xx here is what strands a run.

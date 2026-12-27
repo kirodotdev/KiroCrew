@@ -1034,7 +1034,9 @@ and out-of-store cases.
 ## APIs
 
 Every route answers only the owner and an admitted Shared Crew teammate: any other
-dashboard session gets 403 `owner_only` (`require_owner_for_dashboard_caller`). All four
+dashboard session gets 403 `owner_only` (`require_owner_for_dashboard_caller`). Emptying
+the trash is the owner's alone (`teammate_rules`, `session_trash.empty`); a teammate moves
+sessions to the trash and restores them. All four
 mutations are also gated on `_is_restricted_session` and audited through the
 SEL. Every non-2xx body carries a machine-readable `code`.
 

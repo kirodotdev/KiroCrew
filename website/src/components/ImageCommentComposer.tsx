@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { ComposerBox } from './SelectionToolbar'
+import { SUBMIT_COMMENTS_PRESS_EVENT } from './submitCommentsShortcut'
 import { useAnchorRemeasure } from '../hooks/useAnchorRemeasure'
 import { i18nT } from '../i18n/t'
 
@@ -156,8 +157,15 @@ export function ImageCommentComposer({ x, y, onSubmit, onCancel, scrollRef, init
       if (textRef.current.trim()) return
       onCancelRef.current()
     }
+    // The submit chord has no pointer to land outside the box: an empty box
+    // closes for it as for a press on the submit button; a typed comment stays.
+    const onSubmitPress = () => { if (!textRef.current.trim()) onCancelRef.current() }
     document.addEventListener('mousedown', onDown)
-    return () => document.removeEventListener('mousedown', onDown)
+    document.addEventListener(SUBMIT_COMMENTS_PRESS_EVENT, onSubmitPress)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener(SUBMIT_COMMENTS_PRESS_EVENT, onSubmitPress)
+    }
   }, [])
 
   // Escape and the close button: a deliberate close, confirmed over typed text.

@@ -30,10 +30,21 @@ crew-log turn number, which a restart does not change; and ``result``, one of
 The line is written off the event loop, in a tracked task (``state._background_tasks``)
 that ``_end_turn_tail`` starts before the queue hand-off and does not await, so
 nothing here can delay or stop the hand-off. Who receives the line is read as the
-task starts, without waiting for anything, so a grant paused or resumed while an
+task starts, without waiting for any write, so a grant paused or resumed while an
 earlier write runs is judged as it was when the turn ended. Only the write itself
 waits for the one started before it on the same gateway, so turn N's line is on every
-stream before turn N+1's. A write fails only into the log: the instance stream marks
+stream before turn N+1's.
+
+A write can hang, on a disk that stops answering, and then holds ``RETENTION_LOCK``.
+The read of who receives a line never takes that lock, and one such read runs at a
+time, so however many turns end meanwhile they hold at most one thread of the loop's
+default executor, for the read, and one of the streams' pool
+(``crew_api_stream_pool``), for the write. At most ``QUEUE_MAX`` lines of turns wait
+(``crew_api_chat_list_events.turn_lines``: each turn's start, the check that its chat
+was opened, and its end). Past that a line is dropped, never the turn, until none
+waits, and one mark after them tells every chat-list reader to resync.
+
+A write fails only into the log: the instance stream marks
 itself broken (``EventLog._put``) and the turn's end is untouched. The shutdown step
 (``crew_api_events.close_event_waits``) waits for queued lines before it closes the
 log, for at most ``DRAIN_TIMEOUT_SECS`` and not at all when none is queued. If one is
@@ -52,8 +63,8 @@ After stream preparation, a gateway that stops without that step (a crash, a kil
 before a turn's line leaves its readers to resync: :func:`open_chat_turn_streams`
 schedules a background task to mark the owner's stream and each chat-list grant's
 without delaying readiness; the same task then removes the stream of every grant that
-is not live. Before a turn waits to write its line, ``_recipients``
-marks its streams too, in case the background task has not run. A grant made later
+is not live. A turn's write marks its streams too, before its line
+(:func:`_write_line`), in case the background task has not run. A grant made later
 gets its marker as it is made. The next gateway finds those markers and answers
 those readers ``410 resync_required``.
 
@@ -72,7 +83,10 @@ import contextlib
 import logging
 import threading
 import weakref
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
+
+from kiro_crew.dashboard.crew_api_stream_pool import stream_write
+from kiro_crew.executors import subprocess_executor, warm_crew_executors
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
@@ -89,6 +103,10 @@ _MISSED_LOCK = threading.Lock()
 #: Each gateway's newest write, which the next one waits for: the lines keep the order
 #: the turns ended in. Keyed weakly, so a state that is gone keeps nothing here.
 _NEWEST: weakref.WeakKeyDictionary[Any, asyncio.Task[None]] = weakref.WeakKeyDictionary()
+
+#: Each gateway's lock around the read of who receives a line: a read that hangs holds
+#: one thread, not one for each turn that ends meanwhile.
+_READING: weakref.WeakKeyDictionary[Any, asyncio.Lock] = weakref.WeakKeyDictionary()
 
 #: The end of a turn whose chat a close had taken out of the registry, with the state
 #: it ended in: written if that close fails and puts the chat back. Keyed weakly, so a
@@ -107,18 +125,25 @@ _PENDING_WRITES: set[asyncio.Task[None]] = set()
 DRAIN_TIMEOUT_SECS: Final = 1.0
 
 
-#: Where one turn's line goes: the chat's id and every stream that may see it.
-_Recipients = tuple[str, tuple[str, ...]]
+class _Recipients(NamedTuple):
+    """Where one turn's line goes."""
+
+    chat: str
+    #: Every stream that may see it.
+    keys: tuple[str, ...]
+    #: Whether the grants were skipped because their record could not be read.
+    grants_missed: bool = False
 
 
 def _recipients(owner_id: str, row: dict[str, Any], slot: Any) -> _Recipients | None:
     """The chat's id and the streams that may see it now, or ``None`` when the chat
-    list leaves the chat out. Blocks. Raises what the chat list's own reads raise."""
+    list leaves the chat out. Blocks, but never on a stream's write: it takes neither
+    ``RETENTION_LOCK`` nor ``_MISSED_LOCK``, which can be held through a write. Raises
+    what the chat list's own reads raise."""
     from kiro_crew.dashboard import crew_api_chat_rows
     from kiro_crew.dashboard import crew_api_instance_events as instance_events
     from kiro_crew.dashboard import local_authorization
     from kiro_crew.dashboard.crew_api_chats import owner_test
-    from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK
     from kiro_crew.dashboard.token_secret import _get_secret
     from kiro_crew.shared_crew.owner import owner_principal_ids
     from kiro_crew.shared_crew.preview import preview_enabled
@@ -132,16 +157,8 @@ def _recipients(owner_id: str, row: dict[str, Any], slot: Any) -> _Recipients | 
     except Exception as exc:  # noqa: BLE001 - the owner's stream is still written
         # A grant record that cannot be read lists no chat to any grant either.
         logger.warning("Crew API chat turn event: no grant could be read: %s", type(exc).__name__)
-        _missed()
-        grants = []
-    else:
-        lose_missed_grant_lines()
-    keys = (instance_events.OWNER_STREAM, *grants)
-    # shortcut: a crash before either preparation path marks a stream is not detected;
-    # prepare before the turn starts if that earlier window must also be covered.
-    with RETENTION_LOCK:
-        instance_events.gateway_instance_log().prepare_if_open(_working(keys))
-    return chat, keys
+        return _Recipients(chat, (instance_events.OWNER_STREAM,), grants_missed=True)
+    return _Recipients(chat, (instance_events.OWNER_STREAM, *grants))
 
 
 def _working(keys: tuple[str, ...]) -> tuple[str, ...]:
@@ -168,7 +185,7 @@ def _announce(recipients: _Recipients | None, turn: int, result: str) -> bool:
 
     if recipients is None:
         return False
-    chat, keys = recipients
+    chat, keys, _grants_missed = recipients
     log = instance_events.gateway_instance_log()
     with RETENTION_LOCK:
         keys = _working(keys)
@@ -189,13 +206,33 @@ def _announce(recipients: _Recipients | None, turn: int, result: str) -> bool:
     return True
 
 
+def _write_line(recipients: _Recipients | None, turn: int, result: str) -> bool:
+    """In the line's place in the order: settle what the grants are owed, put the open
+    marker beside its streams, then :func:`_announce`. Blocks."""
+    from kiro_crew.dashboard import crew_api_instance_events as instance_events
+    from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK
+
+    if recipients is None:
+        return False
+    if recipients.grants_missed:
+        _missed()
+    else:
+        lose_missed_grant_lines()
+    # shortcut: a crash before the startup task or this line marks a stream is not
+    # detected; prepare before the turn starts if that window must also be covered.
+    with RETENTION_LOCK:
+        instance_events.gateway_instance_log().prepare_if_open(_working(recipients.keys))
+    return _announce(recipients, turn, result)
+
+
 def _write(owner_id: str, row: dict[str, Any], slot: Any, turn: int, result: str) -> bool:
-    """:func:`_recipients` then :func:`_announce`, with no wait between. Blocks."""
-    return _announce(_recipients(owner_id, row, slot), turn, result)
+    """:func:`_recipients` then :func:`_write_line`, with no wait between. Blocks."""
+    return _write_line(_recipients(owner_id, row, slot), turn, result)
 
 
 async def _after(
     before: asyncio.Task[None] | None,
+    reading: asyncio.Lock,
     owner_id: str,
     row: dict[str, Any],
     slot: Any,
@@ -206,13 +243,15 @@ async def _after(
     it has ended. Never raises but a cancel.
 
     Who receives it is read in the first step the task runs, as the turn's tail
-    starts it: a grant paused or resumed before that read counts as changed before
+    starts it, or once the reads of the turns that ended just before are done
+    (*reading*): a grant paused or resumed before that read counts as changed before
     the turn ended. This task ends only after the one before it, even when its own
     read fails, so the next task's line never passes an earlier one."""
     recipients: _Recipients | None = None
     read_failed = False
     try:
-        recipients = await asyncio.to_thread(_recipients, owner_id, row, slot)
+        async with reading:
+            recipients = await asyncio.to_thread(_recipients, owner_id, row, slot)
     except Exception as exc:  # noqa: BLE001 - the turn's end never fails for it
         read_failed = True
         # The class name only: a message could carry a chat key.
@@ -222,9 +261,9 @@ async def _after(
         await asyncio.wait({before})
     try:
         if read_failed:
-            await asyncio.to_thread(_lose_unwritten)
+            await stream_write(_lose_unwritten)
         else:
-            await asyncio.to_thread(_announce, recipients, turn, result)
+            await stream_write(_write_line, recipients, turn, result)
     except Exception as exc:  # noqa: BLE001 - the turn's end never fails for it
         logger.warning("Crew API chat turn event not written: %s", type(exc).__name__)
 
@@ -233,7 +272,10 @@ def publish_chat_turn_end(
     state: DashboardState, slot: _ChatSlot, turn: int, result: str
 ) -> asyncio.Task[None] | None:
     """Start the write of the Crew API event of a turn that just sent its App Kit
-    frame, and return its write or loss-recording task without waiting. Never raises."""
+    frame, and return its write or loss-recording task without waiting; ``None`` for a
+    chat that is not there now and for a line dropped because too many wait. Never raises."""
+    from kiro_crew.dashboard import crew_api_chat_list_events as list_events
+
     coro = None
     try:
         # On the loop, where the slot changes: the row the chat list would build.
@@ -243,30 +285,29 @@ def publish_chat_turn_end(
             with contextlib.suppress(TypeError):  # a slot with no weak reference holds nothing
                 _DETACHED_ENDS[slot] = (state, turn, result)
             return None
-        from kiro_crew.dashboard import crew_api_chat_list_events
-
         # A chat the list events have not opened (new, held by a partial list, or
         # closed by a list taken while a failed close had it out) is opened first, on
         # the same chain, so its chat.created is queued before this end.
-        crew_api_chat_list_events.ensure_opened(state, slot)
+        list_events.ensure_opened(state, slot)
+        lines = list_events.turn_lines(state)
+        if lines.full(state):
+            return None
         row = state.serialize_slot(slot)
         owner_id = str(getattr(state, "owner_id", "") or "")
         loop = asyncio.get_running_loop()
-        coro = _after(_NEWEST.get(state), owner_id, row, slot, turn, result)
+        reading = _READING.setdefault(state, asyncio.Lock())
+        coro = _after(_NEWEST.get(state), reading, owner_id, row, slot, turn, result)
         task = loop.create_task(coro)
         _NEWEST[state] = task
+        lines.hold(task)
     except Exception as exc:  # noqa: BLE001 - the turn's end never fails for it
         if coro is not None:
             coro.close()
         logger.warning("Crew API chat turn event not started: %s", type(exc).__name__)
-        coro = None
         try:
-            loop = asyncio.get_running_loop()
-            coro = asyncio.to_thread(_lose_unwritten)
-            task = loop.create_task(coro)
+            # In the line's place, so it holds no thread while an earlier write runs.
+            return list_events.turn_lines(state).put(state, _lose_unwritten)
         except Exception as loss_exc:  # noqa: BLE001 - the turn's end never fails for it
-            if coro is not None:
-                coro.close()
             logger.warning("Crew API chat turn loss not started: %s", type(loss_exc).__name__)
             return None
     _PENDING_WRITES.add(task)
@@ -280,7 +321,11 @@ def publish_chat_turn_end(
 
 def announce_restored(slot: _ChatSlot) -> None:
     """Write the turn end a chat missed while a close that failed had it out of the
-    registry, now that the chat is back under its key. Never raises."""
+    registry, now that the chat is back under its key, and tell the readers of its own
+    stream of a question that ended meanwhile. Never raises."""
+    from kiro_crew.dashboard import crew_api_chat_events
+
+    crew_api_chat_events.chat_restored(slot)
     held = _DETACHED_ENDS.pop(slot, None)
     if held is not None:
         state, turn, result = held
@@ -331,8 +376,10 @@ def lose_missed_grant_lines() -> bool:
     if not _GRANTS_MISSED.is_set():
         return True
     # Held until the streams are marked, so a concurrent reader waits for them and a
-    # miss recorded meanwhile (_missed) is not cleared with this one.
-    with _MISSED_LOCK:
+    # miss recorded meanwhile (_missed) is not cleared with this one. RETENTION_LOCK
+    # first: a read (stream_ask) already holds it here, and a write that took the two
+    # the other way round would wait for that read while the read waits for it.
+    with RETENTION_LOCK, _MISSED_LOCK:
         if not _GRANTS_MISSED.is_set():
             return True
         try:
@@ -344,9 +391,8 @@ def lose_missed_grant_lines() -> bool:
             )
             return False
         log = instance_events.gateway_instance_log()
-        with RETENTION_LOCK:
-            for key in _working(tuple(grants)):
-                log.lost(key)
+        for key in _working(tuple(grants)):
+            log.lost(key)
         _GRANTS_MISSED.clear()
     return True
 
@@ -402,13 +448,24 @@ def _opened(task: asyncio.Task[None]) -> None:
         logger.warning("Crew API chat turn streams not opened: %s", type(exc).__name__)
 
 
+async def _build_pools() -> None:
+    """Build the pools of the Crew API off the loop: that starts threads. The start waits
+    until the build ends. A pool that cannot be built is built off the loop at its first use."""
+    try:
+        await asyncio.wrap_future(subprocess_executor().submit(warm_crew_executors))
+    except Exception as exc:  # noqa: BLE001 - the gateway starts without them
+        logger.warning("Crew API thread pools not built at start: %s", type(exc).__name__)
+
+
 async def open_chat_turn_streams(_app: Any) -> None:
     """Schedule stream preparation without awaiting disk work before readiness.
 
-    ``_recipients`` also prepares each turn's streams before its write, so a turn
+    ``_write_line`` also prepares each turn's streams before its line, so a turn
     does not depend on this task having run. All preparation skips a closed log.
     """
-    task = asyncio.create_task(asyncio.to_thread(_open_streams))
+    # First: a disk that hangs from here on must not keep the owner's revoke from a thread.
+    await _build_pools()
+    task = asyncio.create_task(stream_write(_open_streams))
     _OPEN_TASKS.add(task)
     task.add_done_callback(_opened)
     from kiro_crew.dashboard import crew_api_chat_list_events

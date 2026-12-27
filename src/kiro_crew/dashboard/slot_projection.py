@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
+from itertools import chain
 from typing import Any
 
 from kiro_crew.apps.hidden_sessions import listed_surface
@@ -28,6 +29,13 @@ def _admission_queued(slot_key: str) -> bool:
     from kiro_crew.shared_crew.admission_entry import admission_pending
 
     return admission_pending(slot_key)
+
+
+def _admission_work_id(slot_key: str) -> str:
+    """The waiting turn's work id, which Start now names (``admission_entry``)."""
+    from kiro_crew.shared_crew.admission_entry import pending_work_id
+
+    return pending_work_id(slot_key)
 
 
 #: What a deny-rule override card draws beside its tool: the rule, what it protects, the
@@ -58,6 +66,9 @@ def _card_marks(marks: Mapping[str, Any], redact: Callable[[str], str]) -> dict[
     if marks.get("soft_confirm"):
         out["soft_confirm"] = redact(str(marks["soft_confirm"]))
         out["soft_confirm_why"] = redact(str(marks.get("soft_confirm_why") or ""))
+    # The card stays open after its turn goes on (``deferred_approvals``).
+    if marks.get("outlives_turn") == "1":
+        out["outlives_turn"] = "1"
     # A yes covers its kind for the session (``session_approvals``).
     if marks.get("session_allow"):
         out["session_allow"] = redact(str(marks["session_allow"]))
@@ -587,12 +598,15 @@ class SlotProjection:
         # The row then names the sign-in first, as the composer's hint does.
         interrupted_by_sign_in = interrupted and newest_error_is_sign_in(rows)
 
-        pending_approval_info: dict[str, str] | None = None
+        pending_approval_info: dict[str, Any] | None = None
         if slot_pending:
             # The transcript row is consulted only for a SLOT-registry future:
             # a coordinator approval writes no row, and a stale unresolved row
             # from an earlier turn must not describe it.
-            for message in reversed(rows):
+            from kiro_crew.dashboard.deferred_approvals import open_card_rows  # circular
+
+            # An open card's own row answers for one that has left the window.
+            for message in chain(reversed(rows), open_card_rows(slot)):
                 if message.get("role") != "permission":
                     continue
                 meta = parse_cls_meta(message.get("cls") or "") or {}
@@ -623,6 +637,14 @@ class SlotProjection:
                 if str(meta.get("trust_grantable") or "") == "1":
                     pending_approval_info["trust_grantable"] = "1"
                 pending_approval_info.update(_card_marks(meta, redact))
+                if meta.get("outlives_turn") == "1":
+                    # Its row can be older than the page a client loads: the composer then
+                    # draws the card from here, so it needs every field the row has.
+                    pending_approval_info["card"] = {
+                        name: redact(value)
+                        for name, value in meta.items()
+                        if isinstance(value, str)
+                    }
                 break
         if pending_approval_info is None and coordinator_pending:
             # No unresolved permission row supplied the card: the pending
@@ -723,6 +745,7 @@ class SlotProjection:
             # stays available; ``admission_queued`` says it has not started.
             "running": in_flight,
             "admission_queued": _admission_queued(slot.key),
+            "admission_work_id": _admission_work_id(slot.key),
             # The same for a turn waiting for a background-turn permit
             # (``DashboardState.run_background_turn``).
             "background_queued": bool(getattr(slot, "_background_waits", 0)),

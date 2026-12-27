@@ -51,7 +51,7 @@ function installReadyFor(
   detail: McpDiscoverDetail | undefined,
 ): boolean {
   if (!detail) return false
-  return server.provider !== 'official' || detail.install_plan != null
+  return server.provider === 'capability' || detail.install_plan != null
 }
 
 function ProviderFailureNotice({
@@ -445,6 +445,7 @@ function InstallStatus({
   large,
   readOnly,
   installReady = true,
+  noPlan = false,
 }: {
   server: DiscoveredMcpServer
   installed: boolean
@@ -455,6 +456,8 @@ function InstallStatus({
   readOnly?: boolean
   /** Consent gate: false disables the button until the plan preview loaded. */
   installReady?: boolean
+  /** The details are here and name no launch, so there is nothing to install. */
+  noPlan?: boolean
 }) {
   const iconSize = large ? 14 : 12
 
@@ -509,7 +512,9 @@ function InstallStatus({
     <Btn
       primary={large}
       disabled={!installReady}
-      title={installReady ? undefined : i18nT('components.mcpBrowserModal.waiting_for_the_install_plan_to_load')}
+      title={installReady ? undefined
+        : noPlan ? i18nT('components.mcpBrowserModal.no_install_plan')
+          : i18nT('components.mcpBrowserModal.waiting_for_the_install_plan_to_load')}
       onClick={(e: React.MouseEvent) => { e.stopPropagation(); onInstall(server) }}
     >
       <Download size={iconSize} aria-hidden="true" />
@@ -552,6 +557,7 @@ function ServerDetailPanel({
   // pending fetch AND the fetch-error case — never an active Install button
   // for a spec the user could not have reviewed.
   const installReady = installReadyFor(server, detail)
+  const noPlan = !!detail && !installReady
 
   return (
     <div className="pb-2">
@@ -568,7 +574,7 @@ function ServerDetailPanel({
           )}
         </div>
         <div className="shrink-0">
-          <InstallStatus server={server} installed={installed} phase={phase} onInstall={onInstall} large installReady={installReady} />
+          <InstallStatus server={server} installed={installed} phase={phase} onInstall={onInstall} large installReady={installReady} noPlan={noPlan} />
         </div>
       </div>
 
@@ -644,6 +650,12 @@ function ServerDetailPanel({
                 {i18nT('components.mcpBrowserModal.installs_disabled_you_review_and_enable_it_from')}
               </p>
             </div>
+          )}
+
+          {noPlan && !installed && phase?.step !== 'done' && (
+            <p className="mb-3 text-[13px] text-warn-text" data-testid="no-install-plan">
+              {i18nT('components.mcpBrowserModal.no_install_plan')}
+            </p>
           )}
 
           {/* Env vars the user must fill in after install. */}

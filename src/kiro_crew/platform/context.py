@@ -64,6 +64,7 @@ if TYPE_CHECKING:  # avoid import cycles — config.loader imports heavy modules
         ProviderRegistry,
         PublishRegistry,
         RemoteProvisionerProvider,
+        RemoteSignInProvider,
         SandboxPolicy,
         SkillDiscoveryProvider,
         SlackEnterpriseGate,
@@ -376,6 +377,10 @@ class PlatformContext:
     # id colliding with a built-in model fails boot. Read by
     # ``kiro_crew.decision_models``. v1 addition (no CONTRACT_VERSION bump).
     decision_models: "DecisionModelRegistry"
+    # The bearer the gateway's remote resource holder presents to a remote (url)
+    # MCP server. Read by ``kiro_crew.mcp_gateway.remote_sign_in``. v1 addition
+    # (no CONTRACT_VERSION bump).
+    remote_sign_in: "RemoteSignInProvider"
 
     # ── bundled feature apps ──
     feature_apps: "Tuple[FeatureApp, ...]"  # [RESERVED] — see RESERVED_SLOTS
@@ -1194,8 +1199,7 @@ def _scan_verdict(kind: str, raw: bytes, scan: "Callable[[bytes], bool]") -> boo
     # generation and degrade guards already retire. CodeQL's ``py/weak-sensitive-
     # data-hashing`` flow heuristic flags the sink because a scanned buffer can
     # carry credential bytes (that is what these functions exist to FIND); the same
-    # false-positive class is suppressed the repo-standard ``lgtm`` way elsewhere
-    # (see ``auto_improvement/spine/archive.py``).
+    # false-positive class is suppressed the repo-standard ``lgtm`` way elsewhere.
     digest = hashlib.sha256(  # noqa: S324 -- content key, not a security digest
         raw, usedforsecurity=False
     ).digest()  # lgtm[py/weak-sensitive-data-hashing]
@@ -1390,8 +1394,7 @@ def redact_log_via_context(text: str) -> str:
       ``redact_via_context``'s fail-closed contract exists to forbid. The line's
       TEXT is withheld (:data:`LOG_WITHHELD_PLACEHOLDER`): strictly safer than
       either raising or downgrading, and the caller's own log call still records
-      that a line arrived and why its content is absent. Same shape as
-      ``auto_improvement.backend.mcp_server._redact_result``.
+      that a line arrived and why its content is absent.
     * **No context is installed at all.** Nothing here evidences a companion,
       the full OSS pass still runs, and this is byte-for-byte what the site did
       before it adopted this helper -- so withholding would DESTROY diagnostics

@@ -1,8 +1,9 @@
-"""The ``grants approve`` / ``grants resume`` self-protection floor and its interpreter row.
+"""The ``grants approve`` / ``resume`` / ``create-remote`` / ``renew-remote``
+self-protection floor and its interpreter row.
 
 ``self-protection-grants-approve`` is an argv-structural floor with no catalog row, like
 ``restart`` and ``cron remove``: it refuses the CLI as the argv's own program with
-``grants approve`` or ``grants resume`` as its leading subcommands, behind interposed
+``grants`` and one of those four verbs as its leading subcommands, behind interposed
 global options and the shell dressing the sibling floors read. Words that only name the
 command (a search pattern, a commit message, a PR title, a path) are allowed.
 ``self-protection-grants-approve-argv`` refuses the same verbs spawned from an
@@ -25,11 +26,12 @@ from kiro_crew import security
 _NAME = "kiro" + "crew"
 _AP = "app" + "rove"
 _RS = "res" + "ume"
+_CR = "create" + "-remote"
 Q = chr(34)
 
 _FLOOR = "self-protection-grants-" + _AP
 _RULE_ARGV = _FLOOR + "-argv"
-_VERBS = [_AP, _RS]
+_VERBS = [_AP, _RS, _CR, "renew" + "-remote"]
 
 
 def _head(cmd: str) -> "str | None":

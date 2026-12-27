@@ -1165,6 +1165,14 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         if args.get("reason"):
             body["reason"] = args["reason"]
         d = _post("/api/cards/agent/propose", body, session_key=sk)
+        if d.get("transport_error"):
+            # The reply was lost after the request may have reached the gateway, so
+            # the card can be in the chat; a plain error would make the agent ask again.
+            return redact(
+                f"Error: {d.get('error')}. The outcome is unknown: the card may be in this "
+                "chat. Check it with get_change_status or look at this chat before you ask "
+                "again; if it is there, do not propose it again."
+            )
         return _error_for(name, d) or _render({**d, "next": _offer_next(d, "change")})
 
     if name == "get_change_status":
@@ -1184,6 +1192,13 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         if args.get("intro") is not None:
             start_body["intro"] = args.get("intro")
         d = _post("/api/guide/agent/start", start_body, session_key=sk)
+        if d.get("transport_error"):
+            # As for propose_change: the guide can be in the chat after the reply was lost.
+            return redact(
+                f"Error: {d.get('error')}. The outcome is unknown: the guide may be in this "
+                "chat. Check it with guide_status or look at this chat before you ask "
+                "again; if it is there, do not start it again."
+            )
         refused = _error_for(name, d)
         if refused:
             # A refused offer leaves nothing in the chat; say so in the result

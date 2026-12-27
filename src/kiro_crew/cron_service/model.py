@@ -289,9 +289,12 @@ class CronJob:
     # had. Reset at the start of every run.
     run_never_started: bool = False
     # Runtime-only (never serialized): set by the gateway, with
-    # ``run_never_started``, when THIS run was refused for a reason in the job's
-    # own configuration that a retry cannot clear (an empty ``agent_sequence``
-    # step). A plain one-shot refused this way is parked as a one-shot that ran
+    # ``run_never_started``, when THIS run was refused for a reason it should not
+    # retry on every floor: one in the job's own configuration that a retry cannot
+    # clear (an empty ``agent_sequence`` step), or a Crew API schedule's refusal
+    # before dispatch that counted no failure and was not a busy 409 or 429
+    # (``crew_api_schedule_runs.fire``; the schedule's owner is told unless it is
+    # silent). A plain one-shot refused this way is parked as a one-shot that ran
     # is, instead of retrying on every floor for as long as the gateway runs; a
     # ``delete_after_run`` one-shot is still retained by ``run_never_started``.
     # Reset at the start of every run.
@@ -393,6 +396,10 @@ class CronJob:
     # writer that changed the items without the ids (an older build) leaves a
     # digest that does not match them, so the ids then name no entry.
     acked_item_ids_digest: str = ""
+    # Ids of saved acks whose notification does not say so yet. They outlive the
+    # last-20 trim, so an ack cut short by a restart is not added a second time
+    # (``dashboard/cron_note_ack.py``). Emptied as the notifications settle.
+    ack_receipts: list[str] = field(default_factory=list)
     created_by: str = ""  # Slack user ID of the creator (for DM fallback)
     # Provenance of a job seeded from a Schedule-page template, written once
     # by the dashboard create path only (other surfaces leave both ""):

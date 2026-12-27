@@ -134,7 +134,7 @@ const scrollAway = (page, past) => page.evaluate(async past => {
   return {
     card: edge(card, 'top'), head: edge(one('cu-live-head'), 'top'), headBottom: edge(one('cu-live-head'), 'bottom'),
     frame: edge(one('cu-live-frame-box'), 'top'), height: one('cu-live-frame-box').offsetHeight,
-    foot: edge(one('cu-live-status').parentElement, 'top'), end: edge(card, 'bottom'),
+    foot: edge((one('cu-live-status') ?? one('cu-live-time')).parentElement, 'top'), end: edge(card, 'bottom'),
   }
 }, past)
 async function shoot(page, name) {

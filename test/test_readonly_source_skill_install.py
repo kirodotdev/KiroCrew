@@ -337,6 +337,8 @@ class TestDeployManagedReplacement:
         import kiro_crew.deploy as deploy_pkg
 
         self._install_once(tmp_path, monkeypatch)
+        # Windows moves the copy aside instead (test_deploy_skill_refresh_held_file.py).
+        monkeypatch.setattr(deploy_pkg.platform_compat, "IS_WINDOWS", False)
         monkeypatch.setattr(deploy_pkg, "rmtree_force", lambda _p: False)
 
         with pytest.raises(OSError, match="could not remove"):

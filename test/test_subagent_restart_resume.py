@@ -228,15 +228,25 @@ _CARRIED = {
     "reasoning_effort": lambda kw: kw["reasoning_effort"],
     "cwd": lambda kw: kw["cwd"],
 }
-#: Record fields that are not launch settings: the run's identity, its task
+#: Record fields that are not launch settings: the run's identity, its task and label
 #: (a resume has its own), its parent (the same chat) and its progress.
-_NOT_LAUNCH = {"id", "task", "parent_session", "started", "pid", "turns", "last_tool", "updated_at"}
+_NOT_LAUNCH = {
+    "id",
+    "task",
+    "label",
+    "parent_session",
+    "started",
+    "pid",
+    "turns",
+    "last_tool",
+    "updated_at",
+}
 
 
 def test_every_launch_field_the_record_writes_is_carried():
     """A new launch field fails here until the resume carries it (``_CARRIED``)."""
     d = sp.create_agent_folder(
-        "probe", backend="b", depth=1, silent=True, delegation={"a": "b"}, max_turns=1
+        "probe", backend="b", depth=1, silent=True, delegation={"a": "b"}, max_turns=1, label="l"
     )
     written = set(json.loads((d / "state.json").read_text(encoding="utf-8")))
     assert written - _NOT_LAUNCH == set(_CARRIED) - {"pinned_model", "reasoning_effort", "cwd"}

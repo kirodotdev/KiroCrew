@@ -739,9 +739,7 @@ class TestStop:
             self._mock_sel(),
             self._ports([1234]),
             self._cmdline("python3 -m kiro_crew.dashboard"),
-            # flake-ok: pre-existing stdlib time.sleep stub scoped to this with block, moved verbatim; tracked for a de-flake pass
-            # nosemgrep: kirocrew.test-stdlib-clock-rebound -- pre-existing patch of the stdlib time.sleep the code under test reads, moved verbatim; tracked for a de-flake pass
-            patch("time.sleep"),
+            patch("kiro_crew.cli_server._wait_for_pids_exit", return_value=[]),
             patch("kiro_crew.cli_server.platform_compat.pid_exists", return_value=False),
         ]
         if sys.platform == "win32":
@@ -756,6 +754,29 @@ class TestStop:
             _stop(5476)
         out = capsys.readouterr().out
         assert "SIGTERM" in out or "Terminated" in out
+
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="POSIX SIGTERM/os.kill semantics; Windows uses taskkill"
+    )
+    @pytest.mark.parametrize("still_alive", [[], [1234]], ids=["exited", "outlived-the-wait"])
+    def test_stop_returns_only_once_the_gateway_is_gone(self, capsys, still_alive):
+        """A stopping gateway holds gateway.lock until it exits, so a start typed right
+        after ``stop`` must find it gone; one that outlives the wait is named."""
+        from kiro_crew.cli_server import _stop
+        from kiro_crew.gateway_shutdown_budget import TOTAL_SHUTDOWN_BUDGET_SECS
+
+        with (
+            self._mock_sel(),
+            self._ports([1234]),
+            self._cmdline("python3 -m kiro_crew.dashboard"),
+            patch("os.kill"),
+            patch("kiro_crew.cli_server._wait_for_pids_exit", return_value=still_alive) as waited,
+        ):
+            _stop(5476)
+        waited.assert_called_once_with([1234], TOTAL_SHUTDOWN_BUDGET_SECS)
+        out = capsys.readouterr().out
+        assert "Sent SIGTERM to gateway (pid 1234)" in out
+        assert ("(pid 1234) is still shutting down" in out) is bool(still_alive)
 
     @pytest.mark.skipif(
         sys.platform == "win32", reason="POSIX SIGTERM/os.kill semantics; Windows uses taskkill"
@@ -808,9 +829,7 @@ class TestStop:
             self._ports([1234, 5678]),
             self._cmdline("python3 -m kiro_crew.dashboard"),
             patch("os.kill", side_effect=kill_side_effect),
-            # flake-ok: pre-existing stdlib time.sleep stub scoped to this with block, moved verbatim; tracked for a de-flake pass
-            # nosemgrep: kirocrew.test-stdlib-clock-rebound -- pre-existing patch of the stdlib time.sleep the code under test reads, moved verbatim; tracked for a de-flake pass
-            patch("time.sleep"),
+            patch("kiro_crew.cli_server._wait_for_pids_exit", return_value=[]),
         ):
             with pytest.raises(SystemExit) as exc:
                 _stop(5476)
@@ -940,6 +959,7 @@ class TestStop:
             self._cmdline(self.APP_ARGV),
             self._proven([50519]),
             self._endpoint(True),
+            patch("kiro_crew.cli_server._wait_for_pids_exit", return_value=[]),
             self._kill_patch() as mock_kill,
         ):
             _stop(5476)
@@ -949,6 +969,27 @@ class TestStop:
         mock_kill.assert_not_called()
         reasons = [c.kwargs["resources"] for c in mock_sel.log_api_access.call_args_list]
         assert any("reason=argv_declined_listener" in r and "via=api" in r for r in reasons)
+
+    @pytest.mark.parametrize("listeners", [[], [50519]], ids=["lookup-empty", "argv-declined"])
+    def test_a_stop_through_the_api_waits_for_the_gateway_too(self, capsys, listeners):
+        """The gateway answers the request before it starts to shut down, so the answer
+        alone does not free gateway.lock for a start typed right after."""
+        from kiro_crew.cli_server import _stop
+        from kiro_crew.gateway_shutdown_budget import TOTAL_SHUTDOWN_BUDGET_SECS
+
+        with (
+            self._mock_sel(),
+            self._ports(listeners),
+            self._cmdline(self.APP_ARGV),
+            self._proven([50519]),
+            self._endpoint(True) as asked,
+            patch("kiro_crew.cli_server._recorded_gateway_pid", return_value=50519),
+            patch("kiro_crew.cli_server._wait_for_pids_exit", return_value=[50519]) as waited,
+        ):
+            _stop(5476)
+        asked.assert_called_once_with(5476, expect_pid=50519)
+        waited.assert_called_once_with([50519], TOTAL_SHUTDOWN_BUDGET_SECS)
+        assert "(pid 50519) is still shutting down" in capsys.readouterr().out
 
     def test_a_listener_that_does_not_answer_is_still_refused(self, capsys):
         """The control: only a process that proves itself is stopped.
@@ -1019,9 +1060,7 @@ class TestStop:
             self._mock_sel(),
             self._ports([1234]),
             self._cmdline("python3 -m kiro_crew gateway"),
-            # flake-ok: pre-existing stdlib time.sleep stub scoped to this with block, moved verbatim; tracked for a de-flake pass
-            # nosemgrep: kirocrew.test-stdlib-clock-rebound -- pre-existing patch of the stdlib time.sleep the code under test reads, moved verbatim; tracked for a de-flake pass
-            patch("time.sleep"),
+            patch("kiro_crew.cli_server._wait_for_pids_exit", return_value=[]),
             patch("kiro_crew.cli_server.platform_compat.IS_WINDOWS", False),
             patch("kiro_crew.cli_server.platform_compat.pid_exists", return_value=False),
             patch("kiro_crew.cli_server._stop_mcp_gateway_daemon"),
@@ -1201,6 +1240,17 @@ class TestStop:
 
 class TestWaitForPidsExit:
     """Tests for the bounded ``_wait_for_pids_exit`` helper."""
+
+    @pytest.mark.parametrize("zombie, left", [(True, []), (False, [7]), (None, [7])])
+    def test_a_gateway_that_only_waits_to_be_reaped_has_exited(self, zombie, left):
+        """A container whose pid 1 reaps nothing keeps a stopped gateway as a zombie."""
+        from kiro_crew.cli_server import _wait_for_pids_exit
+
+        with (
+            patch("kiro_crew.cli_server.platform_compat.pid_exists", return_value=True),
+            patch("kiro_crew.cli_server.platform_compat.pid_is_zombie", return_value=zombie),
+        ):
+            assert _wait_for_pids_exit([7], timeout=0) == left
 
     def test_empty_pid_list_returns_immediately(self):
         from kiro_crew.cli_server import _wait_for_pids_exit

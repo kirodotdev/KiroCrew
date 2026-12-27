@@ -42,7 +42,7 @@ from kiro_crew.embeddings import (
 )
 from kiro_crew.executors import system_metrics_executor
 from kiro_crew.loop_lock import LoopBoundLock
-from kiro_crew.owner_only_files import restrict_file_to_owner_soft
+from kiro_crew.owner_only_files import publish_staged_once, restrict_file_to_owner_soft
 from kiro_crew.platform import current_context
 from kiro_crew.safety_override import (
     cached_disabled_approval_modes,
@@ -171,9 +171,8 @@ def _get_telemetry_salt() -> bytes:
             os.close(tmp_fd)
             tmp_fd = -1
             restrict_file_to_owner_soft(tmp_path)  # the hard link shares the DACL
-            os.link(tmp_path, str(salt_file))
-            return salt
-        except FileExistsError:
+            if publish_staged_once(tmp_path, salt_file):
+                return salt
             data = salt_file.read_bytes()
             if len(data) == 32:
                 return data
@@ -902,6 +901,7 @@ def _collect_system_metrics() -> dict[str, object]:
     # bounds starts beneath it.
     try:
         from kiro_crew.resource_status import probe as _resource_probe
+        from kiro_crew.resource_status_memory_pill import memory_pill
         from kiro_crew.subagent import resolve_max_subagents
 
         status = _resource_probe()
@@ -909,6 +909,7 @@ def _collect_system_metrics() -> dict[str, object]:
         data["resource_available_gb"] = round(status.available_gb, 2)
         data["resource_pressure_gb"] = status.pressure_gb
         data["resource_critical_gb"] = status.critical_gb
+        data["memory_pill"] = memory_pill(status)
         try:
             cfg = KiroCrewConfig.load()
             data["subagent_cap"] = resolve_max_subagents(cfg)
@@ -919,6 +920,7 @@ def _collect_system_metrics() -> dict[str, object]:
         data["resource_available_gb"] = -1.0
         data["resource_pressure_gb"] = 4.0
         data["resource_critical_gb"] = 2.0
+        data["memory_pill"] = None
         data["subagent_cap"] = 3
 
     return data

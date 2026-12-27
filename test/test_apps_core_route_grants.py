@@ -19,6 +19,7 @@ from pathlib import Path
 import core_app_independence as independence
 import pytest
 
+import kiro_crew.apps.manifest as manifest_mod
 from kiro_crew.apps import core_route_grants as crg
 from kiro_crew.apps.core_route_grants import RouteGrant, core_route_grant, entry_grants_route
 from kiro_crew.apps.host_exec_grants import grant_host_exec, host_exec_granted, revoke_host_exec
@@ -215,9 +216,12 @@ def test_a_manifest_edited_in_place_grants_nothing(tmp_path):
 
 
 @pytest.mark.parametrize("entry", ["/api", "/api/*", "/*", "*", "/api/project-scaff*"])
-def test_a_broad_entry_admits_the_path_but_turns_no_route_on(tmp_path, entry):
+def test_a_broad_entry_admits_the_path_but_turns_no_route_on(tmp_path, entry, monkeypatch):
     """The token check admits the path for this app's own token; the entry names
     no feature, so it does not turn the route on for the person."""
+    # Install now refuses a one-segment entry (``manifest.api_entry_errors``); an app
+    # installed before that rule still holds one, so install as such an app did.
+    monkeypatch.setattr(manifest_mod, "api_entry_errors", lambda _name, _entries: [])
     assert _api_pattern_matches(entry, SCAN)
     assert not entry_grants_route(entry, SCAN, NAMESPACE)
     _installed(tmp_path, [entry])

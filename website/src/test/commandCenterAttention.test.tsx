@@ -372,6 +372,15 @@ describe('task dashboard input routing', () => {
     expect(send).toHaveBeenCalledTimes(1)
   })
 
+  it.each([true, false])('names the card it answers only in the bell: Command Center sends a draft it kept past its card (bell=%s)', async (bare) => {
+    const send = vi.spyOn(transport, 'sendTurn').mockResolvedValue({ status: 'dispatched', body: {} })
+    vi.spyOn(api, 'dismissQuestionCard').mockResolvedValue({ ok: true })
+    renderWithProviders(<AttentionCard bare={bare} item={{ ...question, question: { ...question.question!, ask_id: undefined, card_id: 'card' } }} title="Worker" />)
+    fireEvent.click(screen.getByText('Backend'))
+    fireEvent.click(screen.getByRole('button', { name: 'Send answer' }))
+    await waitFor(() => expect(send).toHaveBeenCalledWith({ slot: 'child', message: 'Which scope?: Backend', ...(bare ? { race: { answers: 'card' } } : {}) }))
+  })
+
   it.each([true, false])('steers only a native answer while its own slot is busy (native=%s)', async (native) => {
     const initial = createTestStore().getState()
     const store = createTestStore({ ...initial, chat: { ...initial.chat, activeSlot: 'child', slotRunning: true } })
@@ -418,6 +427,23 @@ describe('task dashboard input routing', () => {
     await screen.findByText('Your response was recorded.')
     expect(send).toHaveBeenCalledWith({ slot: 'child', message: 'Keep it' })
     expect(dismiss).not.toHaveBeenCalled()
+  })
+
+  it('names the reply its choice answers, and says so when that wait is already over', async () => {
+    const send = vi.spyOn(transport, 'sendTurn').mockResolvedValue({ status: 'refused', body: { code: 'wait_over' }, reason: 'gateway text' } as never)
+    const [item] = buildCommandCenter({ root: 'child', slots: [{ key: 'child', messages: 2, running: false, has_options: true, options: ['Fix all 3', 'Keep it'], options_ts: '2026-12-24T10:00:00+00:00' }],
+      subagents: {}, workflows: [], questions: [], approvals: [] }).attention
+    const onAnswer = vi.fn()
+    const onAnswerFailed = vi.fn()
+    renderWithProviders(<AttentionCard bare item={item} title="Worker" onAnswer={onAnswer} onAnswerFailed={onAnswerFailed} />)
+    fireEvent.click(screen.getByText('Keep it'))
+    fireEvent.click(screen.getByRole('button', { name: 'Send answer' }))
+    expect(await screen.findByText(i18nT('pages.chat.elicitationCard.no_longer_pending'))).toBeInTheDocument()
+    expect(send).toHaveBeenCalledWith({ slot: 'child', message: 'Keep it', race: { answers: '2026-12-24T10:00:00+00:00' } })
+    // The host no longer counts this item as answered here.
+    expect(onAnswer).toHaveBeenCalledOnce()
+    expect(onAnswerFailed).toHaveBeenCalledOnce()
+    expect(screen.queryByText('Your response was recorded.')).toBeNull()
   })
 
   it('speaks the answer it sends in the transcript showing that session, as a composer send is', async () => {

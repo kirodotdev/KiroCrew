@@ -18,6 +18,7 @@ import argparse
 from typing import TYPE_CHECKING
 
 from kiro_crew import cli_help
+from kiro_crew.artifact_store.images import IMAGE_NEEDS_PICTURE
 from kiro_crew.cli_arg_types import interval_secs, non_negative_int, positive_int
 from kiro_crew.cron_service import approval_modes as job_modes
 from kiro_crew.cron_service.model import (
@@ -891,7 +892,7 @@ Examples:
         default="knowledge",
         help="Lesson category (default: knowledge)",
     )
-    learn_add.add_argument("--negative", help="What NOT to do (optional)")
+    learn_add.add_argument("--negative", help="The thing to avoid, without 'do not' (optional)")
     learn_add.add_argument(
         "--applies",
         choices=list(LESSON_APPLIES_VALUES),
@@ -938,6 +939,13 @@ Examples:
     skills_list.add_argument("--json", action="store_true", help="Print JSON")
     skills_show = skills_sub.add_parser("show", help="Show a pending candidate")
     skills_show.add_argument("slug", help="Pending candidate slug")
+
+
+def _save_kind(value: str) -> str:
+    """``artifact save --kind``: refuse ``image`` with the way to keep a picture."""
+    if value == "image":
+        raise argparse.ArgumentTypeError(IMAGE_NEEDS_PICTURE)
+    return value
 
 
 def register_artifact_parser(sub: _Commands) -> None:
@@ -1013,7 +1021,8 @@ Examples:
     )
     art_save.add_argument(
         "--kind",
-        choices=["widget", "html", "markdown", "svg", "json", "text", "image"],
+        type=_save_kind,
+        choices=["widget", "html", "markdown", "svg", "json", "text"],
         default=None,
         help="Artifact kind (default: inferred from content / file extension)",
     )
@@ -1532,6 +1541,9 @@ Examples:
   kirocrew app disable oncall-watchtower
   kirocrew app info oncall-watchtower
   kirocrew app uninstall oncall-watchtower
+
+The app.json keys (permissions, their consent, contributes.*):
+  https://github.com/kirodotdev/KiroCrew/blob/main/docs/app-kit/manifest-reference.md
 """,
         formatter_class=_examples_formatter,
     )

@@ -3,7 +3,7 @@ import { renderHook, act } from '@testing-library/react'
 import { MemoryRouter, Router, UNSAFE_createMemoryHistory as createMemoryHistory, useLocation, useNavigate } from 'react-router-dom'
 import type { ReactNode } from 'react'
 import { createElement } from 'react'
-import { AGENT_SANDBOX_HIGHLIGHT_ANCHOR, DEFAULT_CREWMATE_HIGHLIGHT_ANCHOR, KIRO_SIGN_IN_HIGHLIGHT_ANCHOR, centerWhileSettling, useSettingHighlight } from './useSettingHighlight'
+import { AGENT_SANDBOX_HIGHLIGHT_ANCHOR, DEFAULT_CREWMATE_HIGHLIGHT_ANCHOR, DESKTOP_AGENT_SCREENSHOTS_HIGHLIGHT_ANCHOR, KIRO_SIGN_IN_HIGHLIGHT_ANCHOR, centerWhileSettling, useSettingHighlight } from './useSettingHighlight'
 // At module scope: the first load of every catalog takes seconds, and more under
 // host load, which is too long to spend inside one test's timeout.
 import { i18next } from '../i18n/all'
@@ -173,6 +173,9 @@ describe('useSettingHighlight against the real registry and catalogs', () => {
     // The Sandbox select (Developer → Config) also mounts after the config
     // query; Settings → Session Environments links to it under 'strict'.
     { name: 'the late-mounting agent sandbox row with no registry entry', highlight: `key:${AGENT_SANDBOX_HIGHLIGHT_ANCHOR}`, target: { configKey: AGENT_SANDBOX_HIGHLIGHT_ANCHOR }, sibling: { configKey: 'stt.provider' } },
+    // The desktop agent's setup (Settings → Computer Use) mounts after its chunk and the
+    // desktop app's answer; the chat's live card links to its screenshots switch.
+    { name: 'the late-mounting desktop agent screenshots row with no registry entry', highlight: `key:${DESKTOP_AGENT_SCREENSHOTS_HIGHLIGHT_ANCHOR}`, target: { configKey: DESKTOP_AGENT_SCREENSHOTS_HIGHLIGHT_ANCHOR }, sibling: { configKey: 'computer_use.attach_screenshots' } },
   ])('waits for the exact cold provider during $name', async ({ highlight, target, sibling }) => {
     vi.useFakeTimers()
     const otherProvider = settingControl('Provider', sibling)

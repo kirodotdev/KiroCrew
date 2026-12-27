@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 
 import pytest
+from stray_line_helpers import cyclic_gc_quiesced  # noqa: F401 - fixture
+from stray_line_helpers import on_a_small_stack, too_deep_to_encode_depth
 
 from kiro_crew import cli_desktop, perf_sampler, platform_compat
 
@@ -343,13 +345,18 @@ class TestNonNumericValues:
         assert outcome == 5
         assert "not valid JSON" in capsys.readouterr().err
 
+    @pytest.mark.usefixtures("cyclic_gc_quiesced")
+    @on_a_small_stack
     def test_json_mode_nested_past_the_encoder_limit_is_reported_not_raised(
         self, monkeypatch, capsys, tmp_path
     ):
         """The parser takes deeper nesting than ``--json`` can print back."""
         monkeypatch.setenv(perf_sampler.DEBUG_ENV_VAR, "1")
         art = tmp_path / "desktop-metrics.json"
-        art.write_text('{"version": 1, "x": ' + "[" * 3000 + "]" * 3000 + "}", encoding="utf-8")
+        depth = too_deep_to_encode_depth(indent=2)
+        text = '{"version": 1, "x": ' + '{"a": ' * depth + "1" + "}" * depth + "}"
+        assert json.loads(text)["version"] == 1, "the parser has to take what the encoder refuses"
+        art.write_text(text, encoding="utf-8")
         try:
             outcome: object = cli_desktop.desktop_cmd(_args(art, json=True))
         except RecursionError:

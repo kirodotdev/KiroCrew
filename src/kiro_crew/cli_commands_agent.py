@@ -580,6 +580,7 @@ def _handle_agent(args: argparse.Namespace) -> None:
 _LEFTOVER_FAILED = {
     "avatar": "the avatar",
     "goal check-in": "the goal check-ins",
+    "page refresh job": "the page refresh jobs",
     "worktree": "the worktrees",
     "private template copy": "the private template copy",
 }
@@ -605,7 +606,7 @@ def _remove_deleted_agent_leftovers(name: str, cfg: KiroCrewConfig, bound_templa
     try:
         crons = CronService(base_dir=config_dir())
     except Exception:  # noqa: BLE001 - the other steps still run
-        report.append(("failed", "goal check-in", ""))
+        report += [("failed", "goal check-in", ""), ("failed", "page refresh job", "")]
     report += asyncio.run(_remove_member_leftovers(name, cfg, bound_template, crons, "cli"))
     ok = True
     for outcome, kind, detail in report:
@@ -654,4 +655,4 @@ def _agent_reset_model(args: argparse.Namespace) -> None:
         print(f"✅ Cleared {name}'s pinned model ({previous!r}) in {str(spec_path)!r}")
     else:
         print(f"✅ {name} had no pinned model in {str(spec_path)!r}")
-    print("   It now tracks the shipped default; restart the gateway to apply.")
+    print("   It has no pin of its own now; restart the gateway to apply.")

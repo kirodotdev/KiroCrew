@@ -347,6 +347,8 @@ def test_a_lost_send_notice_names_its_dashboard_copy(notice: tuple[str, str, str
     # The bell reads it in the dashboard's language: the copy's English is the stored note.
     [(title, body, kw)] = notes
     assert kw["i18n"] == {"id": notice[2]}
+    # Each one says to reconnect Slack, which stays off until the person does.
+    assert kw["waits_on_person"] is True
     catalog = Path(__file__).parent.parent / "website/src/i18n/locales/en.manual.json"
     copy = json.loads(catalog.read_text(encoding="utf-8"))["components"]["notifications"]
     note_copy = copy["systemNote"]

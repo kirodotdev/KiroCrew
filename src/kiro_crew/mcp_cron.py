@@ -530,6 +530,24 @@ def _unidentified_caller_refusal(tool_name: str) -> str:
     )
 
 
+def _adopt_session() -> str:
+    """What ``cron adopt --session-of`` needs to give a job to the calling chat.
+
+    An agent told only ``<session>`` fills in its engine's own session id, which no
+    chat has. The key of a sub-agent, a cron run or a single API turn soon stops
+    resolving, so for those the blank stays, for a person to fill. It stays too for
+    a saved chat whose name holds a credential, which the answer must not repeat.
+    """
+    # Imported here: the cron server answers its first calls without these modules.
+    from kiro_crew.chat_names import holds_credential
+    from kiro_crew.remote_turn import is_one_turn
+
+    key = _authz_session_key()
+    if not key.startswith("dashboard:") or is_one_turn(key) or holds_credential(key):
+        return "<session>"
+    return key
+
+
 def _not_found(job_id: str) -> str:
     """The ONE answer the ownership gate gives for any job it will not act on.
 
@@ -559,7 +577,7 @@ def _not_found(job_id: str) -> str:
         f"job exists or one exists that this session does not own, so do not report "
         f"it as proof the job is gone. `kirocrew cron list` shows every job with its "
         f"owner; if the job should belong to this session, ask the user to run "
-        f"`kirocrew cron adopt {job_id} --session-of <session>`."
+        f"`kirocrew cron adopt {job_id} --session-of {_adopt_session()}`."
     )
 
 
@@ -961,7 +979,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         if not jobs:
             # NOT the store-empty string above: rows exist, they are just out
             # of scope. See _SCOPED_EMPTY for why the two must differ.
-            return _SCOPED_EMPTY
+            return _SCOPED_EMPTY.replace("<session>", _adopt_session())
         # Drill-in: ids filter forces full bodies for matching jobs only.
         if ids_filter:
             id_set = set(ids_filter)
@@ -1143,6 +1161,14 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # A Bot's helper records the Bot's thread as the owner, as the Bot's own
         # cron_add would; only the gateway route sets it, from the live lineage.
         owner_key = getattr(current_caller(), "bot_thread_key", "") or session_key
+        # Before a folder or a chat-folder hold is made for the create: a
+        # restricted caller, or one recording under a restricted owner, leaves
+        # neither. The store keeps the same refusal for the owner.
+        from kiro_crew.cron_service.identity import restricted_creator_refusal
+
+        for creator in dict.fromkeys((session_key, owner_key)):
+            if restricted := restricted_creator_refusal(creator):
+                return f"Error: {restricted}"
         persistent_session = args.get("persistent_session")
         new_chat_per_run = args.get("new_chat_per_run") is True
         if not isinstance(persistent_session, bool):
@@ -1540,8 +1566,12 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         own_err = _check_cron_job_ownership(svc, jid)
         if own_err:
             return own_err
+        from kiro_crew.cron import CronTurnOnRefused
+
         try:
             resumed = svc.enable_job(jid, enabled=True)
+        except CronTurnOnRefused as exc:
+            return str(exc)
         except CronStoreBusy:
             return "Error: cron store busy, please retry"
         except CronStoreUnreadable as exc:
@@ -1923,6 +1953,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         never_fires,
     )
     from kiro_crew.loopback_http import (  # noqa: F401
+        gateway_socket_kwargs,
         loopback_urlopen,
     )
     from kiro_crew.mcp_instructions import CRON as _INSTRUCTIONS  # noqa: F401

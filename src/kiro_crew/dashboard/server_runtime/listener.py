@@ -22,6 +22,7 @@ from aiohttp import web
 if TYPE_CHECKING:
     from kiro_crew.dashboard.server import (
         _TIME_WAIT_BUDGET_SECS,
+        _WSAEACCES,
         AGENT_SOCKET_HOLDER_KEY,
         BOOTING_PEER,
         FOREIGN_HOLDER,
@@ -138,6 +139,45 @@ def _port_wait_message(outcome: str) -> str:
         return "Port %d in use — waiting up to %.0fs for the previous gateway to release it…"
     return (
         "Port %d in use by an unidentified process — waiting up to %.0fs in case" " it is released…"
+    )
+
+
+def _is_windows_port_refusal(exc: OSError) -> bool:
+    """Whether *exc* is Windows refusing the port: WinError 10013 (WSAEACCES).
+
+    Python raises it as ``PermissionError`` (errno 13), never as EADDRINUSE. Windows
+    gives it for a port inside an excluded port range (Hyper-V, WSL and Docker reserve
+    such ranges), and for a port another program's bind bars this one from (an
+    exclusive bind, or a bind under another user account). Waiting frees neither, and
+    the reclaim probe has no stale gateway to stop, so the start gives up at once
+    with a message that names the port. Read from ``winerror``, which only Windows
+    sets, so a POSIX EACCES (a privileged port) still re-raises.
+    """
+    return getattr(exc, "winerror", None) == _WSAEACCES
+
+
+def _log_port_refused(port: int) -> None:
+    """Log the give-up error for a port Windows refused (:func:`_is_windows_port_refusal`).
+
+    It names the port, says Windows refused it, and gives both ``netsh`` commands that
+    list the excluded ranges, one per address family: Windows keeps the IPv4 and IPv6
+    exclusions apart, and a bind to ``::1`` or another IPv6 host meets ranges the IPv4
+    list does not show. It names no next port: Windows excludes ports in contiguous
+    ranges, so the port beside a refused one is most often refused too. It asks for a
+    fixed port outside every listed range, or ``--port auto``, which binds a port the
+    system knows is free. It prints no whole command: one would drop the options of the
+    start that failed, and a ``--headless`` start would come back as the full dashboard.
+    """
+    logger.error(
+        "Port %d was refused by Windows (WinError 10013, access forbidden) — it sits in "
+        "a port range Windows has reserved, or another program holds it exclusively.\n"
+        "List the reserved ranges with both:\n"
+        "  netsh interface ipv4 show excludedportrange protocol=tcp\n"
+        "  netsh interface ipv6 show excludedportrange protocol=tcp\n"
+        "Then run the same command again, with its other options, on a port outside every "
+        "listed range: --port <port>  (or set KIROCREW_PORT=<port>)\n"
+        "Or, when the port need not be fixed: --port auto",
+        port,
     )
 
 
@@ -311,7 +351,9 @@ async def _reserve_dashboard_port(
 
     Same recovery ladder as _start_site: first EADDRINUSE probes/reclaims a
     stale Kiro Crew holder, otherwise wait up to retries*delay for a graceful
-    handover, then SystemExit(1). Non-EADDRINUSE OSErrors re-raise. One
+    handover, then SystemExit(1). A port Windows refuses (WinError 10013)
+    gives up at once with SystemExit(1) and a message that names the port,
+    with no reclaim and no retry; other non-EADDRINUSE OSErrors re-raise. One
     Windows widening: when the probe finds NO live holder (the TIME_WAIT
     signature — remnant connections pin the port with no process to reclaim),
     the wait budget stretches to ``_TIME_WAIT_BUDGET_SECS``, because the
@@ -328,6 +370,9 @@ async def _reserve_dashboard_port(
         try:
             return await asyncio.to_thread(_bind_once, host, port)
         except OSError as exc:
+            if _is_windows_port_refusal(exc):
+                _log_port_refused(port)
+                raise SystemExit(1) from exc
             if exc.errno != errno.EADDRINUSE:
                 raise
             last_exc = exc

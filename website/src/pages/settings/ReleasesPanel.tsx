@@ -97,9 +97,31 @@ function linkedRelease(raw: string): string {
   return raw.trim().replace(/^v/i, '').split(/[-+]/)[0]
 }
 
+/**
+ * The line a patch release fixes (`0.14`) and the nearest newer release
+ * (`0.15.0`), when the patch is dated after a release of another line listed
+ * above it. A section's date is its candidate cut (docs/build/changelog.md), so
+ * 0.14.3 can ship after 0.15.0's date; without both named, the newer release
+ * reads as the older one. Null for a row in date order.
+ */
+export function laterFixLine(releases: Release[], r: Release): { line: string; newer: string } | null {
+  const m = /^(\d+\.\d+)\.(\d+)$/.exec(r.version)
+  if (!r.date || !m || m[2] === '0') return null
+  // By version, not identity: a copied row still finds its place in the list.
+  // Not in the list (-1): an empty slice, so no note.
+  const index = releases.findIndex(x => x.version === r.version)
+  const newer = releases
+    .slice(0, Math.max(index, 0))
+    .filter(x => !x.version.startsWith(`${m[1]}.`) && x.date && x.date < r.date)
+    .pop()
+  return newer ? { line: m[1], newer: newer.version } : null
+}
+
 /** Small-print date for a row, or the reason it has none. */
-function rowNote(r: Release): string {
-  return r.date || i18nT('pages.settings.releases.row_no_notes')
+function rowNote(releases: Release[], r: Release): string {
+  if (!r.date) return i18nT('pages.settings.releases.row_no_notes')
+  const fix = laterFixLine(releases, r)
+  return fix ? i18nT('pages.settings.releases.row_date_line_fix', { date: r.date, ...fix }) : r.date
 }
 
 /**
@@ -321,7 +343,7 @@ export default function ReleasesPanel() {
             aria-hidden="true"
           />
           <span className="text-sm font-semibold tabular-nums text-text">{r.version}</span>
-          <span className="ml-auto text-xs text-muted tabular-nums">{rowNote(r)}</span>
+          <span className="ml-auto text-xs text-muted tabular-nums">{rowNote(releases, r)}</span>
         </button>
         {isOpen && (
           <div id={panelId} className="px-2 pb-4 pt-1 sm:pl-8">

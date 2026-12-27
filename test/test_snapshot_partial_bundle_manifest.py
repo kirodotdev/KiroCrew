@@ -296,31 +296,17 @@ class TestTextIOPinsUtf8:
             assert flagged == expected, source
 
     def test_no_text_io_in_the_backup_path_omits_an_encoding(self):
-        """Scans the modules the off-host path is made of: the snapshot format, the
-        redaction pass that rewrites what leaves (which reads the opt-in switch as
-        JSON, the exact shape this defect hit), the app module that performs the
-        push, and every module of the ``backup_parts`` package its engine is
-        composed from, enumerated from the package directory.
+        """Scans the modules an off-host copy is made by here: the snapshot format and
+        the redaction pass that rewrites what leaves (which reads the opt-in switch as
+        JSON, the exact shape this defect hit). The app that uploads it holds its own.
         """
         import pathlib
 
         import kiro_crew.snapshot_redact as sr
-        from kiro_crew.apps.builtins.aws_control.backend import backup as app_backup
 
-        parts = pathlib.Path(app_backup.__file__).parent / "backup_parts"
-        paths = [
-            *snapshot_family_paths(),
-            pathlib.Path(sr.__file__),
-            pathlib.Path(app_backup.__file__),
-            *sorted(parts.rglob("*.py")),
-        ]
+        paths = [*snapshot_family_paths(), pathlib.Path(sr.__file__)]
         calls = {path: self._text_io_calls(path.read_text(encoding="utf-8")) for path in paths}
-        # A floor on the parts, over what the scan reads: the engine's state file is
-        # read there, twice. A scan that stopped reaching them would pass on nothing.
-        in_parts = [
-            call for path, found in calls.items() if parts in path.parents for call in found
-        ]
-        assert len(in_parts) >= 2, f"text I/O found in backup_parts: {in_parts}"
+        assert any(calls.values()), "the scan found no text I/O at all"
 
         offenders = [
             f"{path.name}:{line} .{method}()"

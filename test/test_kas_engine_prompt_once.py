@@ -160,6 +160,40 @@ async def test_a_bots_worker_on_crews_own_engine_gets_its_inline_prompt_once(
     assert f"{AGENT}.json#prompt]" in wire_message
 
 
+@pytest.mark.parametrize("held", [True, False], ids=["engine-holds-it", "no-record"])
+@pytest.mark.asyncio
+async def test_a_bots_chat_has_its_prompt_once_after_a_compaction(env, held):
+    """Its essentials carry the persona whenever the engine's record does not."""
+    from test_critical_rules_ask_held import _Wire
+
+    (env.project / ".kiro" / "agents" / f"{AGENT}.json").write_text(
+        json.dumps({"name": AGENT, "prompt": PERSONA}), encoding="utf-8"
+    )
+    wire = _Wire(ACP_BACKEND_KAS, env.project)
+    if held:
+        wire.native_context_documents[f"template://{AGENT}#prompt"] = PERSONA
+    target = AcpSessionProvider(wire, wire)
+    for fresh in (True, False):
+        message = env.builder.build_message(
+            "CURRENT_REQUEST",
+            fresh,
+            "dashboard:worker",
+            memory_store=env.store,
+            member=env.member,
+            agent=AGENT,
+            context_provider=target,
+            project=str(env.project),
+            needs_reinjection=not fresh,
+        )[0]
+        async for _ in target.essential_delivery.stream(
+            message, wire.stream_events, lambda: target.context_incarnation
+        ):
+            pass
+    after = wire.sent[-1]
+    assert after.count(PERSONA) == (0 if held else 1)
+    assert f"{AGENT}.json#prompt]" in after
+
+
 @pytest.mark.asyncio
 async def test_a_default_chat_on_crews_own_engine_keeps_its_head_in_the_message(
     crew_agent, tmp_path, monkeypatch  # noqa: F811

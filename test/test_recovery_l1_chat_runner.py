@@ -57,6 +57,11 @@ from kiro_crew.providers.acp import AcpProvider
 from kiro_crew.providers.base import LLMEvent, LLMProvider
 from kiro_crew.recovery import ladder as lad
 
+# On one worker: this module grows a worker by about 15 MiB,
+# which the worker keeps for the rest of the run (testing-conventions.md,
+# "Writing a test that is cheap on memory", rule 6).
+pytestmark = pytest.mark.xdist_group(name="memory_once_test_recovery_l1_chat_runner")
+
 
 class _Runtime:
     def __init__(self, queue: asyncio.Queue) -> None:
@@ -615,6 +620,23 @@ class TestAnInterruptDuringTheL1Backoff:
         assert lad.default_ladder().attempts(lad.L1_TOOL_CALL, run.slot.key) == 0
         assert run.measured == []
         assert _notices(run.slot)[-1].endswith("your message takes over.")
+
+    @pytest.mark.asyncio
+    async def test_a_cron_steer_does_not_drop_the_requeue(self, tmp_path):
+        """A script cron's steer is not a person stepping in, so the retry still runs."""
+        from kiro_crew.dashboard.chat_utils_injected_rows import WIRE_AUTOMATION_META_KEY
+
+        def _cron_steer(_state, slot):
+            text = '[Cron notification from "nightly"]\nstill red\n[End of cron notification]'
+            slot._pending_steers = [text]
+            slot._steer_attachment_meta[text] = {WIRE_AUTOMATION_META_KEY: True}
+            slot._steer_admissions[text] = containment_meta(_state, slot)
+
+        run = await _turn_interrupted_during_the_backoff(tmp_path, "chat-1-l1cron", _cron_steer)
+
+        # The continuation is requeued and the attempt stays charged, as without the steer.
+        assert run.slot.recovery_inserts != []
+        assert not _notices(run.slot)[-1].endswith("your message takes over.")
 
     @pytest.mark.asyncio
     async def test_a_user_followup_drops_the_requeue(self, tmp_path):

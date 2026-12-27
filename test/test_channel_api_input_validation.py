@@ -124,6 +124,19 @@ async def test_clear_context_rejects_non_object_json(manager):
     assert response.status == 400
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("agent_id", [["a1"], {"id": "a1"}, 5], ids=repr)
+async def test_clear_context_refuses_an_agent_id_that_is_not_a_string(manager, agent_id):
+    channel = manager.create("incident")
+    response = await _invoke(
+        api_channel_clear_context,
+        _request(manager, {"scope": "agent", "agent_id": agent_id}, id=channel.id),
+    )
+
+    assert response.status == 400
+    assert json.loads(response.text)["code"] == "invalid_field_type"
+
+
 def _non_json_request(manager: ChannelManager, body: object, **match_info: str) -> MagicMock:
     """A request whose JSON body is declared ``text/plain``."""
     request = _request(manager, body, **match_info)

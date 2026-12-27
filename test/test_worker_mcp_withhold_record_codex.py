@@ -35,12 +35,12 @@ def withheld_not_delivered(*args):
 
 SERVERS = {
     "jira": {"command": "jira-mcp"},
-    "narrow": {"command": "narrow-mcp", "disabledTools": ["delete"]},
+    "narrow": {"command": "narrow-mcp", "disabledTools": ["delete_[ab]*"]},
     "off": {"command": "off-mcp", "disabled": True},
 }
 
 
-def test_the_codex_array_names_a_server_a_switched_off_tool_withholds(
+def test_the_codex_array_names_a_server_an_unmatchable_tool_pattern_withholds(
     agents_dir, tmp_path  # noqa: F811
 ):
     _write_spec(agents_dir, servers=SERVERS, tools=["*"])
@@ -124,7 +124,7 @@ def test_a_codex_bots_spec_names_a_tool_limited_server_before_any_session(monkey
 
     spec = json.loads(json.dumps(WORKER))
     spec["tools"].append("@outlook")
-    spec["mcpServers"]["outlook"] = {"command": "outlook-mcp", "disabledTools": ["send"]}
+    spec["mcpServers"]["outlook"] = {"command": "outlook-mcp", "disabledTools": ["send_[ab]*"]}
     monkeypatch.setattr(
         mate_worker, "crewmate_worker_backend", lambda _cfg, _m=None: ACP_BACKEND_CODEX
     )

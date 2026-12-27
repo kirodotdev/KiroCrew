@@ -9,7 +9,7 @@ from typing import Any
 import anyio
 import pytest
 
-from kirocrew_channel_slack.inbox import Inbox
+from kirocrew_channel_kit.inbox import Inbox
 
 
 def _update(n: int, user: str, conversation: str = "C1") -> dict[str, Any]:
@@ -24,7 +24,7 @@ def _update(n: int, user: str, conversation: str = "C1") -> dict[str, Any]:
 def test_wrong_conversation_flood_preserves_held_message_and_reply_grants(
     shared: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from kirocrew_channel_slack import inbox as inbox_mod
+    from kirocrew_channel_kit import inbox as inbox_mod
     from kirocrew_channel_slack.server import ReplyGrants
 
     monkeypatch.setattr(inbox_mod, "MAX_PENDING", 2)

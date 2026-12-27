@@ -170,7 +170,6 @@ Go to **Features → OAuth & Permissions → Bot Token Scopes** and add:
 | `chat:write` | Send, update, and delete messages |
 | `channels:history` | Read channel messages (for @mentions) |
 | `channels:read` | List public channels (the channel picker) and read channel metadata |
-| `groups:history` | Read messages and thread replies in private channels the bot is in |
 | `groups:read` | List private channels the bot is in and read their metadata |
 | `im:history` | Read DM history |
 | `im:read` | View DM metadata |
@@ -184,6 +183,17 @@ Go to **Features → OAuth & Permissions → Bot Token Scopes** and add:
 
 The `emoji:read` bot scope is deliberately **not** in the shipped manifest.
 Add it only if you want custom workspace emojis to appear in the emoji picker.
+
+`groups:history` (with the `message.groups` event) is offered on a commented
+line, since a workspace admin may refuse an app that reads every message of a
+private channel. Without it the bot still answers an @mention in a private
+channel. It does not hear a thread reply there that has no @mention, cannot
+read earlier messages there, and cannot read a tracked private channel. Add
+both and reinstall the app to have that. The code channels switch adds them
+for you, because a code channel can be private. What your app holds does
+not change the manifest Settings or `kirocrew manifest` gives you, so an app that
+already holds `groups:history` and `message.groups` keeps them only if you
+uncomment both lines before you save the manifest in Slack.
 
 `canvases:write` is offered on a commented line of the manifest (the code
 channels switch adds it for you). Uncomment it, or add the scope in Slack, and
@@ -204,25 +214,20 @@ Without the scope the work board stays a message in each thread.
 > it right away; run the `kirocrew config set slack.command` line it prints so
 > later manifest updates keep that name. No restart is needed.
 
-### Step 4. Add User Scopes
+### Step 4. User Scopes
 
-Under **User Token Scopes**, add:
-
-`channels:history`, `channels:read`, `groups:history`, `groups:read`,
-`im:history`, `im:read`, `mpim:history`, `mpim:read`, `search:read`, and
-`users:read`.
-
-These scopes belong to the installing user's `xoxp-...` token. The Kiro Crew
-gateway itself uses the bot token; the user token is for a separately configured
-Slack MCP/search integration that lets an agent search Slack as that user. Store
-and configure that token only in the integration that consumes it.
+Add none. The Kiro Crew gateway uses only the bot token, so the generated
+manifest asks for no user scope.
 
 Turning on **Slack tools for your agents** (see
 [Slack Code](#slack-code-agent-sessions-code-channels-and-slack-tools) below)
-replaces this list in the generated manifest with the 18 read-only user scopes
-Slack's MCP server needs: `search:read` goes, and the granular `search:read.*`
-scopes, `files:read`, `canvases:read` and `lists:read` come in. Scopes an
-installed app was already granted stay on it until the app is reinstalled.
+adds the 18 read-only user scopes Slack's MCP server needs, for each person's
+own Slack sign-in.
+
+An app made from an earlier manifest holds ten user scopes (`search:read` and
+the like). Replacing its manifest with a current one takes them off. Nothing in
+Kiro Crew uses them; if a tool of your own uses that app's `xoxp-...` token,
+add the scopes it needs back under **User Token Scopes**.
 
 ### Step 5. Subscribe to Events
 
@@ -230,11 +235,10 @@ installed app was already granted stay on it until the app is reinstalled.
 2. Under **Subscribe to bot events**, add all of these:
    - `message.im`
    - `message.channels`
-   - `message.groups`
    - `app_mention`
    - `app_home_opened`
-   - `file_change`
-   - `member_joined_channel`
+
+   Add `message.groups` too only if you added `groups:history` in Step 3.
 3. Click **Save Changes**
 
 ### Step 6. Add Slash Commands
@@ -416,8 +420,8 @@ enabled** in the panel, and Slack keeps working as before.
 | Switch | Manifest additions |
 |---|---|
 | Agent sessions (`slack.agent_sessions`) | `features.agent_view`; bot scope `assistant:write`; events `agent_session_stopped`, `agent_session_title_changed` |
-| Code channels (`slack.code_channels`) | `features.code_channels.enabled: true`; bot scopes `code_channels:manage`, `chat:write.customize`, `canvases:write`, `channels:write.invites`, `groups:write.invites`, `pins:write` (the work board pins itself); event `agent_session_stopped`, plus `channel_archive`, `channel_unarchive`, `channel_rename`, `group_archive`, `group_unarchive` and `group_rename`, which keep a code channel's archived state and `#name` in step on its session badge. Slack's manifest editor refuses `code_channel_action` as a bot event, so the manifest does not list it; whether a click on the context bar's Create PR or Stop reaches the app is not yet confirmed in a live workspace. `/create-pr`, `!stop` and Slack's own Stop button do not depend on it |
-| Slack tools for your agents (`slack.slack_mcp`) | `settings.is_mcp_enabled: true`; `oauth_config.pkce_enabled: true`; redirect URL `http://localhost:48106/callback`; the user scopes become exactly these read-only ones, replacing the list from Step 4 (`search:read` goes): `search:read.public`, `search:read.private`, `search:read.mpim`, `search:read.im`, `search:read.files`, `search:read.users`, `channels:history`, `groups:history`, `mpim:history`, `im:history`, `channels:read`, `groups:read`, `im:read`, `mpim:read`, `users:read`, `files:read`, `canvases:read`, `lists:read`. No bot scope or event |
+| Code channels (`slack.code_channels`) | `features.code_channels.enabled: true`; bot scopes `code_channels:manage`, `chat:write.customize`, `canvases:write`, `channels:write.invites`, `groups:write.invites`, `pins:write` (the work board pins itself), `groups:history` (a code channel can be private); events `agent_session_stopped`, `message.groups`, plus `channel_archive`, `channel_unarchive`, `channel_rename`, `group_archive`, `group_unarchive` and `group_rename`, which keep a code channel's archived state and `#name` in step on its session badge. Slack's manifest editor refuses `code_channel_action` as a bot event, so the manifest does not list it; whether a click on the context bar's Create PR or Stop reaches the app is not yet confirmed in a live workspace. `/create-pr`, `!stop` and Slack's own Stop button do not depend on it |
+| Slack tools for your agents (`slack.slack_mcp`) | `settings.is_mcp_enabled: true`; `oauth_config.pkce_enabled: true`; redirect URL `http://localhost:48106/callback`; user scopes, exactly these read-only ones: `search:read.public`, `search:read.private`, `search:read.mpim`, `search:read.im`, `search:read.files`, `search:read.users`, `channels:history`, `groups:history`, `mpim:history`, `im:history`, `channels:read`, `groups:read`, `im:read`, `mpim:read`, `users:read`, `files:read`, `canvases:read`, `lists:read`. No bot scope or event |
 
 > **Agent view is one-way.** Slack cannot switch an app from `agent_view` back to
 > `assistant_view` once the manifest is saved in Slack.
@@ -455,7 +459,9 @@ To update an existing app:
 2. In the **Update your Slack app** panel, select **Copy manifest**, then **Open App
    Manifest** (or **App Config → App Manifest** on <https://api.slack.com/apps>).
 3. Replace the YAML with the copied manifest and select **Save Changes**. The copied
-   manifest keeps your app's slash command. Only if you edited the app in Slack by hand:
+   manifest keeps your app's slash command. If your app reads private channels
+   (`groups:history` and `message.groups`) and code channels are off, uncomment both
+   lines in the copied manifest first, or the app loses them. Only if you edited the app in Slack by hand:
    add just the lines the panel lists instead, because replacing the YAML replaces the
    app's whole configuration.
 4. Reinstall when Slack asks (**Install App → Reinstall to Workspace**). The bot token

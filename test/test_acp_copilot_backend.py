@@ -176,7 +176,7 @@ def _prompt_client(tmp_path: Path, backend: str) -> tuple[AcpClient, list]:
     client._session_id = "copilot-session-1"
     sent: list = []
 
-    async def _send(method: str, params: dict) -> int:
+    async def _send(method: str, params: dict, **_kwargs: object) -> int:
         sent.append((method, params))
         return len(sent)
 

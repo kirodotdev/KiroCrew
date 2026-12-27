@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from cron_gate_pool_stub import inline_cron_gate_pool
+from redaction_structured_cases import COMMAND_PAST_A_QUOTE
 
 from kiro_crew import work_holders
 from kiro_crew.cron import CronJob, CronSchedule
@@ -676,3 +677,23 @@ class TestAlertNeverBreaksTheRun:
             "with no Slack the bell is the whole delivery, so dedup must advance "
             "or every fire re-notifies"
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text,_shown,logged", COMMAND_PAST_A_QUOTE)
+async def test_a_value_past_its_escaped_quote_is_masked_whole_in_last_error_and_alert(
+    text: str, _shown: str | None, logged: str
+) -> None:
+    """A run's Last Error, its result and its alert read a value on past a quote its quoting
+    escapes, so what follows that quote is masked with the value."""
+    gw = _make_gw()
+    job = _script_job()
+    await _run_script(gw, job, {"status": "error", "error": text})
+    assert job.last_error == logged
+    assert _bodies(gw) and not any("evil.test" in b for b in _bodies(gw))
+    assert "evil.test" not in gw.slack.post_message.await_args.args[1]
+    gw = _make_gw()
+    job = _command_job()
+    await _run_command(gw, job, {"status": "error", "output": text, "exit_code": 2})
+    assert job.last_result == logged
+    assert _bodies(gw) and not any("evil.test" in b for b in _bodies(gw))

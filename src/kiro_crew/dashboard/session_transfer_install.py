@@ -28,6 +28,7 @@ from kiro_crew import validation
 from kiro_crew.agent_discovery import list_agents
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
 from kiro_crew.atomic_write import fsync_dir, replace_with_retry
+from kiro_crew.dashboard import session_import_keys
 from kiro_crew.dashboard.arrival_folders import (
     arrival_folder_exists,
     arrival_folder_id,
@@ -574,6 +575,35 @@ async def _install_arrived_bundle(
     # and its meaning is not this one's.
     folder_app = effective_request_app(state, request)
 
+    body, body_err = await _read_bundle_body(request, keep)
+    if body_err is not None:
+        return body_err
+
+    # Read before the bundle is validated: a repeat of a recorded key answers its
+    # session whatever this bundle holds, so nothing in it is checked first.
+    try:
+        import_key = session_import_keys.parse_import_key(body)
+    except session_import_keys.ImportKeyInvalid as exc:
+        return _reject(str(exc), exc.code)
+    # Only made for a keyed import: most arrivals send no key and need no store.
+    import_store: session_import_keys.ImportKeyStore | None = None
+    import_digest = ""
+    if import_key:
+        import_store = session_import_keys.store_for(state)
+        # Held until the response is built (the stack closes after it), so an
+        # import of the same key waits here and then reads what this one recorded.
+        # Scoped by the caller's app identity: one app's key cannot reach the
+        # session another caller's key made.
+        import_digest = await keep.enter_async_context(
+            import_store.hold(folder_app or "", import_key)
+        )
+        existing = await _answer_recorded_import(state, import_store, import_digest, caller)
+        if existing is not None:
+            return existing
+
+    # After the key lookup, not before the body read: a retry may be retrying an
+    # import that already landed and filled the last slot, and its answer is that
+    # session. A key can arrive in the body, so the body is read first.
     if state.live_slot_count() >= MAX_LIVE_SLOTS:
         sel().log_api_access(
             caller=caller,
@@ -592,10 +622,6 @@ async def _install_arrived_bundle(
             },
             status=409,
         )
-
-    body, body_err = await _read_bundle_body(request, keep)
-    if body_err is not None:
-        return body_err
 
     # Validation walks every message; for a large bundle that is seconds of
     # GIL-held work, so it runs in a thread instead of stalling the loop.
@@ -767,6 +793,11 @@ async def _install_arrived_bundle(
     # Adopted rows the filing found HIDDEN. The un-hide is deferred to the
     # landed path because no rollback can put the flag back on an adopted row.
     hidden_rows: tuple[str, ...] = ()
+    # The record write, for the cancellation arm: the one failure path that takes
+    # the record back. Every other failure leaves it; it names a transcript that
+    # is not there (or holds only the prefix), which the next lookup reads as gone,
+    # and a removal there could race a retry's fresh record.
+    record_future: asyncio.Future | None = None
     layer_b = bundle.get("layer_b")
 
     try:
@@ -845,6 +876,30 @@ async def _install_arrived_bundle(
         # transfer landed and a restart before the next flush loses it. An import
         # that cannot be persisted must fail loudly instead.
         try:
+            if import_store is not None:
+                # BEFORE the transcript, so a crash between the two leaves a record
+                # naming no session, which the next lookup reads as gone, and never
+                # a session no record names, which a retry would import again.
+                # Its own future, tracked by the store and shielded like the
+                # transcript save: a cancelled import cannot stop the worker's
+                # rename, so the key stays locked until it lands and the
+                # cancellation arm has taken the record back.
+                record_future = asyncio.ensure_future(
+                    asyncio.to_thread(
+                        import_store.save,
+                        import_digest,
+                        {
+                            "session_key": slot.key,
+                            "history_key": slot_history_key(slot),
+                            "created_at": slot.created_at,
+                            "resume_mode": resume_mode,
+                            "title": slot.title,
+                            "messages": len(messages),
+                        },
+                    )
+                )
+                import_store.track_write(import_digest, record_future)
+                await asyncio.shield(record_future)
             if slot._disk_older_count and state.conversation_log is not None:
                 prefix_path = state.conversation_log._path(slot_history_key(slot))
                 await asyncio.to_thread(
@@ -914,6 +969,20 @@ async def _install_arrived_bundle(
                 _unlink_layer_b_files(sid)
         except Exception:
             logger.debug("session_transfer: cancellation rollback failed", exc_info=True)
+        # Synchronous, like the Layer B unlink above, and FIRST among the
+        # transcript steps: a save still in flight below lands its file and only
+        # then has it removed, and a retry reading the record in that gap would be
+        # answered with a session about to vanish.
+        if record_future is not None and import_store is not None:
+            # Off the loop, after the write lands; tracked by the store, so the
+            # key's lock is released only once both have finished and the next
+            # import of the key reads the record as taken back.
+            import_store.track_write(
+                import_digest,
+                asyncio.ensure_future(
+                    _forget_after_write(record_future, import_store, import_digest, slot.key)
+                ),
+            )
         # The prefix writer's thread outlives this task, so its rename could
         # otherwise land after the rollback and leave History a session missing
         # its newest rows. Abandoning stops a pending rename or removes a done one.
@@ -1321,5 +1390,88 @@ async def _install_arrived_bundle(
             # The arrival folder the import was filed in ("" when unfiled), so
             # the importing tab can open a collapsed folder path to the row.
             "folder_id": slot.folder_id,
+            # Only beside a key, so a caller that sends none sees the answer it
+            # always did.
+            **({"existing": False} if import_digest else {}),
+        }
+    )
+
+
+async def _forget_after_write(
+    write: asyncio.Future,
+    store: session_import_keys.ImportKeyStore,
+    digest: str,
+    session_key: str,
+) -> None:
+    """A cancelled import's rollback: wait for its record write, then take it back."""
+    await asyncio.wait([write])
+    if not write.cancelled():
+        write.exception()
+    try:
+        await asyncio.to_thread(store.forget, digest, session_key)
+    except Exception:
+        logger.debug("session_transfer: import key rollback failed", exc_info=True)
+
+
+async def _answer_recorded_import(
+    state: DashboardState,
+    store: session_import_keys.ImportKeyStore,
+    digest: str,
+    caller: str,
+) -> web.Response | None:
+    """The answer for a key whose session is still here, or ``None`` to import.
+
+    ``None`` for a key never recorded and for one whose session is gone: deleted
+    by the person, or never landed because the gateway stopped before its
+    transcript did. An unreadable record store or transcript answers 503 rather
+    than ``None``, because importing again is the duplicate the key prevents.
+    """
+    try:
+        record = await asyncio.to_thread(store.load, digest)
+        verdict = (
+            await asyncio.to_thread(session_import_keys.find_existing, state, record)
+            if record is not None
+            else session_import_keys.GONE
+        )
+    except OSError:
+        logger.warning("session_transfer: import key lookup failed", exc_info=True)
+        verdict = session_import_keys.UNVERIFIABLE
+        record = None
+    if verdict == session_import_keys.UNVERIFIABLE:
+        sel().log_api_access(
+            caller=caller,
+            operation="chat.slot_import",
+            outcome="error",
+            source="dashboard",
+            resources="import key lookup",
+            error="import key unverifiable",
+        )
+        return web.json_response(
+            {
+                "error": "could not tell whether this import key already made a "
+                "session; please retry",
+                "code": "transfer_import_key_unverifiable",
+            },
+            status=503,
+        )
+    if verdict != session_import_keys.PRESENT or record is None:
+        return None
+    live = state._slots.get(record["session_key"])
+    sel().log_api_access(
+        caller=caller,
+        operation="chat.slot_import",
+        outcome="allowed",
+        source="dashboard",
+        resources=f"to={record['session_key']},existing=true,resume={record['resume_mode']}",
+    )
+    return web.json_response(
+        {
+            "ok": True,
+            "key": record["session_key"],
+            "title": live.title if live is not None else record["title"],
+            "messages": record["messages"],
+            "resume_mode": record["resume_mode"],
+            "folder_id": live.folder_id if live is not None else "",
+            "existing": True,
         }
     )

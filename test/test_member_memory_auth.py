@@ -1,6 +1,9 @@
 """Ordinary authentication stays independent of canonical memory routing."""
 
 import asyncio
+import os
+import socket
+import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -13,6 +16,7 @@ from kiro_crew import member_memory_auth as auth
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard.handlers import _shared
 from kiro_crew.execution_context import bind_session_execution, read_session_execution
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 env = _member_env
 
@@ -301,10 +305,12 @@ def test_owner_bootstrap_checks_unix_peer_before_process_provenance(monkeypatch,
     monkeypatch.setattr(socketsec, "get_peer_pid", read_pid)
     monkeypatch.setattr(auth.platform_compat, "get_process_start_id", lambda _pid: "start-id")
     monkeypatch.setattr(auth, "_verified_host_process", provenance)
+    monkeypatch.setattr(auth, "_unix_peer_unchanged", lambda *_a: True)
 
     assert auth.local_owner_bootstrap_allowed(SimpleNamespace()) is (peer == "match")
     if peer == "match":
-        read_pid.assert_called_once_with(sock)
+        # Before the host check, and once more after it.
+        assert read_pid.call_args_list == [((sock,),)] * 2
         provenance.assert_called_once_with(123)
     else:
         read_pid.assert_not_called()
@@ -362,6 +368,7 @@ def test_owner_bootstrap_uses_exact_tcp_pair_and_valid_process_identity(monkeypa
     resolve = Mock(return_value=pid)
     provenance = Mock(return_value=True)
     monkeypatch.setattr(auth.platform_compat, "get_tcp_peer_pid", resolve)
+    monkeypatch.setattr(auth.platform_compat, "get_tcp_peer_pids", lambda *_a: {pid})
     monkeypatch.setattr(auth.platform_compat, "get_process_start_id", lambda _pid: "start-id")
     monkeypatch.setattr(auth, "_verified_host_process", provenance)
     assert auth.local_owner_bootstrap_allowed(SimpleNamespace(transport=transport)) is (pid == 123)
@@ -380,6 +387,8 @@ def test_owner_bootstrap_resolves_a_tcp_caller_once_per_connection(monkeypatch):
     resolve = Mock(return_value=123)
     start_ids = {123: "start-a"}
     monkeypatch.setattr(auth.platform_compat, "get_tcp_peer_pid", resolve)
+    owners = {123}
+    monkeypatch.setattr(auth.platform_compat, "get_tcp_peer_pids", lambda *_a: owners)
     monkeypatch.setattr(auth.platform_compat, "get_process_start_id", start_ids.get)
     kept_alive = SimpleNamespace(transport=_Transport(server, client))
 
@@ -392,6 +401,110 @@ def test_owner_bootstrap_resolves_a_tcp_caller_once_per_connection(monkeypatch):
     start_ids[123] = "start-b"
     assert auth._request_peer_pid(kept_alive) == 123
     assert resolve.call_count == 3
+    # One that left the connection before its start id was read names nobody.
+    owners.clear()
+    assert auth._request_peer_pid(SimpleNamespace(transport=_Transport(server, client))) is None
+
+
+@pytest.fixture
+def unix_peer(monkeypatch):
+    """A request on a real unix socket whose peer is this process."""
+    if sys.platform == "win32":
+        pytest.skip("AF_UNIX")
+    from kiro_crew.dashboard import token_auth
+
+    left, right = socket.socketpair(socket.AF_UNIX)
+    monkeypatch.setattr(token_auth, "_unix_request_socket", lambda _request: left)
+    monkeypatch.setattr(auth, "_gateway_spawned_app_backend", lambda _pid: None)
+    monkeypatch.setattr(auth, "_verified_host_process", lambda _pid: True)
+    start_id = auth.platform_compat.get_process_start_id(os.getpid())
+    with left, right:
+        yield SimpleNamespace(protocol=SimpleNamespace(unix_peer=(os.getpid(), start_id)))
+
+
+@pytest.fixture
+def pidfds(monkeypatch):
+    """``(opened, closed)``: every pidfd the socket gave, and every one closed."""
+    opened, closed = [], []
+    real, close = auth.platform_compat.unix_socket_peer_pidfd, os.close
+
+    def opens(sock):
+        fd = real(sock)
+        opened.append(fd)
+        return fd
+
+    def closes(fd):
+        closed.append(fd)
+        close(fd)
+
+    monkeypatch.setattr(auth.platform_compat, "unix_socket_peer_pidfd", opens)
+    monkeypatch.setattr(auth, "os", Mock(wraps=os, close=closes))
+    return opened, closed
+
+
+def _answers(request):
+    """What the owner-token mint and the session-less check each make of the caller."""
+    return auth.local_owner_bootstrap_allowed(request), bool(auth._request_peer_pids(request))
+
+
+def _socket_of(request):
+    from kiro_crew.dashboard import token_auth
+
+    return token_auth._unix_request_socket(request)
+
+
+def test_a_running_unix_peer_is_named_by_its_pidfd(monkeypatch, unix_peer, pidfds):
+    opened, closed = pidfds
+    if auth.platform_compat.unix_socket_peer_pidfd(_socket_of(unix_peer)) in (None, -1):
+        pytest.skip("this kernel has no SO_PEERPIDFD (Linux 6.5)")
+    os.close(opened.pop())
+    unix_peer.protocol.unix_peer = None  # Not read where there is a pidfd.
+    assert _answers(unix_peer) == (True, True)
+    # Exited, whatever process has the number now; a check that raises closes it too.
+    for running in (lambda *_a: False, Mock(side_effect=OSError)):
+        monkeypatch.setattr(auth.platform_compat, "pidfd_is_running", running)
+        assert not auth.local_owner_bootstrap_allowed(unix_peer)
+    assert opened and closed == opened
+
+
+@pytest.mark.parametrize("zombie", [False, True])
+@pytest.mark.parametrize("noted", ["same", "earlier-process", "other-pid", "nothing"])
+def test_without_a_pidfd_a_unix_peer_is_the_one_noted_at_accept(
+    monkeypatch, unix_peer, noted, zombie
+):
+    monkeypatch.setattr(auth.platform_compat, "unix_socket_peer_pidfd", lambda _sock: -1)
+    monkeypatch.setattr(auth.platform_compat, "pid_is_zombie", lambda _pid: zombie)
+    pid, start_id = unix_peer.protocol.unix_peer
+    unix_peer.protocol.unix_peer = {
+        "same": (pid, start_id),
+        "earlier-process": (pid, "earlier"),
+        "other-pid": (UNALLOCATABLE_PID, start_id),
+        "nothing": None,
+    }[noted]
+    named = noted == "same" and not zombie
+    assert _answers(unix_peer) == (named, named)
+
+
+def test_a_peer_that_cannot_be_read_is_not_named(monkeypatch, unix_peer):
+    """Linux with ``SO_PEERPIDFD``: no pidfd means the process that connected has ended."""
+    monkeypatch.setattr(auth.platform_compat, "IS_LINUX", True)
+    monkeypatch.setattr(auth.platform_compat, "unix_socket_peer_pidfd", lambda _sock: None)
+    assert _answers(unix_peer) == (False, False)
+
+
+@pytest.mark.parametrize("app", [None, "probe-app"])
+def test_a_pid_reused_during_the_owner_check_is_refused(monkeypatch, app):
+    start_ids = {123: "first"}
+
+    def lookup(pid):
+        start_ids[pid] = "second"
+        return app
+
+    monkeypatch.setattr(auth, "_request_peer_pid", lambda _request: 123)
+    monkeypatch.setattr(auth.platform_compat, "get_process_start_id", start_ids.get)
+    monkeypatch.setattr(auth, "_gateway_spawned_app_backend", lookup)
+    monkeypatch.setattr(auth, "_verified_host_process", lambda _pid: True)
+    assert not auth.local_owner_bootstrap_allowed(SimpleNamespace())
 
 
 def test_owner_bootstrap_probe_exception_cannot_grant_permission(monkeypatch):

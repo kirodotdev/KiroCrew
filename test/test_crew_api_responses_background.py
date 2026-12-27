@@ -398,6 +398,39 @@ async def test_a_lease_whose_grant_works_holds_and_one_that_does_not_stops_the_t
     assert kept == {"status": "incomplete", "incomplete_details": {"reason": "grant_unverified"}}
 
 
+WITHHELD_ERROR = "the turn failed; its message is not shown to this caller"
+
+
+@pytest.mark.parametrize(
+    "ended, shown",
+    [
+        (("completed", None, None), ("incomplete", None, {"reason": "grant_unverified"})),
+        (("cancelled", None, None), ("cancelled", None, None)),
+        (
+            ("incomplete", None, {"reason": "turn_time_limit"}),
+            ("incomplete", None, {"reason": "turn_time_limit"}),
+        ),
+        (
+            ("failed", {"code": "server_error", "message": "what the turn said"}, None),
+            ("failed", {"code": "server_error", "message": WITHHELD_ERROR}, None),
+        ),
+    ],
+    ids=["completed", "cancelled", "incomplete", "failed"],
+)
+def test_a_withheld_answer_says_how_the_turn_ended_and_nothing_it_said(ended, shown) -> None:
+    said = {"id": "resp_1", "metadata": {"k": "v"}, "output": [{"text": "what the turn said"}]}
+    response = {**said, **dict(zip(("status", "error", "incomplete_details"), ended))}
+    given = backgrounds.withheld(response)
+    assert given == {
+        "id": "resp_1",
+        "metadata": {"k": "v"},
+        "output": [],
+        **dict(zip(("status", "error", "incomplete_details"), shown)),
+    }
+    # The record's own ``Response`` is left as it is.
+    assert (response["output"], response["error"]) == (said["output"], ended[1])
+
+
 @pytest.mark.parametrize("status", ["completed", "failed", "incomplete"])
 def test_a_turn_that_ended_by_itself_keeps_that_end_when_a_stop_lands_late(status) -> None:
     kept = {"status": status, "incomplete_details": {"reason": "turn_time_limit"}}
@@ -415,6 +448,25 @@ async def test_a_turn_its_caller_already_cancels_keeps_that_end(monkeypatch) -> 
     assert await backgrounds.stop_unverified(None, None, "grt_a", [entry]) == 1
     stop.assert_awaited_once()
     assert backgrounds.LEASE_LOST not in entry
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answers, holds", [([None, None, True], True), ([None, False], False)])
+async def test_an_approval_being_updated_is_asked_again_before_it_is_believed(
+    monkeypatch, answers, holds
+) -> None:
+    monkeypatch.setattr(backgrounds, "UNSETTLED_PAUSE_SECS", 0)
+    left = list(answers)
+    assert await backgrounds.holds_once_settled(lambda: left.pop(0)) is holds
+    assert left == []
+
+
+@pytest.mark.asyncio
+async def test_an_approval_that_never_settles_does_not_hold(monkeypatch) -> None:
+    monkeypatch.setattr(backgrounds, "UNSETTLED_PAUSE_SECS", 0)
+    asked: list[None] = []
+    assert await backgrounds.holds_once_settled(lambda: asked.append(None)) is False
+    assert len(asked) == backgrounds.UNSETTLED_TRIES + 1
 
 
 def test_a_grant_record_that_cannot_be_read_does_not_hold_the_lease(monkeypatch) -> None:
@@ -446,3 +498,27 @@ async def test_a_background_turn_is_stopped_by_cancel(client) -> None:
     assert event["response"] == body["id"]
     assert event["data"]["status"] in {"cancelled", "incomplete", "failed"}
     assert (await _read(client, body["id"]))["status"] == event["data"]["status"]
+
+
+@pytest.mark.asyncio
+async def test_a_background_turn_too_large_to_keep_is_refused(client, monkeypatch) -> None:
+    monkeypatch.setattr(responses, "MAX_REQUEST_BYTES", 1)
+    response, body = await _ask(client, BACKGROUND)
+    assert (response.status, body["error"]["code"]) == (413, "payload_too_large")
+    assert client.turn.entered == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "works, status, code",
+    [(False, 403, "insufficient_scope"), (None, 503, "instance_unavailable")],
+)
+async def test_a_background_turn_whose_grant_ended_or_cannot_be_read_does_not_start(
+    client, monkeypatch, works, status, code
+) -> None:
+    from kiro_crew.dashboard import crew_api_bot_wake
+
+    monkeypatch.setattr(crew_api_bot_wake, "_grant_stream_open", lambda _stream: works)
+    response, body = await _ask(client, BACKGROUND)
+    assert (response.status, body["error"]["code"]) == (status, code)
+    assert client.turn.entered == []

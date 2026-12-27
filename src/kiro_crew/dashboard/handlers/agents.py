@@ -43,7 +43,7 @@ from aiohttp.http_exceptions import BadHttpMessage  # noqa: F401  (avatars reads
 
 from kiro_crew import agent_state  # noqa: F401
 from kiro_crew import crew_teams as teams_mod  # noqa: F401
-from kiro_crew import model_registry, model_scope, workload_identity
+from kiro_crew import model_registry, model_scope, sandbox_wrap, workload_identity
 from kiro_crew._facade_compose import compose as _facade_compose
 from kiro_crew.acp.client import advertised_model_ids, model_is_unusable
 from kiro_crew.acp_backends import (  # noqa: F401 - selectable_backend_values is a facade name
@@ -1146,8 +1146,8 @@ async def _fetch_kiro_catalog() -> list[dict]:
     # (_LIST_MODELS_SUBPROCESS_TIMEOUT_SECS) is what that budget sizes against,
     # NOT the longer background ceiling; growing the request wait means moving
     # that constant with it.
-    argv, cleanup = await asyncio.get_running_loop().run_in_executor(
-        subprocess_executor(), _wrap_list_models_argv, argv
+    (argv, cleanup), launch = await asyncio.get_running_loop().run_in_executor(
+        subprocess_executor(), sandbox_wrap.held_wrap, _wrap_list_models_argv, argv
     )
     argv = cgroup_scope_argv(argv)  # cgroup DoS ceiling
     try:
@@ -1162,7 +1162,7 @@ async def _fetch_kiro_catalog() -> list[dict]:
         # kiro-cli and KIRO_API_KEY is its own model credential, so settle
         # the same single key the interactive ACP spawn receives.  Keep
         # the protected .env read off the gateway loop.
-        await asyncio.to_thread(inject_kiro_cli_api_key, env)
+        await asyncio.to_thread(lambda: (inject_kiro_cli_api_key(env), launch.record()))
         env = scrub_agent_subprocess_env(env)
         # Supervised so the call ends whatever it leaves behind. A kiro-cli
         # launcher wrapper can start a ~140-thread credential helper for each
@@ -1805,24 +1805,26 @@ async def _revalidate_crew_pin(
     in flight past its deadline; ``None`` otherwise.
 
     Skips the cases the locked check answers without the live list -- inherit,
-    the retained claude_code seam and a known wrong-flavour spelling -- so no probe
-    is spent on a value the snapshot does not decide.
+    the retained claude_code seam and, only on a harness that reads kiro-cli's ids, a
+    spelling it corrects -- so no probe is spent on a value the snapshot does not decide.
 
     ``for_workers`` judges ``worker_model`` on its worker's harness; an unstartable pin denies.
     """
-    if not model or model == "auto" or model_registry.acp_id_correction(model):
+    if not model or model == "auto":
         return None
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     if is_claude_code(cfg.agent.provider):
         return None
     # circular import: see _model_pin_rejected.
-    from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable
+    from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable, kiro_spelling_applies
     from kiro_crew.dashboard.handlers.core import _revalidate_role_pin_evidence
 
     try:
         backend = _pin_entitlement_backend(cfg, crew, acp_backend, for_workers=for_workers)
     except CrewmateHarnessUnavailable as exc:
         return str(exc)
+    if kiro_spelling_applies(backend) and model_registry.acp_id_correction(model):
+        return None
     return await _revalidate_role_pin_evidence(model, request, backend=backend)
 
 

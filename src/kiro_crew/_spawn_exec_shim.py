@@ -3,12 +3,14 @@
 Spawned as::
 
     <interpreter> -I -S -c <this file's source> [--rlimits=SPEC] [--oom-bias]
-        [--nice=N] [--chdir-fd=N] [--ctty-fd=N] [--group-anchor-fd=N] -- argv...
+        [--nice=N] [--chdir-fd=N] [--ctty-fd=N] [--group-anchor-fd=N]
+        [--unsealed-marker=PATH] -- argv...
 
 and replaces itself with ``argv`` via ``execv``, so the PID, process group,
 session, inherited fds, and exit status the caller observes are all the child's
 own -- this is a shim, not a supervisor: it never waits on the command, and the
-one process it may leave running (``--group-anchor-fd``) only holds the group's id.
+one process it may leave running (``--group-anchor-fd``) holds the group's id and
+kills the group if the caller dies without releasing it.
 The interpreter is ``supervised_tree.supervisor_interpreter_prefix()``: on Linux the
 program the gateway runs, never a virtual environment's ``bin/python``, and under a
 dynamic loader that loader with its library options.
@@ -60,6 +62,13 @@ _NICE_FLAG = "--nice="
 _CHDIR_FD_FLAG = "--chdir-fd="
 _CTTY_FD_FLAG = "--ctty-fd="
 _GROUP_ANCHOR_FD_FLAG = "--group-anchor-fd="
+# The anchor's reader. The caller writes lines on the anchor's pipe: a probe is an
+# empty line, which the loop skips, and the line ``release``, written once the run
+# sends no more signals, makes it leave quietly. End of file with no release line
+# means every holder of the write end is gone, the caller included (SIGKILL,
+# ``os._exit``, an OOM kill), so nothing will enforce the command's deadline: the
+# anchor then kills the process group it shares with the command, itself included.
+_GROUP_ANCHOR_SCRIPT = 'while IFS= read -r line; do [ "$line" = release ] && exit 0; done'
 # The three jobs ``Popen`` does in a forked child, done here instead when the
 # parent started this shim with ``posix_spawn`` (no fork, so no copy of the
 # gateway's memory): ``start_new_session``, ``cwd`` and ``close_fds``.
@@ -67,6 +76,9 @@ _SETSID_FLAG = "--setsid"
 _CHDIR_FLAG = "--chdir="
 _CLOSE_FDS_FLAG = "--close-fds"
 _ARGV_SEPARATOR = "--"
+# The sticky marker a command started outside Kiro Crew's seal leaves, written here, once
+# this launcher runs and before the command does (``sandbox_wrap.UnsealedLaunch``).
+_UNSEALED_MARKER_FLAG = "--unsealed-marker="
 # Shell convention for "command found but could not be executed", so a caller
 # that only sees the exit status can still tell an exec failure from the
 # command's own nonzero exit.
@@ -293,9 +305,19 @@ def _start_group_anchor(fd: int) -> None:
     stays keeps the kernel from handing that id to another group until the
     caller closes its end. It is forked twice, so it is no child of the
     command; it holds none of the command's descriptors or arguments, ignores
-    the signals a command sends its own group, and is ``cat`` reading the pipe.
+    the signals a command sends its own group, and is ``/bin/sh`` reading the
+    pipe line by line.
 
-    Best effort: when it cannot be forked, or ``/bin/cat`` cannot run, the
+    It also ties the group to the caller's life. The release line
+    (``release``) makes it exit and leave the group alone. End of
+    file without that line means the caller died abruptly, so it SIGKILLs the
+    group, itself included: a hook cannot outlive a dead gateway, which cannot
+    enforce its timeout. Only when this process leads its own group (a new
+    session or group was made for the command): the group of a command that
+    shares its caller's group is the caller's own, and is not this anchor's to
+    kill.
+
+    Best effort: when it cannot be forked, or ``/bin/sh`` cannot run, the
     command still runs, and the caller can tell because nothing reads the pipe.
     This process's copy of *fd* is closed either way, so the command never
     inherits it.
@@ -306,6 +328,9 @@ def _start_group_anchor(fd: int) -> None:
     if fork is None:  # pragma: no cover - POSIX-only flag, POSIX-only callers
         os.close(fd)
         return
+    script = _GROUP_ANCHOR_SCRIPT
+    if os.getpgrp() == os.getpid():
+        script += "; kill -9 0"
     try:
         child = fork()
     except OSError:
@@ -323,10 +348,10 @@ def _start_group_anchor(fd: int) -> None:
             # descriptor included.
             _close_inherited_fds()
             if fork() == 0:
-                # The reader is ``cat``: a copy of this process would carry the
-                # command's argv, which process sweeps match on. An ignored
-                # signal stays ignored across the exec.
-                os.execv("/bin/cat", ["cat"])
+                # The reader is a fixed ``sh`` script: a copy of this process
+                # would carry the command's argv, which process sweeps match on.
+                # An ignored signal stays ignored across the exec.
+                os.execv("/bin/sh", ["sh", "-c", script])
         finally:
             os._exit(0)
     if child > 0:
@@ -399,6 +424,20 @@ def _reignore_signals(signums: list[int]) -> None:
             continue
 
 
+def _write_unsealed_marker(path: str) -> None:
+    """Create the marker at *path*, never through a link nor truncating one; a failure is
+    reported and the command still runs, as the gateway's own write does."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            os.close(os.open(path, flags, 0o600))
+        except FileExistsError:
+            pass
+    except OSError as exc:
+        sys.stderr.write(f"spawn shim: could not write {path!r}: {exc.strerror}\n")
+
+
 def main(argv: list[str] | None = None) -> int:
     """Parse the shim's own options, then ``exec`` the command after ``--``.
 
@@ -415,6 +454,7 @@ def main(argv: list[str] | None = None) -> int:
     want_setsid = False
     chdir_path: str | None = None
     want_close_fds = False
+    unsealed_marker: str | None = None
     while args and args[0] != _ARGV_SEPARATOR:
         item = args.pop(0)
         if item.startswith(_RLIMIT_FLAG):
@@ -438,6 +478,8 @@ def main(argv: list[str] | None = None) -> int:
             want_close_fds = True
         elif item.startswith(_CHDIR_FLAG):
             chdir_path = item[len(_CHDIR_FLAG) :]
+        elif item.startswith(_UNSEALED_MARKER_FLAG) and len(item) > len(_UNSEALED_MARKER_FLAG):
+            unsealed_marker = item[len(_UNSEALED_MARKER_FLAG) :]
         elif item.startswith(_CTTY_FD_FLAG):
             raw_fd = item[len(_CTTY_FD_FLAG) :]
             try:
@@ -524,6 +566,8 @@ def main(argv: list[str] | None = None) -> int:
     if ctty_fd is not None and not _acquire_controlling_tty(ctty_fd):
         return _EXEC_FAILED
 
+    if unsealed_marker is not None:
+        _write_unsealed_marker(unsealed_marker)
     _apply_rlimits(pairs)
     if want_oom_bias:
         _bias_oom_score()

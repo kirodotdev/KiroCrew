@@ -35,6 +35,7 @@ _HOISTED_FILES = (
     "kiro_crew/dashboard/handlers/mcp_probe.py",
     "kiro_crew/dashboard/handlers/hooks.py",
     "kiro_crew/dashboard/handlers/hooks_scripts.py",
+    "kiro_crew/dashboard/handlers/hooks_webhook_admission.py",
     "kiro_crew/dashboard/handlers/hooks_webhook_intake.py",
     "kiro_crew/dashboard/handlers/hooks_webhooks.py",
     "kiro_crew/session.py",
