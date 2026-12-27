@@ -1957,7 +1957,10 @@ no longer destroy older turns.
   last committed write appends only the new rows (`transcript_merge.appendable_tail`).
   Only rows a save writes are compared (`dashboard/row_digests.py`): the pieces of a
   streaming reply and a turn's `done` come and go without a line in the file, and a
-  trim at the cap moves the count of file lines. Every other save
+  trim at the cap moves the count of file lines. `row_digest` feeds its hash at most
+  2,047 bytes at once, because `hashlib` lets go of the GIL for more and the save,
+  which holds the transcript lock, would wait for it behind every busy thread after
+  each long row. Every other save
   **re-serializes it in full**. Re-serializing the whole
   window is what makes in-place edits (stop-event resolution `stopping→stopped`,
   file-change chips, mcp_oauth banner completion) and any reordering done by
