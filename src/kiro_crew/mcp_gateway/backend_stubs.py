@@ -37,7 +37,6 @@ from kiro_crew.mcp_gateway.backend_leases import (
     _RESOURCES_SUBSCRIBE_METHOD,
     _RESOURCES_UNSUBSCRIBE_METHOD,
 )
-from kiro_crew.mcp_gateway.backend_liveness import _EVENTS_STREAM_METHOD
 from kiro_crew.mcp_gateway.backend_log import logger
 from kiro_crew.mcp_gateway.backend_wire import (
     TOOL_SURFACE_STUB_PREFIX,
@@ -58,6 +57,10 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from kiro_crew.mcp_gateway.backend import Backend
+
+#: An SEP-3415 push subscription: one request a client keeps open as long as it
+#: subscribes, answered by notifications tagged with its id, like a listen.
+_EVENTS_STREAM_METHOD = "events/stream"
 
 
 # Budget for the tool-surface probe (see ``Backend.probe_tool_surface``). Same

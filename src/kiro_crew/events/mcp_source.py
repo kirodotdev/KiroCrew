@@ -250,12 +250,13 @@ def _unreachable(server: str, reason: str) -> dict[str, Any]:
 
 
 def event_names(listed: list[dict[str, Any]]) -> list[str]:
-    """The names in *listed* that a subscription can poll, in the server's order, each once."""
+    """The names in *listed* a subscription can read (by poll or push), in the server's
+    order, each once."""
     names: list[str] = []
     seen: set[str] = set()
     for entry in listed:
         name = listed_name(entry)
-        if name is not None and name not in seen and _pollable(entry):
+        if name is not None and name not in seen and _readable(entry):
             seen.add(name)
             names.append(name)
     return names

@@ -1257,6 +1257,21 @@ async def test_sources_page_through_servers_and_mark_a_broken_one(tmp_path: Path
 
 
 @pytest.mark.asyncio
+async def test_sources_list_a_type_read_by_push_and_not_a_webhook_only_one(
+    tmp_path: Path,
+) -> None:
+    listed = [
+        {"name": "pushed", "delivery": ["push"]},
+        {"name": "hooked", "delivery": ["webhook"]},
+        {"name": "polled", "delivery": ["poll"]},
+    ]
+    source = _source(tmp_path, _Inbox(), _Holders({"fake": _Holder(listed)}))
+    (entry,) = (await source.sources(SESSION, {"fake"}))["servers"]
+    assert entry["events"] == ["pushed", "polled"]
+    await source.close()
+
+
+@pytest.mark.asyncio
 async def test_a_server_with_many_events_is_read_to_its_end_through_its_continuation(
     tmp_path: Path,
 ) -> None:

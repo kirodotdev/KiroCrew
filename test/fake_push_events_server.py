@@ -118,7 +118,7 @@ def _stream(msg: dict[str, Any], path: str) -> None:
         if time.monotonic() - quiet >= beat_ms / 1000:
             _note("notifications/events/heartbeat", sub, cursor=str(pos))
             quiet = time.monotonic()
-        time.sleep(TICK_S)
+        time.sleep(TICK_S)  # flake-ok: a server process tailing a file; no signal crosses
 
 
 def main() -> int:

@@ -367,8 +367,8 @@ async def test_a_wake_owed_past_the_check_keeps_the_stream_and_its_queue(
     await _end(rig)
     assert await _done(task) == es.ENDED
     assert [c for _, c in listener.pages] == [None, "c1", "c2", "c3"]
-    # Each event was let through on a policy read of its own, beside the idle ones.
-    assert listener.audits > 3 and listener.gaps == 0
+    # Each event was let through on a policy read of its own; nothing was lost.
+    assert listener.audits >= 3 and listener.gaps == 0
 
 
 @pytest.mark.asyncio

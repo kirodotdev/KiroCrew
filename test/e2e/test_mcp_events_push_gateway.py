@@ -160,4 +160,4 @@ def test_each_pushed_event_wakes_the_chat_once_across_kills(
     # Each event pushed at least once; a stream reopened after a kill may push one again,
     # and the chat still woke once for it.
     assert events >= 3
-    print(json.dumps({"subscribe": said, "wakes": 3, "pushed_events": events}))
+    print(json.dumps({"wakes": 3, "pushed_events": events}))
