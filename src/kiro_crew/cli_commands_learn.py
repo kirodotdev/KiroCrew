@@ -406,16 +406,17 @@ def _learn(args: argparse.Namespace) -> None:
                     # stored lesson was kept, it does not cover it.
                     covered = (
                         "Not saved: a stored lesson with higher authority overlaps this "
-                        f"one and was kept ({result.reason}); `learn list` shows it"
+                        "one and was kept."
                     )
                 elif result.reason == "stored_clause_kept":
                     covered = (
                         "Not saved: a stored lesson with a NOT-clause overlaps this one and "
-                        f"was kept ({result.reason}); `learn list` shows it"
+                        "was kept."
                     )
                 else:
-                    covered = f"Not saved: an existing lesson already covers this ({result.reason})"
-                print(f"{covered}{lost}")
+                    covered = "Not saved: an existing lesson already covers this."
+                # The stored text stays out: it can hold model output the user never typed.
+                print(f"{covered} `kirocrew learn list` shows it.{lost}")
             elif result.proposal_id is not None:
                 # The store kept the write as a review proposal: name it and who can
                 # act on it, so the refusal is not read as a wording problem.
