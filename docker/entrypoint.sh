@@ -67,7 +67,7 @@ ENV_FILE="$ACTIVE_HOME/.env"
 # key added to one without the other fails CI. Replace-or-append line-wise so
 # operator-added lines and comments in .env survive; grep -v (not sed) avoids
 # escaping issues with arbitrary secret bytes.
-CRED_KEYS="SLACK_BOT_TOKEN SLACK_APP_TOKEN KIROCREW_OWNER_ID DISCORD_BOT_TOKEN TELEGRAM_BOT_TOKEN WECOM_BOT_ID WECOM_SECRET WEBEX_BOT_TOKEN MICROSOFT_APP_ID MICROSOFT_APP_PASSWORD MICROSOFT_APP_TENANT_ID WEIXIN_TOKEN FEISHU_APP_ID FEISHU_APP_SECRET JIRA_API_TOKEN AZURE_DEVOPS_EXT_PAT BITBUCKET_EMAIL BITBUCKET_API_TOKEN BITBUCKET_ACCESS_TOKEN KIRO_API_KEY"
+CRED_KEYS="SLACK_BOT_TOKEN SLACK_APP_TOKEN KIROCREW_OWNER_ID DISCORD_BOT_TOKEN TELEGRAM_BOT_TOKEN WECOM_BOT_ID WECOM_SECRET WEBEX_BOT_TOKEN MICROSOFT_APP_ID MICROSOFT_APP_PASSWORD MICROSOFT_APP_TENANT_ID WEIXIN_TOKEN FEISHU_APP_ID FEISHU_APP_SECRET JIRA_API_TOKEN AZURE_DEVOPS_EXT_PAT BITBUCKET_EMAIL BITBUCKET_API_TOKEN BITBUCKET_ACCESS_TOKEN KIRO_API_KEY POD_KIRO_API_KEY"
 # Append any per-host Jira tokens (JIRA_TOKEN_<hex>) — dynamic keys not in the
 # static list above. Same persist-then-unset treatment in the single loop below.
 JIRA_DYNAMIC=$(env | grep -oE '^JIRA_TOKEN_[0-9A-Fa-f]+' 2>/dev/null || true)
@@ -99,6 +99,18 @@ for KEY in $CRED_KEYS $JIRA_DYNAMIC; do
         fi
         printf '%s=%s\n' "$KEY" "$VAL" >> "$TMP"
         chmod 600 "$TMP"
+        # Named before the line is written (config/launch_cred_keys.py): a recreated
+        # container that does not set the key still knows the line is the launch's, and
+        # a start cut short never leaves a launch credential that reads as the owner's.
+        if ! grep -qx "$KEY" "$ACTIVE_HOME/.env-launch-keys" 2>/dev/null \
+            && ! printf '%s\n' "$KEY" >> "$ACTIVE_HOME/.env-launch-keys"; then
+            # Stops here: going on would start the gateway with the credential still in
+            # this process's environment, which the scrub below exists to empty.
+            rm -f "$TMP"
+            echo "[entrypoint] ERROR: could not write $ACTIVE_HOME/.env-launch-keys;" \
+                 "$ENV_FILE was left as it was. Make the data home writable and start again." >&2
+            exit 1
+        fi
         mv "$TMP" "$ENV_FILE"
         _KIROCREW_LAUNCH_CRED_KEYS="${_KIROCREW_LAUNCH_CRED_KEYS:+$_KIROCREW_LAUNCH_CRED_KEYS }$KEY"
         unset "$KEY"

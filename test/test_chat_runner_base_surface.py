@@ -283,7 +283,8 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_notice_compaction_after_turn",
             "async function",
-            "(state: 'DashboardState', slot: 'Any', client: 'Any', session_key: 'str') -> 'bool'",
+            "(state: 'DashboardState', slot: 'Any', client: 'Any', session_key: 'str', "
+            "*, rotation_method: 'str' = '') -> 'bool'",
         ),
         ("_COMPACTION_FAILED_RETRIES", "value", "int"),
         ("_COMPACT_FAIL_REASON_MAX_CHARS", "value", "int"),
@@ -402,7 +403,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_attach_turn_stats",
             "function",
-            "(slot: \"'_ChatSlot'\", elapsed_ms: 'int', credits: 'float', cost_usd: 'float', turn_boundary: 'int' = 0, model: 'str' = '', ttft_ms: 'int' = 0, turn_start_mid: 'str | None' = None, retries: 'int' = 0, cache_rewrite: 'bool' = False, cache_likely: 'bool' = False, first_event_ms: 'int' = 0, first_visible_ms: 'int' = 0) -> 'bool'",
+            "(slot: \"'_ChatSlot'\", elapsed_ms: 'int', credits: 'float', cost_usd: 'float', turn_boundary: 'int' = 0, model: 'str' = '', ttft_ms: 'int' = 0, turn_start_mid: 'str | None' = None, retries: 'int' = 0, cache_rewrite: 'bool' = False, cache_likely: 'bool' = False, first_event_ms: 'int' = 0, first_visible_ms: 'int' = 0, reasoning_effort: 'str | None' = None, model_source: 'object' = None) -> 'bool'",
         ),
         (
             "_context_usage_payload",
@@ -432,7 +433,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "turn_stats_meta",
             "function",
-            "(elapsed_ms: 'int', credits: 'float', cost_usd: 'float', model: 'str' = '', *, cache_rewrite: 'bool' = False, cache_likely: 'bool' = False) -> 'dict[str, Any] | None'",
+            "(elapsed_ms: 'int', credits: 'float', cost_usd: 'float', model: 'str' = '', *, cache_rewrite: 'bool' = False, cache_likely: 'bool' = False, model_source: 'object' = None, reasoning_effort: 'str | None' = None) -> 'dict[str, Any] | None'",
         ),
         ("_MAX_MODEL_ID_LEN", "value", "int"),
         (
@@ -746,7 +747,6 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("_pressure_hold_blocks_prewarm", "function", "(state: \"'DashboardState'\") -> 'bool'"),
     ),
     "prompt_assembly": (
-        ("_strip_yaml_frontmatter", "function", "(content: 'str') -> 'str'"),
         (
             "_resolve_prompt_mention",
             "function",
@@ -792,6 +792,9 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "async function",
             "(builder: 'Any', text: 'str', *, workspace: 'str | None', memory_store: 'str | None') -> 'None'",
         ),
+    ),
+    "prompt_assembly_frontmatter": (
+        ("_strip_yaml_frontmatter", "function", "(content: 'str') -> 'str'"),
     ),
     "segment_flush": (
         ("_DIRECTIVE_SHAPED_RE", "value", "Pattern"),

@@ -16,7 +16,7 @@ import type { ComposeSendOutcome, ComposeSendResult } from '../components/chat/G
 import { DeliveryWarningStrip } from '../components/DeliveryWarningStrip'
 import { useDeliveryWarningStrip } from '../components/useDeliveryWarningStrip'
 import { mergeSentTurns, parseSentTurn, type SentTurnRestore } from './chat/page/composerSend'
-import { slotIsRemoteBound } from '../store/dashboardSlice'
+import { selectSlotListComplete, slotIsRemoteBound } from '../store/dashboardSlice'
 import { useScrollManager } from './chat/useScrollManager'
 import { useStableCallbackProps } from './chat/useStableCallbackProps'
 import { EngineSubagentLiveCard } from './chat/EngineSubagentRecord'
@@ -42,7 +42,7 @@ import { useCrewRoot } from '../components/crew/useCrewRoot'
 import { useSteerDelivery, useRefusedPress, useRegenerate } from './chat/page/turnActions'
 import { useTranscriptScrollRefs, useTranscriptPaging } from './chat/page/transcriptPaging'
 import { useRunInTerminalConfig, useAppPanelReveal } from './chat/page/panelTabs'
-import { useComposerSend } from './chat/page/composerSend'
+import { cardMaySend, useComposerSend } from './chat/page/composerSend'
 import { useClearExternalPrefillWhenEmpty } from './chat/page/externalPrefillGate'
 import { useFollowupCardActions, useFollowupStarts } from './chat/page/followupCardActions'
 import { usePaneLayoutState, usePanelLayout } from './chat/page/paneLayout'
@@ -51,7 +51,7 @@ import { useTranscriptPins } from './chat/page/transcriptPins'
 import { useTranscriptRendering } from './chat/page/transcriptRendering'
 import { useReplyUnreadMark } from './chat/page/replyUnreadMark'
 import { useSessionsDrawer } from './chat/page/sessionsDrawer'
-import { useWelcomeState } from './chat/page/welcomeState'
+import { useTranscriptAway, useWelcomeState } from './chat/page/welcomeState'
 import { useSessionRosters } from './chat/page/sessionRosters'
 import { useAppLaunchIntake, useAutoSendIntake, useErrorHandoffIntake, usePendingInputIntake } from './chat/page/launchIntake'
 import { useFollowUpChips } from './chat/page/followUpChips'
@@ -60,6 +60,7 @@ import { useComposerChips } from './chat/page/composerChips'
 import { useTurnRecovery } from './chat/page/turnRecovery'
 import { useComposerAboveBand } from './chat/page/composerDock'
 import { useStableRowKeys, useTranscriptRows } from './chat/page/transcriptRows'
+import { useDrivingRuns, useForgetGoneRuns } from './chat/turnLiveCards'
 import { DrawnTranscriptReport } from '../app-sdk/chatPanelTranscriptContext'
 import { useBusyTurnControls } from './chat/page/busyTurnControls'
 import { useSignedLinkAnchor, useForkSession, useOpenFollowupSession, useOpenSideChatForPane } from './useChatPageSlotSwitches'
@@ -212,8 +213,9 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     activeSlot, drafts,
   })
   // The empty-transcript welcome screen.
+  const transcriptAway = useTranscriptAway(slots, activeSlot, messages.length)
   const { isWelcomeState } = useWelcomeState({
-    messages, slotRunning, slotLoading, sendingRef, knowledgeFetch, pendingQuestion,
+    messages, slotRunning, slotLoading: slotLoading || transcriptAway, sendingRef, knowledgeFetch, pendingQuestion,
   })
   const pendingInput = useAppSelector(s => s.chat.pendingInput)
   const pendingInputSend = useAppSelector(s => s.chat.pendingInputSend)
@@ -280,7 +282,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     applyAutomationChange,
   } = useSessionAutomation({ activeSlot, queryClient, dispatch })
   const approvalMode = useAppSelector(s => s.dashboard.approvalMode)
-  const slotsLoaded = useAppSelector(s => s.dashboard.slotsLoaded)
+  const slotsLoaded = useAppSelector(selectSlotListComplete)
 
   // Close the slot-scoped automation surface on navigation. Its record comes
   // from the same Redux collection the sidebar reads; the WebSocket hook owns
@@ -970,8 +972,10 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   const crewItemsPreview = usePreviewFlag(PREVIEW_CREW_API_DATA)
   const overlay = useAppSelector(s => crewItemsPreview ? s.chat.crewItemsOverlay : undefined)
   const visibleMessages = crewItemsRows(messages, overlay)
-  const { renderedTranscript, renderedDisplayItems } = useTranscriptRows({
-    messages: visibleMessages, transcriptLoaded: !slotLoading && slotSwitchTarget !== activeSlot, slotRunning, activeSlot, crewItemsPreview, crewItemsOverlay: overlay, appToolCallIds, displayItemsRef, scrollerRef,
+  const drivingRuns = useDrivingRuns(activeSlot)
+  useForgetGoneRuns(activeSlot, drivingRuns, visibleMessages)
+  const { renderedTranscript, renderedDisplayItems, turnLive } = useTranscriptRows({
+    messages: visibleMessages, transcriptLoaded: !slotLoading && slotSwitchTarget !== activeSlot, slotRunning, activeSlot, crewItemsPreview, crewItemsOverlay: overlay, appToolCallIds, drivingRuns, displayItemsRef, scrollerRef,
   })
   // The rows draw the deferred snapshot, which trails the live list while a
   // landed page waits to render: in that window a loaded message can have no
@@ -1161,7 +1165,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     decideRow, revealAppInPanel, lastTextIdx, regenerateIdx, regenerating, handleRegenerate, replacingMids, continuable, continuing, freshSession, handleContinue, handleFreshSession, repairImages, handleRepairImages, interrupted,
     openDefaultModelSetting, openKiroSignIn, openMemberCapabilities, openModelPickerFromError, openTurnLimitSetting, quoteWholeMessage, handleAsk, handleQuote, handleEditResend, editLast, farmPassRef,
     setProject, openProjectPickerFromError, projectLocked,
-    handleEditConsumed, renderUserContentCb, transcriptHot, crewItemsOverlay: renderedTranscript.crewItemsOverlay, toggleAct, handleSpeak, handleApplyPlan, renderedDisplayItems, stableMsgKey, handleLoadEarlier, isPinned, handleJumpToQuote, quoteJumpFor, quoteMark,
+    handleEditConsumed, renderUserContentCb, transcriptHot, crewItemsOverlay: renderedTranscript.crewItemsOverlay, toggleAct, handleSpeak, handleApplyPlan, renderedDisplayItems, turnLive, stableMsgKey, handleLoadEarlier, isPinned, handleJumpToQuote, quoteJumpFor, quoteMark,
     handleTogglePinForMessage, handleShowPins, handleSteerAction, steerActionPending, steerActionRefusals, steerActionRequestFailures,
     editSkillAgent: activeAgentName, editSkillProject: currentSlot?.project || '',
   })
@@ -1381,8 +1385,8 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
             <ChatTranscriptView
               embedded={embedded} popout={popout} steerOnly={!!(currentCrewRoot && currentSlot)} activeSlot={activeSlot} appToolCallIds={appToolCallIds} titleInTopbar={titleInTopbar} workerBreadcrumb={workerBreadcrumb} activityOpen={activityOpen}
               completedTurnCount={completedTurnCount} cursorIsForActiveSlot={cursorIsForActiveSlot} kiroCrewVersion={kiroCrewVersion} loadingOlder={loadingOlder} olderFailed={olderFailed}
-              setTurnDisclosureFor={setTurnDisclosureFor} slotHasMore={slotHasMore} slotLoading={slotLoading} slotRunning={slotRunning} slotState={slotState} environmentStart={environmentStart} slotStopping={slotStopping}
-              slotSwitchTarget={slotSwitchTarget} turnDisclosure={turnDisclosure} turnRowMayBeLive={turnRowMayBeLive} setInput={setInput} isWelcomeState={transcriptWelcome} crewModeOn={crewModeOn || crewWelcomeHeld} openTaskBoard={openTaskBoard} chatConfig={chatConfig}
+              setTurnDisclosureFor={setTurnDisclosureFor} slotHasMore={slotHasMore} slotLoading={slotLoading || transcriptAway} slotRunning={slotRunning} slotState={slotState} environmentStart={environmentStart} slotStopping={slotStopping}
+              slotSwitchTarget={slotSwitchTarget} turnDisclosure={turnDisclosure} turnRowMayBeLive={turnRowMayBeLive} setInput={setInput} sendCard={cardMaySend(connected, { memorySwitching, crewModeSwitching, crewRootClosed, typingLock, composerOptimizing, sendHeld, noChat: !activeSlot }) ? send : undefined} isWelcomeState={transcriptWelcome} crewModeOn={crewModeOn || crewWelcomeHeld} openTaskBoard={openTaskBoard} chatConfig={chatConfig}
               scrollerRef={scrollerRef} bindScroller={bindScroller} handleSurveyLayoutChange={handleSurveyLayoutChange} onScrollPin={onScrollPin} pinned={pinned} decideRow={decideRow}
               currentSlot={currentSlot} projectDir={transcriptProjectDir} regenerating={regenerating} sendUnconfirmed={sendUnconfirmed} dockH={dockH} lastRole={lastRole} streamTick={streamTick}
               footerActivityKey={!slotLoading && slotSwitchTarget !== activeSlot && (slotRunning || !currentSlot?.preparing) ? transcriptActivityKey(messages) : undefined}
@@ -1390,7 +1394,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
               footerToolsReturned={footerToolsReturned}
               tipTurnId={tipTurnId}
               liveFoot={<EngineSubagentLiveCard slot={activeSlot} running={slotRunning} turnMark={`${currentSlot?.turn_gen ?? ''}:${currentSlot?.turn ?? ''}`} />}
-              toggleAct={toggleAct} renderedDisplayItems={renderedDisplayItems} stableMsgKey={stableMsgKey} virtualKey={virtualKey} handleLoadEarlier={handleLoadEarlier}
+              toggleAct={toggleAct} renderedDisplayItems={renderedDisplayItems} turnLive={turnLive} stableMsgKey={stableMsgKey} virtualKey={virtualKey} handleLoadEarlier={handleLoadEarlier}
               barSpinner={pinned || pageWalkShown ? null : olderSpinner} virt={virt} visibleDisplayItems={visibleDisplayItems} chatNav={chatNav} navigateToTurn={navigateToTurn} turnStepAnnouncement={turnStepAnnouncement} announcement={announcement}
               renderFarmItem={renderFarmItem} renderMessage={renderMessage} renderTurnItem={renderTurnItem}
             />

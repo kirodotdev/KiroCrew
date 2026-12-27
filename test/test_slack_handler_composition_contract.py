@@ -268,8 +268,10 @@ _SPLIT_HELPERS: dict[str, str] = {
 #: (a held irreversible cloud command's card shows its high-risk line), and
 #: ``team_id`` on ``maybe_route_linked_thread`` (the workspace id the linked route
 #: stores with the sender's id on the row), and ``bool`` from ``_safe_update`` (a
-#: stopped wake turn's posted reply stays at the last edit that reached Slack).
-_BASE_SHAPE_DIGEST = "7d95a33b51a56d9892587f26f65592b2b92678a0b34df57f5cd94534ba2facfe"
+#: stopped wake turn's posted reply stays at the last edit that reached Slack), and the
+#: keyword-only ``offer_trust`` on ``post_linked_approval`` and ``_build_approval_blocks``
+#: (a card whose Approve covers the session has no Trust button).
+_BASE_SHAPE_DIGEST = "b3a196054ae54ab5788e95634bd63e29025740d7c7d89a4b4ecd96d029b5d90f"
 
 #: Definitions that stay in the facade file, each because a repository guard, a
 #: contract or the import-time body reads it there. The reason per entry is in
@@ -603,11 +605,11 @@ def test_a_patch_of_the_facade_reaches_an_owner_function() -> None:
         mp.setattr(handler, "_owner_id", "UPATCHED")
         assert handler.is_allowed_user("UPATCHED") is True
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(handler, "redact_credentials", lambda text: ("<scrubbed>", []))
+        mp.setattr(handler, "redact_credentials", lambda text: ("[scrubbed]", []))
         blocks = handler._build_approval_blocks(
             SimpleNamespace(request_id=1, title="t", tool_input="", tool_purpose="")
         )
-        assert "<scrubbed>" in json.dumps(blocks)
+        assert "[scrubbed]" in json.dumps(blocks)
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(handler, "is_yolo_mode", lambda: True)
         assert handler.is_yolo_mode() is True

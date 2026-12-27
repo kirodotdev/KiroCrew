@@ -555,6 +555,36 @@ async def test_a_yes_covers_the_identity_and_not_the_profile_name(fake_aws, audi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["yolo", "trust"])
+async def test_a_hand_out_a_mode_confirmed_names_that_mode(fake_aws, audit, mode):
+    """Each hand-out resting on a mode's yes says so; a person's later yes ends that."""
+    owner = Owner("s1")
+    state.register_bearer(BEARER, owner, "/made-up/config")
+    state.note_session(owner, "s1")
+    state.confirm(KEY, "s1", mode)
+
+    assert (await handout.hand_out(BEARER, "", HERE))["ok"] is True
+    first = audit.log_api_access.call_args.kwargs["resources"]
+    state.confirm(KEY, "s2")
+    assert (await handout.hand_out(BEARER, "", HERE))["ok"] is True
+    second = audit.log_api_access.call_args.kwargs["resources"]
+
+    assert first.endswith(f" confirmed_in=s1 confirmed_by={mode}")
+    assert second.endswith(" confirmed_in=s2")
+
+
+def test_a_mode_confirming_again_drops_no_other_sessions_confirm(monkeypatch):
+    """Only a new identity and session pair takes the place of the oldest, once full."""
+    monkeypatch.setattr(state, "_MAX_CONFIRMS", 2)
+    state.confirm(KEY, "s1", "trust")
+    state.confirm(KEY, "s2", "trust")
+    state.confirm(KEY, "s2", "trust")
+    assert [state.confirmed_in(KEY, session) for session in ("s1", "s2")] == ["s1", "s2"]
+    state.confirm(KEY, "s3", "trust")
+    assert [state.confirmed_in(KEY, s) for s in ("s1", "s2", "s3")] == ["", "s2", "s3"]
+
+
+@pytest.mark.asyncio
 async def test_a_yes_in_one_chat_serves_another_chats_process(fake_aws, audit):
     """A chat nobody was asked in is handed the identity, and its record names the yes."""
     first, second = Owner("session-a"), Owner("session-b")
@@ -660,6 +690,124 @@ async def test_a_chats_own_sub_agent_or_workflow_step_shares_its_confirm_and_not
 
     runtime._session_queues.pop("sid-a")  # the chat's own session ends; the step lives on
     assert (await handout.hand_out(BEARER, "", HERE))["ok"] is True
+
+
+OTHER_KEY = identity.IdentityKey(ACCOUNT, "role", "another-role", "aws")
+
+
+@pytest.mark.asyncio
+async def test_a_chat_and_its_sub_agent_keep_each_others_mode_confirm(fake_aws, audit):
+    """They run on one process and a request does not say which of them asks, so a mode's
+    yes given in either serves the process, whichever used the access tool last."""
+    runtime = _runtime("sid-a", "sid-b")
+    state.register_bearer(BEARER, runtime, "/made-up/config")
+    fake_aws.identities["other"] = (ACCOUNT, role_arn(role="another-role"))
+    state.confirm(KEY, "session-a", "trust")
+    state.note_session(runtime, "session-a")
+    state.confirm(OTHER_KEY, "subagent:made-up-run", "trust")
+    state.note_session(runtime, "subagent:made-up-run")
+    state.confirm(OTHER_KEY, "a-session-elsewhere", "yolo")
+
+    for profile, given_in in (("", "session-a"), ("other", "subagent:made-up-run")):
+        assert (await handout.hand_out(BEARER, profile, HERE))["ok"] is True
+        resources = audit.log_api_access.call_args.kwargs["resources"]
+        assert resources.endswith(f" confirmed_in={given_in} confirmed_by=trust")
+    assert audit.log_api_access.call_args.kwargs["caller"] == "subagent:made-up-run"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["sub-agent", "workflow-step"])
+async def test_a_modes_confirm_serves_no_process_with_an_agent_that_follows_no_mode(
+    fake_aws, audit, monkeypatch, kind
+):
+    """A sub-agent or a workflow's step that a Dashboard card's turn started takes nothing
+    the chat's Trust confirmed. A person's yes still covers it. The gateway has no Slack, so
+    what each follows is read from the dashboard state the listener was started with."""
+    from kiro_crew import runtime_ownership
+    from kiro_crew.dashboard.workflow_step_mode import RunLaunch, RunLaunches
+    from kiro_crew.slack import handler as slack_handler
+
+    monkeypatch.setattr(slack_handler, "get_dashboard_state", lambda: None)
+    runtime = _runtime("sid-a")
+    state.register_bearer(BEARER, runtime, "/made-up/config")
+    state.confirm(KEY, "dashboard:chat-1", "trust")
+    state.note_session(runtime, "dashboard:chat-1")
+    child = "subagent:made-up-run" if kind == "sub-agent" else "wf:made-up-run:0"
+    bound = {"dashboard:chat-1", child}
+    monkeypatch.setattr(
+        runtime_ownership, "session_keys_bound_to_pid", lambda pid: bound if pid == HERE else set()
+    )
+    run = _Thing(id="made-up-run", done=False, root_session_key="dashboard:chat-1")
+    dashboard = _Thing(subagents=_Thing(_agents={"made-up-run": run}))
+    launches = RunLaunches(dashboard)
+    dashboard.workflow_service = _Thing(_session_port=_Thing(launches=launches))
+    kept = []
+
+    async def _hand_out(follows: bool) -> dict:
+        run._deny_follows_chat_mode = follows
+        kept.append(RunLaunch(dashboard, "dashboard:chat-1", follows))
+        launches.bind("made-up-run", kept[-1], None)
+        return await handout.hand_out(BEARER, "", HERE, dashboard=dashboard)
+
+    assert (await _hand_out(True))["ok"] is True
+    answer = await _hand_out(False)
+    assert answer == {"ok": False, "error": handout.MIXED_PROCESS}
+    assert audit.log_api_access.call_args.kwargs["error"] == "mixed_process"
+    bound.discard(child)  # its turn ended
+    assert (await _hand_out(False))["ok"] is True
+    bound.add(child)
+    state.confirm(KEY, "dashboard:chat-2")
+    assert (await _hand_out(False))["ok"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("session", ["dashboard:chat-1", "cron:job-1"])
+async def test_a_turn_no_mode_answers_for_gets_nothing_trust_confirmed(
+    fake_aws, audit, monkeypatch, session
+):
+    """A card's turn in the chat, or a Slack reply under the job's post, asks on the very
+    process and session whose Trust confirmed the identity."""
+    from kiro_crew import runtime_ownership
+    from kiro_crew.dashboard import deny_override
+
+    runtime = _runtime("sid-a")
+    state.register_bearer(BEARER, runtime, "/made-up/config")
+    state.confirm(KEY, session, "trust")
+    state.note_session(runtime, session)
+    monkeypatch.setattr(runtime_ownership, "session_keys_bound_to_pid", lambda _pid: {session})
+    dashboard = _Thing(get_slot=lambda _key: _Thing(running=True))
+    follows = [True]
+    monkeypatch.setattr(
+        deny_override, "spawned_child_follows_chat_mode", lambda _state, _key: follows[0]
+    )
+    assert (await handout.hand_out(BEARER, "", HERE, dashboard=dashboard))["ok"] is True
+    follows[0] = False
+    answer = await handout.hand_out(BEARER, "", HERE, dashboard=dashboard)
+    assert answer == {"ok": False, "error": handout.MIXED_PROCESS}
+
+
+@pytest.mark.asyncio
+async def test_the_listener_hands_over_the_state_it_was_started_with(short_dir, monkeypatch):
+    path = os.path.join(short_dir, "h.sock")
+    monkeypatch.setattr(listener, "socket_path", lambda port: __import__("pathlib").Path(path))
+    seen = []
+
+    async def _answer(*_args, dashboard):
+        seen.append(dashboard)
+        return {"ok": False, "error": "made up"}
+
+    monkeypatch.setattr(handout, "hand_out", _answer)
+    dashboard = object()
+    assert await listener.start(4242, dashboard) is not None
+    try:
+        reader, writer = await asyncio.open_unix_connection(path)
+        writer.write(b'{"bearer": "made-up", "profile": ""}\n')
+        await writer.drain()
+        await reader.readline()
+        writer.close()
+    finally:
+        await listener.stop()
+    assert seen == [dashboard]
 
 
 @pytest.mark.asyncio
@@ -906,7 +1054,7 @@ async def test_a_request_that_fails_gets_one_fixed_line_and_the_listener_keeps_s
 ):
     """An exception's text could carry what a provider printed: only its type is logged."""
 
-    async def boom(*_args):
+    async def boom(*_args, **_kwargs):
         raise RuntimeError(SECRET_TEXTS[0])
 
     monkeypatch.setattr(handout, "hand_out", boom)

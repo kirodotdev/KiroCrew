@@ -6,9 +6,12 @@ which the cluster must provide, and what the defaults restrict.
 
 ## Install
 
-The chart is published as an OCI artifact on GitHub Container Registry. It is
-versioned on its own: each chart version runs one Kiro Crew image (its
-`appVersion`), pinned by digest in `image.digest`.
+The chart is published as an OCI artifact on GitHub Container Registry. Each
+chart version runs one Kiro Crew image (its `appVersion`), pinned by digest in
+`image.digest`. Each Kiro Crew release publishes the chart under the
+release's own version: chart `X.Y.Z` runs Kiro Crew `X.Y.Z`, and an insider
+release's chart is a pre-release version that `helm install` without
+`--version` skips. Charts published before that:
 
 | Chart | `appVersion` | Engine |
 |---|---|---|
@@ -166,7 +169,7 @@ Start from every override the release has now, including any given with
 A prod Region outside Kiro Crew's lease table fails the render instead of
 leasing from another Region's control plane; set `relay.leaseUrl` for it.
 `tunnel.relay_lease_region` needs Kiro Crew 0.14.0 or later; with an older
-image, set `relay.leaseUrl`. From 0.15.0, the chart's default image, Kiro Crew
+image, set `relay.leaseUrl`. From 0.15.0, Kiro Crew
 sends the lease credential only to its built-in lease hosts and to the hosts
 `KIROCREW_RELAY_LEASE_HOSTS` names, so whenever the chart sets
 `tunnel.relay_lease_url` (alpha, gamma or `relay.leaseUrl`) it also sets

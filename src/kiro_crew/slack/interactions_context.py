@@ -198,10 +198,11 @@ async def _handle_cron_ack(payload: dict, action: dict, channel: str, msg_ts: st
         # CronService, not a user-initiated mutation.
         logger.warning("cron ack skipped: %s (job %s)", type(exc).__name__, job_id)
     if _orch.dashboard_state:
-        for n in _orch.dashboard_state._notification_log:
+        # A copy: a note that lands while one is saved can trim the live ring mid-loop.
+        for n in list(_orch.dashboard_state._notification_log):
             if n.get("job_id") == job_id and not n.get("acked"):
+                # It tells the open dashboards itself, with the state it saved.
                 await _orch.dashboard_state.ack_notification(n["ts"])
-                _orch.dashboard_state.broadcast_ws("notification_ack", {"ts": n["ts"]})
 
 
 async def _handle_subagent_ack(payload: dict, action: dict, channel: str, msg_ts: str) -> None:
@@ -209,7 +210,6 @@ async def _handle_subagent_ack(payload: dict, action: dict, channel: str, msg_ts
     await ack_button(payload, channel, msg_ts)
     if not (subagent_id and _orch and _orch.dashboard_state):
         return
-    for n in _orch.dashboard_state._notification_log:
+    for n in list(_orch.dashboard_state._notification_log):
         if n.get("kind") == "subagent" and subagent_id in n.get("title", "") and not n.get("acked"):
             await _orch.dashboard_state.ack_notification(n["ts"])
-            _orch.dashboard_state.broadcast_ws("notification_ack", {"ts": n["ts"]})

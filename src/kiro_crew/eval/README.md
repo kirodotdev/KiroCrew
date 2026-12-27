@@ -75,6 +75,13 @@ kirocrew eval --dir ./evals --baseline eval_results/main.json --junit eval.xml
 A scenario's score is its share of passed assertions (the `assertions` field of the
 JSON summary, `passed/total`), or 1 or 0 when it has no assertions. A turn that errors
 counts every assertion it would have checked as failed, so its scenario's score falls.
+So does a turn the backend cut before the model finished (it ended at `max_tokens`,
+`max_turn_requests`, `timeout`, an `error: ...` stop, or any other stop that is not a
+normal end, or the backend sent no result: it went silent or interrupted the turn's
+tool uses): its partial answer is not graded and not judged. The report prints
+`Error: the turn did not finish (stop reason: max_tokens)` under the turn, and the
+scenario's JSON row lists each errored or cut turn in `turn_errors`. A refusal is the
+model's own answer and is graded as one.
 A scenario that checked nothing because its only assertions are `judge` ones and
 `--judge` is off has no score (see [Assertion types](#assertion-types)). `--baseline`
 takes a file an earlier run wrote, also when a Windows tool re-saved it as UTF-8 with
@@ -96,10 +103,11 @@ baseline holds but did not evaluate (its row's `not_evaluated`):
 
 `--junit PATH` writes one test case per scenario, with a failure for each failed
 scenario and a `<skipped>` for each one that checked nothing; a regression's failure
-carries its `score fell from ... to ...` (or `not evaluated; ...`) line. The file
-is written whether or not the run passes, through the same guard the benchmark reports
-use: a destination the sensitive-path check protects, or a link at the file name, is
-refused rather than written through.
+carries its `score fell from ... to ...` (or `not evaluated; ...`) line, and any
+failure also names the turns that errored or were cut. The file is written whether or
+not the run passes, through the same guard the benchmark reports use: a destination the
+sensitive-path check protects, or a link at the file name, is refused rather than
+written through.
 
 None of these flags can stop a run that would otherwise go ahead. A baseline that is
 missing, unreadable, refused by the sensitive-path check, not an eval result file, or

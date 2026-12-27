@@ -35,6 +35,7 @@ from chat_runner_coverage_helpers import (
 
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.channel_host import boot, deliver
+from kiro_crew.channel_host.host import DROPPED
 from kiro_crew.config.loader_config import KiroCrewConfig
 from kiro_crew.dashboard import chat_runner, session_deliver
 from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
@@ -116,11 +117,14 @@ async def _host_delivery(
     allow_conversations: tuple[str, ...] = (),
     env: dict[str, str] | None = None,
     by_session_key: bool = False,
+    posts: list[tuple[str, str, str, dict[str, Any]]] | None = None,
+    refuse_first_post: bool = False,
 ) -> AsyncIterator[Callable[[dict[str, Any]], Any]]:
     """The running host's delivery callback for one Slack bot whose chat is *slot*.
 
     The entry names a Bot whose own chat is *slot*; *by_session_key* binds it to
-    the chat's session key by hand instead.
+    the chat's session key by hand instead. Each tool the host calls as a bot is
+    added to *posts* as ``(server, bot, tool, args)``.
     """
     captured: list[Any] = []
     release = asyncio.Event()
@@ -131,6 +135,17 @@ async def _host_delivery(
 
         async def run(self) -> None:
             await release.wait()
+
+        async def bot_call(
+            self, server: str, bot: str, tool: str, args: dict[str, Any]
+        ) -> dict[str, Any]:
+            nonlocal refuse_first_post
+            if refuse_first_post:
+                refuse_first_post = False
+                raise OSError("post refused")
+            if posts is not None:
+                posts.append((server, bot, tool, args))
+            return {"ok": True}
 
     async def resolve(_state: Any, _key: str) -> Any:
         return slot
@@ -190,14 +205,25 @@ def _cards(slot: Any) -> list[dict[str, Any]]:
     return [m for m in slot.messages if m.get("role") == "permission"]
 
 
+def _script_turns(client: Any, events: list[Any], *, turns: int) -> None:
+    """Each of the next *turns* turns streams *events*; a later one completes at once."""
+    left = [turns]
+
+    async def _stream(*_args: Any, **_kwargs: Any) -> AsyncIterator[Any]:
+        left[0] -= 1
+        for event in events if left[0] >= 0 else [_complete()]:
+            yield event
+
+    client.stream = _stream
+
+
 def _granting(state: Any, grant: str, monkeypatch: pytest.MonkeyPatch | None = None) -> Any:
     """A Bot chat under *grant*: the chat's own Trust, or the dashboard's YOLO."""
     slot = _slot()
     slot._empty_response_retries = 2
     if grant == "trust":
         slot._trust = True
-        # Picked by the owner in the chat's own mode picker: the one Trust that
-        # answers an override card on a turn the owner sent.
+        # Picked by the owner in the chat's own mode picker.
         slot._trust_owner_set = True
     else:
         assert monkeypatch is not None
@@ -301,16 +327,15 @@ async def test_the_trust_a_bot_with_no_mode_set_opens_in_counts_for_a_listed_sen
 async def test_a_listed_sender_s_turn_gets_no_answer_to_a_deny_rule_override_card(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, grant: str, sender: str
 ) -> None:
-    """The turn takes plain tool approval from the chat's grant, nothing more: the
-    answers kept for a turn the owner sent from the dashboard (a deny-rule override
-    card, a confirm-only ask) are not given on it, the owner's own Slack message
-    included."""
+    """The turn takes plain tool approval from the chat's grant, nothing more: it does
+    not follow the chat's mode, so the mode answers no deny-rule override card and no
+    confirm-only ask on it, the owner's own Slack message included."""
     from kiro_crew.dashboard import deny_override, grant_answers
 
     state, client = _runner_state(tmp_path)
     slot = _granting(state, grant, monkeypatch)
     _set_stream(client, [_permission(tool_input=_LS), _complete()])
-    seen: list[tuple[bool, bool, str, str]] = []
+    seen: list[tuple[bool, bool, str, str, str]] = []
 
     async def approved(_request_id: str) -> None:
         # Read while the Slack turn runs, at the call its grant approves.
@@ -321,8 +346,11 @@ async def test_a_listed_sender_s_turn_gets_no_answer_to_a_deny_rule_override_car
             (
                 deny_override.turn_is_owners(slot),
                 deny_override.turn_follows_chat_mode(slot),
+                # What answers the current request, and an ask tied to none.
                 grant_answers.grant_answering(state, slot, turn),
-                grant_answers.grant_answering(state, slot, turn, chat_mode=True),
+                grant_answers.grant_answering(state, slot, turn, per_request=False),
+                # The mode a deny rule's scope stop is read against.
+                grant_answers.deny_rule_mode(state, slot, turn),
             )
         )
 
@@ -332,7 +360,42 @@ async def test_a_listed_sender_s_turn_gets_no_answer_to_a_deny_rule_override_car
         assert await host_deliver(_message(sender)) is True
         await _turn_ended(slot)
 
-    assert seen == [(False, False, "", "")]
+    assert seen == [(False, False, "", "", "normal")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grant", ["trust", "yolo"])
+async def test_a_listed_sender_s_message_behind_waiting_work_gets_no_more_than_a_direct_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, grant: str
+) -> None:
+    """An idle chat whose queue already holds work queues the message behind it. The
+    turn its drain starts is still the sender's: plain tool approval, no chat mode."""
+    from kiro_crew.dashboard import deny_override
+
+    state, client = _runner_state(tmp_path)
+    slot = _granting(state, grant, monkeypatch)
+    state._slots[slot.key] = slot
+    slot.queue_append("an older message", directive_user_origin=True, directive_owner_origin=True)
+    _script_turns(client, [_permission(tool_input=_LS), _complete()], turns=2)
+    follows: list[tuple[str, bool]] = []
+
+    async def approved(_request_id: str) -> None:
+        newest = [m for m in slot.messages if m.get("role") == "user"][-1]["content"]
+        follows.append((str(newest), deny_override.turn_follows_chat_mode(slot)))
+
+    client.approve_tool.side_effect = approved
+
+    async with _host_delivery(monkeypatch, tmp_path, state, slot) as host_deliver:
+        assert await host_deliver(_message(OTHER)) is True
+        await async_wait_until(
+            lambda: len(follows) == 2 and not slot.running and not slot._queue,
+            describe=lambda: f"follows={follows} running={slot.running} queue={slot._queue}",
+        )
+
+    assert follows[0] == ("an older message", True)
+    text, follows_mode = follows[1]
+    assert text.startswith("[Channel message, allowed sender]")
+    assert follows_mode is False
 
 
 #: The same listed sender's message, not proven live.
@@ -587,21 +650,45 @@ async def test_under_the_wildcard_a_person_in_a_listed_channel_runs_a_tool_with_
     assert _header(slot) == "[Channel message, allowed sender]"
 
 
+#: Posts in a listed channel that no person is known to have written.
+_WILDCARD_BOTS = {
+    "a bot": _message(BOT, conversation_id=CHANNEL, sender_is_bot="true"),
+    "a post that does not say who posted": {
+        **_message(WILD),
+        "data": {
+            k: v
+            for k, v in _message(WILD, conversation_id=CHANNEL)["data"].items()
+            if k != "sender_is_bot"
+        },
+    },
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event", _WILDCARD_BOTS.values(), ids=_WILDCARD_BOTS.keys())
+async def test_under_the_wildcard_a_bot_in_a_listed_channel_runs_a_tool_with_no_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, event: dict[str, Any]
+) -> None:
+    """``*`` is every sender in the listed channels, another Bot included: its live
+    message follows the chat's Trust as a person's does, and is never headed owner."""
+    slot, client = await _delivered(tmp_path, monkeypatch, event, **_EVERYONE)
+
+    assert _ran_with_no_card(slot, client)
+    assert _header(slot) == "[Channel message, allowed sender]"
+
+
 _WILDCARD_GIVES_NOTHING = {
-    "a bot in the listed channel": (
+    "a bot's direct message": (
         _EVERYONE,
+        _message(BOT, conversation_id="D1", sender_is_bot="true"),
+    ),
+    "a bot in a channel, on a Bot with no channel list": (
+        {"allow_senders": (OWNER, "*")},
         _message(BOT, conversation_id=CHANNEL, sender_is_bot="true"),
     ),
-    "a post in the listed channel that does not say who posted": (
+    "a bot in the listed channel, not proven live": (
         _EVERYONE,
-        {
-            **_message(WILD),
-            "data": {
-                k: v
-                for k, v in _message(WILD, conversation_id=CHANNEL)["data"].items()
-                if k != "sender_is_bot"
-            },
-        },
+        _message(BOT, conversation_id=CHANNEL, sender_is_bot="true", live="false"),
     ),
     "a person's direct message": (_EVERYONE, _message(WILD, conversation_id="D1")),
     "a direct message the list names": (
@@ -635,7 +722,7 @@ _WILDCARD_GIVES_NOTHING = {
 @pytest.mark.parametrize(
     "case", _WILDCARD_GIVES_NOTHING.values(), ids=_WILDCARD_GIVES_NOTHING.keys()
 )
-async def test_the_wildcard_gives_no_grant_outside_a_person_s_live_message_in_a_listed_channel(
+async def test_the_wildcard_gives_no_grant_outside_a_live_message_in_a_listed_channel(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: tuple[dict[str, Any], dict[str, Any]]
 ) -> None:
     connection, event = case
@@ -653,6 +740,224 @@ async def test_an_id_listed_beside_the_wildcard_still_follows_the_grants_in_a_di
     slot, client = await _delivered(tmp_path, monkeypatch, _message(OTHER), **connection)
 
     assert _ran_with_no_card(slot, client)
+
+
+_EN_MANUAL = Path(__file__).parent.parent / "website/src/i18n/locales/en.manual.json"
+
+
+def _bot_post(n: int, **data: str) -> dict[str, Any]:
+    """Another Bot's *n*-th post in the listed channel."""
+    post = _message(BOT, conversation_id=CHANNEL, sender_is_bot="true", **data)
+    return {**post, "eventId": f"slack:momo:{n}"}
+
+
+@contextlib.asynccontextmanager
+async def _counting_delivery(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    limit: int,
+    outcomes: tuple[bool, ...] = (),
+    notes: MagicMock | None = None,
+    **connection: Any,
+) -> AsyncIterator[Callable[[dict[str, Any]], Any]]:
+    """The host's delivery under a bot turn limit of *limit*, the turn itself stood
+    in for: each try answers the next of *outcomes*, then True (a turn started).
+    Dashboard notifications go to *notes* when given."""
+    left = list(outcomes)
+
+    async def start(*_args: Any, **_kwargs: Any) -> bool:
+        return left.pop(0) if left else True
+
+    monkeypatch.setattr(deliver, "deliver_to_session", start)
+    monkeypatch.setattr(boot, "wildcard_bot_turn_limit", lambda orch: limit)
+    state, _client = _runner_state(tmp_path)
+    if notes is not None:
+        state.notify = notes
+    slot = _granting(state, "trust")
+    async with _host_delivery(monkeypatch, tmp_path, state, slot, **connection) as host_deliver:
+        yield host_deliver
+
+
+@pytest.mark.asyncio
+async def test_a_thread_takes_only_so_many_posts_in_a_row_from_bots_heard_through_the_wildcard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two Bots on ``*`` cannot answer each other without end: past the limit a
+    bot's post starts no turn, until a person writes in that thread."""
+    async with _counting_delivery(monkeypatch, tmp_path, limit=2, **_EVERYONE) as host_deliver:
+        taken = [await host_deliver(_bot_post(n)) for n in (1, 2, 3, 4)]
+        assert taken == [True, True, DROPPED, DROPPED]
+        # A thread of the channel has a count of its own, and a person's post in it
+        # does not start the channel's top level again.
+        assert await host_deliver(_bot_post(5, thread_id="100.0")) is True
+        in_thread = _message(WILD, conversation_id=CHANNEL, thread_id="100.0")
+        assert await host_deliver(in_thread) is True
+        assert await host_deliver(_bot_post(6)) is DROPPED
+        # A person writes at the top level: the count there starts again.
+        assert await host_deliver(_message(WILD, conversation_id=CHANNEL)) is True
+        assert [await host_deliver(_bot_post(n)) for n in (7, 8, 9)] == [True, True, DROPPED]
+
+
+@pytest.mark.asyncio
+async def test_a_persons_reaction_keeps_the_bot_count_and_a_bots_reaction_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _counting_delivery(monkeypatch, tmp_path, limit=1, **_EVERYONE) as host_deliver:
+        assert await host_deliver(_bot_post(1)) is True
+        reaction = _message(WILD, conversation_id=CHANNEL, kind="reaction")
+        assert await host_deliver(reaction) is True
+        assert await host_deliver(_bot_post(2)) is DROPPED
+        assert await host_deliver(_message(WILD, conversation_id=CHANNEL)) is True
+        assert await host_deliver(_bot_post(3)) is True
+
+        assert await host_deliver(_bot_post(4, thread_id="100.0", kind="reaction")) is True
+        assert await host_deliver(_bot_post(5, thread_id="100.0")) is DROPPED
+
+
+@pytest.mark.asyncio
+async def test_a_bot_listed_by_its_own_id_is_not_counted_against_the_bot_turn_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connection = {**_EVERYONE, "allow_senders": (OWNER, BOT, "*")}
+    async with _counting_delivery(monkeypatch, tmp_path, limit=1, **connection) as host_deliver:
+        assert [await host_deliver(_bot_post(n)) for n in (1, 2, 3)] == [True, True, True]
+
+
+@pytest.mark.asyncio
+async def test_a_post_that_does_not_say_who_posted_is_not_counted_against_the_bot_turn_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chat app's server that marks no bot: every sender under ``*`` is taken, as before."""
+    unsaid = _WILDCARD_BOTS["a post that does not say who posted"]
+    async with _counting_delivery(monkeypatch, tmp_path, limit=1, **_EVERYONE) as host_deliver:
+        assert [await host_deliver(unsaid) for _ in range(3)] == [True, True, True]
+
+
+@pytest.mark.asyncio
+async def test_a_held_bot_post_is_counted_only_once_its_turn_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _counting_delivery(
+        monkeypatch, tmp_path, limit=1, outcomes=(False, True), **_EVERYONE
+    ) as host_deliver:
+        # Held, tried again and started, and only then is the next one refused.
+        assert [await host_deliver(_bot_post(1)) for _ in range(2)] == [False, True]
+        assert await host_deliver(_bot_post(2)) is DROPPED
+
+
+async def _notices_settled() -> None:
+    """Let the notices the delivery scheduled finish (each is one awaited fake call)."""
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_a_thread_at_the_bot_turn_limit_tells_people_once_until_a_person_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first refused post says so once, in the dashboard and in the thread; the
+    drops after it are silent; a person's message starts the count and the next hit
+    says so again."""
+    posts: list[tuple[str, str, str, dict[str, Any]]] = []
+    notes = MagicMock()
+    async with _counting_delivery(
+        monkeypatch,
+        tmp_path,
+        limit=2,
+        notes=notes,
+        posts=posts,
+        refuse_first_post=True,
+        **_EVERYONE,
+    ) as host_deliver:
+        in_thread = {"thread_id": "100.0"}
+        taken = [await host_deliver(_bot_post(n, **in_thread)) for n in (1, 2, 3)]
+        await _notices_settled()
+        assert not posts and notes.call_count == 1
+        taken.extend([await host_deliver(_bot_post(n, **in_thread)) for n in (4, 5)])
+        await _notices_settled()
+        assert taken == [True, True, DROPPED, DROPPED, DROPPED]
+        assert len(posts) == 1, posts
+        server, bot, tool, args = posts[0]
+        assert (server, bot, tool) == (SERVER, "momo", "reply_in_thread")
+        assert args["conversation"] == CHANNEL and args["thread_id"] == "100.0"
+        assert args["text"] == (
+            "Posts from unlisted bots are paused in this thread: 2 in a row reached the limit. "
+            "Reply in this thread and mention me to start the count again."
+        )
+        assert notes.call_count == 1
+        assert notes.call_args.kwargs["url"] == "/members?member=Momo"
+        assert notes.call_args.kwargs["i18n"] == {
+            "id": "bot_turn_limit_paused",
+            "params": {"name": "Momo", "limit": 2},
+        }
+        # The English the note keeps is the bell's own copy, filled in.
+        catalog = json.loads(_EN_MANUAL.read_text(encoding="utf-8"))
+        copy = catalog["components"]["notifications"]["systemNote"]
+        assert notes.call_args.args[1] == copy["bot_turn_limit_paused_title"]
+        body = copy["bot_turn_limit_paused_body"].replace("{{name}}", "Momo")
+        assert notes.call_args.args[2] == body.replace("{{limit}}", "2")
+
+        person = _message(WILD, conversation_id=CHANNEL, thread_id="100.0")
+        assert await host_deliver(person) is True
+        taken = [await host_deliver(_bot_post(n, **in_thread)) for n in (6, 7, 8, 9)]
+        await _notices_settled()
+        assert taken == [True, True, DROPPED, DROPPED]
+        assert len(posts) == 2 and notes.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_top_level_at_the_bot_turn_limit_is_told_at_the_top_level(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A conversation's top level keeps one count, so its line goes there too, where a
+    person's message starts that count again."""
+    posts: list[tuple[str, str, str, dict[str, Any]]] = []
+    notes = MagicMock()
+    async with _counting_delivery(
+        monkeypatch, tmp_path, limit=1, notes=notes, posts=posts, by_session_key=True, **_EVERYONE
+    ) as host_deliver:
+        assert [await host_deliver(_bot_post(n)) for n in (1, 2, 3)] == [True, DROPPED, DROPPED]
+        await _notices_settled()
+    assert notes.call_args.kwargs["url"] is None
+    assert [(tool, args["conversation"]) for _s, _b, tool, args in posts] == [
+        ("send_message", CHANNEL)
+    ]
+    assert posts[0][3]["text"] == (
+        "Posts from unlisted bots are paused here: 1 in a row reached the limit. "
+        "Post a new message here, not in a thread, and mention me to start the count again."
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_chat_app_other_than_slack_gets_the_notification_and_no_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    posts: list[tuple[str, str, str, dict[str, Any]]] = []
+    notes = MagicMock()
+    async with _counting_delivery(
+        monkeypatch,
+        tmp_path,
+        limit=1,
+        notes=notes,
+        posts=posts,
+        channel_type="teams",
+        **_EVERYONE,
+    ) as host_deliver:
+        await host_deliver(_bot_post(1))
+        await host_deliver(_bot_post(2))
+        await _notices_settled()
+    assert posts == [] and notes.call_count == 1
+
+
+def test_the_bot_turn_limit_is_the_built_in_slack_s_own_and_never_under_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("kiro_crew.config.live.snapshot", lambda: None)
+    orch = SimpleNamespace(_cfg=KiroCrewConfig())
+    assert boot.wildcard_bot_turn_limit(orch) == orch._cfg.slack.trusted_bot_turn_limit == 200
+    orch._cfg.slack.trusted_bot_turn_limit = 0
+    assert boot.wildcard_bot_turn_limit(orch) == 1
 
 
 @pytest.mark.asyncio

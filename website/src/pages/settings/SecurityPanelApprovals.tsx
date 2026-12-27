@@ -140,12 +140,13 @@ export function YoloDurationCard() {
     } catch (e) {
       let code = ''
       try { code = JSON.parse((e instanceof ApiError ? e.body : '') || '{}')?.code ?? '' } catch { /* not JSON */ }
-      setToggleError(code === 'mode_disabled_by_policy' ? i18nT('components.approvalModePicker.mode_disabled_by_policy') : failed)
+      setToggleError(code === 'mode_disabled_by_policy' ? i18nT('components.approvalModePicker.mode_disabled_by_policy')
+        : code === 'chats_loading' ? i18nT('components.approvalModePicker.chats_loading') : failed)
     }
     setSwitching(false)
   }
   const turnOn = (next: YoloOnScope) => setScope(next, i18nT('pages.settings.securityPanel.yolo_turn_on_failed'))
-  // YOLO approves everything, so it is confirmed by typing its name every time.
+  // YOLO approves nearly everything, so it is confirmed by typing its name every time.
   const pressTurnOn = () => {
     setToggleError('')
     setConfirming(true)
@@ -157,7 +158,7 @@ export function YoloDurationCard() {
   let activeNote: string | null = null
   if (status?.yolo) {
     if (status.yolo_until_shutdown) {
-      activeNote = i18nT('pages.settings.securityPanel.yolo_active_until_restart')
+      activeNote = i18nT('pages.settings.securityPanel.yolo_active_no_expiry')
     } else if (status.yolo_expires_at) {
       activeNote = i18nT('pages.settings.securityPanel.yolo_active_expires_at', {
         time: fmtTimeNumeric(status.yolo_expires_at),

@@ -1,0 +1,2 @@
++16
+The wrapped base64 block reader hands out each joined run (redaction_entropy._wrapped_b64_runs), so the record-id check and the packaging scan read a wrapped block by their own rule, with no second copy of the reader (#57771).

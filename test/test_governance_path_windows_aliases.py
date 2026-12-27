@@ -18,6 +18,7 @@ from __future__ import annotations
 import ntpath
 import os
 import posixpath
+import sys
 
 import pytest
 from governance_policy_helpers import _policy_body
@@ -489,3 +490,111 @@ class TestHomeDenyWithNoHomeVariable:
         _floor_monkeypatch.setenv("HOME", r"D:\home")
         assert matching._match_denied_path(r"D:\home\.ssh\k", "$HOME/.ssh/**")
         assert not matching._match_denied_path(PROFILE + r"\.ssh\k", "$HOME/.ssh/**")
+
+
+#: Files under ``%SystemRoot%`` spelled through this machine's ``ADMIN$`` share.
+SYSTEM_FILE = r"C:\Windows\System32\drivers\etc\hosts"
+ADMIN_SHARE_ITEMS = [
+    r"\\localhost\ADMIN$\System32\drivers\etc\hosts",
+    r"\\127.0.0.1\admin$\System32\drivers\etc\hosts",
+    r"\\?\UNC\localhost\ADMIN$\System32\drivers\etc\hosts",
+    r"\??\UNC\localhost\ADMIN$\System32\drivers\etc\hosts",
+    r"\\;LanmanRedirector\localhost\ADMIN$\System32\drivers\etc\hosts",
+    "//localhost/ADMIN$/System32/drivers/etc/hosts",
+]
+
+
+class TestAdminShareOnWindows:
+    """``\\\\<this machine>\\ADMIN$`` opens ``%SystemRoot%``, so a deny naming a file
+    under ``C:\\Windows`` meets that spelling too. Only the deny side gains a match."""
+
+    @pytest.fixture(autouse=True)
+    def _windows_root(self, windows, _floor_monkeypatch):
+        # The folder ``ADMIN$`` serves, pinned: a real Windows host reads its own instead.
+        _floor_monkeypatch.setattr(
+            paths_resolver, "_system_root", lambda: r"C:\Windows", raising=False
+        )
+        # A fixed set of this machine's own names, so ``fileserver`` is never one of them.
+        _floor_monkeypatch.setattr(
+            paths_resolver, "_own_share_hosts", lambda: frozenset({"MYHOST"}), raising=False
+        )
+
+    @pytest.mark.parametrize("item", ADMIN_SHARE_ITEMS)
+    def test_an_admin_share_folds_to_the_system_root(self, item):
+        # The fold keeps the separators the path was written with, as a drive share's does.
+        assert ntpath.normpath(paths_resolver._fold_loopback_admin_share(item)) == SYSTEM_FILE
+        assert matching._match_path(item, r"C:\Windows\**")
+
+    @pytest.mark.parametrize("item", ADMIN_SHARE_ITEMS)
+    def test_a_policy_deny_on_the_system_root_refuses_it(self, item):
+        ceiling = parse_policy(
+            _policy_body(filesystem={"read": {"mode": "deny", "deny": [r"C:\Windows\**"]}})
+        )
+        assert not resolve(ceiling, None, "filesystem.read", item).permitted
+        assert resolve(ceiling, None, "filesystem.read", r"C:\data\public\k").permitted
+
+    @pytest.mark.parametrize(
+        "item",
+        [
+            r"\\localhost\ADMIN$\..\System32\drivers\etc\hosts",
+            r"\\localhost\ADMIN$\System32\..\..\System32\.\drivers\etc\hosts",
+        ],
+    )
+    def test_a_dot_dot_stops_at_the_share_root(self, item):
+        # Win32 keeps a ``..`` inside the share, so it never climbs above ``C:\Windows``.
+        assert paths_resolver._fold_loopback_admin_share(item) == SYSTEM_FILE
+        assert matching._match_path(item, SYSTEM_FILE)
+        assert not matching._match_path(item, r"C:\System32\**")
+
+    def test_the_bare_share_is_the_system_root(self):
+        assert paths_resolver._fold_loopback_admin_share(r"\\localhost\ADMIN$") == r"C:\Windows"
+        assert paths_resolver._fold_loopback_admin_share("\\\\localhost\\ADMIN$\\") == (
+            "C:\\Windows\\"
+        )
+
+    @pytest.mark.parametrize(
+        "item",
+        [
+            r"\\fileserver\ADMIN$\System32\drivers\etc\hosts",  # another host
+            r"\\localhost\ADMINS$\System32\drivers\etc\hosts",  # another share
+            r"\\localhost\ADMIN\System32\drivers\etc\hosts",
+            r"\\?\UNC\localhost\ADMIN$\..\x",  # a verbatim .. past the share root
+        ],
+    )
+    def test_other_shares_stay_as_written(self, item):
+        assert paths_resolver._fold_loopback_admin_share(item) == item
+
+    @pytest.mark.parametrize("root", ["", "C:", "C:\\", "Windows", r"\\srv\share\Windows"])
+    def test_an_unreadable_system_root_leaves_the_share_as_written(self, monkeypatch, root):
+        monkeypatch.setattr(paths_resolver, "_system_root", lambda: root, raising=False)
+        item = ADMIN_SHARE_ITEMS[0]
+        assert paths_resolver._fold_loopback_admin_share(item) == item
+        assert paths_resolver._fold_loopback_admin_share(r"\\localhost\C$\x") == r"C:\x"
+
+
+def test_off_windows_an_admin_share_is_not_folded(monkeypatch):
+    monkeypatch.setattr(governance, "os", _OsWithPath(posixpath))
+    monkeypatch.setattr(paths_resolver, "_ON_WINDOWS", False)
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+    for item in ADMIN_SHARE_ITEMS:
+        assert paths_resolver._fold_loopback_admin_share(item) == item
+        assert not matching._match_path(item, SYSTEM_FILE)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="reads this host's own Windows folder")
+def test_on_a_windows_host_the_share_folds_to_its_own_system_root(monkeypatch):
+    import ctypes
+
+    buf = ctypes.create_unicode_buffer(261)
+    assert ctypes.WinDLL("kernel32").GetSystemWindowsDirectoryW(buf, 261)  # type: ignore[attr-defined]
+    root = buf.value.rstrip("\\")
+    # An inherited ``SystemRoot`` cannot move the folder ``ADMIN$`` is judged as.
+    monkeypatch.setenv("SystemRoot", r"D:\Decoy")
+    folded = paths_resolver._fold_loopback_admin_share(r"\\localhost\ADMIN$\System32")
+    assert folded.lower() == (root + r"\System32").lower()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the POSIX host arm")
+def test_on_a_posix_host_the_share_is_a_file_name():
+    item = "//localhost/ADMIN$/System32"
+    assert paths_resolver._fold_loopback_admin_share(item) == item

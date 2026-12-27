@@ -9,7 +9,8 @@ import type { GatewayPlatform } from '../../hooks/useGatewayPlatform'
  * the renderer in their providers and the element overrides consume them. Each
  * is created exactly once, here, so a provider and the component reading it can
  * never hold two different objects. `ChatProjectDirCtx` is provided by the chat
- * transcript hosts, which import it from here. The other four carry the renderer root's
+ * transcript hosts, and `PeerContentCtx` by the Channels page's crew rooms
+ * (`CrewRooms`), which import them from here. The other four carry the renderer root's
  * (and `MdAnchor`'s) state down to overrides that react-markdown instantiates
  * deep inside its own tree, where no prop can reach. The one context kept out of
  * this module, `MediaApprovedCtx`, is private to `remoteMedia.tsx`: its provider
@@ -70,6 +71,14 @@ export const ReadOnlyCodeCtx = createContext<boolean>(false)
  * Default false.
  */
 export const QuotedContentCtx = createContext<boolean>(false)
+
+/**
+ * When true, the subtree is another machine's text (a connected crew's room
+ * message): `MarkdownRenderer` draws it through `PeerMarkdown`'s allowed list,
+ * so nothing in it reads from or acts on THIS machine.
+ * Default false.
+ */
+export const PeerContentCtx = createContext<boolean>(false)
 
 /**
  * A per-message token appended to local image URLs.
@@ -215,6 +224,9 @@ export type SessionActions = {
    *  (see `sessionKeyFromShort`). Absent on surfaces that render markdown with no
    *  message identity, and there NO short name resolves — the full key still does. */
   writtenAtEpoch?: number
+  /** Chat message text: offer a plain click on a chat link to a routed app page's
+   *  `useClaimChatLinks` claim before the session switcher opens it. */
+  claimChatLinks?: boolean
 }
 export const SessionActionCtx = createContext<SessionActions>({})
 

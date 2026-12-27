@@ -296,12 +296,13 @@ def test_spawn_sets_forking_launcher_true_for_the_namespace_launcher_wrap(
     reason="the namespace launcher is POSIX-only: rendering it reads os.getuid",
 )
 @pytest.mark.parametrize("tier", ["strict", "standard", "cc"])
-def test_the_namespace_launcher_forks_once_and_its_parent_only_waits(tier):
+def test_the_namespace_launcher_forks_one_child_at_a_time_and_its_parent_only_waits(tier):
     """Pins the launcher shape that ``forking_sandbox_launcher`` relies on.
 
     ``running_spawned_backend_pids`` claims the Popen root's direct children because the
-    launcher forks exactly once. Changing that shape means revisiting the claim in
-    ``apps/backend_runtime/tracking.py``.
+    launcher has one child at a time: its one fork sits in a loop the parent only goes
+    round again after ``waitpid`` reaped the child before. Changing that shape means
+    revisiting the claim in ``apps/backend_runtime/tracking.py``.
     """
     import ast
 
@@ -319,8 +320,10 @@ def test_the_namespace_launcher_forks_once_and_its_parent_only_waits(tier):
     assert called.count("os.fork") == 1
 
     main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main")
+    loop = next(n for n in main.body if isinstance(n, ast.For))
+    assert "os.fork" in {ast.unparse(c.func) for c in ast.walk(loop) if isinstance(c, ast.Call)}
     parent = next(
-        n for n in ast.walk(main) if isinstance(n, ast.If) and ast.unparse(n.test) == "pid > 0"
+        n for n in loop.body if isinstance(n, ast.If) and ast.unparse(n.test) == "pid > 0"
     )
     parent_calls = {
         ast.unparse(c.func) for s in parent.body for c in ast.walk(s) if isinstance(c, ast.Call)
@@ -328,10 +331,18 @@ def test_the_namespace_launcher_forks_once_and_its_parent_only_waits(tier):
     assert "os.waitpid" in parent_calls
     assert not parent_calls & process_makers
     assert ast.unparse(parent.body[-1]).startswith("sys.exit(")
-    # The child carries on past the parent's branch: its exec is reached through
+    # The parent forks again only after it reaped the child: every ``continue`` comes
+    # after the ``waitpid``, so the root never has two children at once.
+    reaped_at = next(
+        i for i, s in enumerate(parent.body) if "os.waitpid(" in ast.unparse(s)
+    )
+    again = [i for i, s in enumerate(parent.body) if "continue" in ast.unparse(s).split()]
+    assert again and all(i > reaped_at for i in again)
+    # The child leaves the loop past the parent's branch: its exec is reached through
     # ``run_child``, whose last statement is ``exec_agent``, the one ``os.execvp``.
+    assert ast.unparse(loop.body[-1]) == "break"
     functions = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
-    child = main.body[main.body.index(parent) + 1 :]
+    child = main.body[main.body.index(loop) + 1 :]
     child_calls = {
         ast.unparse(c.func) for s in child for c in ast.walk(s) if isinstance(c, ast.Call)
     }
@@ -1376,8 +1387,13 @@ class TestShellEntryDetection:
         f = self._write(tmp_path, "server.py", "#!/usr/bin/env bash\n")
         assert _is_shell_entry(f) is False
 
-    def test_extensionless_non_executable_is_not_shell(self, tmp_path):
+    def test_extensionless_non_executable_bash_shebang_is_shell(self, tmp_path):
         f = self._write(tmp_path, "launcher", "#!/bin/bash\n", executable=False)
+        assert _is_shell_entry(f) is True
+
+    @pytest.mark.parametrize("content", ["#!/usr/bin/env python3\n", "print('hi')\n"])
+    def test_extensionless_non_executable_python_is_not_shell(self, tmp_path, content):
+        f = self._write(tmp_path, "launcher", content, executable=False)
         assert _is_shell_entry(f) is False
 
     def test_extensionless_no_shebang_is_not_shell(self, tmp_path):
@@ -1473,6 +1489,20 @@ class TestShellDispatch:
         )
         assert cmd[:2] == ["/usr/bin/env", "bash"]
         assert cmd[2].endswith("run.sh")
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="shell launchers are POSIX-only")
+    def test_non_executable_extensionless_launcher_honors_shebang(
+            self, tmp_path, app_env, monkeypatch):
+        # Auto-detect must reach the same fallback for a bare `bin/<name>`
+        # launcher, never the Python branch.
+        cmd = self._dispatch_cmd(
+            tmp_path, monkeypatch, "bare-launcher", "bin/serve",
+            "#!/usr/bin/env bash\nset -euo pipefail\necho hi\n",
+            executable=False,
+        )
+        assert cmd[:2] == ["/usr/bin/env", "bash"]
+        assert len(cmd) == 3
+        assert cmd[2].endswith("bin/serve")
 
     def test_shell_backend_refused_on_non_posix(self, tmp_path, app_env,
                                                 monkeypatch):

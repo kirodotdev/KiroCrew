@@ -534,12 +534,13 @@ def recent_dashboard_changes(limit: int = DIAGNOSE_RECENT_MAX) -> list[dict[str,
     Those are the lines :func:`kiro_crew.dashboard.handlers.change_cards._record_memory`
     writes for every owner mutation through a settings route, by hand or by card.
     """
-    from datetime import date, timedelta
+    from datetime import timedelta
 
     from kiro_crew.context import ContextBuilder
+    from kiro_crew.memory import memory_now
     from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE
 
-    since = date.today() - timedelta(days=_DIAGNOSE_HISTORY_DAYS)
+    since = memory_now().date() - timedelta(days=_DIAGNOSE_HISTORY_DAYS)
     # The operator's own Global history, deliberately: that is where the
     # "Dashboard: ..." lines are written, whichever member is asking.
     memory = ContextBuilder.get_memory_for(memory_store=DEFAULT_MEMORY_STORE)
@@ -700,8 +701,12 @@ def check_setting_value(spec: dict[str, Any], value: Any) -> None:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise err("invalid_value", "value must be a number")
         lo, hi = spec.get("min", 0), spec.get("max", 999999)
+        # ``off_value`` turns the setting off and lies outside the range, as the route reads it.
+        if "off_value" in spec and value == spec["off_value"]:
+            return
         if value < lo or value > hi:
-            raise err("invalid_value", f"value must be between {lo} and {hi}")
+            off = f", or {spec['off_value']}" if "off_value" in spec else ""
+            raise err("invalid_value", f"value must be between {lo} and {hi}{off}")
     elif kind == "str":
         if not isinstance(value, str) or len(value) > spec.get("max_len", 256):
             raise err("invalid_value", "value must be a short string")

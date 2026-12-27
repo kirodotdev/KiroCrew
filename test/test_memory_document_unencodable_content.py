@@ -7,6 +7,9 @@ private one, submit one best-effort audit event for the rejected write, and the 
 document stays as it was. The requests go over HTTP through ``TestClient(TestServer(app))`` with a fixture
 principal that presents the owner (the shape of ``test_memory_edit_api.py``), so a handler
 that raises shows as a status the assertions read.
+
+The last section drives the same routes with ``base``, the text a Save was started from:
+a Save from an older text answers ``memory_document_changed`` and leaves the document.
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from member_memory_helpers import env as _member_env
 
+from kiro_crew import memory as memory_store
 from kiro_crew import vector_memory
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.sections import WorkspaceConfig
@@ -79,7 +83,8 @@ def target(request):
     """The state and the ``store`` query of one store kind."""
     if request.param == "plain":
         env = request.getfixturevalue("plain_env")
-        return SimpleNamespace(state=env.state, query={})
+        memory = env.state.context_builder.memory
+        return SimpleNamespace(state=env.state, query={}, memory=memory)
     env = request.getfixturevalue("private_env")
     # The private store's history document is the row for today's local date, read on
     # every GET; a frozen clock keeps a test's PUT and its later GET on the same day.
@@ -99,7 +104,7 @@ def target(request):
         _slots={},
         _store_markdown={env.store: env.memory},
     )
-    return SimpleNamespace(state=state, query={"store": env.store})
+    return SimpleNamespace(state=state, query={"store": env.store}, memory=env.memory)
 
 
 async def _put(client, path, query, raw):
@@ -243,3 +248,97 @@ async def test_control_text_with_a_utf8_form_is_saved(target, path, label):
     async with TestClient(TestServer(_app(target.state))) as client:
         assert await _put(client, path, target.query, raw) == (200, {"ok": True})
         assert expected in await _content(client, path, target.query)
+
+
+# ── ``base``: the text a Save was started from ──
+
+SEED = "# Active Projects\n\n- seed line\n"  # headed, so a projects Save adds no dated heading
+OK = (200, {"ok": True})
+CHANGED = (409, "memory_document_changed")
+
+
+@pytest.fixture
+def one_day(manual_clock, monkeypatch):
+    """Freeze the plain store's clock too: "today" cannot roll over between a read and a Save."""
+    manual_clock.install(monkeypatch, memory_store, time=False, datetime=True)
+
+
+async def _save(client, path, query, content, **fields):
+    """A Save as the Memory tab card sends it; answers the status and the code or the body."""
+    raw = json.dumps({"content": content, **fields}).encode()
+    status, answer = await _put(client, path, query, raw)
+    return status, answer.get("code", answer)
+
+
+def _write_outside(memory, path) -> None:
+    """Change the document outside the editor: a chat turn, a pass, another tab."""
+    if path == ROUTES[2]:
+        return memory.append_history("other writer")
+    stored = memory._projects_file if path == ROUTES[1] else memory._preferences_file
+    stored.write_bytes(stored.read_bytes() + b"- other writer\n")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ROUTES)
+async def test_save_from_an_older_text_is_refused_and_a_fresh_one_is_written(target, one_day, path):
+    async with TestClient(TestServer(_app(target.state))) as client:
+        assert await _save(client, path, target.query, SEED) == OK
+        shown = await _content(client, path, target.query)
+        await asyncio.to_thread(_write_outside, target.memory, path)
+        winner = await _content(client, path, target.query)
+        assert "other writer" in winner and "other writer" not in shown
+        # Started from the older text: refused, and the newer text stays.
+        stale = await _save(client, path, target.query, shown + "- stale edit\n", base=shown)
+        assert stale == CHANGED
+        assert await _content(client, path, target.query) == winner
+        # After a reload the editor starts from the newer text: written, twice in a row.
+        assert await _save(client, path, target.query, winner + "- first\n", base=winner) == OK
+        second = await _content(client, path, target.query)
+        assert await _save(client, path, target.query, second + "- last\n", base=second) == OK
+        final = await _content(client, path, target.query)
+        assert all(text in final for text in ("other writer", "- first", "- last"))
+        # The text the first written Save started from is two Saves old by now.
+        assert await _save(client, path, target.query, winner + "- late\n", base=winner) == CHANGED
+        assert await _content(client, path, target.query) == final
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ROUTES)
+@pytest.mark.parametrize("fields", [{}, {"base": None}], ids=["absent", "null"])
+async def test_save_without_a_base_replaces_the_document_as_before(target, one_day, path, fields):
+    async with TestClient(TestServer(_app(target.state))) as client:
+        assert await _save(client, path, target.query, SEED) == OK
+        shown = await _content(client, path, target.query)
+        await asyncio.to_thread(_write_outside, target.memory, path)
+        assert await _save(client, path, target.query, shown + "- no base\n", **fields) == OK
+        saved = await _content(client, path, target.query)
+        assert "- no base" in saved and "other writer" not in saved
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ROUTES)
+@pytest.mark.parametrize("base", [0, False, [], {}], ids=["zero", "false", "list", "object"])
+async def test_base_that_is_not_text_is_refused_before_any_write(target, one_day, path, base):
+    async with TestClient(TestServer(_app(target.state))) as client:
+        assert await _save(client, path, target.query, SEED) == OK
+        shown = await _content(client, path, target.query)
+        refused = await _save(client, path, target.query, shown + "- never\n", base=base)
+        assert refused == (400, "invalid_memory_content")
+        assert await _content(client, path, target.query) == shown
+
+
+@pytest.mark.asyncio
+async def test_history_card_kept_open_past_midnight(target, one_day, manual_clock):
+    """A private store shows today's text only, so the turn of the day changes it and the
+    Save is refused. A plain store shows the last days as one text; here that text is the
+    same on the next day, and the Save is written as on main."""
+    path, private = ROUTES[2], bool(target.query)
+    async with TestClient(TestServer(_app(target.state))) as client:
+        assert await _save(client, path, target.query, SEED) == OK
+        shown = await _content(client, path, target.query)
+        manual_clock.advance(24 * 3600)
+        next_day = await _content(client, path, target.query)
+        assert (next_day != shown) == private
+        late = await _save(client, path, target.query, shown + "- late\n", base=shown)
+        assert late == (CHANGED if private else OK)
+        assert not private or await _content(client, path, target.query) == next_day

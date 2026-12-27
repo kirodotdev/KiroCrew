@@ -82,7 +82,7 @@ test("a connected crew with the app on is the target", async () => {
     capabilities: ["gatewayChoice"],
   });
   assert.deepStrictEqual(hostCalls, [["GET", "/api/instances"], ["POST", CONNECT]]);
-  assert.deepStrictEqual(remoteCalls, ["http://localhost:7778/api/apps?token=rt"]);
+  assert.deepStrictEqual(remoteCalls, ["http://localhost:7778/api/apps?window_level=2&token=rt"]);
 });
 
 test("a crew's target carries what the app declares AND approved there, nothing else", async () => {

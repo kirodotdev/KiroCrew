@@ -49,7 +49,9 @@ from types import ModuleType
 from typing import Any, Awaitable, Callable, Iterator, Mapping, Protocol, Sequence
 
 from kiro_crew import _facade_mirror, acp_tool_gate, platform_compat
+from kiro_crew.acp.npm_windows_shim import _npm_windows_shim_target  # noqa: F401
 from kiro_crew.acp.spawn_blocked import SPAWN_BLOCKED_BINARY_ATTR, is_windows_spawn_blocked
+from kiro_crew.acp.spawn_env_record import log_spawn_env
 from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable
 from kiro_crew.acp.transport_framing import _STDOUT_BUFFER_LIMIT
 from kiro_crew.agent_sdk.backends import launch_for
@@ -63,6 +65,7 @@ from kiro_crew.env import (
     _validated_bin_dir,
     append_mcp_path_dirs,
     describe_search_path,
+    fit_child_path,
     mise_data_dir,
     mise_data_dirs,
 )
@@ -205,6 +208,12 @@ def _normalize_exe_casing(path: str | None) -> str | None:
         return path
 
 
+def _absolute_exe(path: str) -> str:
+    """*path* with its true casing, made absolute against the gateway's directory: a cached
+    relative name would name another file to a child started elsewhere."""
+    return str(Path(_normalize_exe_casing(path) or path).absolute())
+
+
 def _mise_node_installs_dir() -> Path:
     """Canonical path to mise's Node installs directory.
 
@@ -264,29 +273,6 @@ def _resolve_node_for_script(script_path: str) -> str | None:
     if platform_compat.is_executable_file(node_bin):
         return str(node_bin)
     return None
-
-
-def _npm_windows_shim_target(shim: str, bin_name: str, package_target: Path) -> str | None:
-    """The file an npm Windows bin shim launches, or ``None`` when *shim* is not one.
-
-    On Windows, ``npm i -g`` cannot symlink a package's ``bin``, so it writes text
-    shims into the global bin directory -- ``<bin_name>.cmd`` among them -- each
-    running ``<that dir>/node_modules/<package_target>``. Python's ``CreateProcess``
-    runs such a ``.cmd``, but a Node child does not: since the CVE-2024-27980 fix
-    ``child_process.spawn``/``execFile`` refuse a ``.cmd`` or ``.bat`` without a shell
-    (``spawn EINVAL``). A path Crew hands to a Node child to run is therefore the
-    target the shim names, never the shim, with no shell in between.
-
-    Matched by layout, not by reading the shim: a shim whose name is *bin_name* (any
-    extension) sitting next to ``node_modules/<package_target>``. Reading the shim's
-    text would trust a script anything on PATH can write; the layout check accepts
-    only the file npm itself would have put there.
-    """
-    path = Path(shim)
-    if path.stem.casefold() != bin_name.casefold():
-        return None
-    target = path.parent / "node_modules" / package_target
-    return str(target) if target.is_file() else None
 
 
 def _npm_windows_shim_argv(
@@ -513,10 +499,10 @@ def _resolve_node_adapter_argv(
         # Casing-normalize (Windows): a `which`-resolved .EXE must reach a
         # launcher-style shim with its true on-disk name (see _normalize_exe_casing).
         if platform_compat.is_executable_file(script):
-            return [_normalize_exe_casing(script) or script], search_path
+            return [_absolute_exe(script)], search_path
         node_on_path = shutil.which("node", path=search_path)
         if node_on_path:
-            return [node_on_path, resolved], search_path
+            return [str(Path(node_on_path).absolute()), resolved], search_path
 
     return None, search_path
 
@@ -684,6 +670,19 @@ def bump_resolution_generation(backend: str) -> None:
     _resolution_generation[backend] = _resolution_generation.get(backend, 0) + 1
 
 
+def resolution_gone(cached: object) -> bool:
+    """Whether a cached ``(found, searched)`` names a file that does not exist.
+
+    *found* is a path or an argv. A harness moved while the gateway runs leaves its old
+    path cached, so a spawn asks this and resolves again. It keeps the old answer when
+    that finds nothing: a miss published over it would outlive a reinstall. A cached
+    miss is not "gone". Blocking (stats files).
+    """
+    found = cached[0] if isinstance(cached, tuple) and cached else None
+    paths = [found] if isinstance(found, str) else found if isinstance(found, list) else []
+    return any(not os.path.isfile(p) for p in paths)
+
+
 def _resolve_self_served_bin(backend: str) -> tuple[str | None, str]:
     """Find *backend*'s own executable and the PATH searched for it.
 
@@ -727,7 +726,7 @@ def _resolve_self_served_bin(backend: str) -> tuple[str | None, str]:
 
     override = os.environ.get(launch.bin_env_var)
     if override and platform_compat.is_executable_file(override):
-        return _normalize_exe_casing(override) or override, search_path
+        return _absolute_exe(override), search_path
 
     mise_resolved = _mise_which(launch.binary)
     if mise_resolved:
@@ -735,7 +734,7 @@ def _resolve_self_served_bin(backend: str) -> tuple[str | None, str]:
 
     on_path = shutil.which(launch.binary, path=search_path)
     if on_path:
-        return _normalize_exe_casing(on_path) or on_path, search_path
+        return _absolute_exe(on_path), search_path
 
     return None, search_path
 
@@ -1120,17 +1119,18 @@ async def resolve_self_served_launch(backend: str) -> tuple[str, list[str], str,
     this.
 
     Off-loop, like the per-harness resolutions it replaces: the ladder reads the
-    environment and stats candidate paths. Cached per backend for the gateway's
-    life, which is the contract the install probe's ``restart_required`` answer
-    reports on.
+    environment and stats candidate paths. Cached per backend until the cached file
+    is gone (:func:`resolution_gone`). A cached miss stays for the gateway's life,
+    which is what the install probe's ``restart_required`` answer reports on.
 
     Kiro-cli does not reach here and neither do the three Node adapters, so this
     adds no step and no conditional to their construction paths (harness-parity
     H13).
     """
     launch = launch_for(backend)
-    if backend in _self_served_bin_caches:
-        binary, search_path = _self_served_bin_caches[backend]
+    cached = _self_served_bin_caches.get(backend)
+    if cached is not None and not await asyncio.to_thread(resolution_gone, cached):
+        binary, search_path = cached
     else:
         epoch = _resolution_epoch(backend)
         resolved = await asyncio.to_thread(_resolve_self_served_bin, backend)
@@ -1140,7 +1140,7 @@ async def resolve_self_served_launch(backend: str) -> tuple[str, list[str], str,
         # uses its own answer: it began before the install and that verdict is
         # honest for itself. Reading the local rather than re-subscripting keeps a
         # concurrent pop from raising ``KeyError`` here.
-        if _resolution_epoch(backend) == epoch:
+        if _resolution_epoch(backend) == epoch and (cached is None or resolved[0]):
             _self_served_bin_caches[backend] = resolved
         binary, search_path = resolved
     if not binary:
@@ -1770,10 +1770,10 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # scrub, which still removes any denied name. Off-loop (reads config);
     # guarded because the sandbox launcher above is live. A driver that already
     # read it for this spawn hands that snapshot over instead.
-    if request.agent_env is not None:
-        env.update(request.agent_env)
-    else:
-        env.update(await host._to_thread_guarding_sandbox(tools.agent_env_overlay))
+    agent_env = request.agent_env
+    if agent_env is None:
+        agent_env = await host._to_thread_guarding_sandbox(tools.agent_env_overlay)
+    env.update(agent_env)
     if request.extra_env:
         env.update(request.extra_env)
     # The contributed MCP launcher dirs go LAST, after everything the gateway's
@@ -1782,8 +1782,12 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # from a non-login shell). Read from the snapshot the config load above just
     # refreshed, and never persisted: see ``env.append_mcp_path_dirs``. Off-loop:
     # validating a ``~user`` entry expands it through a directory-service lookup.
-    env["PATH"] = await host._to_thread_guarding_sandbox(
-        append_mcp_path_dirs, tools.augmented_path(env.get("PATH", ""))
+    inherited = env.get("PATH", "")
+    env["PATH"] = fit_child_path(
+        await host._to_thread_guarding_sandbox(
+            append_mcp_path_dirs, tools.augmented_path(inherited)
+        ),
+        inherited,
     )
     env = await request.env_before_scrub(env, spawned_binary)
     # Whether the child would have had an agent socket before the scrub, read
@@ -1794,7 +1798,9 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # point there. Kept after the driver's credential repair so no resolver can
     # reintroduce a denied variable. forward_ssh_auth_sock is the verdict the wrap
     # applied, handed back above.
+    before_scrub = frozenset(env)
     env = tools.scrub_agent_subprocess_env(env, forward_ssh_auth_sock=forward_ssh_auth_sock)
+    scrubbed = len(before_scrub - frozenset(env))
     if had_ssh_auth_sock and not forward_ssh_auth_sock:
         await _note_ssh_auth_sock_withheld(host, tools, request)
     # ACP harnesses can start their own managed MCP children, which boot an
@@ -1916,6 +1922,14 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     if tools.retrying_spawn_factory is not None:
         factory = functools.partial(tools.retrying_spawn_factory, factory)
     try:
+        log_spawn_env(
+            tools.logger,
+            env,
+            scrubbed=scrubbed,
+            from_agent_env=len(agent_env),
+            from_extra_env=len(request.extra_env or {}),
+            fold_case=not tools.platform_compat.IS_POSIX,
+        )
         process = await tools.platform_compat.create_windows_cleanup_owned_process(factory)
     except BaseException as exc:
         if is_windows_spawn_blocked(exc):

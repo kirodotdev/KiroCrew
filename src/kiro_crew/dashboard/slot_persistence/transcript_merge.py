@@ -17,10 +17,8 @@ New rules about what a save keeps from the file it replaces belong here.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
-import marshal
 import os
 import re
 from collections import deque
@@ -29,8 +27,14 @@ from typing import TYPE_CHECKING, Any, Callable, NamedTuple
 from kiro_crew.chat_attachments import same_text_modulo_images
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import display_verdicts
+from kiro_crew.dashboard.row_digests import is_written, of_written_row, row_digests
 from kiro_crew.dashboard.state import _TRANSIENT_ROLES, row_mid
-from kiro_crew.history import _archive_lines, latest_transcript_ts, transcript_sort_key
+from kiro_crew.history import (
+    _archive_lines,
+    _is_header,
+    latest_transcript_ts,
+    transcript_sort_key,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -165,6 +169,28 @@ def _file_changes_keep_turns() -> int:
     return value
 
 
+def rows_before_kept_file_changes(lines: list[str]) -> int:
+    """How many leading *lines* a size rotation may move out of a chat's live file.
+
+    All of them, unless ``session.file_changes_keep_turns`` is on: the oldest turn
+    still inside it that holds file copies stays, with every row after it. A segment
+    is never cut back to the limit, so a copy archived early would be kept for good.
+
+    shortcut: an append's rotation does not ask; do so if channel chats get the bound.
+    """
+    keep_turns = _file_changes_keep_turns()
+    first = len(lines)
+    seen = 0
+    for index in range(len(lines) - 1, -1, -1):
+        if seen >= keep_turns:
+            break
+        if _FILE_CHANGES_ROW.search(lines[index]):
+            seen += 1
+            if _FILE_CHANGE_COPY.search(lines[index]):
+                first = index
+    return first
+
+
 def _file_change_keep_rows(window_entries: list[dict[str, Any]]) -> int | None:
     """Prefix file-change rows the bound leaves whole, or None when it is off."""
     keep_turns = _file_changes_keep_turns()
@@ -238,7 +264,7 @@ def _diff_dropped_message_lines(old_lines: list[str], new_lines: list[str]) -> l
     ``ConversationLog.rewrite_session`` applies; it is factored out here so the
     dashboard rewrite path and ``rewrite_session`` share one definition.
     """
-    if old_lines and '"_type"' in old_lines[0]:
+    if old_lines and _is_header(old_lines[0]):
         old_lines = old_lines[1:]
     kept_serialized: set[str] = set()
     for ln in new_lines[1:]:
@@ -848,8 +874,8 @@ def _frozen_prefix_and_foreign_appends(
     fold. Only an **id-less** disk line resolves
     through the legacy timestamp-first ladder, unchanged: it is treated as
     ours when
-    its ``ts`` matches a window entry (covers in-place edits, which keep ``ts``
-    but change content) OR — as a COUNT-BOUNDED tiebreak — its
+    its ``ts`` and role match an id-less window entry (covers in-place edits,
+    which keep ``ts`` but change content) OR — as a COUNT-BOUNDED tiebreak — its
     ``(role, content)`` matches an as-yet-unconsumed window entry (covers a
     same-process ``append_if_absent`` copy persisted with a FRESH ``ts``
     distinct from the window entry's in-memory ``ts``). The tiebreak is bounded
@@ -1054,10 +1080,10 @@ def _scan_foreign(
     #   (b) ts only — an in-place edit (same ``ts``, changed content: window wins);
     #   (c) (role, content) only — a same-content copy persisted with a FRESH
     #       ``ts`` (the ``append_if_absent`` case), routed to the archive.
-    # Tiers (a)-(c) see only id-less disk lines, but every window entry stays
-    # indexed in all of them regardless of whether it carries an id: a legacy
-    # (pre-id) disk line must still fold into its window row even though the
-    # restore minted that row a fresh id.
+    # Tiers (a)-(c) see only id-less disk lines. (a) and (c) index every window
+    # entry, so a legacy (pre-id) line folds into its row even if it got an id.
+    # (b) indexes only id-less entries, by (ts, role): a saved row keeps its id
+    # on disk, so pass 0 folds its edit, and an id-less line is another row.
     # Keying every tier by COUNT (deques of entry indices guarded by a shared
     # ``consumed`` flag) — rather than a ``ts -> entry`` dict plus a per-``ts``
     # ``set`` — is what makes this correct when several messages share one ``ts``.
@@ -1073,7 +1099,7 @@ def _scan_foreign(
         window_entries = [*window_entries, *retired_entries]
     mid_idx: dict[str, "deque[int]"] = {}
     exact_idx: dict[tuple[object, object, object], "deque[int]"] = {}
-    ts_idx: dict[object, "deque[int]"] = {}
+    ts_idx: dict[tuple[object, object], "deque[int]"] = {}
     rc_idx: dict[tuple[object, object], "deque[int]"] = {}
     for _i, e in enumerate(window_entries):
         _ets = e.get("ts")
@@ -1084,7 +1110,8 @@ def _scan_foreign(
             mid_idx.setdefault(_emid, deque()).append(_i)
         if _ets:
             exact_idx.setdefault((_ets, _erole, _econtent), deque()).append(_i)
-            ts_idx.setdefault(_ets, deque()).append(_i)
+            if not _emid:
+                ts_idx.setdefault((_ets, _erole), deque()).append(_i)
         rc_idx.setdefault((_erole, _econtent), deque()).append(_i)
     consumed = [False] * len(window_entries)
 
@@ -1242,12 +1269,12 @@ def _scan_foreign(
         # ts-match: an in-place edit keeps the ``ts`` but changes content, so the
         # window's version wins and the disk line is dropped silently — but ONLY
         # when the ``ts`` group is an unambiguous 1:1 (else a colliding foreign
-        # append could be mistaken for the edit and lost).
+        # append could be mistaken for the edit and lost); ``ts_idx`` is above.
         if (
             ts
             and w_unmatched_ts.get(ts, 0) == 1
             and d_unmatched_ts.get(ts, 0) == 1
-            and _take(ts_idx.get(ts))
+            and _take(ts_idx.get((ts, role)))
         ):
             continue
         # content tiebreak (bounded): a window entry with this exact
@@ -1310,39 +1337,14 @@ def _scan_foreign(
     return (prefix, foreign, dedup_dropped)
 
 
-def _row_digest(m: dict) -> bytes:
-    """blake2b of *m*'s ``marshal`` bytes, or ``b""`` when it cannot be marshalled.
-
-    Version 0 writes no object references and no interning flags, so the bytes
-    depend only on the values, their types and the dicts' key order. A key-order
-    change reads as a change, which only costs a rebuild.
-    """
-    try:
-        # nosemgrep: python.lang.security.audit.marshal.marshal-usage -- dumps only, an in-process fingerprint; nothing is ever unmarshalled
-        raw = marshal.dumps(m, 0)
-    except ValueError:
-        return b""
-    return hashlib.blake2b(raw, digest_size=16).digest()
-
-
-def row_digests(window: list[dict]) -> list[bytes]:
-    """One digest per window message, over the raw message.
-
-    The next save compares these to tell an unchanged row apart without
-    rebuilding or redacting it, and the entry cache is keyed by them. Raw, not
-    the built entry: a message mutated in place changes its digest. A message
-    that cannot be marshalled gets ``b""``, which never matches or hits.
-    """
-    return [_row_digest(m) for m in window]
-
-
 def first_file_change_row(window: list[dict]) -> int:
-    """Index of the first window message carrying file changes, or ``len(window)``.
+    """How many written rows precede the first one with file changes (all, when none has).
 
     A trim that moves such a row into the prefix must take the full path: only a
     prefix read applies the file-change bound (:func:`_file_change_prefix_bound`).
     """
-    return next((i for i, m in enumerate(window) if _is_file_change_row(m)), len(window))
+    written = [m for m in window if is_written(m)]
+    return next((i for i, m in enumerate(written) if _is_file_change_row(m)), len(written))
 
 
 def file_identity(path: Path) -> tuple[int, int, int, int] | None:
@@ -1368,31 +1370,32 @@ def appendable_tail(
 ) -> list[str] | None:
     """The lines this save may append instead of rewriting the file, or None.
 
-    ``slot._append_basis`` records what the last committed save left on disk:
-    the file's identity, ``disk_older``, the metadata line and the window's
-    digests. When the file is still exactly that file (nobody else wrote it,
-    nothing tore it), the metadata line is unchanged, and every window row that
-    save wrote is still here unchanged -- a trim at the window cap only moves
-    rows without file changes into the prefix -- the file already holds this save's full payload
-    minus the new rows. Only those are built, redacted and serialized. Neither
-    the prefix nor the file is read. Any other case returns None and the save
-    takes the full rewrite, which also repairs a torn tail.
+    ``slot._append_basis`` records what the last committed save left on disk: the file's
+    identity, ``disk_older``, the metadata line and the window's digests. When the file is
+    still exactly that file (nobody else wrote it, nothing tore it), the metadata line is
+    unchanged, and every window row that save wrote is still here unchanged
+    -- a trim at the window cap only moves rows without file changes into the prefix -- the
+    file already holds this save's full payload minus the new rows. Only those are built and
+    serialized, and the file is not read. Rows no save writes are left out: a trim counts
+    file lines. Any other case takes the full rewrite, which also repairs a torn tail.
     """
     basis = slot._append_basis
     if basis is None or rewrite or retired_rows is not None:
         return None
-    where, identity, older, meta, old_digests, first_file_change = basis
+    where, identity, older, meta, saved, first_file_change = basis
     trimmed = disk_older - older
-    kept = len(old_digests) - trimmed
+    # By the digest, not the row again: the event loop may change a row meanwhile.
+    held = [d for d in saved if of_written_row(d)]
+    now = [(m, d) for m, d in zip(window, digests, strict=True) if of_written_row(d)]
+    kept = len(held) - trimmed
+    same = [d for _m, d in now[: max(kept, 0)]]
     if (
         where != str(path)
         or meta != meta_str
-        or trimmed < 0
-        or trimmed > first_file_change
+        or not 0 <= trimmed <= first_file_change
         or kept < 0
-        or len(window) < kept
-        or digests[:kept] != old_digests[trimmed:]
-        or b"" in digests[:kept]
+        or same != held[trimmed:]
+        or b"" in same
         or file_identity(path) != identity
     ):
         return None
@@ -1401,7 +1404,7 @@ def appendable_tail(
     attachments = (path.parent, path.stem)
     entries = [
         e
-        for m in window[kept:]
+        for m, _digest in now[kept:]
         if (e := cp._build_message_entry(m, attachments=attachments)) is not None
     ]
     lines = [json.dumps(e) + "\n" for e in entries]

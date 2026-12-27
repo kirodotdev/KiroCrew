@@ -1077,6 +1077,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.mcp_discovery_probe_state import (  # noqa: F401
         _ISO_DATE,
         _LOCAL_PROBE_TIMEOUT_FACTOR,
+        _MAX_TOOL_PAGES,
+        _MAX_TOOL_PAGES_CHARS,
         _NODE_PROGRAMS,
         _PROBE_ERROR_MAX_CHARS,
         _PROBE_TEARDOWN_WAIT_SECS,
@@ -1101,6 +1103,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _warn_unresolvable_once,
         cached_probe_is_current,
         downgrade_protocol_version,
+        list_every_page,
+        listed_tool_names,
         negotiated_protocol_version,
         probe_metadata,
         reset_unresolvable_warnings,
@@ -1209,7 +1213,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         npm_sign_in_hint,
     )
     from kiro_crew.mcp_provenance import (  # noqa: F401
+        MISSING_KEY,
         WITHHELD_KEY,
+        is_missing_mute,
         is_withheld_mute,
     )
     from kiro_crew.mcp_utils import (  # noqa: F401

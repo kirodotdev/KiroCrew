@@ -618,10 +618,14 @@ async def test_a_cancelled_helper_discards_the_worker(tmp_path: Path) -> None:
         while sup.handle.worker is None:
             await asyncio.sleep(0)
         held = sup.handle.worker
+        ended: list[tuple[int, bool]] = []
+        # Once the worker is gone, so nothing can attach after it.
+        sup.handle.relay.end_call = lambda call: ended.append((call, held.returncode is not None))
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
         assert sup.handle.worker is None and held.returncode is not None
+        assert ended == [(1, True)]
         assert await sup.call("page_info") == "page_info"
     finally:
         await supervisor._stop_process(sup.handle.worker)

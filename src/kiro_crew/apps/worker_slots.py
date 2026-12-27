@@ -58,7 +58,8 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable
 
 from kiro_crew.apps.audit_sdk import AuditSDK
-from kiro_crew.dashboard.state import SlotOrigin
+from kiro_crew.chat_names import audited, makes_no_chat, usable
+from kiro_crew.dashboard.state import SlotOrigin, _normalize_slot_key
 from kiro_crew.safety_override import safety_override
 from kiro_crew.sel import sel
 from kiro_crew.trust_patterns import GrantDeadline
@@ -75,8 +76,9 @@ MAX_TRUST_TTL_SECS = 24 * 60 * 60
 DEFAULT_TRUST_TTL_SECS = 60 * 60
 #: How often a waiting acquire re-checks for leases whose slot is gone.
 _RECLAIM_POLL_SECS = 0.5
-#: Slot origins an app never adopts: chats a person or a cron job opened.
-_PERSONAL_ORIGINS = frozenset({SlotOrigin.USER, SlotOrigin.CRON})
+#: Slot origins an app never adopts: chats a person, a cron job or an owner's webhook
+#: connection opened.
+_PERSONAL_ORIGINS = frozenset({SlotOrigin.USER, SlotOrigin.CRON, SlotOrigin.WEBHOOK})
 
 
 class WorkerSlotTimeout(TimeoutError):
@@ -400,10 +402,14 @@ async def acquire_worker_slot(
                 "re-acquire to renew the grant instead"
             )
 
+    if not (key := await usable(state, key, app, own=True) or ""):
+        raise ValueError(audited("worker_slot_acquire", app))
     await _reserve(app, key, timeout)
     cond = _registry.condition()
     lease: WorkerSlotLease | None = None
     try:
+        if makes_no_chat(key) and state.get_slot(_normalize_slot_key(key)) is None:
+            raise ValueError(audited("worker_slot_acquire", app))
         slot = state.get_or_create_slot(name=key, agent=agent, app=app, model=model)
         owner = str(getattr(slot, "_app", "") or "")
         if owner and owner != app:

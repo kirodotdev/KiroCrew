@@ -6,8 +6,8 @@ resolves onto a pointer-moving method. Such a backend names the roles a point ma
 press by element in ``ComputerUseBackend.point_click_roles``, and :func:`resolve`
 turns the point into that element. The dispatcher then runs the verified element
 path it runs for an ``element_index``: the drift check against a fresh walk, then the
-backend's press. A backend whose role set is empty (macOS, the upstream driver, Linux,
-the fake) is never asked, so its ``auto`` handling is unchanged.
+backend's press. A backend whose role set is empty (macOS, Linux, the fake) is never
+asked, so its ``auto`` handling is unchanged.
 
 Platform-free. Four facts decide the answer, and each miss refuses by name with
 nothing sent:

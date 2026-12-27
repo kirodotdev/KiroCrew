@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -194,6 +195,32 @@ class TestReadAfterInitialize:
         assert runtime._answer_tasks == set()
         runtime._send_and_await.assert_not_awaited()
         assert catalog.recorded_hidden_models_snapshot(_ID) is None
+
+    @pytest.mark.parametrize(
+        "response, fail, level",
+        [
+            # No row is the answer on every start of an account that set nothing.
+            ({"settings": [_OTHER_ROW]}, None, logging.DEBUG),
+            ({"settings": [_HIDDEN_ROW]}, None, logging.INFO),
+            ({"settings": [{**_HIDDEN_ROW, "value": []}]}, None, logging.INFO),
+            (None, RuntimeError("no answer"), logging.INFO),
+        ],
+    )
+    async def test_only_the_no_row_answer_is_logged_below_info(
+        self, monkeypatch, caplog, response, fail, level
+    ):
+        monkeypatch.setattr(catalog, "vault_identity", lambda machine=None: _ID)
+        caplog.set_level(logging.DEBUG, logger=runtime_spawn_launch.logger.name)
+
+        await _start_and_settle(_runtime(_SERVING, response, fail=fail))
+
+        lines = [
+            r
+            for r in caplog.records
+            if r.name == runtime_spawn_launch.logger.name
+            and r.getMessage().startswith("KAS shared model picker: the connection view")
+        ]
+        assert [r.levelno for r in lines] == [level]
 
     async def test_a_failed_read_records_nothing_and_does_not_fail_the_start(self, monkeypatch):
         monkeypatch.setattr(catalog, "vault_identity", lambda machine=None: _ID)

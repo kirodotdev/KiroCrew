@@ -75,8 +75,8 @@ def _find_server_spec_anywhere(name: str) -> dict | None:
     edition-contributed provider scopes.  Returns a shallow copy with
     ``disabled`` stripped (the caller decides whether to disable in its target
     scope), and with the rendered spec's ``x-kirocrew-derived``,
-    ``x-kirocrew-withheld``, ``x-kirocrew-app-source`` and ``x-kirocrew-copied``
-    records stripped too: they hold only in the file the rebuild wrote them into (a
+    ``x-kirocrew-withheld``, ``x-kirocrew-missing``, ``x-kirocrew-app-source`` and
+    ``x-kirocrew-copied`` records stripped too: they hold only in the file the rebuild wrote them into (a
     copy is not app-sourced), and a record of additions refuses them as unknown keys.
 
     The agents-dir candidate is an AGENT SPEC and is read through the hardened
@@ -92,17 +92,24 @@ def _find_server_spec_anywhere(name: str) -> dict | None:
     from kiro_crew.mcp_provenance import (  # noqa: PLC0415
         COPIED_KEY,
         DERIVED_KEY,
+        MISSING_KEY,
         SOURCE_KEY,
         WITHHELD_KEY,
+        is_missing_mute,
+        source_view,
     )
 
     # ``disabled`` is the target scope's to decide; the provenance records
     # describe the rendered agent spec they were written into.
-    not_copied = {"disabled", DERIVED_KEY, WITHHELD_KEY, SOURCE_KEY, COPIED_KEY}
+    not_copied = {"disabled", DERIVED_KEY, WITHHELD_KEY, MISSING_KEY, SOURCE_KEY, COPIED_KEY}
 
     def _usable(data: dict[str, Any]) -> dict | None:
         # By raw key or alias: a slash-named entry serves its canonical row.
         spec = _config_entry_for(data.get("mcpServers", {}), name)
+        if is_missing_mute(spec):
+            # Kept while its program is missing: copy the declared command, not the
+            # stale path the rebuild last wrote (the record proves which is which).
+            spec = source_view(spec)
         if isinstance(spec, dict) and (spec.get("command") or spec.get("url")):
             return {k: v for k, v in spec.items() if k not in not_copied}
         return None

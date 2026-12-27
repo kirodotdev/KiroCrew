@@ -569,15 +569,21 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
         # crewmate gets a new store). An ordinary update carries no key.
         from kiro_crew.dashboard.handlers.undo_identity_guard import (
             REQ_CARD_UNDO_CREWMATE_EXPECT,
+            REQ_CREWMATE_BEFORE_WRITE,
+            REQ_CREWMATE_EXPECT_SOURCE,
             UNDO_IDENTITY_CHANGED_CODE,
             UNDO_IDENTITY_CHANGED_MESSAGE,
             identity_mismatch,
         )
 
         undo_expect = request.get(REQ_CARD_UNDO_CREWMATE_EXPECT)
-        if isinstance(undo_expect, str) and identity_mismatch(
-            undo_expect or None, getattr(agent, "member_id", None) or None
-        ):
+        # Compared here before any side effect, and by the write itself with the record
+        # on disk under the cross-process lock.
+        expected_source = request.get(REQ_CREWMATE_EXPECT_SOURCE)
+        if (
+            isinstance(undo_expect, str)
+            and identity_mismatch(undo_expect or None, getattr(agent, "member_id", None) or None)
+        ) or (expected_source is not None and agent.source != expected_source):
             return web.json_response(
                 {"error": UNDO_IDENTITY_CHANGED_MESSAGE, "code": UNDO_IDENTITY_CHANGED_CODE},
                 status=409,
@@ -951,6 +957,7 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
         # memory binding survives even when the request was cancelled.
         from kiro_crew.memory_stores import (
             MemberApprovalConflict,
+            MemberFieldConflict,
             MemberStartersMasked,
             check_member_approval_mode,
             check_member_starters,
@@ -970,8 +977,12 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
                     expected_store=prior_memory_store,
                     changed_fields=set(changed),
                     expected_approval_mode=expected_on_disk,
+                    expected_values=(
+                        None if expected_source is None else {"source": expected_source}
+                    ),
                     replaced=replaced_on_disk,
                     refuse_stored_starters=_starters_masked if refuse_masked_starters else None,
+                    before_write=request.get(REQ_CREWMATE_BEFORE_WRITE),
                 )
             )
             if harness_changed:
@@ -1156,6 +1167,14 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             if _avatar_promoted:
                 await _drained_to_thread(_rollback_promoted_avatar, name, _avatar_pin, _prior_pin)
             return _starters_masked_response()
+        except MemberFieldConflict:
+            # Another process changed the Bot's source: nothing was saved.
+            if _avatar_promoted:
+                await _drained_to_thread(_rollback_promoted_avatar, name, _avatar_pin, _prior_pin)
+            return web.json_response(
+                {"error": UNDO_IDENTITY_CHANGED_MESSAGE, "code": UNDO_IDENTITY_CHANGED_CODE},
+                status=409,
+            )
         except BaseException as exc:
             if isinstance(exc, Exception) and _avatar_promoted:
                 await _drained_to_thread(_rollback_promoted_avatar, name, _avatar_pin, _prior_pin)

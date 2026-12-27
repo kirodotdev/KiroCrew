@@ -54,8 +54,7 @@ function renderPicker(slotKey: string, mode = 'normal', focusedKey: string | nul
 
 const pickTrust = () => {
   fireEvent.click(screen.getByLabelText(/^Approval mode: /))
-  // The Trust row itself, not its All chats pill.
-  fireEvent.click(screen.getAllByRole('menuitem').find(i => i.textContent === 'Trust') as HTMLElement)
+  fireEvent.click(screen.getByTestId('approval-mode-row-trust'))
 }
 
 /** Switch three different dashboard chats to Trust through the real picker. */
@@ -118,12 +117,11 @@ describe('trust default tip on the picker', () => {
     expect(screen.queryByText(TITLE)).not.toBeInTheDocument()
   })
 
-  it('shows to the owner after three chats and its button opens the mode menu with the All chats pill', async () => {
+  it('shows to the owner after three chats and its button opens the Default Approval Mode setting', async () => {
     await switchThreeChats()
     expect(await screen.findByText(TITLE)).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Open setting' }))
-    expect(await screen.findByTestId('approval-mode-all-chats-trust')).toBeInTheDocument()
-    expect(screen.getByTestId('where').textContent).toBe('/')
+    fireEvent.click(screen.getByRole('button', { name: 'Change default mode' }))
+    expect(screen.getByTestId('where').textContent).toBe('/settings/chat/sessions?highlight=key%3Adashboard.default_approval_mode')
     expect(screen.queryByText(TITLE)).not.toBeInTheDocument()
     expect(trustDefaultTipDue()).toBe(false)
     // It changed no setting: the only write was each chat's own mode.

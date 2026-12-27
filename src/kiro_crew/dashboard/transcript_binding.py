@@ -207,7 +207,7 @@ def rollback_project(slot: Any, token: str, prior: str) -> None:
     binding._commit = None
 
 
-def bind_transcript(state: Any, slot: _ChatSlot) -> None:
+def bind_transcript(state: Any, slot: _ChatSlot, *, line_pending: bool = False) -> None:
     """Point *slot* at the binding its transcript's live aliases hold.
 
     * Another live slot on the same history key: adopt that slot's binding. The live
@@ -222,9 +222,35 @@ def bind_transcript(state: Any, slot: _ChatSlot) -> None:
       affecting the group it left.
     * Otherwise keep the binding.
 
+    A channel's own tab that then holds no agent takes the one its session key names
+    (:func:`_name_channel_agent`), except with *line_pending*, at the tab's construction:
+    the agent on its saved line, applied next, comes first.
+
     Membership is derived from ``state._slots`` on every call rather than kept in a
     registry, so a closed slot can never leave a stale group behind.
     """
+    _share_binding(state, slot)
+    if not line_pending:
+        _name_channel_agent(slot)
+
+
+def _name_channel_agent(slot: Any) -> None:
+    """Give a channel's own tab that holds no agent the one its session key was built under.
+
+    Its saved line may be older than the channel's record of its agent, and a tab shown
+    before its key was known learns the key later. An agent someone picked is never blank
+    (a pick of the default stores its name), so no pick is replaced. A tab that only shows a
+    run's result on the key is not the channel's own.
+    """
+    from kiro_crew.messaging.link import session_key_agent
+
+    binding = getattr(slot, "_binding", None)
+    if isinstance(binding, TranscriptBinding) and slot.channel_origin and not binding.agent:
+        binding.agent = session_key_agent(slot.linked_session_key)
+
+
+def _share_binding(state: Any, slot: _ChatSlot) -> None:
+    """The join, split or keep :func:`bind_transcript` describes."""
     from kiro_crew.dashboard.chat_utils_slots import slot_history_key
 
     own = getattr(slot, "_binding", None)
@@ -416,14 +442,16 @@ def joined_agent_holder(slot: Any, held: list[TranscriptBinding]) -> bool:
 def seed_surfaced_unit(slot: Any, line: dict, held: list[TranscriptBinding]) -> None:
     """Seed the rest of a surfaced channel tab's agent unit from its *line*.
 
-    The tab was built with the line's agent; this adds the namespace, the conductor
-    stamp, the workspace and the store, read as a History reopen reads them. Skipped
-    whole when the tab joined a live agent's unit (*held* is :func:`agent_holders`
-    read before the tab was built), as the line's agent the tab was built with
-    already gave way to that unit at the join.
+    The tab was built with the line's agent; this names one where the line has none
+    (:func:`_name_channel_agent`) and adds the namespace, the conductor stamp, the
+    workspace and the store, read as a History reopen reads them. Skipped whole when
+    the tab joined a live agent's unit (*held* is :func:`agent_holders` read before
+    the tab was built), as the line's agent the tab was built with already gave way to
+    that unit at the join.
     """
     if joined_agent_holder(slot, held):
         return
+    _name_channel_agent(slot)
     if line.get("agent_kind") in ("member", "template"):
         slot.agent_kind = line["agent_kind"]
     stamp = line.get("crew_mode_agent")

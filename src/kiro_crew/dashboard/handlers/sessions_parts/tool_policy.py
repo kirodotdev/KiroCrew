@@ -670,13 +670,28 @@ async def api_session_tool_policy(request: web.Request) -> web.Response:
     # that spawned them has registered the session. For that request alone the
     # agent is the one that start recorded; a plain policy read keeps the 404
     # below, so nothing a call is judged by moves.
+    #
+    # A desktop agent chat is answered in full there, a plain policy read included:
+    # its policy ADDS tools, its slot names no agent, and its client reads the tool
+    # list once, so a list built in that window without them would leave the chat
+    # without its session tools for its whole life. The agent is the one the session
+    # registers as, so the policy is the one it is answered afterwards. While the Ask Kiro
+    # Crew feature preview is off it is answered as any other chat.
+    from kiro_crew.dashboard.desktop_agent_sessions import desktop_chat_of, with_desktop_tools
+
+    desktop = desktop_chat_of(state, session_key)
+    if desktop is not None:
+        from kiro_crew.dashboard.handlers.computer_use_desktop_agent import _preview_admits
+
+        # One that runs as a crew member is refused by each of those tools.
+        desktop = desktop if not _member_store and await _preview_admits() else None
     listing_for = (
         request.query.get(LISTING_PARAM, "") if request.get("internal_auth") is True else ""
     )
     unregistered = False
-    if not agent_name and listing_for and state.sessions:
+    if not agent_name and state.sessions and (listing_for or desktop is not None):
         agent_name = state.sessions.starting_agent(session_key)
-        unregistered = bool(agent_name)
+        unregistered = bool(agent_name) and desktop is None
 
     def not_resolved() -> web.Response:
         _sel().log_api_access(
@@ -767,6 +782,9 @@ async def api_session_tool_policy(request: web.Request) -> web.Response:
         from kiro_crew.dashboard.crew_api_structured_output import with_result_tool
 
         policy = with_result_tool(policy, state.get_slot(session_key[len("dashboard:") :]))
+    # The desktop agent's chat lists its session tools (``desktop_agent_sessions``), and no
+    # other session does, whatever its agent's file says.
+    policy = with_desktop_tools(policy, desktop)
     # The caller's own listing, built off the loop like the read above. Asked for
     # by a server, so only an internally authenticated request is answered one.
     listing_body = ""

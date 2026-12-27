@@ -99,6 +99,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         "flock_exclusive",
         "open_lock_file",
         "open_create_or_existing",
+        "open_past_sharing_hold",
         "acquire_lock",
         "release_lock",
         "try_acquire_lock",
@@ -270,6 +271,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
     "kiro_crew.platform_compat_identity": tuple("""
         process_cwd get_ppid _ANCESTRY_MAX_DEPTH _PYTHON_INTERPRETER_NAME
         process_executable_path _is_python_interpreter_path is_exec_supervisor_of_this_process is_exec_supervisor_of _exec_supervisor_walk
+        _is_dynamic_loader_path _MUSL_LIBC_NAME
         _WINDOWS_IMAGE_PATH_CHARS _ERROR_INSUFFICIENT_BUFFER windows_process_image_path
         get_process_start_identity get_process_start_id process_namespaces_match
         process_mount_namespaces_match_without_user_namespaces _bracketed_namespace_identities
@@ -283,7 +285,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _walk_user_namespaces user_namespace_relation _UID_MAP_READ_LIMIT _EVERY_UID
         _read_uid_map _maps_every_uid _unopened_relation _own_user_namespace
         effective_uid MACHINE_ID_PATH machine_id _UCRED_FORMAT unix_socket_peer_credentials _SO_PEERPIDFD
-        _SO_PEERPIDFD_OTHER_NUMBERING unix_socket_peer_pidfd unix_socket_peer_uid
+        _SO_PEERPIDFD_OTHER_NUMBERING unix_socket_peer_pidfd pidfd_is_running
+        unix_socket_peer_uid
         _START_TIME_PS_TIMEOUT
         _process_lstart process_start_time
         process_start_id_for_source _OWN_START_TIME _linux_boot_id _own_identity_token
@@ -291,6 +294,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         """.split()),
     "kiro_crew.platform_compat_ports": tuple("""
         _normalized_tcp_endpoint _linux_tcp_peer_pid _macos_tcp_peer_pid _WindowsTcpOwnerRow
+        _linux_tcp_peer_pids _macos_tcp_peer_pids get_tcp_peer_pids
         _WINDOWS_TCP_TABLE_OWNER_PID_LISTENER _WINDOWS_TCP_TABLE_OWNER_PID_CONNECTIONS
         _WINDOWS_TCP_STATE_LISTEN _WINDOWS_TCP_STATE_ESTABLISHED _WINDOWS_TCP_TABLE_MAX_BYTES
         _WINDOWS_ERROR_INSUFFICIENT_BUFFER _windows_tcp_owner_rows get_tcp_peer_pid
@@ -341,13 +345,13 @@ _MOVED: dict[str, tuple[str, ...]] = {
         retry_pending_windows_process_trees terminate_windows_asyncio_tree
         windows_tree_cleanup_pending _create_windows_subprocess_owned
         _JOB_OBJECT_BASIC_PROCESS_ID_LIST _ERROR_MORE_DATA _JOB_MEMBER_READ_CAPACITY
-        _query_job_member_pids windows_tree_job_member_pids
+        _query_job_member_pids windows_tree_job_member_pids windows_tree_keeps_job
         """.split()),
     "kiro_crew.platform_compat_kill": tuple("""
         pgroup_exists _raise_taskkill_error kill_pid kill_process_group _killpg kill_process_tree
         kill_process_tree_pinned pin_windows_process_tree _pin_windows_tree_root kill_pid_pinned
         _pidfd_signal_pinned terminate_pids_pinned kill_pid_async
-        kill_process_tree_async _signal_pinned_pid terminate_popen_tree_pinned
+        kill_process_tree_async _signal_pinned_pid signal_pid_pinned terminate_popen_tree_pinned
         REAP_TIMEOUT_SECS _shares_own_process_group kill_popen_tree kill_and_reap
         _run_cleanup_shielded _isolated_group_of_live_child _discard_output_until_exit
         terminate_and_reap terminate_and_reap_sync _end_windows_tree_survivors
@@ -361,6 +365,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _scale_ru_maxrss _ru_maxrss_bytes _LINUX_STATUS_PATH _LINUX_PEAK_RSS_FIELD
         _LINUX_PEAK_RSS_FLOOR _peak_rss_from_status _linux_peak_rss_bytes _posix_peak_rss_bytes
         _linux_current_rss_bytes _macos_current_rss_bytes _windows_memory_counters
+        _MACH_THREAD_BASIC_INFO _MACH_THREAD_BASIC_INFO_COUNT _macos_thread_cpu_seconds
+        thread_cpu_seconds
         proc_rss_bytes HEAP_TRIM_INTERVAL_SECONDS HEAP_TRIM_RSS_THRESHOLD_BYTES
         HEAP_TRIM_LOG_THRESHOLD_BYTES HEAP_TRIM_IDLE_SECONDS HEAP_TRIM_IDLE_CPU_CORES
         HEAP_TRIM_IDLE_RSS_THRESHOLD_BYTES HEAP_TRIM_TIMEOUT_SECONDS _malloc_trim _idle_heap_trim
@@ -371,7 +377,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         proc_peak_rss_bytes _FD_DIRS count_open_fds _windows_handle_count proc_rss_bytes_for_pid
         _SUBTREE_MAX_PROCS
         proc_cpu_nanos_for_pid SubtreeSample _proc_pss_kb proc_subtree_sample
-        proc_handle_count_for_pid
+        proc_handle_count_for_pid _windows_memory_counters_of windows_held_bytes_for_pid
         proc_rss_tree_mb_for_pid proc_cpu_seconds _prev_win_sys_cpu _memory_status system_memory
         system_commit system_cpu_percent _MIB_BYTES _NATURAL_T _HOST_VM_INFO64 _VMStatistics64
         _EXTERNAL_PAGE_COUNT_ELEMENTS macos_vm_statistics _macos_available_mib
@@ -503,6 +509,7 @@ _SEAM_IMPORTS: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
     (_LOCK, "_win_acquire_blocking._try_once"): (_PC, ("msvcrt",)),
     (_LOCK, "acquire_lock"): (_PC, ("IS_POSIX", "fcntl", "time")),
     (_LOCK, "file_lock"): (_PC, ("IS_POSIX", "fcntl", "msvcrt", "time")),
+    (_LOCK, "open_past_sharing_hold"): (_PC, ("IS_WINDOWS",)),
     (_LOCK, "release_lock"): (_PC, ("IS_POSIX", "fcntl", "msvcrt")),
     (_LOCK, "try_acquire_lock_or_raise"): (_PC, ("IS_POSIX", "fcntl", "msvcrt")),
     (_OWNER, "_process_token_sid"): (_PC, ("IS_POSIX",)),

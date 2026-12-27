@@ -19,7 +19,9 @@ import { truncateCommandLabel } from '../../utils/trustPatterns'
 import { permissionRowTarget } from '../../types/approvalTarget'
 import { APPROVAL_MODE_ADJUSTED_LS_KEY } from '../ApprovalModePicker'
 import type { CoordinatorApprovalTarget, SubagentActivity } from '../../types'
+import type { DenyOverrideOnly } from '../DenyOverrideDropdown'
 import { i18nT } from '../../i18n/t'
+import { usePaneOnline } from '../../lib/offlineReading'
 import { fmtTime } from '../../i18n/format'
 import { crewRootOf } from '../../lib/crewMode'
 import { useTeamAttribution, useViewerIds } from '../../hooks/sharedCrew/useSharedCrew'
@@ -27,9 +29,11 @@ import { useResolvedElsewhere } from './useResolvedElsewhere'
 import { useRaisedBy } from '../../pages/chat/shared-crew/useRaisedBy'
 import { REJECT_APPROVAL_EVENT } from '../../pages/chat/composerFocus'
 import { refusalText } from '../../utils/toolGrantRefusal'
+import { pickRefusalNotice } from '../../utils/slotApprovalMode'
 import { spawnHoldReason, spawnPromptLabel } from '../../utils/spawnApprovalText'
 import { stripToolCallLead } from '../../lib/toolRowContract'
 import { COMMAND_WRAP } from './commandWrap'
+import { asNamed, sessionAllowLabel } from './sessionAllow'
 import { CommandFamily } from './commandFamily'
 import { attachUserScrollIntent } from '../../utils/searchScroll'
 import { showInvisible } from '../../utils/invisibleText'
@@ -157,13 +161,40 @@ function foldMovesRows(scroller: HTMLElement): boolean {
   return scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= room
 }
 
-export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, dispatch }: {
+/** What a card prints of a call's input beside *shown*, the command it already
+ *  shows whole. A shell call's command is then not printed again; whatever else
+ *  the call carries (a working directory, a timeout) is, since it changes what
+ *  the command does. Any other input (a tool's arguments, a command the gateway
+ *  could not give a grantable form) is shown as the transcript shows it. */
+export function callPayload(isShell: boolean, shown: string, input: string): string {
+  if (!isShell || !shown) return input
+  // Input the card cannot split shows as it came, unless it is only the command.
+  const whole = input.trim() === shown.trim() ? '' : input
+  try {
+    const parsed: unknown = JSON.parse(input)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return whole
+    // Only the `command` field, the one the gateway reads the command from,
+    // is dropped, and only when it is the string shown. Every other field
+    // stays, even one whose value happens to equal the command (a `cwd` of
+    // `make` beside `make`): it changes what the command does.
+    const rest = Object.entries(parsed).filter(([key, value]) => !(key === 'command' && typeof value === 'string' && value.trim() === shown.trim()))
+    return rest.length > 0 ? JSON.stringify(Object.fromEntries(rest)) : ''
+  } catch {
+    // Not JSON: shown as it came, unless it is only the command.
+    return whole
+  }
+}
+
+export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, dispatch, noticeWaits = false }: {
   slotId: string | null
   slotApprovalChrome: boolean
   approvalMode?: string
   dispatch: AppDispatch
+  /** Nothing on screen can show the notice, so its eight seconds wait. */
+  noticeWaits?: boolean
 }) {
   const qc = useQueryClient()
+  const paneOnline = usePaneOnline()
   const pendingApprovalRaw = useAppSelector(s => selectSlotPendingApproval(s, slotId), shallowEqual)
   // Suppressed at the READ so every consumer (bar, ghost, pill, rounded-corner
   // class) follows one judgment instead of each render site re-deciding.
@@ -321,6 +352,16 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   /** The refused command itself, redacted as the label is, shown on the card so
    *  the person reads what an allow would run. */
   const approvalDenyCommand = typeof approvalMeta?.deny_override_command === 'string' ? approvalMeta.deny_override_command : ''
+  /** Why that command cannot be undone, when it is one of the high-risk rows. */
+  const approvalDenyIrreversible = typeof approvalMeta?.deny_override_irreversible === 'string' ? approvalMeta.deny_override_irreversible : ''
+  /** The one answer the server takes for this override: its kind for the rest of the
+   *  session, with every scope that covers (Trust, `sessionLabel`), or this one call (a
+   *  rule held for a person). Empty offers both. */
+  const approvalDenySession = typeof approvalMeta?.deny_override_session_only === 'string' ? approvalMeta.deny_override_session_only : ''
+  const approvalDenyOnly: DenyOverrideOnly | undefined = approvalDenySession ? 'session'
+    : approvalMeta?.deny_override_once_only === '1' ? 'once' : undefined
+  /** What a yes on this card covers for the rest of the session (see `allowLabel`). */
+  const approvalSessionAllow = typeof approvalMeta?.session_allow === 'string' ? approvalMeta.session_allow : ''
   /** Set on a soft-confirm card (`security.soft_confirm`): the catalog row this
    *  cloud command that cannot be undone was held under, and its one-line reason.
    *  `approvalSoftConfirmAlways` is the server's word that this chat is the
@@ -457,15 +498,25 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   // A first-use AWS card's text is the server's own (the account and role the
   // request resolved to), which no tool row shows: it is never folded away, so
   // the choices are not offered without it.
-  const showGhost = !!pendingApproval && (approvalMeta?.aws_first_use === '1' || ((ghostWanted || ghostHeld) && ghostSettled))
+  // Whether the page holds the call's row: a card open for hours can be older than the page.
+  const approvalRowLoaded = useAppSelector(s => !!approvalToolCallId
+    && (slotId ? selectSlotMessages(s, slotId) : s.chat.messages).some(m => m.role === 'tool' && m.meta?.tool_call_id === approvalToolCallId))
+  const approvalRowHidden = !!pendingApproval && (approvalMeta?.aws_first_use === '1' || ((ghostWanted || ghostHeld) && ghostSettled))
+  // A card its turn does not wait for can stay open for hours, and the chat goes on
+  // meanwhile: it never folds the composer away.
+  const keepsComposer = approvalMeta?.outlives_turn === '1'
+  const showGhost = approvalRowHidden && !keepsComposer
+  const canShowInChat = approvalRowHidden && approvalRowLoaded
 
   // Auto-dismiss the failure notice. Bounded lifetime keeps a transient
-  // backend hiccup from leaving a permanent banner over the composer.
+  // backend hiccup from leaving a permanent banner over the composer. A receipt
+  // says back the person's own answer, so it waits for nobody.
+  const noticeHeld = noticeWaits && approvalNoticeKind !== 'granted' && approvalNoticeKind !== 'rejected'
   useEffect(() => {
-    if (!approvalNotice) return
+    if (!approvalNotice || noticeHeld) return
     const t = setTimeout(() => setApprovalNotice(null), 8000)
     return () => clearTimeout(t)
-  }, [approvalNotice])
+  }, [approvalNotice, noticeHeld])
   // A failed spawn decision from the composer banner reports through this
   // same error surface, so the tool and spawn paths share one notice.
   const showApprovalError = useCallback((message: string) => {
@@ -488,7 +539,9 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   // (a soft-confirm card's Always allow writes Settings first), so no line here
   // says what it was, as for Always allow this tool.
   const handleApprovalAction = useCallback((decision: string, pattern?: string, ttlSeconds?: number, reason?: string, withReceipt = true) => {
-    if (!approvalId) return
+    // Every decision path (buttons, Reject and override menus, soft confirm)
+    // comes through here: an embedded pane offline refuses them all.
+    if (!approvalId || !paneOnline) return
     setApprovalSubmitting(true)
     setApprovalNotice(null)
     const responseId = mintResponseId()
@@ -513,7 +566,8 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
       // standing was recorded. A timed grant's time is the client's estimate
       // from the click: the server's deadline starts on receipt, so the grant
       // never ends before the time shown here.
-      const receipt = withReceipt ? decisionReceipt(effective, approvalTarget?.origin, effective === decision ? ttlSeconds : undefined, approvalFullCommand, approvalBaseCommand, approvalBrowserTrustClass) : null
+      // A yes the server keeps for the session is not "Allowed once"; its button said so.
+      const receipt = withReceipt && !(effective === 'approved' && sessionAllowLabel(approvalSessionAllow)) ? decisionReceipt(effective, approvalTarget?.origin, effective === decision ? ttlSeconds : undefined, approvalFullCommand, approvalBaseCommand, approvalBrowserTrustClass) : null
       // Not shown when the composer has moved to another session since the
       // click: the line would sit over a session it says nothing about.
       const answered = approvalKey
@@ -559,6 +613,17 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
         resolvedLine.current = teamAttribution ? resolvedByLine(settled, viewerIds) : settledElsewhereLine(settled)
         setApprovalNotice(resolvedLine.current)
         return
+      }
+      // A restart is still bringing chats back: the card stays, the mode is unchanged.
+      const refused = err as { status?: unknown; body?: unknown } | null
+      if (refused?.status === 409 && typeof refused.body === 'string') {
+        let code = ''
+        try { code = JSON.parse(refused.body || '{}')?.code ?? '' } catch { /* not JSON */ }
+        if (code === 'chats_loading') {
+          setApprovalNoticeKind('status')
+          setApprovalNotice(pickRefusalNotice({ code }))
+          return
+        }
       }
       // 404 means the backend no longer holds a future for this id — the turn
       // was stopped, timed out, or the process was replaced. The card is an
@@ -636,9 +701,11 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
       // (a trust verb with no slot to hold it) goes out as a reject, so the
       // receipt names a reject.
       if (decision !== 'approved' && decision !== 'rejected_once') effective = 'rejected'
-      api.decideApproval(approvalTarget, toApiDecision(decision), responseId).then(finish).catch(fail)
+      // A saved Always allow approves this one call: what the owner saved is the rest.
+      const target = withReceipt ? asNamed(approvalTarget, approvalSessionAllow) : approvalTarget
+      api.decideApproval(target, toApiDecision(decision), responseId).then(finish).catch(fail)
     }
-  }, [approvalId, approvalKey, approvalTarget, approvalMeta, pendingApproval, pendingApprovalIndex, activeSlot, approvalIsUnattended, approvalSource, approvalMode, approvalFullCommand, approvalBaseCommand, approvalBrowserTrustClass, dispatch, teamAttribution, viewerIds, markSettled, qc])
+  }, [approvalId, approvalKey, approvalTarget, approvalMeta, pendingApproval, pendingApprovalIndex, activeSlot, approvalIsUnattended, approvalSource, approvalMode, approvalFullCommand, approvalBaseCommand, approvalBrowserTrustClass, approvalSessionAllow, dispatch, teamAttribution, viewerIds, markSettled, qc, paneOnline])
 
   // The reject-approval chord reaches this pane's bar as an event on its action
   // row (`rejectPendingApproval`). State, not a ref: the row mounts with the
@@ -652,10 +719,10 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   }, [approvalActionsRow, handleApprovalAction])
 
   useLayoutEffect(() => {
-    if (!ghostWanted) return
+    if (!ghostWanted || keepsComposer) return
     const scroller = paneTranscript(approvalActionsRow)
     if (scroller && foldMovesRows(scroller)) setGhostHeld(true)
-  }, [ghostWanted, approvalActionsRow])
+  }, [ghostWanted, keepsComposer, approvalActionsRow])
   // Declared after the hold, so a new approval's commit clears it last.
   useLayoutEffect(() => {
     setGhostHeld(false)
@@ -684,9 +751,9 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
     approvalToolInput, approvalIsReadOnly, approvalFullCommand, approvalBaseCommand, approvalIsShell, approvalTakesReason, approvalMid, approvalKey,
     approvalTrustCommandGrantable, approvalTrustBaseGrantable, approvalTrustAllGrantable, approvalIsUnattended, approvalTrustGrantable,
     approvalBrowserTrustClass, approvalAlwaysAllowRef, approvalAlwaysAllowRefusal,
-    approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand,
+    approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand, approvalDenyIrreversible, approvalDenyOnly, approvalDenySession, approvalSessionAllow,
     approvalSoftConfirm, approvalSoftConfirmWhy, approvalSoftConfirmAlways, approvalSoftConfirmExact, approvalSoftConfirmRoot, approvalSoftConfirmRule,
-    approvalLabelRaw, approvalToolCallId, approvalPurpose, approvalTs, approvalLabel, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, showInChat, handleApprovalAction,
+    approvalLabelRaw, approvalToolCallId, approvalPurpose, approvalTs, approvalLabel, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, canShowInChat, showInChat, handleApprovalAction,
     approvalActionsRef, approvalSpawnReason,
   }
 }
@@ -698,6 +765,7 @@ export function useSpawnApprovals({ slotId, slotApprovalChrome, dispatch, showAp
   showApprovalError: (message: string) => void
   showApprovalStatus: (message: string) => void
 }) {
+  const paneOnline = usePaneOnline()
   // Pending sub-agent SPAWN approvals for this slot (blocked on user approval).
   // Surfaced as a top-level banner with inline Approve/Reject so the user can
   // resolve pending spawns without leaving the composer. A single pending spawn
@@ -762,7 +830,7 @@ export function useSpawnApprovals({ slotId, slotApprovalChrome, dispatch, showAp
     }
   }, [dispatch, slotId, showApprovalStatus])
   const resolveOneSpawn = useCallback((a: SubagentActivity, action: 'approve' | 'reject') => {
-    if (!a.approval_id || a.approving) return
+    if (!a.approval_id || a.approving || !paneOnline) return
     // Bound to the request the spawn card was raised for; one that names none
     // has nothing live to decide.
     const target = a.approval_target
@@ -796,7 +864,7 @@ export function useSpawnApprovals({ slotId, slotApprovalChrome, dispatch, showAp
         ? i18nT('components.approvalCard.decision_not_recorded_error', { error: reason })
         : i18nT('components.approvalCard.decision_failed'))
     })
-  }, [dispatch, slotId, showApprovalError, withdrawGoneSpawn])
+  }, [dispatch, slotId, showApprovalError, withdrawGoneSpawn, paneOnline])
   // A prompt that carries a reason (``approvalReason``) is approved on its own row
   // or card, where its sentence is shown; a bulk reject still covers it.
   const resolveSpawnApprovals = useCallback((action: 'approve' | 'reject') => {

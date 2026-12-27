@@ -758,6 +758,30 @@ class TestTextScrapeRegressesApiValue:
             is False
         )
 
+    def test_a_plan_limit_reading_is_kept_for_the_same_account_only(self):
+        # The scrape knows only the monthly numbers, which the window view never shows.
+        windows = [{"name": "5-hour limit", "percent": 80.0}]
+        prev = {"windows": windows, "source": "api", **self.ID}
+        new = {"credits_used": 400.0, "credits_plan": 1000.0, **self.CYCLE}
+        assert _text_scrape_regresses_api_value(prev, new, self.ID) is True
+        other = {**self.ID, "email": "dave@example.com"}
+        assert _text_scrape_regresses_api_value(prev, new, other) is False
+        moved = {**self.ID, "start_url": "https://other.awsapps.com/start"}
+        assert _text_scrape_regresses_api_value(prev, new, moved) is False
+
+    def test_a_builder_id_plan_limit_reading_is_kept(self):
+        # Its whoami names an e-mail and the account type, and no start_url.
+        who = {"email": "carol@example.com", "account_type": "BuilderId"}
+        prev = {"windows": [{"name": "Weekly limit", "percent": 8.0}], "source": "api", **who}
+        new = {"credits_used": 400.0, "credits_plan": 1000.0}
+        assert _text_scrape_regresses_api_value(prev, new, who) is True
+        social = {**who, "account_type": "Google"}
+        assert _text_scrape_regresses_api_value(prev, new, social) is False
+        assert (
+            _text_scrape_regresses_api_value(prev, new, who, prev_user_id="u1", user_id="u2")
+            is False
+        )
+
     def test_missing_reset_date_never_preserved(self):
         # GetUsageLimits omitting nextDateReset -> cached value has no `resets`;
         # a rollover must not be pinned, so preserve only with both dates present.

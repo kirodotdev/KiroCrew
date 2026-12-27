@@ -5,6 +5,7 @@ import type { AcpBackendProbe } from '../../api/client'
 import { Btn, SendBtn } from '../ui'
 import InfoTip from '../InfoTip'
 import { CopyCommand } from './CopyCommand'
+import { InstallToolPrerequisite } from './InstallToolPrerequisite'
 import { localizedServerCopy } from './serverCopy'
 import { fmtList } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
@@ -37,6 +38,9 @@ const NODE_DOWNLOAD_URL = 'https://nodejs.org/en/download'
  * fails with "npm: command not found" and nothing else on the card says why.
  * A curl installer or an empty command needs no Node.js, so they get no line.
  *
+ * A command that needs a tool the host lacks (`install_tool_missing`, goose's
+ * `bzip2`) comes second: the tool and the commands that install it go first.
+ *
  * `install_instructions` are steps no one command performs (Google Antigravity's
  * archive download): shown as text under the missing components, never copyable,
  * in the dashboard's language when the catalog knows the sentence (`serverCopy.ts`).
@@ -48,6 +52,7 @@ export function AgentInstallDetail({ name, probe, installGuideUrl }: { name: str
   const cliFound = (probe.present_components?.length ?? 0) > 0
   return (
     <>
+      {probe.install_tool_missing && <InstallToolPrerequisite tool={probe.install_tool_missing} />}
       <p className="text-[13px] font-medium text-text">
         {probe.found_version
           ? i18nT('components.kiroPrerequisiteGate.agent_wrong_version_detail', {

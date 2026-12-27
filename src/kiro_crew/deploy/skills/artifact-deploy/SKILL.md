@@ -1,6 +1,6 @@
 ---
 name: artifact-deploy
-description: One-click deploy a user's pre-built app/artifact into their OWN AWS account and get a global public HTTPS link (Vercel-like), with a default TTL and promote-to-persistent. Use when the user says "deploy this", "ship this demo", "give me a public link", "share this externally", or "deploy to AWS".
+description: 'Use for "deploy this", "ship this demo", "give me a public link", "share this externally" or "deploy to AWS": a one-click, Vercel-like app deploy into their OWN AWS account (HTTPS, TTL or persistent).'
 triggers: deploy, ship, publish demo, public link, deploy to aws, share externally, one-click deploy, vercel
 ---
 

@@ -16,10 +16,12 @@ every name here; that module's comment lists the owners.
 from __future__ import annotations
 
 import asyncio
+import errno
 import logging
 import re
 import time
 from collections.abc import Mapping
+from typing import Any
 from urllib.parse import urljoin, urlsplit
 
 import aiohttp
@@ -31,6 +33,8 @@ from kiro_crew.mcp_discovery_probe_state import (
     _get_probe_timeout,
     _sanitize_probe_error,
     downgrade_protocol_version,
+    list_every_page,
+    listed_tool_names,
     negotiated_protocol_version,
 )
 from kiro_crew.mcp_discovery_server_info import McpServerInfo, crew_grant_refused
@@ -583,11 +587,12 @@ async def _probe_remote(
                     server.name,
                 )
 
-            list_body = {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
-            async with session.post(
-                server.url, json=list_body, headers=hdrs, allow_redirects=False
-            ) as resp:
-                if resp.status != 200:
+            async def ask(request: dict[str, Any]) -> dict | None:
+                async with session.post(
+                    server.url, json=request, headers=hdrs, allow_redirects=False
+                ) as resp:
+                    if resp.status == 200:
+                        return await _read_jsonrpc_response(resp)
                     # An initialize that succeeds and a tools/list that does
                     # not is a server no session can get a tool out of — the
                     # badge certifies "tools usable", so this is a failed probe.
@@ -597,30 +602,31 @@ async def _probe_remote(
                         # A server that asks for OAuth only on tool calls: a
                         # refused Crew-held grant offers Sign in again here too.
                         await _record_crew_custody(server)
-                    _cache_probe(server)
-                    return server
-                data = await _read_jsonrpc_response(resp)
-                if data.get("error"):
-                    err = data["error"]
-                    server.status = "error"
-                    server.probe_mode = "refused"
-                    server.error = "tools/list: " + (
-                        err.get("message", "unknown error") if isinstance(err, dict) else str(err)
-                    )
-                    _cache_probe(server)
-                    return server
-                result = data.get("result")
-                tools_data = result.get("tools") if isinstance(result, dict) else None
-                if not isinstance(tools_data, list):
-                    # Same malformed-response rule as the stdio path: no tools
-                    # LIST is a failed probe, not an empty server.
-                    server.status = "error"
-                    server.error = "tools/list: malformed response (no tools list)"
-                    _cache_probe(server)
-                    return server
-                server.tools = [
-                    name for t in tools_data if isinstance(t, dict) and (name := t.get("name", ""))
-                ]
+                    return None
+
+            data = await list_every_page(ask, probe_timeout)
+            if server.status == "error":
+                _cache_probe(server)
+                return server
+            if data.get("error"):
+                err = data["error"]
+                server.status = "error"
+                server.probe_mode = "refused"
+                server.error = "tools/list: " + (
+                    err.get("message", "unknown error") if isinstance(err, dict) else str(err)
+                )
+                _cache_probe(server)
+                return server
+            result = data.get("result")
+            tools_data = result.get("tools") if isinstance(result, dict) else None
+            if not isinstance(tools_data, list):
+                # Same malformed-response rule as the stdio path: no tools
+                # LIST is a failed probe, not an empty server.
+                server.status = "error"
+                server.error = "tools/list: malformed response (no tools list)"
+                _cache_probe(server)
+                return server
+            server.tools = listed_tool_names(tools_data)
 
         server.status = "ok"
         await _record_crew_custody(server)
@@ -644,6 +650,22 @@ async def _probe_remote(
         logger.warning("MCP probe failed [%s]: timeout", server.name)
     except Exception as exc:
         server.status = "error"
+        os_error = getattr(exc, "os_error", None)
+        # A name with several addresses that failed in different ways, such as ``localhost`` in
+        # a container without IPv6, raises a bare OSError that lists each failure in its text.
+        # Windows numbers a refusal 1225 (overlapped connect) or 10061 (Winsock).
+        refusals = (f"[Errno {errno.ECONNREFUSED}]", "[WinError 1225]", "[WinError 10061]")
+        if isinstance(os_error, ConnectionRefusedError) or any(
+            refusal in str(os_error) for refusal in refusals
+        ):
+            # The library's own text names its internals. A url with a sign-in in it was refused above.
+            # The host and port are shown as the user typed them, so that they match the server's
+            # entry: a url without a port shows none.
+            address = urlsplit(server.url).netloc
+            exc = ConnectionError(
+                f"Nothing answers at {address}. "
+                "Check the address and that the server is running, then test again."
+            )
         server.error = _sanitize_probe_error(exc)
         logger.warning("MCP probe failed [%s]: %s", server.name, server.error)
 

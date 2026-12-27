@@ -2,9 +2,11 @@
 
 A conductor's dashboard turn carries :data:`GUIDANCE`: when a choice has two
 plausible paths and a wrong pick is costly, offer "let workers grill it first" in
-``[OPTIONS:]``, answer a pick with one ``[GRILL: {...}]`` line, and on the owner's
-start dispatch one moderator worker that runs the quick-chat protocol in the
-goal-conductor skill's ``references/worker-grill.md``. That replaces the skill's
+``[OPTIONS:]``, and answer a pick with one ``[GRILL: {...}]`` line, so the card
+renders with no read. Everything after that (a start, skip or decline, a rerun,
+the moderator's done) is the conductor's part of the goal-conductor skill's
+``references/worker-grill.md``, which the paragraph points to: one moderator
+worker, the card key and duplicate rules, the brief. That replaces the skill's
 unasked debate offer.
 
 The LTS edition, which does not offer conductor mode, carries none of it: there the
@@ -37,7 +39,8 @@ GRILL_AGENTS: Final[frozenset[str]] = frozenset(
     )
 )
 
-#: The paragraph a conductor's dashboard turn carries.
+#: The paragraph a conductor's dashboard turn carries: the offer and the card line
+#: inline, and a pointer to the reference for everything after a pick.
 GUIDANCE: Final[str] = (
     "\n\n(Worker grill: it replaces the goal-conductor skill's unasked "
     "debate offer. When a reply already asks the owner one of (a)-(e), the choice "
@@ -45,38 +48,21 @@ GUIDANCE: Final[str] = (
     "AND a wrong pick is costly -- it crosses a security, data, approval or trust "
     "boundary, changes a contract others depend on, or follows a failed attempt or a "
     "reviewer's design block -- add \"Let workers grill it first\" to that reply's "
-    "[OPTIONS:]. Never on an offer, a status or a report, nor for a small clear fix, "
-    "CI or rebase work, wording, an "
-    "emergency, or a choice the owner already made. When the owner picks it, reply "
-    "with one line, on its own and before any [OPTIONS:] line: "
+    "[OPTIONS:]. Size alone is not a reason. Never on an offer, a status or a report, "
+    "nor for a small clear fix, CI or rebase work, wording, an emergency, or a choice "
+    "the owner already made. When the owner picks it, reply with one line, on its own "
+    "and before any [OPTIONS:] line: "
     '[GRILL: {"q":"<question>","must":"<must achieve>","skip":"<out of scope>",'
     '"who":[{"name":"A","stance":"<side>"},{"name":"B","stance":"<side>"}],'
     '"minutes":15}] -- q, must, skip at most 200 chars each; who 2-3 entries, name '
     "at most 20 chars, stance at most 80; minutes an integer 1-60; valid JSON. "
     "End that reply with an [OPTIONS:] line of two choices in the owner's language: "
-    "start the grill, and skip it, so the owner can answer where no discussion card "
-    "is drawn. The card's messages may be in any language. A start is one opening "
-    "line plus three labelled lines (question, must, not discussing) carrying the "
-    "owner's edits, plus at most one `key: <value>` line; a further line starting "
-    "with two spaces continues the labelled line above it, and picture references "
-    "may come before the opening line: give the moderator each picture's absolute "
-    "path as written. A start choice without the "
-    "labelled lines uses the card as written. The other lines follow the owner's "
-    "language; the key line is a wire value, never translated, matched only as a "
-    "whole line, its value opaque. On a start, dispatch ONE kirocrew-worker as "
-    "moderator, following "
-    "references/worker-grill.md in the goal-conductor skill; for a keyed start, end "
-    "its item title with `grill key:<value>`. A start is ignored, in whatever "
-    "language it comes, when any grill item's title, open or closed, ends in exactly "
-    "its `grill key:<value>`, "
-    "or, with no key line, when its question already has an open grill item: never "
-    "a second moderator. A skip choice or the card's decline, in "
-    "any language, keyed or not, "
-    "drops it. The moderator ends with a brief, never questions: on its done, post "
-    "the brief link and its one-line conclusion, then an [OPTIONS:] choice in the "
-    "owner's language to run another grill; picking it gives a new card whose q is "
-    "the point the owner disliked. A formal debate runs only when the owner names "
-    "one.)"
+    "start the grill, and skip it. Before you act on a grill start, skip or decline "
+    "(any language, from the card or the buttons), a pick of the run-another-grill "
+    "choice, or the moderator's done, read references/worker-grill.md in the "
+    "goal-conductor skill and follow its conductor's part: one moderator, the card "
+    "key and duplicate rules, the brief. A formal debate runs only when the owner "
+    "names one.)"
 )
 
 

@@ -726,6 +726,7 @@ from kiro_crew.subagent_completion_meta import (
     wave_final_meta,
 )
 from kiro_crew.subagent_wait_reasons import (
+    NEVER_STARTED_LANE_SHARE_PREFIX,
     NEVER_STARTED_MEMORY_PREFIX,
     QUEUED_WAIT_EXPIRED_TEXT,
 )
@@ -920,6 +921,7 @@ class GatewayOrchestrator:
     _mcp_auto_share_task: asyncio.Task[None] | None = None
     _mcp_resolve_prefetch: asyncio.Task[None] | None
     _mcp_resource_subscription_task: asyncio.Task[None] | None
+    _mcp_event_subscription_task: asyncio.Task[None] | None
     _channel_host_task: asyncio.Task[None] | None
     _bot_messaging_task: asyncio.Task[None] | None
     _mcp_target_env: dict[str, str]

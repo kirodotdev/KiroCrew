@@ -27,6 +27,7 @@ from kiro_crew.dashboard import display_verdicts as _display_verdicts
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.display_battery import display_battery
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot, parse_cls_meta
+from kiro_crew.imessage.plaintext import _grapheme_boundary
 from kiro_crew.messaging.alternation_echo import is_stored_echo_row
 from kiro_crew.security import (
     CREDENTIAL_REDACTION_TAGS,
@@ -34,7 +35,7 @@ from kiro_crew.security import (
 )
 from kiro_crew.security.blocked_links import allowed_link_hosts, scoped_blocked_links
 from kiro_crew.security.credential_sources import bounded_credential_records
-from kiro_crew.security.redaction import _token_param_exempt_prefixes
+from kiro_crew.security.redaction import _token_param_exempt_prefixes, reads_as_written_here
 from kiro_crew.security.redaction_allow import allowed_hosts_for
 
 logger = logging.getLogger("kiro_crew.dashboard.chat_utils")
@@ -516,6 +517,9 @@ def _display_redaction_cache_key(
     followed in the MAC input by a NUL separator. A non-empty pass-4 token-parameter
     prefix set follows behind a ``\\x01`` separator; an empty set adds nothing, so a
     changed set yields a different key while no per-entry container is retained.
+    A text the credential plan reads as written only on this thread
+    (``redaction.reads_as_written_here``) puts ``\\x02`` before that set, so a verdict
+    made on one side of an event loop is not served on the other.
     Every key also takes the published setting's mark (``display_verdicts.published_mark``,
     empty while redaction is published on) last: a stored verdict outlives a switch
     change, and the render memo reuses this key with or without a store; the salt-keyed
@@ -529,7 +533,10 @@ def _display_redaction_cache_key(
     prefixes = token_param_prefixes
     if prefixes is None:
         prefixes = _token_param_exempt_prefixes()
-    tail = b""
+    # A verdict names the reading it was made in: a text past the decoded reading's loop
+    # bound is read as written on an event loop and both ways off it, so neither side
+    # serves the other's answer (``redaction.reads_as_written_here``).
+    tail = b"\x02" if reads_as_written_here(text) else b""
     if prefixes:
         tail += b"\x01" + "\0".join(prefixes).encode("utf-8", errors="surrogatepass")
     if base is _NO_BASE:
@@ -832,7 +839,7 @@ _display_preview_cache_bytes = 0
 #: the context is retained once however many entries there are.
 _DISPLAY_PREVIEW_BY_OBJECT_MAX = 4_096
 _DISPLAY_PREVIEW_BY_OBJECT_MAX_CHARS = 4 * 1024 * 1024
-_display_preview_by_object: dict[int, tuple[str, int, str]] = {}
+_display_preview_by_object: dict[int, tuple[str, int, str, bool]] = {}
 _display_preview_by_object_chars = 0
 _display_preview_by_object_context: tuple | None = None
 
@@ -848,7 +855,9 @@ def _same_preview_context(held: tuple | None, context: tuple) -> bool:
 
 
 def _cut_preview(text: str, limit: int) -> str:
-    return text[:limit] + "…" if len(text) > limit else text
+    if len(text) <= limit:
+        return text
+    return text[: _grapheme_boundary(text, limit)] + "…"
 
 
 def _redacted_preview(text: str, limit: int) -> str:
@@ -868,7 +877,10 @@ def _redacted_preview(text: str, limit: int) -> str:
     # Every slots broadcast previews each tab's last message, and the same string
     # object comes back until that message changes. Matching on the object and on
     # the inputs the key folds in (token-parameter prefixes, verdict base, published
-    # setting) answers it without hashing the whole text on the event loop again.
+    # setting) answers it without hashing the whole text on the event loop again. An
+    # entry also names the reading it was made in (``redaction.reads_as_written_here``),
+    # as the digest key does, so a preview made on the loop is not served off it.
+    reads = reads_as_written_here(text)
     context = (
         _token_param_exempt_prefixes(),
         _display_verdicts.mac_base(),
@@ -878,7 +890,7 @@ def _redacted_preview(text: str, limit: int) -> str:
     with _display_redaction_cache_lock:
         if _same_preview_context(_display_preview_by_object_context, context):
             seen = _display_preview_by_object.get(id(text))
-            if seen is not None and seen[0] is text and seen[1] == limit:
+            if seen is not None and seen[0] is text and seen[1] == limit and seen[3] is reads:
                 return seen[2]
     preview = _redacted_preview_by_digest(text, limit)
     after = (
@@ -890,11 +902,13 @@ def _redacted_preview(text: str, limit: int) -> str:
     # Remembered only when the inputs did not move while it was computed, the
     # same rule the digest-keyed cache applies before it files an entry.
     if _same_preview_context(after, context) and len(text) <= _DISPLAY_PREVIEW_BY_OBJECT_MAX_CHARS:
-        _remember_preview_by_object(text, limit, context, preview)
+        _remember_preview_by_object(text, limit, context, preview, reads)
     return preview
 
 
-def _remember_preview_by_object(text: str, limit: int, context: tuple, preview: str) -> None:
+def _remember_preview_by_object(
+    text: str, limit: int, context: tuple, preview: str, reads: bool
+) -> None:
     """File *preview* for the string object *text*, inside both bounds and one context."""
     global _display_preview_by_object_chars, _display_preview_by_object_context
     with _display_redaction_cache_lock:
@@ -911,7 +925,7 @@ def _remember_preview_by_object(text: str, limit: int, context: tuple, preview: 
         ):
             _display_preview_by_object.clear()
             _display_preview_by_object_chars = 0
-        _display_preview_by_object[id(text)] = (text, limit, preview)
+        _display_preview_by_object[id(text)] = (text, limit, preview, reads)
         _display_preview_by_object_chars += len(text)
 
 
@@ -1333,6 +1347,8 @@ def _prepare_messages(
 
 def _prepare_messages_scoped(messages: list[dict], running: bool, *, live_child: str) -> list[dict]:
     """:func:`_prepare_messages` inside its allowed-host scope."""
+    from kiro_crew.dashboard import crew_tool_data
+
     out: list[dict] = []
     for m in _collapse_wire_rows(messages):
         role = m.get("role", "")
@@ -1390,6 +1406,9 @@ def _prepare_messages_scoped(messages: list[dict], running: bool, *, live_child:
             wire = serialize_wire_content(text)
             if wire is not text:
                 m = {**m, "content": wire}
+        if isinstance(m.get("meta"), dict) and crew_tool_data.META_KEY in m["meta"]:
+            # The owner's Crew API reads it from the row; no dashboard reader does.
+            m = {**m, "meta": crew_tool_data.without_tool_data(m["meta"])}
         msg_out = without_unknown_row_fields(m)
         if msg_out.get("variants"):
             # Snapshot for the same reason as _redact_meta — this runs in a

@@ -222,7 +222,7 @@ describe('observation reply', () => {
     render(<Facts />)
     const reply = buildObservationReply(frame({
       targets: [ID], scopes: [],
-      predicates: ['crewmate_selected', 'job_open', 'session_open', 'developer_mode', 'preview_flag:mc-preview-webhooks'],
+      predicates: ['crewmate_selected', 'job_open', 'session_open', 'developer_mode', 'preview_flag:mc-preview-artifact-deploy'],
     }))
     expect(reply!.predicates).toEqual([
       { id: 'crewmate_selected', state: 'met' },
@@ -230,7 +230,7 @@ describe('observation reply', () => {
       { id: 'job_open', state: 'unmet' },
       { id: 'session_open', state: 'unknown' },
       { id: 'developer_mode', state: 'unmet' },
-      { id: 'preview_flag:mc-preview-webhooks', state: 'unmet' },
+      { id: 'preview_flag:mc-preview-artifact-deploy', state: 'unmet' },
     ])
     for (const p of reply!.predicates) expect(Object.keys(p).sort()).toEqual(['id', 'state'])
     expect(selectionState('job_open')).toBe('empty')

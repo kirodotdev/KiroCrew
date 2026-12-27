@@ -390,6 +390,69 @@ def test_destroy_says_how_long_and_what_closing_the_terminal_does_before_it_wait
     )
 
 
+class TestDestroyNamesWhatStays:
+    BUCKET = "kirocrew-src-123456789012-us-east-1"
+    KEPT = "Not deleted, because the cloud crews in this AWS account share them:"
+    POLICY_LINE = "IAM policy kirocrew-ec2-boundary (a permissions limit; never billed)"
+    BUCKET_LINE = f"S3 bucket {BUCKET} (S3 storage and request charges may apply)"
+
+    def _destroy(self, monkeypatch, capsys, s3_answer, source_bucket=BUCKET) -> tuple[str, str]:
+        """Run a confirmed destroy; give what it printed before the delete and after it."""
+        before: list[str] = []
+
+        def _delete_stack(*_a: Any, **_k: Any) -> dict[str, Any]:
+            before.append(capsys.readouterr().out)
+            return {"destroyed": True}
+
+        shared = {"boundary_policy": "kirocrew-ec2-boundary", "source_bucket": source_bucket}
+        _describe(monkeypatch, INSTANCE | shared)
+        monkeypatch.setattr(ec2, "destroy", _delete_stack)
+        monkeypatch.setattr(connect_mod, "unregister_instance", mock.Mock())
+        monkeypatch.setattr(LaunchState, "clear_tag", mock.Mock())
+        monkeypatch.setattr(source, "bucket_name", lambda *_a: self.BUCKET)
+        monkeypatch.setattr(aws, "run_aws", mock.Mock(return_value=s3_answer))
+        assert cli_cloud._cloud_destroy(_args(yes=True)) == 0
+        return before[0], capsys.readouterr().out
+
+    def test_the_policy_and_the_bucket_before_and_after(self, monkeypatch, capsys):
+        before, after = self._destroy(monkeypatch, capsys, (0, "", ""))
+        for out in (before, after):
+            assert self.KEPT in out
+            assert self.POLICY_LINE in out
+            assert self.BUCKET_LINE in out
+        assert "Removed 'crew-a' and everything in its stack. You won't be billed" in after
+        assert "all AWS resources deleted" not in after
+
+    def test_no_bucket_when_the_launch_uploaded_no_source(self, monkeypatch, capsys):
+        before, after = self._destroy(monkeypatch, capsys, (0, "", ""), source_bucket="")
+        for out in (before, after):
+            assert self.POLICY_LINE in out
+            assert "S3 bucket" not in out
+
+    def test_no_bucket_after_s3_says_it_is_gone(self, monkeypatch, capsys):
+        gone = "An error occurred (NoSuchBucket) when calling the DeleteObject operation: gone"
+        _before, after = self._destroy(monkeypatch, capsys, (254, "", gone))
+        assert self.POLICY_LINE in after
+        assert "S3 bucket" not in after
+
+    def test_a_denial_that_quotes_a_tag_spelled_like_the_code_is_not_a_missing_bucket(
+        self, monkeypatch, capsys
+    ):
+        denied = (
+            "An error occurred (AccessDenied) when calling the DeleteObject operation: not "
+            f"authorized on resource: arn:aws:s3:::{self.BUCKET}/NoSuchBucket/source.tar.gz"
+        )
+        _before, after = self._destroy(monkeypatch, capsys, (254, "", denied))
+        assert "the uploaded source object could not be removed" in after
+        assert self.BUCKET_LINE in after
+
+    def test_a_source_object_left_behind_does_not_hide_the_policy(self, monkeypatch, capsys):
+        _before, after = self._destroy(monkeypatch, capsys, (255, "", "AccessDenied"))
+        assert "Removed the 'crew-a' stack. The source object above may remain." in after
+        assert self.POLICY_LINE in after
+        assert self.BUCKET_LINE in after
+
+
 class TestBoundaryUpgradeFailures:
     def test_a_denied_upgrade_names_the_grant_and_tries_the_kms_boundary(self, monkeypatch, capsys):
         grant = "iam:CreatePolicyVersion"

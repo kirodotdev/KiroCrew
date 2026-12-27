@@ -30,13 +30,17 @@ from aiohttp import web
 from kiro_crew.dashboard import crew_api_auth
 from kiro_crew.dashboard import local_authorization as la
 from kiro_crew.dashboard.crew_api_grant_requests import (
-    _BODY_MAX,
     _UNAVAILABLE,
     _error,
     _grant,
     _host_owner_refusal,
+    _json_body,
 )
-from kiro_crew.dashboard.crew_api_response_cancel import stop_turns_of_grant
+from kiro_crew.dashboard.crew_api_response_cancel import (
+    stop_ended_grant_turns_after,
+    stop_turns_if_ended,
+    stop_turns_of_grant,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -117,12 +121,9 @@ async def update_grant(request: web.Request) -> web.Response:
     minute. Raising anything past what the consent gave is refused."""
     if (denied := await _host_owner_refusal(request, UPDATE_OPERATION)) is not None:
         return denied
-    if request.content_length is None or request.content_length > _BODY_MAX:
-        return _error(400, "invalid_request", "the body is missing its length or too large")
-    try:
-        body = await request.json()
-    except ValueError:
-        body = None
+    body, too_large = await _json_body(request)
+    if too_large is not None:
+        return too_large
     read = _read_update(body)
     if isinstance(read, web.Response):
         return read
@@ -165,8 +166,18 @@ async def update_grant(request: web.Request) -> web.Response:
             "an installed App's Bots, entitlements and work folder follow the App; the grant was "
             "not changed",
         )
+    except la.RemoteGrantField:
+        return _error(
+            422,
+            "capability_unavailable",
+            "an owner_remote grant takes no bots, entitlements or workspace_roots; it was not "
+            "changed. Pause or revoke it to stop it",
+        )
     except Exception:
-        # The record cannot be read or written, or the audit row failed.
+        # The record cannot be read or written, or the audit row failed. A pause that
+        # failed after its write is on record, and asking again would not be a new one.
+        if pause:
+            await stop_turns_if_ended(request, grant_id)
         return _error(*_UNAVAILABLE)
     if changed is None:
         return _error(*_NOT_FOUND)
@@ -178,6 +189,10 @@ async def update_grant(request: web.Request) -> web.Response:
             await stop_turns_of_grant(request, grant_id)
         except Exception:  # noqa: BLE001 - the pause itself has been written and audited
             logger.warning("could not stop the turns of a paused local grant", exc_info=True)
+    elif bots is not None or roots is not None:
+        # A background turn with a Bot or in a folder the grant just lost ends now, not
+        # at its lease.
+        await stop_ended_grant_turns_after(request.app.get("state"), "grant update", request)
     return web.json_response(_grant(view))
 
 

@@ -36,7 +36,7 @@ from kiro_crew.shared_crew.contracts import (
     PrincipalKind,
     SessionAttribution,
 )
-from kiro_crew.testing.wait import await_until, wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, await_until, wait_until
 
 audit, clock, store = kit.audit, kit.clock, kit.store
 
@@ -60,6 +60,10 @@ TEAMMATE = Principal(id="p_" + "b" * 32, kind=PrincipalKind.HUMAN)
 
 @pytest.fixture
 def log(tmp_path, monkeypatch) -> InstanceLog:
+    # Its lines are read right after a revoke: wait for them however slow the disk is.
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.local_authorization_streams.WAIT_SECS", FALLBACK_TIMEOUT_SECS
+    )
     log = InstanceLog(directory=tmp_path / "instance")
     monkeypatch.setattr(instance_events, "gateway_instance_log", lambda: log)
     monkeypatch.setattr("kiro_crew.dashboard.token_secret._get_secret", lambda: SECRET)
@@ -312,9 +316,9 @@ async def test_no_entry_point_names_a_chat_the_list_leaves_out(
     judged: list[str] = []
     real = rows_mod.listed
 
-    def spy(row, slot_, is_owner, *, shared):
+    def spy(row, slot_, is_owner, **rules):
         judged.append(row["key"])
-        return real(row, slot_, is_owner, shared=shared)
+        return real(row, slot_, is_owner, **rules)
 
     monkeypatch.setattr(rows_mod, "listed", spy)
     list_events.observe(state, state.serialize_slots())

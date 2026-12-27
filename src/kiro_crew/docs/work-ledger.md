@@ -64,7 +64,9 @@ The conductor writes its half with `work_ledger_record` (one action per call:
 ledger back with `work_ledger_read`. When it relays an item's question to the
 person, it records what the item needs, why, each option with what it leads to,
 and its pick with `work_ask_record`, a deferred tool it loads first; the
-person's welcome shows that record, and `decide` or `close` clears it. A
+person's welcome shows that record, and `decide` or `close` clears it. With
+Smart notification on, the bell lists it too, for a conductor and for a Bot, and
+an answer given there is sent to that chat. A
 person's hold ("wait for my next instruction") is not an answer: the conductor
 leaves the ask standing and the item open, records no `decide` and sends the
 worker nothing until the person gives that instruction. A patrol
@@ -183,6 +185,13 @@ prompt. That order is not cosmetic. Binding before seeding means a worker's
 first `work_brief` always finds its item; the other order leaves a running
 worker with no binding, which is neither visible in the ledger nor recoverable.
 A bound item with no seed is visible, and gets seeded on the next cycle.
+
+A binding alone does not make a session an item's worker: the item must name
+that session back. A bind that is cut off between its two writes can leave a
+binding to an item that later names another worker, a peer crew's session or
+nobody. Such a session gets `not_bound` from `work_brief` and `work_report`,
+as a session with no binding does, and nothing is written. A board whose cache
+is flagged dirty still answers `cache_dirty`.
 
 The seed is the worker's whole contract. A worker session inherits no context
 from the conductor beyond it.

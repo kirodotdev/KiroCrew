@@ -35,6 +35,7 @@ from kiro_crew.dashboard.handlers.source_providers import (  # noqa: F401 -- a h
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.usage_limit_cron_hold import usage_limit_wait
 from kiro_crew.validation import MAX_SHORT_STRING
 
 from ._shared import guard_owner_surface_routes, read_bounded_json
@@ -234,6 +235,9 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 "schedule": _r(format_schedule(j.schedule, tz_name=job_zone_name(j) or tz_name)),
                 "cron_expr": j.schedule.cron_expr if j.schedule.kind == "cron" else None,
                 "every_secs": j.schedule.every_secs if j.schedule.kind == "every" else None,
+                # A one-shot's run time (epoch seconds): the page says a paused one
+                # missed it, and keeps Run on for it.
+                "at": j.schedule.at_ts if j.schedule.kind == "at" else None,
                 "created_ts": j.created_ts or None,
                 "last_status": j.last_status,
                 # The installed app that owns this job, or None for a person-owned
@@ -296,6 +300,8 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 # persistent session on a job the user set to ephemeral.
                 "persistent_session": j.persistent_session,
                 "new_chat_per_run": j.new_chat_per_run,
+                # A reminder starts no session, so the form offers it no session switch.
+                "notify_only": j.notify_only is True,
                 # Same reason: the edit form's switch would read "resume" and a
                 # save would turn a "fresh" job back.
                 "on_tab_close": j.on_tab_close,
@@ -383,6 +389,10 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 # Epoch time a claimed run starts executing, while it waits out
                 # its jitter: `is_running` is true and nothing has run yet.
                 "waiting_until": live[j.id][3],
+                # The last run met a spent usage limit (a wait, not a failure),
+                # and the reset it still waits for, if ahead.
+                "usage_limit_held": usage_limit_wait(j, now)[0],
+                "usage_limit_held_until": usage_limit_wait(j, now)[1],
             }
             for j in jobs
         ]

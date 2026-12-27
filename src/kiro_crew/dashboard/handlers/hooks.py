@@ -8,6 +8,7 @@
 # runs. New work goes to the owner of its responsibility:
 #
 #   ``hooks_webhook_intake`` -- the webhook's limits, registry reads and caller checks
+#   ``hooks_webhook_admission`` -- the checks every inbound webhook call passes, in order
 #   ``hooks_scripts`` -- the script-hook routes, the SEL accessor and the store guard
 #   ``hooks_webhooks`` -- the dashboard's webhook management routes
 
@@ -21,6 +22,7 @@ import logging
 import secrets
 import sys as _sys
 import time
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Callable
 
 from aiohttp import web
@@ -51,8 +53,8 @@ from kiro_crew.constants import (
 )
 from kiro_crew.dashboard.body_numbers import body_int
 from kiro_crew.dashboard.handlers.hooks_scripts import _sel
+from kiro_crew.dashboard.handlers.hooks_webhook_admission import admit_webhook_call
 from kiro_crew.dashboard.handlers.hooks_webhook_intake import (
-    _HOOK_BODY_MAX_BYTES,
     _HOOK_MAX_CONCURRENT,
     _HOOK_MESSAGE_MAX_LEN,
     _HOOK_SESSION_PREFIX,
@@ -61,18 +63,16 @@ from kiro_crew.dashboard.handlers.hooks_webhook_intake import (
     _hook_credential,
     _hook_inflight_sessions,
     _hook_semaphore,
-    _HookBodyTooLarge,
     _installed_agent_names,
     _load_hook_context,
     _load_hook_execution,
-    _read_hook_body,
-    _verify_hook_signature,
     _verify_hook_token,
     _with_restored_context,
 )
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.execution_context import ExecutionContext, clear_session_execution
 from kiro_crew.executors import run_in_embed_pool, run_in_tool_gate_pool
+from kiro_crew.imessage.plaintext import _grapheme_boundary
 from kiro_crew.memory_startup import MemoryStartupUnavailable, wait_for_memory_preparation
 from kiro_crew.metrics.usage_attrs import ORIGIN_WEBHOOK, TRIGGER_WEBHOOK
 from kiro_crew.permission_floor import (
@@ -94,6 +94,15 @@ _HOOK_ANSWER_WAIT_MAX = 300
 
 #: The most answer characters a ``wait`` response carries.
 _HOOK_ANSWER_MAX_CHARS = 20_000
+
+
+def _clip_clusters(text: str, limit: int) -> str:
+    """*text* cut to at most *limit* characters, never inside an emoji or combining cluster.
+
+    A first cluster longer than *limit* gives ``"..."``, so a notification is never empty.
+    """
+    return text[: _grapheme_boundary(text, limit)] or "..."
+
 
 #: Run outcomes whose text is the agent's answer; any other carries none.
 _HOOK_ANSWER_OUTCOMES = frozenset({webhooks.OUTCOME_COMPLETED, webhooks.OUTCOME_DEGRADED})
@@ -206,238 +215,16 @@ async def api_hooks_agent(request: web.Request) -> web.Response:
         X-KiroCrew-Signature: sha256=<hex hmac of "<timestamp>.<raw body>">
     """
 
-    # Kill switch first: when an operator turns webhooks off, nothing about the
-    # request should matter — not a valid token, not capacity. Checked before auth
-    # so a disabled endpoint cannot be probed for token validity.
-    # Every webhook store touch below goes through asyncio.to_thread: these are
-    # flock + read-modify-write + fsync operations, and this route is externally
-    # callable, so running them inline would let one caller (or a concurrent
-    # dashboard token edit holding the same lock) stall the whole gateway loop.
-    try:
-        switch_on = await asyncio.to_thread(webhooks.token_store().is_switch_on)
-    except webhooks.WebhookStoreUnreadable:
-        # The store exists but cannot be parsed. Reads fail closed rather
-        # than reporting an empty store, so answer with the same 503 shape an
-        # operator-disabled endpoint uses instead of letting the exception
-        # become an unhandled 500. Deliberately not recorded to the run store:
-        # that store may be the unreadable one, and recording would attempt the
-        # write this refusal exists to prevent.
-        _sel().log_api_access(
-            caller=request.remote or "unknown",
-            operation="hooks.agent",
-            outcome="denied",
-            source="webhook",
-            error="webhook store unreadable",
-        )
-        # Counted here rather than through the run store: the store a record
-        # would write to is the one that cannot be read.
-        webhooks.count_request(webhooks.METRIC_OUTCOME_UNAVAILABLE)
-        return web.json_response(
-            {"error": "inbound webhooks are unavailable", "code": "webhooks_unavailable"},
-            status=503,
-        )
-    if not switch_on:
-        from kiro_crew.webhook_sources import SOURCE_AGENT, source_refusal
-
-        # A policy refusal reads as a switched-off store; say which one refused.
-        by_policy = await asyncio.to_thread(source_refusal, SOURCE_AGENT)
-        _sel().log_api_access(
-            caller=request.remote or "unknown",
-            operation="hooks.agent",
-            outcome="denied",
-            source="webhook",
-            error=by_policy or "webhooks disabled by operator",
-        )
-        await asyncio.to_thread(
-            webhooks.run_store().record,
-            outcome=webhooks.OUTCOME_DISABLED,
-            name="Rejected",
-            detail=(
-                f"Inbound webhooks: {by_policy}"
-                if by_policy
-                else "Inbound webhooks are switched off in the dashboard"
-            ),
-        )
-        return web.json_response(
-            {"error": "inbound webhooks are disabled", "code": "webhooks_disabled"}, status=503
-        )
-
-    # This endpoint is on the token_auth bypass list (it authenticates itself),
-    # so unauthenticated attempts reach here from any source that can route to
-    # the gateway. Throttle repeated failures per source before doing any work.
-    source = request.remote or "unknown"
-    if webhooks.auth_throttle_blocked(source):
-        _sel().log_api_access(
-            caller=source,
-            operation="hooks.agent",
-            outcome="denied",
-            source="webhook",
-            error="auth failures throttled",
-        )
-        # The branch the series exists for. The throttle deliberately records
-        # nothing -- a disk write per rejected request is what it is avoiding --
-        # so without this increment a rotated credential goes silent here
-        # exactly while it is still broken.
-        webhooks.count_request(webhooks.METRIC_OUTCOME_THROTTLED)
-        return web.json_response(
-            {"error": "too many failed attempts", "code": "auth_throttled"}, status=429
-        )
-
-    # Identify the bearer before reading a body. This route bypasses dashboard
-    # auth, so an unknown caller must not be able to allocate even the bounded
-    # webhook payload buffer. Successful-use metadata is deliberately deferred
-    # until HMAC verification passes below.
-    try:
-        token_id = await asyncio.to_thread(_verify_hook_token, request)
-    except webhooks.WebhookStoreUnreadable:
-        # Verification reads the token store, so a malformed store raises here
-        # too. Answer with the same neutral 503 the kill-switch read uses: an
-        # outside caller must not learn the operator's store needs repair, and
-        # the alternative is an unhandled 500. Not recorded to the run store —
-        # that may be the unreadable file.
-        _sel().log_api_access(
-            caller=request.remote or "unknown",
-            operation="hooks.agent",
-            outcome="denied",
-            source="webhook",
-            error="webhook store unreadable",
-        )
-        webhooks.count_request(webhooks.METRIC_OUTCOME_UNAVAILABLE)
-        return web.json_response(
-            {"error": "inbound webhooks are unavailable", "code": "webhooks_unavailable"},
-            status=503,
-        )
-    if not token_id:
-        throttled = webhooks.record_auth_failure(source)
-        _sel().log_api_access(
-            caller=source,
-            operation="hooks.agent",
-            outcome="denied",
-            source="webhook",
-            error="invalid token" + (" (source now throttled)" if throttled else ""),
-        )
-        # hook_id/token_id stay null: the caller is unidentified by definition.
-        await asyncio.to_thread(
-            webhooks.run_store().record,
-            outcome=webhooks.OUTCOME_UNAUTHORIZED,
-            name="Unknown caller",
-            detail="Rejected: missing or invalid bearer token",
-        )
-        return web.json_response({"error": "unauthorized", "code": "unauthorized"}, status=401)
-
-    # A source pause is an operator-owned admission decision, so enforce it
-    # after the caller has authenticated but before allocating or parsing the
-    # body. This is deliberately a separate store read from HMAC verification:
-    # a revocation between the two checks must still fail closed there.
-    source_entry: dict[str, object] | None = None
-    if token_id != webhooks.LEGACY_TOKEN_ID:
-        try:
-            source_entry = await asyncio.to_thread(webhooks.token_store().entry_for, token_id)
-        except webhooks.WebhookStoreUnreadable:
-            webhooks.count_request(webhooks.METRIC_OUTCOME_UNAVAILABLE)
-            return web.json_response(
-                {"error": "inbound webhooks are unavailable", "code": "webhooks_unavailable"},
-                status=503,
-            )
-        if source_entry is None:
-            # Revoked after bearer lookup: do not read the caller's body and do
-            # not let the vanished row silently become a legacy-style source.
-            _sel().log_api_access(
-                caller=source,
-                operation="hooks.agent",
-                outcome="denied",
-                source="webhook",
-                resources=f"token:{token_id}",
-                error="webhook source revoked during admission",
-            )
-            # A credential this build judged and refused, so it shares the
-            # recorded member rather than minting a second auth label.
-            webhooks.count_request(webhooks.OUTCOME_UNAUTHORIZED)
-            return web.json_response({"error": "unauthorized", "code": "unauthorized"}, status=401)
-        if source_entry.get("enabled", True) is False:
-            _sel().log_api_access(
-                caller=source,
-                operation="hooks.agent",
-                outcome="denied",
-                source="webhook",
-                resources=f"token:{token_id}",
-                error="webhook source paused by operator",
-            )
-            await asyncio.to_thread(
-                webhooks.run_store().record,
-                outcome=webhooks.OUTCOME_DISABLED,
-                name=str(source_entry.get("label") or "Paused source"),
-                token_id=token_id,
-                detail="Webhook source is paused in the dashboard",
-            )
-            return web.json_response(
-                {"error": "webhook source is paused", "code": "source_disabled"},
-                status=503,
-            )
-
-    # Read the RAW body before anything parses it: the signature covers the exact
-    # bytes the caller signed, and re-serialising a parsed dict can never
-    # reproduce them (key order, separators and unicode escaping all differ).
-    # The endpoint-local streaming reader caps both fixed-length and chunked
-    # bodies far below the app-wide 60 MiB artifact-upload allowance.
-    try:
-        raw_body = await _read_hook_body(request)
-    except _HookBodyTooLarge:
-        webhooks.count_request(webhooks.METRIC_OUTCOME_REJECTED_BODY)
-        return web.json_response(
-            {
-                "error": f"request body exceeds {_HOOK_BODY_MAX_BYTES} bytes",
-                "code": "body_too_large",
-            },
-            status=413,
-        )
-    except Exception:
-        webhooks.count_request(webhooks.METRIC_OUTCOME_REJECTED_BODY)
-        return web.json_response(
-            {"error": "could not read request body", "code": "body_unreadable"}, status=400
-        )
-
-    # A valid bearer proves who; the signature proves the body and defeats
-    # replay. Failures feed the SAME per-source throttle as a bad bearer — a
-    # signature-guessing flood is the same abuse shape as a token-guessing one.
-    sig_error = await asyncio.to_thread(_verify_hook_signature, request, token_id, raw_body)
-    if sig_error:
-        throttled = webhooks.record_auth_failure(source)
-        _sel().log_api_access(
-            caller=source,
-            operation="hooks.agent",
-            outcome="denied",
-            source="webhook",
-            error=sig_error + (" (source now throttled)" if throttled else ""),
-        )
-        await asyncio.to_thread(
-            webhooks.run_store().record,
-            outcome=webhooks.OUTCOME_UNAUTHORIZED,
-            name="Unsigned caller",
-            token_id=token_id,
-            detail=f"Rejected: {sig_error}",
-        )
-        return web.json_response({"error": sig_error, "code": "signature_rejected"}, status=401)
-
-    # Replay insertion occurs inside verify_signature, so only a fully valid
-    # request reaches this successful-use stamp. Failed/missing signatures must
-    # never make a credential look recently used in the dashboard.
-    if token_id != webhooks.LEGACY_TOKEN_ID:
-        try:
-            await asyncio.to_thread(webhooks.token_store().stamp_used, token_id)
-        except (OSError, webhooks.WebhookStoreUnreadable):
-            # The stamp is bookkeeping; a caller already past HMAC must not be
-            # rejected because it could not be written. The unreadable case is
-            # narrow (the kill-switch read above reads the same file and would
-            # have answered 503), but it is reachable if the file is replaced
-            # between the two reads.
-            logger.warning("webhook credential last_used_at stamp failed", exc_info=True)
-    webhooks.record_auth_success(source)
+    admitted = await admit_webhook_call(request, "hooks.agent", bound=False)
+    if isinstance(admitted, web.Response):
+        return admitted
+    source, token_id = admitted.source, admitted.token_id
+    source_entry, raw_body = admitted.entry, admitted.body
 
     state: DashboardState = request.app["state"]
     try:
         body = json.loads(raw_body.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, RecursionError):  # not UTF-8, not JSON, or nested past reading
         webhooks.count_request(webhooks.METRIC_OUTCOME_REJECTED_BODY)
         return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
     if not isinstance(body, dict):
@@ -774,6 +561,8 @@ async def api_hooks_agent_status(request: web.Request) -> web.Response:
 # The spelling is pinned against the source of truth by the regression tests,
 # which compare it to the real event object's kind.
 _EVENT_PERMISSION_REQUEST_KIND = "permission_request"
+#: The agent-switch event kind, spelled locally for the same reason.
+_EVENT_AGENT_SWITCHED_KIND = "agent_switched"
 
 #: What the MODEL is told when the webhook turn refuses a tool call, keyed by
 #: the SEL ``error`` code the deny branch records: (deny cause, reason). A
@@ -865,6 +654,10 @@ def _capability_refusal_text(
     )
 
 
+class _HookTurnCut(RuntimeError):
+    """The backend ended the turn before it finished; ``args`` is (reason, partial text)."""
+
+
 @trace_surfaces.rooted(trace_surfaces.TRIGGER_WEBHOOK)
 async def _run_hook_inner(
     state: DashboardState,
@@ -880,11 +673,12 @@ async def _run_hook_inner(
 
     ``on_client`` receives the session's provider as soon as it exists, so the
     caller can still read that session's MCP report when this coroutine is
-    cancelled by the timeout or raises.
+    cancelled by the timeout or raises. Raises ``_HookTurnCut`` for a cut turn.
     """
     from dataclasses import replace
 
     from kiro_crew import name_grant
+    from kiro_crew.agent_sdk.drivers import acp_vocab
     from kiro_crew.agent_sdk.drivers.acp_vocab import RefusalHopText
     from kiro_crew.channel_spec_hooks import SessionSpecGate
     from kiro_crew.context import _neutralize_structural_markers, session_store_for_turn
@@ -900,6 +694,7 @@ async def _run_hook_inner(
     from kiro_crew.messaging.driver import strip_steering_markers
     from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK  # noqa: F811
     from kiro_crew.session_directive import strip_quoted_markers
+    from kiro_crew.tool_grant_launch_audit import follow_agent_switch, session_served_agent
 
     execution: ExecutionContext = (
         execution_context
@@ -964,10 +759,10 @@ async def _run_hook_inner(
             interactive=False,
             agent=agent,
             resumed=resumed,
-            # Fallback label only: with the session's provider passed below,
-            # build_message builds on the SERVED harness label (`kas` on KAS),
-            # the same rule chat, cron, task and subagent turns follow, so the
-            # skill directory matches what skill_search can load.
+            # Fallback label only. With the session's provider passed below,
+            # build_message builds on the SERVED harness label (`kas` on KAS), as
+            # chat, cron, task and subagent turns do. The skill directory and the
+            # skill_search scope are then the ones a chat on that harness gets.
             provider_type=KiroCrewConfig.load().agent.provider,
             memory_store=memory_store,
             execution_context=execution,
@@ -996,12 +791,16 @@ async def _run_hook_inner(
     # context build so prompt assembly is not charged to the turn.
     _turn_t0 = time.monotonic()
     spec_gate = SessionSpecGate(client, session_key)
+    # The agent a bound grant is checked against; this session's own switch moves it.
+    served = SimpleNamespace(served_agent=session_served_agent(client))
     # A turn on a live session it adopted, which already holds an earlier turn,
     # can open with the alternation placeholder (``drop_echo``).
     async for event in drop_echo(client.stream(full_message)):
         result_text = refusal.fold(event, result_text)
         if event.kind == EVENT_TEXT_CHUNK:
             result_text += event.text
+        elif event.kind == _EVENT_AGENT_SWITCHED_KIND:
+            follow_agent_switch(served, client, event)
         elif event.kind == _EVENT_PERMISSION_REQUEST_KIND:
             # Webhook turns are headless and their payload is untrusted
             # external input, so the default is DENY. An unanswered request
@@ -1029,6 +828,9 @@ async def _run_hook_inner(
                         on_queue_timeout=hook_gate_busy,
                         session_key=session_key,
                         agent=agent or "",
+                        # The agent that serves the session, so a bound grant's
+                        # launch is checked.
+                        served_agent=served.served_agent,
                         **hook_gate_kwargs(event),
                     )
                 except Exception:
@@ -1179,9 +981,17 @@ async def _run_hook_inner(
                 await _steer_host_deny(client, event, _deny_reason, cause=_deny_cause)
                 await client.reject_tool(event.request_id)
         elif event.kind == EVENT_COMPLETE:
-            _complete_event = event
+            # An interrupted completion carries no stop reason; every reader below needs one.
+            _complete_event = (
+                replace(event, stop_reason="error: tool uses interrupted")
+                if getattr(event, "tool_interrupted", False)
+                else event
+            )
             break
-    state.sessions.record_success(session_key)  # sync; record_failure is async
+    stop = acp_vocab.classify_stop_reason(getattr(_complete_event, "stop_reason", ""))
+    finished = stop.is_success or stop.name == acp_vocab.STOP_CLASS_CANCELLED
+    if finished:
+        state.sessions.record_success(session_key)  # sync; record_failure is async
     # Per-interaction telemetry, only for a completion that landed: the loop
     # above also ends on a failed one (e.g. ``error: compaction failed``).
     from kiro_crew.llm_helpers import record_interaction_event
@@ -1223,7 +1033,14 @@ async def _run_hook_inner(
         logger.debug("usage row (webhook) persist failed", exc_info=True)
 
     # kiro-cli's [STEERING steer-…] ack and a quoted directive marker line are protocol.
-    return strip_quoted_markers(strip_steering_markers(result_text))
+    result_text = strip_quoted_markers(strip_steering_markers(result_text))
+    if not finished:  # raised last, so the cut turn's spend is recorded above
+        # Backend text, bound for the log and the run history: redact, then clip.
+        stop_text, _ = redact_exfiltration_urls(stop.stop_reason)
+        stop_text, _ = redact_credentials(stop_text)
+        reason = f"Stopped early: the turn did not finish (stop reason: {stop_text[:60]})"
+        raise _HookTurnCut(reason, result_text)
+    return result_text
 
 
 async def _run_hook_agent(
@@ -1317,6 +1134,13 @@ async def _run_hook_agent(
         result_text = str(exc)
         detail = result_text
         logger.info("Hook agent %s did not start: %s", session_key, result_text)
+    except _HookTurnCut as cut:
+        # The owner still gets the partial text, behind the reason.
+        outcome = "error"
+        detail, partial = cut.args
+        result_text = f"{detail}\n\n{partial}".rstrip()
+        logger.warning("Hook agent %s: %s", session_key, detail)
+        await state.sessions.record_failure(session_key)
     except asyncio.TimeoutError:
         outcome = "timeout"
         result_text = f"Hook agent timed out after {timeout_secs}s"
@@ -1438,7 +1262,12 @@ async def _run_hook_agent(
             # with no handler, so a raising notifier lost the result AND skipped
             # the Slack attempt that might still have succeeded.
             try:
-                state.notify("hook", title, result_text[:2000], meta={"session_key": session_key})
+                state.notify(
+                    "hook",
+                    title,
+                    _clip_clusters(result_text, 2000),
+                    meta={"session_key": session_key},
+                )
                 destinations.append("notifications")
             except Exception:
                 logger.exception("Hook agent: notification delivery failed")
@@ -1447,7 +1276,7 @@ async def _run_hook_agent(
                     channel = await state.slack_client.open_dm(state.owner_id)
                     if channel:
                         await state.slack_client.post_message(
-                            channel, f"*{title}*\n{result_text[:3000]}"
+                            channel, f"*{title}*\n{_clip_clusters(result_text, 3000)}"
                         )
                         destinations.append("Slack DM")
                     else:
@@ -1495,6 +1324,7 @@ async def _run_hook_agent(
 _OWNERS = (
     "kiro_crew.dashboard.handlers.hooks_webhook_intake",
     "kiro_crew.dashboard.handlers.hooks_scripts",
+    "kiro_crew.dashboard.handlers.hooks_webhook_admission",
     "kiro_crew.dashboard.handlers.hooks_webhooks",
 )
 for _owner in _OWNERS:
@@ -1523,16 +1353,24 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         api_kiro_hooks,
         api_kiro_hooks_rescan,
     )
+    from kiro_crew.dashboard.handlers.hooks_webhook_admission import (  # noqa: F401
+        AdmittedCall,
+        log_refused_call,
+    )
     from kiro_crew.dashboard.handlers.hooks_webhook_intake import (  # noqa: F401
+        _HOOK_BODY_MAX_BYTES,
         _HOOK_READ_CHUNK_BYTES,
         _HOOK_STORE_PATH,
         _RESTORED_CONTEXT_GUIDANCE,
         _hook_store_path,
+        _HookBodyTooLarge,
         _json_object,
         _legacy_hook_token,
+        _read_hook_body,
         _read_hook_registrations,
         _read_json_file,
         _reset_hook_inflight,
+        _verify_hook_signature,
     )
     from kiro_crew.dashboard.handlers.hooks_webhooks import (  # noqa: F401
         _T,

@@ -28,6 +28,9 @@ def _forget_channel_host_start():
             boot.host_entries = {}
             boot.host_denied = frozenset()
             boot.host_grants = {}
+            boot.host_shared = {}
+            boot._apply = None
+            boot._listens = None
         auto_boot = sys.modules.get("kiro_crew.channel_host.auto_boot")
         if auto_boot is not None:
             auto_boot.started_with_preview = False

@@ -25,6 +25,7 @@ from kiro_crew.acp.types import (
     METHOD_SESSION_UPDATE,
 )
 from kiro_crew.agent_sdk import background_tasks as bt
+from kiro_crew.dashboard import background_job_relief as relief
 from kiro_crew.dashboard import background_tasks as dash_bt
 from kiro_crew.dashboard.ws_event_scope import _SLOT_SCOPED_EVENTS
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
@@ -911,7 +912,7 @@ def test_a_wake_whose_origin_was_dropped_says_so_in_its_chat(monkeypatch, _fresh
     slot = _slot()
     state = _State(slot)
     notices: list[str] = []
-    monkeypatch.setattr(dash_bt, "_notice", lambda _s, _k, text: notices.append(text))
+    monkeypatch.setattr(dash_bt, "_notice", lambda _s, _k, text, _meta=None: notices.append(text))
     monkeypatch.setattr(bt, "provider_session", lambda _p: ("sid-1", bt.BACKEND_KAS))
     monkeypatch.setattr(bt, "provider_jobs_on", lambda _p: True)
     monkeypatch.setattr(dash_bt, "wake_allowed", lambda _s, _k: True)
@@ -929,7 +930,7 @@ def test_wake_cap_pauses_waking_and_says_so_once(monkeypatch):
     slot = _slot()
     state = _State(slot)
     notices: list[str] = []
-    monkeypatch.setattr(dash_bt, "_notice", lambda _s, _k, text: notices.append(text))
+    monkeypatch.setattr(dash_bt, "_notice", lambda _s, _k, text, _meta=None: notices.append(text))
     allowed = [dash_bt.wake_allowed(state, slot.key) for _ in range(dash_bt.WAKE_CAP + 2)]
     assert allowed == [True] * dash_bt.WAKE_CAP + [False, False]
     assert len(notices) == 1
@@ -937,8 +938,9 @@ def test_wake_cap_pauses_waking_and_says_so_once(monkeypatch):
     assert [k for k, _p in state.frames] == [dash_bt.WS_WAKE_STATE]
 
 
-def test_a_wake_in_a_shared_or_written_chat_takes_no_trust(monkeypatch):
+def test_a_wake_follows_the_chats_mode_for_a_deny_rule_unless_a_teammate_may_exist(monkeypatch):
     import kiro_crew.shared_crew.preview as shared
+    from kiro_crew.dashboard import deny_override
 
     def chat(others_wrote: bool, foreign: bool) -> SimpleNamespace:
         return SimpleNamespace(
@@ -948,16 +950,29 @@ def test_a_wake_in_a_shared_or_written_chat_takes_no_trust(monkeypatch):
             _wake_foreign_wrote=foreign,
         )
 
+    def opens(slot: SimpleNamespace) -> tuple[bool, bool]:
+        """Whether a wake here follows the chat's mode, and whether it takes no grant."""
+        deny_override.note_turn_opener(slot, "agent", False, background=True)
+        return slot._turn_mode_opener, dash_bt.wake_withholds_grants(slot)
+
+    # No teammate exists: the wake follows whoever wrote here, a third chat, a cron or
+    # the chat's own creator, since all of them are the owner's crew at work.
     monkeypatch.setattr(shared, "preview_enabled", lambda: False)
-    assert dash_bt.wake_follows_chat_mode(chat(False, False)) is True
-    # A third chat wrote here: the wake asks.
-    assert dash_bt.wake_follows_chat_mode(chat(True, True)) is False
-    # Only the chat's verified creator wrote here: the wake keeps the chat's Trust.
-    assert dash_bt.wake_follows_chat_mode(chat(True, False)) is True
-    # Under the Shared Crew preview a teammate can reach the chat: every wake asks.
+    for others_wrote, foreign in ((False, False), (True, True), (True, False)):
+        assert opens(chat(others_wrote, foreign)) == (True, False)
+    # Under the Shared Crew preview a teammate can reach the chat: a deny rule on the wake
+    # asks. The chat's plain grants go too once someone but its creator wrote here.
     monkeypatch.setattr(shared, "preview_enabled", lambda: True)
-    assert dash_bt.wake_follows_chat_mode(chat(False, False)) is False
-    assert dash_bt.wake_follows_chat_mode(chat(True, False)) is False
+    assert opens(chat(False, False)) == (False, False)
+    assert opens(chat(True, False)) == (False, False)
+    assert opens(chat(True, True)) == (False, True)
+
+    def unreadable() -> bool:
+        raise OSError("no switch")
+
+    # A switch that cannot be read reads as on.
+    monkeypatch.setattr(shared, "preview_enabled", unreadable)
+    assert opens(chat(True, True)) == (False, True)
 
 
 def test_rss_relief_stops_the_oldest_job_when_no_job_could_be_measured(monkeypatch, _fresh_store):
@@ -1055,12 +1070,19 @@ def test_a_kas_wake_opens_as_a_background_turn_and_marks_no_foreign_input(monkey
     from kiro_crew.dashboard import deny_override
 
     monkeypatch.setattr(deny_override, "_crew_is_owners_alone", lambda: True)
-    slot = SimpleNamespace(_others_wrote=False)
+    slot = SimpleNamespace(_others_wrote=False, _wake_foreign_wrote=False)
     deny_override.note_turn_opener(slot, "agent", False, background=True)
-    assert slot._turn_mode_opener is True and slot._others_wrote is False
-    # A plain agent-started turn (not a job's wake) still marks the chat, as on main.
+    assert slot._turn_mode_opener is True
+    assert slot._others_wrote is False and slot._wake_foreign_wrote is False
+    # A plain agent-started turn (not a job's wake) follows the chat's mode too; it marks
+    # the chat for the wakes a teammate may later stand behind.
     deny_override.note_turn_opener(slot, "agent", False)
-    assert slot._others_wrote is True
+    assert slot._turn_mode_opener is True
+    assert slot._others_wrote is False and slot._wake_foreign_wrote is True
+    # Where a teammate may exist it follows none and marks the chat.
+    monkeypatch.setattr(deny_override, "_crew_is_owners_alone", lambda: False)
+    deny_override.note_turn_opener(slot, "agent", False)
+    assert slot._turn_mode_opener is False and slot._others_wrote is True
     deny_override.note_turn_opener(slot, "agent", False, background=True)
     assert slot._turn_mode_opener is False
 
@@ -1069,7 +1091,7 @@ def test_a_stop_that_fails_puts_the_job_back_in_every_limit(monkeypatch, _fresh_
     slot = _slot()
     state = _State(slot)
     notices: list[str] = []
-    monkeypatch.setattr(dash_bt, "_notice", lambda _s, _k, text: notices.append(text))
+    monkeypatch.setattr(dash_bt, "_notice", lambda _s, _k, text, _meta=None: notices.append(text))
     monkeypatch.setattr(dash_bt, "_provider_for", lambda _s, _sid: object())
 
     async def refused(_provider: Any, _task_id: str) -> Any:
@@ -1390,7 +1412,7 @@ def test_rss_relief_stops_the_heaviest_job_even_when_it_is_the_newer_one(monkeyp
         started_at="2026-12-16T10:05:00.000Z",
     )
     _fresh_store.bind("sid-1", "dashboard:chat-1", lambda _sid, _task: None)
-    base = dash_bt._epoch("2026-12-16T10:00:00.000Z")
+    base = relief._epoch("2026-12-16T10:00:00.000Z")
     asked: list[int] = []
 
     def groups(pid: int) -> list[tuple[float, int]]:
@@ -1398,13 +1420,13 @@ def test_rss_relief_stops_the_heaviest_job_even_when_it_is_the_newer_one(monkeyp
         # Each job's process group starts just after the job: 10 MiB, then 2059 MiB.
         return [(base + 0.4, 10), (base + 300.3, 2059)]
 
-    monkeypatch.setattr(dash_bt, "_process_groups", groups)
+    monkeypatch.setattr(relief, "job_groups", groups)
 
     async def scenario() -> None:
-        relief = dash_bt._rss_relief(state)
-        assert relief("dashboard:chat-1", 2100, 2000, 4242) is True
+        relieve = dash_bt._rss_relief(state)
+        assert relieve("dashboard:chat-1", 2100, 2000, 4242) is True
         # A tick while the pick runs off the loop stops nothing more.
-        assert relief("dashboard:chat-1", 2100, 2000, 4242) is True
+        assert relieve("dashboard:chat-1", 2100, 2000, 4242) is True
         await asyncio.gather(*list(state._background_tasks))
 
     asyncio.run(scenario())
@@ -1415,7 +1437,9 @@ def test_a_gateway_stop_ends_running_jobs_and_says_so_in_the_chat(monkeypatch, _
     slot = _slot()
     state = _State(slot)
     notices: list[tuple[str, str]] = []
-    monkeypatch.setattr(dash_bt, "_notice", lambda _s, key, text: notices.append((key, text)))
+    monkeypatch.setattr(
+        dash_bt, "_notice", lambda _s, key, text, _meta=None: notices.append((key, text))
+    )
     monkeypatch.setattr(bt, "provider_session", lambda p: (p, bt.BACKEND_KAS))
     dash_bt.watch(state, slot, "sid-1")
     _fresh_store.upsert("sid-1", bt.BACKEND_KAS, "j", status=bt.STATUS_RUNNING)
@@ -1512,7 +1536,9 @@ def test_a_kas_wake_slot_is_a_kas_session_that_started_with_jobs(monkeypatch):
 def test_an_engine_exit_tells_each_chat_that_lost_jobs(monkeypatch, _fresh_store):
     state, slot = _bound(monkeypatch, object())
     notices: list[tuple[str, str]] = []
-    monkeypatch.setattr(dash_bt, "_notice", lambda _s, key, text: notices.append((key, text)))
+    monkeypatch.setattr(
+        dash_bt, "_notice", lambda _s, key, text, _meta=None: notices.append((key, text))
+    )
     runtime = object()
     _fresh_store.upsert(
         "sid-1", bt.BACKEND_KAS, "j", status=bt.STATUS_RUNNING, runtime_tag=bt.runtime_tag(runtime)
@@ -1547,36 +1573,6 @@ def test_a_wake_pause_ends_when_its_window_does():
         dash_bt.WS_WAKE_STATE,
         {"slot": slot.key, "wake_paused_until": None},
     )
-
-
-def test_process_groups_sums_each_job_group_under_the_engine(monkeypatch):
-    import sys
-
-    import kiro_crew.platform_compat as compat
-    import kiro_crew.session_pid as session_pid
-    from kiro_crew.platform_compat_proctable import ProcStat
-
-    monkeypatch.setattr(sys, "platform", "linux")
-    stats = {
-        100: ProcStat(pgrp=100, start_ticks=1),  # the engine
-        101: ProcStat(pgrp=101, start_ticks=2),  # a job's group leader
-        102: ProcStat(pgrp=101, start_ticks=3),  # its child, in the same group
-        103: ProcStat(pgrp=100, start_ticks=4),  # the engine's own helper
-        104: ProcStat(pgrp=104, start_ticks=None),  # unreadable
-    }
-    mib = (1024 * 1024) // session_pid._PAGE_SIZE
-    rss = {101: 100 * mib, 102: 50 * mib}
-    monkeypatch.setattr(compat, "read_proc_stat", stats.get)
-    age = lambda _ticks: 30.0  # noqa: E731 -- each group leader's age, not a wait
-    monkeypatch.setattr(compat, "process_age_secs", age)  # flake-ok: a fixed age, not a wait
-    monkeypatch.setattr(session_pid, "_build_child_map", lambda: {100: [101, 103, 104], 101: [102]})
-    monkeypatch.setattr(session_pid, "_read_rss_pages", lambda pid: rss.get(pid, 0))
-    # The subject's own clock binding, never the shared stdlib module.
-    monkeypatch.setattr(dash_bt, "time", SimpleNamespace(time=lambda: 1000.0))
-    assert dash_bt._process_groups(100) == [(970.0, 150)]
-    assert dash_bt._process_groups(1) == []
-    monkeypatch.setattr(compat, "read_proc_stat", lambda _pid: None)
-    assert dash_bt._process_groups(100) == []
 
 
 def test_jobs_a_gateway_stop_interrupted_are_listed_again_after_the_restart(

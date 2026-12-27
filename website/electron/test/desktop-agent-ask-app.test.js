@@ -22,6 +22,7 @@ const { STOP_PATH } = require("../runtime/desktop-agent/run-stop");
 const { findAskApp, createAskAppOpener } = require("../runtime/desktop-agent/ask-app");
 const { readFrontApp, sameFrontApp } = require("../runtime/desktop-agent/front-app");
 
+const GET = "desktop-agent:get-config";
 const SET = "desktop-agent:set-config";
 const OPEN = "desktop-agent:open-ask-app";
 
@@ -31,7 +32,8 @@ async function turnedOn(options) {
   return h;
 }
 
-const sentChannels = (wc) => wc.sent.map(([channel]) => channel);
+/** What the panel's document heard, that it shows left out (its own test below). */
+const sentChannels = (wc) => wc.sent.map(([channel]) => channel).filter((channel) => channel !== "desktop-agent:panel-shown");
 const focused = (win) => win.calls.filter(([name]) => name === "focus").length;
 
 /** The panel shown, loaded and reporting a run, as an ask during a run finds it. */
@@ -287,6 +289,14 @@ test("Settings' Open starts the Ask app while the panel could show, and answers 
   assert.ok(h.gated.includes(OPEN), "every call goes through the local-dashboard gate");
 });
 
+test("the config says whether this build holds the Ask app, read each time", BOUNDED, async () => {
+  let held = true;
+  const h = harness({ hasAskApp: () => held });
+  assert.equal((await h.invoke(GET, h.dashboard())).askApp, true);
+  held = false;
+  assert.equal((await h.invoke(GET, h.dashboard())).askApp, false);
+});
+
 test("Settings' Open is refused off the dashboard, while the agent is off and while it is not offered", BOUNDED, async () => {
   const fake = opener([true, true, true]);
   const h = harness({ openAskApp: fake.openAskApp });
@@ -356,7 +366,7 @@ test("the opener opens only an Ask app that is there, and never rejects", BOUNDE
   function make({ bundle = BUNDLE, names = ["Ask Kiro Crew QA.app"], openPath = async () => "" } = {}) {
     const lines = [];
     const opened = [];
-    const { open } = createAskAppOpener({
+    const { open, present } = createAskAppOpener({
       appBundle: typeof bundle === "function" ? bundle : () => bundle,
       readdir: listing(names).readdir,
       openPath: async (target) => {
@@ -365,10 +375,11 @@ test("the opener opens only an Ask app that is there, and never rejects", BOUNDE
       },
       log: (line) => lines.push(line),
     });
-    return { open, lines, opened };
+    return { open, present, lines, opened };
   }
 
   const ok = make();
+  assert.equal(ok.present(), true);
   assert.equal(await ok.open(), true);
   assert.deepEqual(ok.opened, [TARGET]);
   assert.deepEqual(ok.lines, []);
@@ -384,6 +395,7 @@ test("the opener opens only an Ask app that is there, and never rejects", BOUNDE
     [{ bundle: () => { throw new Error("no bundle"); } }, "desktop agent: opening the Ask app failed: no bundle"],
   ]) {
     const refused = make(options);
+    assert.equal(refused.present(), options.openPath !== undefined, "it is there only when just the open fails");
     assert.equal(await refused.open(), false, line);
     assert.deepEqual(refused.lines, [line]);
     if (!options.openPath) assert.deepEqual(refused.opened, [], line);
@@ -437,10 +449,13 @@ test("main.js hands the Ask app's link to the agent and applies a held ask once 
   assert.ok(handlerCall.includes("askAppQuit: () => desktopAgent?.askAppQuit(),"), "the Ask app's Quit reaches the agent");
   assert.ok(handlerCall.includes("frontApp: () => readFrontApp(),"), "the front app is read as each link arrives");
   const owner = main.indexOf("desktopAgent = initDesktopAgent({");
-  const opener = main.indexOf("openAskApp: createAskAppOpener({", owner);
-  assert.ok(owner > 0 && opener > owner, "the owner gets the Ask app's opener");
-  assert.ok(main.slice(owner, opener).includes("frontApp: () => readFrontApp(),"), "and reads the front app as an ask shows");
-  const openerCall = main.slice(opener, main.indexOf("}).open,", opener));
+  const opener = main.indexOf("const askApp = createAskAppOpener({");
+  assert.ok(opener > 0 && owner > opener, "the opener exists before the owner");
+  const ownerCall = main.slice(owner, main.indexOf("\n  });", owner));
+  assert.ok(ownerCall.includes("openAskApp: askApp.open,"), "the owner gets the Ask app's opener");
+  assert.ok(ownerCall.includes("hasAskApp: askApp.present,"), "and whether this build holds one");
+  assert.ok(ownerCall.includes("frontApp: () => readFrontApp(),"), "and reads the front app as an ask shows");
+  const openerCall = main.slice(opener, main.indexOf("\n  });", opener));
   assert.ok(openerCall.includes("appBundle: () => appBundlePath(process.resourcesPath),"), "the shell's own bundle");
   assert.ok(openerCall.includes("readdir: (dir) => fs.readdirSync(dir),"), "listed on disk");
   assert.equal(openerCall.includes("getName"), false, "the Ask app is never looked up by a name");
@@ -453,4 +468,62 @@ test("main.js hands the Ask app's link to the agent and applies a held ask once 
   const refreshed = main.indexOf("await desktopAgent.refresh();\n  deepLinks?.desktopAgentReady();", connected);
   assert.ok(refreshed > connected, "a held ask waits for the gateway and the agent's read");
   assert.equal(main.split("askLaunch()").length - 1, 1, "and never read again, so a later link cannot hide a shown window");
+});
+
+test("the panel's document hears each time it is in view again, after a summons that showed it, and never behind a lock", BOUNDED, async () => {
+  const h = await turnedOn();
+  const wc = (await liveRun(h)).webContents;
+  const win = h.panel();
+  assert.equal(await h.invoke("desktop-agent:state", wc, { live: false }), true);
+  const settled = () => new Promise((resolve) => setImmediate(resolve));
+  await settled();
+  const heard = async (act) => {
+    wc.sent.length = 0;
+    act();
+    await settled();
+    return wc.sent.map(([channel]) => channel);
+  };
+  const [SUMMON, SHOWN] = ["desktop-agent:summon", "desktop-agent:panel-shown"];
+  assert.deepEqual(await heard(() => win.hide()), [HIDDEN]);
+  assert.deepEqual(await heard(() => h.agent.ask()), [SUMMON, SHOWN]);
+  // macOS shows it, with no summons.
+  win.hide();
+  assert.deepEqual(await heard(() => win.showInactive()), [SHOWN]);
+  // A lock covers a shown window; the unlock says it is in view.
+  assert.deepEqual(await heard(() => h.powerMonitor.emit("lock-screen")), [HIDDEN]);
+  assert.deepEqual(await heard(() => { win.hide(); win.showInactive(); }), [HIDDEN]);
+  assert.deepEqual(await heard(() => h.powerMonitor.emit("unlock-screen")), [SHOWN]);
+  win.hide();
+  assert.deepEqual(await heard(() => h.powerMonitor.emit("unlock-screen")), []);
+  // The Ask app's Quit ends the listening and leaves the panel where it is.
+  win.showInactive();
+  await settled();
+  assert.deepEqual(await heard(() => h.agent.askAppQuit()), [HIDDEN, SHOWN]);
+  h.agent.dispose();
+});
+
+test("a document that loads while its window is hidden or the screen is locked is told so once, on its first report", BOUNDED, async () => {
+  for (const [name, away] of [
+    ["hidden", (h) => h.panel().hide()],
+    ["locked", (h) => h.powerMonitor.emit("lock-screen")],
+  ]) {
+    const h = await turnedOn();
+    h.agent.ask();
+    const wc = h.panel().webContents;
+    // Before the page listens: what the shell says now reaches nobody.
+    away(h);
+    await wc.loaded;
+    wc.emit("did-finish-load");
+    wc.sent.length = 0;
+    const report = () => h.invoke("desktop-agent:state", wc, { live: false, listening: false });
+    assert.equal(await report(), true);
+    assert.deepEqual(sentChannels(wc), [HIDDEN], name);
+    await report();
+    assert.deepEqual(sentChannels(wc), [HIDDEN], `${name}, once`);
+    h.agent.dispose();
+  }
+  const h = await turnedOn();
+  const wc = (await liveRun(h)).webContents;
+  assert.ok(!sentChannels(wc).includes(HIDDEN), "a shown panel's first report is told nothing");
+  h.agent.dispose();
 });

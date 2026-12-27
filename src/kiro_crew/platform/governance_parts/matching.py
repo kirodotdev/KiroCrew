@@ -326,6 +326,16 @@ def _match_host(item: str, pattern: str) -> bool:
     return fnmatch.fnmatch(item.strip().casefold(), pattern.strip().casefold())
 
 
+def _match_denied_host(item: str, pattern: str) -> bool:
+    """A deny's host match: the host as written and without its trailing root dots.
+
+    ``example.test.`` is the fully qualified spelling of ``example.test`` and a fetch
+    to either reaches the same server, so a deny of one refuses both readings.
+    """
+    bare = item.strip().rstrip(".")
+    return _match_host(item, pattern) or (bare != item.strip() and _match_host(bare, pattern))
+
+
 def _match_mcp(item: str, pattern: str) -> bool:
     """Match an MCP reference where a server grant covers all its tools.
 
@@ -474,6 +484,7 @@ _DEFAULT_MATCHER = "identifier"
 _DENY_MATCHERS: Dict[str, Callable[[str, str], bool]] = {
     "command": _match_denied_command,
     "path": _match_denied_path,
+    "host": _match_denied_host,
 }
 
 

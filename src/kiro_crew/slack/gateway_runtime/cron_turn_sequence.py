@@ -143,6 +143,16 @@ async def _cron_run_sequence(
     _seq_released_key: str | None = None
     # The deny-rule refusals this run has not told the owner about yet.
     _deny_hits: list[tuple[str, str, bool]] = []
+    # The scheduler's current record of the job, so a switch off Trust asks at the next
+    # call, here and in what a step starts.
+    from kiro_crew.cron_service import run_mode as _run_mode
+
+    _run_mode_now = _run_mode.JobMode(
+        self.cron_svc,
+        job,
+        lambda of: effective_job_approval_mode(getattr(of, "approval_mode", "")),
+    )
+
     try:
         # Resolve once per fire so the pre-loop comparison and dispatch
         # use one runtime identity. Keep a list parallel to ``agents``:
@@ -501,6 +511,7 @@ async def _cron_run_sequence(
                     # The step agent's own spec hooks on a backend that never runs
                     # them (KAS): AgentSpawn and UserPromptSubmit before the prompt,
                     # PreToolUse on each permission request, Stop once it lands.
+                    from kiro_crew.cron_service import held_fires
                     from kiro_crew.cron_service.turn_hooks import CronTurnHooks
                     from kiro_crew.messaging.script_hooks import with_hook_context
 
@@ -521,9 +532,13 @@ async def _cron_run_sequence(
                     _turn_t0 = time.monotonic()
                     _seq_dispatched = True
                     _seq_directives: set[str] = set()
+                    # The browser tool's own card and what this step starts ask the mode.
+                    _run_mode.begin(agent_session_key, _run_mode_now)
+                    _late = held_fires.late_approvals_of(job)
                     result_text, _carried_credits = await _cron_stream_with_posttoken_resume(
                         client,
                         full_message,
+                        late=_late,
                         job_name=job.name,
                         directive_refusals=_seq_directive_refusals,
                         directives_completed=_seq_directives,
@@ -557,14 +572,7 @@ async def _cron_run_sequence(
                                         requester=f"cron job {job.id}, agent {step.alias}: {job.name}",
                                         on_host_decision=cancelled_wait_raises,
                                     ),
-                                    # The scheduler's current record of the job, so
-                                    # a switch off Trust asks at the next call.
-                                    holds=lambda: effective_job_approval_mode(
-                                        getattr(
-                                            current_job(self.cron_svc, job), "approval_mode", ""
-                                        )
-                                    )
-                                    == "auto",
+                                    holds=lambda: _run_mode_now() == "auto",
                                 )
                                 if effective_job_approval_mode(job.approval_mode) == "auto"
                                 else self._interactive_approval(
@@ -656,7 +664,7 @@ async def _cron_run_sequence(
                             agent=read_effective_agent(client) or agent or "",
                             context_used=_used,
                             context_window=_window,
-                            elapsed_ms=int((time.monotonic() - _turn_t0) * 1000),
+                            elapsed_ms=int((time.monotonic() - _turn_t0 - _late.waited) * 1000),
                             model_source=client,
                             trigger="cron",
                         )
@@ -743,6 +751,8 @@ async def _cron_run_sequence(
                             ) from _seq_exc
                         raise _seq_reported_exc
                 finally:
+                    # Before the release below: the next turn on the key is another's.
+                    _run_mode.end(agent_session_key, _run_mode_now)
                     # Before the reset below: a turn that consumed the
                     # post-compaction flag but never landed, or whose backend
                     # compacted the session, sets the flag so a session that

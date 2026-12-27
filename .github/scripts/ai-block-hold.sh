@@ -53,7 +53,7 @@ SHA="${SHA:-}"
 
 # The check names the same-repository lanes publish (claude-review.yml and
 # codex-review.yml `name:`), and the words both gate steps print on a BLOCK.
-LANES=("Opus 5.5 Review" "GPT 6.1 Review")
+LANES=("Opus 5.5 Review" "GPT 6.2 Review")
 BLOCK_PHRASE="review flagged a blocking issue on"
 
 summary() { printf '%s\n' "$1" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"; }

@@ -25,19 +25,24 @@ from kiro_crew.dashboard.server import _STRICT_INTERNAL_API_PATHS
 from kiro_crew.dashboard.token_auth import token_auth_middleware
 
 HOOK_PATH = "/api/hooks/agent"
+#: Its sibling for a token bound to one chat or Bot, on the same terms.
+SEND_PATH = "/api/hooks/send"
 
 
 class TestAuthSurface:
-    def test_not_strict_internal(self):
+    @pytest.mark.parametrize("path", [HOOK_PATH, SEND_PATH])
+    def test_not_strict_internal(self, path):
         """A strict-internal entry denies non-loopback before the bearer check."""
-        assert HOOK_PATH not in _STRICT_INTERNAL_API_PATHS
+        assert path not in _STRICT_INTERNAL_API_PATHS
 
-    def test_on_middleware_bypass(self):
-        assert token_auth._BYPASS_EXACT_METHODS.get(HOOK_PATH) == frozenset({"POST"})
+    @pytest.mark.parametrize("path", [HOOK_PATH, SEND_PATH])
+    def test_on_middleware_bypass(self, path):
+        assert token_auth._BYPASS_EXACT_METHODS.get(path) == frozenset({"POST"})
 
-    def test_not_on_the_path_only_bypass(self):
+    @pytest.mark.parametrize("path", [HOOK_PATH, SEND_PATH])
+    def test_not_on_the_path_only_bypass(self, path):
         """A path-only entry would also open PUT/DELETE on the same path."""
-        assert HOOK_PATH not in token_auth._BYPASS_EXACT
+        assert path not in token_auth._BYPASS_EXACT
 
     def test_teams_precedent_still_holds(self):
         """The bypass entry is justified by matching an existing self-auth webhook.
@@ -56,7 +61,12 @@ class TestAuthSurface:
 
     def test_bypass_does_not_cover_the_dashboard_api(self):
         """The management endpoints stay dashboard-authed."""
-        for path in ("/api/webhooks", "/api/webhooks/tokens", "/api/webhooks/test"):
+        for path in (
+            "/api/webhooks",
+            "/api/webhooks/tokens",
+            "/api/webhooks/test",
+            "/api/webhook-connections",
+        ):
             assert path not in token_auth._BYPASS_EXACT
             assert path not in token_auth._BYPASS_EXACT_METHODS
 
@@ -85,17 +95,19 @@ class TestBypassIsMethodScoped:
         return req
 
     @pytest.mark.asyncio
-    async def test_post_reaches_the_handler(self):
+    @pytest.mark.parametrize("path", [HOOK_PATH, SEND_PATH])
+    async def test_post_reaches_the_handler(self, path):
         """The webhook's own token check must be allowed to run."""
-        resp = await token_auth_middleware()(self._request("POST"), self._handler)
+        resp = await token_auth_middleware()(self._request("POST", path), self._handler)
         assert resp.status == 200
         assert resp.text == "reached"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", [HOOK_PATH, SEND_PATH])
     @pytest.mark.parametrize("method", ["PUT", "DELETE", "GET", "PATCH"])
-    async def test_other_methods_are_denied(self, method: str):
+    async def test_other_methods_are_denied(self, method: str, path: str):
         """PUT/DELETE match api_hook_detail via {hook_id}; they need a token."""
-        resp = await token_auth_middleware()(self._request(method), self._handler)
+        resp = await token_auth_middleware()(self._request(method, path), self._handler)
         assert resp.status != 200
         assert resp.text != "reached"
 
