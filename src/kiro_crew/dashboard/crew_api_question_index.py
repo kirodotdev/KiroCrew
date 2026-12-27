@@ -23,9 +23,10 @@ dashboard: when the machine owner was last sent the whole pending list in one an
 
 Everything here runs on the event loop; only the write of a line goes to a thread. At
 most ``QUEUE_MAX`` question lines wait on the instance stream's chain at once
-(:func:`_queue`), and each keeps its question and that chat's slot, never a copy of a
-row. Past that a line is dropped, never the question: one line marks the owner's stream
-lost, so its readers are told ``410 resync_required`` and read the list again.
+(``crew_api_chat_list_events.Lines``), and each keeps its question and that chat's slot,
+never a copy of a row. Past that a line is dropped, never the question: one line marks
+the owner's stream lost, so its readers are told ``410 resync_required`` and read the
+list again.
 The calls the waits make never raise: a question never fails for its record.
 """
 
@@ -154,6 +155,8 @@ class QuestionIndex:
     """The questions of one gateway, oldest first."""
 
     def __init__(self) -> None:
+        from kiro_crew.dashboard.crew_api_chat_list_events import Lines
+
         self._questions: dict[str, Question] = {}
         #: The waiting question of each card's ``ask_id`` and each elicitation's future.
         self._waiting: dict[Any, Question] = {}
@@ -161,10 +164,8 @@ class QuestionIndex:
         self._ended: deque[str] = deque()
         #: The questions that waited when shutdown stopped the event writes and ended since.
         self.unwritten: list[Question] = []
-        #: The question lines waiting on the instance stream's chain, and how many were
-        #: dropped since that number was last zero. :func:`_queue` alone sets them.
-        self.queued = 0
-        self.dropped = 0
+        #: The question lines waiting on the instance stream's chain.
+        self.lines = Lines("question event", _mark_lost)
         #: When the machine owner was last sent the whole pending list in one answer, on
         #: :data:`monotonic`. :func:`note_owner_read` alone sets it.
         self.owner_read_at: float | None = None
@@ -463,32 +464,6 @@ async def owner_read_covers(state: Any, slot_key: str, questions: list[dict[str,
 # -------------------------------------------------------------------- the events
 
 
-def _queue(state: Any, index: QuestionIndex, write: Callable[[], Any]) -> None:
-    """Queue one question line on the instance stream's chain, or drop it when
-    ``QUEUE_MAX`` of them wait. Lines are dropped until the queue is empty. The one that
-    marks the stream lost comes after every waiting line, so after the last drop too."""
-    from kiro_crew.dashboard import crew_api_chat_list_events as list_events
-
-    if index.dropped or index.queued >= list_events.QUEUE_MAX:
-        if not index.dropped:
-            logger.warning("Crew API question event queue overflow: events are dropped")
-            list_events._chain(state, _mark_lost)
-        index.dropped += 1
-        return
-    task = list_events._chain(state, write, on_loop=True)
-    if task is None:
-        return
-    index.queued += 1
-
-    def done(_task: asyncio.Task[None]) -> None:
-        index.queued -= 1
-        if index.queued == 0 and index.dropped:
-            logger.warning("Crew API question events dropped: %d", index.dropped)
-            index.dropped = 0
-
-    task.add_done_callback(done)
-
-
 def _mark_lost() -> None:
     """Tell the owner's readers to read the list again. Blocks."""
     from kiro_crew.dashboard import crew_api_instance_events as instance_events
@@ -504,7 +479,7 @@ def _announce_start(state: Any, question: Question) -> None:
     if state in list_events._SERVED:
         # The slot tells a hidden chat from one that closed before the line is reached.
         write = functools.partial(_write_requested, state, question, question.slot)
-        _queue(state, gateway_question_index(state), write)
+        gateway_question_index(state).lines.put(state, write, on_loop=True)
     else:
         question.told = False
     crew_api_chat_events.question_event(
@@ -559,7 +534,7 @@ def _announce_end(state: Any, index: QuestionIndex, question: Question) -> None:
             ending["ended_reason"] = question.ended_reason
         if state in list_events._SERVED:
             write = functools.partial(_write_resolved, state, question, question.slot, ending)
-            _queue(state, index, write)
+            index.lines.put(state, write, on_loop=True)
         elif question.told is not False:
             # Its start may still be queued to be written.
             index.unwritten.append(question)
