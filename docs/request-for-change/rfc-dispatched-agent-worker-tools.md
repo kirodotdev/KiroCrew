@@ -6,7 +6,7 @@ created: 2026-12-23
 last-audited: 2026-12-27
 audited-at: e5d517bf50
 doc-pr: 58001
-implementation-prs: []
+implementation-prs: [60943]
 tracking-issues: [54823]
 supersedes: []
 superseded-by: []
@@ -21,7 +21,7 @@ answers are recorded as decided in §10. It answers
 [#54823](https://github.com/kirodotdev/KiroCrew/issues/54823). Code read at
 `c92187c3d8`.
 
-Phase 1 is built in its implementation PR, against main `e5d517bf50`:
+Phase 1 is built in [#60943](https://github.com/kirodotdev/KiroCrew/pull/60943), against main `e5d517bf50`:
 `work_ledger.mount_worker_tools` (off), the selection in `worker_tools.py`, the
 mount in `acp/worker_tools_mount.py`, the `include` narrowing, the second-line
 refusal (`worker_tools_only` from every conductor route) and the `[WORK ITEM]`
