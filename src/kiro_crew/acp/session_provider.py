@@ -548,7 +548,6 @@ class AcpSessionProvider(LLMProvider):
     _rewatch_agent_turns = _sp_agent_turns._rewatch_agent_turns
     agent_turn_pending = _sp_agent_turns.agent_turn_pending
     stream_unsolicited = _sp_agent_turns.stream_unsolicited
-
     sandbox_level: Any = property(lambda self: self._runtime.sandbox_level)  # see AcpRuntime's
 
     @property
