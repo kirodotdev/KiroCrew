@@ -1975,7 +1975,10 @@ and the pod CLI's own drop-in, a drop-in folder only once empty, so the owner's 
 stay), then `~/kirocrew-host-pods`; it refuses a symlink or any other non-folder there and answers `clean_failed` (not
 cleaned) when any removal fails. When every pod stopped and no clean succeeded (none asked, or
 one that failed or gave no answer), it removes the folder's claim file (`RELEASE_SCRIPT`), so
-the next attachment can claim the folder. Then it ends the shared connection and marks the record
+the next attachment can claim the folder. A clean whose answer was given up may still run
+there, so the script reads the claim file again right before it takes the folder and answers
+`clean_refused` when the folder is not this attachment's any more. Then it ends the shared
+connection and marks the record
 removed. A pod it could not stop is named in `pods_left`, and `left_behind` gives the
 command that stops it there: the host job's own `down` from the newest
 `~/kirocrew-host-pods/job-*` folder that holds the job (`hosts_attach.recover_down`; a host the
