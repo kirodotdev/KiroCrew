@@ -156,7 +156,7 @@ def _reaper_remediation(profile: str, region: str) -> str:
     The script is named by ABSOLUTE path, resolved from the PACKAGED skill
     (``deploy._SKILLS_DIR``), not the data-home copy under ``skills_dir()``:
     agents can write there, and the owner runs this command outside the
-    sandbox with their AWS profile (#59775). The packaged copy is the one
+    sandbox with their AWS profile. The packaged copy is the one
     gateway start refreshes that copy from, so its files are the same.
     ``install-reaper.sh`` is not on anyone's PATH, so a
     bare name is not a command the user can run, and the path is not a constant

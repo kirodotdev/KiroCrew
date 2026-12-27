@@ -92,7 +92,7 @@ def result_path(session_id: str, agent_id: str) -> Path:
 
     Reads (the dashboard's result and stream routes) and the cleanup unlink go
     through here, so it must not make the session folder: a read named by the
-    caller would otherwise leave a folder under ``sessions/`` (#59557). The two
+    caller would otherwise leave a folder under ``sessions/``. The two
     writers below create the folder themselves.
     """
     d = config_dir() / _SESSIONS_DIR / _validate_id(session_id, "session_id")

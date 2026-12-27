@@ -1107,7 +1107,7 @@ class TestAConfiguredHttpsPort:
 
 
 class TestFunnelIsReported:
-    """#59727: a mount also on Funnel is reported as public, and nothing else changes."""
+    """A mount also on Funnel is reported as public, and nothing else changes."""
 
     _HOST = "desk.tail1a2b3c.ts.net"
 

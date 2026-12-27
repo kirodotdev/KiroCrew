@@ -113,7 +113,7 @@ def test_dot_id_is_rejected_so_cleanup_cannot_remove_every_workspace(fake_config
     assert (fake_config_dir / "sessions" / "s1").exists()
 
 
-# #59557: a read names its folder from the request, so it must create nothing.
+# A read names its folder from the request, so it must create nothing.
 @pytest.mark.parametrize("sid", ["s-read", "telegram_-100777.jsonl", "telegram_-100777.jsonl.lock"])
 def test_reads_create_no_session_folder(fake_config_dir, sid):
     from kiro_crew.session_workspace import read_result, result_path

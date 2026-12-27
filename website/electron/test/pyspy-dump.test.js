@@ -183,7 +183,7 @@ test("backstop is cleared when py-spy answers normally (no late timeout)", async
   assert.strictEqual(cleared, true);
 });
 
-test("resolvePySpy never probes a home folder (#59499: agent-writable, run unsandboxed)", () => {
+test("resolvePySpy never probes a home folder (agent-writable, run unsandboxed)", () => {
   assert.deepStrictEqual(PYSPY_CANDIDATES, ["/opt/homebrew/bin/py-spy", "/usr/local/bin/py-spy"]);
   for (const folder of [".cargo", ".local"]) {
     const planted = path.join(os.homedir(), folder, "bin", "py-spy");

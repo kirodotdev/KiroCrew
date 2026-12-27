@@ -605,7 +605,7 @@ def test_pending_confirm_readds_entry_when_deploy_raises(monkeypatch, tmp_path):
 
 
 def test_remediation_names_the_packaged_skill_not_the_data_home_copy(monkeypatch, tmp_path):
-    """#59775: the owner runs these outside the sandbox; the data-home copy is agent-writable."""
+    """The owner runs these outside the sandbox; the data-home copy is agent-writable."""
     import kiro_crew.deploy as deploy_pkg
     import kiro_crew.skills as skills_mod
 

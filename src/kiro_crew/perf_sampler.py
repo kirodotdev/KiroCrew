@@ -372,7 +372,7 @@ def pyspy_candidates() -> tuple[Path, ...]:
         return ()
     # No home-folder entries (``~/.cargo/bin``, ``~/.local/bin``): the owner runs
     # what this returns outside the sandbox (``kirocrew perf``, the desktop's
-    # wedge dump), and an agent can write under the home (#59499). A py-spy
+    # wedge dump), and an agent can write under the home. A py-spy
     # there is still found when its folder is on PATH.
     return (
         Path("/opt/homebrew/bin/py-spy"),

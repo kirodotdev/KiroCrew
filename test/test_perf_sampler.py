@@ -329,12 +329,12 @@ class TestPySpy:
         # one surface finds py-spy and the other reports it missing. Compared with
         # as_posix() so the assertion does not depend on the host separator.
         names = [p.as_posix() for p in perf_sampler.pyspy_candidates()]
-        # #59499: no home folder; an agent can write there and this runs unsandboxed.
+        # No home folder: an agent can write there and this runs unsandboxed.
         assert names == ["/opt/homebrew/bin/py-spy", "/usr/local/bin/py-spy"]
 
     @pytest.mark.skipif(os.name == "nt", reason="POSIX candidate probe and execute bits")
     def test_a_py_spy_in_a_home_folder_is_not_picked(self, monkeypatch, tmp_path):
-        """#59499: ``~/.cargo/bin`` and ``~/.local/bin`` are agent-writable."""
+        """``~/.cargo/bin`` and ``~/.local/bin`` are agent-writable."""
         monkeypatch.setattr(perf_sampler.platform_compat, "IS_WINDOWS", False)
         monkeypatch.setenv("HOME", str(tmp_path))
         for folder in (".cargo", ".local"):

@@ -252,7 +252,7 @@ class TestTheTailnetUrlCarriesTheConfiguredPort:
 
 
 class TestAFunnelMountIsWarnedAbout:
-    """#59727: the link is printed exactly as before, plus one warning on Funnel."""
+    """The link is printed exactly as before, plus one warning on Funnel."""
 
     def _run(self, home, monkeypatch, capsys, *, funnel: bool | None):
         from kiro_crew import cli_server
