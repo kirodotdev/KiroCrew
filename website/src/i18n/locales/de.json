@@ -10655,6 +10655,8 @@
         "crew_turn_no_permit": "Der Durchlauf dieses Teams ist nie gestartet: Er hat auf einen freien Hintergrund-Durchlauf-Slot gewartet und aufgegeben. Es wurde nichts ausgeführt und nichts zurückgesetzt. Das Team erhält bei seinem nächsten Signal oder Leerlaufzyklus einen weiteren Durchlauf; erhöhe `dashboard.max_background_turns`, wenn sich die Flotte am Limit staut.",
         "turn_interrupted_restart": "Dieser Durchlauf wurde beim Neustart der App unterbrochen. Sieh dir die Teilausgabe oben an und setze dann fort.",
         "turn_interrupted_close": "Dieser Durchlauf wurde beim Schließen seines Chats unterbrochen. Sieh dir die Teilausgabe oben an und setze dann fort.",
+        "turn_interrupted_restart_recovered": "Dieser Durchlauf wurde beim Neustart der App unterbrochen.",
+        "turn_interrupted_close_recovered": "Dieser Durchlauf wurde beim Schließen seines Chats unterbrochen.",
         "capability_tool_limits_unsupported": "{{setting}} kann die Tool-Beschränkungen dieses Bot nicht anwenden. Wähle in den Einstellungen dieses Bot einen anderen Agent-Harness und sende deine Nachricht dann erneut.",
         "capability_tool_limits_unsupported_named": "{{setting}} kann die Tool-Beschränkungen dieses Bot nicht anwenden. Wähle in den Einstellungen dieses Bot {{harnesses}} und sende deine Nachricht dann erneut.",
         "capability_tool_limits_unsupported_picked": "{{setting}} kann die Tool-Beschränkungen dieses Bot nicht anwenden. Wähle einen anderen Agent-Harness und starte dann einen neuen Chat.",

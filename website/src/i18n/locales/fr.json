@@ -10891,6 +10891,8 @@
         "crew_turn_no_permit": "Le tour de cette équipe n'a jamais démarré : il a attendu un créneau de tour en arrière-plan et a abandonné. Rien n'a été exécuté ni annulé. L'équipe obtient un autre tour à son prochain signal ou cycle d'inactivité ; augmente `dashboard.max_background_turns` si la flotte s'accumule à la limite.",
         "turn_interrupted_restart": "Ce tour a été interrompu au redémarrage de l'application. Vérifie la sortie partielle ci-dessus, puis reprends pour continuer.",
         "turn_interrupted_close": "Ce tour a été interrompu à la fermeture de son chat. Vérifie la sortie partielle ci-dessus, puis reprends pour continuer.",
+        "turn_interrupted_restart_recovered": "Ce tour a été interrompu au redémarrage de l'application.",
+        "turn_interrupted_close_recovered": "Ce tour a été interrompu à la fermeture de son chat.",
         "capability_tool_limits_unsupported": "{{setting}} ne peut pas appliquer les limites d’outils de ce Bot. Dans les réglages de ce Bot, choisis un autre harness de l’agent, puis renvoie ton message.",
         "capability_tool_limits_unsupported_named": "{{setting}} ne peut pas appliquer les limites d’outils de ce Bot. Dans les réglages de ce Bot, choisis {{harnesses}}, puis renvoie ton message.",
         "capability_tool_limits_unsupported_picked": "{{setting}} ne peut pas appliquer les limites d’outils de ce Bot. Choisis un autre harness de l’agent, puis démarre un nouveau chat.",
