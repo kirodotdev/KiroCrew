@@ -23,6 +23,7 @@ from typing import Any
 
 import pytest
 from host_pod_git_helpers import git as _git
+from path_identity import lists_worktree
 from test_cloud_host_pod_job import _job_worktree
 
 from kiro_crew.cloud import host_pod_job as job_mod
@@ -134,9 +135,9 @@ def test_a_down_forgets_a_locked_registration_and_leaves_a_folder_not_its_own(
     git = shutil.which("git") or "git"
     for each in ("killed", "foreign"):
         job_stop._forget_worktree(job_mod, git, str(repo), str(trees[each]), time.monotonic() + 60)
-    listed = _git(repo, "worktree", "list", "--porcelain").splitlines()
-    assert f"worktree {trees['killed']}" not in listed
-    assert {f"worktree {trees['other']}", f"worktree {trees['foreign']}"} <= set(listed)
+    listed = _git(repo, "worktree", "list", "--porcelain")
+    assert not lists_worktree(listed, trees["killed"])
+    assert lists_worktree(listed, trees["other"]) and lists_worktree(listed, trees["foreign"])
     assert trees["foreign"].is_dir() and (trees["other"] / "a.txt").is_file()
 
 
