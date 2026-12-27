@@ -1,6 +1,6 @@
 ---
 name: goal-conductor
-description: Own a goal too large for one session ('clear the flaky-test backlog', 'push N PRs green') end to end via the work ledger — decompose into items, one session per item, read worker status as data, verify claims with the acceptance evaluator, decide each round until done. Use when handed such a goal.
+description: "Use when handed a goal too large for one session (clear a flaky-test backlog, push N PRs green): own it end to end via the work ledger: decompose, a session per item, verify acceptance, until done."
 ---
 
 # Goal Conductor

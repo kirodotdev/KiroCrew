@@ -13,8 +13,8 @@ is captured on any host; the floor, the re-check and the service's reasons run a
 ship.
 
 * ``ComputerUseBackend.live_frame`` answers ``unsupported``, so every backend that does
-  not stream refuses by inheritance: the fake, ``UnsupportedBackend``, the native Linux
-  driver and the upstream driver.
+  not stream refuses by inheritance: the fake, ``UnsupportedBackend`` and the native
+  Linux driver.
 * ``ComputerUseService.live_frame`` holds a frame for the screenshot floor on its own
   walk, the screenshot channel, the desktop session and the target policy on the title
   that walk read; it never writes the index, spools or relays, and never raises.
@@ -51,7 +51,6 @@ from kiro_crew.computer_use import (
     windows_ffi,
 )
 from kiro_crew.computer_use.backend import ComputerUseBackend, UnsupportedBackend
-from kiro_crew.computer_use.driver_runtime.backend import CuaBackend
 from kiro_crew.computer_use.index import SnapshotIndex
 from kiro_crew.computer_use.macos_driver import MacOSBackend
 from kiro_crew.computer_use.service import ComputerUseService
@@ -87,6 +86,13 @@ _REQ = ls.rung_request(SnapshotRequest(max_nodes=321, max_depth=17), ls.LIVE_RUN
 def live_capture_fixture() -> ModuleType:
     """The module under test, imported here so a tree without it fails one test only."""
     return importlib.import_module("kiro_crew.computer_use.live_capture_macos")
+
+
+@pytest.fixture(autouse=True)
+def _the_title_of_the_window_passes(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """These cases are about the capture; ``test_computer_use_other_space_macos.py`` has the title."""
+    elsewhere = capture_macos.other_space_macos
+    _floor_monkeypatch.setattr(elsewhere, "target_may_be_driven", lambda *_: True)
 
 
 @pytest.fixture(autouse=True)
@@ -1125,7 +1131,7 @@ def _streaming_service(
 
 
 class TestTheSeam:
-    @pytest.mark.parametrize("cls", [UnsupportedBackend, FakeComputerUseBackend, CuaBackend])
+    @pytest.mark.parametrize("cls", [UnsupportedBackend, FakeComputerUseBackend])
     def test_a_backend_that_does_not_stream_inherits_the_refusal(self, cls) -> None:
         assert cls.live_frame is ComputerUseBackend.live_frame
 

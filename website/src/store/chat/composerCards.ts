@@ -157,7 +157,7 @@ export const composerCardReducers = {
    *  `native` marks the mid-turn kiro-cli card whose answer must STEER into the
    *  turn still waiting on it (see PendingQuestionCard's callers); it rides the
    *  frame and the /pending row so a reload keeps the routing with the card. */
-  setQuestionCard(state: ChatState, action: PayloadAction<{ slot: string; ask_id?: string; card_id?: string; native?: boolean; questions: ChatState['pendingQuestions'][string]['questions'] }>) {
+  setQuestionCard(state: ChatState, action: PayloadAction<{ slot: string; ask_id?: string; card_id?: string; native?: boolean; questions: ChatState['pendingQuestions'][string]['questions']; brief?: ChatState['pendingQuestions'][string]['brief'] }>) {
     // Defensive init: existing test fixtures build partial preloaded state
     // without this key.
     if (!state.pendingQuestions) state.pendingQuestions = {}
@@ -202,6 +202,8 @@ export const composerCardReducers = {
       slot: action.payload.slot,
       ask_id: action.payload.ask_id,
       questions: action.payload.questions,
+      // The asker's decision brief rides with the card it explains.
+      ...(action.payload.brief ? { brief: action.payload.brief } : {}),
       // The server's identity for a stateless card. It names the record the
       // dismiss route retires, so a dismissal that lands after a newer card
       // replaced this one is refused instead of clearing the new card's

@@ -1,26 +1,29 @@
-"""A hook file that links out of the sealed hooks folder, or has a second hard link.
+"""Hook links are sealed, and unsealable Linux hard links refuse a spawn.
 
 The folder's read-only seal covers its names, not what a link there points to, and
 kiro-cli follows the link when it loads a hook, so the file a link reaches outside the
-folder is sealed read-only too. A dangling link and a second hard link are logged: the
-first has nothing to seal, the second's other name cannot be found. No session is
-refused.
+folder is sealed read-only too. A dangling link is logged because it has nothing to
+seal. On Linux a second hard link the sandboxed user could write refuses the spawn;
+macOS logs the name.
 """
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
 import socket
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import cast
 
 import pytest
 
 from kiro_crew import (
     agent,
+    flock_compat,
     sandbox,
     sandbox_seals,
     sandbox_seatbelt,
@@ -338,7 +341,7 @@ def test_a_system_link_the_agent_cannot_replace_is_not_guarded(hooks: Path) -> N
 
 
 @_POSIX_ONLY
-def test_a_hard_linked_file_an_inside_hook_link_reaches_warns(
+def test_a_hard_linked_file_an_inside_hook_link_reaches_warns_in_the_scan(
     hooks: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     real = hooks / "real.txt"  # not a name the scan reads itself
@@ -536,16 +539,17 @@ def test_a_hook_link_chain_too_long_to_follow_warns_and_every_plan_builds(
 
 
 @_POSIX_ONLY
-def test_a_hook_link_chain_past_the_kernels_hop_limit_seals_nothing(
+def test_a_41_link_hook_chain_to_a_hard_linked_file_warns_and_does_not_refuse(
     hooks: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Past 40 links the kernel stops; a seal on the chain would refuse every spawn."""
+    """The kernel cannot reach the hard-linked end, so the spawn is not refused."""
     chain = hooks.parents[2] / "chain"
     chain.mkdir()
     end = hooks.parents[2] / "dotfiles" / "gate.json"
     end.parent.mkdir()
     end.write_text("{}", encoding="utf-8")
-    links = 50
+    os.link(end, hooks.parents[2] / "second-gate.json")
+    links = 40  # The hook link itself is the forty-first link the kernel follows.
     for hop in range(links):
         (chain / str(hop)).symlink_to(chain / str(hop + 1) if hop + 1 < links else end)
     (hooks / "gate.json").symlink_to(chain / "0")
@@ -576,37 +580,348 @@ def test_a_hook_link_chain_past_the_hop_limit_does_not_seal_a_missing_target(
     assert str(target.parent) not in plan.readonly
 
 
-@_POSIX_ONLY
+@pytest.mark.skipif(sys.platform != "linux", reason="hard-link refusal is Linux-only")
 @pytest.mark.parametrize("name", ["gate.json", "gate.sh"])
-def test_a_hard_linked_hook_file_warns_and_the_spawn_goes_ahead(
-    hooks: Path, name: str, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_a_hard_linked_hook_file_refuses_the_spawn(hooks: Path, name: str) -> None:
     hook = hooks / name
     hook.write_text("{}", encoding="utf-8")
     os.link(hook, hooks.parents[2] / f"second-{name}")
-    with caplog.at_level(logging.WARNING):
-        assert _linked(hooks) == []
+
+    with pytest.raises(sandbox.SandboxCeilingUnsealable) as raised:
+        _namespace_plan()
+
+    message = str(raised.value)
+    assert str(hook) in message
+    assert "copy it to a new name and move that over it" in message
+    assert message.endswith("Refusing the spawn.")
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="hard-link refusal is Linux-only")
+def test_an_immutable_hard_linked_hook_file_is_allowed(
+    hooks: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hook = hooks / "gate.json"
+    hook.write_text("{}", encoding="utf-8")
+    os.link(hook, hooks.parents[2] / "second-gate.json")
+
+    def immutable_flags(
+        _fd: int, _request: int, flags: bytearray, _mutate_flag: bool = True
+    ) -> int:
+        flags[:] = (0x00000010).to_bytes(4, byteorder=sys.byteorder)
+        return 0
+
+    monkeypatch.setattr(flock_compat, "ioctl", immutable_flags)
+
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
+        _namespace_plan()
+
     assert any(
-        "another hard link" in r.getMessage() and str(hook) in r.getMessage()
-        for r in caplog.records
+        "another hard link" in record.getMessage() and str(hook) in record.getMessage()
+        for record in caplog.records
     )
-    sandbox._materialize_kiro_hooks_dirs()
 
 
-@_POSIX_ONLY
-def test_a_hard_linked_file_a_hook_links_to_warns_and_is_still_sealed(
-    hooks: Path, caplog: pytest.LogCaptureFixture
+@pytest.mark.skipif(sys.platform != "linux", reason="hard-link refusal is Linux-only")
+def test_a_hard_linked_hook_file_whose_flags_cannot_be_read_refuses(
+    hooks: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hook = hooks / "gate.json"
+    hook.write_text("{}", encoding="utf-8")
+    os.link(hook, hooks.parents[2] / "second-gate.json")
+
+    def unreadable_flags(
+        _fd: int, _request: int, _flags: bytearray, _mutate_flag: bool = True
+    ) -> int:
+        raise OSError(errno.ENOTTY, "inode flags unavailable")
+
+    monkeypatch.setattr(flock_compat, "ioctl", unreadable_flags)
+
+    with pytest.raises(sandbox.SandboxCeilingUnsealable) as raised:
+        _namespace_plan()
+
+    assert str(hook) in str(raised.value)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="hard-link refusal is Linux-only")
+def test_a_hook_link_to_a_hard_linked_hook_in_the_same_folder_names_the_target(
+    hooks: Path,
+) -> None:
+    target = hooks / "gate.sh"
+    target.write_text("#!/bin/sh\n", encoding="utf-8")
+    os.link(target, hooks.parents[2] / "gate-backup.sh")
+    (hooks / "active.sh").symlink_to(target)
+
+    with pytest.raises(sandbox.SandboxCeilingUnsealable) as raised:
+        _namespace_plan()
+
+    message = str(raised.value)
+    assert str(target) in message
+    assert "copy it to a new name and move that over it" in message
+    assert "Replace the hook link" not in message
+
+
+def _out_of_descriptors(name: str) -> OSError:
+    return OSError(errno.EMFILE, os.strerror(errno.EMFILE), name)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="hard-link refusal is Linux-only")
+def test_a_hook_link_check_that_runs_out_of_descriptors_refuses_the_spawn(
+    hooks: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     target = hooks.parents[2] / "dotfiles" / "gate.json"
     target.parent.mkdir()
     target.write_text("{}", encoding="utf-8")
     os.link(target, hooks.parents[2] / "second-gate.json")
+    link = hooks / "gate.json"
+    link.symlink_to(target)
+    real_open = os.open
+
+    def open_without_descriptors(path, flags, *args, **kwargs):  # type: ignore[no-untyped-def]
+        if os.fspath(path) == str(link) and flags & getattr(os, "O_PATH", 0):
+            raise _out_of_descriptors(os.fspath(path))
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", open_without_descriptors)
+
+    with pytest.raises(sandbox.SandboxCeilingUnsealable) as raised:
+        _namespace_plan()
+
+    message = str(raised.value)
+    assert str(link) in message
+    assert "could not be checked for another hard link" in message
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="hard-link refusal is Linux-only")
+def test_a_hooks_folder_that_cannot_be_listed_for_lack_of_descriptors_refuses_the_spawn(
+    hooks: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (hooks / "gate.json").write_text("{}", encoding="utf-8")
+    real_scandir = os.scandir
+    folder = os.path.realpath(hooks)
+
+    def scandir_without_descriptors(path=".", *args, **kwargs):  # type: ignore[no-untyped-def]
+        if not isinstance(path, int) and os.fspath(path) == folder:
+            raise _out_of_descriptors(folder)
+        return real_scandir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "scandir", scandir_without_descriptors)
+
+    with pytest.raises(sandbox.SandboxCeilingUnsealable) as raised:
+        _namespace_plan()
+
+    assert folder in str(raised.value)
+    assert "could not be checked for another hard link" in str(raised.value)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="hard-link refusal is Linux-only")
+def test_a_refusing_scan_of_a_folder_it_cannot_list_for_lack_of_descriptors_refuses(
+    hooks: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_scandir = os.scandir
+    folder = os.path.realpath(hooks)
+
+    def scandir_without_descriptors(path=".", *args, **kwargs):  # type: ignore[no-untyped-def]
+        if not isinstance(path, int) and os.fspath(path) == folder:
+            raise _out_of_descriptors(folder)
+        return real_scandir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "scandir", scandir_without_descriptors)
+
+    with pytest.raises(sandbox.SandboxCeilingUnsealable) as raised:
+        sandbox._linked_kiro_hook_files(
+            [str(hooks)],
+            sandbox._resolution_entries,
+            lambda link: sandbox._caller_can_rename(link, os.getuid()),
+            refuse_hard_links=True,
+        )
+
+    assert folder in str(raised.value)
+    assert _scan(hooks) == ([], [], [])
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="hard-link refusal is Linux-only")
+def test_a_hook_name_that_cannot_be_read_for_lack_of_descriptors_refuses_the_spawn(
+    hooks: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = hooks.parents[2] / "dotfiles" / "gate.json"
+    target.parent.mkdir()
+    target.write_text("{}", encoding="utf-8")
+    link = hooks / "gate.json"
+    link.symlink_to(target)
+    real_readlink = os.readlink
+
+    def readlink_without_descriptors(path, *args, **kwargs):  # type: ignore[no-untyped-def]
+        if os.fspath(path) == str(link):
+            raise _out_of_descriptors(os.fspath(path))
+        return real_readlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "readlink", readlink_without_descriptors)
+
+    with pytest.raises(sandbox.SandboxCeilingUnsealable) as raised:
+        _namespace_plan()
+
+    assert str(link) in str(raised.value)
+    assert "could not be checked for another hard link" in str(raised.value)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="hard-link refusal is Linux-only")
+def test_a_hard_linked_file_a_hook_links_to_refuses_the_spawn(hooks: Path) -> None:
+    target = hooks.parents[2] / "dotfiles" / "gate.json"
+    target.parent.mkdir()
+    target.write_text("{}", encoding="utf-8")
+    os.link(target, hooks.parents[2] / "second-gate.json")
     (hooks / "gate.json").symlink_to(target)
-    with caplog.at_level(logging.WARNING):
-        assert str(target) in _linked(hooks)
+
+    with pytest.raises(sandbox.SandboxCeilingUnsealable) as raised:
+        _namespace_plan()
+
+    message = str(raised.value)
+    assert str(hooks / "gate.json") in message
+    assert str(target) in message
+    assert "Replace the hook link" in message
+    assert message.endswith("Refusing the spawn.")
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="hard-link refusal is Linux-only")
+def test_a_hard_linked_file_nobody_can_read_a_hook_links_to_refuses_the_spawn(
+    hooks: Path,
+) -> None:
+    """A file the agent owns but cannot read is still one it can make writable."""
+    target = hooks.parents[2] / "dotfiles" / "gate.json"
+    target.parent.mkdir()
+    target.write_text("{}", encoding="utf-8")
+    os.link(target, hooks.parents[2] / "second-gate.json")
+    target.chmod(0o222)
+    (hooks / "gate.json").symlink_to(target)
+
+    with pytest.raises(sandbox.SandboxCeilingUnsealable) as raised:
+        _namespace_plan()
+
+    assert str(target) in str(raised.value)
+
+
+def _another_users_hard_linked_target(
+    hooks: Path, mode: int, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    # A hook link to a two-name file another user owns, as a root-owned system program
+    # with two links is: the owner check reads a uid that is not this file's.
+    target = hooks.parents[2] / "system" / "perl"
+    target.parent.mkdir()
+    target.write_text("#!/bin/sh\n", encoding="utf-8")
+    target.chmod(mode)
+    os.link(target, hooks.parents[2] / "system" / "perl5")
+    (hooks / "perl").symlink_to(target)
+    monkeypatch.setattr(sandbox_seals.platform_compat, "effective_uid", lambda: os.geteuid() + 1)
+    return target
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="hard-link refusal is Linux-only")
+def test_a_hard_linked_0775_file_an_unmatched_group_owns_is_allowed(
+    hooks: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = _another_users_hard_linked_target(hooks, 0o775, monkeypatch)
+    monkeypatch.setattr(os, "access", lambda *_args, **_kwargs: False)
+
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
+        _namespace_plan()
+
     assert any(
-        "another hard link" in r.getMessage() and str(target) in r.getMessage()
-        for r in caplog.records
+        "another hard link" in record.getMessage() and str(target) in record.getMessage()
+        for record in caplog.records
+    )
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="hard-link refusal is Linux-only")
+def test_a_hard_linked_file_no_name_can_write_is_allowed(
+    hooks: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = _another_users_hard_linked_target(hooks, 0o755, monkeypatch)
+    monkeypatch.setattr(os, "access", lambda *_args, **_kwargs: False)
+
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
+        _namespace_plan()
+
+    assert any(
+        "another hard link" in record.getMessage() and str(target) in record.getMessage()
+        for record in caplog.records
+    )
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="hard-link refusal is Linux-only")
+def test_a_hard_linked_0775_file_in_the_agents_group_refuses(
+    hooks: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = _another_users_hard_linked_target(hooks, 0o775, monkeypatch)
+    monkeypatch.setattr(os, "access", lambda *_args, **_kwargs: True)
+
+    with pytest.raises(sandbox.SandboxCeilingUnsealable) as raised:
+        _namespace_plan()
+
+    assert str(target) in str(raised.value)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="hard-link refusal is Linux-only")
+def test_a_read_only_mount_falls_back_to_group_write_bits(
+    hooks: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = _another_users_hard_linked_target(hooks, 0o775, monkeypatch)
+    monkeypatch.setattr(os, "access", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(os, "fstatvfs", lambda _fd: SimpleNamespace(f_flag=os.ST_RDONLY))
+
+    with pytest.raises(sandbox.SandboxCeilingUnsealable) as raised:
+        _namespace_plan()
+
+    assert str(target) in str(raised.value)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="hard-link refusal is Linux-only")
+def test_a_single_link_hook_keeps_the_same_sealed_targets(hooks: Path) -> None:
+    target = hooks.parents[2] / "dotfiles" / "gate.json"
+    target.parent.mkdir()
+    target.write_text("{}", encoding="utf-8")
+    hook = hooks / "gate.json"
+    hook.symlink_to(target)
+
+    _, host, _ = _plans()
+
+    assert str(target) in host.project_mcp_targets
+    assert os.stat(target).st_nlink == 1
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="hard-link refusal is Linux-only")
+def test_a_hard_linked_agent_spec_still_warns(
+    hooks: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    agents = hooks.parent / "agents"
+    agents.mkdir()
+    spec = agents / "mine.json"
+    spec.write_text("{}", encoding="utf-8")
+    os.link(spec, hooks.parents[2] / "second-mine.json")
+
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
+        _namespace_plan()
+
+    assert any(
+        "another hard link" in record.getMessage() and str(spec) in record.getMessage()
+        for record in caplog.records
+    )
+
+
+@_POSIX_ONLY
+def test_a_hard_linked_hook_file_off_linux_still_warns(
+    hooks: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hook = hooks / "gate.json"
+    hook.write_text("{}", encoding="utf-8")
+    os.link(hook, hooks.parents[2] / "second-gate.json")
+    monkeypatch.setattr(sandbox_seals.platform_compat, "IS_LINUX", False)
+
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
+        _namespace_plan()
+
+    assert any(
+        "another hard link" in record.getMessage() and str(hook) in record.getMessage()
+        for record in caplog.records
     )
 
 
@@ -1401,6 +1716,7 @@ def test_two_links_the_display_cuts_to_one_text_warn_apart(
     # Cut at 40 characters so short test paths share the shown prefix, as two paths past
     # the real 2,000-character cut do (such a path cannot exist on macOS).
     monkeypatch.setattr(terminal_safe, "_TERMINAL_TEXT_MAX", 40)
+    monkeypatch.setattr(sandbox_seals.platform_compat, "IS_LINUX", False)
     deep = hooks.parents[2] / "dotfiles" / ("d" * 60)
     deep.mkdir(parents=True)
     for name in ("a.json", "b.json"):

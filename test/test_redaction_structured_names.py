@@ -25,7 +25,13 @@ from redaction_structured_cases import (
 )
 
 from kiro_crew import security
-from kiro_crew.security.redaction_structured import TAG, TableError, build_table, redact
+from kiro_crew.security.redaction_structured import (
+    TAG,
+    StreamRedactor,
+    TableError,
+    build_table,
+    redact,
+)
 from kiro_crew.security.redaction_structured.table import ROWS, TABLE
 from kiro_crew.testing.synthetic_credentials import (
     ALNUM,
@@ -239,6 +245,82 @@ def test_a_quoted_value_set_on_the_environment_drive_is_masked(drive: str) -> No
         json.dumps({"command": opening}),
     ):
         assert redact(text)[0] == text
+
+
+#: Values set on the drive: closed ones, and ones main reads after a glued ``=`` its own way
+#: (a doubled quote, a lookup, a line break, a scoped variable, an empty string).
+_DRIVE_VALUES = (
+    "'FAKEfake0000TESTtest1111'",
+    '"FAKEfake0000TESTtest1111"',
+    "'ab''cdEFGH12'",
+    '"abc`"defghi"',
+    '"$(Get-Date)Suffix12"',
+    "'FAKEfake0000\nTESTtest1111'",
+    '"$env:OTHER"',
+    "''",
+)
+_DRIVE_KEYS = ("API_KEY", "DB_PASSWORD", "GITHUB_TOKEN")
+_CONTAINERS = {
+    "plain": lambda line: line,
+    "json": lambda line: json.dumps({"command": line, "error": "It's done"}),
+    "json2": lambda line: json.dumps({"name": "shell", "arguments": json.dumps({"command": line})}),
+}
+
+
+def _drive_readings(text: str, cuts: range) -> list[set[str]]:
+    """*text* as each surface masks it: the whole-text calls, then each stream cut once at
+    every point of *cuts*."""
+    out = [
+        {redact(text)[0]},
+        {security.redact_credentials(text)[0]},
+        {security.redact(text, escaped_quotes=True)},
+    ]
+    for stream in (StreamRedactor, security.StreamRedactor):
+        pieces = set()
+        for cut in cuts:
+            s = stream()
+            pieces.add(s.feed(text[:cut]) + s.feed(text[cut:]) + s.flush())
+        out.append(pieces)
+    return out
+
+
+@settings(max_examples=40, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@given(
+    st.lists(
+        st.tuples(
+            st.sampled_from(_DRIVE_VALUES),
+            st.text(" \t", max_size=64),
+            st.text(" \t", max_size=64),
+        ),
+        min_size=1,
+        max_size=3,
+    ),
+    st.sampled_from(sorted(_CONTAINERS)),
+)
+def test_a_value_with_blanks_around_the_drives_equals_is_masked_as_its_glued_twin(
+    sets: list[tuple[str, str, str]], container: str
+) -> None:
+    # A JSON string writes a tab as ``\t``: as written that is no blank.
+    if container != "plain":
+        sets = [(v, a.replace("\t", " "), b.replace("\t", " ")) for v, a, b in sets]
+    assume(any(a or b for _, a, b in sets))
+    wrap = _CONTAINERS[container]
+    keys = _DRIVE_KEYS[: len(sets)]
+    spaced = wrap("; ".join(f"$env:{k}{a}={b}{v}" for k, (v, a, b) in zip(keys, sets)) + "; run")
+    glued = wrap("; ".join(f"$env:{k}={v}" for k, (v, _, _) in zip(keys, sets)) + "; run")
+    readings = _drive_readings(spaced, range(len(spaced) + 1))
+    for k, (_, a, b) in zip(keys, sets):
+        readings = [{r.replace(f"{k}{a}={b}", f"{k}=", 1) for r in group} for group in readings]
+    assert readings == _drive_readings(glued, range(1))
+
+
+def test_the_drives_blanks_are_read_up_to_64_on_each_side_of_the_equals() -> None:
+    value = "FAKEfake0000TESTtest1111"
+    for left, right, masked in ((64, 64, True), (65, 0, False), (0, 65, False)):
+        head = f"$env:API_KEY{' ' * left}={' ' * right}'"
+        text = f"{head}{value}'; run"
+        want = f"{head}{TAG}'; run" if masked else text
+        assert _drive_readings(text, range(0, len(text) + 1, 7)) == [{want}] * 5
 
 
 @pytest.mark.parametrize(

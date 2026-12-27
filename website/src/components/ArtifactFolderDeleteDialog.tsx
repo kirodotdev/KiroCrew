@@ -15,12 +15,15 @@ import { i18nT } from '../i18n/t'
 export default function ArtifactFolderDeleteDialog({
   folder,
   folders,
+  keepContentsOnly = false,
   onConfirm,
   onClose,
 }: {
   /** The folder being deleted, or null when the dialog is closed. */
   folder: ArtifactFolder | null
   folders: readonly ArtifactFolder[]
+  /** Deleting the contents is the Crew owner's, and this tab is not. */
+  keepContentsOnly?: boolean
   /** Called with the chosen mode; the caller runs the DELETE and closes. */
   onConfirm: (deleteContents: boolean) => Promise<void> | void
   onClose: () => void
@@ -49,6 +52,7 @@ export default function ArtifactFolderDeleteDialog({
           : i18nT('components.artifactFolderDeleteDialog.contains_artifacts', { count: stats.artifactCount })}
       </p>
       <div className="flex flex-col gap-2 mt-4">
+        {!keepContentsOnly && (
         <Btn
           danger
           disabled={busy !== null}
@@ -63,6 +67,7 @@ export default function ArtifactFolderDeleteDialog({
             </span>
           </span>
         </Btn>
+        )}
         <Btn
           disabled={busy !== null}
           onClick={() => run(false)}

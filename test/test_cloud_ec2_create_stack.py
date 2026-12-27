@@ -204,7 +204,7 @@ def test_a_cancel_can_end_the_wait_but_never_the_create_call(fake: _FakeAws) -> 
     fake.wait_answer = (-9, "", "")  # the cancel watch killed the wait
     reported: list[str] = []
     with pytest.raises(aws.AWSError):
-        _create(fake, reported, proc_sink=sink, cancelled=lambda: True)
+        _create(fake, reported, proc_sink=sink, cancelled=lambda: bool(fake.deployed))
     assert fake.sinks == {"create-stack": None, "wait": sink}
     assert reported == [fake.stack_id(1)], "the cancel's rollback deletes by this id"
     assert fake.deleted == 0 and fake.deployed == ["subnet-0c"]

@@ -31,6 +31,11 @@ which every call reaches:
   free-text box (:data:`CHOICES_ONLY`), and
   answers ``needs_approval`` with its ``ask_id``; the ``browser`` tool parks on
   that ask and posts the call again with ``approval: <ask_id>`` once it is answered.
+  The same call posted again from the same session while its card is still open and
+  unanswered gets that card's ``ask_id`` back instead of a second card (a retry after
+  a lost reply), concurrent posts included, unless under a minute of that card's
+  window is left: the post then gets a fresh card, and the old one ends as expired
+  once the fresh one is up;
   An ``upload``, or a ``js`` in the current tab, on a person's slot also offers the
   Trust menu's site grant for the page's host (:func:`trust_label`) where the Trust menu would (:func:`_trust_host`):
   it runs the call like Allow and, once the step got past the tab's re-check, stores
@@ -64,11 +69,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 import uuid
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.browser_harness import ops as harness_ops
+from kiro_crew.browser_harness.op_classes import CARD_OPS
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.answering_mode import Answer
@@ -76,17 +83,14 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 #: The ops that ask on every call, and what each can do, for the card.
-OPS: dict[str, str] = {
-    "js": "runs a script that can read and change anything the page shows",
-    "cdp": "can read every site's cookies and control every tab",
-    "http_get": "fetches a URL directly, outside the browser",
-    "upload": "sends files from this computer to the page",
-}
+OPS: dict[str, str] = CARD_OPS
 #: The two choices on the card; only :data:`ALLOW` runs the call.
 ALLOW = "Allow"
 DENY = "Deny"
 #: The ask record's field naming the call it was opened for.
 _CALL_FIELD = "browser_call"
+#: The ask record's field holding the card as opened, so only that card is reused.
+_CARD_FIELD = "browser_card"
 #: The ask record's field holding the files an upload card listed.
 _UPLOAD_FIELD = "browser_upload_groups"
 #: The ask record's field holding the site an ``upload`` card offers to trust.
@@ -449,6 +453,7 @@ def take_approval(
     ):
         return harness_ops.refusal("approval_mismatch", "that card was not for this step")
     ask[_CALL_FIELD] = None
+    ask.pop(_CARD_FIELD, None)
     ask.pop(_UPLOAD_FIELD, None)
     host = ask.pop(_TRUST_FIELD, "")
     picked = _answer(ask)
@@ -526,19 +531,140 @@ async def open_card(
     if arrived_asking_nobody(request):
         # A Bot's job wake when this request arrived (``open_agent_ask`` reads it now).
         return harness_ops.refusal("needs_person", NOBODY_TEXT)
-    ask_id = uuid.uuid4().hex
+    digest = _digest(op, args)
     trust_host = _trust_host(state, session_key, op, args, request, hidden)
+    questions = card_questions(op, args, shown, hidden, trust_host)
+    opening = _opening(state)
+    key = (slot_key, session_key, digest)
+    # A post of this same call is opening its card right now: its record names the
+    # call only once ``open_agent_ask`` returns, so wait for it and reuse that card.
+    while (pending := opening.get(key)) is not None:
+        await asyncio.shield(pending)
+    reused = _unanswered_card(state, slot_key, session_key, digest, questions)
+    if reused and not _expiring(state, reused):
+        return _join(state, reused)
+    opened: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    opening[key] = opened
     try:
-        clients = await state.open_agent_ask(
-            ask_id, slot_key, session_key, card_questions(op, args, shown, hidden, trust_host)
+        answer = await _open_new_card(
+            state, slot_key, session_key, op, digest, questions, groups, trust_host
         )
+        if reused:
+            # The reused card had too little of its window left for the user to
+            # answer it. Once a fresh card is up, end that one as its deadline
+            # would; if none could be put up, keep it rather than leave no card.
+            # An answer the user gave on it while the fresh one was being put up
+            # is theirs for this call, so the fresh card goes instead, unless they
+            # already answered the fresh one too. A card its last waiter withdrew
+            # meanwhile is gone: the fresh card, or its refusal, stands.
+            old = state._agent_asks.get(reused)
+            if not isinstance(old, dict):
+                pass
+            elif answer.get("code") != "needs_approval":
+                answer = _join(state, reused)
+            elif _answer(old) and state.resolve_question(
+                answer["ask_id"], None, reason="withdrawn"
+            ):
+                answer = _join(state, reused)
+            else:
+                state.resolve_question(reused, None, reason="expired")
+        return answer
+    finally:
+        opening.pop(key, None)
+        opened.set_result(None)
+
+
+#: The dashboard state's attribute holding the cards being opened right now, by
+#: slot, session and call digest. Kept on the state, beside its asks, so it lives
+#: and dies with them.
+_OPENING_ATTR = "_browser_cards_opening"
+
+
+def _opening(state: Any) -> dict[tuple[str, str, bytes], asyncio.Future[None]]:
+    opening = getattr(state, _OPENING_ATTR, None)
+    if not isinstance(opening, dict):
+        opening = {}
+        setattr(state, _OPENING_ATTR, opening)
+    return opening
+
+
+def _unanswered_card(
+    state: Any,
+    slot_key: str,
+    session_key: str,
+    digest: bytes,
+    questions: list[dict[str, Any]],
+) -> str:
+    """The id of this caller's open, unanswered card for this very call, or ``""``.
+
+    A post repeated after its reply was lost would otherwise put a second card
+    beside the first, whose Allow then runs nothing. Only the same card is reused:
+    same slot, session and call, showing the same thing (an upload's files, the
+    site it offers to trust). An answered card is spent (:func:`take_approval`)
+    and never reused, so one Allow still runs one call.
+    """
+    asks = getattr(state, "_agent_asks", None)
+    if not isinstance(asks, dict):
+        return ""
+    for ask_id, ask in asks.items():
+        future = ask.get("future") if isinstance(ask, dict) else None
+        if (
+            future is not None
+            and not future.done()
+            and ask.get("session_key") == session_key
+            and ask.get("slot") == slot_key
+            and ask.get(_CALL_FIELD) == digest
+            and ask.get(_CARD_FIELD) == questions
+        ):
+            return str(ask_id)
+    return ""
+
+
+#: The least time a reused card must have left before its deadline. A post that
+#: joins a card with less would show the user a card that expires before they
+#: can read and answer it.
+_REUSE_MIN_LEFT_SECS = 60.0
+
+
+def _join(state: Any, ask_id: str) -> dict[str, Any]:
+    """Hand this post the card *ask_id* another post of the same call waits on.
+
+    Counted, so a cancelled call withdraws the card only once no other one waits
+    on it (``QuestionCoordinator.withdraw_agent_ask``). A repeat whose first post
+    lost its reply counts a waiter that never polls: when the repeat is cancelled
+    the card stays until the staleness watch ends it for want of a poll.
+    """
+    ask = state._agent_asks[ask_id]
+    ask["waiters"] = ask.get("waiters", 1) + 1
+    return {"ok": False, "code": "needs_approval", "ask_id": ask_id}
+
+
+def _expiring(state: Any, ask_id: str) -> bool:
+    deadline = state._agent_asks[ask_id].get("deadline")
+    return isinstance(deadline, (int, float)) and deadline - time.monotonic() < _REUSE_MIN_LEFT_SECS
+
+
+async def _open_new_card(
+    state: Any,
+    slot_key: str,
+    session_key: str,
+    op: str,
+    digest: bytes,
+    questions: list[dict[str, Any]],
+    groups: tuple[list[Any], int] | None,
+    trust_host: str,
+) -> dict[str, Any]:
+    ask_id = uuid.uuid4().hex
+    try:
+        clients = await state.open_agent_ask(ask_id, slot_key, session_key, questions)
     except Exception:  # noqa: BLE001 - no card is no approval
         logger.warning("browser %s: could not open its card", op, exc_info=True)
         clients = 0
     ask = state._agent_asks.get(ask_id) if clients else None
     if not isinstance(ask, dict):
         return harness_ops.refusal("needs_person", NOBODY_TEXT)
-    ask[_CALL_FIELD] = _digest(op, args)
+    ask[_CALL_FIELD] = digest
+    ask[_CARD_FIELD] = questions
     ask[_UPLOAD_FIELD] = groups
     ask[_TRUST_FIELD] = trust_host
     return {"ok": False, "code": "needs_approval", "ask_id": ask_id}

@@ -9,7 +9,8 @@ the row id KAS reports as a ``user_message_id_assigned`` session_info_update.
 These pin the verb and its params, and every case where the handle must send
 nothing: not KAS, no checkpoints capability, a later turn already started, a steer
 landed after the prompt, the engine already answered the prompt, its consumer left
-the turn, a second call.
+the turn, a second call. A rewind also gives back the job-end notices a failed turn
+left owed that the dropped prompt carried, so the prompt sent again carries them.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ import pytest
 
 from kiro_crew.acp.client import AcpError
 from kiro_crew.acp.session_handle import AcpSessionHandle
+from kiro_crew.acp.session_handle_agent_turns import KasJobsFrameQueue
 from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import (
     EVENT_THINKING_CHUNK,
@@ -31,6 +33,7 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
 )
 from kiro_crew.acp_backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
+from kiro_crew.agent_sdk import held_job_notices
 from kiro_crew.providers.acp import AcpProvider
 
 # The engine's wire name, spelled out: a rename on Crew's side must not move it.
@@ -155,8 +158,10 @@ class _Runtime:
         return req_id
 
 
-def _make(steps, **runtime_kw) -> tuple[AcpSessionHandle, _Runtime]:
-    queue: asyncio.Queue = asyncio.Queue()
+def _make(
+    steps, queue: asyncio.Queue | None = None, **runtime_kw
+) -> tuple[AcpSessionHandle, _Runtime]:
+    queue = asyncio.Queue() if queue is None else queue
     runtime = _Runtime(queue, steps, **runtime_kw)
     return AcpSessionHandle(_SID, queue, runtime), runtime
 
@@ -197,6 +202,59 @@ async def test_rewind_is_one_shot() -> None:
 
     assert await handle.discard_unanswered_prompt() is False
     assert len(runtime.requests) == sent
+
+
+_NOTICE = {"type": "text", "text": "[JOB NOTIFICATION] A background job you started has ended."}
+
+
+def _owe_a_job_notice() -> None:
+    """A job ended during a turn that then failed: KAS cleared its notice unread."""
+    held_job_notices.note_held(_SID, "notify-job-j1", "j1", _NOTICE["text"])
+    held_job_notices.note_turn_end(_SID, held_job_notices.STOP_FAILED)
+    held_job_notices.note_cleared(_SID, ["notify-job-j1"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rewound", [True, False], ids=["rewound", "refused"])
+async def test_the_prompt_sent_again_carries_the_job_notice_the_rewind_dropped(
+    rewound: bool,
+) -> None:
+    refused = ([], {"success": False}, None)
+    handle, runtime = _make(
+        [
+            ([_row_assigned("row-1")], None, _THROTTLE),
+            _REVERTED if rewound else refused,
+            ([], {"stopReason": "end_turn"}, None),
+        ],
+        KasJobsFrameQueue(),
+    )
+    _owe_a_job_notice()
+    await _throttled_prompt(handle)
+    # The frame observer saw the prompt's turn start: KAS keeps the prompt.
+    held_job_notices.note_turn_start(_SID, prompt=True)
+    if rewound:
+        assert await handle.discard_unanswered_prompt() is True
+    else:
+        with pytest.raises(AcpError):
+            await handle.discard_unanswered_prompt()
+    await _prompt(handle, "hello")
+
+    first, _revert, again = (params for _method, params in runtime.requests)
+    assert first["prompt"][0] == _NOTICE
+    assert (again["prompt"][0] == _NOTICE) is rewound
+
+
+@pytest.mark.asyncio
+async def test_a_jobs_off_prompts_rewind_leaves_a_notice_an_earlier_prompt_sent() -> None:
+    """Only a jobs queue's prompt carries a notice, so only its rewind owes one again."""
+    handle, _runtime = _make([([_row_assigned("row-1")], None, _THROTTLE), _REVERTED])
+    _owe_a_job_notice()
+    assert held_job_notices.carry_owed(_SID) == [_NOTICE["text"]]
+    held_job_notices.note_turn_start(_SID, prompt=True)
+    await _throttled_prompt(handle)
+
+    assert await handle.discard_unanswered_prompt() is True
+    assert held_job_notices.carry_owed(_SID) == []
 
 
 @pytest.mark.asyncio

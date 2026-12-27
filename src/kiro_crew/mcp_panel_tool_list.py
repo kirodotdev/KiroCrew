@@ -307,6 +307,25 @@ def _tool_definitions() -> list[dict[str, Any]]:
                             "define its own complete design in view.html."
                         ),
                     },
+                    "refresh": {
+                        "type": "array",
+                        "maxItems": 4,
+                        "items": {"type": "object"},
+                        "description": (
+                            "Optional refresh scripts that keep outside data (CI, "
+                            "tickets) current with no model turn. Leave it out to "
+                            "keep the stored ones; pass [] to remove them. Each is "
+                            '`{"type", "every_min", "script"}`: `script` is Python '
+                            "source defining `def refresh(ctx)` that calls "
+                            "`ctx.crew_log_append(<type>, data, max_age_s=...)`; the "
+                            "page binds `custom.latest.<type>`. It runs every "
+                            "`every_min` minutes (5-1440) and on each Heartbeat, once "
+                            "the page is applied and "
+                            "its owner has turned it on in Schedule (a new or "
+                            "changed script waits for that): it is versioned with "
+                            "the page."
+                        ),
+                    },
                     "widgets": {
                         "type": "array",
                         "maxItems": 4,

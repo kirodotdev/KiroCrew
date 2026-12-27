@@ -197,7 +197,10 @@ Crew reads that row once after `initialize` (`_kiro/configuration/getState`,
 `_kiro/configuration/state` of the connection view (the reader loop's
 `_follow_shared_model_picker`), only from an engine whose `agentCapabilities` carry
 the flag and the method (`serves_shared_picker`), and records it beside the catalog
-under the vault identity (`kas_model_catalog.record_hidden_models`). The bundle-route
+under the vault identity (`kas_model_catalog.record_hidden_models`). The read after
+`initialize` logs an INFO line with the number of hidden models when the view holds the
+row, and one when the read fails; a view without the row, the answer on every start of
+an account that hid nothing, is logged at DEBUG. The bundle-route
 picker marks each such model's row `hidden_by_account: true`
 (`models_kas_bundle._picker_row`); the chat picker leaves those models out on top of
 Crew's own hidden list (`filterInteractiveModels`), the Selectable Models editor
@@ -1158,7 +1161,21 @@ its own once the cache refreshes with a list that carries it.
   directly, and unset leaves it on the model the `kirocrew-lite` spec
   resolves. Roles default to
   `"auto"` and deliberately do NOT inherit `agent.model`, so a user's chat model
-  does not silently become the price of every background task. The sessions a
+  does not silently become the price of every background task. The session
+  ladder (`_session_model`) still reads a `kirocrew-lite` spec's `"auto"` as
+  inherit, so a `background_turn` on that agent (memory consolidation, the skill
+  judges), workflow authoring (`workflows/service.py`) and a Bot export's Lessons
+  draft (`member_export._draft_turn`) pass their model to the session
+  (`llm_helpers.background_session_model`): `templates.kirocrew-lite.model` when it
+  is set, the tier above the template's own pin in the ladder, else the model the
+  spec is written with (`_background_agent_model`, `resolve_model("background")` of
+  the settings in force), Auto included. The skill judges run on `_bg`, which the
+  shared start path (`_ensure_background`) builds from the spec before their claim,
+  so the model they name reaches `_bg` only when that path did not start it. An app's
+  `run_oneshot` and the heartbeat's start
+  (`slack/gateway_runtime/heartbeat_turns.py`) do not yet, and the prompt optimizer
+  keeps the ladder on purpose
+  ([prompt-optimizer](../modules/prompt-optimizer.md)). The sessions a
   Bot dispatches with `session_create` are the one decided exception
   ([rfc-worker-model-inheritance](../../request-for-change/rfc-worker-model-inheritance.md)):
   they take a copy, made at creation, of the BOT profile's explicit model

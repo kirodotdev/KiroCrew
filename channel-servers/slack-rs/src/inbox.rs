@@ -1,4 +1,5 @@
-//! Inbound queue with a cursor, shaped like SEP-3415 `events/poll`.
+//! Inbound queue with a cursor, read through the SEP-3415 Events extension
+//! (`events.rs`).
 //!
 //! Same rules and the same state file as the Python `inbox.py`, so the two
 //! servers can replace each other on one state dir: a fetched update is written
@@ -10,7 +11,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::Duration;
 
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
@@ -18,9 +18,8 @@ use tokio::sync::watch;
 
 use crate::files::{file_rows, files_line};
 use crate::owner::{atomic_write, read_state};
-use crate::util::{as_f64, clip, clip_v, display_name, log, py_str, truthy, utc_stamp};
+use crate::util::{as_f64, clip, clip_v, display_name, log, py_str, stamp_secs, truthy, utc_stamp};
 
-pub const MAX_TIMEOUT_MS: i64 = 60_000;
 pub const PAGE: usize = 50;
 const MAX_TEXT: usize = 8_000;
 const MAX_ID: usize = 200;
@@ -46,6 +45,8 @@ struct Pending {
     user: Box<str>,
     is_stop: bool,
     event_id: Box<str>,
+    /// When the message was posted (`timestamp`), for `maxAgeMs`.
+    ts: f64,
     raw: Box<RawValue>,
 }
 
@@ -61,6 +62,7 @@ impl Pending {
             user: data["user_id"].as_str().unwrap_or("").into(),
             is_stop: data["kind"].as_str() == Some("stop"),
             event_id: event["eventId"].as_str().unwrap_or("").into(),
+            ts: event["timestamp"].as_str().map(stamp_secs).unwrap_or(0.0),
             raw,
         }
     }
@@ -74,6 +76,10 @@ struct State {
     acked: HashMap<String, i64>,
     events: Vec<Pending>,
     fetched: i64,
+    /// The last cursor the queue cap dropped, so a start before it is `truncated`.
+    /// shortcut: kept in memory only, so a restart forgets it; persist it beside
+    /// `acked` if a host ever needs that answer across a server restart.
+    dropped_to: i64,
 }
 
 pub struct Inbox {
@@ -100,6 +106,7 @@ impl Inbox {
             acked: HashMap::new(),
             events: Vec::new(),
             fetched: 0,
+            dropped_to: 0,
         };
         let mut restored = Vec::new();
         if let Some(path) = &state_file
@@ -171,6 +178,7 @@ impl Inbox {
             if st.events.len() > MAX_PENDING {
                 // A bot that never polls must not grow the queue without end.
                 let dropped = st.events.len() - MAX_PENDING;
+                st.dropped_to = st.events[dropped - 1].cursor;
                 st.events.drain(..dropped);
                 log("queue_overflow", json!({"dropped": dropped}));
             }
@@ -269,7 +277,41 @@ impl Inbox {
         }
     }
 
-    fn visible(&self, bot: &str, after: i64) -> (Vec<Box<RawValue>>, i64) {
+    /// Where delivery starts for a client that opened with *sent*, and whether that
+    /// skips events (`truncated`); acks *sent*. `None` is "from now" and acks nothing.
+    ///
+    /// The start moves past *sent* when this bot's stored ack is past it (the host
+    /// lost its cursor file), past rows the queue cap dropped, and past rows older
+    /// than *oldest* (`maxAgeMs`).
+    pub fn open(&self, bot: &str, sent: Option<i64>, oldest: Option<f64>) -> (i64, bool) {
+        let Some(sent) = sent else {
+            return (self.fetched(), false);
+        };
+        let begin = {
+            let st = self.st.lock().unwrap();
+            let mut begin = sent
+                .max(*st.acked.get(bot).unwrap_or(&0))
+                .max(st.dropped_to);
+            let mut truncated = begin > sent;
+            if let Some(oldest) = oldest {
+                let from = begin;
+                for e in st.events.iter().filter(|e| e.cursor > from) {
+                    if e.ts >= oldest {
+                        break;
+                    }
+                    begin = e.cursor;
+                    truncated = true;
+                }
+            }
+            (begin, truncated)
+        };
+        self.ack(bot, sent);
+        begin
+    }
+
+    /// Up to *limit* events after *after* this bot hears, and the last row looked at
+    /// (the cursor stops at the last event returned).
+    pub fn page(&self, bot: &str, after: i64, limit: usize) -> (Vec<Box<RawValue>>, i64) {
         let st = self.st.lock().unwrap();
         let empty = HashSet::new();
         let allowed = self.allow.get(bot).unwrap_or(&empty);
@@ -281,8 +323,8 @@ impl Inbox {
                 continue;
             }
             if e.heard_by(allowed) {
-                if out.len() == PAGE {
-                    break; // the cursor must stop at the last event returned
+                if out.len() == limit {
+                    break;
                 }
                 out.push(e.raw.clone());
             } else {
@@ -311,27 +353,9 @@ impl Inbox {
             .collect()
     }
 
-    pub async fn poll(&self, bot: &str, mut cursor: i64, timeout: Duration) -> Value {
-        self.ack(bot, cursor);
-        let end = tokio::time::Instant::now() + timeout;
-        let mut rx = self.changed.subscribe();
-        let (evs, last) = loop {
-            rx.borrow_and_update();
-            let (evs, last) = self.visible(bot, cursor);
-            let now = tokio::time::Instant::now();
-            if !evs.is_empty() || now >= end {
-                break (evs, last);
-            }
-            let _ = tokio::time::timeout_at(end, rx.changed()).await;
-            cursor = cursor.max(last);
-        };
-        let more = evs.len() == PAGE && !self.visible(bot, last).0.is_empty();
-        json!({
-            "events": evs,
-            "cursor": last.max(cursor).to_string(),
-            "hasMore": more,
-            "nextPollMs": 0,
-        })
+    /// A receiver that wakes when new events are queued.
+    pub fn changes(&self) -> watch::Receiver<u64> {
+        self.changed.subscribe()
     }
 }
 
@@ -361,6 +385,17 @@ mod tests {
         d
     }
 
+    /// An `events/poll` for `message.received` from *cursor*.
+    fn poll(inbox: &Inbox, bot: &str, cursor: i64) -> Value {
+        let s = crate::events::sub(
+            json!({"name": "message.received", "cursor": cursor.to_string()})
+                .as_object()
+                .unwrap(),
+        )
+        .unwrap();
+        crate::events::poll(inbox, bot, &s)
+    }
+
     fn allow(pairs: &[(&str, &[&str])]) -> HashMap<String, Vec<String>> {
         pairs
             .iter()
@@ -386,29 +421,22 @@ mod tests {
         inbox.take(&ups(1, 60, "alice"));
         inbox.take(&ups(61, 1, "mallory"));
         inbox.take(&ups(62, 1, "UBOT"));
-        let zero = Duration::ZERO;
-        let page = inbox.poll("momo", 0, zero).await;
+        let page = poll(&inbox, "momo", 0);
         assert_eq!(page["events"].as_array().unwrap().len(), PAGE);
         assert_eq!(page["cursor"], "50");
         assert_eq!(page["hasMore"], true);
-        let rest = inbox.poll("momo", 50, zero).await;
+        let rest = poll(&inbox, "momo", 50);
         assert_eq!(rest["events"].as_array().unwrap().len(), 10);
         assert_eq!(
             rest["cursor"], "61",
             "the stranger is skipped, not returned"
         );
         assert_eq!(
-            inbox.poll("none", 0, zero).await["events"]
-                .as_array()
-                .unwrap()
-                .len(),
+            poll(&inbox, "none", 0)["events"].as_array().unwrap().len(),
             0
         );
         assert_eq!(
-            inbox.poll("all", 0, zero).await["events"]
-                .as_array()
-                .unwrap()
-                .len(),
+            poll(&inbox, "all", 0)["events"].as_array().unwrap().len(),
             PAGE
         );
         assert_eq!(inbox.pending(), 61, "the bot's own echo is never queued");
@@ -421,7 +449,7 @@ mod tests {
             61,
             "restored events are handed back for the grants"
         );
-        let e = &again.poll("momo", 50, zero).await["events"][0];
+        let e = &poll(&again, "momo", 50)["events"][0];
         assert_eq!(e["eventId"], "slack:acct:51.0");
         assert_eq!(e["data"]["kind"], "message");
         let _ = std::fs::remove_dir_all(d);
@@ -440,7 +468,7 @@ mod tests {
             json!({"update_id": 2, "message": {"message_id": "2.0", "user": "W_MALLORY",
                    "conversation": "C1", "user_name": "W_OWNER"}}),
         ]);
-        let got = inbox.poll("momo", 0, Duration::ZERO).await;
+        let got = poll(&inbox, "momo", 0);
         let events = got["events"].as_array().unwrap();
         assert_eq!(events.len(), 1);
         let d = &events[0]["data"];
@@ -471,9 +499,8 @@ mod tests {
             json!({"update_id": 2, "message": {"message_id": "2.0", "user": "UBOT", "is_bot": true}}),
             json!({"update_id": 3, "message": {"message_id": "3.0", "user": "BSELF", "is_bot": true}}),
         ]);
-        let zero = Duration::ZERO;
         for bot in ["all", "named"] {
-            let got = inbox.poll(bot, 0, zero).await;
+            let got = poll(&inbox, bot, 0);
             let events = got["events"].as_array().unwrap();
             assert_eq!(events.len(), 1, "{bot} hears the other bot only");
             assert_eq!(events[0]["data"]["user_id"], "B1");
@@ -481,10 +508,7 @@ mod tests {
             assert_eq!(events[0]["data"]["person_origin"], "false");
         }
         assert_eq!(
-            inbox.poll("other", 0, zero).await["events"]
-                .as_array()
-                .unwrap()
-                .len(),
+            poll(&inbox, "other", 0)["events"].as_array().unwrap().len(),
             0
         );
     }
@@ -524,6 +548,55 @@ mod tests {
         assert_eq!(stops.len(), 1);
         assert_eq!(stops[0].0, 2);
         assert!(inbox.stops("momo", 2).is_empty());
+    }
+
+    #[test]
+    fn an_open_acks_its_cursor_and_says_when_it_starts_later() {
+        let (inbox, _) = Inbox::new(
+            "slack",
+            "a",
+            allow(&[("momo", &["alice"]), ("other", &["alice"])]),
+            None,
+            HashSet::new(),
+        )
+        .unwrap();
+        inbox.take(&ups(1, 3, "alice"));
+        assert_eq!(inbox.open("momo", Some(0), None), (0, false));
+        assert_eq!(inbox.open("momo", Some(2), None), (2, false));
+        // The host lost its cursor file: the stored ack moves the start.
+        assert_eq!(inbox.open("momo", Some(0), None), (2, true));
+        // "From now" acks nothing and starts at the newest row.
+        assert_eq!(inbox.open("other", None, None), (3, false));
+        assert_eq!(inbox.page("other", 0, PAGE).0.len(), 3, "nothing acked");
+        // maxAgeMs: rows older than *oldest* are skipped.
+        inbox.take(&[
+            json!({"update_id": 4, "message": {"message_id": "4.0", "user": "alice",
+                            "ts": 2_000_000_000.0}}),
+        ]);
+        assert_eq!(
+            inbox.open("other", Some(0), Some(1_999_999_999.0)),
+            (3, true)
+        );
+        assert_eq!(
+            inbox.open("other", Some(3), Some(1_999_999_999.0)),
+            (3, false)
+        );
+    }
+
+    #[test]
+    fn a_start_before_rows_the_cap_dropped_is_truncated() {
+        let (inbox, _) = Inbox::new(
+            "slack",
+            "a",
+            allow(&[("momo", &["alice"])]),
+            None,
+            HashSet::new(),
+        )
+        .unwrap();
+        inbox.take(&ups(1, (MAX_PENDING + 2) as i64, "alice"));
+        // The start moves past the dropped rows, so a cursor saved from it makes progress.
+        assert_eq!(inbox.open("momo", Some(0), None), (2, true));
+        assert_eq!(inbox.open("momo", Some(2), None), (2, false));
     }
 
     #[test]

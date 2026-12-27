@@ -21,7 +21,7 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew import mcp_quarantine
+from kiro_crew import mcp_quarantine, mcp_server_policy
 from kiro_crew.agent import gateway_routed_names, kiro_agents_dir_path
 from kiro_crew.agent_discovery import _read_agent_spec
 from kiro_crew.agent_spec_format import iter_agent_spec_files
@@ -133,7 +133,7 @@ def _edited_since_probe(servers: list[McpServerInfo]) -> dict[str, str]:
     """Rows whose cached probe predates a config edit, not yet re-probed for it.
 
     A config edit makes the discovery cache refuse its entry, so the row reads
-    ``unknown`` with no tools. The name is still in the handler cache, so the
+    ``unknown`` with no tools, or ``outdated`` when only a key changed. The name is still in the handler cache, so the
     unseen-name check never fires, and without this the row stays empty until
     the handler TTL lapses.
 
@@ -141,7 +141,7 @@ def _edited_since_probe(servers: list[McpServerInfo]) -> dict[str, str]:
     actually armed a probe, so a request that finds one already in flight does
     not mark the edit handled by a probe that read the config before it.
 
-    Keyed on the CACHED identity, so each edit arms at most once. Some rows are
+    Keyed on what the CACHED entry was read with, so each edit arms at most once. Some rows are
     never re-probed by ``probe_all`` (one whose env names a ``secret://`` value is
     refused before any spawn and never cached), so their entry stays mismatched
     indefinitely; comparing against the current config instead would re-arm a
@@ -152,11 +152,14 @@ def _edited_since_probe(servers: list[McpServerInfo]) -> dict[str, str]:
         del _mcp_reprobe_armed_for[name]
     targets: dict[str, str] = {}
     for srv in servers:
-        if srv.disabled or cached_probe_is_current(srv):
+        if srv.disabled or cached_probe_is_current(srv, status=True):
             continue
         meta = probe_metadata(srv.name)
-        if meta is not None and _mcp_reprobe_armed_for.get(srv.name) != meta.identity:
-            targets[srv.name] = meta.identity
+        if meta is None:
+            continue
+        read_with = f"{meta.identity}\0{meta.keys}"
+        if _mcp_reprobe_armed_for.get(srv.name) != read_with:
+            targets[srv.name] = read_with
     return targets
 
 
@@ -269,6 +272,23 @@ def _annotate_quarantine(rows: list[dict[str, Any]], servers: list[McpServerInfo
         if state and state.get("launch") == launches.get(name):
             row["probeFailures"] = state["fails"]
             row["probeFailing"] = state["failing"]
+            # Only a probe round records its verdicts. A chat's sign-in check and an app's
+            # probe answer into the probe cache alone, so that is read first. Its
+            # `needs_auth` or `error` is the latest verdict and needs no time check: each
+            # probe replaces the one before, and `probed_at_wall` is then the last good
+            # tool list's. A `declared` ok is no answer.
+            probed = probe_metadata(name)
+            if probed and probed.identity != launches[name]:
+                probed = None
+            if probed and probed.status in ("needs_auth", "error"):
+                row["answeredSinceFailure"] = probed.status == "needs_auth"
+            else:
+                row["answeredSinceFailure"] = state["answered"] or bool(
+                    probed
+                    and probed.status == "ok"
+                    and probed.probe_mode == "handshake"
+                    and probed.probed_at_wall > state["lastFailedAt"]
+                )
             if state["lastError"]:
                 # The store keeps the probe's text as written; the list's own `error`
                 # goes through `redact` before it leaves, so this copy does too.
@@ -320,11 +340,24 @@ def _record_probe_verdicts(rows: list[dict[str, Any]], servers: list[McpServerIn
 
     *servers* are the probed objects the rows were built from; their launch is
     what lets a changed command leave the quarantine (``mcp_quarantine``).
+
+    A round is recorded once its slowest server is done, so a check outside it can
+    have reached a server after the round's own probe of it failed. Such a cached
+    handshake is newer than the server's ``probed_at`` and marks its failure answered.
     """
     from kiro_crew.mcp_discovery import _probe_identity
 
     launches = {s.name: _probe_identity(s) for s in servers}
-    mcp_quarantine.record_verdicts(_quarantine_verdicts(rows), launches)
+    answered = {
+        s.name
+        for s in servers
+        if (probed := probe_metadata(s.name))
+        and probed.identity == launches[s.name]
+        and probed.status == "ok"
+        and probed.probe_mode == "handshake"
+        and probed.probed_at_wall > s.probed_at
+    }
+    mcp_quarantine.record_verdicts(_quarantine_verdicts(rows), launches, answered)
 
 
 def _kirocrew_mcp_servers() -> dict[str, Any]:
@@ -749,7 +782,7 @@ async def api_mcp_servers(request: web.Request) -> web.Response:
             cached
             and cached.get("status") != "disabled"
             and d["status"] in ("outdated", "unknown")
-            and cached_probe_is_current(s)
+            and cached_probe_is_current(s, status=True)
         ):
             d["status"] = cached.get("status", d["status"])
             d["tools"] = cached.get("tools", d["tools"])
@@ -771,6 +804,7 @@ async def api_mcp_servers(request: web.Request) -> web.Response:
     # both absent on the surface a user actually lands on.
     if result:
         await asyncio.to_thread(_annotate_quarantine, result, servers)
+        await asyncio.to_thread(mcp_server_policy.annotate_rows, result, servers)
         await asyncio.to_thread(_annotate_owner_sign_in, result)
         await asyncio.to_thread(_annotate_unconfigured_connection, result)
         await asyncio.to_thread(_annotate_crew_sign_in_card, result)
@@ -969,6 +1003,7 @@ async def _probed_rows(servers: list[Any], overlapped_shutdown: bool) -> list[di
         if not overlapped_shutdown:
             await asyncio.to_thread(_record_probe_verdicts, result, servers)
         await asyncio.to_thread(_annotate_quarantine, result, servers)
+        await asyncio.to_thread(mcp_server_policy.annotate_rows, result, servers)
         await asyncio.to_thread(_annotate_owner_sign_in, result)
         await asyncio.to_thread(_annotate_unconfigured_connection, result)
         await asyncio.to_thread(_annotate_crew_sign_in_card, result)
@@ -1163,7 +1198,7 @@ async def api_mcp_probe_cached(request: web.Request) -> web.Response:
         # different target, so it is left out, which is how this endpoint
         # already reports a server with no probe result.
         srv = by_name.get(str(cached.get("name") or ""))
-        if srv is not None and not cached_probe_is_current(srv):
+        if srv is not None and not cached_probe_is_current(srv, status=True):
             continue
         item = dict(cached)
         # The cache is populated from to_dict(), which already redacts headers
@@ -1180,6 +1215,7 @@ async def api_mcp_probe_cached(request: web.Request) -> web.Response:
     # to completion before this handler returns.
     if result:
         await asyncio.to_thread(_annotate_quarantine, result, servers)
+        await asyncio.to_thread(mcp_server_policy.annotate_rows, result, servers)
         await asyncio.to_thread(_annotate_owner_sign_in, result)
         await asyncio.to_thread(_annotate_unconfigured_connection, result)
         await asyncio.to_thread(_annotate_crew_sign_in_card, result)
@@ -1264,6 +1300,7 @@ async def api_mcp_quarantine_clear(request: web.Request) -> web.Response:
                 for key in (
                     "probeFailing",
                     "probeFailures",
+                    "answeredSinceFailure",
                     "lastError",
                     "lastErrorHint",
                     "lastFailedAt",

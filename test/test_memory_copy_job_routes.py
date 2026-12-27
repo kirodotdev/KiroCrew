@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 
 import pytest
 from member_memory_helpers import env as _member_env
-from member_memory_helpers import request
+from member_memory_helpers import forget_declared_stores, request, write_member_home
 
 from kiro_crew import memory_copy_job as jobs
 from kiro_crew import memory_schema
@@ -147,8 +147,33 @@ async def test_unreadable_job_headers_still_name_the_store(env, monkeypatch):
         raise OSError(path)
 
     monkeypatch.setattr(jobs, "headers", broken)
-    names = await asyncio.to_thread(routes._targets_holding, "member-bob")
-    assert ("member-alice", None) in names
+    names, cursor = await asyncio.to_thread(routes._targets_holding, "member-bob")
+    assert ("member-alice", None) in names and cursor is None
+
+
+async def test_the_outgoing_list_opens_one_page_of_stores_and_names_the_next(env, monkeypatch):
+    """Each reply opens at most a page of stores; its ``cursor`` reads the rest."""
+    status, started = await _start(env)
+    assert status == 200, started
+    await asyncio.to_thread(write_member_home, env.home, "alice", "bob", "carol")
+    forget_declared_stores(monkeypatch)
+    monkeypatch.setattr(routes, "_OUTGOING_PAGE", 1, raising=False)
+    opened = []
+    real_headers = jobs.headers
+    monkeypatch.setattr(
+        jobs, "headers", lambda path: opened.append(path.parent.name) or real_headers(path)
+    )
+    query = {"store": "member-bob"}
+    status, body = await _call(env, routes.api_memory_copy_jobs_outgoing, query=query)
+    assert status == 200, body
+    assert [target["store"] for target in body["targets"]] == ["member-alice"]
+    assert body.get("cursor") == "member-alice" and opened == ["member-alice"]
+    status, body = await _call(
+        env, routes.api_memory_copy_jobs_outgoing, query=query | {"cursor": body["cursor"]}
+    )
+    assert status == 200, body
+    assert body["targets"] == [] and body["cursor"] is None
+    assert opened == ["member-alice", "member-carol"]
 
 
 @pytest.mark.parametrize(

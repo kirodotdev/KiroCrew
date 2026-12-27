@@ -29,6 +29,11 @@ from typing import TYPE_CHECKING
 
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
+from kiro_crew.constants import (
+    KIROCREW_SEL_ROUTE_ENV,
+    KIROCREW_SPAWNED_ENV,
+    KIROCREW_SPAWNED_VALUE,
+)
 from kiro_crew.owner_only_files import _is_link_unsupported, mkdirs_owner_only
 
 if TYPE_CHECKING:
@@ -80,7 +85,40 @@ class SelHmacKeyTooShort(RuntimeError):
 SelHmacKeyTooShort.__module__ = "kiro_crew.sel"
 
 
+def _spawned_tree_key(self: SecurityEventLog) -> bytes:
+    """The key of a process in a spawned app backend's tree: none, whatever is on disk.
+
+    A backend with a route has its key masked, so this process never reads, creates,
+    migrates, rotates or signs with a key, and never raises: it becomes a no-write writer
+    that drops each row (``SecurityEventLog._drop_unsigned``). Nothing here touches the
+    disk.
+    """
+    self._hmac_key_file = self._dir / _TRUST_SUBDIR / _HMAC_KEY_FILE
+    self._no_write = True
+    return b""
+
+
+def _in_spawned_app_backend_tree() -> bool:
+    """Whether this process is in the tree of an app backend that has the gateway route.
+
+    The spawn marker alone does not say so: it also marks processes that are not app
+    backends. The app name and the per-app secret name an app backend, and
+    ``KIROCREW_SEL_ROUTE`` says it has the route and so a masked key (the condition
+    ``apps/backend.py`` masks the key on). A backend spawned without it (no marker, no
+    origin or no secret) has no route and an unmasked key, and keeps signing with it.
+    """
+    env = os.environ
+    return bool(
+        env.get(KIROCREW_SPAWNED_ENV) == KIROCREW_SPAWNED_VALUE
+        and env.get("KIROCREW_APP_NAME", "").strip()
+        and env.get(KIROCREW_SEL_ROUTE_ENV)
+        and env.get("KIROCREW_PROXY_SECRET")
+    )
+
+
 def _load_or_create_hmac_key(self: SecurityEventLog) -> bytes:
+    if _in_spawned_app_backend_tree():
+        return _spawned_tree_key(self)
     trust_dir = self._dir / _TRUST_SUBDIR
     key_path = trust_dir / _HMAC_KEY_FILE
     legacy_path = self._dir / _HMAC_KEY_FILE

@@ -734,7 +734,14 @@ async def _check_git_checkout(
     # tip comes back as a commit id the reads below use directly; no ref in this
     # checkout is written. The same helper fetches for the unattended apply.
     remote_sha = await fetch_and_pin_upstream(
-        proj, remote_name, remote_branch, git=git, env=fetch_env, timeout=_GIT_FETCH_TIMEOUT_S
+        proj,
+        remote_name,
+        remote_branch,
+        git=git,
+        env=fetch_env,
+        timeout=_GIT_FETCH_TIMEOUT_S,
+        # The two files of that commit the reads below open.
+        paths=("src/kiro_crew/__init__.py", "CHANGELOG.md"),
     )
     if remote_sha is None:
         _set_update_info(**base, check_status=CHECK_FAILED, error_code=ERR_GIT_FETCH_FAILED)

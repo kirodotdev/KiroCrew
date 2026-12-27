@@ -207,7 +207,9 @@ _OVERRIDE_GATE = "steps.human_override.outputs.active != 'true'"
 
 #: Steps an accepted override skips that are not a credential or claude-code-action
 #: step: the GPT lane's own model calls and CLI setup, and every step that fetches
-#: the untrusted description or its attachments.
+#: the untrusted description or its attachments for a model. Design and First Principles
+#: still read the description: a release holds until the goal in it changes, so the lane
+#: keeps a digest of that goal.
 _OVERRIDE_SKIPPED_STEPS = {
     "fork-gpt-review.yml": (
         "Install review CLI",
@@ -216,15 +218,11 @@ _OVERRIDE_SKIPPED_STEPS = {
         "GPT 6.2 review (falsification pass)",
         "Fetch PR intent (stated purpose — data only, for the scope check)",
     ),
-    "fork-design-review.yml": (
-        "Collect rendered evidence",
-        "Capture the PR intent (untrusted data file)",
-    ),
+    "fork-design-review.yml": ("Collect rendered evidence",),
     "fork-ux-review.yml": (
         "Collect review evidence (description attachments and committed media)",
         "Capture the PR intent (untrusted data file)",
     ),
-    "fork-first-principles-review.yml": ("Fetch PR intent (untrusted data file)",),
 }
 
 

@@ -90,7 +90,8 @@ beforeEach(() => {
     clients.push(client)
     return visibility(key, visible)
   }) as typeof api.computerUseLiveVisibility)
-  vi.spyOn(api, 'computerUseLiveAck').mockImplementation(ack as typeof api.computerUseLiveAck)
+  // Read as (session, stream, seq); a sub-agent's run id is checked in `turnLiveCards.test.tsx`.
+  vi.spyOn(api, 'computerUseLiveAck').mockImplementation(((key: string, stream: string, seq: number) => ack(key, stream, seq)) as typeof api.computerUseLiveAck)
 })
 afterEach(() => {
   computerUseLiveStore.__resetForTests()
@@ -399,7 +400,7 @@ describe('the desktop card', () => {
     await act(async () => { computerUseLiveStore.applyBinary(liveFrame(3)) })
     await settle()
     expect(ctx.drawImage).toHaveBeenCalledTimes(1)
-    expect(ack.mock.calls).toEqual([[LIVE_KEY, 'st1', 3]])
+    expect(ack.mock.calls).toEqual([[RELAY_KEY, 'st1', 3]])
     const canvas = screen.getByTestId('cu-live-canvas') as HTMLCanvasElement
     expect(canvas.width).toBe(640)
     expect(canvas.className).not.toContain('hidden')
@@ -428,7 +429,7 @@ describe('the desktop card', () => {
     expect(ctx.drawImage).not.toHaveBeenCalled()
     await answer()
     expect(ctx.drawImage).toHaveBeenCalledTimes(1)
-    expect(ack.mock.calls).toEqual([[LIVE_KEY, 'st1', 1]])
+    expect(ack.mock.calls).toEqual([[RELAY_KEY, 'st1', 1]])
     expect(screen.getByTestId('cu-live-status').textContent).toBe('Read-only')
   })
 
@@ -444,7 +445,7 @@ describe('the desktop card', () => {
       computerUseLiveStore.applyBinary(liveFrame(1))
     })
     await settle()
-    expect(ack.mock.calls).toEqual([[LIVE_KEY, 'st1', 1]])
+    expect(ack.mock.calls).toEqual([[RELAY_KEY, 'st1', 1]])
   })
 
   it.each([
@@ -467,7 +468,8 @@ describe('the desktop card', () => {
     await settle()
     expect(ack).not.toHaveBeenCalled()
     await answer()
-    expect(ack.mock.calls).toEqual([[key, 'st1', 4]])
+    // Acked through the chat, which is what the gateway checks; the frame named its session.
+    expect(ack.mock.calls).toEqual([[`dashboard:${key}`, 'st1', 4]])
     expect(ctx.drawImage).toHaveBeenCalledTimes(1)
   })
 
@@ -495,7 +497,7 @@ describe('the desktop card', () => {
     await act(async () => { vi.advanceTimersByTime(10_000) })
     await settle()
     expect(visibility.mock.calls.filter(c => c[1] === true)).toHaveLength(3)
-    expect(ack.mock.calls).toEqual([[LIVE_KEY, 'st1', 1], [LIVE_KEY, 'st1', 2]])
+    expect(ack.mock.calls).toEqual([[RELAY_KEY, 'st1', 1], [RELAY_KEY, 'st1', 2]])
     expect(ctx.drawImage).toHaveBeenCalledTimes(2)
   })
 
@@ -649,7 +651,7 @@ describe('the desktop card', () => {
     expect(badge()).toBeNull()
     expect(createImageBitmap).toHaveBeenCalledTimes(1)
     expect(ctx.drawImage).toHaveBeenCalledTimes(1)
-    expect(ack.mock.calls).toEqual([[LIVE_KEY, 'st1', 1]])
+    expect(ack.mock.calls).toEqual([[RELAY_KEY, 'st1', 1]])
     // The next live frame takes the canvas back, with its own captions and its own ack.
     now.mockReturnValue(at(60))
     await act(async () => { computerUseLiveStore.applyBinary(liveFrame(2, { stream: 'st2', app: 'Calculator' })) })
@@ -661,7 +663,7 @@ describe('the desktop card', () => {
     expect(screen.queryByTestId('cu-live-time')).toBeNull()
     expect(badge()).not.toBeNull()
     expect(ctx.drawImage).toHaveBeenCalledTimes(2)
-    expect(ack.mock.calls).toEqual([[LIVE_KEY, 'st1', 1], [LIVE_KEY, 'st2', 2]])
+    expect(ack.mock.calls).toEqual([[RELAY_KEY, 'st1', 1], [RELAY_KEY, 'st2', 2]])
   })
 
   it('drops a frame still decoding when the card follows another session', async () => {
@@ -779,7 +781,7 @@ describe('the desktop card', () => {
     await act(async () => { computerUseLiveStore.applyBinary(liveFrame(1, { app: 42 })) })
     await settle()
     expect(canvasHidden()).toBe(false)
-    expect(ack.mock.calls).toEqual([[LIVE_KEY, 'st1', 1]])
+    expect(ack.mock.calls).toEqual([[RELAY_KEY, 'st1', 1]])
     // No app named: the window alone, never a word for the whole desktop.
     expect(app()).toBe("Agent's window")
   })
@@ -880,6 +882,9 @@ describe('cardCaption', () => {
     ['a paused stream and a relay newer than its frame', painted(PAUSED), NEWER_RELAY, onRelay(PASSWORD, 40)],
     ['a closed socket and a relay newer than the live frame', painted(null), NEWER_RELAY, onRelay(null, 40)],
     ['no stream under a relay', unpainted(null), RELAY, onRelay(null)],
+    ['a stream waiting for another window, its frame kept',
+      painted({ stream: 'st1', state: 'paused', reason: 'another_window' }), RELAY,
+      onCanvas('Live view paused: another window is busy. Resumes by itself.')],
     ['no stream and nothing yet', unpainted(null), NO_RELAY, empty(NOTHING)],
     ['Computer Use off, and nothing yet', unpainted(null, 'computer_use_disabled'), NO_RELAY,
       empty(DISABLED, COMPUTER_USE_SWITCH)],
@@ -920,8 +925,8 @@ describe('cardCaption', () => {
     not_driving: 'Live view paused: agent idle',
     stalled: 'Live view paused: capture too slow',
     consent_pending: "Live view waits for the agent's first screenshot",
-    busy: "Starts when another chat's live view ends.",
-    another_window: "Paused: waiting for another chat's window",
+    busy: 'Live view starts when another one ends.',
+    another_window: 'Live view paused: another window is busy. Resumes by itself.',
     disabled: DISABLED,
     not_allowed: 'Live view stopped: Computer Use not allowed here',
     live_off: STOPPED_OFF,
@@ -990,7 +995,7 @@ describe('the line across the next heartbeat and a fresh mount', () => {
     computer_use_not_allowed: { kept: [NOT_ALLOWED, null], fresh: [NOT_ALLOWED, null] },
   }
   const SILENT = [
-    'owner_only', 'stale_session_reauth', 'internal_secret_required', 'unknown_session', 'invalid_json', 'invalid_visible', 'invalid_client',
+    'owner_only', 'stale_session_reauth', 'internal_secret_required', 'unknown_session', 'invalid_json', 'invalid_visible', 'invalid_client', 'invalid_run', 'unknown_run',
     'invalid_seq', 'invalid_stream', 'payload_too_large', 'body_not_object', 'unsupported_media_type',
   ]
 

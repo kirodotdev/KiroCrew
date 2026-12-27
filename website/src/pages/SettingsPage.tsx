@@ -89,7 +89,7 @@ import { SettingsCard } from '../components/settings'
 import { i18nT } from '../i18n/t'
 import { usePreviewFlag } from '../hooks/usePreviewFlag'
 import { useConfigPendingCount } from './settings/configPendingQuery'
-import { PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_WEBHOOKS } from '../utils/previewFlags'
+import { PREVIEW_SESSION_ENVIRONMENTS } from '../utils/previewFlags'
 import { GuideTrustRootRegion } from '../guide/trustRoot'
 import { USAGE_PAGE_DRILL_VIEW } from './overviewDrillViews'
 // Group headers double as the grouping KEY (SidePanelLayout starts a new header
@@ -275,13 +275,6 @@ export default function SettingsPage() {
   const gatewayUpdateAvailable = useAppSelector(s => s.dashboard.status?.update_available)
   const desktopUpdateAvailable = useAppSelector(s => s.dashboard.desktopUpdateAvailable)
   const updateAvailable = gatewayUpdateAvailable === true || desktopUpdateAvailable
-  // Inbound webhooks is preview-gated. The rail and the palette apply that gate
-  // through `getAdvertisedSurfaces()`, but this tab is the surface's only
-  // advertised home (it is `hiddenFromNav`), so the gate has to be applied here
-  // or an unreleased page would be listed for everyone. The hook, rather than a
-  // bare `readPreviewFlag`, so toggling it in Settings > Developer > Feature Previews updates this
-  // rail without a reload.
-  const webhooksPreview = usePreviewFlag(PREVIEW_WEBHOOKS)
   // The `connections_ui` escape hatch: false empties the Connections tab's gallery.
   const connectionsUiEnabled = useConnectionsUiEnabled()
   // Until that config is read, the tab cannot know which layout it has: the
@@ -300,8 +293,7 @@ export default function SettingsPage() {
   const kiroSignInOffered = useKiroSignInOffered() !== false
   const { kiroUsageState, kiroAccountEntry } = useKiroAccountReading()
   const allTabs = buildTabs().filter(t =>
-    (t.key !== 'webhooks' || webhooksPreview)
-    && (t.key !== 'kiro-account' || kiroSignInOffered || kiroAccountEntry)
+    (t.key !== 'kiro-account' || kiroSignInOffered || kiroAccountEntry)
     && (t.key !== 'session-environments' || sessionEnvironmentsPreview)
     && (t.key !== 'people' || sharedCrewPreview),
   )

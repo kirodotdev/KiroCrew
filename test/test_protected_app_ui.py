@@ -207,6 +207,31 @@ async def test_an_owner_registration_takes_the_copy_of_a_self_managed_app(app_ho
 
 
 @pytest.mark.asyncio
+async def test_a_registration_that_landed_and_then_failed_serves_its_own_scripts(app_home):
+    ui = apps_dir() / "self-app" / "ui"
+    ui.mkdir(parents=True)
+    (ui / "index.mjs").write_bytes(INSTALLED)
+    refreshed: list[bool] = []
+
+    def _late(_name: str) -> None:
+        raise OSError("failed late")
+
+    async with TestClient(TestServer(_make_routes_app(dashboard_user="owner"))) as client:
+        body = {"name": "self-app", "version": "1.0.0", "displayName": "Self App"}
+        assert (await client.post("/api/apps/register", json=body)).status == 201
+        (ui / "index.mjs").write_bytes(CHANGED)
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(manager, "app_data_dir", _late)
+            mp.setattr(app_routes, "refresh_app_config_keys", lambda: refreshed.append(True))
+            resp = await client.post("/api/apps/register", json={**body, "version": "1.1.0"})
+            assert resp.status == 400
+            assert "failed late" in (await resp.json())["error"]
+        assert refreshed == [True]
+        resp = await client.get("/apps/self-app/ui/index.mjs")
+        assert await resp.read() == CHANGED
+
+
+@pytest.mark.asyncio
 async def test_a_copy_set_aside_by_a_hard_stop_is_put_back(tmp_path, app_home):
     """A stop between the two renames leaves only the set-aside copy; it is served."""
     from kiro_crew.apps import protected_app_ui

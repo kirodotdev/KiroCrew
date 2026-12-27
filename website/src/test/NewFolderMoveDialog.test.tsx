@@ -454,7 +454,7 @@ describe('NewFolderMoveDialog', () => {
     renderDialog()
     fireEvent.change(nameInput(), { target: { value: 'Inbox' } })
     // The session is closed elsewhere: Create says so.
-    act(() => { store.dispatch(sseSlots([{ key: 'chat-someone-else', title: 'x', messages: 0, running: false }])) })
+    act(() => { store.dispatch(sseSlotsPartial(false)); store.dispatch(sseSlots([{ key: 'chat-someone-else', title: 'x', messages: 0, running: false }])) })
     fireEvent.click(createBtn())
     expect(await screen.findByTestId('new-folder-move-closed')).toBeTruthy()
     // A restart's first list is partial and still lacks the session: Create waits.
@@ -508,7 +508,7 @@ describe('NewFolderMoveDialog', () => {
     seedSlot('')
     renderDialog()
     fireEvent.change(nameInput(), { target: { value: 'Inbox' } })
-    act(() => { store.dispatch(sseSlots([{ key: 'chat-someone-else', title: 'x', messages: 0, running: false }])) })
+    act(() => { store.dispatch(sseSlotsPartial(false)); store.dispatch(sseSlots([{ key: 'chat-someone-else', title: 'x', messages: 0, running: false }])) })
     fireEvent.click(createBtn())
     const hint = await screen.findByTestId('new-folder-move-closed')
     expect(hint.textContent).toContain('This session was closed, so there is nothing to move.')

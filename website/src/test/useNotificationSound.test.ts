@@ -7,10 +7,12 @@ import {
   presetForKind,
   isSoundMuted,
   useNotificationSound,
+  SMART_SOUND,
   SOUND_PRESETS,
   __resetForTests,
   type SoundSettings,
 } from '../hooks/useNotificationSound'
+import { SMART_NOTIFICATION_CACHE_KEY } from '../utils/smartNotification'
 import { MC_SOUND_SETTINGS_CHANGED_EVENT, MC_NOTIFICATION_EVENT } from '../hooks/notificationEvent'
 
 const STORAGE_KEY = 'mc-notification-sound'
@@ -238,6 +240,42 @@ describe('presetForKind', () => {
 })
 
 // -- playPreset ---------------------------------------------------------------
+describe("Smart notification's own sound", () => {
+  const base: SoundSettings = { enabled: true, volume: 0.35, perCategory: { all: 'chime' } }
+  beforeEach(() => localStorage.setItem(SMART_NOTIFICATION_CACHE_KEY, '1'))
+
+  it('is what every notification plays, approvals and finished turns too, but not dictation that stopped', () => {
+    for (const kind of ['approval', 'turn', 'agent', 'cron', 'unknown', undefined]) {
+      expect(presetForKind(kind, base)).toBe(SMART_SOUND)
+    }
+    expect(presetForKind('dictation', base)).toBe('chime')
+  })
+
+  it('plays only while Smart notification is on', () => {
+    localStorage.removeItem(SMART_NOTIFICATION_CACHE_KEY)
+    expect(presetForKind('approval', base)).toBe('pulse')
+    expect(presetForKind('agent', base)).toBe('chime')
+  })
+
+  it("yields to a category's own sound, to the switch, and to all=none", () => {
+    expect(presetForKind('cron', { ...base, perCategory: { all: 'chime', cron: 'pop' } })).toBe('pop')
+    expect(presetForKind('cron', { ...base, enabled: false })).toBe('none')
+    expect(presetForKind('cron', { ...base, perCategory: { all: 'none' } })).toBe('none')
+  })
+
+  it('is short, and no overlap drives it past full scale', () => {
+    playPreset(SMART_SOUND, 1)
+    const oscs = mockCtx.createOscillator.mock.results.map(r => r.value as MockOsc)
+    const steps = oscs.map(o => ({ start: o.start.mock.calls[0][0] as number, stop: o.stop.mock.calls[0][0] as number }))
+    expect(Math.max(...steps.map(s => s.stop))).toBeLessThan(0.5)
+    const peaks = mockCtx.createGain.mock.results.map(r => (r.value.gain.setValueCurveAtTime.mock.calls[0][0] as Float32Array).at(-1)!)
+    for (const at of steps) {
+      const loud = steps.reduce((sum, s, i) => (s.start <= at.start && at.start < s.stop ? sum + peaks[i] : sum), 0)
+      expect(loud).toBeLessThanOrEqual(1.1)
+    }
+  })
+})
+
 describe('playPreset', () => {
   it('no-ops for "none"', () => {
     playPreset('none', 0.5)

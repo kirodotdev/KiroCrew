@@ -74,6 +74,14 @@ async def _start_app_backends(app: web.Application, state: DashboardState) -> No
     # isolates it so a hung `ps` cannot starve asyncio's default executor
     # (the RFC's bulkhead intent).
     await cautious_boot.pause_before("app backends")
+    from kiro_crew.apps.agent_copies import set_owner_notifier
+
+    loop = asyncio.get_running_loop()
+
+    def _tell_owner(title: str, body: str) -> None:
+        loop.call_soon_threadsafe(state.notify, "agent", title, body)
+
+    set_owner_notifier(_tell_owner)
     started_apps = await asyncio.get_running_loop().run_in_executor(
         subprocess_executor(), start_enabled_app_backends
     )
@@ -130,7 +138,7 @@ async def _start_app_backends(app: web.Application, state: DashboardState) -> No
 
     app.on_startup.append(_hooks_startup)
 
-    async def _hooks_shutdown(app_: web.Application) -> None:
+    async def _run_app_shutdown() -> None:
         # Stop the background pollers BEFORE the gateway hook shutdown sweep.
         # The reconciler and the dev-mode watcher can each LOAD/START app hooks
         # on a tick; if either is still live while on_gateway_shutdown() tears
@@ -161,6 +169,18 @@ async def _start_app_backends(app: web.Application, state: DashboardState) -> No
         except Exception:  # noqa: BLE001 — one cleanup hook must not suppress later hooks
             logger.exception("Gateway hook shutdown sweep failed")
 
+    # One shutdown task, shared: the gateway's stop starts it BEFORE it closes the listener,
+    # so a routed backend's SIGTERM drain can still post its queued audit rows, and waits a
+    # bounded time for it. The cleanup hook awaits the same task, so a sweep that outlasts
+    # that wait is neither cancelled nor run again (each app's hook runs once per stop).
+    from kiro_crew.dashboard.shared_task import once
+
+    _shutdown_once = once(_run_app_shutdown)
+
+    async def _hooks_shutdown(app_: web.Application) -> None:
+        await asyncio.shield(_shutdown_once())
+
+    state._app_shutdown_before_close = _shutdown_once
     app.on_cleanup.append(_hooks_shutdown)
 
 
@@ -181,42 +201,35 @@ def _kick_default_app_installs(state: DashboardState) -> None:
     task.add_done_callback(state._background_tasks.discard)
 
 
-async def _apply_builtin_adoptions(app: web.Application) -> None:
+async def _apply_builtin_adoptions() -> None:
     """Swap staged former built-ins onto their own repository, BEFORE any route exists.
 
     Network-free (the fetch happened in an earlier run's background staging), and
     awaited before ``_register_mcp_routes``, ``register_all`` and
-    ``register_builtin_apps``: a released wheel copy then never registers a route,
-    and on Windows its store is never open while the tree is swapped. Then stores
-    on *app* the packages ``routes.system.register`` skips, read off the event
-    loop because the read walks the shipped manifests and the app records.
+    ``register_builtin_apps``: on Windows an app's store is never open while the tree
+    is swapped.
     """
-    from kiro_crew.apps.builtin_adoption import apply_builtin_adoptions, released_builtin_packages
-    from kiro_crew.apps.builtins import BUILTIN_NAMES
-    from kiro_crew.dashboard.routes.system import RELEASED_BUILTIN_PACKAGES
+    from kiro_crew.apps.builtin_adoption import apply_builtin_adoptions
 
     # No catch: the pass handles each app's failure itself and re-raises only
     # ``PlatformCompositionError`` and cancellation.
     outcomes = await apply_builtin_adoptions()
     if outcomes:
         logger.info("Built-in adoption: %s", outcomes)
-    app[RELEASED_BUILTIN_PACKAGES] = await asyncio.to_thread(
-        released_builtin_packages, BUILTIN_NAMES
-    )
 
 
 def _kick_builtin_adoption_staging(state: DashboardState) -> None:
     """Fetch pinned former built-ins in the background, after the listener serves.
 
-    Never mutates an app record; the swap happens at the next boot. Nothing
-    waits on it, and it returns at once when nothing is pinned.
+    An app whose wheel copy is gone is swapped in as soon as it is fetched; any other
+    at the next boot. Nothing waits on it, and it returns at once when nothing is pinned.
     """
     from kiro_crew.apps.builtin_adoption import stage_builtin_adoptions
     from kiro_crew.apps.builtin_adoption_pins import adoption_pin_names
 
     if not adoption_pin_names():
         return
-    task = asyncio.create_task(stage_builtin_adoptions())
+    task = asyncio.create_task(stage_builtin_adoptions(state=state))
     state._background_tasks.add(task)
     task.add_done_callback(state._background_tasks.discard)
 

@@ -88,9 +88,10 @@ _T = TypeVar("_T")
 #: The whole classification for setup: the X handshake, three requests and the
 #: session-bus questions.
 CLASSIFY_DEADLINE_SECS = 3.0
-#: Numeric /proc entries read when looking for an X server process. A scan that
-#: reaches this many proves nothing: an Xwayland check refuses the display, and the
-#: search for a service-started gateway's display (``x11_discovery``) finds none.
+#: This user's /proc entries read when looking for an X server process; another
+#: user's cost one owner read each and do not count. A scan that passes this many
+#: proves nothing: an Xwayland check refuses the display, and the search for a
+#: service-started gateway's display (``x11_discovery``) finds none.
 MAX_PROC_SCAN = 32768
 #: Bytes of one /proc/<pid>/cmdline read.
 MAX_CMDLINE_BYTES = 65536
@@ -124,10 +125,6 @@ LIMIT_WAYLAND = (
     "On a Wayland desktop Kiro Crew's built-in Linux driver never sends keystrokes or "
     "clicks at a point and never captures a window."
 )
-#: The way back to the open-source driver. Every text that names it holds only while
-#: ``driver: upstream`` selects that driver on Linux, which a pin checks.
-_SET_UPSTREAM = 'set "driver": "upstream" in computer_use.json.'
-_USE_UPSTREAM = "The open-source driver captures Xwayland apps: " + _SET_UPSTREAM
 #: The one step that lifts :data:`LIMIT_WAYLAND`; the guide's Wayland entry names it too.
 _USE_X11 = "Log in with an X11 session for keystrokes, clicks at a point and window capture."
 #: W with no ``DISPLAY``: the limitation and the step that lifts it. There is no X
@@ -142,34 +139,27 @@ R_WAYLAND = LIMIT_WAYLAND + " " + _USE_X11
 R_WAYLAND_DISPLAY = (
     LIMIT_WAYLAND
     + " If DISPLAY {display} is not Xwayland, start Kiro Crew without WAYLAND_DISPLAY and "
-    "XDG_SESSION_TYPE=wayland for input. " + _USE_UPSTREAM
+    "XDG_SESSION_TYPE=wayland for input."
 )
 #: Route ``wx`` by XW: the X server itself is Xwayland, with no Wayland variable. A
 #: supported session's first limitation.
 R_XWAYLAND = (
-    LIMIT_WAYLAND
-    + " DISPLAY {display} is Xwayland, the X server of a Wayland desktop. "
-    + _USE_UPSTREAM
+    LIMIT_WAYLAND + " DISPLAY {display} is Xwayland, the X server of a Wayland desktop. " + _USE_X11
 )
 R_NO_DISPLAY = (
     "no X11 display was found: DISPLAY is not set. Start Kiro Crew from inside your "
     "graphical session, so it sees DISPLAY."
 )
-#: A network or socket path ``DISPLAY``, which the open-source driver takes and this
-#: driver does not. :data:`R_TCP` and :data:`R_PATH` add the way back to it;
-#: :func:`env_refusal` gives the cause alone, as its reader is on that driver already.
-_TCP_CAUSE = (
+#: A network or socket path ``DISPLAY``, which this driver does not use.
+R_TCP = (
     "DISPLAY {display} names an X server over the network, which Kiro Crew does not use. "
     "Run Kiro Crew on the computer whose desktop it should control, with a local DISPLAY "
     "such as :0."
 )
-_PATH_CAUSE = (
+R_PATH = (
     "DISPLAY {display} names an X server by a socket path, which Kiro Crew does not use. "
     "Run Kiro Crew inside an X11 desktop session, with a local DISPLAY such as :0."
 )
-_TRY_UPSTREAM = " To try the open-source driver, " + _SET_UPSTREAM
-R_TCP = _TCP_CAUSE + _TRY_UPSTREAM
-R_PATH = _PATH_CAUSE + _TRY_UPSTREAM
 R_MALFORMED = (
     "DISPLAY {display} is not a display name Kiro Crew can read. Start Kiro Crew from "
     "inside your graphical session, so it sees a DISPLAY such as :0."
@@ -387,36 +377,29 @@ def _unsupported(
 # ---------------------------------------------------------------------------
 
 
-def _display_verdict(raw: str, *, kind: str, way_back: bool) -> SessionVerdict | None:
+def _display_verdict(raw: str, *, kind: str) -> SessionVerdict | None:
     """The refusal a ``DISPLAY`` that is not a local display gets, or ``None``.
 
     Only parses *raw*: a network, path or malformed form names no server this
-    computer's local socket reaches, so nothing connects to find that out. With
-    *way_back* false a network or path form gets its cause without the way back to
-    the open-source driver.
+    computer's local socket reaches, so nothing connects to find that out.
     """
     try:
         xw.parse_display(raw)
     except xw.X11DisplayError as exc:
         shown = _shown(raw)
         if exc.kind == xw.DISPLAY_TCP:
-            text = R_TCP if way_back else _TCP_CAUSE
-            return _unsupported(text.format(display=shown), kind=kind, display=raw)
+            return _unsupported(R_TCP.format(display=shown), kind=kind, display=raw)
         if exc.kind == xw.DISPLAY_PATH:
-            text = R_PATH if way_back else _PATH_CAUSE
-            return _unsupported(text.format(display=shown), kind=kind, display=raw)
+            return _unsupported(R_PATH.format(display=shown), kind=kind, display=raw)
         return _no_desktop(R_MALFORMED.format(display=shown), raw)
     return None
 
 
-def _env_verdict(
-    facts: desktop_session.EnvFacts, *, way_back: bool = True
-) -> SessionVerdict | None:
+def _env_verdict(facts: desktop_session.EnvFacts) -> SessionVerdict | None:
     """The refusal the environment alone gives, or ``None`` to go on.
 
     W with no ``DISPLAY`` is route ``wa``'s verdict: :func:`connect` refuses it,
     since there is no X server, and :func:`classify` asks the bus for it.
-    *way_back* reaches :func:`_display_verdict`.
     """
     raw = facts.display
     if not raw:
@@ -428,7 +411,7 @@ def _env_verdict(
             return _no_desktop(R_DISPLAY_SEARCH_CUT)
         return _no_desktop(R_NO_DISPLAY)
     kind = desktop_session.KIND_WAYLAND if facts.wayland else desktop_session.KIND_X11
-    return _display_verdict(raw, kind=kind, way_back=way_back)
+    return _display_verdict(raw, kind=kind)
 
 
 def env_route(env: Mapping[str, str]) -> Route | None:
@@ -444,20 +427,6 @@ def env_route(env: Mapping[str, str]) -> Route | None:
     if refused is not None:
         return ROUTE_WA if refused.route == ROUTE_WA else None
     return ROUTE_WX if facts.wayland else None
-
-
-def env_refusal(env: Mapping[str, str]) -> str:
-    """Why this driver refuses the session *env* names, from *env* alone, or ``""``.
-
-    Reads only *env* and opens nothing, like :func:`env_route`, so the open-source
-    driver's status can say which of its sessions this driver will not take. A
-    Wayland session with no ``DISPLAY`` is route ``wa``, which this driver reads.
-    Its reader is on the open-source driver, so the reason leaves out the way back.
-    """
-    refused = _env_verdict(desktop_session.env_facts(env), way_back=False)
-    if refused is None or refused.route == ROUTE_WA:
-        return ""
-    return refused.reason
 
 
 def _cmdline(proc_dir: str) -> list[bytes]:
@@ -486,6 +455,15 @@ def _process_uid(entry: os.DirEntry[str]) -> int | None:
         return None
 
 
+def candidate_deadline(deadline: float, clock: Callable[[], float]) -> float:
+    """When a /proc walk that only lists candidates stops: half of the time left to *deadline*.
+
+    The other half stays for trying what the walk, or a step before it, found.
+    """
+    now = clock()
+    return now + (deadline - now) / 2
+
+
 def server_argvs(
     names: frozenset[bytes],
     *,
@@ -503,8 +481,8 @@ def server_argvs(
 
     The command line is read only where the kernel name allows it: reading another
     process's command line waits on its memory lock, which a busy process can hold,
-    and its name never does. A scan that reaches :data:`MAX_PROC_SCAN` entries or
-    *deadline* raises :class:`ProcScanIncomplete`.
+    and its name never does. A scan that passes :data:`MAX_PROC_SCAN` processes that
+    count, or that reaches *deadline* at any entry, raises :class:`ProcScanIncomplete`.
     """
     try:
         entries = os.scandir(proc_root)
@@ -515,11 +493,13 @@ def server_argvs(
         for entry in entries:
             if not (entry.name.isascii() and entry.name.isdecimal()):
                 continue
-            scanned += 1
-            if scanned > MAX_PROC_SCAN or clock() >= deadline:
+            if clock() >= deadline:
                 raise ProcScanIncomplete()
             if uid is not None and _process_uid(entry) != uid:
                 continue
+            scanned += 1
+            if scanned > MAX_PROC_SCAN:
+                raise ProcScanIncomplete()
             comm = _comm(entry.path)
             if comm is not None and comm not in names:
                 continue
@@ -1102,7 +1082,6 @@ __all__ = [
     "capabilities",
     "classify",
     "connect",
-    "env_refusal",
     "env_route",
     "refusal_text",
     "server_argvs",

@@ -1,8 +1,10 @@
 import { useEffect, useState, useRef } from 'react'
+import { Link } from 'react-router-dom'
 import { Download, Upload, FileArchive, AlertCircle, CheckCircle, Loader2 } from 'lucide-react'
 import { Card, CardTitle } from '../../components/ui'
 import SimpleSelect from '../../components/SimpleSelect'
 import ErrorNotice from '../../components/ErrorNotice'
+import { OwnerOnlyNotice } from '../../components/OwnerOnly'
 import { useConfirm } from '../../components/ConfirmDialog'
 import InfoTip from '../../components/InfoTip'
 import { escapeInvisibleChars } from '../../components/redactionPrimitives'
@@ -14,6 +16,8 @@ import { uiLocation } from '../../uiLocations/uiLocation'
 import { adoptHostUiPrefsOnNextLoad, pauseUiPrefsSync, resumeUiPrefsSync } from '../../lib/uiPrefs'
 import { downloadBlob } from '../../utils/download'
 import { apiTransport } from '../../api/apiTransport'
+import { MCP_SERVERS_HREF } from '../connections/connectionsLinks'
+import { splitOnPlaceholder } from '../../lib/splitOnPlaceholder'
 
 /**
  * Where a settings restore leaves its result for the load it triggers.
@@ -25,9 +29,25 @@ import { apiTransport } from '../../api/apiTransport'
  */
 export const IMPORT_RESULT_KEY = 'kc-portability-import-result'
 
+/** The pages a switched-off line links to, by route. */
+const SWITCH_PAGES = { schedule: '/schedule', hooks: '/hooks', mcp: MCP_SERVERS_HREF } as const
+
+/** The name a linked page goes by in the dashboard. */
+function switchPageName(page: keyof typeof SWITCH_PAGES): string {
+  switch (page) {
+    case 'schedule': return i18nT('nav.schedule')
+    case 'hooks': return i18nT('pages.hooksPage.hooks')
+    case 'mcp': return i18nT('nav.mcp_servers')
+  }
+}
+
+/** A warning whose sentence holds a link to the page that turns the named items back on. */
+interface SwitchedOffLine { before: string; after: string; page: keyof typeof SWITCH_PAGES }
+type ImportWarning = string | SwitchedOffLine
+
 interface ImportResult {
   msg: string
-  warnings: string[]
+  warnings: ImportWarning[]
   /** Failures inside an import that otherwise succeeded: items it refused and left unchanged. */
   errors: string[]
   /** What the import did with the archive's chats (`chatImportLines`); absent when it carried none. */
@@ -39,6 +59,17 @@ function storedStrings(raw: unknown): string[] {
   return Array.isArray(raw) ? raw.filter((w): w is string => typeof w === 'string' && w !== '') : []
 }
 
+/** A carried warning list: non-empty strings, and switched-off lines whose page is a known one. */
+function storedWarnings(raw: unknown): ImportWarning[] {
+  if (!Array.isArray(raw)) return []
+  return raw.filter((w): w is ImportWarning => {
+    if (typeof w === 'string') return w !== ''
+    const line = (w ?? {}) as Partial<Record<keyof SwitchedOffLine, unknown>>
+    return typeof line.before === 'string' && typeof line.after === 'string'
+      && typeof line.page === 'string' && Object.hasOwn(SWITCH_PAGES, line.page)
+  })
+}
+
 /** The result a restore carried across its reload, or null if none (or unreadable). */
 export function readCarriedImportResult(): ImportResult | null {
   try {
@@ -46,7 +77,7 @@ export function readCarriedImportResult(): ImportResult | null {
     if (!raw || typeof raw !== 'object') return null
     const { msg, warnings, errors, chats } = raw as { msg?: unknown; warnings?: unknown; errors?: unknown; chats?: unknown }
     if (typeof msg !== 'string' || !msg) return null
-    return { msg, warnings: storedStrings(warnings), errors: storedStrings(errors), chats: storedStrings(chats) }
+    return { msg, warnings: storedWarnings(warnings), errors: storedStrings(errors), chats: storedStrings(chats) }
   } catch {
     return null
   }
@@ -220,6 +251,29 @@ function joinWithMore(names: string[], more: number): string {
   return fmtList([...names, ...(more ? [i18nT('app.n_more', { count: more })] : [])])
 }
 
+/**
+ * One of the summary's name lists (`disabled_hooks`, `paused_crons`, `unrunnable_crons`,
+ * `disabled_mcp_servers`, `mcp_servers_left_on`) as "a, b, and N more"; empty when
+ * the server sent no such list or it names nothing.
+ */
+function switchedOffNames(raw: unknown): string {
+  const { names } = refusedItems(raw)
+  // Items can share a name, so "N more" counts every item not named, as the dropped-jobs line does.
+  const total = Array.isArray(raw) ? raw.filter(n => typeof n === 'string' && n !== '').length : 0
+  return names.length ? joinWithMore(names, total - names.length) : ''
+}
+
+/**
+ * A switched-off sentence (`text`, with `{{link}}` and `{{names}}` still in it) as a line that
+ * links to `page`. Split on the link first and filled after, so a name holding "{{link}}" stays text.
+ */
+function switchedOffLine(text: string, page: SwitchedOffLine['page'], names = ''): SwitchedOffLine {
+  const fill = (part: string | null | undefined) => splitOnPlaceholder(part ?? '', 'names').map(p => p ?? names).join('')
+  const parts = splitOnPlaceholder(text, 'link')
+  const at = parts.indexOf(null)
+  return { before: fill(parts[0]), after: fill(at === -1 ? '' : parts[at + 1]), page }
+}
+
 /** Strings only, empty ones and repeats dropped, in first-seen order. */
 function distinctNames(raw: unknown): string[] {
   if (!Array.isArray(raw)) return []
@@ -274,9 +328,10 @@ export function refusedItems(raw: unknown): { names: string[]; more: number } {
  * exists)"), a settings file a Merge left as this install's ("(kept this
  * install's; ...)", "memory_stores/<x> (kept the existing store; ...)"), the
  * overlay a Merge never installs ("config.local (not installed: ...)"), and an
- * archive copy with no storable entry ("ui-prefs (nothing to restore...)").
- * Anchored to the opening paren so "skills (merged, auto/ skipped)" -- an item
- * that WAS applied -- still counts.
+ * archive copy with no storable entry ("ui-prefs (nothing to restore...)"), and
+ * the skills a Merge held back ("skills (skipped: held back, not installed: ...)").
+ * Anchored to the opening paren so an item that WAS applied but mentions a skip
+ * inside its note still counts.
  */
 const NOT_APPLIED_ITEM = /\((?:skipped\b|kept\b|not installed\b|nothing to restore\b)/i
 
@@ -316,17 +371,25 @@ export function chatImportLines(summary: Record<string, unknown>): string[] {
 }
 
 /** A status line for a warning the call still succeeded through. */
-function WarnLine({ msg, testId }: { msg: string; testId: string }) {
+function WarnLine({ msg, testId }: { msg: ImportWarning; testId: string }) {
   if (!msg) return null
   return (
-    <div role="status" data-testid={testId} className="mt-3 text-[12px] inline-flex items-start gap-1 text-warn">
+    <div role="status" data-testid={testId} className="mt-3 text-[12px] inline-flex items-start gap-1 text-warn [overflow-wrap:anywhere]">
       <AlertCircle size={12} className="mt-0.5 shrink-0" />
-      {msg}
+      {typeof msg === 'string' ? msg : (
+        <span>
+          {msg.before}
+          <Link to={SWITCH_PAGES[msg.page]} className="underline">{switchPageName(msg.page)}</Link>
+          {msg.after}
+        </span>
+      )}
     </div>
   )
 }
 
-export default function PortabilityTab() {
+/** *held*: this tab is a teammate's. The archive leaves with the Crew's raw settings and an
+ *  import replaces them, so both are off; opening an archive to see what it holds is not. */
+export default function PortabilityTab({ held = false }: { held?: boolean }) {
   const [exportStatus, setExportStatus] = useState<{ type: 'idle' | 'loading' | 'ok' | 'error'; msg: string }>({ type: 'idle', msg: '' })
   // Read during render without side effects; the key is dropped by the effect
   // below, so a later mount does not show the same result again.
@@ -337,7 +400,7 @@ export default function PortabilityTab() {
   const [exportWarning, setExportWarning] = useState('')
   const [exportAppsWarning, setExportAppsWarning] = useState('')
   const [exportChatsSkipped, setExportChatsSkipped] = useState('')
-  const [importWarnings, setImportWarnings] = useState<string[]>(carried?.warnings ?? [])
+  const [importWarnings, setImportWarnings] = useState<ImportWarning[]>(carried?.warnings ?? [])
   const [importErrors, setImportErrors] = useState<string[]>(carried?.errors ?? [])
   const [preview, setPreview] = useState<Manifest | null>(null)
   const [previewError, setPreviewError] = useState('')
@@ -510,7 +573,7 @@ export default function PortabilityTab() {
       const data = await resp.json()
       if (data.ok) {
         const summary = data.summary || {}
-        const warnings: string[] = []
+        const warnings: ImportWarning[] = []
         // An installed template is a result, so it renders with the neutral
         // status lines; a skipped one is a caveat and names its own reason.
         const installedTemplates: string[] = Array.isArray(summary.agent_templates_installed)
@@ -566,6 +629,27 @@ export default function PortabilityTab() {
         if (failedTemplates.length) {
           errors.push(i18nT('pages.overview.portabilityTab.import_agent_templates_skipped', { names: describeSkipped(failedTemplates) }))
         }
+        // What the import switched off, with the page that turns it back on. The two
+        // cron lists name every command or script job of the archive, and a Merge skips
+        // a job whose name this install already has, so only a Replace, which installs
+        // the archive's jobs whole, names them. A refused cron merge installed none.
+        const pausedCrons = switchedOffNames(summary.paused_crons)
+        const unrunnableCrons = switchedOffNames(summary.unrunnable_crons)
+        if (summary.mode === 'replace') {
+          if (pausedCrons) warnings.push(switchedOffLine(i18nT('pages.overview.portabilityTab.import_crons_paused'), 'schedule', pausedCrons))
+          if (unrunnableCrons) warnings.push(i18nT('pages.overview.portabilityTab.import_crons_unrunnable', { names: unrunnableCrons }))
+        } else if (!distinctNames(summary.refused_merges).includes('crons')) {
+          // The second line is the exception to the first, so the first shows with either list.
+          if (pausedCrons || unrunnableCrons) warnings.push(switchedOffLine(i18nT('pages.overview.portabilityTab.import_crons_paused_merge'), 'schedule'))
+          if (unrunnableCrons) warnings.push(i18nT('pages.overview.portabilityTab.import_crons_unrunnable_merge'))
+        }
+        // The server sends these two lists only when it installed the file they came from.
+        const disabledHooks = switchedOffNames(summary.disabled_hooks)
+        if (disabledHooks) warnings.push(switchedOffLine(i18nT('pages.overview.portabilityTab.import_hooks_disabled'), 'hooks', disabledHooks))
+        const disabledServers = switchedOffNames(summary.disabled_mcp_servers)
+        if (disabledServers) warnings.push(switchedOffLine(i18nT('pages.overview.portabilityTab.import_mcp_servers_disabled'), 'mcp', disabledServers))
+        const serversLeftOn = switchedOffNames(summary.mcp_servers_left_on)
+        if (serversLeftOn) warnings.push(switchedOffLine(i18nT('pages.overview.portabilityTab.import_mcp_servers_left_on'), 'mcp', serversLeftOn))
         const installedFiles = keptSettingsFiles(summary.settings_installed)
         if (installedFiles.length) {
           // Picked in Replace: the archive's files replaced this install's. Otherwise they
@@ -602,6 +686,12 @@ export default function PortabilityTab() {
         const unmoved = summaryCount(summary.home_paths_unmoved)
         if (unmoved) {
           warnings.push(i18nT('pages.overview.portabilityTab.import_home_paths_unmoved', { unmoved: fmtNumber(unmoved) }))
+        }
+        // A Merge installs none of the archive's skills; say which it held back.
+        const heldSkills = distinctNames(summary.skills_held)
+        if (heldSkills.length) {
+          const heldMore = summaryCount(summary.skills_held_more) ?? 0
+          warnings.push(i18nT('pages.overview.portabilityTab.import_skills_held', { names: joinWithMore(heldSkills, heldMore) }))
         }
         const msg = i18nT('pages.overview.portabilityTab.import_complete_restart_gateway', { count: importedItemCount(summary.items) })
         const chats = [...templateLines, ...chatImportLines(summary)]
@@ -642,6 +732,8 @@ export default function PortabilityTab() {
 
   return (
     <div className="space-y-4">
+      {held && <OwnerOnlyNotice />}
+      <fieldset role="presentation" disabled={held} className="contents">
       <Card>
         <CardTitle>
           {memoryOnly
@@ -654,11 +746,11 @@ export default function PortabilityTab() {
             : i18nT('pages.overview.portabilityTab.download_all_settings_memory_skills_crons_and_le')}
         </p>
         <div className="flex items-center gap-1.5">
-          <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[13px]">
+          <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[13px] has-[:disabled]:cursor-not-allowed has-[:disabled]:text-muted">
             <input
               type="checkbox"
               aria-label={i18nT('pages.overview.portabilityTab.export_memory_only')}
-              className="h-4 w-4 shrink-0 accent-accent"
+              className="h-4 w-4 shrink-0 accent-accent disabled:opacity-40"
               checked={memoryOnly}
               disabled={exportStatus.type === 'loading'}
               onChange={event => {
@@ -673,11 +765,11 @@ export default function PortabilityTab() {
         {/* A memory export never carries chats: the box stays visible but off,
             and says why, so it does not vanish or come back ticked on its own. */}
         <div className="flex items-center gap-1.5">
-          <label className={`flex min-h-11 items-center gap-2 text-[13px] ${memoryOnly ? 'cursor-not-allowed text-muted' : 'cursor-pointer'}`}>
+          <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[13px] has-[:disabled]:cursor-not-allowed has-[:disabled]:text-muted">
             <input
               type="checkbox"
               aria-label={i18nT('pages.overview.portabilityTab.include_chat_history')}
-              className="h-4 w-4 shrink-0 accent-accent"
+              className="h-4 w-4 shrink-0 accent-accent disabled:opacity-40"
               checked={includeChats && !memoryOnly}
               disabled={memoryOnly || exportStatus.type === 'loading'}
               aria-describedby={memoryOnly ? undefined : 'portability-include-chats-hint'}
@@ -697,12 +789,12 @@ export default function PortabilityTab() {
         )}
         {/* Off by default, and never part of a memory export. */}
         <div className="flex items-center gap-1.5">
-          <label className={`flex min-h-11 items-center gap-2 text-[13px] ${memoryOnly ? 'cursor-not-allowed text-muted' : 'cursor-pointer'}`}>
+          <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[13px] has-[:disabled]:cursor-not-allowed has-[:disabled]:text-muted">
             <input
               type="checkbox"
               data-testid="portability-include-agent-templates"
               aria-label={i18nT('pages.overview.portabilityTab.include_agent_templates')}
-              className="h-4 w-4 shrink-0 accent-accent"
+              className="h-4 w-4 shrink-0 accent-accent disabled:opacity-40"
               checked={includeTemplates && !memoryOnly}
               disabled={memoryOnly || exportStatus.type === 'loading'}
               aria-describedby={memoryOnly ? undefined : 'portability-include-templates-hint'}
@@ -751,6 +843,7 @@ export default function PortabilityTab() {
         <WarnLine msg={exportAppsWarning} testId="portability-export-apps-warning" />
         <WarnLine msg={exportChatsSkipped} testId="portability-export-chats-skipped" />
       </Card>
+      </fieldset>
 
       <Card>
         <CardTitle>
@@ -772,7 +865,7 @@ export default function PortabilityTab() {
             <input
               type="checkbox"
               aria-label={i18nT('pages.overview.portabilityTab.import_memory_only')}
-              className="h-4 w-4 shrink-0 accent-accent"
+              className="h-4 w-4 shrink-0 accent-accent disabled:opacity-40"
               checked={memoryImport && effectiveMode === 'merge'}
               disabled={previewMemoryOnly || mode === 'replace' || importStatus.type === 'loading'}
               onChange={event => setImportMemoryOnly(event.target.checked)}
@@ -788,11 +881,11 @@ export default function PortabilityTab() {
             {/* Off by default: a Replace keeps this install's config.json, config.local.json
                 and hooks.json unless this is ticked. */}
             <div className="flex items-center gap-1.5 mb-3">
-              <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[13px]">
+              <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[13px] has-[:disabled]:cursor-not-allowed has-[:disabled]:text-muted">
                 <input
                   type="checkbox"
                   aria-label={i18nT('pages.overview.portabilityTab.import_include_settings')}
-                  className="h-4 w-4 shrink-0 accent-accent"
+                  className="h-4 w-4 shrink-0 accent-accent disabled:opacity-40"
                   checked={includeSettings}
                   disabled={importStatus.type === 'loading'}
                   onChange={event => setIncludeSettings(event.target.checked)}
@@ -836,7 +929,7 @@ export default function PortabilityTab() {
           />
           <button
             onClick={handleImport}
-            disabled={!preview || importStatus.type === 'loading'}
+            disabled={held || !preview || importStatus.type === 'loading'}
             className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-[13px] font-semibold font-body cursor-pointer bg-accent text-accent-fg border-none hover:bg-accent-hover transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <FileArchive size={14} />
@@ -873,7 +966,16 @@ export default function PortabilityTab() {
                     : `${i18nT('pages.overview.portabilityTab.workspace_files')} ${preview.contents.workspace_files}`}
               </div>
             )}
-            {preview.contents.skill_count != null && <div className={outside}>{i18nT('pages.overview.portabilityTab.skills')} {preview.contents.skill_count}{skipped}</div>}
+            {preview.contents.skill_count != null && (
+              // A Merge never installs an archive's skills, so the row is marked
+              // not imported there, as memory-only marks every row outside memory.
+              <div className={memoryImport || effectiveMode === 'merge' ? 'text-muted' : undefined}>
+                {i18nT('pages.overview.portabilityTab.skills')} {preview.contents.skill_count}
+                {skipped ?? (effectiveMode === 'merge'
+                  ? <span data-testid="portability-preview-skills-held" className="text-muted"> {i18nT('pages.overview.portabilityTab.archive_item_skipped')}</span>
+                  : null)}
+              </div>
+            )}
             {preview.contents.plan_memory_files != null && <div className={outside}>{i18nT('pages.overview.portabilityTab.plan_memory_files')} {preview.contents.plan_memory_files}{skipped}</div>}
             {preview.contents.session_count != null
               ? <div className={outside}>{i18nT('pages.overview.portabilityTab.chats_count', { chats: preview.contents.session_count })}{skipped}</div>
@@ -891,7 +993,7 @@ export default function PortabilityTab() {
                       type="checkbox"
                       aria-label={row.name}
                       aria-describedby={row.declares || row.declares_omitted || !row.exists ? `portability-template-declares-${row.name}` : undefined}
-                      className="h-4 w-4 shrink-0 accent-accent"
+                      className="h-4 w-4 shrink-0 accent-accent disabled:opacity-40"
                       checked={!row.exists && pickedTemplates.includes(row.name)}
                       disabled={row.exists || importStatus.type === 'loading'}
                       onChange={event => setPickedTemplates(current => event.target.checked

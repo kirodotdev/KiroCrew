@@ -104,6 +104,7 @@ function fakeBrowserWindowClass() {
       this.options = options;
       this.calls = [];
       this.visible = false;
+      this.focused = false;
       this.destroyed = false;
       this.handlers = new Map();
       this.bounds = { x: options.x, y: options.y, width: options.width, height: options.height };
@@ -131,6 +132,7 @@ function fakeBrowserWindowClass() {
     }
     getBounds() { return { ...this.bounds }; }
     invalidateShadow() { this.record("invalidateShadow"); }
+    setIgnoreMouseEvents(...args) { this.record("setIgnoreMouseEvents", ...args); }
     // As Electron does, a window that shows emits `show`.
     showInactive() {
       this.record("showInactive");
@@ -139,7 +141,18 @@ function fakeBrowserWindowClass() {
       if (!was) this.emit("show");
     }
     show() { this.record("show"); this.visible = true; }
-    focus() { this.record("focus"); }
+    // As macOS does, a window that takes the keys says so within the call.
+    focus() {
+      this.record("focus");
+      const had = this.focused;
+      this.focused = true;
+      if (!had) this.keys(true);
+    }
+    /** The keys come by a click, or go. *tells*: which say so, both unless given. */
+    keys(on, tells = [this.webContents, this]) {
+      this.focused = on;
+      for (const from of tells) from.emit(on ? "focus" : "blur");
+    }
     // As Electron does, a window that hides emits `hide`.
     hide() {
       this.record("hide");
@@ -148,6 +161,7 @@ function fakeBrowserWindowClass() {
       if (was) this.emit("hide");
     }
     isVisible() { return this.visible; }
+    isFocused() { return this.focused; }
     isDestroyed() { return this.destroyed; }
     destroy() {
       if (this.destroyed) return;
@@ -351,6 +365,8 @@ function harness({
   const menuBar = { tray: fakeTray() };
   const images = fakeNativeImage();
   let frontReads = 0;
+  /** Bundles the shell opened, to bring their app to the front. */
+  const opened = [];
   // `probe`, when set, stands in for the port probe the registrar's gate awaits
   // after its other checks: a test holds a call at the gate with it.
   const state = { ownership, listener, micStatus, askAnswer, preview, token: "minted-token", probe: null };
@@ -439,8 +455,12 @@ function harness({
     openInApp,
     refreshTrayMenu: () => { trayRebuilds += 1; },
     trayFace: createTrayFace({ getTray: () => menuBar.tray, nativeImage: images, dir: "/virtual/electron", platform }),
+    hasTray: () => menuBar.tray !== null,
     openAskApp,
     hasAskApp,
+    openPath: async (target) => { opened.push(target); return ""; },
+    appBehind: async () => (state.behind ? { bundle: state.behind } : null),
+    runs: async () => (await state.behindRuns) !== false,
     frontApp: () => {
       frontReads += 1;
       return frontApp();
@@ -475,6 +495,9 @@ function harness({
     globalShortcut,
     reservations,
     asks,
+    opened,
+    /** Electron's app tells *name*. */
+    appSays: (name) => { for (const one of appListeners) if (one.name === name) one.fn({}); },
     state,
     dashboard,
     eventFor,

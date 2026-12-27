@@ -157,9 +157,9 @@ file, open an image) and `app-window-gateways.js` (which crew an app's windows s
 that is an app's own shell code (`{ app: true }`) hands its chords to the host serving that app.
 What the host keeps per app on this computer (the user's shortcut bindings) is `app-window-prefs.js`,
 in its own `app-window-prefs.json` store. It names no app and runs no app code, and a new app never
-gets a directory of its own here. `mochi/` and `crew-companion/` predate it and
-shrink as each moves onto it, and each stands down whenever its app's record is
-one the host serves (`hostOwnsAppWindows`); `test/app-window-host-independence.test.js`
+gets a directory of its own here. `mochi/` predates it, shrinks as it moves
+onto it, and stands down whenever its app's record is one the host serves
+(`hostOwnsAppWindows`); `test/app-window-host-independence.test.js`
 holds all three rules. Contract: `docs/system-specs/modules/app-kit-platform.md` §35.
 
 ### Desktop agent
@@ -194,8 +194,8 @@ runs the gateway, so a reserved chord can always be given back.
   it too). A shortcut press
   or the tray's Ask with nothing live also calls `focus()`, so typing reaches
   the panel; a panel-type window takes
-  key without activating the app (a click in the panel does activate it, as a
-  rule). It loads the dashboard's `/desktop-agent`
+  key without activating the app (a click in the panel does activate it, and
+  `front-return.js` gives the front back as the panel hides). It loads the dashboard's `/desktop-agent`
   route on the dashboard's own session, signed in as the dashboard window is,
   and is created on first use and reused. It hides when the agent is turned off
   or the gateway stops being this app's, except during a run, whose Stop stays
@@ -212,8 +212,11 @@ runs the gateway, so a reserved chord can always be given back.
   tray's Ask starts nothing (a press during a run still stops it). The local-dashboard gate admits its sender through
   `ipcRegistrar.admitLocalSurface`, and its mic requests never raise the macOS
   prompt (`mayAskForMic`). The window is frameless and transparent, with no
-  vibrancy and the window's own shadow, redrawn after each fit: the page
-  draws the input pill, the run's mark or the opened island in the theme's
+  vibrancy and the window's own shadow, redrawn after each fit, for the page's
+  round shapes (`roundedCorners: false`). Clicks on its clear corners go to the
+  app under it while the page says that the pointer is over one
+  (`desktop-agent:pass-clicks`). The page
+  draws the icon, the input pill, the run's mark or the opened island in the theme's
   tokens, as one surface that changes shape between them, and the window takes
   its size. The page reports it over the `desktop-agent:panel-size` invoke
   (`{width, height}`, CSS pixels), which answers `true` once the window has
@@ -248,9 +251,9 @@ runs the gateway, so a reserved chord can always be given back.
   an open panel (`desktop-agent:shell-stop`) so it ends its own listening and
   sends. The panel sends no stop of its own for it, so one press is one stop
   request.
-- `tray-face.js`: the menu bar item's face, macOS only. The panel reports one
-  of `rest`, `done` and `notdone` with its state (a live run shows its ring on
-  the panel, which stays on screen, so it has no face of its own),
+- `tray-face.js`: the menu bar item's face, macOS only. The panel reports one of `rest`, `done`, `notdone`, `needs` (a card waits) and `mic` (the panel listens)
+  with its state (a live run shows its ring on the panel, which stays on screen, so it
+  has no face of its own),
   and the owner puts the template image `agent-<face>Template.png` (with its
   `@2x`, beside `main.js`) and a tooltip that names the face on the item. Each
   face is the crew mark with one badge in place of its top-right head; `rest`
@@ -465,8 +468,8 @@ Notes:
   extraction itself stays on the native progress page without timer-driven art.
 - A fresh install's native Finish page offers to launch the app; it names no
   Kiro CLI prerequisite, since the default agent runs the KAS engine the app
-  carries. Auto-updates skip the Finish page and keep their existing automatic
-  relaunch.
+  carries. Auto-updates skip the Finish page; the installer relaunches the app
+  after a restart, not after a plain quit.
 
 See `../../docs/guides/windows-install.md` for the CI-built installer and the
 current Windows support status.
@@ -684,7 +687,10 @@ left as the user set it.
   The choice is the `closeAction` key (`"background"` or `"quit"`) in this
   app's config file, read on every close (`close-action.js`). Quitting this way
   takes the same path as the Quit menu item: a gateway the app started stops,
-  and a gateway it connected to keeps running.
+  and a gateway it connected to keeps running. The app waits for that stop
+  before it exits (`quit-hold.js`): on Windows the app's exit would otherwise
+  end the gateway mid-shutdown and leave its app backends and ssh forwarders
+  running.
 - The tray icon (the menu bar icon on macOS) shows by default. Turn off
   **Show tray icon** in the same section to remove it. On Windows and Linux the
   icon is how a window the close button hid comes back, so the switch is locked
@@ -702,8 +708,8 @@ left as the user set it.
   **Show tray icon** is off. The choice is the `minimizeToTray` key; only
   `true` turns it on (`minimize-to-tray.js`).
 - **Hide pets from screen capture** (on by default, macOS and Windows) keeps
-  the Crew Companion and Mochi pet overlays, and every app's `overlay` window
-  (`app-window-host.js`, which draws an adopted Crew Companion's avatar), out of
+  Mochi's pet overlay, and every app's `overlay` window
+  (`app-window-host.js`, which draws Crew Companion's avatar), out of
   screenshots, recordings and screen sharing. Some macOS display setups do not
   draw such a window at all; turning the switch off shows the pet there, on the
   overlays already open and on every later one. Windows that are never shown
@@ -752,6 +758,11 @@ left as the user set it.
   packages add only `kirocrew-desktop`). "Don't show this again" sets
   `chromiumSandboxNoticeDismissed` in `config.json`
   (`chromium-sandbox-notice.js`).
+- **AppImage search paths stay in the app.** AppRun prepends the AppImage mount
+  to `PATH`, `LD_LIBRARY_PATH`, `XDG_DATA_DIRS` and `GSETTINGS_SCHEMA_DIR`. The
+  gateway, the external terminal and the ssh helpers start without those
+  entries, so the system programs they run load the system's own libraries
+  (`withoutAppImageMount` in `gateway-env.js`).
 - External links open in your default browser
 - **`kirocrew://` links.** The installer registers the scheme, and `deep-link.js`
   accepts exactly seven shapes, refusing everything else with a logged reason:

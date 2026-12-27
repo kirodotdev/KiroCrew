@@ -144,7 +144,7 @@ const slots: ChatSlot[] = [
 function renderSidebar(slotData: ChatSlot[] = slots, onSelectSlot?: (key: string) => void, folderData: ChatFolder[] = folders, over: { connected?: boolean } = {}) {
   const store = createTestStore({
     dashboard: {
-      status: {}, connected: over.connected ?? true, slots: slotData, approvalMode: 'normal',
+      status: {}, connected: over.connected ?? true, slots: slotData, slotsLoaded: true, approvalMode: 'normal',
       channelTrusted: false, refreshTrigger: 0, unreadSlots: [], updateProgress: null,
       subagentRunning: {}, subagentDetails: {}, subagentText: {},
       sessionDefaultColor: null, sessionColorsMode: 'tint', sessionColorsPalette: 'horizon', sessionColorsIntensity: 'clear',

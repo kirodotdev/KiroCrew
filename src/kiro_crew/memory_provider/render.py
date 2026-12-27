@@ -255,7 +255,7 @@ def session_parts(
     if error:
         blocks.parts.append(unavailable_notice(route, error))
         if include_memory:
-            blocks.append_required(tools_pointer(route))
+            blocks.append_memory_tools(tools_pointer(route))
         return SessionParts(None, range(0))
     rules_index: int | None = None
     if include_memory:
@@ -306,7 +306,7 @@ def session_parts(
         )
         if block:
             blocks.parts.append(block)
-        blocks.append_required(tools_pointer(route))
+        blocks.append_memory_tools(tools_pointer(route))
     if include_lessons:
         lessons_start = len(blocks.parts)
         lessons = [i for i in items if i.status == "active" and lesson_applies(i, scope.project)]

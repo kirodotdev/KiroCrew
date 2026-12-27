@@ -152,6 +152,9 @@ def test_the_install_summary_lists_the_tools_apart_from_the_scopes() -> None:
     text = format_permissions_summary(manifest)
     assert "without asking you" in text and "fs_read (read files on this computer)" in text
     assert "turns.unattended:" not in text
+    assert "own Bots" not in text
+    manifest.permissions.members = True
+    assert "and in work it gives its own Bots" in format_permissions_summary(manifest)
 
 
 # --- Who holds the entitlement -------------------------------------------------------
@@ -234,6 +237,52 @@ def test_a_stopped_grant_runs_nothing_from_its_next_call(store, app, preview, st
     else:
         preview["on"] = False
     assert crew_api_unattended.listed_call(grant_id, _call()) is None
+
+
+@pytest.mark.parametrize("stop", ["owner_revoke", "owner_pause", "app_off"])
+def test_a_stopped_grant_runs_nothing_unasked_on_the_apps_own_bots(
+    store, app, monkeypatch, stop
+) -> None:
+    """How an owner takes back what the App's Bots run unasked: revoke or pause the
+    grant, or turn the App off. Each one makes the Bots' next listed call ask."""
+    from kiro_crew.apps import manager
+
+    monkeypatch.setattr(
+        manager,
+        "get_app_manifest",
+        lambda name: SimpleNamespace(
+            permissions=Permissions(crewApi=list(app.declared), members=True)
+        ),
+    )
+    grant_id = _grant(store)
+    assert crew_api_unattended.listed_call(grant_id, _call(), own_bots=True) == (APP, "fs_read")
+    if stop == "owner_revoke":
+        assert store.revoke_grant(grant_id, caller="U_HOST_OWNER")
+    elif stop == "owner_pause":
+        store.update(grant_id, pause=True, bots=None, caller="U_HOST_OWNER")
+    else:
+        installed.turn_off(store, APP, caller="app_lifecycle")
+    assert crew_api_unattended.listed_call(grant_id, _call(), own_bots=True) is None
+
+
+def test_no_doc_or_page_names_a_take_back_of_the_bots_part_alone() -> None:
+    """The Bots' part has no switch of its own, so nothing may send the owner to one."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    trees = [
+        root / "src" / "kiro_crew" / "docs",
+        root / "docs",
+        root / "website" / "src",
+    ]
+    hits = [
+        str(path.relative_to(root))
+        for tree in trees
+        for path in tree.rglob("*")
+        if path.suffix in {".md", ".json", ".ts", ".tsx", ".yaml"}
+        and "Make its Bots ask again" in path.read_text(encoding="utf-8", errors="replace")
+    ]
+    assert hits == []
 
 
 def test_a_grant_without_the_entitlement_runs_nothing(store, app) -> None:
@@ -510,10 +559,7 @@ def test_a_stop_after_the_last_read_still_stops_that_call(store, app, stop) -> N
             crew_api_grant.after_record_write(APP, True)
         else:
             # A disable or uninstall takes the record lock before its first write.
-            from kiro_crew.apps.manager_records import (
-                hold_app_record_lock,
-                holds_app_record_locks,
-            )
+            from kiro_crew.apps.manager_records import hold_app_record_lock, holds_app_record_locks
 
             holds_app_record_locks(lambda: hold_app_record_lock(APP))()
 
@@ -686,11 +732,11 @@ def test_a_turn_cancelled_during_the_reread_records_that_nothing_went(store, app
     reads = {"n": 0}
     real = crew_api_unattended.listed_call
 
-    def second_read_cancelled(grant, event):
+    def second_read_cancelled(grant, event, **kw):
         reads["n"] += 1
         if reads["n"] == 2:
             raise asyncio.CancelledError
-        return real(grant, event)
+        return real(grant, event, **kw)
 
     client = _Client()
     with (
@@ -698,6 +744,24 @@ def test_a_turn_cancelled_during_the_reread_records_that_nothing_went(store, app
         pytest.raises(asyncio.CancelledError),
     ):
         _direct(store, grant_id, client)
+    assert client.sent == 0
+    assert _direct.rows == [("auto_approved", False), ("auto_approve_declined", True)]
+
+
+def test_a_turn_cancelled_while_the_approval_is_taken_back_records_it_once(store, app) -> None:
+    grant_id = _grant(store)
+    real = crew_api_unattended._withdrawn
+
+    async def cancelled_after_the_row(row, meta):
+        await real(row, meta)
+        raise asyncio.CancelledError
+
+    client = _Client()
+    with (
+        patch.object(crew_api_unattended, "_withdrawn", cancelled_after_the_row),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        _direct(store, grant_id, client, app.on.clear)
     assert client.sent == 0
     assert _direct.rows == [("auto_approved", False), ("auto_approve_declined", True)]
 

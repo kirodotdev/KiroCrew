@@ -7,7 +7,7 @@
 import { afterEach, describe, it, expect, onTestFinished, vi } from 'vitest'
 import { act, cleanup, render as renderDom, renderHook, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider, defaultScheduler, notifyManager, useQuery } from '@tanstack/react-query'
-import { isValidElement, type ReactElement, type ReactNode } from 'react'
+import { Children, isValidElement, type ReactElement, type ReactNode } from 'react'
 
 vi.mock('../api/client', () => ({
   api: {
@@ -233,9 +233,11 @@ describe('renderFarmItem', () => {
     expect(turn.props.renderItem).toBe(result.current.renderTurnItem)
     expect(farmPassRef.current).toBe(false)
 
-    expect(el(result.current.renderFarmItem(1)).props.children).toBeNull()
+    const drawn = (i: number) => Children.toArray(el(result.current.renderFarmItem(i)).props.children as ReactNode)
+    expect(drawn(1)).toEqual([])
 
-    const group = el(el(result.current.renderFarmItem(2)).props.children)
+    expect(drawn(2)).toHaveLength(1)
+    const group = el(drawn(2)[0])
     expect(group.props.disclosureKey).toBe('farm-ctg-2')
     // The farm replica names no row, so a press on it could only be refused.
     await (group.props.onApprove as (a: string) => Promise<void>)('approve')
@@ -245,6 +247,12 @@ describe('renderFarmItem', () => {
     const single = el(result.current.renderFarmItem(3))
     expect(single.props.className).toBe('px-4 mx-auto w-full py-1 empty:hidden')
     expect(farmPassRef.current).toBe(false)
+  })
+
+  it('gives a reply that draws nothing no padding, as its row has when it only holds a sub-agent\'s card', () => {
+    const quiet = { kind: 'single', msg: msg('assistant', '\u200b', 't9'), idx: 0 } as DisplayItem
+    const { result } = render({ renderedDisplayItems: [quiet] })
+    expect(el(result.current.renderFarmItem(0)).props.className).toBe('px-4 mx-auto w-full  empty:hidden')
   })
 })
 

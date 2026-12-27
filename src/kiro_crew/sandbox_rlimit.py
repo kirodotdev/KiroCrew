@@ -1191,9 +1191,9 @@ def popen_limited(
     nothing, and the retry then launches work the caller already cancelled.
     Returning ``True`` re-raises the ENOENT instead of spawning, so the caller's
     own cancellation path reports the run rather than running it. A caller that
-    holds the ``Popen`` handle itself and polls a stop flag (such as
-    ``auto_improvement.spine.agent_runner``, which calls ``_terminate_group`` on
-    the handle) loses nothing by omitting it: the stop is observed after the
+    holds the ``Popen`` handle itself and polls a stop flag (such as the
+    Auto-Improvement app's agent runner, which terminates the handle's process
+    group) loses nothing by omitting it: the stop is observed after the
     spawn returns and the child is signalled then.
     """
     from kiro_crew.shell_quoting import WindowsCommandLine

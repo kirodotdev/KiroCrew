@@ -323,6 +323,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _ANCESTRY_MAX_DEPTH,
         _ERROR_INSUFFICIENT_BUFFER,
         _EVERY_UID,
+        _MUSL_LIBC_NAME,
         _NS_GET_PARENT,
         _OWN_START_TIME,
         _PYTHON_INTERPRETER_NAME,
@@ -340,6 +341,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         UserNamespaceRelation,
         _bracketed_namespace_identities,
         _exec_supervisor_walk,
+        _is_dynamic_loader_path,
         _is_python_interpreter_path,
         _linux_boot_id,
         _maps_every_uid,
@@ -576,6 +578,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _windows_ac_line_status,
         _windows_handle_count,
         _windows_memory_counters,
+        _windows_memory_counters_of,
         _windows_power_source,
         count_open_fds,
         engine_malloc_arena_env,
@@ -602,6 +605,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         system_memory,
         thread_cpu_seconds,
         trim_heap_if_needed,
+        windows_held_bytes_for_pid,
     )
     from kiro_crew.platform_compat_native import (  # noqa: F401
         _OWN_PGID,

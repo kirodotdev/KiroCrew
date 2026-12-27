@@ -103,6 +103,7 @@ describe('pages/chat/page owners', () => {
       'useActiveSlotState',
       'useComposerDraftStores',
       'useComposerDraftState',
+      'useTranscriptAway',
       'useWelcomeState',
       'useSlotSelectionCapabilitiesQuery',
       'useSessionRosters',

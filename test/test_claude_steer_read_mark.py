@@ -20,7 +20,12 @@ from dashboard_approval_helpers import _make_slot, _make_state, _patch_stats
 from test_acp_client_agent_started_turns import _steering_client, _steering_ids
 from test_codex_steering_request import _runtime_with_fake_process, _until_routed
 
-from kiro_crew.acp import failure_text_hold, raw_sdk_tasks, session_handle_dispatch
+from kiro_crew.acp import (
+    failure_text_hold,
+    raw_sdk_tasks,
+    session_handle_dispatch,
+    workflow_steer,
+)
 from kiro_crew.acp.claude_shared_session import ClaudeSharedSession
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.steering_wire import INVALID_TEXT_ID, ClaudeSteerRuns, claude_steer_runs
@@ -659,6 +664,49 @@ async def test_a_failed_requests_text_does_not_report_the_steer(turn, failure) -
 
 
 @pytest.mark.asyncio
+async def test_a_receipt_held_when_the_turn_is_cancelled_counts_as_a_waiting_message(
+    turn,
+) -> None:
+    """Only the first text of Claude's reply was read: the caller queues the steer, and a
+    turn that a Workflow's agents start next has to end for it."""
+    await turn.steer()
+    turn.feed(CYCLE_RESULT, _text("On it.", "m1"))
+    await async_wait_until(lambda: claude_steer_runs(turn.client).proof_text_id)
+    steer = workflow_steer._state(turn.client)
+    assert steer is not None and steer.asked_at is None
+    turn.task.cancel()
+    await asyncio.gather(turn.task, return_exceptions=True)
+    assert turn.consumed() == []
+    assert steer.asked_at is not None
+
+
+@pytest.mark.asyncio
+async def test_a_receipt_held_when_a_shared_stream_is_closed_counts_at_once() -> None:
+    """The consumer stops reading at an event that left the receipt held: the mark is
+    there when the close returns, before the turn's end is noted."""
+    running = _SharedTurn()
+    running.connect()
+    stream = running.client.prompt("first", timeout=default_timeout())
+    first = asyncio.ensure_future(anext(stream))
+    try:
+        await running.running()
+        await running.steer()
+        child = _call("c1", _meta={"claudeCode": {"parentToolUseId": "toolu_agent"}})
+        running.feed(CYCLE_RESULT, _text("On it.", "m1"), child)
+        event = await await_until(first, what="the first event")
+        while event.kind != EVENT_TEXT_CHUNK:
+            event = await await_until(asyncio.ensure_future(anext(stream)), what="the text")
+        steer = workflow_steer._state(running.client)
+        assert steer is not None and steer.asked_at is None
+        await stream.aclose()
+        assert steer.asked_at is not None
+    finally:
+        first.cancel()
+        running._loop.cancel()
+        await asyncio.gather(first, running._loop, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("message_id", ["m" * 257, 7], ids=["too-long", "no-string"])
 async def test_a_text_with_an_invalid_id_keeps_its_receipt_held_and_the_id_out(
     turn, message_id
@@ -698,6 +746,8 @@ async def test_a_failed_requests_text_reports_none_of_the_steers_it_carried(turn
     await turn.ended()
     assert turn.error is not None
     assert turn.consumed() == []
+    # The caller queues them, so a turn that only a Workflow's agents work in ends for them.
+    assert turn.client._raw_sdk.agent_calls.steer.asked_at is not None
 
 
 @pytest.mark.asyncio
@@ -735,12 +785,54 @@ async def test_another_sessions_event_leaves_the_receipt_held(other) -> None:
     failed: list[AcpEvent] = []
     with pytest.raises(AcpError):
         async for event in failure_text_hold.hold_read_receipts(
-            turn_events(True), ClaudeSteerRuns()
+            turn_events(True), SimpleNamespace()
         ):
             failed.append(event)
     assert failed == [other, text]
-    whole = failure_text_hold.hold_read_receipts(turn_events(False), ClaudeSteerRuns())
+    whole = failure_text_hold.hold_read_receipts(turn_events(False), SimpleNamespace())
     assert [e async for e in whole] == [other, receipt, text]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("released", "ending"),
+    [(None, "cancelled"), (None, "closed"), (1, "closed"), (2, "closed")],
+    ids=["held-cancelled", "held-closed", "one-passed-on", "all-passed-on"],
+)
+async def test_a_receipt_not_passed_on_at_a_cancel_counts_as_a_waiting_message(
+    released: int | None, ending: str
+) -> None:
+    """The caller queues its steer, so an agent-started turn has to end for it. *released*
+    receipts go out on Claude's next output before the reader stops."""
+    steer = workflow_steer.WorkflowSteer()
+    raw_sdk = SimpleNamespace(agent_calls=SimpleNamespace(steer=steer))
+    reader = SimpleNamespace(backend=ACP_BACKEND_CLAUDE, _raw_sdk=raw_sdk)
+    receipts = [AcpEvent(kind=EVENT_STEER_CONSUMED, text=t, message_id="m1") for t in "ab"]
+    other = AcpEvent(kind=EVENT_SUBAGENT_LIST, subagents=[])
+    idle = asyncio.Event()
+
+    async def turn_events() -> Any:
+        for event in receipts:
+            yield event
+        yield AcpEvent(kind=EVENT_TEXT_CHUNK, text="On it", message_id="m1")
+        yield other
+        if released is None:
+            await idle.wait()
+        yield AcpEvent(kind=EVENT_THINKING_CHUNK, text="next")
+
+    held = failure_text_hold.hold_read_receipts(turn_events(), reader)
+    assert await anext(held) is other
+    for receipt in receipts[: released or 0]:
+        assert await anext(held) is receipt
+    assert steer.asked_at is None
+    if ending == "cancelled":
+        reading = asyncio.ensure_future(anext(held))
+        await asyncio.sleep(0)
+        reading.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reading
+    await held.aclose()
+    assert (steer.asked_at is not None) is (released != 2)
 
 
 #: What a Workflow's agent can send between a failed request's text and its error.
@@ -788,7 +880,8 @@ async def test_claudes_next_output_behind_an_agents_call_reports_the_steer(turn,
 )
 @pytest.mark.parametrize("whose", ["claude", "sub-agent", "workflow-agent"])
 async def test_only_a_call_of_claudes_own_releases_the_receipt(kind, whose) -> None:
-    runs = ClaudeSteerRuns()
+    reader = SimpleNamespace()
+    runs = claude_steer_runs(reader)
     runs.start_turn(raw_sdk_tasks.TurnWorkflows(ran=whose == "workflow-agent"))
     stamp = {"_meta": {"claudeCode": {"parentToolUseId": "toolu_agent"}}}
     call = _call("t1", **(stamp if whose == "sub-agent" else {}))
@@ -806,7 +899,7 @@ async def test_only_a_call_of_claudes_own_releases_the_receipt(kind, whose) -> N
 
     out: list[AcpEvent] = []
     with pytest.raises(AcpError):
-        async for event in failure_text_hold.hold_read_receipts(turn_events(), runs):
+        async for event in failure_text_hold.hold_read_receipts(turn_events(), reader):
             out.append(event)
     released = whose == "claude" and kind == EVENT_TOOL_CALL
     assert out == ([receipt, text, other] if released else [text, other])

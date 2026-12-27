@@ -160,6 +160,7 @@ tests verify the wiring without ever arming a real process-ending timer.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import faulthandler
 import logging
 import os
@@ -184,6 +185,7 @@ from kiro_crew.dashboard.watchdog_reasons import (
     WHY_STOPPING,
     WHY_WEDGE,
 )
+from kiro_crew.diag.thread_cpu import loop_thread_cpu_line
 from kiro_crew.diag.threads import _parse_stat, _read_text, _task_dir
 from kiro_crew.platform_compat import (
     MEMORY_PRESSURE_WARN,
@@ -587,7 +589,9 @@ class LoopStallWatchdog:
             production stalls to date froze the loop inside websocket frame
             parsing; this records *which* socket without needing a repro.
             The watchdog appends where the loop thread is
-            (:func:`kiro_crew.dashboard.stall_enrichment.describe_loop_thread`).
+            (:func:`kiro_crew.dashboard.stall_enrichment.describe_loop_thread`)
+            and, on Windows, logs its CPU over 100 ms next
+            (:func:`kiro_crew.diag.thread_cpu.loop_thread_cpu_line`).
         enrich: Enrichment collector ``silence_secs -> lines``, injectable for
             tests.  Defaults to
             :func:`kiro_crew.dashboard.stall_enrichment.collect_stall_enrichment`.
@@ -962,9 +966,9 @@ class LoopStallWatchdog:
         the silence measured here is monotonic, and the alarm pauses during a
         suspend, so a suspend never counts as a stall on either layer.
 
-        The enrichment lines go to the logger only.  The one thing the
-        watchdog writes into ``dump_file`` is the loop thread's stack
-        (:meth:`_write_loop_stack`), and it truncates that away again when the
+        The other enrichment lines go to the logger only.  The one thing the
+        watchdog writes into ``dump_file`` is the loop thread's stack and CPU
+        sample (:meth:`_write_loop_stack`), and it truncates that away again when the
         loop recovers: the file is the boot-time crash sentinel
         (``crash_dump_store._is_header_only`` counts lines), so a recovered
         stall must leave it header-only.  The journal WARNING survives both
@@ -990,12 +994,26 @@ class LoopStallWatchdog:
                 self._log.exception("loop watchdog stall enrichment failed")
                 lines = ["=== STALL ENRICHMENT FAILED (collector raised) ==="]
             lines = [*lines, *describe_loop_thread(self._loop_thread_id)]
+            # Both captures come before the CPU sample: the alarm stays armed while it sleeps.
             self._log.warning(
                 "event loop silent %.1fs — stall enrichment captured:\n%s",
                 silence,
                 "\n".join(lines),
             )
             self._write_loop_stack(silence)
+            cpu_lines = loop_thread_cpu_line(self._loop_native_thread_id)
+            if cpu_lines and self._beat_generation != generation:
+                # The sample spans a beat, so it holds CPU spent after the stall.
+                cpu_lines = ["(loop thread cpu unavailable: the loop beat during the capture)"]
+            if self._dump_file is not None and self._loop_stack_offset is not None:
+                # Part of the block, so a recovery truncates it away too.
+                with contextlib.suppress(OSError):
+                    os.write(
+                        self._dump_file.fileno(),
+                        "".join(f"# {line}\n" for line in cpu_lines).encode("utf-8", "replace"),
+                    )
+            for line in cpu_lines:
+                self._log.warning("event loop silent %.1fs — %s", silence, line)
         if silence >= self._stall_after:
             if not self._dumped:
                 self._dumped = True

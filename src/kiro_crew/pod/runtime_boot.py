@@ -498,6 +498,31 @@ def boot(cfg: PodConfig, name: str) -> int:
     return code
 
 
+#: The pod CLI's unit prefix on an attached host, as ``cloud/host_pod_job_env.py``'s
+#: ``POD_UNIT_PREFIX`` sets it (that module runs in the host job, never in a pod's boot).
+ATTACHED_UNIT_PREFIX = "kchp-pod"
+
+
+def _boot_sign_in(cfg: PodConfig, env_data: dict, host_home: str) -> pod_sign_in.PodSignIn:
+    """The sign-in this boot applies (``pod_sign_in.resolve``).
+
+    A pod of an attached host's registry (:data:`ATTACHED_UNIT_PREFIX`) whose env file
+    records ``api_key`` and finds no key boots signed out (``none``) instead of falling back
+    to ``host``, which would keep a key the service manager's environment carries.
+    """
+    sign_in = pod_sign_in.resolve(env_data, host_home, live_port=cfg.live_port)
+    if (
+        cfg.unit_prefix == ATTACHED_UNIT_PREFIX
+        and sign_in.mode == pod_sign_in.MODE_HOST
+        and pod_sign_in.recorded_mode(env_data) == pod_sign_in.MODE_API_KEY
+    ):
+        return pod_sign_in.PodSignIn(
+            pod_sign_in.MODE_NONE,
+            note="no Kiro API key is saved for pods on this host, so the pod starts signed out",
+        )
+    return sign_in
+
+
 def _boot_unguarded(cfg: PodConfig, name: str) -> int:
     """The boot body. Call :func:`boot`, never this: a ``PodError`` raised here is
     a refusal that must be recorded and given a terminal exit code, and only the
@@ -628,7 +653,7 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
     print(f"kirocrew-pod: name={name} port={port} home={home_dir} checkout={checkout}")
     host_home = env_data.get(pod_host_sign_in.HOST_HOME_KEY, "")
     # Read here, outside every sandbox: the saved pod key is in the host's .env.
-    sign_in = pod_sign_in.resolve(env_data, host_home, live_port=cfg.live_port)
+    sign_in = _boot_sign_in(cfg, env_data, host_home)
     embedless = runtime.embeddings_disabled(env_data)
     pod_env = runtime.build_pod_env(
         cfg,
@@ -687,6 +712,12 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
         # An earlier boot's record must not speak for this one (the lend reads it).
         with contextlib.suppress(OSError):
             (home_dir / pod_sign_in.RECORD_NAME).unlink()
+    try:
+        # The one the lend reads: in the host's data home, bound to this process.
+        pod_sign_in.record_boot(host_home, name, sign_in.mode)
+    except (PodError, OSError) as exc:
+        print(f"kirocrew-pod: sign-in: could not record the boot for the lend ({exc})")
+        pod_sign_in.withdraw_boot(host_home, name)
     for reason in refused_overrides:
         print(f"kirocrew-pod: ignoring env override: {reason}")
     pod_env.update(overrides)
@@ -797,6 +828,7 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
         # it before either exit, so the lend and `pod status` read none.
         with contextlib.suppress(OSError, ValueError):
             pinned_fs.unlink_pinned(home_dir / pod_sign_in.RECORD_NAME, what="pod sign-in record")
+        pod_sign_in.withdraw_boot(host_home, name)
         # The script passed the exists/X_OK check above, yet the OS cannot run it:
         # the interpreter its shebang names is gone (ENOENT, e.g. a Python upgrade
         # removed it), it is no script (ENOEXEC), or its interpreter is not

@@ -27,14 +27,14 @@ So every initialized level's hook names are listed and disabled too; the
 ``-c hook.<name>.enabled=false`` flags reach a child -- and a grandchild -- through
 ``GIT_CONFIG_PARAMETERS`` (verified two levels deep on git 2.55). Status recursion itself is
 left intact: it is NOT suppressed with ``diff.ignoreSubmodules`` (that key is overridable by a
-repo's own ``submodule.<name>.ignore`` AND would blind callers -- e.g. the auto-improvement
-watcher's durability check -- to real submodule changes).
+repo's own ``submodule.<name>.ignore`` AND would blind callers -- e.g. the Auto-Improvement
+app's watcher's durability check -- to real submodule changes).
 
 A DEINITIALIZED submodule has no working tree, so ``status``/``diff`` never recurse into it and
 the by-name scan cannot see its config; only a recursive ``fetch``/``checkout`` would read its
 gitdir. Those are pinned off instead (:data:`_SUBMODULE_RECURSION_PINS`), which also covers the
 awkward gitdir layouts (nested, slash-named, ``includeIf``). ``push.recurseSubmodules`` is
-already pinned at the auto_improvement call site.
+not pinned here: a caller that pushes (the Auto-Improvement app does) pins it itself.
 
 How the scan runs
 -----------------
@@ -54,8 +54,7 @@ That one wrapped spawn is :func:`run_sandboxed_git`, which the apps' nested-repo
 (:mod:`kiro_crew.apps.backend_sdk.git_nested`) runs its git through too.
 
 The list is read just before the call, by a separate process, so a writer running at the same
-moment can add a name in between -- the same limit the ``.git/info/attributes`` pin in
-:mod:`kiro_crew.apps.builtins.auto_improvement.spine.git_safety` has.
+moment can add a name in between -- the same limit a pin on ``.git/info/attributes`` has.
 """
 
 from __future__ import annotations
@@ -97,7 +96,7 @@ _SCAN_STDERR_LIMIT = 8192
 #: Stop git from spawning a child git in a submodule gitdir we did NOT scan by name: a recursive
 #: fetch/checkout would otherwise read a submodule's config (including a deinitialized
 #: submodule's gitdir, which has no working tree and so is invisible to the by-name scan) and
-#: run its hooks. ``push.recurseSubmodules`` is pinned at the auto_improvement site. Placed
+#: run its hooks. A caller that pushes pins ``push.recurseSubmodules`` itself. Placed
 #: before the subcommand like the hook-disable flags. ``diff.ignoreSubmodules`` is deliberately
 #: NOT pinned (overridable per submodule, and it would blind status to real changes).
 _SUBMODULE_RECURSION_PINS = ["-c", "submodule.recurse=false", "-c", "fetch.recurseSubmodules=false"]

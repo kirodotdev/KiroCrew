@@ -151,14 +151,18 @@ def test_a_multi_line_argument_goes_from_the_parser_to_the_request_without_its_k
     }
     stored = _build_tool_call_event(frame, {}).tool_input
     assert "\\n" in stored, "the arguments are stored as JSON text"
+    value = key.removeprefix("password=")
+    assert value not in stored, "the key is masked when the arguments are stored"
     row = {"role": "tool", "content": "Write", "meta": {"tool_call_id": "t0", "input": stored}}
     transcript = compaction_keep.build_transcript([{"role": "user", "content": "go"}, row])
     state = compaction_keep.build_state(transcript, compaction_keep.STAGES[0])
-    value = key.removeprefix("password=")
     assert value not in json.dumps(state)
     assert "cat > .env" in state["calls"][0]["input"], "the rest of the argument still goes"
-    # And the gate refuses the stored text itself, whoever hands it over.
-    assert gate.scrub_reason({"text": stored}, []) == gate.ERROR_SCRUBBED_CREDENTIAL
+    # And the gate refuses the arguments as the harness sent them, whoever hands them over.
+    assert (
+        gate.scrub_reason({"text": json.dumps(frame["rawInput"])}, [])
+        == gate.ERROR_SCRUBBED_CREDENTIAL
+    )
 
 
 def test_a_key_past_the_clip_is_replaced_before_the_clip():

@@ -414,6 +414,16 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                     **gn.gateway_notice_meta(gn.GATEWAY_NOTICE_COMPACTION_RETRYING),
                 },
             )
+        elif not (_should_suppress_requeue(slot) or _stop_pressed(turn)):
+            # No retry is queued, so the turn ends here. The compaction row was
+            # written before the turn was abandoned and cannot say that it
+            # ended, so this row closes the turn and says how to go on. A Stop
+            # the person pressed already says the turn ended.
+            _emit_error(
+                turn,
+                gn.GATEWAY_COMPACTION_FAILED_TURN_ENDED_TEXT,
+                notice=gn.GATEWAY_NOTICE_COMPACTION_FAILED_TURN_ENDED,
+            )
         return _Flow.END
 
     # CC process died mid-turn: re-queue message for automatic retry
@@ -612,6 +622,8 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
         _turn_cost_usd,
         turn_boundary=_turn_msg_boundary,
         model=_turn_model,
+        reasoning_effort=turn._turn_reasoning_effort,
+        model_source=turn.client,
         ttft_ms=_ttft_visible.ms,
         first_event_ms=turn._first_event.ms,
         first_visible_ms=_ttft_visible.visible_ms,
