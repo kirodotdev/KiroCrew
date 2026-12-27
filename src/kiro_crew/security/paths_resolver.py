@@ -1530,15 +1530,21 @@ def _non_folders(paths: list[str]) -> list[str | None]:
     return _child_batch(OP_NON_FOLDERS, paths, non_folders)
 
 
-def _same_folder_on_disk(first: str, second: str) -> bool:
+def _same_folder_on_disk(first: str, second: str, *, candidate: bool) -> bool:
     """Whether the volume reads *first* and *second* as one folder
     (``_child_realpath.same_folder``), asked of the resolver child within the gate's budget,
     so a share that does not answer costs a killed child instead of a stalled check.
 
     No answer has a safe boolean: one caller refuses on "one folder", another drops the
     hooks fence on it. So a stall, a child fault, a pool failure or a child that cannot
-    start raises :class:`PathResolutionStalled`, which every gate refuses."""
+    start raises :class:`PathResolutionStalled`, which every gate refuses.
+
+    *candidate* is the caller's role: true when *first* comes from the agent's path, whose
+    wait is clamped to the judgment's remaining budget, and false for a comparison of
+    configured folders, which keeps an anchor's full bound and is recorded as the targets'
+    stall."""
     pair = [_absolutized(first), _absolutized(second)]
+    stage = StallStage.CANDIDATE if candidate else StallStage.TARGETS
 
     def _ask(_expanded: str) -> bool:
         try:
@@ -1555,10 +1561,13 @@ def _same_folder_on_disk(first: str, second: str) -> bool:
             )
         return payload != b"0"
 
-    same = _run_resolution_bounded(pair[0], _ask)
+    try:
+        same = _run_resolution_bounded(pair[0], _ask, candidate=candidate)
+    except PathResolutionStalled as exc:
+        raise PathResolutionStalled(exc.path, exc.prefix, cause=exc.cause, stage=stage) from None
     if same is None:
         raise PathResolutionStalled(
-            pair[0], _stall_prefix(pair[0]), cause=StallCause.RESOLUTION_FAILED
+            pair[0], _stall_prefix(pair[0]), cause=StallCause.RESOLUTION_FAILED, stage=stage
         )
     return same
 
