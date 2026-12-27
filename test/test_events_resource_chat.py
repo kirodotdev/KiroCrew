@@ -42,7 +42,7 @@ class Chat:
     async def receive(self, orch: Any, name: str, key: str, audited: Any, message: Any, **kw: Any):
         if self.answer is not None:
             return self.answer
-        self.taken.append({"event": message.event, **kw})
+        self.taken.append({"event": message.event, "delivery_id": message.delivery_id, **kw})
         return None
 
 
@@ -178,11 +178,13 @@ async def test_one_broken_server_stops_only_its_own_rows(home: Path, chat: Chat)
         source.handle(_update("docs", "doc://1", kind="paused", reason="the server is gone"))
         for server, uri in (("files", "file:///a"), ("docs", "doc://1"), ("tickets", "t://9")):
             source.handle(_update(server, uri))
-        await _taken(chat, 2)
-        assert sorted(t["event"]["data"]["source"] for t in chat.taken) == [
-            "resource:files",
-            "resource:tickets",
-        ]
+
+        # Wakes that waited together come in one turn of the chat's own (``wake_batch``).
+        def ids() -> list[str]:
+            return sorted(i for t in chat.taken for i in t.get("turn_ids") or [t["delivery_id"]])
+
+        await async_wait_until(lambda: len(ids()) >= 2, describe=lambda: f"{chat.taken}")
+        assert ids() == ["evt_rs1_1", "evt_rs3_1"]
         assert (await asyncio.to_thread(source._events.get, "rs2"))["health"] == "retrying"
     finally:
         await source.close()

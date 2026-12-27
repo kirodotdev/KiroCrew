@@ -143,6 +143,27 @@ def _focus_failed(app: AppRef, rec: ElementRec, err: int) -> DriverResult:
     )
 
 
+#: After a press on a page of an app that never confirmed that its pages take one.
+_DELIVERY_UNCONFIRMED = (
+    ". Whether the page took it is not confirmed, because this app does not say whether its "
+    "pages take presses. Check the result before you do anything else, and do not press again "
+    "only because the window looks the same"
+)
+_REFUSAL_PAGE_TAKES_NO_PRESS = (
+    "nothing was sent to element {index} of '{app}': the web page it is on does not offer a "
+    "press on it, and a browser reports success for one it drops. Address the button, link or "
+    'check box itself, or click it at its point with click_method "sky_click"'
+)
+
+
+def _page_takes_no_press(app: AppRef, rec: ElementRec) -> DriverResult:
+    """Refusal for a press on an element of a Chromium page that does not list one."""
+    return DriverResult(
+        ok=False,
+        text=_REFUSAL_PAGE_TAKES_NO_PRESS.format(index=rec.index, app=app.bundle_id or app.name),
+    )
+
+
 def _action_failed(app: AppRef, rec: ElementRec, action: str, err: int) -> DriverResult:
     """Refusal for an accessibility action that returned a non-zero code.
 

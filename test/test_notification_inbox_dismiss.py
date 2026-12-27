@@ -90,6 +90,42 @@ async def test_a_chat_that_waits_again_is_listed_again(state, smart, monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_a_recorded_question_leaves_with_the_reply_it_is_listed_with(
+    state, smart, monkeypatch  # noqa: F811
+):
+    """The id the list gives is enough; the next reply is listed, unless the caller said
+    which reply it saw and another came since."""
+    option = [{"label": label, "outcome": ""} for label in ("Yes", "No")]
+    ask = {"item_id": "it", "worker": "", "title": "Ship", "what": "Ship?", "why": ""}
+    row = {
+        "key": "c1",
+        "person_asks": [{**ask, "options": option, "written_at": "t0"}],
+        "has_options": True,
+        "options": ["Yes", "No"],
+        "options_ts": "2",
+    }
+
+    async def rows(_state):
+        return [row]
+
+    monkeypatch.setattr("kiro_crew.dashboard.slot_list_pass.shared_slot_list", rows)
+    async with _serve(state) as client:
+
+        async def listed():
+            return [i["id"] for i in (await _inbox(client))["items"]]
+
+        assert await listed() == ["ledger-ask:c1:it:t0"]
+        resp = await _dismiss(client, {"ids": ["ledger-ask:c1:it:t0"]})
+        assert (await resp.json())["dismissed"] == ["ledger-ask:c1:it:t0", "options:c1:2"]
+        assert await listed() == []
+        row["options_ts"] = "3"
+        assert await listed() == ["options:c1:3"]
+        row["person_asks"][0]["written_at"] = "t1"
+        await _dismiss(client, {"ids": ["ledger-ask:c1:it:t1", "options:c1:2"]})
+        assert await listed() == ["options:c1:3"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "body",
     [

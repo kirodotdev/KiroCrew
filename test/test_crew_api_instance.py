@@ -81,6 +81,7 @@ async def test_the_owner_gets_the_capabilities_this_gateway_serves(monkeypatch) 
                 "chat_edit",
                 "file_uploads",
                 "inbound_webhooks",
+                "mid_turn_question",
                 "tool_call_details",
             }
             for name in instance.FEATURES
@@ -114,6 +115,7 @@ def test_no_feature_is_reported_that_no_route_serves() -> None:
             "chat_edit",
             "file_uploads",
             "inbound_webhooks",
+            "mid_turn_question",
             "tool_call_details",
         }
     )

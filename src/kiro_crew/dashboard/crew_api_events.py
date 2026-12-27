@@ -31,7 +31,8 @@ What this route serves so far:
   numbered from 1 on its own for each reader. The owner's holds
   ``conversation.created``, ``conversation.deleted``, ``grant.revoked``,
   ``chat.created``, ``chat.updated``, ``chat.closed``, ``chat.turn.started``,
-  ``chat.turn.completed`` and the end of each wake the owner sent; a grant's holds
+  ``chat.turn.completed``, ``question.requested`` and ``question.resolved``
+  (``crew_api_question_index``) and the end of each wake the owner sent; a grant's holds
   those same chat events for the chats its chat list shows
   (``crew_api_chat_list_events``, ``crew_api_chat_turn_events``) and
   ``bot.turn.completed`` for the turns its wakes
@@ -73,6 +74,7 @@ from typing import Any, Final
 from aiohttp import web
 
 from kiro_crew.dashboard import crew_api_event_sse as event_sse
+from kiro_crew.dashboard import crew_api_question_index
 from kiro_crew.dashboard.crew_api_auth import (
     OWNER_ONLY_PUBLIC_ROUTES,
     app_credential_refusal_for,
@@ -616,7 +618,8 @@ async def close_event_waits(app: web.Application) -> None:
     instance streams' readers ``410 resync_required`` rather than let a finished turn
     go unseen. They stay too while a grant that missed a turn during a grant-record
     outage cannot yet be marked (``lose_missed_grant_lines``), and when the chat
-    list's book cannot be kept (``crew_api_chat_list_events.save_book``).
+    list's book cannot be kept (``crew_api_chat_list_events.save_book``). The owner's
+    stream keeps its marker while a question its readers may know has no written end.
     """
     from kiro_crew.dashboard import crew_api_chat_event_records as chat_records
     from kiro_crew.dashboard.crew_api_chat_events import close_streams, unfinished_chats
@@ -657,7 +660,12 @@ async def close_event_waits(app: web.Application) -> None:
     if not await asyncio.to_thread(save_book, app.get("state")):
         logger.warning("Crew API instance stream markers kept: the chat list book is unwritten")
         return
-    await asyncio.to_thread(instance.closed_cleanly)
+    # A question still waiting, or one whose end the stop dropped, keeps the marker when
+    # a reader may know it.
+    if crew_api_question_index.unfinished(app.get("state")):
+        await asyncio.to_thread(instance.closed_cleanly, frozenset({OWNER_STREAM}))
+    else:
+        await asyncio.to_thread(instance.closed_cleanly)
     if chat_records._gateway is not None:
         # A turn still running, or one whose end the stop dropped, keeps its marker.
         keep = unfinished_chats(app.get("state"))

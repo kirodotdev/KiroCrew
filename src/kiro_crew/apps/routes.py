@@ -54,7 +54,6 @@ from kiro_crew.apps.bridges import (
     register_app_crons_with_service,
     retire_app_crons_for_reload,
 )
-from kiro_crew.apps.builtins import BUILTIN_NAMES
 from kiro_crew.apps.dependencies import clean_dependencies
 from kiro_crew.apps.dependencies import resolve_dependencies as _resolve_deps
 from kiro_crew.apps.dependency_ledger import (

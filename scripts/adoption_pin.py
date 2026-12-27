@@ -140,7 +140,7 @@ _CONTEXT_SEAMS = {
     "source": 97,
     "hosts": 105,
     "webhook_connections": 112,
-    "connection_call": 118,
+    "connection_call": 119,
 }
 
 #: Host routes an app reaches through a ``permissions.api`` entry, with the namespace an
@@ -406,7 +406,7 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
     if permissions.get("hosts") is True:
         uses["app.json permissions.hosts"] = 105
     if permissions.get("connectionCalls"):
-        uses["app.json permissions.connectionCalls"] = 118
+        uses["app.json permissions.connectionCalls"] = 119
     if permissions.get("webhookConnections") is True:
         uses["app.json permissions.webhookConnections"] = 112
     if isinstance(permissions.get("hostData"), list) and permissions.get("hostData"):
