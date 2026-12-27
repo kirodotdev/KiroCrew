@@ -312,6 +312,7 @@ _NOT_CARRIED = {
     "aside": "a checkout path the app registry keeps: args names the failure",
     "kirocrew_spawn_blocked_binary": "a mark the session code turns into AcpSpawnBlocked.binary",
     "commits": "the host's missing bases, a tuple the pods code reads before it retries",
+    "new_start_reads_again": "a mark a chat's own claim reads before it starts once more",
     "answer_lost": "a mark the pods code reads: the host may have acted, args names the failure",
 }
 

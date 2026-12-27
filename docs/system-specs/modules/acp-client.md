@@ -4536,7 +4536,12 @@ MCP tag, startup terminates with `KasGovernanceOffError` instead of waiting out
 the budget. The chat shows its text (`_governance_off_message`) as is, so it is
 in plain words with no internal names, and it names the Kiro sign-in and the
 organization's MCP settings as what to check when sending again fails the same
-way; the gateway log names the session at info. If the host names a required
+way; the gateway log names the session at info. A dashboard chat shows it only after a
+second start met the same: the read is the engine's own `GetProfile` call, made once per
+process, and in one session on a Mac 3 new chats got no answer to it while the next start
+did. The turn's session claim (`turn_admission._claim_session`) runs once more before
+anything was sent, unless a Stop was pressed or the process serves another session
+(`new_start_reads_again`): that process stays, and would not read again. If the host names a required
 server before then (a re-read turned MCP back on), the ordinary wait continues
 and a server that connects still starts the session. The failed start evicts
 the session, and the next start re-reads governance. With registry mode on, the
