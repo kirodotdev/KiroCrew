@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from kiro_crew.agent_materialization.mcp_aliases import _is_alias_family
 from kiro_crew.mcp_provenance import COPIED_KEY
 from kiro_crew.mcp_utils import mcp_server_alias, without_mcp_refs
 
@@ -25,6 +24,8 @@ def row_maps_to_one_mount(name: str, mounts: Any, *scopes: Any) -> bool:
     or the edition's. A row answered no is mounted without a grant, so its tools ask
     until the next rebuild decides.
     """
+    from kiro_crew.agent import _is_alias_family  # the materialization's facade
+
     alias = mcp_server_alias(name)
     keys = {
         key
