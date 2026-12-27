@@ -16663,6 +16663,18 @@ transcript that is still there included, so a page never reports a delete that d
 happen. One exception: a chat whose record cannot be read answers as if there were none,
 and nothing is removed.
 
+**What such a chat is doing (level 125).** `useChatActivity(slotKey)`
+(`app-sdk/chatActivity.ts`) answers `idle`, `running`, `approval`, `question` or `failed` from
+the chat's row in the dashboard's session list, with no text and no tool name. It asks the gateway
+nothing of its own: the socket's connect snapshot is the first read and the read after a
+reconnect, in a desktop window too, and a teammate's list has only the chats they may see. The
+page gets a state only for a chat the create would admit: `mayLaunchChat` reads the shared
+`['apps']` list for an app that is on, the same declaration rules as
+`apps/chat_launch.py`, a covered key and no other installed app with an overlapping prefix, and
+a row that is app-owned or not a plain chat reads `idle`. A page's code runs in the dashboard's
+document, so this is the seam's scope and not a barrier; the test pins `CORE_KEY_PREFIXES`
+equal to the gateway's.
+
 **Not a staged grant.** An app page's code runs in the dashboard's own document, so the
 declaration adds no reach its code lacks; as with `chatSlots` (§41) it names the seam
 so "which apps open chats for me, with which agents" is answerable from the manifest. It

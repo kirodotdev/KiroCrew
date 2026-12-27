@@ -191,6 +191,27 @@ another question is open, your page left the screen, or it asked from a desktop 
 no `panel`), and rejects with the gateway's refusal when the chat was not deleted, so
 keep what you show until it resolves to `'deleted'`.
 
+`useChatActivity(slotKey)` (seam level 125, feature-detect it) says what such a chat is
+doing, for a page or a [desktop window](manifest-reference.md) that shows it as a badge or a
+figure instead of the chat:
+
+```ts
+const activity = sdk.useChatActivity?.('notes') ?? 'idle'
+```
+
+| Value | The chat |
+|---|---|
+| `'running'` | works on a turn |
+| `'approval'` | waits until the person approves or rejects a tool |
+| `'question'` | waits for another answer of the person |
+| `'failed'` | its last turn ended without a reply |
+| `'idle'` | none of these |
+
+It carries no text and no tool name; show the chat with `ChatPanel` for those. A page that
+opens in the middle of a turn is right with the dashboard's first session list, and again
+after a reconnect. A key your `permissions.chatLaunch` does not admit, a chat that does not
+exist and one this person may not see all read `'idle'`.
+
 Level-1 additions to the SDK, each also re-exported by the vendor stub an app's bundle
 resolves through:
 
