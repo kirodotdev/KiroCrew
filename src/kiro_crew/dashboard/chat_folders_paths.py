@@ -39,7 +39,7 @@ logger = logging.getLogger("kiro_crew.dashboard.chat_folders")
 
 _WSL_SHARE = re.compile(r"\\\\(?:wsl\.localhost|wsl\$)\\([^\\]+)(\\.*)?", re.IGNORECASE)
 _DRIVE = re.compile(r"([A-Za-z]):(\\.*)?")
-_WSL_CONF = Path("/etc/wsl.conf")
+_WSL_CONF = Path("/", "etc", "wsl.conf")
 _DEFAULT_WSL_AUTOMOUNT_ROOT = "/mnt"
 
 
