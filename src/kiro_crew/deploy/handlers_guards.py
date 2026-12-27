@@ -14,6 +14,7 @@ here too, so the 409 and the setup guide print the same command. The route layer
 from __future__ import annotations
 
 import shlex
+from pathlib import Path
 from typing import Any
 
 from aiohttp import web
@@ -146,6 +147,19 @@ def _redact_pending_entries(entries: list[dict[str, Any]]) -> list[dict[str, Any
 # while ``C:/Users/...`` is bare and is a path Git Bash runs as-is.
 
 
+def _skill_root() -> Path:
+    """The PACKAGED artifact-deploy skill, the copy these commands name.
+
+    Not the data-home copy under ``skills_dir()``: agents can write there, and
+    the owner runs these commands outside the sandbox with their AWS profile
+    (#59775). The packaged copy is the one gateway start refreshes that copy
+    from, so its scripts and templates are the same files.
+    """
+    from kiro_crew import deploy
+
+    return deploy._SKILLS_DIR / "artifact-deploy"
+
+
 def _reaper_remediation(profile: str, region: str) -> str:
     """Exact operator command for the finite-TTL reaper precondition.
 
@@ -153,12 +167,12 @@ def _reaper_remediation(profile: str, region: str) -> str:
     directly actionable. Installing the reaper is an operator step by design
     (the stack creates an IAM role, which Kiro Crew never does itself).
 
-    The script is named by ABSOLUTE path, resolved from the live skills
-    directory. ``install-reaper.sh`` is not on anyone's PATH, so a bare name is
-    not a command the user can run, and the path is not a constant either: an
-    install rooted at ``~/.kirocrew`` and one rooted at ``~/.kiro/crew`` both
-    occur, so a hardcoded spelling is wrong on one of them. Falls back to the
-    bare name if the skills root cannot be resolved.
+    The script is named by ABSOLUTE path, resolved from the packaged skill
+    (:func:`_skill_root`). ``install-reaper.sh`` is not on anyone's PATH, so a
+    bare name is not a command the user can run, and the path is not a constant
+    either: it depends on where Kiro Crew is installed, so a hardcoded spelling
+    is wrong on most hosts. Falls back to the bare name if the skill root cannot
+    be resolved.
 
     Every word is shell-quoted with ``shlex.join``: the profile and
     region may come from the agent-writable registry, and the dashboard offers
@@ -168,10 +182,7 @@ def _reaper_remediation(profile: str, region: str) -> str:
     """
     script = "install-reaper.sh"
     try:
-        from kiro_crew.skills import skills_dir
-
-        candidate = skills_dir() / "artifact-deploy" / "scripts" / "install-reaper.sh"
-        script = candidate.as_posix()
+        script = (_skill_root() / "scripts" / "install-reaper.sh").as_posix()
     except Exception:  # noqa: BLE001 — remediation text must never break the 409
         pass
     parts = [script]
@@ -195,9 +206,7 @@ def _base_remediation(profile: str, region: str) -> str:
     """
     template = "templates/base-stack.yaml"
     try:
-        from kiro_crew.skills import skills_dir
-
-        template = (skills_dir() / "artifact-deploy" / "templates" / "base-stack.yaml").as_posix()
+        template = (_skill_root() / "templates" / "base-stack.yaml").as_posix()
     except Exception:  # noqa: BLE001 — remediation text must never break the 409
         pass
     parts = [
