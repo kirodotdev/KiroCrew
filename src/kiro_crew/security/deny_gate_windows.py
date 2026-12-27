@@ -236,7 +236,12 @@ def env_read_view(lower: str) -> str:
         j = m.start() - 1
         while j >= 0 and view[j] in " \t":
             j -= 1
-        return j < 0 or view[j] in _STATEMENT_START_BEFORE
+        if j < 0:
+            return True
+        # A backtick before CRLF escapes the whole line end, as before LF.
+        crlf = view[j] == "\n" and j > 0 and view[j - 1] == "\r"
+        escaped = quoted[j] or (crlf and quoted[j - 1])
+        return view[j] in _STATEMENT_START_BEFORE and not escaped
 
     def _read(m: "re.Match[str]") -> str:
         if m.group(3) is None and (quoted[m.start()] or _assigned(m)):
