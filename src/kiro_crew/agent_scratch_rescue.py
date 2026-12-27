@@ -349,7 +349,7 @@ def _read_pointer(path: Path) -> str:
         if not stat.S_ISREG(info.st_mode) or info.st_size > _POINTER_LIMIT:
             raise RescueFailed(f"{path} is not a small regular file")
         with open(path, "rb") as handle:
-            text = handle.read(_POINTER_LIMIT).decode("utf-8")
+            text = os.fsdecode(handle.read(_POINTER_LIMIT))
     except (OSError, UnicodeDecodeError) as exc:
         raise RescueFailed(f"could not read {path}: {exc}") from exc
     line = text.splitlines()[0].strip() if text.strip() else ""
@@ -505,10 +505,7 @@ def _check_own_worktrees(
     for name in os.listdir(admin):
         if bare:
             raise RescueFailed(f"the bare repository {path} has linked worktrees")
-        try:
-            recorded = _recorded(admin / name / "gitdir", tree, moved_from)
-        except RescueFailed:
-            continue  # an entry git itself cannot use
+        recorded = _recorded(admin / name / "gitdir", tree, moved_from)
         if not _inside(recorded, tree):  # even one on a volume not mounted now
             raise RescueFailed(f"{path} has a linked worktree outside the tree at {recorded}")
 
@@ -525,10 +522,7 @@ def _check_worktrees_found(repos: list[_Repo], tree: Path, moved_from: Path | No
         if repo.linked or not _plain_dir(admin):
             continue
         for name in os.listdir(admin):
-            try:
-                recorded = _recorded(admin / name / "gitdir", tree, moved_from)
-            except RescueFailed:
-                continue
+            recorded = _recorded(admin / name / "gitdir", tree, moved_from)
             if _inside(recorded, tree) and _real(recorded.parent) not in found:
                 raise RescueFailed(f"{repo.path} has a worktree at {recorded.parent} not found")
 
@@ -761,12 +755,19 @@ def _remote_urls(text) -> dict[str, str]:  # noqa: ANN001 -- _save_repo's git re
 
 
 def _without_credentials(url: str) -> str:
-    """*url* with the ``user:password@`` part of a ``scheme://`` URL removed."""
+    """*url* without what can be a secret: for HTTP(S) the ``user:password@`` part,
+    the query and the fragment; for other ``scheme://`` URLs a password, keeping the
+    login name the host may need."""
     scheme, sep, rest = url.partition("://")
     if not sep:
         return url  # a path or `host:path`; the part before `@` there is a login name
     authority, slash, path = rest.partition("/")
-    return f"{scheme}://{authority.rpartition('@')[2]}{slash}{path}"
+    userinfo, at, host = authority.rpartition("@")
+    if scheme.lower() in ("http", "https"):
+        path = path.split("?", 1)[0].split("#", 1)[0]
+        return f"{scheme}://{host}{slash}{path}"
+    login = userinfo.split(":", 1)[0]
+    return f"{scheme}://{login}{at}{host}{slash}{path}"
 
 
 def _save_repo(git_bin: str, repo: _Repo, index: int, writer: _Writer) -> dict[str, object]:

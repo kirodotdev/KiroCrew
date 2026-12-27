@@ -186,6 +186,33 @@ _ALLOCATED_NAME = re.compile(r"[0-9a-f]{8}|[A-Za-z0-9._-]{1,40}-(?=[0-9]*[a-f])[
 #: worktree's directory carries. Any two of them in one directory make it a
 #: repository for the sweep (:func:`holds_git_repository`).
 _GIT_DIR_ENTRIES = ("HEAD", "objects", "refs", "commondir")
+#: What git itself keeps at the top of a bare repository; anything else there is
+#: not saved by the rescue, so it keeps the tree whole.
+_BARE_NAMES = frozenset(
+    {
+        "HEAD",
+        "config",
+        "description",
+        "hooks",
+        "info",
+        "objects",
+        "refs",
+        "packed-refs",
+        "logs",
+        "worktrees",
+        "modules",
+        "branches",
+        "shallow",
+        "FETCH_HEAD",
+        "ORIG_HEAD",
+        "commondir",
+        "index",
+        "COMMIT_EDITMSG",
+        "gc.log",
+        "config.worktree",
+        "lfs",
+    }
+)
 #: Directories a tool rebuilds from the work itself: package installs, bytecode
 #: and tool caches. The sweep neither looks for repositories inside them nor
 #: keeps them in the quarantine (:func:`_regenerable`).
@@ -1245,6 +1272,8 @@ def _repositories(tree: Path, loose: list[Path] | None = None) -> list[tuple[Pat
         current = stack.pop()
         if _is_git_directory(current):
             found.append((current, True))
+            # The walk does not enter it: a checkout kept inside would go unsaved.
+            files.extend(current / n for n in os.listdir(current) if n not in _BARE_NAMES)
             continue
         for entry in os.scandir(current):
             path = current / entry.name  # name-composed: cannot escape the tree
@@ -1258,15 +1287,16 @@ def _repositories(tree: Path, loose: list[Path] | None = None) -> list[tuple[Pat
                 if not (top_level and entry.name == OWNER_FILENAME):
                     files.append(path)
                 continue
-            if top_level and entry.name == KIRO_CLI_LOG_SUBDIR:
-                continue
             if _searched_venv(path, top_level=top_level) or not _regenerable(
                 path, top_level=top_level
             ):
                 stack.append(path)
     if loose is not None:
         checkouts = [path for path, bare in found if not bare]
-        loose.extend(f for f in files if not any(c in f.parents for c in checkouts))
+        logs = tree / KIRO_CLI_LOG_SUBDIR
+        loose.extend(
+            f for f in files if logs not in f.parents and not any(c in f.parents for c in checkouts)
+        )
     return found
 
 
