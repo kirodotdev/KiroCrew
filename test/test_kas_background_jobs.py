@@ -1484,11 +1484,13 @@ def test_a_new_session_resets_the_chats_list_and_closed_chats_are_dropped(
 
 def test_crew_stop_asks_kas_and_a_failed_stop_puts_the_job_back(monkeypatch, _fresh_store):
     answers: list[Any] = [{"jobs": []}, None]
-    asked: list[tuple[str, dict]] = []
+    asked: list[str] = []
 
     class _Provider:
         async def kas_job_call(self, method: str, params: dict, _t: float) -> Any:
-            asked.append((method, params))
+            if method == bt.METHOD_STEER:
+                return {"queued": True, "messageId": params["messageId"]}
+            asked.append(params["jobId"])
             return answers.pop(0)
 
     state, _slot_ = _bound(monkeypatch, _Provider())
@@ -1507,7 +1509,7 @@ def test_crew_stop_asks_kas_and_a_failed_stop_puts_the_job_back(monkeypatch, _fr
         await asyncio.gather(*list(state._background_tasks))
 
     asyncio.run(scenario())
-    assert [params["jobId"] for _m, params in asked] == ["ok", "bad"]
+    assert asked == ["ok", "bad"]
     assert _fresh_store.get("sid-1", "ok").stop_reason == bt.STOP_TRUST_EXPIRED
     assert _fresh_store.get("sid-1", "bad").stop_reason is None  # it counts again
     assert rows[:2] == ["stop ok", "stop bad"] and "could not stop" in rows[2]
