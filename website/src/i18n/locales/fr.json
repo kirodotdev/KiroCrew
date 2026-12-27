@@ -10627,6 +10627,8 @@
         "throttle_resuming": "Les requêtes sont limitées — fin de cette réponse…"
       },
       "gatewayNotice": {
+        "bot_chat_not_saved": "Les nouveaux messages de ce chat ne sont pas enregistrés. Copie ce que tu veux garder.",
+        "chat_not_saved": "Les nouveaux messages de ce chat ne sont pas enregistrés. Démarre un nouveau chat pour écrire des messages qui seront enregistrés.",
         "context_overflow_compacting": "Cette discussion est trop volumineuse pour être envoyée. Elle est compactée pour continuer.",
         "context_overflow_removing_images": "Cette discussion est trop volumineuse pour être envoyée. Les images sont retirées pour continuer.",
         "terminal_output_not_read": "L'agent ne peut pas voir la sortie de cette commande. Colle-la dans ton message si l'agent en a besoin.",

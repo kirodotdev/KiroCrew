@@ -10627,6 +10627,8 @@
         "throttle_resuming": "Se están limitando las solicitudes — terminando esta respuesta…"
       },
       "gatewayNotice": {
+        "bot_chat_not_saved": "Los mensajes nuevos de este chat no se guardan. Copia lo que quieras conservar.",
+        "chat_not_saved": "Los mensajes nuevos de este chat no se guardan. Inicia un chat nuevo para escribir mensajes que se guarden.",
         "context_overflow_compacting": "Este chat es demasiado grande para enviarlo. Se compacta para continuar.",
         "context_overflow_removing_images": "Este chat es demasiado grande para enviarlo. Se quitan las imágenes para continuar.",
         "terminal_output_not_read": "El agente no puede ver la salida de este comando. Pégala en tu mensaje si el agente la necesita.",

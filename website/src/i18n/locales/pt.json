@@ -10627,6 +10627,8 @@
         "throttle_resuming": "As solicitações estão sendo limitadas — concluindo esta resposta…"
       },
       "gatewayNotice": {
+        "bot_chat_not_saved": "As novas mensagens deste chat não são salvas. Copie o que você quer guardar.",
+        "chat_not_saved": "As novas mensagens deste chat não são salvas. Inicie um novo chat para escrever mensagens que sejam salvas.",
         "context_overflow_compacting": "Este chat ficou grande demais para enviar. Ele é compactado para continuar.",
         "context_overflow_removing_images": "Este chat ficou grande demais para enviar. As imagens são removidas para continuar.",
         "terminal_output_not_read": "O agente não consegue ver a saída deste comando. Cole-a na sua mensagem se o agente precisar dela.",
