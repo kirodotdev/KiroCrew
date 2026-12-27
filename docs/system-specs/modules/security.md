@@ -1530,7 +1530,8 @@ change, because putting back sets it aside too, and `over` names that edit's byt
 version through `config_put_back.put_back`, which checks `over` under the config lock and keeps the
 version it replaces. `POST .../undo` brings that replaced version back while the settings are still the
 ones that were put back, and the loss is open again; the gateway remembers only the last one, until it
-stops, and none when an outside edit was waiting or the replaced version was not kept. `POST .../keep` changes no setting and closes the note (its
+stops, and none when an outside edit was waiting, the replaced version was not kept, or the config writer
+would refuse it (`loader_document.content_refusal`; `can_undo` asks the same). `POST .../keep` changes no setting and closes the note (its
 button names the Bots now in effect, `now`, and the card says that the earlier settings stay in the history for a while);
 it fails when the answer cannot be written down. A refusal changes nothing:
 `409 not_open`, `409 version_gone`, `409 settings_changed`, `409 write_refused`, `500 write_failed`. A
