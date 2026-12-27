@@ -580,9 +580,11 @@ class TestRunChatContextOverflow:
         def _stop(slot):
             slot._stop_generation += 1
 
-        _, calls, _ = await self._run(tmp_path, monkeypatch, on_compact=_stop)
+        slot, calls, _ = await self._run(tmp_path, monkeypatch, on_compact=_stop)
 
         assert len(calls) == 1
+        # The Stop's own row is all the person needs; no cancel notice is added.
+        assert [t for t in self._notice_texts(slot) if "It is compacted" not in t] == []
 
 
 class TestRunChatTransientRetryPoisonedDiscard:

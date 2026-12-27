@@ -17,7 +17,6 @@ from chat_test_helpers import _make_state
 from kiro_crew.dashboard import chat_runner as cr
 from kiro_crew.dashboard.chat_utils import SYNTHETIC_RECOVERY_KIND, effective_session_key
 from kiro_crew.dashboard.recovery_replays import (
-    CONTEXT_OVERFLOW_CANCELLED_TEXT,
     ENTRY_FAMILIES,
     IMAGE_RECOVERY_CANCELLED_TEXT,
     POLICIES,
@@ -295,7 +294,8 @@ _NOTICES = [
     (_SNF, ReplayRevocation(rebound=True), SESSION_NOT_FOUND_CANCELLED_TEXT),
     (_IMAGE, ReplayRevocation(superseded=True), IMAGE_RECOVERY_CANCELLED_TEXT),
     (_BINDING, ReplayRevocation(rebound=True), THINKING_BINDING_CANCELLED_TEXT),
-    (_OVERFLOW, ReplayRevocation(rebound=True), CONTEXT_OVERFLOW_CANCELLED_TEXT),
+    # The person's own Stop shows; this family adds no row of its own.
+    (_OVERFLOW, ReplayRevocation(stop_moved=True), ""),
     (
         _NO_REPLY,
         ReplayRevocation(superseded=True),
@@ -435,9 +435,10 @@ async def test_the_drain_drops_a_stopped_replay_and_refunds_its_family(
     dispatched.assert_not_called()
     assert slot._queue == []
     assert not slot.replays.armed(family)
-    assert [m["content"] for m in slot.messages if m.get("role") == "notice"] == [
-        cancel_notice(family, ReplayRevocation(stop_moved=True))
-    ]
+    notice = cancel_notice(family, ReplayRevocation(stop_moved=True))
+    assert [m["content"] for m in slot.messages if m.get("role") == "notice"] == (
+        [notice] if notice else []
+    )
     expected = {_DRAIN_REFUNDS[family]} - {None}
     assert _refunded(slot) == expected
     assert slot._refusal_fallback_attempted is True
@@ -561,9 +562,10 @@ async def test_the_consume_seam_vetoes_a_stopped_replay_before_the_provider(
 
     state.sessions.get_or_create.assert_not_awaited()
     assert not slot.replays.armed(family)
-    assert [m["content"] for m in slot.messages if m.get("role") == "notice"] == [
-        cancel_notice(family, ReplayRevocation(stop_moved=True))
-    ]
+    notice = cancel_notice(family, ReplayRevocation(stop_moved=True))
+    assert [m["content"] for m in slot.messages if m.get("role") == "notice"] == (
+        [notice] if notice else []
+    )
     assert _refunded(slot) == _REFUNDED_AFTER_A_CONSUME_VETO[family]
     assert slot._refusal_fallback_attempted is True
 

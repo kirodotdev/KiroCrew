@@ -8,7 +8,6 @@
  * Scenes:
  *   images      [user, removing-images notice, assistant answer]
  *   compacting  [user, compacting notice, assistant answer]
- *   cancelled   [user, removing-images notice, cancelled notice]
  *
  *   ?theme=dark|light  &width=<px>
  */
@@ -37,21 +36,16 @@ const msg = (role: string, content: string, over: Partial<ChatMessage> = {}): Ch
   ts: `2026-12-27T00:00:${String(seq++).padStart(2, '0')}.000Z`,
   ...over,
 })
-// Wire rows as acp_recovery._overflow_recovered and recovery_replays write them.
+// Wire rows as acp_recovery._overflow_recovered writes them.
 const notice = (text: string, token: string) => () =>
   msg('notice', text, { cls: 'msg msg-info', meta: { kind: 'transient_retry', notice: token } } as Partial<ChatMessage>)
 const removingImages = notice('ℹ️ This chat got too big to send. Images are removed to continue.', 'context_overflow_removing_images')
 const compacting = notice('ℹ️ This chat got too big to send. It is compacted to continue.', 'context_overflow_compacting')
-const cancelled = () =>
-  msg('notice', 'ℹ️ Making this chat smaller was cancelled. Nothing was run.', {
-    meta: { notice: 'context_overflow_cancelled' },
-  } as Partial<ChatMessage>)
 const ask = () => msg('user', 'Check the 40 screenshots in shots/ and tell me which ones look broken.')
 
 const SCENES: Array<{ id: string; messages: ChatMessage[] }> = [
   { id: 'images', messages: [ask(), removingImages(), msg('assistant', 'Screenshots 12 and 31 look broken: the footer overlaps the list.')] },
   { id: 'compacting', messages: [ask(), compacting(), msg('assistant', 'Screenshots 12 and 31 look broken: the footer overlaps the list.')] },
-  { id: 'cancelled', messages: [ask(), removingImages(), cancelled()] },
 ]
 
 const renderers = createTranscriptRenderers({

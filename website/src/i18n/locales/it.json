@@ -10829,7 +10829,6 @@
         "throttle_resuming": "Le richieste vengono limitate — completamento della risposta…"
       },
       "gatewayNotice": {
-        "context_overflow_cancelled": "La riduzione di questa chat è stata annullata. Non è stato eseguito nulla.",
         "context_overflow_compacting": "Questa chat è troppo grande per essere inviata. Viene compattata per continuare.",
         "context_overflow_removing_images": "Questa chat è troppo grande per essere inviata. Le immagini vengono rimosse per continuare.",
         "terminal_output_not_read": "L'agente non può vedere l'output di questo comando. Incollalo nel tuo messaggio se l'agente ne ha bisogno.",

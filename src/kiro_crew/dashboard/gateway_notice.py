@@ -92,7 +92,6 @@ GATEWAY_NOTICE_FILTER_RETRY_CANCELLED_SUPERSEDED = "filter_retry_cancelled_super
 GATEWAY_NOTICE_FILTER_RETRY_CANCELLED_STOPPED = "filter_retry_cancelled_stopped"
 GATEWAY_NOTICE_SESSION_RECONNECT_CANCELLED = "session_reconnect_cancelled"
 GATEWAY_NOTICE_IMAGE_RECOVERY_CANCELLED = "image_recovery_cancelled"
-GATEWAY_NOTICE_CONTEXT_OVERFLOW_CANCELLED = "context_overflow_cancelled"
 GATEWAY_NOTICE_MODEL_SESSION_RECOVERY_CANCELLED = "model_session_recovery_cancelled"
 
 # End-of-turn ``notice`` rows (``chat_turn/turn_ending``).

@@ -94,7 +94,6 @@ const NOTICE_FAMILIES = {
   filter_retry_cancelled_stopped: { role: 'notice', card: 'notice', tone: 'info' },
   session_reconnect_cancelled: { role: 'notice', card: 'notice', tone: 'info' },
   image_recovery_cancelled: { role: 'notice', card: 'notice', tone: 'info' },
-  context_overflow_cancelled: { role: 'notice', card: 'notice', tone: 'info' },
   model_session_recovery_cancelled: { role: 'notice', card: 'notice', tone: 'info' },
   tool_call_as_text: { role: 'notice', card: 'notice', tone: 'info' },
   tool_call_as_text_partial: { role: 'notice', card: 'notice', tone: 'info' },
@@ -219,7 +218,6 @@ const COPY_KEY = {
   filter_retry_cancelled_stopped: 'pages.chat.gatewayNotice.filter_retry_cancelled_stopped',
   session_reconnect_cancelled: 'pages.chat.gatewayNotice.session_reconnect_cancelled',
   image_recovery_cancelled: 'pages.chat.gatewayNotice.image_recovery_cancelled',
-  context_overflow_cancelled: 'pages.chat.gatewayNotice.context_overflow_cancelled',
   model_session_recovery_cancelled: 'pages.chat.gatewayNotice.model_session_recovery_cancelled',
   tool_call_as_text: 'pages.chat.gatewayNotice.tool_call_as_text',
   tool_call_as_text_partial: 'pages.chat.gatewayNotice.tool_call_as_text_partial',
@@ -551,7 +549,6 @@ const LEGACY: readonly Legacy[] = [
   { re: /^ℹ\uFE0F? Content-filter retry cancelled — the turn was stopped\.$/u, token: 'filter_retry_cancelled_stopped' },
   { re: /^ℹ\uFE0F? Session reconnect cancelled — nothing was run\.$/u, token: 'session_reconnect_cancelled' },
   { re: /^ℹ\uFE0F? Image-history recovery cancelled — nothing was run\.$/u, token: 'image_recovery_cancelled' },
-  { re: /^ℹ\uFE0F? Making this chat smaller was cancelled\. Nothing was run\.$/u, token: 'context_overflow_cancelled' }, // emoji-ok: the gateway's oversized-chat cancel notice
   { re: /^ℹ\uFE0F? Model-session recovery cancelled — nothing was run\.$/u, token: 'model_session_recovery_cancelled' },
   {
     re: /^ℹ\uFE0F? The model wrote a tool call as plain text instead of making it, so nothing was run\. If this happens again in this chat, start a new chat \(or compact this one\): the text stays in this chat's context, so a plain re-send often repeats it\.$/u,

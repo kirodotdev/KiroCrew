@@ -4535,7 +4535,6 @@
         "throttle_resuming": "Requests are being throttled — finishing this answer…"
       },
       "gatewayNotice": {
-        "context_overflow_cancelled": "Making this chat smaller was cancelled. Nothing was run.",
         "context_overflow_compacting": "This chat got too big to send. It is compacted to continue.",
         "context_overflow_removing_images": "This chat got too big to send. Images are removed to continue.",
         "terminal_output_not_read": "The agent can't see this command's output. Paste it into your message if the agent needs it.",

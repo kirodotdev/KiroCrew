@@ -10598,7 +10598,6 @@
         "throttle_resuming": "Anfragen werden gedrosselt — diese Antwort wird fertiggestellt…"
       },
       "gatewayNotice": {
-        "context_overflow_cancelled": "Das Verkleinern dieses Chats wurde abgebrochen. Nichts wurde ausgeführt.",
         "context_overflow_compacting": "Dieser Chat ist zu groß zum Senden. Er wird komprimiert, damit es weitergeht.",
         "context_overflow_removing_images": "Dieser Chat ist zu groß zum Senden. Die Bilder werden entfernt, damit es weitergeht.",
         "terminal_output_not_read": "Der Agent kann die Ausgabe dieses Befehls nicht sehen. Füge sie in deine Nachricht ein, wenn der Agent sie braucht.",

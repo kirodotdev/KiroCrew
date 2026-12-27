@@ -418,13 +418,15 @@ def test_every_cancelled_replay_wording_has_its_own_token() -> None:
     seen: dict[str, set[str]] = {}
     for family in ReplayFamily:
         for revocation in revocations:
+            if not cancel_notice(family, revocation):
+                continue
             token = cancel_notice_token(family, revocation)
             text = cancel_notice(family, revocation)
             assert _legacy_token(text) == token, (family, revocation, text)
             assert cancel_notice_meta(family, revocation) == {"notice": token}
             seen.setdefault(token, set()).add(text)
     # One wording per token, and every wording of every family covered.
-    assert len(seen) == 13
+    assert len(seen) == 12
     assert all(len(texts) == 1 for texts in seen.values()), seen
 
 

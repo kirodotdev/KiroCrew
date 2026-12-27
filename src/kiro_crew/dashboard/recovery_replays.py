@@ -142,7 +142,7 @@ class ReplayPolicy:
     #: Where the consume seam re-checks a claimed replay of the family.
     consume_phase: ConsumePhase | None = None
     #: The notice a cancellation appends: fixed wording, or ``"{label} retry
-    #: cancelled -- <reason>"`` when ``label`` is set.
+    #: cancelled -- <reason>"`` when ``label`` is set. Neither means no row.
     notice: str = ""
     label: str = ""
     #: The one-shot allowances a cancellation re-arms, as ``(slot attribute,
@@ -178,7 +178,6 @@ class ReplayPolicy:
 SESSION_NOT_FOUND_CANCELLED_TEXT = "ℹ️ Session reconnect cancelled — nothing was run."
 IMAGE_RECOVERY_CANCELLED_TEXT = "ℹ️ Image-history recovery cancelled — nothing was run."
 THINKING_BINDING_CANCELLED_TEXT = "ℹ️ Model-session recovery cancelled — nothing was run."
-CONTEXT_OVERFLOW_CANCELLED_TEXT = "ℹ️ Making this chat smaller was cancelled. Nothing was run."
 
 #: What a no-reply continuation spent: the empty-response budget and what its episode
 #: recorded. One that never ran gives all of it back.
@@ -239,7 +238,7 @@ POLICIES: dict[ReplayFamily, ReplayPolicy] = {
     ),
     ReplayFamily.CONTEXT_OVERFLOW: ReplayPolicy(
         consume_phase="before_allowances",
-        notice=CONTEXT_OVERFLOW_CANCELLED_TEXT,
+        # No notice: the person's Stop already shows, and nothing else changed.
         # The compaction stays; only the shared one-shot is refunded.
         refunds_discard_one_shot=True,
         drain_log="Dropped oversized-conversation recovery before dispatch for slot %s (%s)",
@@ -338,7 +337,6 @@ _FIXED_CANCEL_TOKENS: dict[ReplayFamily, str] = {
     ReplayFamily.SESSION_NOT_FOUND: gn.GATEWAY_NOTICE_SESSION_RECONNECT_CANCELLED,
     ReplayFamily.IMAGE_HISTORY: gn.GATEWAY_NOTICE_IMAGE_RECOVERY_CANCELLED,
     ReplayFamily.THINKING_BINDING: gn.GATEWAY_NOTICE_MODEL_SESSION_RECOVERY_CANCELLED,
-    ReplayFamily.CONTEXT_OVERFLOW: gn.GATEWAY_NOTICE_CONTEXT_OVERFLOW_CANCELLED,
 }
 #: The ``meta.notice`` token per labelled family and reason.
 _LABELLED_CANCEL_TOKENS: dict[ReplayFamily, dict[str, str]] = {
