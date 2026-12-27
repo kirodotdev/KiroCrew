@@ -1163,8 +1163,10 @@ its own once the cache refreshes with a list that carries it.
   `gate.is_enabled("model.route")` holds for its session, else on `""`. A chat on
   `auto` (open or closed) whose target is `auto` already follows it and is not
   counted; one whose target is `""` is counted and cleared, so it is not routed
-  when the gate admits it again. The count answers `routed_default`, true when any
-  counted chat lands on `auto`, so the confirm names the decision model only then.
+  when the gate admits it again. A chat that keeps no model (`""`) is counted
+  too when its target is `auto`, and its kept model is listed as `auto`. The
+  count answers `routed_default`, true when any counted chat lands on `auto`, so
+  the confirm names the decision model only then.
   The digest covers each chat's answer, so a confirm that would now land a chat
   elsewhere is refused `409 chats_changed`. A slot kind a person does not start must set a
   non-person origin or a `created_by`: the origin check is the guard that keeps it

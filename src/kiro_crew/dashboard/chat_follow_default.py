@@ -14,7 +14,8 @@ slot's model back and fails the confirm, so the next press counts the chat again
 
 A kept model cannot be told apart from a person's pick, so nothing clears it on
 its own. Settings > Chat > Models asks: ``GET /api/chat/slots/follow-default``
-counts the chats that keep a model and answers a ``digest`` of exactly that set,
+counts the chats that keep a model (under the routed default, also the ones that
+keep none and would land on ``auto``) and answers a ``digest`` of exactly that set,
 and ``POST`` with that digest clears them. When the set has changed in between (a
 new pick, a new chat), the ``POST`` changes nothing and answers 409 with the
 fresh count, so the number a person agreed to is the number that changes. Each
@@ -26,7 +27,7 @@ redacted for display before it is capped. Titles and the Default Model stay out
 of the digest, so a rename or a new default does not refuse the confirm.
 Kept model names are redacted for display too, with counts grouped by display label.
 
-Only chats a person started qualify (:func:`_line_model`, :func:`_slot_model`).
+Only chats a person started qualify (:func:`_line_follows`, :func:`_slot_follows`).
 A chat ``session_create`` made keeps the model its dispatcher gave it (its line
 names a ``created_by``), and a crewmate's own thread, app, cron, channel and
 remote sessions are left alone. A slot kind a person does not start must set a
@@ -223,16 +224,38 @@ def _persons_line(meta: Mapping[str, Any]) -> bool:
     return meta.get("executor") != "remote"
 
 
+def _line_follows(meta: Mapping[str, Any], pinned: frozenset[str] = _NO_PINS) -> bool:
+    return _persons_line(meta) and not _on_pinned_crewmate(
+        meta.get("agent"), meta.get("agent_kind"), pinned
+    )
+
+
 def _line_model(meta: Mapping[str, Any], pinned: frozenset[str] = _NO_PINS) -> str:
     """The model a person-started chat's metadata line keeps, or ``""``."""
     model = meta.get("model")
-    if not isinstance(model, str) or not model:
-        return ""
-    if not _persons_line(meta):
-        return ""
-    if _on_pinned_crewmate(meta.get("agent"), meta.get("agent_kind"), pinned):
+    if not isinstance(model, str) or not model or not _line_follows(meta, pinned):
         return ""
     return model
+
+
+def _slot_follows(
+    slot: _ChatSlot,
+    pinned: frozenset[str] = _NO_PINS,
+    state: DashboardState | None = None,
+) -> bool:
+    if fallback_serves_binding(state, slot):
+        return False
+    if slot._created_by or slot._app:
+        return False
+    if slot._origin not in _PERSON_ORIGINS:
+        return False
+    if slot.mode == "member":
+        return False
+    if slot.linked_session_key or slot.channel_origin:
+        return False
+    if slot.executor == "remote":
+        return False
+    return not _on_pinned_crewmate(slot.agent, slot.agent_kind, pinned)
 
 
 def _slot_model(
@@ -248,21 +271,7 @@ def _slot_model(
     leaves the session on the fallback.
     """
     model = slot.model
-    if not isinstance(model, str) or not model:
-        return ""
-    if fallback_serves_binding(state, slot):
-        return ""
-    if slot._created_by or slot._app:
-        return ""
-    if slot._origin not in _PERSON_ORIGINS:
-        return ""
-    if slot.mode == "member":
-        return ""
-    if slot.linked_session_key or slot.channel_origin:
-        return ""
-    if slot.executor == "remote":
-        return ""
-    if _on_pinned_crewmate(slot.agent, slot.agent_kind, pinned):
+    if not isinstance(model, str) or not model or not _slot_follows(slot, pinned, state):
         return ""
     return model
 
@@ -294,8 +303,11 @@ def _saved_default_model() -> str:
 
 
 def _by_model(kept: Mapping[str, _Kept]) -> list[dict[str, Any]]:
-    """How many counted chats share each display label, most first, then by label."""
-    counts = Counter(_redact_for_display(entry.model) for entry in kept.values())
+    """How many counted chats share each display label, most first, then by label.
+
+    A chat that keeps no model counts under ``auto``, the model it runs.
+    """
+    counts = Counter(_redact_for_display(entry.model or "auto") for entry in kept.values())
     ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
     return [{"model": model, "count": count} for model, count in ordered]
 
@@ -305,13 +317,15 @@ def _closed_lines(
     loaded_stems: frozenset[str],
     judged: frozenset[str],
     pinned: frozenset[str],
+    routed: bool = False,
 ) -> tuple[list[tuple[str, str, object, str, _Candidate]], set[str]]:
     """The lines a count reads: closed chats that keep a model, and loaded ones withheld.
 
     The first part is ``(stem, model, shown, title, candidate)`` for every dashboard transcript
-    that is not loaded and whose line keeps a model, in ``list_sessions`` order;
+    that is not loaded and whose line keeps a model, or, when *routed*, is a
+    person's chat that keeps none (``model`` ``""``), in ``list_sessions`` order;
     ``shown`` is the close the line shows (:func:`_shown_close`). The
-    second is the stems in *judged* (the loaded chats whose slot keeps a model)
+    second is the stems in *judged* (the loaded chats counted on their slot)
     whose line is not a person's or cannot be read; a loaded chat with no
     transcript yet reads as an empty line, a person's. Blocking (a directory scan
     and a first-line read per file): run off the loop.
@@ -330,7 +344,7 @@ def _closed_lines(
         if not readable:
             continue
         model = _line_model(meta, pinned)
-        if model:
+        if model or (routed and not meta.get("model") and _line_follows(meta, pinned)):
             title = _line_title(meta, stem)
             found.append((stem, model, _shown_close(meta), title, _line_candidate(meta, stem)))
     return found, withheld
@@ -342,6 +356,9 @@ def _constructing(state: DashboardState, name: str) -> bool:
 
 async def _kept_models(state: DashboardState, routed: bool | None = None) -> dict[str, _Kept]:
     """Every chat that keeps a model, by slot name.
+
+    Under the routed default, a chat a person started that keeps none (``""``) is
+    counted too when its target is ``auto`` (:func:`_apply_routed`).
 
     A loaded chat is judged on its slot, whose next save writes the line, and on
     that line: a History resume restores neither ``created_by`` nor ``app`` to the
@@ -365,7 +382,8 @@ async def _kept_models(state: DashboardState, routed: bool | None = None) -> dic
         stem = transcript_stem(slot_history_key(slot))
         loaded_stems.add(stem)
         model = _slot_model(slot, pinned, state)
-        if model and not _constructing(state, name):
+        follows = model or (routed and not slot.model and _slot_follows(slot, pinned, state))
+        if follows and not _constructing(state, name):
             kept[name] = _Kept(model, stem, pinned, _slot_title(slot))
             candidates[name] = (
                 slot.agent,
@@ -383,6 +401,7 @@ async def _kept_models(state: DashboardState, routed: bool | None = None) -> dic
         frozenset(loaded_stems),
         frozenset(entry.stem for entry in kept.values()),
         pinned,
+        routed,
     )
     kept = {name: entry for name, entry in kept.items() if entry.stem not in withheld}
     for stem, model, shown, title, candidate in closed:
@@ -403,8 +422,8 @@ async def _apply_routed(
 ) -> dict[str, _Kept]:
     """*kept* as the routed default sees it, when *routed*.
 
-    A chat it would put on ``auto`` is marked ``routed_default``, and one already on
-    ``auto`` follows it, so it is left out.
+    A chat it would put on ``auto`` is marked ``routed_default``, and one that already
+    keeps its target follows it, so it is left out.
     """
     if not routed or not kept:
         return kept
@@ -412,7 +431,7 @@ async def _apply_routed(
     return {
         name: replace(entry, routed_default=target == "auto")
         for (name, entry), target in zip(kept.items(), targets, strict=True)
-        if not entry.model == target == "auto"
+        if entry.model != target
     }
 
 
@@ -441,7 +460,7 @@ async def _clear_loaded(
 
     Under the pick lock, so an explicit pick in flight finishes first and wins.
     A chat closed or replaced during the wait, or one a fallback started serving
-    (:func:`_slot_model`), is left for the next press.
+    (:func:`_slot_follows`), is left for the next press.
     The generation bump is an explicit pick's, so a fallback must not be serving.
     The session's switch lock comes first, in the switch handlers' order: an agent
     switch hides the fallback record while it holds that lock and can put it back
@@ -474,6 +493,8 @@ async def _clear_loaded(
         if state._slots.get(name) is not slot or effective_session_key(slot) != session_key:
             return SKIPPED
         if _slot_model(slot, pinned, state) != model or model == target:
+            return SKIPPED
+        if not _slot_follows(slot, pinned, state):
             return SKIPPED
         history_key = slot_history_key(slot)
         old_jev_route = slot.jev_route
@@ -529,7 +550,9 @@ def _unwritten(conversation_log: Any, kept: _Kept, close: float | None) -> str:
         return FAILED
     if readable and _archive_pending(close, _shown_close(meta)):
         return SKIPPED
-    if not readable or _line_model(meta, kept.pinned) == kept.model:
+    if not readable or (
+        _line_model(meta, kept.pinned) == kept.model and _line_follows(meta, kept.pinned)
+    ):
         return FAILED
     return SKIPPED
 
@@ -577,6 +600,7 @@ async def _clear(
             kept.stem,
             {"model": target},
             lambda meta: _line_model(meta, kept.pinned) == kept.model
+            and _line_follows(meta, kept.pinned)
             and meta.get("agent") == seen.get("agent")
             and meta.get("agent_kind") == seen.get("agent_kind")
             and not _archive_pending(close, _shown_close(meta)),
@@ -603,7 +627,7 @@ async def _clear(
 
 
 async def api_chat_slots_follow_default(request: web.Request) -> web.Response:
-    """``GET`` counts the chats that keep a model; ``POST {digest}`` clears them.
+    """``GET`` counts the chats :func:`_kept_models` finds; ``POST {digest}`` clears them.
 
     Owner-only, like the Settings write it sits beside: it changes every chat a
     person started. ``GET`` answers ``{count, digest, default_model, routed_default,

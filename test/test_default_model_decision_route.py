@@ -414,6 +414,7 @@ async def _follow_default(
     memory_mode: str = "persistent",
     gate_on: bool = True,
     gate: Any = None,
+    open_created_by: str = "",
 ) -> tuple[dict, Any]:
     from kiro_crew.dashboard import chat_follow_default as follow
     from kiro_crew.dashboard.state import SlotOrigin
@@ -422,6 +423,7 @@ async def _follow_default(
     routed.model = model
     routed.jev_route = jev_route
     routed.memory_mode = memory_mode
+    routed._created_by = open_created_by
     real_load = follow.KiroCrewConfig.load
 
     def load(*a: Any, **kw: Any) -> Any:
@@ -566,6 +568,96 @@ async def test_a_closed_chat_lands_where_a_new_chat_would_start_unrouted(
     assert count["count"] == 2
     assert count["routed_default"] is False
     assert json.loads(line.read_text(encoding="utf-8").splitlines()[0])["model"] == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("routed_default", "gate_on", "created_by", "counted", "landed"),
+    [
+        (True, True, "", 1, ("auto", True)),
+        (True, False, "", 0, ("", False)),
+        (False, True, "", 0, ("", False)),
+        (True, True, "dashboard:chat-0-1", 0, ("", False)),
+    ],
+    ids=["routed default", "gate refuses", "plain default", "not a person's chat"],
+)
+async def test_a_chat_with_no_model_follows_a_routed_default_onto_routing(
+    tmp_path, routed_default, gate_on, created_by, counted, landed
+):
+    count, chat = await _follow_default(
+        _make_state(tmp_path),
+        routed_default=routed_default,
+        jev_route=False,
+        model="",
+        gate_on=gate_on,
+        open_created_by=created_by,
+    )
+    assert count["count"] == counted
+    assert count["routed_default"] is bool(counted)
+    assert count["models"] == ([{"model": "auto", "count": 1}] if counted else [])
+    assert (chat.model, chat.jev_route) == landed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("gate_on", "line_created_by", "counted", "landed"),
+    [(True, "", 1, "auto"), (False, "", 0, None), (True, "dashboard:chat-0-1", 0, None)],
+    ids=["routed default", "gate refuses", "not a person's chat"],
+)
+async def test_a_closed_chat_with_no_model_follows_a_routed_default_onto_auto(
+    tmp_path, gate_on, line_created_by, counted, landed
+):
+    line = tmp_path / "dashboard_chat-2-100.jsonl"
+    head = {"_type": "metadata", "created_at": "2026-08-01T00:00:00", "origin": "user"}
+    if line_created_by:
+        head["created_by"] = line_created_by
+    rows = [head, {"role": "user", "content": "hi", "ts": "2026-08-01T00:00:01"}]
+    line.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    count, _ = await _follow_default(
+        _make_state(tmp_path),
+        routed_default=True,
+        gate_on=gate_on,
+        open_created_by="dashboard:chat-0-1",
+    )
+    assert count["count"] == counted
+    assert count["routed_default"] is bool(landed)
+    assert json.loads(line.read_text(encoding="utf-8").splitlines()[0]).get("model") == landed
+
+
+@pytest.mark.asyncio
+async def test_a_chat_with_no_model_that_stops_being_a_persons_is_left_alone(tmp_path):
+    from kiro_crew.dashboard import chat_follow_default as follow
+    from kiro_crew.dashboard.state import SlotOrigin
+
+    line = tmp_path / "dashboard_chat-2-100.jsonl"
+    head = {"_type": "metadata", "created_at": "2026-08-01T00:00:00", "origin": "user"}
+    rows = [
+        {**head, "created_by": "dashboard:chat-0-1"},
+        {"role": "user", "content": "hi", "ts": "2026-08-01T00:00:01"},
+    ]
+    line.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    state = _make_state(tmp_path)
+    chat = state.get_or_create_slot("chat-1-100", origin=SlotOrigin.USER)
+    chat._created_by = "dashboard:chat-0-1"
+    real_load = follow.KiroCrewConfig.load
+
+    def load(*a: Any, **kw: Any) -> Any:
+        cfg = real_load(*a, **kw)
+        cfg.agent.model = "auto"
+        cfg.agent.model_jev_route = True
+        return cfg
+
+    with (
+        patch.object(follow.KiroCrewConfig, "load", load),
+        patch("kiro_crew.config.loader.overlay_pins", lambda *_k: False),
+        patch("kiro_crew.config.loader.resolve_agent_tier_model", lambda *_a, **_kw: ""),
+        patch.object(gate_mod, "is_enabled", lambda *_a, **_kw: True),
+    ):
+        opened = await follow._clear(state, "chat-1-100", follow._Kept("", "dashboard_chat-1-100"))
+        closed = await follow._clear(state, "chat-2-100", follow._Kept("", "dashboard_chat-2-100"))
+    assert (opened, closed) == (follow.SKIPPED, follow.SKIPPED)
+    assert (chat.model, chat.jev_route) == ("", False)
+    assert "model" not in json.loads(line.read_text(encoding="utf-8").splitlines()[0])
 
 
 @pytest.mark.asyncio
