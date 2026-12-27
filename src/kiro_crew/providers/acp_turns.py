@@ -109,6 +109,7 @@ def _to_llm_event(e: Any) -> LLMEvent:
         # The transports refuse such a request before it is yielded; kept so a
         # consumer never reads a contradicted call as an ordinary one.
         tool_call_id_reused=e.tool_call_id_reused,
+        argument_conflict=e.argument_conflict,
         shell_classified=e.shell_classified,
         # Dropping this refuses a codex read that breaks an owner's rule with no card.
         stated_commands=e.stated_commands,

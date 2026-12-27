@@ -1681,6 +1681,7 @@ class TestEveryBackendIdLogSiteIsSanitized:
         "src/kiro_crew/acp/_dispatch_parts/session_update_parser.py": [],
         "src/kiro_crew/acp/_dispatch_parts/permission_requests.py": [
             "(req=%s tool_call_id=%s)",
+            "(req=%s tool_call_id=%s conflict=%s)",
         ],
     }
 
@@ -1735,6 +1736,7 @@ class TestEveryBackendIdLogSiteIsSanitized:
         "while sending request method=%s req=%s;": 2,  # window phrase, phase sentence
         "response to req=%s; marking runtime dead": 1,  # window phrase
         "to req=%s; treating the backend as dead": 1,  # window phrase
+        "(req=%s tool_call_id=%s conflict=%s)": 1,  # fixed conflict category
     }
 
     @staticmethod

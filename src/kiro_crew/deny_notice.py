@@ -230,9 +230,9 @@ _DENY_CAUSE_TEXT: dict[str, tuple[str, str]] = {
         "reason.",
     ),
     DENY_CAUSE_REUSED_CALL_ID: (
-        "was refused by the Kiro Crew gateway because its call id was already used "
-        "by an earlier call with different arguments, so which call would run could "
-        "not be told",
+        "was refused by the Kiro Crew gateway because the backend reported this call "
+        "with other arguments than its permission request, so the gateway could not "
+        "verify what would run",
         "nothing judged the action itself. Reissue it as a new call; if it is "
         "refused again, say so and stop with the reason.",
     ),

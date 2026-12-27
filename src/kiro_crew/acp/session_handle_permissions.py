@@ -691,15 +691,20 @@ async def _refuse_reused_call_id(self: AcpSessionHandle, event: AcpEvent) -> boo
     if not event.tool_call_id_reused:
         return False
     log_reused_call_id(logger, event, self._session_id)
+    # The title comes from one of the two reports that disagree and can hold a whole
+    # script, so the record and the notice name the request by its id alone. A model
+    # handed the script back reissues it, and the same reports disagree again.
+    rid = event.request_id
+    label = f"Tool request {rid}" if type(rid) is int else "Tool request"
     self._audit_handle_reject(
         event.request_id,
-        event.title or "",
+        label,
         REFUSAL_REUSED_CALL_ID,
         sub_session_id=event.sub_session_id or "",
     )
     await self._reject_with_host_notice(
-        event,
-        "the call id was already used by an earlier call with different arguments",
+        dataclasses.replace(event, title=label),
+        "the backend reported this call with other arguments than its permission request",
         cause=DENY_CAUSE_REUSED_CALL_ID,
     )
     return True

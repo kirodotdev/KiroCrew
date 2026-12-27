@@ -537,10 +537,10 @@ def log_reused_call_id(log: logging.Logger, event: AcpEvent, session_id: object)
     """Write the log line of that refusal under *log*, the same on both drivers."""
     log.warning(
         "refusing a permission request whose arguments contradict the ones cached for its "
-        "toolCallId (req=%s tool_call_id=%s): the id is reused, so which call would run "
-        "cannot be told [session=%s]",
+        "toolCallId (req=%s tool_call_id=%s conflict=%s): cannot verify what would run [session=%s]",
         _loggable_request_id(event.request_id),
         _loggable_request_id(event.tool_call_id),
+        event.argument_conflict or "unknown",
         _loggable_request_id(session_id),
     )
 
@@ -800,7 +800,12 @@ def bridged_title_identity(
 
 
 def _args_name_another_call(own: object, cached: object) -> bool:
-    """Whether a request's own arguments contradict the ones the cache holds.
+    """Whether the request contradicts the cached arguments."""
+    return bool(_argument_conflict(own, cached))
+
+
+def _argument_conflict(own: object, cached: object) -> str:
+    """Classify the first contradiction without logging arbitrary argument names.
 
     Equal arguments are one call, and so are two dicts that agree on every key they
     share: a harness streams its arguments in pieces, and some (copilot, mimocode)
@@ -816,16 +821,18 @@ def _args_name_another_call(own: object, cached: object) -> bool:
     a gateway-minted call id.
     """
     if own == cached:
-        return False
+        return ""
     if not (isinstance(own, dict) and isinstance(cached, dict)):
-        return True
-    return any(
-        isinstance(v, str)
-        and isinstance(cached.get(k), str)
-        and cached[k] != v
-        and not (k == "command" and _is_cached_command(v, cached[k]))
-        for k, v in own.items()
-    )
+        return "non-dict"
+    for k, v in own.items():
+        if (
+            isinstance(v, str)
+            and isinstance(cached.get(k), str)
+            and cached[k] != v
+            and not (k == "command" and _is_cached_command(v, cached[k]))
+        ):
+            return "command" if k == "command" else "cwd" if k == "cwd" else "other"
+    return ""
 
 
 #: The flags codex puts between the PowerShell it starts and ``-Command``.
@@ -1088,6 +1095,10 @@ def build_permission_event(
     # truncated human-readable title.
     raw_tool_call_id = tool_call.get("toolCallId", "")
     tool_call_id = raw_tool_call_id if isinstance(raw_tool_call_id, str) else ""
+    # The two argument sets the reuse check below compares; the refusal's record
+    # takes the category of their first difference (``AcpEvent.argument_conflict``).
+    _own_args: object = None
+    _cached_args: object = None
     # ORIGIN-BOUND cache key. toolCallIds are backend/LLM-authored: without
     # scoping, a child session could replay a consumed parent toolCallId and
     # inherit the parent's trusted provenance (params/shell/MCP identity) for
@@ -1739,6 +1750,9 @@ def build_permission_event(
         tool_kind=tool_kind,
         raw_params_trusted=_raw_params_trusted,
         tool_call_id_reused=_tool_call_id_reused,
+        argument_conflict=(
+            _argument_conflict(_own_args, _cached_args) if _tool_call_id_reused else ""
+        ),
         codex_read_command=_codex_read_command,
         stated_commands=_stated_commands,
         stated_input=_stated_input,

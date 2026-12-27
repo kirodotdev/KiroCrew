@@ -1076,6 +1076,7 @@ class AcpEvent:
     raw_params_trusted: bool = False
     shell_classified: bool = False
     tool_call_id_reused: bool = False  # args contradict the id's cached ones: refused
+    argument_conflict: str = ""  # fixed diagnostic category, never raw keys or values
     #: A codex permission request's own ``{command, cwd}`` for a command Codex parsed
     #: as one read/search, when its tool_call frame carried none. A CANDIDATE only:
     #: it earns no trust here; for a child's request alone the session handle

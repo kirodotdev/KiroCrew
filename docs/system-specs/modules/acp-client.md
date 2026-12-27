@@ -1497,13 +1497,25 @@ same origin-scoped id (`_dispatch._args_name_another_call`: a non-dict on either
 side that is not equal, or a key both dicts carry with two different string
 values), neither side wins. `build_permission_event` builds the event from the
 request's own arguments with every cache read as a miss, so it carries no trust,
-and marks it `AcpEvent.tool_call_id_reused`. Every site that answers a permission
+and marks it `AcpEvent.tool_call_id_reused`. `AcpEvent.argument_conflict` names the
+first difference as one fixed category (`command`, `cwd`, `other` or `non-dict`,
+`_dispatch_parts.permission_requests._argument_conflict`), never an argument name or
+value. Every site that answers a permission
 request refuses that event before any other refusal, consumer, card or rule sees
 it: `AcpClient._refuse_reused_call_id` on the turn loop and on `_handle_permission`
 (whatever the session judges; SEL reason `tool_call_id_reused`, no host notice,
 like the identity-drift refusals beside it) and
 `AcpSessionHandle._refuse_reused_call_id` on the handle (SEL error
-`tool_call_id_reused`, host notice cause `reused_call_id`). Arguments that equal the
+`tool_call_id_reused`, host notice cause `reused_call_id`). Both log one line with
+the request id, the call id, the category and the session, and no argument. The
+handle names the request `Tool request <id>` for an integer request id, else
+`Tool request`, in its SEL row, its notice and the
+refusal it records for the turn, never by its title: the title comes from one of the
+two reports that disagree and can hold a whole script, and a recovery that hands
+the script back gets it reissued into the same disagreement. The notice says the
+backend reported the call with other arguments than its permission request. It
+claims no earlier call, because the two reports can disagree on the first request
+under an id. Arguments that equal the
 cached ones, extend them with keys the cache lacks, or are absent keep the cached
 provenance, and so does a `command` that shell-splits to exactly one word, the
 cached command: codex-acp strips `bash -lc` off an approval's command but leaves a
