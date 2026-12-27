@@ -1330,7 +1330,7 @@ def test_a_rebuild_onto_a_commit_that_cannot_run_detached_leaves_the_pod_running
         job_mod.run_job(_job_args())
     assert caught.value.code == "checkout_too_old" and order == ["lock", "fetch", "unlock"]
     assert not host.ran(job_mod.kirocrew(), "pod", "down")
-    _ls_tree(host, "src/kiro_crew/pod/detached.py\n")
+    _ls_tree(host, "src/kiro_crew/pod/detached.py\0")
     job_mod.run_job(_job_args())
     assert host.ran(job_mod.kirocrew(), "pod", "down") and order[-1] == "up"
 
