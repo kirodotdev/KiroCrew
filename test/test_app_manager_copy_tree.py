@@ -27,6 +27,7 @@ from kiro_crew.apps.manager import (
     registry_source_repository,
     update_app,
 )
+from kiro_crew.apps.manager_records import UPDATE_STAGING_DIRNAME
 from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.wait import await_until, finished, wait_until
 
@@ -42,6 +43,12 @@ _APP_SECRET_IS_A_LINK = (
 # (app install must not run a raw follow-symlinks copytree on the event loop;
 # a large `build` symlink target froze the loop until the watchdog killed
 # the gateway)
+
+
+def _staged(dest: Path) -> list[Path]:
+    """The trees in the sealed staging folder beside *dest*; none before any update."""
+    stage = dest.parent / UPDATE_STAGING_DIRNAME
+    return list(stage.iterdir()) if stage.is_dir() else []
 
 
 class TestCopyAppTree:
@@ -563,9 +570,7 @@ class TestCopyAppTree:
         ) == '{"k": 1}'  # still reachable
         assert _read_installed("test-app") == before  # version 1.0.0, untouched
         assert not (dest.parent / ".test-app-data-tmp").exists()
-        assert [
-            p.name for p in dest.parent.iterdir() if p.name.startswith(".test-app-update-old-")
-        ] == []
+        assert [p.name for p in _staged(dest) if p.name.startswith(".test-app-update-old-")] == []
         # The source of the refused update is not the app's business: untouched too.
         assert (v2 / APP_MANIFEST_FILENAME).is_file()
 
@@ -603,9 +608,7 @@ class TestCopyAppTree:
         assert (dest / "data" / "state.json").read_text(encoding="utf-8") == '{"k": 1}'
         assert _read_installed("test-app") == before  # version 1.0.0, untouched
         assert not (dest.parent / ".test-app-data-tmp").exists()
-        assert [
-            p.name for p in dest.parent.iterdir() if p.name.startswith(".test-app-update-old-")
-        ] == []
+        assert [p.name for p in _staged(dest) if p.name.startswith(".test-app-update-old-")] == []
 
     @requires_symlinks
     def test_an_installed_data_link_to_an_outside_directory_refuses_the_update_before_the_transaction(
@@ -635,9 +638,7 @@ class TestCopyAppTree:
         assert (elsewhere / "sentinel.json").read_text(encoding="utf-8") == '{"kept": true}'
         assert _read_installed("test-app") == before  # version 1.0.0, untouched
         assert not (dest.parent / ".test-app-data-tmp").exists()
-        assert [
-            p.name for p in dest.parent.iterdir() if p.name.startswith(".test-app-update-old-")
-        ] == []
+        assert [p.name for p in _staged(dest) if p.name.startswith(".test-app-update-old-")] == []
 
     def test_an_installed_data_file_refuses_the_update_before_the_transaction(
         self, tmp_path, app_home
@@ -667,9 +668,7 @@ class TestCopyAppTree:
         assert (dest / APP_MANIFEST_FILENAME).read_text(encoding="utf-8") == manifest_before
         assert _read_installed("test-app") == before  # version 1.0.0, untouched
         assert not (dest.parent / ".test-app-data-tmp").exists()
-        assert [
-            p.name for p in dest.parent.iterdir() if p.name.startswith(".test-app-update-old-")
-        ] == []
+        assert [p.name for p in _staged(dest) if p.name.startswith(".test-app-update-old-")] == []
         # The source of the refused update is not the app's business: untouched too.
         assert (v2 / APP_MANIFEST_FILENAME).is_file()
 
@@ -696,9 +695,7 @@ class TestCopyAppTree:
         files_after = {p.relative_to(dest): p.read_bytes() for p in dest.rglob("*") if p.is_file()}
         assert files_after == files_before
         assert _read_installed("test-app") == before
-        assert [
-            p.name for p in dest.parent.iterdir() if p.name.startswith(".test-app-update-old-")
-        ] == []
+        assert [p.name for p in _staged(dest) if p.name.startswith(".test-app-update-old-")] == []
 
     @requires_symlinks
     def test_a_link_planted_at_the_temp_name_refuses_the_update_before_the_transaction(
@@ -728,9 +725,7 @@ class TestCopyAppTree:
         assert list(elsewhere.iterdir()) == []
         assert os.path.islink(planted)
         assert _read_installed("test-app") == before
-        assert [
-            p.name for p in dest.parent.iterdir() if p.name.startswith(".test-app-update-old-")
-        ] == []
+        assert [p.name for p in _staged(dest) if p.name.startswith(".test-app-update-old-")] == []
 
     def test_data_in_two_places_refuses_the_update_and_deletes_neither_copy(
         self, tmp_path, app_home, monkeypatch
@@ -836,9 +831,7 @@ class TestCopyAppTree:
         assert _read_installed("test-app") == before  # version 1.0.0, untouched
         assert not (dest.parent / ".test-app-secret-tmp").exists()
         # No retired tree: the transaction was never opened.
-        assert [
-            p.name for p in dest.parent.iterdir() if p.name.startswith(".test-app-update-old-")
-        ] == []
+        assert [p.name for p in _staged(dest) if p.name.startswith(".test-app-update-old-")] == []
 
     def test_an_update_shipping_a_root_data_file_where_none_is_preserved_rolls_back(
         self, tmp_path, app_home
@@ -865,7 +858,8 @@ class TestCopyAppTree:
         assert meta is not None and meta.version == "1.0.0"
         assert (dest / "marker-v1.txt").is_file()  # the old tree, restored
         assert not os.path.lexists(dest / "data")  # the shipped file did not stay
-        assert [p.name for p in dest.parent.iterdir()] == ["test-app"]  # no retired tree left
+        assert sorted(p.name for p in dest.parent.iterdir()) == [UPDATE_STAGING_DIRNAME, "test-app"]
+        assert _staged(dest) == []  # no retired tree left
 
     @pytest.mark.parametrize("rollback_metadata_fails", [False, True])
     def test_metadata_failure_restores_data_secret_and_retired_tree(

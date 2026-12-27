@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const { afterEach, describe, it } = require("node:test");
 const {
   borrowSessionToken, sessionCookieHeader, sessionPortShared, setSharedPortCheck,
-} = require("../mochi-session-token");
+} = require("../gateway-session-token");
 
 describe("borrowSessionToken", () => {
   it("returns the mc_token_<port> cookie value for the backend's port", async () => {

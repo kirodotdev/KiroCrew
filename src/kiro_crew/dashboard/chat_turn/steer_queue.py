@@ -980,13 +980,8 @@ def _drop_stale_resource_wakes(state: DashboardState, slot: _ChatSlot) -> None:
     """
     if not slot._queue:
         return
-    import sys
+    from kiro_crew.dashboard.resource_wake_held import subscription_held
 
-    module = sys.modules.get("kiro_crew.mcp_gateway.resource_subscriptions")
-    try:
-        service = module.active_service() if module is not None else None
-    except Exception:
-        service = None
     session_key = effective_session_key(slot)
     doomed: list[dict] = []
     for entry in slot._queue:
@@ -994,17 +989,8 @@ def _drop_stale_resource_wakes(state: DashboardState, slot: _ChatSlot) -> None:
             continue
         meta = entry.get("meta")
         subscription_id = meta.get("resourceSubscription") if isinstance(meta, dict) else None
-        current = None
-        if service is not None and isinstance(subscription_id, str) and subscription_id:
-            try:
-                current = service.find_subscription(session_key, subscription_id)
-                if current is not None:
-                    record, uri = current
-                    if service.paused(session_key, record.server, uri):
-                        current = None
-            except Exception:
-                current = None
-        if current is None:
+        # Only a subscription known to be held keeps its wake here.
+        if subscription_held(session_key, subscription_id, need_loaded=False) is not True:
             doomed.append(entry)
     for entry in doomed:
         slot.queue_remove_by_id(entry["id"])

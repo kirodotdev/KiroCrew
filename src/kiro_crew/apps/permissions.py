@@ -519,9 +519,14 @@ def format_permissions_summary(manifest: AppManifest) -> str:
             lines.append("             backend; it reaches only what its own grant made:")
             lines.extend(f"             {scope}" for scope in crew_scopes)
         if crew_tools := unattended_tools(perms.crewApi):
-            lines.append("  Unasked:   in the chats it starts, it may do these without asking you;")
-            lines.append("             every other tool waits for your approval:")
+            where = " and in work it gives its own Bots" if perms.members else ""
+            lines.append(f"  Unasked:   in the chats it starts{where},")
+            lines.append("             it may do these without asking you;")
+            lines.append("             every other call follows your usual approval rules:")
             lines.extend(f"             {_unattended_tool_words(tool)}" for tool in crew_tools)
+            if perms.members:
+                lines.append("             Its Bots' work does so only once you have approved that")
+                lines.append("             for them; the app's page shows what still waits.")
     if perms.awsCli:
         lines.append("  AWS:       runs these AWS commands with your AWS profiles; a command")
         lines.append("             that costs money runs only after you confirm that service")
