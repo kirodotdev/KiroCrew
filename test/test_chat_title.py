@@ -22,6 +22,8 @@ from kiro_crew.dashboard import chat_title
 from kiro_crew.dashboard.chat_title import (
     _TITLE_LINE_BUDGET,
     _TITLE_LINE_MIN_KEEP,
+    _TITLE_MAX_ATTACHMENT_FILES,
+    _TITLE_MAX_ATTACHMENT_PATH_LENGTH,
     _TITLE_SOURCE_SCAN_LIMIT,
     _TITLE_TEXT_LIMIT,
     _TITLE_TRUNCATION_MARKER,
@@ -32,10 +34,6 @@ from kiro_crew.dashboard.chat_title import (
     _message_attachment_paths,
     _title_text,
     _validate_title_reply,
-)
-from kiro_crew.dashboard.chat_title_attachments import (
-    _TITLE_MAX_ATTACHMENT_FILES,
-    _TITLE_MAX_ATTACHMENT_PATH_LENGTH,
 )
 from kiro_crew.dashboard.chat_title_prompt import TITLE_MAX_CHARS
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot

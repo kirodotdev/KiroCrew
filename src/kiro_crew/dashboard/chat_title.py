@@ -24,8 +24,11 @@ from kiro_crew.dashboard.app_title_notice import (  # noqa: F401 - drop_title_no
 )
 from kiro_crew.dashboard.chat_delivery import TURN_ACTOR_META_KEY
 from kiro_crew.dashboard.chat_folder_suggest import maybe_suggest_folder
-from kiro_crew.dashboard.chat_title_attachments import (
+from kiro_crew.dashboard.chat_title_attachments import (  # noqa: F401
+    _TITLE_MAX_ATTACHMENT_FILES,
     _TITLE_MAX_ATTACHMENT_LABEL_BUDGET,
+    _TITLE_MAX_ATTACHMENT_LABEL_LENGTH,
+    _TITLE_MAX_ATTACHMENT_PATH_LENGTH,
     _TITLE_SOURCE_SCAN_LIMIT,
     _TITLE_TEXT_LIMIT,
     _attachment_labels,
