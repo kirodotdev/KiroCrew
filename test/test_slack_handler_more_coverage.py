@@ -588,8 +588,8 @@ class TestAutoTitleToolRejection:
             "C1",
             "slack:t2",
             None,
-            "hi",
-            "hello",
+            "review the deploy plan",
+            "on it",
             pin=_PRESENT_PIN,
         )
         assert "slack:t2" not in h._titled_threads

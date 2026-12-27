@@ -88,6 +88,39 @@ def _collect_session_docs(
         identities = listing_identities() if callable(listing_identities) else None
         if not isinstance(identities, dict):
             identities = None
+
+    def record(msgs: Any, key: str, title: str, modified: float, *, archived: bool) -> None:
+        for m in msgs:
+            if not isinstance(m, dict):
+                continue  # malformed message — skip
+            meta = m.get("meta")
+            if not isinstance(meta, dict):
+                continue  # meta absent or wrong shape — nothing to scan
+            file_changes = meta.get("file_changes")
+            if not isinstance(file_changes, list):
+                continue  # file_changes absent or wrong shape
+            for fc in file_changes:
+                if not isinstance(fc, dict):
+                    continue  # malformed file-change entry — skip
+                raw_p = fc.get("path")
+                p = (raw_p if isinstance(raw_p, str) else "").strip()
+                if not p or not is_document_path(p):
+                    continue
+                prev = best.get(p)
+                # An archived row comes after the live ones here and is older than them.
+                if prev is None or (
+                    modified > prev["_mtime"] if archived else modified >= prev["_mtime"]
+                ):
+                    best[p] = {
+                        "path": p,
+                        "name": os.path.basename(p) or p,
+                        "session_key": key,
+                        "session_title": title,
+                        "message_ts": m.get("ts") or "",
+                        "_mtime": modified,
+                    }
+
+    scanned: list[tuple[str, str, float]] = []
     for sess in sessions:
         if not isinstance(sess, dict):
             continue  # malformed session entry — skip, never crash the scan
@@ -118,32 +151,26 @@ def _collect_session_docs(
                 msgs = file_change_reader(key)
         except Exception:  # noqa: BLE001 — skip an unreadable session, keep scanning
             continue
-        for m in msgs:
-            if not isinstance(m, dict):
-                continue  # malformed message — skip
-            meta = m.get("meta")
-            if not isinstance(meta, dict):
-                continue  # meta absent or wrong shape — nothing to scan
-            file_changes = meta.get("file_changes")
-            if not isinstance(file_changes, list):
-                continue  # file_changes absent or wrong shape
-            for fc in file_changes:
-                if not isinstance(fc, dict):
-                    continue  # malformed file-change entry — skip
-                raw_p = fc.get("path")
-                p = (raw_p if isinstance(raw_p, str) else "").strip()
-                if not p or not is_document_path(p):
-                    continue
-                prev = best.get(p)
-                if prev is None or modified >= prev["_mtime"]:
-                    best[p] = {
-                        "path": p,
-                        "name": os.path.basename(p) or p,
-                        "session_key": key,
-                        "session_title": session_title,
-                        "message_ts": m.get("ts") or "",
-                        "_mtime": modified,
-                    }
+        record(msgs, key, session_title, modified, archived=False)
+        scanned.append((key, session_title, modified))
+
+    # A document whose only file-change row size rotation archived is still the chat's.
+    # The archive is listed once, after every live read: a rotation during the scan has
+    # its segment in that listing, so no row it moved is missing from both.
+    make_archived_reader = getattr(conversation_log, "archived_file_change_reader", None)
+    if callable(make_archived_reader):
+        try:
+            archived_reader = make_archived_reader()
+        except Exception:  # noqa: BLE001 — no archive reader keeps the live rows
+            logger.debug("session docs: no archive reader", exc_info=True)
+            scanned = []
+        for key, session_title, modified in scanned:
+            try:
+                msgs = archived_reader(key)[::-1]
+            except Exception:  # noqa: BLE001 — an unreadable archive keeps the live rows
+                logger.debug("session docs: archive of %s unreadable", key, exc_info=True)
+                continue
+            record(msgs, key, session_title, modified, archived=True)
 
     out: list[dict[str, Any]] = []
     for e in sorted(best.values(), key=lambda d: d["_mtime"], reverse=True):

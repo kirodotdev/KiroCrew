@@ -103,6 +103,28 @@ Done = DoneError
 Report = ReportError
 
 
+def empty_dashboard_read() -> dict[str, Any]:
+    """What ``dashboard_read()`` answers for a Bot with no page in force.
+
+    The ONE empty shape, used by the read door and by ``cron preview``'s stub, so a
+    script indexing ``["read"]["fields"]`` or ``["read"]["missing"]`` never meets a
+    missing key.
+    """
+    return {
+        "page_html": "",
+        "page_version": 0,
+        "fields": {},
+        "read": {
+            "fields": {},
+            "agentic": [],
+            "written_at": {},
+            "missing": [],
+            "stale_after": {},
+            "locale": "",
+        },
+    }
+
+
 @dataclass
 class ScriptContext:
     """Passed to script functions. Provides delivery, tool access and session control.
@@ -164,7 +186,7 @@ class ScriptContext:
 
         Raises RuntimeError if delivery fails.
         """
-        safe_text = redact(text)
+        safe_text = redact(text, escaped_quotes=True)
         # Redact kwargs values
         kwargs_str = json.dumps(kwargs) if kwargs else "{}"
         kwargs_str = redact(kwargs_str)
@@ -238,8 +260,8 @@ class ScriptContext:
         script can build a nested layout; an empty one creates it at the top
         level. ``list_session_folders()`` returns each folder's ``id`` and
         ``parent_id``, which is how a script finds an existing child to reuse.
-        The name is redacted the way ``notify()`` redacts its text, because it
-        is rendered in the dashboard sidebar. Raises RuntimeError if the gateway
+        The name is redacted with ``redact()``, because it is rendered in the
+        dashboard sidebar. Raises RuntimeError if the gateway
         refuses or cannot be reached.
         """
         body = {"name": redact(name)}
@@ -265,8 +287,8 @@ class ScriptContext:
         its own default for it. ``muted=True`` opens a new session muted, as
         its menu's Mute does: no turn-done chime, toast or unread badge, while
         a tool-approval prompt still shows. The person can unmute it, and
-        reopening a session this job closed keeps the mute it had. The name is redacted the way ``notify()``
-        redacts its text, because it is rendered in the dashboard sidebar.
+        reopening a session this job closed keeps the mute it had. The name is
+        redacted with ``redact()``, because it is rendered in the dashboard sidebar.
         A name starting with ``cron-`` or ``workflow-`` is the gateway's own
         for a scheduled run's tab and is refused with ``not_creator``.
         When ``agent.session_control`` is false the gateway refuses with
@@ -305,7 +327,7 @@ class ScriptContext:
         ``{"ok": True, "slot": <key>}`` and starts the turn. A slot that is busy
         answers ``{"ok": True, "queued": True, "queue_id": <id>}`` and runs the
         turn when its current one ends, so read ``slot`` with ``.get()``. The
-        message is redacted the way ``notify()`` redacts its text. When
+        message is redacted with ``redact()``. When
         ``agent.session_control`` is false the gateway refuses with
         ``session_control_disabled``, and a slot another creator made, the chat
         that armed the job included, with ``not_creator``, and a cron bound to
@@ -389,8 +411,8 @@ class ScriptContext:
         underscores in a row, which is reserved for an installed app's key), at most 64
         characters, so a page binds it as ``custom.latest.<type>``; *data* is a JSON
         object of at most 8 KiB
-        serialized and 8 levels deep. The record is redacted the way ``notify()``
-        redacts its text, because a page renders it.
+        serialized and 8 levels deep. The record is redacted with ``redact()``,
+        because a page renders it.
 
         *max_age_s* (60 to 2592000 seconds) says how long the record stays current;
         pass about twice the job's interval. The fold then carries ``stale_after``,
@@ -415,7 +437,53 @@ class ScriptContext:
             safe["max_age_s"] = max_age_s
         result = self._post("/api/agent-panel/dashboard/record", safe)
         if not isinstance(result, dict) or "error" in result:
-            raise RuntimeError(f"crew_log_append() failed: {self._reason(result)}")
+            code = result.get("code") if isinstance(result, dict) else None
+            if isinstance(result, dict) and code is None and "status_code" not in result:
+                # No answer at all (the gateway's loopback refused or reset): the
+                # recording side is down, not the script's record.
+                code = "gateway_unreachable"
+            # The door's code rides in the message, so the run's settlement can tell a
+            # refusal of the recording side (``page_refresh.unrecorded_reason``) from
+            # the script's own failure.
+            tag = f" ({code})" if isinstance(code, str) and code.isidentifier() else ""
+            raise RuntimeError(f"crew_log_append() failed{tag}: {self._reason(result)}")
+        return result
+
+    def dashboard_read(self) -> dict:
+        """Read the bound crewmate's applied Dashboard page and values (``GET .../dashboard/read``).
+
+        Returns ``{"page_html", "page_version", "fields": {name: type}, "read": {"fields",
+        "agentic", "written_at", "missing", "stale_after", "locale"}}``: the page the
+        crewmate's tab shows and the values it shows in it, redacted the way the tab
+        redacts them, read once with no model turn. A field the gateway could not resolve
+        is named in ``read["missing"]`` and absent from ``read["fields"]``, never a
+        default. A crewmate with no applied page answers an empty ``page_html``.
+
+        The crewmate is the one this job is bound to, read from the job's own attested
+        identity; a job bound to no crewmate is refused ``cron_not_member_bound``. The
+        read waits up to 30 seconds for a cold value. Raises RuntimeError carrying the
+        gateway's reason if it refuses or cannot be reached; a gateway too old to have the
+        door answers one line saying so.
+        """
+        # A literal path, not a ``_get(path)`` twin of ``_post``: the call-site auth guard
+        # (``test_mcp_call_site_auth_coverage``) only vouches for a path it can read.
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self._port}/api/agent-panel/dashboard/read",
+            headers=self._headers(),
+            method="GET",
+        )
+        result = self._exchange(req)
+        if not isinstance(result, dict) or "error" in result:
+            code = result.get("code") if isinstance(result, dict) else None
+            if isinstance(result, dict) and result.get("status_code") == 404 and code is None:
+                raise RuntimeError(
+                    "dashboard_read() failed (gateway_too_old): this gateway has no "
+                    "dashboard read door; update Kiro Crew"
+                )
+            if isinstance(result, dict) and code is None and "status_code" not in result:
+                code = "gateway_unreachable"
+            tag = f" ({code})" if isinstance(code, str) and code.isidentifier() else ""
+            raise RuntimeError(f"dashboard_read() failed{tag}: {self._reason(result)}")
         return result
 
     @staticmethod

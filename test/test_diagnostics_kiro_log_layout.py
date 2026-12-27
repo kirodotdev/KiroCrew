@@ -476,3 +476,34 @@ async def test_a_log_the_sensitive_path_check_refuses_is_never_held_or_copied(
 
     assert held == {}
     assert not (config_dir() / "logs" / "exited-runtimes" / live.parent.name).exists()
+
+
+def test_a_hold_reads_no_other_runtimes_folder_and_no_other_process(tmp_path, monkeypatch):
+    """Every runtime's holds wait for one lock on the shared pool, so with hundreds of
+    chats open, work that grows with the folders and processes there fills the pool."""
+    _windows_env(monkeypatch, tmp_path / "temp")
+    engine, child, *others = unallocatable_pids(6)
+    now = int(time.time())
+    own = _home_log(f"f-{engine}", "mcp.log", "", now)
+    for name in ("no-pid", *(f"f-{pid}" for pid in others)):
+        _home_log(name, "mcp.log", "x\n", now)
+    root, looked, read = kiro_home() / "logs", set(), []
+    usable_dir = diagnostics._usable_dir
+    monkeypatch.setattr(diagnostics, "_usable_dir", lambda p: looked.add(p) or usable_dir(p))
+    ids = {engine: "start-engine", child: "start-child"}
+    monkeypatch.setattr(
+        platform_compat, "get_process_start_id", lambda pid: read.append(pid) or ids.get(pid)
+    )
+    held: dict = {}
+    try:
+        diagnostics_kiro_home_logs.hold(held, ids, None)
+        assert list(held) == [own.parent.name]
+        assert looked == {root, own.parent} and read == [engine]
+
+        # Held already: with no other process to look for, not even the root is listed.
+        looked.clear()
+        diagnostics_kiro_home_logs.hold(held, {engine: "start-engine"}, None)
+        assert looked == set() and read == [engine]
+    finally:
+        for log in held.values():
+            log.close()

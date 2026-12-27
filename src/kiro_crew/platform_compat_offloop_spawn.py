@@ -28,6 +28,8 @@ does (``close()`` then ``_wait()``) before re-raising.
 ``subprocess_exec`` / ``subprocess_shell`` takes this path, so no call site can
 drift back onto the loop. The owned spawn in ``platform_compat_wintree`` calls
 :func:`make_subprocess_transport_off_loop` with its capturing ``Popen`` directly.
+The gateway's loops also answer thread calls through the loop's queue
+(:mod:`kiro_crew.loop_thread_answers`).
 """
 
 from __future__ import annotations
@@ -37,6 +39,7 @@ import atexit
 import contextlib
 import importlib
 import logging
+import signal
 import subprocess
 import threading
 import types
@@ -45,6 +48,7 @@ from collections.abc import Callable
 from typing import Any, cast
 
 from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
+from kiro_crew.loop_thread_answers import QueuedThreadAnswers
 from kiro_crew.platform_compat_native import IS_WINDOWS
 
 logger = logging.getLogger(__name__)
@@ -244,7 +248,7 @@ def _windows_popen() -> Callable[..., Any]:
 
 if IS_WINDOWS:  # pragma: no cover - exercised on the Windows CI lane
 
-    class OffLoopSpawnProactorEventLoop(asyncio.ProactorEventLoop):  # type: ignore[name-defined, misc]
+    class OffLoopSpawnProactorEventLoop(QueuedThreadAnswers, asyncio.ProactorEventLoop):  # type: ignore[name-defined, misc]
         """A Proactor loop whose subprocess transports build their child off-loop."""
 
         async def _make_subprocess_transport(  # type: ignore[override]
@@ -280,6 +284,11 @@ def _posix_popen(args: Any, **kwargs: Any) -> Any:
     ``subprocess.Popen`` is looked up per call, as the stock ``_start`` looks it up.
     """
     return subprocess.Popen(args, universal_newlines=False, **kwargs)
+
+
+def sigchld_ignored() -> bool:
+    """Whether SIGCHLD is ignored (POSIX only): the kernel then discards exit codes."""
+    return signal.getsignal(signal.SIGCHLD) is signal.SIG_IGN
 
 
 def _posix_child_watcher(loop: asyncio.AbstractEventLoop) -> Any:
@@ -325,7 +334,7 @@ def _log_stock_spawn_fallback_once() -> None:
 
 if not IS_WINDOWS:
 
-    class OffLoopSpawnUnixSelectorEventLoop(asyncio.SelectorEventLoop):
+    class OffLoopSpawnUnixSelectorEventLoop(QueuedThreadAnswers, asyncio.SelectorEventLoop):
         """A Unix selector loop whose subprocess transports build their child off-loop.
 
         ``fork`` copies the parent's memory map before ``Popen`` returns, so its

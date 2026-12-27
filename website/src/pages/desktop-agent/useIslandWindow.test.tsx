@@ -8,9 +8,9 @@
  * the room when the window says no or does not answer in time.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, render, renderHook } from '@testing-library/react'
-import { useLayoutEffect } from 'react'
-import { ISLAND_DOCUMENT_ATTR, WINDOW_GROW_WAIT_MS, roomStyle, useIslandDocument, useIslandFit, type IslandFit, type IslandReport, type IslandSize } from './useIslandWindow'
+import { act, fireEvent, render, renderHook } from '@testing-library/react'
+import { useLayoutEffect, useRef } from 'react'
+import { ISLAND_DOCUMENT_ATTR, WINDOW_GROW_WAIT_MS, roomStyle, useClearCorners, useIslandDocument, useIslandFit, type IslandFit, type IslandReport, type IslandSize } from './useIslandWindow'
 
 /** A ResizeObserver whose callback the test fires. */
 const observers: { fire: () => void; disconnected: boolean }[] = []
@@ -96,6 +96,81 @@ describe('useIslandFit', () => {
     expect(report.mock.calls).toEqual([[PILL]])
     await act(async () => { await drain() })
     expect(fit.placed).toBe(true)
+  })
+
+  it('a yes that names a smaller room keeps the face to it, until a zoom the display holds', async () => {
+    let gives: IslandSize | true = true
+    const report = vi.fn<IslandReport>(async () => gives)
+    content = MARK
+    render(<Content report={report} />)
+    settle(MARK)
+    await act(async () => { await drain() })
+    gives = { width: 480, height: 200 }
+    resize(ISLAND)
+    await act(async () => { await drain() })
+    expect(fit.clamp).toEqual(gives)
+    expect(fit.box).toEqual(gives)
+    report.mockClear()
+    gives = true
+    // The window's own new size, at the same zoom.
+    vi.stubGlobal('innerHeight', 200)
+    act(() => { window.dispatchEvent(new Event('resize')) })
+    expect(report).not.toHaveBeenCalled()
+    vi.stubGlobal('devicePixelRatio', window.devicePixelRatio * 0.5)
+    act(() => { window.dispatchEvent(new Event('resize')) })
+    await act(async () => { await drain() })
+    expect(report.mock.calls).toEqual([[ISLAND]])
+    expect(fit.clamp).toBeNull()
+    expect(fit.box).toEqual(ISLAND)
+  })
+
+  it('a clamped face follows its display\'s room at one zoom, larger and smaller, and a steady window is told nothing', async () => {
+    // As the shell does: the window takes what the display holds of the size,
+    // the page hears a resize only when it changed, and the answer comes after.
+    let display = 200
+    let asked = MARK
+    const place = () => {
+      const [width, height] = [asked.width, Math.min(asked.height, display)]
+      if (window.innerWidth === width && window.innerHeight === height) return
+      vi.stubGlobal('innerWidth', width)
+      vi.stubGlobal('innerHeight', height)
+      window.dispatchEvent(new Event('resize'))
+    }
+    const report = vi.fn<IslandReport>(async size => {
+      asked = size
+      place()
+      return size.height > display ? { width: size.width, height: display } : true
+    })
+    const displayHolds = async (height: number) => {
+      display = height
+      report.mockClear()
+      await act(async () => { place(); await drain() })
+    }
+    content = MARK
+    render(<Content report={report} />)
+    settle(MARK)
+    await act(async () => { await drain() })
+    report.mockClear()
+    resize(ISLAND)
+    await act(async () => { await drain() })
+    expect(fit.clamp).toEqual({ width: 480, height: 200 })
+    // Its own growth, which the page hears before the answer, asks for nothing more.
+    expect(report.mock.calls).toEqual([[ISLAND]])
+    for (const [height, clamp] of [[250, 250], [1000, null], [220, 220], [180, 180]] as const) {
+      await displayHolds(height)
+      expect(fit.clamp).toEqual(clamp === null ? null : { width: 480, height: clamp })
+      expect(fit.box).toEqual({ width: 480, height: Math.min(height, ISLAND.height) })
+      expect(report.mock.calls).toEqual([[ISLAND]])
+    }
+    // Room the face has no use for, and the same room again, ask for nothing.
+    report.mockClear()
+    act(() => { window.dispatchEvent(new Event('resize')) })
+    await displayHolds(1000)
+    vi.stubGlobal('innerHeight', 900)
+    report.mockClear()
+    act(() => { window.dispatchEvent(new Event('resize')) })
+    await act(async () => { await drain() })
+    expect(report).not.toHaveBeenCalled()
   })
 
   it('never takes a content with no size', () => {
@@ -376,5 +451,86 @@ describe('useIslandDocument', () => {
     expect(document.documentElement.hasAttribute(ISLAND_DOCUMENT_ATTR)).toBe(true)
     hook.unmount()
     expect(document.documentElement.hasAttribute(ISLAND_DOCUMENT_ATTR)).toBe(false)
+  })
+})
+
+describe('useClearCorners', () => {
+  const passClicks = vi.fn()
+  function Panel({ inView = true }: { inView?: boolean }) {
+    const frame = useRef<HTMLDivElement | null>(null)
+    useClearCorners(frame, inView, passClicks)
+    return <div data-testid="corner"><div ref={frame}><button type="button">face</button></div></div>
+  }
+  function shown() {
+    passClicks.mockReset()
+    const view = render(<Panel />)
+    return { ...view, corner: view.getByTestId('corner'), face: view.getByRole('button') }
+  }
+
+  it('lets clicks through over a clear corner only, told once for each change', () => {
+    const { corner, face } = shown()
+    fireEvent.pointerMove(face)
+    expect(passClicks).not.toHaveBeenCalled()
+    fireEvent.pointerMove(corner)
+    fireEvent.pointerMove(corner)
+    fireEvent.pointerMove(face)
+    expect(passClicks.mock.calls).toEqual([[true], [false]])
+  })
+
+  it('takes them again as the pointer leaves the window, the panel goes out of view or the page goes', () => {
+    for (const end of [
+      () => fireEvent.pointerLeave(document.documentElement),
+      (view: ReturnType<typeof shown>) => view.rerender(<Panel inView={false} />),
+      (view: ReturnType<typeof shown>) => view.unmount(),
+    ]) {
+      const view = shown()
+      fireEvent.pointerMove(view.corner)
+      end(view)
+      expect(passClicks.mock.calls).toEqual([[true], [false]])
+      view.unmount()
+    }
+  })
+
+  it('changes nothing under a button held down, until it comes up', () => {
+    const { corner } = shown()
+    fireEvent.pointerMove(corner, { buttons: 1 })
+    expect(passClicks).not.toHaveBeenCalled()
+    fireEvent.pointerUp(corner, { buttons: 0 })
+    expect(passClicks.mock.calls).toEqual([[true]])
+  })
+
+  it('asks nothing of a face that changes size under a button held down, until it comes up', () => {
+    const { corner } = shown()
+    fireEvent.pointerMove(corner, { buttons: 1, clientX: 35, clientY: 1 })
+    document.elementFromPoint = vi.fn(() => corner)
+    try {
+      act(() => observers.at(-1)!.fire())
+      expect(passClicks).not.toHaveBeenCalled()
+      fireEvent.pointerUp(corner, { buttons: 0, clientX: 35, clientY: 1 })
+      expect(passClicks.mock.calls).toEqual([[true]])
+    } finally {
+      delete (document as { elementFromPoint?: unknown }).elementFromPoint
+    }
+  })
+
+  it('asks again as the face changes size under a pointer that rests', () => {
+    const { corner, face } = shown()
+    fireEvent.pointerMove(corner, { clientX: 35, clientY: 1 })
+    const at = vi.fn(() => face)
+    document.elementFromPoint = at
+    try {
+      act(() => observers.at(-1)!.fire())
+      expect(at).toHaveBeenCalledWith(35, 1)
+      expect(passClicks.mock.calls).toEqual([[true], [false]])
+    } finally {
+      delete (document as { elementFromPoint?: unknown }).elementFromPoint
+    }
+  })
+
+  it('does nothing on an app that cannot let clicks through', () => {
+    const frame = { current: document.body }
+    const { unmount } = renderHook(() => useClearCorners(frame, true, undefined))
+    fireEvent.pointerMove(document.documentElement)
+    unmount()
   })
 })

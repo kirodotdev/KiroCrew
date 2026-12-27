@@ -10,6 +10,8 @@
 // (router, markdown renderer) into anything that wants the function, which both
 // bloats a lazy chunk and breaks a harness that mounts without those providers.
 
+import { safeHttpUrl } from '../lib/safeUrl'
+
 /** Where the shipped docs are published. Same base the Security and Discord
  *  settings panels link to. */
 const DOCS_BASE = 'https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/docs'
@@ -55,6 +57,20 @@ export const OS_SANDBOX_DOC_URL = `${DOCS_BASE}/security-model.md#os-sandbox`
 export function tipDocHref(doc: string | undefined): string | null {
   if (!doc || !DOC_FILENAME_RE.test(doc)) return null
   return `${DOCS_BASE}/${doc}`
+}
+
+/**
+ * The href for a tip's rendering-only `doc_link`: an absolute http(s) URL as
+ * written, or a docs filename resolved by `tipDocHref`. Every other value is
+ * `null`: a `javascript:`, `data:` or any other scheme, a protocol-relative
+ * `//host` link, and a URL carrying a user name or password. Only `doc_link`
+ * takes a URL; the backend clears it on generated tips, so it comes from a
+ * hand-authored pool.
+ */
+export function tipLinkHref(link: string | undefined): string | null {
+  if (!link) return null
+  if (!/^https?:\/\//i.test(link)) return tipDocHref(link)
+  return safeHttpUrl(link)
 }
 
 /** A shipped docs file and one heading anchor in it: the registry's

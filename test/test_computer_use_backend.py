@@ -311,51 +311,16 @@ class TestPlatformSelection:
         driver = select_default_backend()
         assert driver.platform_id == PLATFORM_WINDOWS
 
-    @pytest.mark.parametrize("choice", ["auto", "native"])
-    def test_linux_auto_and_native_select_the_built_in_driver(self, monkeypatch, choice):
+    def test_linux_selects_the_built_in_driver(self, monkeypatch):
         self._pin(monkeypatch, linux=True)
-        monkeypatch.setattr(backend_mod, "_driver_choice", lambda: choice)
         driver = select_default_backend()
         assert isinstance(driver, LinuxBackend)
         assert driver.platform_id == PLATFORM_LINUX
 
-    def test_an_unreadable_keystone_selects_the_built_in_linux_driver(self, monkeypatch):
-        # An unusable keystone reads as auto, which is the built-in driver here too.
-        self._pin(monkeypatch, linux=True)
-        monkeypatch.setattr(backend_mod, "_driver_choice", lambda: None)
-        assert isinstance(select_default_backend(), LinuxBackend)
-
-    @pytest.mark.parametrize("flag", ["windows", "linux"])
-    def test_auto_never_selects_the_upstream_driver(self, monkeypatch, flag):
-        # Only ``driver: upstream`` reaches it; an install does not.
-        from kiro_crew.computer_use.driver_runtime import install as install_mod
-        from kiro_crew.computer_use.driver_runtime.backend import CuaBackend
-
-        self._pin(monkeypatch, **{flag: True})
-        monkeypatch.setattr(backend_mod, "_driver_choice", lambda: "auto")
-        monkeypatch.setattr(
-            install_mod,
-            "install_state",
-            lambda _h, **_k: install_mod.InstallState(installed=True, version="0.47.8"),
-        )
-        assert not isinstance(select_default_backend(), CuaBackend)
-
-    def test_linux_upstream_still_selects_the_upstream_driver(self, monkeypatch):
-        # The hatch: only an explicit ``driver: upstream`` keeps the open-source driver.
-        from kiro_crew.computer_use.driver_runtime.backend import CuaBackend
-
-        self._pin(monkeypatch, linux=True)
-        monkeypatch.setattr(backend_mod, "_driver_choice", lambda: "upstream")
-        driver = select_default_backend()
-        assert isinstance(driver, CuaBackend)
-        assert driver.platform_id == PLATFORM_LINUX
-
-    def test_a_changed_driver_choice_reaches_the_shared_backend(
+    def test_a_keystone_edit_keeps_the_shared_backend(
         self, monkeypatch, tmp_path, restore_registry
     ):
-        """A hand edit of the keystone's ``driver`` applies on the next call, no restart."""
-        from kiro_crew.computer_use.driver_runtime.backend import CuaBackend
-
+        """No keystone key chooses a driver, so an edit never swaps the backend in use."""
         keystone = tmp_path / "computer_use.json"
         monkeypatch.setattr(config_loader, "computer_use_state_path", lambda: keystone)
         self._pin(monkeypatch, linux=True)
@@ -364,41 +329,10 @@ class TestPlatformSelection:
         keystone.write_text(json.dumps({"driver": "native"}), encoding="utf-8")
         native = get_shared_backend()
         assert isinstance(native, LinuxBackend)
-        assert native.platform_id == PLATFORM_LINUX
         keystone.write_text(json.dumps({"driver": "upstream"}), encoding="utf-8")
-        upstream = get_shared_backend()
-        assert isinstance(upstream, CuaBackend)
-        # A keystone that cannot be read keeps the backend already built.
+        assert get_shared_backend() is native
         keystone.write_text("{", encoding="utf-8")
-        assert get_shared_backend() is upstream
-
-    @pytest.mark.parametrize(
-        "flag, choice, upstream",
-        [
-            ("windows", "auto", False),
-            ("windows", "native", False),
-            ("windows", "upstream", True),
-            ("macos", "auto", False),
-            ("macos", "native", False),
-            # The upstream driver is not offered on macOS: refused, never built.
-            ("macos", "upstream", False),
-        ],
-    )
-    def test_driver_choice_per_platform(self, monkeypatch, flag, choice, upstream):
-        from kiro_crew.computer_use.driver_runtime.backend import CuaBackend
-
-        self._pin(monkeypatch, **{flag: True})
-        monkeypatch.setattr(backend_mod, "_driver_choice", lambda: choice)
-        assert isinstance(select_default_backend(), CuaBackend) is upstream
-
-    def test_macos_upstream_is_refused_with_a_plain_reason(self, monkeypatch):
-        self._pin(monkeypatch, macos=True)
-        monkeypatch.setattr(backend_mod, "_driver_choice", lambda: "upstream")
-        driver = select_default_backend()
-        assert isinstance(driver, UnsupportedBackend)
-        assert driver.platform_id == PLATFORM_MACOS
-        assert driver.status().reason == backend_mod.MACOS_UPSTREAM_REASON
-        assert "not offered on macOS" in driver.status().reason
+        assert get_shared_backend() is native
 
     def test_unknown_platform_degrades(self, monkeypatch):
         self._pin(monkeypatch)
@@ -495,7 +429,9 @@ class TestPlatformSelection:
           ``IS_MACOS`` and the Windows child reads ``IS_WINDOWS``, and either one
           writes a line and exits off its platform. The supervisor, ``overlay.py``,
           reads no flag: it asks :func:`platform_id_for_current_os`, so which child
-          it spawns comes from the selector's own answer.
+          it spawns comes from the selector's own answer;
+        * ``annotation_proc.py`` is the desktop agent's drawing child, a process of its own
+          like those two: it reads ``IS_MACOS``, and writes a line and exits elsewhere.
 
         An extra reader anywhere else fails here. Matched by AST attribute access,
         not substring: the driver docstrings NAME these flags to explain how the
@@ -539,6 +475,7 @@ class TestPlatformSelection:
             "permissions.py": {"IS_MACOS"},
             "overlay_proc.py": {"IS_MACOS"},
             "overlay_win_proc.py": {"IS_WINDOWS"},
+            "annotation_proc.py": {"IS_MACOS"},
             "windows_ffi_com.py": {"IS_WINDOWS"},
             "launch_windows.py": {"IS_WINDOWS"},
             "windows_desktop.py": {"IS_WINDOWS"},

@@ -55,7 +55,7 @@ from kiro_crew.constants import (
     DEFAULT_SUBAGENT_QUEUE_MAX_WAIT_SECS as _DEFAULT_SUBAGENT_QUEUE_MAX_WAIT_SECS,
 )
 from kiro_crew.constants import DEFAULT_SUBAGENT_TIMEOUT_SECS as _DEFAULT_SUBAGENT_TIMEOUT_SECS
-from kiro_crew.crewmate_worktree import BRANCH_PREFIX as _BRANCH_PREFIX
+from kiro_crew.crewmate_branch import BRANCH_PREFIX as _BRANCH_PREFIX
 from kiro_crew.effort import EFFORT_LEVELS
 
 logger = logging.getLogger("kiro_crew.config.loader")
@@ -189,7 +189,9 @@ class AgentConfig:
             "exhausted (throttle/capacity). Default 'auto' defers to the "
             "backend's availability-aware routing; a concrete model id (as "
             "advertised by the provider, e.g. 'claude-opus-4.8') is tried "
-            "first with 'auto' as the final fallthrough; empty ('') disables "
+            "first with 'auto' as the final fallthrough, except that a chat "
+            "whose own model is that model stays on it and never moves to "
+            "'auto'; empty ('') disables "
             "fallback entirely (fail loudly, pre-feature behavior). A fallback "
             "swap is announced in chat, sticks until the primary recovers, and "
             "the serving model is recorded in every turn's stats — never "
@@ -1187,7 +1189,9 @@ class AgentConfig:
         metadata=_meta(
             "Tool Approval Timeout (secs)",
             "How long a chat turn waits for a human to answer a tool-approval "
-            "prompt before declining it and telling the user to resend. Kept "
+            "prompt before declining it and telling the user to resend. In your "
+            "own chat the card then stays open instead, and the agent goes on: "
+            "after 30s while this holds its default, else after this long. Kept "
             "well below the chat-turn ceiling on purpose: a window at or above "
             "it can never fire, so an unattended turn burns the whole ceiling "
             "and is then misreported as a turn timeout. Clamped to 30s..7200s, "

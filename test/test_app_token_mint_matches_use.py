@@ -143,10 +143,13 @@ async def test_the_exchange_refuses_a_removed_app_with_the_body_a_turned_off_app
     moved = tmp_path / "moved-aside"
     installed.rename(moved)
     removed = await _exchange(secret)
+    removed_again = await _exchange(secret)
     moved.rename(installed)
 
     assert disable_app(APP).ok
     turned_off = await _exchange(secret)
-    # A client cannot tell a removed App from a turned-off one by the answer.
-    assert removed[0] == turned_off[0] == 403
-    assert removed[1] == turned_off[1]
+    turned_off_again = await _exchange(secret)
+    # A client cannot tell a removed App from a turned-off one by the answer, on the
+    # first refusal or on a repeat (app_token_denials counts the repeat).
+    assert removed[0] == turned_off[0] == removed_again[0] == turned_off_again[0] == 403
+    assert removed[1] == turned_off[1] == removed_again[1] == turned_off_again[1]

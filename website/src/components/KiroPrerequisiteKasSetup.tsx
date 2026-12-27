@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { ArrowRight, Package, RefreshCw } from 'lucide-react'
+import { ArrowRight, Package, RefreshCw, ShieldAlert } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { api, type AcpBackendProbe, type KasBundleStatus, type KiroPrerequisiteStatus } from '../api/client'
@@ -175,6 +175,7 @@ export function KasBundleSetup({
           name={name}
           probe={probe ?? KAS_ROW_UNREAD}
           sandboxRemedy={status.sandbox_remedy}
+          sandboxFixCommand={status.sandbox_fix_command}
           workloadPodNoSandbox={workloadPodNoSandbox}
         />
         {specs && specReason !== reason && (
@@ -229,9 +230,14 @@ export function KasBundleSetup({
     )
   }
 
+  // The sandbox is the missing step (off a pod, whose hint names a setting): the aside and card lead with it.
+  const sandboxLead = reasonShown && reason === 'sandbox_blocked' && !workloadPodNoSandbox
   return (
-    // No aside body: the default names a Kiro CLI install, and the card says what to do.
-    <SetupShell asideBody="">
+    // Else no aside body: the default names a Kiro CLI install, and the card says what to do.
+    <SetupShell
+      asideHeadline={sandboxLead ? i18nT('components.kiroPrerequisiteGate.sandbox_unavailable') : undefined}
+      asideBody={sandboxLead ? i18nT('components.kiroPrerequisiteGate.kiro_crew_isolates_the_agent_in_an_os_level_sand') : ''}
+    >
       <>
         <div className="mb-7">
           <div className="mb-3 flex items-center gap-2 text-[12px] font-semibold tracking-[0.14em] text-accent">
@@ -247,9 +253,9 @@ export function KasBundleSetup({
         <Card className="border-accent/60 shadow-[0_10px_35px_var(--accent-glow)]" data-testid="kas-setup">
           <h2 className="flex items-center gap-2 text-base font-semibold text-text-strong">
             <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-subtle text-accent">
-              <Package className="lucide-inline" />
+              {sandboxLead ? <ShieldAlert className="lucide-inline" /> : <Package className="lucide-inline" />}
             </span>
-            {name}
+            {sandboxLead ? i18nT('components.kiroPrerequisiteGate.sandbox_unavailable') : name}
           </h2>
           <p className="mt-2 text-sm leading-relaxed text-muted">
             {i18nT('components.kiroPrerequisiteGate.configured_agent_not_ready', { name })}

@@ -10,7 +10,7 @@ const streamState = { recording: false }
 const streamStart = vi.fn(async (_opts?: { endpoint?: 'vad'; wanted?: () => boolean }) => { streamState.recording = true })
 const streamCut = vi.fn()
 /** The options the voice input last handed the stream. */
-const streamOpts: { current: { onEndpoint?: (nextBegan: boolean) => void } } = { current: {} }
+const streamOpts: { current: { onEndpoint?: (nextBegan: boolean) => void; onError?: (msg: string, code?: string) => void } } = { current: {} }
 
 vi.mock('../hooks/useStreamingStt', () => ({
   streamingSupported: true,
@@ -90,5 +90,27 @@ describe('a duplex capture on the stream', () => {
     act(() => { cut = hook.result.current.cut() })
     expect(cut).toBe(false)
     expect(streamCut).not.toHaveBeenCalled()
+  })
+})
+
+describe('the code of a stream that failed', () => {
+  it('stays beside the error for as long as it shows, and goes with it', async () => {
+    const hook = await mount()
+    act(() => { streamOpts.current.onError?.('Not ready.', 'stt_model_missing') })
+    expect([hook.result.current.error, hook.result.current.errorCode]).toEqual(['Not ready.', 'stt_model_missing'])
+    act(() => { streamOpts.current.onError?.('Connection lost.') })
+    expect([hook.result.current.error, hook.result.current.errorCode]).toEqual(['Connection lost.', ''])
+    act(() => { streamOpts.current.onError?.('Not ready.', 'stt_model_missing') })
+    act(() => { hook.result.current.clearError() })
+    expect([hook.result.current.error, hook.result.current.errorCode]).toEqual([null, ''])
+  })
+
+  it('comes with an error a held capture reports once it is dictation', async () => {
+    const hook = await mount()
+    await act(async () => { await hook.result.current.start({ holdReports: true }) })
+    act(() => { streamOpts.current.onError?.('Not ready.', 'stt_model_missing') })
+    expect(hook.result.current.error).toBeNull()
+    act(() => { hook.result.current.releaseReports() })
+    expect([hook.result.current.error, hook.result.current.errorCode]).toEqual(['Not ready.', 'stt_model_missing'])
   })
 })

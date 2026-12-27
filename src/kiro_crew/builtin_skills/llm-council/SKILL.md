@@ -1,6 +1,6 @@
 ---
 name: llm-council
-description: Convene a cross-vendor LLM council — the session is Chairman and spawns subagents each pinned to a DIFFERENT model family (Anthropic/OpenAI/DeepSeek/Zhipu/Qwen through the Kiro account). Modes — synthesis, vote, adversarial (SHIP/REVISE/REJECT). Use for hard, high-stakes or subjective questions.
+description: "Use for hard, high-stakes or subjective questions: convene a cross-vendor LLM council of DIFFERENT models (Anthropic/OpenAI/DeepSeek/Zhipu/Qwen via the Kiro account); synthesis, vote or adversarial."
 triggers: ask the council, convene the council, council on this, panel of models, vote on this, models vote, red-team, adversarial review, other models say, cross-check with other models, second opinion from multiple models
 inject_on_trigger: false
 ---
@@ -99,8 +99,8 @@ one name per `tasks` entry, in the same order, and keep each entry's `model`. A
 length is refused. This runs a specialist agent (e.g. a code reviewer or
 security agent) on a chosen vendor model. Use it for
 domain panels where specialist context beats a generic reasoner (e.g. `adversarial`
-code review). Rules: pick agents ONLY from the names `spawn_run`'s `agent` parameter
-description lists (or `spawn_list`) — an unknown name is refused, never replaced by
+code review). Rules: pick agents ONLY from the names `spawn_run`'s description
+lists (or `spawn_list`) — an unknown name is refused, never replaced by
 the default, so never invent one; set each entry's `model` so vendor diversity is
 preserved (it overrides the agent's default model). With no fitting agent installed,
 use model-only members.

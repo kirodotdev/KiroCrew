@@ -1208,8 +1208,10 @@ class BackendPool:
         ``keep_alive_servers`` names servers the operator asked to keep for the
         daemon's whole run (``mcp_gateway.keep_alive_servers``): their idle
         backends are skipped too, so a server that holds an OAuth sign-in only in
-        memory signs in once per run. The capacity LRU and the
-        credential drain still reclaim them.
+        memory signs in once per run. Only the build a stub attached to most
+        recently is kept per server (:meth:`PoolKey.without_build`); its other
+        builds, left behind by an upgrade, idle out like any backend. The
+        capacity LRU and the credential drain still reclaim them.
 
         Returns the number of backends evicted. The caller is NOT expected
         to shut down the returned backends (this method does that
@@ -1218,6 +1220,14 @@ class BackendPool:
         """
         cutoff = time.monotonic() - older_than_secs
         async with self._lock:
+            kept: dict[PoolKey, tuple[float, str]] = {}
+            for digest, backend in self._backends.items():
+                if backend.pool_key.server_name in keep_alive_servers:
+                    server = backend.pool_key.without_build()
+                    latest = kept.get(server)
+                    if latest is None or backend.last_attached_at >= latest[0]:
+                        kept[server] = (backend.last_attached_at, digest)
+            kept_digests = {digest for _, digest in kept.values()}
             stale = [
                 (digest, backend)
                 for digest, backend in self._backends.items()
@@ -1225,7 +1235,7 @@ class BackendPool:
                 and digest not in self._reserved_digests
                 and backend.last_used_at < cutoff
                 and (include_pinned or not backend.pinned)
-                and backend.pool_key.server_name not in keep_alive_servers
+                and digest not in kept_digests
             ]
             for digest, _ in stale:
                 del self._backends[digest]

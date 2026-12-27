@@ -6,6 +6,8 @@
  * clicking the real trigger.
  *
  *   ?theme=dark|light   ?yolo=1 (YOLO offered per chat)
+ *   ?teammate=session|bot (the slot row says whether a Shared Crew teammate holds
+ *   the controls here; the driver answers /api/auth/me as that teammate)
  */
 import { createRoot } from 'react-dom/client'
 import { Provider } from 'react-redux'
@@ -16,13 +18,15 @@ import ApprovalModePicker from '../src/components/ApprovalModePicker'
 import { queryClient } from '../src/api/queryClient'
 import { initI18n } from '../src/i18n/all'
 import { store } from '../src/store'
-import { sseStatus } from '../src/store/dashboardSlice'
+import { sseSlots, sseStatus } from '../src/store/dashboardSlice'
 import '../src/index.css'
 
 const params = new URLSearchParams(location.search)
 const theme = params.get('theme') || 'dark'
 // ?yolo=1: YOLO is set per chat, so the menu offers this chat's own YOLO row.
 if (params.get('yolo') === '1') store.dispatch(sseStatus({ yolo_scope: 'chat' } as never))
+const teammate = params.get('teammate')
+if (teammate) store.dispatch(sseSlots([{ key: 'capture-slot', teammate_session: teammate === 'session', ...(teammate === 'bot' ? { mode: 'member' } : {}) }] as never))
 document.documentElement.setAttribute('data-theme', theme === 'light' ? 'kiro-light' : 'kiro-dark')
 
 initI18n('en')

@@ -54,6 +54,7 @@ from kiro_crew.computer_use.types import (
     OMITTED_MINIMIZED,
     OMITTED_NO_CAPTURE_ROUTE,
     OMITTED_OBSCURED,
+    OMITTED_TITLE,
     OMITTED_WINDOW_CHANGED,
     AppRef,
     PolicyConfig,
@@ -102,9 +103,12 @@ CAPTURE_REASONS: dict[str, str] = {
     OMITTED_OBSCURED: "another window, Kiro Crew's own included, covers part of it",
     OMITTED_CAPTURE_FAILED: "the capture failed",
     OMITTED_WINDOW_CHANGED: "the window moved, changed size or closed while it was captured",
+    OMITTED_TITLE: "its title is one computer use may not drive, or could not be read",
     floors.WITHHELD_SECURE: "the window shows a password field, so it is never captured",
     floors.WITHHELD_INCOMPLETE: "its tree is larger than one check reads",
     floors.WITHHELD_NO_WINDOW: "it has no window to capture",
+    floors.WITHHELD_PAGE_OFF_SCREEN: "it is a web page that is not on the screen, so it is not redrawn",
+    floors.WITHHELD_PAGE_PLACE_UNKNOWN: "it is a web page, and which desktop it is on is not known",
 }
 
 

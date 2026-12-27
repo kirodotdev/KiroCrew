@@ -477,6 +477,8 @@ def test_no_approval_is_minted_without_a_bridge_or_trusted_identity():
 def test_admission_needs_the_registered_secret_and_pins_one_process():
     _register()
     assert crew_oauth_proxy.admit_bridge("v1", "wrong", 100)[0] is None
+    # The raw byte 0xFF as aiohttp delivers it: refused with its reason, never a raise.
+    assert crew_oauth_proxy.admit_bridge("v1", "a\udcffb", 100) == (None, "unregistered bridge")
     assert crew_oauth_proxy.admit_bridge("nope", "tok", 100)[0] is None
     me = os.getpid()
     assert crew_oauth_proxy.admit_bridge("v1", "tok", me)[0] is not None
@@ -1159,16 +1161,21 @@ def test_only_setup_and_listing_pass_without_an_approval():
         assert refused and errors[0]["id"] == 9
 
 
-def test_a_tool_search_envelope_binds_the_inner_arguments():
+@pytest.mark.parametrize("tool_id", ["github::get_me", "tool::github::get_me"])
+def test_a_tool_search_envelope_binds_the_inner_arguments(tool_id):
+    # ``tool::<server>::<tool>`` is the resource-v2 loader's spelling of the same call.
     _register()
-    envelope = {"tool_id": "github::get_me", "arguments": {"a": 1}}
+    envelope = {"tool_id": tool_id, "arguments": {"a": 1}}
     crew_oauth_proxy.note_approval(SESSION, _event(raw_tool_params=envelope))
     assert crew_oauth_proxy.consume_approval(SESSION, "github", "get_me", {"a": 1})
 
 
-def test_an_envelope_naming_another_tool_is_not_unwrapped():
+@pytest.mark.parametrize(
+    "tool_id", ["github::delete_repo", "tool::github::delete_repo", "x::github::get_me"]
+)
+def test_an_envelope_naming_another_tool_is_not_unwrapped(tool_id):
     _register()
-    envelope = {"tool_id": "github::delete_repo", "arguments": {"a": 1}}
+    envelope = {"tool_id": tool_id, "arguments": {"a": 1}}
     crew_oauth_proxy.note_approval(SESSION, _event(raw_tool_params=envelope))
     assert not crew_oauth_proxy.consume_approval(SESSION, "github", "get_me", {"a": 1})
 

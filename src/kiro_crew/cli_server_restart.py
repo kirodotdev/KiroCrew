@@ -948,9 +948,11 @@ def _print_running_cron_runs() -> None:
     nothing retries that run. Whether the JOB runs again is its stored schedule's
     answer (``job_schedules_from_disk``), so each job gets its own line:
 
-    * a ``delete_after_run`` job (what ``cron add --at`` makes) is consumed by the
-      result merge, or auto-paused when its run had already failed: it does not
-      run again, and the operator schedules it again if it is still needed;
+    * a ``delete_after_run`` job (what ``cron add --at`` makes) may be removed or
+      kept, depending on how far its run got: consumed by the result merge when the
+      run had started, auto-paused when it had already failed, kept when the stop
+      cut it before ``_execute``; the marker alone does not say which, so the line
+      sends the operator to Schedule and the run history before scheduling it again;
     * a one-shot that keeps its row is left enabled (the stop never reaches the
       one-shot park), so it runs at its set time, at once when the gateway is back
       if that time has passed;
@@ -964,7 +966,7 @@ def _print_running_cron_runs() -> None:
     signalled. The line says what a restart does, never that this one goes ahead:
     a refusal can still follow it (the service manager's, a service alias, the
     desktop app's), and then nothing was signalled. The source is the in-flight
-    marker a run writes once its payload starts (``cron_inflight``), kept to
+    marker a run writes before ``_execute`` (``cron_inflight``), kept to
     markers whose writer is alive here: one a crashed gateway left names no run
     that is still going. A run still in its jitter wait has started nothing, and
     ``read_markers`` leaves its marker out. Best-effort: nothing readable prints nothing.
@@ -991,7 +993,10 @@ def _print_running_cron_runs() -> None:
             if stored is None or m.job_id in after:
                 continue
             if stored.delete_after_run:
-                outlook = "does not run again, so schedule it again if it is still needed."
+                outlook = (
+                    "may be removed or kept, depending on how far its run got; check Schedule "
+                    "and its run history before scheduling it again."
+                )
             elif not stored.enabled:
                 continue
             elif stored.kind == "at":
@@ -1271,6 +1276,32 @@ def _restart(cli_port: int | None = None) -> None:
     # reuses its own argv, so the mode read above matters only to that path.
     if restart_in_place(port, headless=headless):
         return
+    # The stop and spawn below start the replacement in THIS process's sandbox. In an app
+    # backend that has the audit route the signing key is masked there, so a replacement
+    # could not sign a row and every audited action it takes would be refused. Refuse
+    # now, while the running gateway is still up. KIROCREW_SEL_ROUTE says the spawn asked
+    # for the mask; it applies only where the sandbox did (an unconfined host leaves the
+    # key readable), so the key itself is read. A missing file masks nothing.
+    key_masked = False
+    if os.environ.get("KIROCREW_SEL_ROUTE"):
+        from kiro_crew.sel import sel_hmac_key_path
+
+        try:
+            with open(sel_hmac_key_path(), "rb") as key_file:
+                key_masked = len(key_file.read(32)) < 32
+        except FileNotFoundError:
+            pass
+        except OSError:
+            key_masked = True
+    if key_masked:
+        print(
+            "❌ This restart would stop the running gateway and start a new one from inside an "
+            "app backend, where the audit signing key is hidden, so the new gateway could not "
+            "write audit rows. Nothing was stopped. Restart it from outside the backend, in a "
+            "terminal.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
     if headless is None:
         headless = False
         print(

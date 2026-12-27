@@ -119,6 +119,15 @@ def compaction_due_after_turn(self: SessionManager, key: str, provider: LLMProvi
     return self._compaction.compaction_due_after_turn(key, provider)
 
 
+def reaches_method_ladder(self: SessionManager, key: str, provider: LLMProvider) -> bool:
+    """Delegate: would a threshold compaction of *key* run ``session.compaction_method``?
+
+    Read-only, for a dashboard turn deciding after its session claim whether the
+    session can rotate. The answer reads no threshold value, so no sync is needed.
+    """
+    return self._compaction.reaches_method_ladder(key, provider)
+
+
 def agent_autocompact_default(self: SessionManager, key: str) -> tuple[str, float] | None:
     """The crew behind *key*'s live session and the threshold it declares.
 
@@ -196,6 +205,15 @@ def is_compacting(self: SessionManager, key: str) -> bool:
 def compaction_waits_for_turn(self: SessionManager, key: str) -> bool:
     """Whether *key*'s compaction still waits for the turn holding the session."""
     return self._compaction.compaction_waits_for_turn(key)
+
+
+def set_compaction_seed_probe(self: SessionManager, fn: Callable[[str], bool] | None) -> None:
+    """Install the "can the surface re-seed *key*?" predicate a rotation asks first.
+
+    Synchronous by contract. ``None`` uninstalls it; with none installed ``soft``
+    is ``unavailable``.
+    """
+    self._compaction.set_seed_probe(fn)
 
 
 def mark_needs_reinjection(self: SessionManager, key: str) -> None:
@@ -328,6 +346,13 @@ def first_turn_history_owed_pending(self: SessionManager, key: str) -> bool:
     return bool(session is not None and session.first_turn_history_owed)
 
 
+def rotation_replay_owed(self: SessionManager, key: str) -> int:
+    """Return the rotation window owed to *key*'s first replay, without clearing."""
+    session = self._sessions.get(self._fold_key(key))
+    window = getattr(session, "rotation_replay_window", 0)
+    return window if type(window) is int and window > 0 else 0
+
+
 def unlanded_marker_pending(self: SessionManager, key: str) -> bool:
     """Whether *key*'s mapped sid carries an unlanded marker that must reach disk.
 
@@ -379,11 +404,38 @@ def consume_first_turn_history_owed(self: SessionManager, key: str) -> bool:
     reset suppresses it."""
     folded = self._fold_key(key)
     session = self._sessions.get(folded)
+    if session is not None:
+        session.rotation_replay_window = 0
     if session is None or not session.first_turn_history_owed:
         return False
     session.first_turn_history_owed = False
     self._session_map.clear_sid_unlanded(folded)
     return True
+
+
+def note_first_turn_history_held(self: SessionManager, key: str) -> bool:
+    """Drop *key*'s unlanded marker once its KAS session holds the first turn's history.
+
+    Called when the engine first answers the prompt that carried that history. KAS
+    keeps a prompt it has answered, whatever ends the turn: a cancel reverts nothing,
+    and the rewind of a failed prompt (``discard_unanswered_prompt``) is refused once
+    the engine answered it. A restart that cuts that first turn must then load the
+    session, which holds the prompt and every tool call made since, rather than start
+    a new one. Only the on-disk marker goes, and only while the live provider is on
+    KAS and runs the sid the map names: the in-memory debt keeps its own settle rules
+    for this process. Returns whether a marker was dropped.
+    """
+    folded = self._fold_key(key)
+    session = self._sessions.get(folded)
+    provider = getattr(session, "provider", None)
+    if getattr(provider, "is_kas_backend", False) is not True:  # harness-ok: KAS keeps it
+        return False
+    sid = getattr(getattr(provider, "client", None), "_session_id", None)
+    if not isinstance(sid, str) or not sid or self._session_map.mapped_sid(folded) != sid:
+        return False
+    if not self._session_map.sid_unlanded_pending(folded):
+        return False
+    return self._session_map.clear_sid_unlanded(folded)
 
 
 def suppress_replay_persistently(self: SessionManager, key: str) -> None:

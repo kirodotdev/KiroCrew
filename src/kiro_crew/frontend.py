@@ -29,7 +29,7 @@ import threading
 from pathlib import Path
 from typing import BinaryIO, Callable, Iterator, Literal, Optional
 
-from kiro_crew import platform_compat, step_progress
+from kiro_crew import platform_compat, served_dist, step_progress
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.executors import subprocess_executor
@@ -270,6 +270,10 @@ def ensure_dev_dist_symlink() -> Optional[Path]:
     guidance page — there is no legacy dashboard fallback).
     """
     kiro_crew_pkg_dir = Path(__file__).resolve().parent
+    # The universal macOS app ships its bundle once, beside both backends.
+    shared = served_dist.shared_dist_dir(kiro_crew_pkg_dir)
+    if shared is not None:
+        return shared if _has_index(shared) else None
     tree_dist = kiro_crew_pkg_dir / "static" / "dist"
     repo_root = _repo_root(kiro_crew_pkg_dir)
 

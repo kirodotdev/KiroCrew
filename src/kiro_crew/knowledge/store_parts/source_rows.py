@@ -501,7 +501,8 @@ def revise_source_properties(
     and mutates them in place; it returns the ``sync_status`` to stamp on
     the COLUMN, or None to leave the column alone. A ``'synced'`` is not
     stamped over a row that reads ``'paused'``: a finished read is not the
-    person's Resume.
+    person's Resume. An ``'error'`` is not stamped over a row that reads
+    ``'paused'`` or ``'pending_confirmation'``: a failed one is not either.
     *last_synced*, when given, lands in the same statement. Returns the
     properties as persisted, or None when the row is gone.
 
@@ -552,6 +553,13 @@ def revise_source_properties(
         if sync_status == "synced" and row["sync_status"] == "paused":
             # A read or sync that finishes is not the person's Resume: a pause
             # clicked while it ran keeps the row reading paused.
+            sync_status = None
+        elif sync_status == "error" and row["sync_status"] in ("paused", "pending_confirmation"):
+            # Nor is one that fails: 'error' is a status the sweep reads, so
+            # stamping it would put a held source back in the sweep with
+            # nobody resuming or confirming it. The caller's own failure
+            # record (a failed ingestion job, the scheduler's failure count)
+            # is not touched, and the revised properties are still written.
             sync_status = None
         text = _without_sync_status(json.dumps(props))
         sets = ["properties = ?", "updated_at = ?"]

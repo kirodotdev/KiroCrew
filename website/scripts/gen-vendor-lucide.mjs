@@ -30,6 +30,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as lucide from 'lucide-react'
+import { isMain } from './lib/isMain.mjs'
 
 export const STUB_PATH = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -98,10 +99,7 @@ ${lines.join('\n')}
 `
 }
 
-/** True when this module was run as a script rather than imported by a test. */
-const isEntryPoint = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]
-
-if (isEntryPoint) {
+if (isMain(import.meta.url)) {
   const source = buildStubSource()
   const count = exportNames().length
   if (process.argv.includes('--check')) {

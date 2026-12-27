@@ -67,11 +67,12 @@ _GATEWAY_CAP_NOTICE = (
     "Kiro Crew allows across all chats. For the next {minutes} min a job that ends does "
     "not start a turn here; ask for its result when you need it."
 )
-#: The refusal the transport's gate gives a taken-over job-end turn's ask.
-UNOPENED_REASON = "no message started this turn (a background job's end did)"
+#: The refusal the transport's gate gives a taken-over job turn's ask (its end or a
+#: check-in on it while it runs).
+UNOPENED_REASON = "no message started this turn (a background job did)"
 _DENIED_NOTICE = (
     "\n🚫 _Tool `{title}` needs an approval, but no message in this thread started this "
-    "turn (a background job's end did), so Kiro Crew denied it. Reply here to ask for "
+    "turn (a background job did), so Kiro Crew denied it. Reply here to ask for "
     "it again._"
 )
 _FAILED_REPLY = "❌ The turn a background job started could not finish. Ask again here."
@@ -283,7 +284,7 @@ async def _run_wakes(thread: _Thread, provider: Any) -> None:
     """
     key = thread.session_key
     try:
-        while not await _hold_now(thread.channel) and await _acquire(thread, provider):
+        while not await hold_now(thread.channel) and await _acquire(thread, provider):
             if not await _run_one(thread, provider, _handoff_gen(thread, provider)):
                 return
     except asyncio.CancelledError:
@@ -364,7 +365,7 @@ async def _acquire(thread: _Thread, provider: Any) -> bool:
     return False
 
 
-async def _hold_now(channel: str) -> bool:
+async def hold_now(channel: str) -> bool:
     """Whether *channel* may not take a wake reply now: the Slack channel policy refuses
     it (as it refuses a typed turn there), review mode (the reply must be a draft) or
     off (the bot answers nothing there). Unreadable reads as held.
@@ -677,9 +678,9 @@ async def _run_one(
         # gateway shutdown. Held, the wake stays pending for the next message.
         if (
             slack is None
-            or await _hold_now(thread.channel)
+            or await hold_now(thread.channel)
             or not owns_thread(thread.sessions, key, thread.reply_ts)
-            or _disconnected(thread.sessions, key)
+            or disconnected(thread.sessions, key)
             or _closing(thread.sessions, key)
         ):
             if _taken_over(thread.sessions, key, thread.reply_ts):
@@ -823,7 +824,7 @@ def _release_hold(provider: Any) -> None:
         bt.STORE.release_wake_hold(session_id)
 
 
-def _disconnected(sessions: Any, key: str) -> bool:
+def disconnected(sessions: Any, key: str) -> bool:
     """Whether the dashboard disconnected the session from its Slack thread (a mute).
 
     The thread still routes a new message here, which reconnects it; until then no
@@ -879,9 +880,9 @@ async def _drain(
             await _cancel_running(turn, provider)
             if (
                 cap_pause is not None
-                and not await _hold_now(turn.channel)
+                and not await hold_now(turn.channel)
                 and owns_thread(turn.sessions, turn.session_key, turn.reply_ts)
-                and not _disconnected(turn.sessions, turn.session_key)
+                and not disconnected(turn.sessions, turn.session_key)
                 and not _closing(turn.sessions, turn.session_key)
             ):
                 # Read last, after the one await above, with no await before the post.

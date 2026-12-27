@@ -327,6 +327,7 @@ def spawn(
     require: "tuple[str, ...] | list[str]" = (),
     task_kind: str = "",
     _execution_context: dict | None = None,
+    _execution_is_parent: bool = False,
     _parent_spawn_policy: "ParentSpawnPolicy | None" = None,
     _parent_project_dirs: "list[str] | None" = None,
     _parent_held_spawn: "tuple[str, ...] | None" = None,
@@ -337,6 +338,7 @@ def spawn(
     _memory_reading: "tuple[float, str] | None" = None,
     _depth: int | None = None,
     _root_session_key: str | None = None,
+    _live_place: "list[str] | None" = None,
     _card_turn: bool = False,
     _first_run_key: str | None = None,
     _guard_consent: "tuple | None" = None,
@@ -384,6 +386,7 @@ def spawn(
         require=require,
         task_kind=task_kind,
         _execution_context=_execution_context,
+        _execution_is_parent=_execution_is_parent,
         _parent_spawn_policy=_parent_spawn_policy,
         _parent_project_dirs=_parent_project_dirs,
         _parent_held_spawn=_parent_held_spawn,
@@ -394,6 +397,7 @@ def spawn(
         _memory_reading=_memory_reading,
         _depth=_depth,
         _root_session_key=_root_session_key,
+        _live_place=_live_place,
         _card_turn=_card_turn,
         _first_run_key=_first_run_key,
         _guard_consent=_guard_consent,
@@ -491,8 +495,10 @@ async def _check_agent_off_loop(
     def _check() -> "AgentCheck | None":
         effective = pool_cwd
         if cwd:
+            from kiro_crew.subagent_backend_guards import allowed_cwd_roots
+
             try:
-                roots = KiroCrewConfig.load().agent.subagent_cwd_allowed_roots
+                roots = allowed_cwd_roots(KiroCrewConfig.load())
             except Exception:
                 roots = []  # the gate fails closed the same way
             resolved, err = validate_cwd(cwd, roots)
@@ -539,9 +545,13 @@ async def spawn_async(self: SubagentManager, task: str, **kwargs: Any) -> Subage
         if getattr(info, "queued", False) is True and not info.done:
             from kiro_crew.dashboard import deny_override
 
-            if deny_override.SPAWN_FOLLOWS_CHAT_MODE.get():
-                # The pump builds this member's real record when it starts it.
-                self.carry_spawn_follows(info.id, deny_override.SPAWN_DASHBOARD_STATE.get())
+            # The pump builds this member's real record when it starts it. Its senders
+            # are carried whether or not it follows: a continuation of it runs their words.
+            follows = deny_override.SPAWN_FOLLOWS_CHAT_MODE.get()
+            if follows or deny_override.SPAWN_SENDERS.get():
+                self.carry_spawn_follows(
+                    info.id, deny_override.SPAWN_DASHBOARD_STATE.get(), follows=follows
+                )
         await self._await_spawn_record(info)
     return info
 
@@ -614,7 +624,7 @@ async def _spawn_async_start(
                     if template
                     else (template, (), ())
                 )
-            execution = self._admission.resolve_spawn_execution(
+            kwargs["agent"], execution = self._admission.resolve_spawn_agent(
                 parent_session_key=parent,
                 conversation_key=conversation,
                 agent=kwargs.get("agent", ""),
@@ -941,23 +951,48 @@ def _take_spawn_attempt(self: SubagentManager, agent_id: str) -> Any:
     return carried.pop(agent_id, None) if carried else None
 
 
-def carry_spawn_follows(self: SubagentManager, agent_id: str, state: Any) -> None:
-    """Keep, for a queued member, that its spawn follows its chat's approval mode.
+def carry_spawn_follows(
+    self: SubagentManager, agent_id: str, state: Any, *, follows: bool = True
+) -> None:
+    """Keep, for a queued member, whether its spawn follows its chat's approval mode and
+    who it rests on.
 
-    :func:`spawn_async` calls it for a member the gate queued whose start follows the
-    chat's mode (``deny_override.SPAWN_FOLLOWS_CHAT_MODE``), so the run the pump starts
-    later answers under that mode as one started at once does. *state* is the dashboard
-    state the chat lives in, one per process. In memory, bounded like the attempts above;
-    a dropped or forgotten member follows no mode.
+    :func:`spawn_async` calls it for a member the gate queued whose start *follows* the
+    chat's mode (``deny_override.SPAWN_FOLLOWS_CHAT_MODE``) or names senders
+    (``SPAWN_SENDERS``), so the run the pump starts later answers as one started at once
+    does. *state* is the dashboard state the chat lives in, one per process. In memory,
+    bounded like the attempts above; a dropped or forgotten member follows no mode.
     """
-    self.spawn_dashboard_state = state
+    if state is not None:
+        self.spawn_dashboard_state = state
+    from kiro_crew.dashboard.deny_override import SPAWN_SENDERS
+    from kiro_crew.shared_crew.turn_sender import merge
+
+    senders = SPAWN_SENDERS.get()
     live = self._agents.get(agent_id)
     if live is not None:
-        live._deny_follows_chat_mode = True
+        if follows:
+            live._deny_follows_chat_mode = True
+        # Merged: admission may already have named the conversation's earlier runs.
+        live._spawn_senders = merge(getattr(live, "_spawn_senders", ()), senders)
         return
-    carried = self.__dict__.setdefault("_queued_spawn_follows", {})
-    carried.pop(agent_id, None)
-    carried[agent_id] = True
+    for kept, value in (("_queued_spawn_follows", follows), ("_queued_spawn_senders", senders)):
+        carried = self.__dict__.setdefault(kept, {})
+        carried.pop(agent_id, None)
+        carried[agent_id] = value
+        while len(carried) > _QUEUED_SPAWN_ATTEMPT_LIMIT:
+            del carried[next(iter(carried))]
+
+
+def keep_queued_senders(self: SubagentManager, agent_id: str) -> None:
+    """Keep who the spawn the gate is admitting now rests on
+    (``deny_override.SPAWN_SENDERS``), none included, unless something is kept for it
+    already: a member nothing is kept for at its drain is one a restart left
+    (:func:`_take_spawn_senders`)."""
+    from kiro_crew.dashboard.deny_override import SPAWN_SENDERS
+
+    carried = self.__dict__.setdefault("_queued_spawn_senders", {})
+    carried.setdefault(agent_id, SPAWN_SENDERS.get())
     while len(carried) > _QUEUED_SPAWN_ATTEMPT_LIMIT:
         del carried[next(iter(carried))]
 
@@ -974,10 +1009,51 @@ def _take_spawn_follows(self: SubagentManager, agent_id: str, queued: bool) -> b
     return carried.pop(agent_id, False)
 
 
+def _take_spawn_senders(
+    self: SubagentManager,
+    agent_id: str,
+    queued: bool,
+    conversation_key: str = "",
+    parent_session_key: str = "",
+) -> tuple[str, ...]:
+    """``SubagentInfo._spawn_senders`` for a member starting now, as
+    :func:`_take_spawn_follows` reads its flag (``deny_override.SPAWN_SENDERS``), and for
+    a continuation everyone the conversation's earlier runs rested on: it runs their words
+    again (``turn_sender.of_conversation``). A queued member this process kept nothing for
+    (a restart) rests on words nobody here can name where a teammate may have written in
+    the chat *parent_session_key*, its spawn tree's root session, or where that chat is
+    not held here to read (``deny_override.teammate_may_have_written_in``); its
+    conversation is not marked as born here, so a continuation reads the chat again."""
+    from kiro_crew.shared_crew.turn_sender import UNNAMED, merge, of_conversation
+
+    restored = False
+    if not queued:
+        from kiro_crew.dashboard.deny_override import SPAWN_SENDERS
+
+        taken = SPAWN_SENDERS.get()
+    else:
+        carried = (self.__dict__.get("_queued_spawn_senders") or {}).pop(agent_id, None)
+        restored = carried is None
+        if restored:
+            from kiro_crew.dashboard.deny_override import teammate_may_have_written_in
+
+            state = getattr(self, "spawn_dashboard_state", None)
+            carried = UNNAMED if teammate_may_have_written_in(state, parent_session_key) else ()
+        taken = carried
+    if not conversation_key and not (queued and restored):
+        # A conversation that starts in this process: it holds all of it.
+        born = self.__dict__.setdefault("_conversations_born", {})
+        born[f"subagent:{agent_id}"] = True
+        while len(born) > _QUEUED_SPAWN_ATTEMPT_LIMIT * 8:
+            del born[next(iter(born))]
+    kept = self.__dict__.get("_conversation_senders")
+    return merge(taken, of_conversation(self._agents, conversation_key, kept))
+
+
 def _forget_pending_start(self: SubagentManager, agent_id: str) -> None:
     """Drop what this process kept for a start that began or never will."""
     self._forget_pressure_clock(agent_id)
-    for kept in ("_queued_spawn_attempts", "_queued_spawn_follows"):
+    for kept in ("_queued_spawn_attempts", "_queued_spawn_follows", "_queued_spawn_senders"):
         carried = self.__dict__.get(kept)
         if carried:
             carried.pop(agent_id, None)

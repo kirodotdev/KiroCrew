@@ -306,4 +306,19 @@ describe('appAttentionNoteTimestamps', () => {
     expect(appAttentionNoteTimestamps(notes, 'alpha')).toEqual(['1', '7'])
     expect(appAttentionNoteTimestamps(notes, 'alpha')).toHaveLength(appNotificationBadges(notes).alpha)
   })
+
+  it('counts what waits, whatever its priority, with Smart notification on, as the gateway counts for the app', () => {
+    const source = `${APP_SOURCE_PREFIX}alpha`
+    const notes: (BadgeNote & { ts: string })[] = [
+      { ts: '1', source, inbox: 'waiting', priority: 'passive' },
+      { ts: '2', source, inbox: 'waiting' },
+      { ts: '3', source, inbox: 'held' },
+      { ts: '4', source },
+      { ts: '5', source, inbox: 'waiting', acked: true },
+      { ts: '6', source, inbox: 'waiting', silenced: true },
+    ]
+    expect(appAttentionNoteTimestamps(notes, 'alpha', true)).toEqual(['1', '2'])
+    expect(appNotificationBadges(notes, true)).toEqual({ alpha: 2 })
+    expect(appAttentionNoteTimestamps(notes, 'alpha')).toEqual(['2', '3', '4'])
+  })
 })

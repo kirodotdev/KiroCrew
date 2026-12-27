@@ -29,6 +29,11 @@ from typing import TYPE_CHECKING
 
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
+from kiro_crew.constants import (
+    KIROCREW_SEL_ROUTE_ENV,
+    KIROCREW_SPAWNED_ENV,
+    KIROCREW_SPAWNED_VALUE,
+)
 from kiro_crew.owner_only_files import _is_link_unsupported, mkdirs_owner_only
 
 if TYPE_CHECKING:
@@ -80,7 +85,40 @@ class SelHmacKeyTooShort(RuntimeError):
 SelHmacKeyTooShort.__module__ = "kiro_crew.sel"
 
 
+def _spawned_tree_key(self: SecurityEventLog) -> bytes:
+    """The key of a process in a spawned app backend's tree: none, whatever is on disk.
+
+    A backend with a route has its key masked, so this process never reads, creates,
+    migrates, rotates or signs with a key, and never raises: it becomes a no-write writer
+    that drops each row (``SecurityEventLog._drop_unsigned``). Nothing here touches the
+    disk.
+    """
+    self._hmac_key_file = self._dir / _TRUST_SUBDIR / _HMAC_KEY_FILE
+    self._no_write = True
+    return b""
+
+
+def _in_spawned_app_backend_tree() -> bool:
+    """Whether this process is in the tree of an app backend that has the gateway route.
+
+    The spawn marker alone does not say so: it also marks processes that are not app
+    backends. The app name and the per-app secret name an app backend, and
+    ``KIROCREW_SEL_ROUTE`` says it has the route and so a masked key (the condition
+    ``apps/backend.py`` masks the key on). A backend spawned without it (no marker, no
+    origin or no secret) has no route and an unmasked key, and keeps signing with it.
+    """
+    env = os.environ
+    return bool(
+        env.get(KIROCREW_SPAWNED_ENV) == KIROCREW_SPAWNED_VALUE
+        and env.get("KIROCREW_APP_NAME", "").strip()
+        and env.get(KIROCREW_SEL_ROUTE_ENV)
+        and env.get("KIROCREW_PROXY_SECRET")
+    )
+
+
 def _load_or_create_hmac_key(self: SecurityEventLog) -> bytes:
+    if _in_spawned_app_backend_tree():
+        return _spawned_tree_key(self)
     trust_dir = self._dir / _TRUST_SUBDIR
     key_path = trust_dir / _HMAC_KEY_FILE
     legacy_path = self._dir / _HMAC_KEY_FILE
@@ -516,10 +554,49 @@ def _publish_new_hmac_key(key_path: Path, key: bytes) -> bool:
     return True
 
 
+def _text_keys_only(value: object) -> bool:
+    """Whether every dict json would write for *value* has text keys only."""
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            for key in item:
+                if not isinstance(key, str):
+                    return False
+            pending.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            pending.extend(item)
+    return True
+
+
+def _each_member_once(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """A parsed JSON object, refused when its text names one member twice."""
+    members = dict(pairs)
+    if len(members) != len(pairs):
+        raise ValueError("a member name repeats")
+    return members
+
+
 def _compute_hash(self: SecurityEventLog, event: SecurityEvent) -> str:
     # Hash over all fields except entry_hash itself
     d = asdict(event)
     d.pop("entry_hash", None)
+    if not _text_keys_only(d):
+        # ``_record_signature_matches`` hashes the PARSED line, where every key is
+        # text, so a key that is not text is hashed as it reads back: sorting such
+        # keys first raises when they are mixed with text ones, and orders numbers
+        # (2, 10) where the check orders their text ("10", "2"). The stored form is
+        # used only when it loses nothing. Two keys json writes as one name (``2``
+        # and ``"2"``) read back as one member, a line shorter than the one stored,
+        # which ``_verify_file`` counts against the size in the next rotation
+        # record; that event, and one json cannot write at all, is left to the line
+        # below, which answers as it always did.
+        # shortcut: two NaN keys (one name on disk, no sort error) still get a hash
+        # the check rejects, as before; refuse them here once a caller logs one.
+        try:
+            d = json.loads(json.dumps(d), object_pairs_hook=_each_member_once)
+        except Exception:  # noqa: BLE001 - not ours to answer: the line below does
+            pass
     payload = json.dumps(d, sort_keys=True).encode()
     return hmac.new(self._hmac_key, payload, hashlib.sha256).hexdigest()
 

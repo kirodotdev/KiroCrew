@@ -234,7 +234,8 @@ async def test_one_update_makes_one_wake_per_window_with_the_uri_only_in_the_exc
         dispatcher.handle(_updated())
     assert len(dispatcher.window_tasks()) == 1
     await _close_windows(dispatcher, sleep)
-    assert [secs for secs, _ in sleep.calls] == [rw.COALESCE_WINDOW_SECS]
+    # No wake went out in the last window, so the first update waits for nothing.
+    assert [secs for secs, _ in sleep.calls] == [0.0]
 
     (wake,) = _wakes(turns.texts)
     lines = wake.split("\n")

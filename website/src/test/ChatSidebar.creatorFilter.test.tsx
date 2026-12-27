@@ -109,6 +109,9 @@ vi.mock('../pages/chat-sidebar/CreatorFilter', async importOriginal => {
   }
 })
 
+const held = vi.hoisted(() => ({ actions: new Set<string>() }))
+vi.mock('../hooks/sharedCrew/useOwnerOnlyAction', () => ({ useOwnerOnlyAction: (action: string) => held.actions.has(action) }))
+
 import ChatSidebar from '../pages/ChatSidebar'
 import type { RootState } from '../store'
 import type { ChatSlot } from '../types'
@@ -124,7 +127,7 @@ const SLOTS = [
 ]
 const ALL_TITLES = SLOTS.map(s => s.title)
 
-function renderSidebar() {
+function renderSidebar(history: object[] = []) {
   const defaults = createTestStore().getState()
   const store = createTestStore({
     dashboard: {
@@ -147,7 +150,7 @@ function renderSidebar() {
           <MemoryRouter>
             <ChatSidebar
               slots={SLOTS as unknown as ChatSlot[]} activeSlot={null} unreadSlots={[]}
-              history={[]} historyHasMore={false} defaultAgent="" installedAgents={[]}
+              history={history as never} historyHasMore={false} defaultAgent="" installedAgents={[]}
             />
           </MemoryRouter>
         </ThemeProvider>
@@ -160,7 +163,7 @@ type Utils = ReturnType<typeof renderSidebar>
 const openFilterMenu = (utils: Utils) => fireEvent.keyDown(utils.getByLabelText('Sort and filter sessions'), { key: 'Enter' })
 const visible = (utils: Utils) => ALL_TITLES.filter(title => utils.queryByText(title) !== null)
 
-beforeEach(() => { localStorage.clear(); crew.shown = true })
+beforeEach(() => { localStorage.clear(); crew.shown = true; held.actions.clear() })
 afterEach(() => vi.clearAllMocks())
 
 describe('chat sidebar — filter menu "Started by" section', () => {
@@ -227,5 +230,27 @@ describe('chat sidebar — filter menu "Started by" section', () => {
     expect(utils.queryByText('Started by')).toBeNull()
     expect(utils.queryByTestId(/^creator-filter-row-/)).toBeNull()
     expect(utils.queryByTestId('creator-filter-chip')).toBeNull()
+  })
+})
+
+describe('chat sidebar — deleting an older session', () => {
+  const HISTORY = [
+    { key: 'h-mine', title: 'my older session', attribution: by(human('p_me', 'Me')) },
+    { key: 'h-bob', title: 'bob older session', attribution: by(human('p_bob', 'Bob')) },
+    { key: 'h-nobody', title: 'nobody older session', attribution: by(UNKNOWN) },
+    { key: 'h-bare', title: 'bare older session' },
+  ]
+  const deletes = (utils: Utils) => {
+    fireEvent.click(utils.getByLabelText('Older sessions'))
+    return HISTORY.filter(row => within(utils.getByTitle(row.title)).queryByLabelText('Delete history session') !== null).map(row => row.key)
+  }
+
+  it('offers the owner every row', () => {
+    expect(deletes(renderSidebar(HISTORY))).toEqual(['h-mine', 'h-bob', 'h-nobody', 'h-bare'])
+  })
+
+  it('offers a teammate only the session they started', () => {
+    held.actions.add('session.delete')
+    expect(deletes(renderSidebar(HISTORY))).toEqual(['h-mine'])
   })
 })

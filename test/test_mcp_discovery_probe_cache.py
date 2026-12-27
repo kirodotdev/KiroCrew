@@ -12,6 +12,7 @@ import json
 import logging
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 from mcp_discovery_helpers import (  # noqa: F401 -- the autouse fixture registers by import
@@ -30,6 +31,7 @@ from kiro_crew.mcp_discovery import (
     list_servers,
     probe_metadata,
 )
+from kiro_crew.mcp_discovery_probe_state import _probe_keys
 
 
 class TestProbeCache:
@@ -276,6 +278,56 @@ class TestProbeCache:
         status, tools, _error, _at, _mode = _get_cached("remote", _probe_identity(moved))
         assert status == "unknown"
         assert tools == []
+
+    @pytest.mark.parametrize("kind", ["remote", "local"])
+    def test_a_status_belongs_to_the_key_it_was_read_with(self, kind) -> None:
+        """The tools outlive a new key; "connected" and "refused the key" do not."""
+
+        def server(key: str, **answer: Any) -> McpServerInfo:
+            if kind == "remote":
+                sent: dict[str, Any] = {"url": "https://a.example/mcp", "headers": {"X-Key": key}}
+            else:
+                sent = {"command": "bin", "env": {"OAUTH_CLIENT_SECRET": key}}
+            return McpServerInfo(name="srv", **sent, **answer)
+
+        _cache_probe(server("good", status="ok", tools=["a"]))
+        same, other = server("good"), server("wrong")
+
+        assert cached_probe_is_current(same, status=True)
+        assert not cached_probe_is_current(other, status=True)
+        assert cached_probe_is_current(other)
+        for row, want in ((same, "ok"), (other, "outdated")):
+            status, tools, *_ = _get_cached("srv", _probe_identity(row), _probe_keys(row))
+            assert (status, tools) == (want, ["a"])
+
+    def test_a_check_that_began_before_an_edit_does_not_replace_the_one_after(self) -> None:
+        """A round reads every setup first and ends with its slowest server, so what the
+        old key got can arrive after the answer to the new one."""
+
+        def server(key: str) -> McpServerInfo:
+            return McpServerInfo(
+                name="srv", url="https://a.example/mcp", headers={"Authorization": key}
+            )
+
+        in_round, after_edit = server("wrong"), server("good")
+        after_edit.status, after_edit.tools = "ok", ["a"]
+        _cache_probe(after_edit)
+        in_round.status, in_round.error = "error", "HTTP 401"
+        _cache_probe(in_round)
+        assert _get_cached("srv")[0] == "ok"
+
+        # The same setup answers for itself whenever it was read.
+        late, between, newer = server("good"), server("wrong"), server("good")
+        newer.status = "ok"
+        _cache_probe(newer)
+        late.status, late.error = "error", "HTTP 503"
+        _cache_probe(late)
+        assert _get_cached("srv")[2] == "HTTP 503"
+
+        # Its older read does not reopen the door to a key read before the newest one.
+        between.status, between.error = "error", "HTTP 401"
+        _cache_probe(between)
+        assert _get_cached("srv")[2] == "HTTP 503"
 
     def test_identity_excludes_scrubbed_secret_env_values(self) -> None:
         """Rotating a SCRUBBED secret must not invalidate an identical target.

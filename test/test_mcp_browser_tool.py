@@ -710,7 +710,7 @@ def test_post_command_maps_transport_errors_to_none(monkeypatch: pytest.MonkeyPa
     import urllib.error
 
     def _refused(req: Any, timeout: float) -> _Resp:
-        raise urllib.error.URLError("refused")
+        raise urllib.error.URLError(ConnectionRefusedError(111, "refused"))
 
     monkeypatch.setattr(mod.mcp_core, "_api_base", lambda: "http://127.0.0.1:1")
     monkeypatch.setattr(mod.mcp_core, "_internal_secret", lambda: "s")

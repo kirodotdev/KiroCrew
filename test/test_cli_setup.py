@@ -546,7 +546,6 @@ class TestManifest:
                 "commands",
                 "files:read",
                 "files:write",
-                "groups:history",
                 "groups:read",
                 "im:history",
                 "im:read",
@@ -555,21 +554,10 @@ class TestManifest:
                 "users:read",
                 "users:read.email",
             ],
-            "user": [
-                "channels:history",
-                "channels:read",
-                "groups:history",
-                "groups:read",
-                "im:history",
-                "im:read",
-                "mpim:history",
-                "mpim:read",
-                "search:read",
-                "users:read",
-            ],
         }
         bot_events = manifest["settings"]["event_subscriptions"]["bot_events"]
-        assert "message.groups" in bot_events
+        assert "message.groups" not in bot_events
+        assert "app_mention" in bot_events
 
     def _patch_template(
         self, content="name: KiroCrew-{{ALIAS}}\ndisplay_name: KiroCrew-{{ALIAS}}\n"  # brand-ok

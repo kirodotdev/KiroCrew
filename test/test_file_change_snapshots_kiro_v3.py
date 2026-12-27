@@ -10,6 +10,7 @@ older ``command`` shapes are covered in ``test_file_change_snapshots.py``.
 
 from __future__ import annotations
 
+import socket
 import sys
 from pathlib import Path
 from typing import Any
@@ -298,6 +299,23 @@ class TestCommandlessWriteTurn:
         # The first write's before is kept: the card shows the whole turn's change.
         assert entry["before"] == ""
         assert entry["after"] == AFTER
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="two leading slashes name a share there")
+    @pytest.mark.parametrize("host", ["server", socket.gethostname()], ids=["other", "own-name"])
+    def test_a_uri_with_two_leading_slashes_keeps_its_first_folder(self, host: str):
+        # From Python 3.14 ``url2pathname`` refuses the first and drops the second's host.
+        assert _content_block_path(f"file:////{host}/a%20b.md") == f"//{host}/a b.md"
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="two leading slashes name a share there")
+    @pytest.mark.asyncio
+    async def test_a_write_to_a_path_with_two_leading_slashes_keeps_its_card(
+        self, short_tmp_dir: Path
+    ):
+        # Its URI is ``file:////...``, which ``url2pathname`` refuses from Python 3.14.
+        f = Path("/" + str(short_tmp_dir / "a.txt"))
+        f.write_text(BEFORE)
+        record = await _snapshot_turn(*_events(_create_frames(f)), *_LANDS)
+        assert [c["path"] for c in _persisted_meta(record, "done")["file_changes"]] == [str(f)]
 
     @pytest.mark.asyncio
     async def test_a_replace_block_outranks_its_reconstruction(self, short_tmp_dir: Path):

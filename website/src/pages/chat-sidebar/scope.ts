@@ -203,6 +203,8 @@ export interface SidebarScope {
   /** `slotFilter` holds a query: the browsing filters are paused and the dock draws
    *  their chips so (the one trim; see `ChatSidebar`). */
   slotSearchActive: boolean
+  /** The list may still be missing chats (`selectSlotListLoading`). */
+  slotListLoading: boolean
   setSlotFilter: SetState<string>
   /** "Search in this folder": the folder the session search keeps to (./searchScope). */
   searchScope: SearchScope
@@ -283,9 +285,13 @@ export interface SidebarScope {
 
   // The confirming callbacks (the native dialogs stay in ChatSidebar.tsx)
   clearClosedSessionsWithConfirm: () => Promise<void>
+  /** Clearing them all is the Crew owner's, and this tab is not. */
+  clearSessionsHeld: boolean
   deleteColumnWithConfirm: (columnId: string) => void
   deleteFolderWithConfirm: (folder: ChatFolder) => void
   deleteHistorySessionWithConfirm: (key: string) => void
+  /** Whether this tab may delete that past session: the owner any, a teammate their own. */
+  mayDeleteHistorySession: (session: HistoryItem) => boolean
 
   // From `useAppDispatch`
   dispatch: ReturnType<typeof useAppDispatch>
@@ -304,6 +310,7 @@ export interface SidebarScope {
   historySearchFailed: ReturnType<typeof useSessionSources>['historySearchFailed']
   historySearchScan: ReturnType<typeof useSessionSources>['historySearchScan']
   historySearchSemantic: ReturnType<typeof useSessionSources>['historySearchSemantic']
+  historyOlder: ReturnType<typeof useSessionSources>['historyOlder']
   instanceSessions: ReturnType<typeof useSessionSources>['instanceSessions']
   remoteSessionsError: ReturnType<typeof useSessionSources>['remoteSessionsError']
   selectInstance: ReturnType<typeof useSessionSources>['selectInstance']

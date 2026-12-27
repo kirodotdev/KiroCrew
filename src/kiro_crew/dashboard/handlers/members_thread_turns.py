@@ -103,10 +103,10 @@ def _work_pending(slot: Any) -> bool:
     card offers no way to remove it refuses Fresh start forever.
     """
     # Imported here: a module-level name would join the members facade's served set.
-    from kiro_crew.dashboard.slot_queue_repository import is_held_queue_entry
+    from kiro_crew.dashboard.slot_queue_repository import holds_sendable_entry
 
     return (
-        any(not is_held_queue_entry(item) for item in slot._queue)
+        holds_sendable_entry(slot._queue)
         or bool(getattr(slot, "_pending_steers", None))
         or bool(getattr(slot, "_deferred_steers", None))
     )

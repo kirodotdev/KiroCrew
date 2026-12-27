@@ -38,12 +38,16 @@ import secrets
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from aiohttp import web
 
 from kiro_crew.dashboard import crew_api_approval_records as record_file
+from kiro_crew.dashboard import crew_api_owner_remote
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
+
+if TYPE_CHECKING:
+    from kiro_crew.dashboard.deferred_approvals import YesHolds
 
 logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
@@ -98,6 +102,14 @@ class LiveApproval:
     #: The whole input's length when ``arguments`` was cut to ``PENDING_ARGUMENTS_MAX``;
     #: ``None`` reads as ``len(arguments)``.
     arguments_length: int | None = None
+    #: The engine's id of the call it is for, and the options it offered, for display
+    #: (``crew_tool_data.ApprovalAsk``).
+    tool_call_id: str | None = None
+    options: list[dict[str, Any]] | None = None
+    options_truncated: bool | None = None
+    tool_call_id_truncated: bool | None = None
+    #: The chat's history key when it was seen: a chat cleared since is another chat.
+    history_key: str = ""
 
 
 def _cut(value: object, limit: int) -> str:
@@ -115,6 +127,16 @@ def _app_of(slot: Any) -> str | None:
     return app if isinstance(app, str) and app else None
 
 
+def _history_key(slot: Any) -> str:
+    """The key the chat list names *slot*'s chat by, or ``""`` for no slot."""
+    if slot is None:
+        return ""
+    from kiro_crew.dashboard.chat_utils_slots import slot_history_key
+
+    key = slot_history_key(slot)
+    return key if isinstance(key, str) else ""
+
+
 def live_approvals(state: Any) -> list[LiveApproval]:
     """The requests waiting now. Run on the event loop: it reads live registries.
 
@@ -125,6 +147,7 @@ def live_approvals(state: Any) -> list[LiveApproval]:
     """
     # Imported here: chat_handlers imports the handlers package at module scope.
     from kiro_crew.dashboard.chat_handlers import _pending_elicitation_ids
+    from kiro_crew.dashboard.crew_tool_data import ask_of
     from kiro_crew.dashboard.state import row_mid
 
     live: list[LiveApproval] = []
@@ -144,6 +167,7 @@ def live_approvals(state: Any) -> list[LiveApproval]:
                 reason=_cut(record.get("tool_purpose"), REASON_MAX),
                 **_pending_arguments(record.get("tool_input")),
                 client_id=_app_of(slots.get(slot_key)),
+                history_key=_history_key(slots.get(slot_key)),
             )
         )
     for slot in slots.values():
@@ -166,6 +190,7 @@ def live_approvals(state: Any) -> list[LiveApproval]:
                         parsed = None
                     meta = parsed if isinstance(parsed, dict) else {}
                     break
+            ask = ask_of(future, meta.get("tool_call_id"))
             live.append(
                 LiveApproval(
                     target=("native", slot.key, mid),
@@ -176,6 +201,11 @@ def live_approvals(state: Any) -> list[LiveApproval]:
                     **_pending_arguments(meta.get("tool_input")),
                     client_id=_app_of(slot),
                     tool_name=_cut(meta.get("tool_name"), TOOL_MAX),
+                    tool_call_id=ask.tool_call_id,
+                    options=ask.options,
+                    options_truncated=ask.options_truncated,
+                    tool_call_id_truncated=ask.tool_call_id_truncated,
+                    history_key=_history_key(slot),
                 )
             )
     return live
@@ -418,6 +448,11 @@ class ApprovalIndex:
                     len(item.arguments) if item.arguments_length is None else item.arguments_length
                 ),
                 "client_id": item.client_id,
+                "tool_call_id": item.tool_call_id,
+                "options": item.options,
+                "options_truncated": item.options_truncated,
+                "tool_call_id_truncated": item.tool_call_id_truncated,
+                "history_key": item.history_key,
                 "state": "pending",
                 "created_at": now,
                 "decided_at": None,
@@ -545,7 +580,7 @@ async def finish_writes_before_exit(state: Any, wait_secs: float | None, occasio
 #: instance and time. The tool, its input, its purpose and the session are left out:
 #: the approval row already carries them (``tool``, ``arguments``, ``reason``,
 #: ``conversation``). ``person_only`` and ``yolo_answers`` are left out too: only a trust
-#: grant's sweep reads them.
+#: grant's sweep reads them. So is ``job_id``: ``requester`` names the job.
 BACKGROUND_REQUEST_FIELDS = (
     "id",
     "instance",
@@ -575,9 +610,9 @@ def _background_request(state: Any, record: dict[str, Any]) -> dict[str, Any] | 
     Only for a ``coordinator`` record that is still pending and whose request is the
     one waiting under its id now (the same ``instance``), so a request that recurs
     under the same ``id`` never shows another request's fields. ``None`` for every
-    other record, and for every caller that passes no *state*.
+    other record.
     """
-    if state is None or record["origin"] != "coordinator" or record["state"] != "pending":
+    if record["origin"] != "coordinator" or record["state"] != "pending":
         return None
     live = getattr(state, "_pending_approvals", {}).get(record.get("request_id"))
     if not isinstance(live, dict) or live.get("instance") != record["instance"]:
@@ -585,11 +620,53 @@ def _background_request(state: Any, record: dict[str, Any]) -> dict[str, Any] | 
     return {name: live[name] for name in BACKGROUND_REQUEST_FIELDS if name in live}
 
 
-def _approval(record: dict[str, Any], state: Any = None) -> dict[str, Any]:
-    """A stored record in the contract's ``OwnerApproval`` shape.
+async def _chat_list(state: Any) -> Any:
+    """What :func:`_chat` reads the owner's chat list with, or ``None`` when it cannot be
+    read: an approval is answered without its chat then."""
+    from kiro_crew.dashboard.crew_api_chats import _Context
 
-    ``background_request`` is filled only when the read passes the gateway *state*.
-    """
+    try:
+        owner_id = str(getattr(state, "owner_id", "") or "")
+        return await asyncio.to_thread(_Context, None, owner_id)
+    except Exception as exc:
+        logger.warning("Owner approval chats not read: %s", type(exc).__name__)
+        return None
+
+
+def _chat(
+    state: Any, chats: Any, record: dict[str, Any], seen: dict[str, dict[str, Any]]
+) -> str | None:
+    """The ``chat_`` id ``GET /v1/crew/chats`` lists the chat of *record* under, or
+    ``None``: no chat raised it, the list leaves the chat out, the chat was cleared or
+    closed since, or a gateway before this one saw the request. *seen* keeps each slot's
+    row for the rest of one answer. On the loop."""
+    from kiro_crew.dashboard import crew_api_chat_rows
+
+    history = str(record.get("history_key") or "")
+    slot = state._slots.get(record["slot"]) if chats is not None and history else None
+    if slot is None:
+        return None
+    try:
+        row = seen.get(record["slot"])
+        if row is None:
+            row = seen[record["slot"]] = state.serialize_slot(slot)
+        listed = crew_api_chat_rows.listed(row, slot, chats.is_owner(), shared=chats.shared)
+        if not listed or row.get("history_key") != history:
+            return None
+        return crew_api_chat_rows.chat_id(chats.key, history)
+    except Exception as exc:
+        logger.warning("Owner approval chat not read: %s", type(exc).__name__)
+        return None
+
+
+def _approval(
+    record: dict[str, Any],
+    state: Any,
+    chats: Any,
+    seen: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """A stored record in the contract's ``OwnerApproval`` shape. *chats* is what
+    :func:`_chat_list` gave, and *seen* the slots' rows this answer has read so far."""
     return {
         "id": record["id"],
         "object": "approval",
@@ -610,6 +687,14 @@ def _approval(record: dict[str, Any], state: Any = None) -> dict[str, Any]:
         "expired_reason": record["expired_reason"],
         "decided_by": record["decided_by"],
         "background_request": _background_request(state, record),
+        # Kept in memory only, so null for a request a gateway before this one saw.
+        "crew": {
+            "tool_call_id": record.get("tool_call_id"),
+            "tool_call_id_truncated": record.get("tool_call_id_truncated"),
+            "options": record.get("options"),
+            "options_truncated": record.get("options_truncated"),
+            "chat": _chat(state, chats, record, {} if seen is None else seen),
+        },
     }
 
 
@@ -681,6 +766,7 @@ async def list_approvals(request: web.Request) -> web.Response:
     index = gateway_approval_index(request.app["state"])
     if not await _file_step(index.load, "read"):
         return _error(*_UNAVAILABLE)
+    chats = await _chat_list(request.app["state"])
     _, records = _records(request.app["state"])
     # The answer is built before the write yields the loop, and sent only after it.
     # The record is in the order the ids were given, which is oldest first.
@@ -697,7 +783,8 @@ async def list_approvals(request: web.Request) -> web.Response:
             return _error(400, "invalid_request", "after names no approval in this list")
         rows = rows[ids.index(query["after"]) + 1 :]
     limit = int(raw_limit)
-    data = [_approval(r, request.app["state"]) for r in rows[:limit]]
+    seen: dict[str, dict[str, Any]] = {}
+    data = [_approval(r, request.app["state"], chats, seen) for r in rows[:limit]]
     if not await _file_step(index.store, "write"):
         return _error(*_UNAVAILABLE)
     return web.json_response(
@@ -718,9 +805,10 @@ async def read_approval(request: web.Request) -> web.Response:
     index = gateway_approval_index(request.app["state"])
     if not await _file_step(index.load, "read"):
         return _error(*_UNAVAILABLE)
+    chats = await _chat_list(request.app["state"])
     _, records = _records(request.app["state"])
     record = records.get(request.match_info["approval_id"])
-    body = _approval(record, request.app["state"]) if record is not None else None
+    body = _approval(record, request.app["state"], chats) if record is not None else None
     if not await _file_step(index.store, "write"):
         return _error(*_UNAVAILABLE)
     if body is None:
@@ -728,7 +816,50 @@ async def read_approval(request: web.Request) -> web.Response:
     return web.json_response(body)
 
 
-def _answer(state: Any, request: web.Request | None, record: dict[str, Any], allow: bool) -> bool:
+def _waiting_background(state: Any, record: dict[str, Any]) -> dict[str, Any] | None:
+    """The background request *record* names, if it is still the one waiting."""
+    request_id = record["request_id"]
+    pending = state._pending_approvals.get(request_id)
+    future = state._approval_futures.get(request_id)
+    # A settled future can still have its record until the waiting task wakes
+    # and removes it; that request is answered and takes no second answer.
+    if (
+        not isinstance(pending, dict)
+        or pending.get("instance") != record["instance"]
+        or str(pending.get("slot") or "") != record["slot"]
+        or future is None
+        or future.done()
+    ):
+        return None
+    return pending
+
+
+def _is_waiting_override(state: Any, record: dict[str, Any]) -> bool:
+    """Whether *record* is a security-rule override card that still waits.
+
+    Only a request still waiting has a card to check; any other answer is a 409 from
+    :func:`_answer`, and reading the rows of a restored session would load them."""
+    from kiro_crew.dashboard.deny_override import is_deny_override_card
+    from kiro_crew.dashboard.interaction_coordinator import is_override_record
+
+    if record["origin"] == "coordinator":
+        return is_override_record(_waiting_background(state, record))
+    slot = state._slots.get(record["slot"])
+    future = slot._approval_futures.get(record["request_id"]) if slot is not None else None
+    return (
+        future is not None
+        and not future.done()
+        and is_deny_override_card(slot.messages, record["request_id"])
+    )
+
+
+def _answer(
+    state: Any,
+    request: web.Request | None,
+    record: dict[str, Any],
+    allow: bool,
+    yes_holds: YesHolds | None = None,
+) -> bool:
     """Answer the request *record* names, if it is still the one waiting.
 
     Run on the event loop with no await, so the request checked is the request
@@ -739,18 +870,9 @@ def _answer(state: Any, request: web.Request | None, record: dict[str, Any], all
 
     request_id, slot_key, instance = record["request_id"], record["slot"], record["instance"]
     if record["origin"] == "coordinator":
-        pending = state._pending_approvals.get(request_id)
-        future = state._approval_futures.get(request_id)
-        # A settled future can still have its record until the waiting task wakes
-        # and removes it; that request is answered and takes no second answer.
-        if (
-            not isinstance(pending, dict)
-            or pending.get("instance") != instance
-            or str(pending.get("slot") or "") != slot_key
-            or future is None
-            or future.done()
-        ):
+        if _waiting_background(state, record) is None:
             return False
+        _hold_to(state._approval_futures.get(request_id), allow, yes_holds)
         reply = decisions.resolve_state_approval(
             state, request, request_id, allow, "approved" if allow else "rejected", ""
         )
@@ -764,11 +886,19 @@ def _answer(state: Any, request: web.Request | None, record: dict[str, Any], all
             or slot.approval_instance(request_id) != instance
         ):
             return False
+        _hold_to(future, allow, yes_holds)
         # ``deny`` refuses this one call and lets the turn go on.
         reply = decisions.resolve_pinned_slot_approval(
             state, request, slot, request_id, future, approved=allow, rejected_once=not allow
         )
     return reply is not None and reply[0] == 200
+
+
+def _hold_to(future: Any, allow: bool, yes_holds: YesHolds | None) -> None:
+    if allow and future is not None and yes_holds is not None:
+        from kiro_crew.dashboard import deferred_approvals
+
+        deferred_approvals.yes_holds_while(future, yes_holds)
 
 
 async def stop_turn_refusing_its_approvals(
@@ -835,15 +965,30 @@ async def decide_approval(request: web.Request) -> web.Response:
         return _error(400, "invalid_request", 'the body must be {"decision": ...}')
     if body["decision"] not in ("allow", "deny"):
         return _error(400, "invalid_request", "decision must be allow or deny")
-    # Token auth set this subject; _host_owner_refusal proved it is the host owner's.
+    remote = crew_api_owner_remote.admitted(request)
+    grants: Any = None
+    if remote is not None:
+        from kiro_crew.dashboard import local_authorization as la
+
+        # Made off the loop and before the answer: it reads the gateway's signing key.
+        grants = await asyncio.to_thread(la.gateway_local_authorization)
+    # Token auth set this subject; _host_owner_refusal proved it is the host owner's, or
+    # names the owner's own remote credential.
     refusal, record = await answer(
         request,
         request.match_info["approval_id"],
         body["decision"] == "allow",
         principal=str(request["user"]),
         operation="crew_api.approvals.decide",
+        still_allowed=(
+            None if remote is None else lambda: not crew_api_owner_remote.stopped(remote, grants)
+        ),
+        yes_holds=None if remote is None else crew_api_owner_remote.yes_holds(remote, grants),
     )
-    return _error(*refusal) if refusal else web.json_response(_approval(record))
+    if refusal:
+        return _error(*refusal)
+    state = request.app["state"]
+    return web.json_response(_approval(record, state, await _chat_list(state)))
 
 
 async def answer(
@@ -855,6 +1000,7 @@ async def answer(
     operation: str,
     via: str = "api",
     still_allowed: Callable[[], bool] | None = None,
+    yes_holds: YesHolds | None = None,
 ) -> tuple[tuple[int, str, str] | None, dict[str, Any]]:
     """Answer the approval *approval_id* for the owner *principal*; the first answer wins.
 
@@ -864,6 +1010,8 @@ async def answer(
     *still_allowed*, when given, is called with no await between it and the answer:
     ``False`` refuses with 401 ``token_revoked``. The embed route passes its grant's
     in-memory stop, so a pause or revoke that lands while the record is read is seen.
+    *yes_holds*, when given, is asked again if the yes is used later, for a call whose
+    turn went on without it (``deferred_approvals.yes_holds_while``).
     """
     state = request.app["state"]
     if not await _file_step(gateway_approval_index(state).load, "read"):
@@ -877,27 +1025,16 @@ async def answer(
         # Answered, expired, or replaced under its caller id: an instance never waits
         # twice, so whatever waits under that caller id now is another request's.
         refusal = (409, "approval_already_resolved", "this approval is not pending")
-    elif allow and record["origin"] == "native":
-        from kiro_crew.dashboard.deny_override import is_deny_override_card
-
-        slot = state._slots.get(record["slot"])
-        future = slot._approval_futures.get(record["request_id"]) if slot is not None else None
-        # Only a request still waiting has a card to check; any other answer is a 409
-        # from _answer, and reading the rows of a restored session would load them.
-        if (
-            future is not None
-            and not future.done()
-            and is_deny_override_card(slot.messages, record["request_id"])
-        ):
-            # The slot's resolver refuses it too; this names why.
-            refusal = (
-                403,
-                "approval_requires_dashboard",
-                "a security-rule override is allowed from the dashboard only; deny works here",
-            )
+    elif allow and _is_waiting_override(state, record):
+        # The resolver refuses it too; this names why.
+        refusal = (
+            403,
+            "approval_requires_dashboard",
+            "a security-rule override is allowed from the dashboard only; deny works here",
+        )
     if refusal is None and still_allowed is not None and not still_allowed():
-        refusal = (401, "token_revoked", "the app's grant no longer works.")
-    if refusal is None and not _answer(state, request, record, allow):
+        refusal = (401, "token_revoked", "the grant no longer works.")
+    if refusal is None and not _answer(state, request, record, allow, yes_holds):
         refusal = (409, "approval_already_resolved", "this approval is not pending")
     outcome = "allowed" if allow and refusal is None else "denied"
     if refusal is None:

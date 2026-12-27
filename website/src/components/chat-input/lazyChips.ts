@@ -19,6 +19,7 @@ const SessionEnvironmentChipLoader = lazyRetry(() => import('../SessionEnvironme
   layout: 'inline',
   title: () => i18nT('components.chatInput.environment_load_failed'),
   scope: 'composer-environment',
+  read: true,
 })
 
 /** The environment chip, mounted only while it has something to draw: a

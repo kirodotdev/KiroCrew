@@ -39,9 +39,10 @@ WAKE_GRACE_SECS = 15.0
 _POLL_SECS = 1.0
 #: How long Kiro Crew's own stop of a job waits for KAS's answer.
 _CANCEL_TIMEOUT_SECS = 30.0
-#: Most turns a cron run reads for its jobs, as many as a chat's wake cap allows
-#: in an hour (``dashboard.background_tasks.WAKE_CAP``); past it the jobs stop.
-MAX_RUN_WAKES = 10
+#: Most turns a cron run or a sub-agent reads for its jobs, as many as a chat's wake
+#: cap allows in an hour (``dashboard.background_tasks.WAKE_CAP``); past it the jobs
+#: stop. One turn reads each job's end, so the cap bounds a runaway, not a long task.
+MAX_RUN_WAKES = 60
 #: The stop reason a cron run's wake turn holds until its own completion replaces it.
 WAKE_UNFINISHED = "error: a background job's turn did not finish"
 
@@ -358,7 +359,7 @@ async def stop_running(
         return [], []
     running = [t for t in bt.STORE.running(session_id) if only is None or t.id == only]
     # Marked only when a stop is sent, and never over a stop already in progress (a
-    # trust expiry, the job cap): this request owns only the marks it makes.
+    # trust expiry, the run-time limit): this request owns only the marks it makes.
     owned = {t.id for t in running if t.stop_reason is None} if timeout > 0 else set()
     for task in running:
         if reason is not None and task.id in owned:

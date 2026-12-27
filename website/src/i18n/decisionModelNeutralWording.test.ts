@@ -2,8 +2,7 @@
  * The decision feature is named by its role ("the decision model"), not by a
  * product. "Jev" is one provider among several, so the product name may appear
  * only in the strings that describe that provider's own entry: the provider
- * option, its API key, its accuracy and benchmark notes, and the judge option
- * that routes to it. Any other catalog string that names it is the feature
+ * option, its API key, and its accuracy and benchmark notes. Any other catalog string that names it is the feature
  * leaking a provider into neutral wording.
  */
 
@@ -18,8 +17,6 @@ const TAB = 'pages.developer.featurePreviewsTab.'
 const PROVIDER_ENTRY_KEYS = new Set([
   `${TAB}decisions_api_key_label`,
   `${TAB}decisions_custom_loopback_no_key`,
-  `${TAB}decisions_judge_provider_desc`,
-  `${TAB}decisions_judge_provider_jev`,
   `${TAB}decisions_provider_jev`,
   `${TAB}decisions_provider_measured`,
   `${TAB}decisions_provider_quality`,

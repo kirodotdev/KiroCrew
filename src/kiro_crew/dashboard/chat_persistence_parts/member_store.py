@@ -391,6 +391,7 @@ def _notify_member_memory_recreated(
             f"{member} now starts from an empty memory. {restore}; if you moved the file "
             "yourself, stop Kiro Crew and put it back in place of the new one.",
             url=f"/members?member={quote(member, safe='')}",
+            waits_on_person=True,
         )
     except Exception:  # noqa: BLE001 - the repair stands; the log line still says it
         logger.warning("memory-recreated bell note failed for %r", member, exc_info=True)

@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import dataclasses
 import os
-import secrets
 import sys
 import threading
 import time
@@ -25,6 +24,7 @@ from kiro_crew.cloud import connect as connect_mod
 from kiro_crew.cloud import ec2, iam, login, sizes, ssm, ui
 from kiro_crew.cloud.aws import AWSError
 from kiro_crew.cloud.config import DEFAULT_REGION
+from kiro_crew.cloud.launch_job_model import new_tag as _new_tag
 from kiro_crew.cloud.launch_state import LaunchState
 from kiro_crew.cloud.login_target import KiroLoginTarget, LoginTargetError
 from kiro_crew.validation import ValidationError
@@ -83,6 +83,9 @@ def _deploy_with_progress(
                 proc_sink=lambda p: deploy_proc.__setitem__("proc", p),
                 on_network_fallback=ui.info,
                 on_main_fallback=ui.warn,
+                # The tag was drawn for this launch: a stack with the name is another
+                # launch's, and ``cloudformation deploy`` would update it.
+                create_only=True,
             )
         except BaseException as exc:  # noqa: BLE001 - surfaced on join
             box["error"] = exc
@@ -411,11 +414,6 @@ def _credential_source(profile: str) -> str:
     return "the default profile"
 
 
-def _new_tag() -> str:
-    """A short, unique discovery tag: ``kc-<6 hex>``."""
-    return f"kc-{secrets.token_hex(3)}"
-
-
 def launch(
     profile: str = "",
     region: str = "",
@@ -677,13 +675,20 @@ def launch(
                 f"~${tier.approx_usd_per_hr:.2f}/hr ({sizes.price_basis(region)})",
             )
             raise
+        except ec2.TagInUse as exc:
+            _drop_taken_name(tag, exc)
+            return 1
         except AWSError as exc:
+            # Nothing of this launch's is under the name: nothing is read or named by it.
+            nothing = getattr(exc, "created_nothing", False) is True
             ui.fail(str(exc))
+            if left := getattr(exc, "source_left", ""):
+                ui.detail(left)
             if exc.missing_action:
                 ui.detail(
                     f"Grant `{exc.missing_action}` (see `kirocrew cloud iam-policy`) and retry."
                 )
-            else:
+            elif not nothing:
                 # Surface the detailed on-box failure and how to dig further.
                 for f in ec2.get_stack_failures(tag, profile, region)[:4]:
                     ui.detail(f"  {f['resource']}: {f['reason'][:240]}")
@@ -697,7 +702,10 @@ def launch(
                         "To keep a failed instance for inspection instead of rolling it back, "
                         "re-run with --keep-on-failure (`kirocrew cloud launch --keep-on-failure`)."
                     )
-            _name_stack_left_behind(tag, profile, region)
+            if nothing:
+                ui.detail("Nothing was created, and nothing is billing.")
+            else:
+                _name_stack_left_behind(tag, profile, region)
             return 1
         ui.ok(f"Instance {result.instance_id} is up and KiroCrew is healthy.")
     elif not result.instance_id and result.status == "CREATE_IN_PROGRESS":
@@ -894,7 +902,7 @@ def launch(
     ui.detail("kirocrew cloud status            # state + cost estimate")
     ui.detail("kirocrew cloud connect           # reopen the dashboard")
     ui.detail("kirocrew cloud stop | start      # pause / resume (saves cost)")
-    ui.detail("kirocrew cloud destroy           # remove EVERYTHING from AWS")
+    ui.detail("kirocrew cloud destroy           # remove this crew from AWS")
     print()
 
     # Keep the SSM tunnel alive so the dashboard URL we just opened keeps
@@ -1000,6 +1008,20 @@ def _clear_prior_pointer(previous_tag: str) -> bool:
         ui.detail("Re-run `kirocrew cloud launch` to launch against the current pointer.")
         return False
     return True
+
+
+def _drop_taken_name(tag: str, refusal: ec2.TagInUse) -> None:
+    """A fresh launch's name is another launch's: keep no saved pointer to it, so a later
+    no-tag ``destroy`` cannot delete that stack."""
+    ui.fail(str(refusal))
+    ui.detail("Nothing was created. Run `kirocrew cloud launch` again.")
+    try:
+        LaunchState.try_clear_tag(tag)
+    except OSError as exc:
+        ui.warn(
+            f"Could not clear the saved pointer to '{tag}' ({exc}): do not run "
+            "`kirocrew cloud destroy` without --tag."
+        )
 
 
 def _name_stack_left_behind(tag: str, profile: str, region: str) -> None:

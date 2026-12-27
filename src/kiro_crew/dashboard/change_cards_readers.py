@@ -808,6 +808,14 @@ def _sync_read_state(
         from kiro_crew.change_card_project_mcp import server_snapshot
 
         return server_snapshot(p)
+    if kind in (
+        catalog.KIND_OWNER_ACTION,
+        catalog.KIND_OWNER_ACTION_GRANT,
+        catalog.KIND_OWNER_ACTION_REVOKE,
+    ):
+        from kiro_crew import change_card_owner_kinds
+
+        return change_card_owner_kinds.snapshot(kind, p)
     if kind == catalog.KIND_MCP_ADD_CUSTOM:
         return {
             "exists": {name: _mcp_exists(name) for name in p["servers"]},
@@ -1707,7 +1715,12 @@ async def build(
     """``(preview, before, context)`` for a validated proposal."""
     before = await read_state(kind, params, [], state=state, app=app)
     context = await read_context(kind, params, before, state=state, app=app)
-    preview = catalog.build_preview(kind, params, before, context)
+    if kind == catalog.KIND_OWNER_ACTION:
+        # Its line reads an app kind's manifest: off the loop, where a read waits out a
+        # Windows sharing violation (``read_bytes_with_retry``).
+        preview = await asyncio.to_thread(catalog.build_preview, kind, params, before, context)
+    else:
+        preview = catalog.build_preview(kind, params, before, context)
     check_preview_text(preview)
     return preview, before, context
 

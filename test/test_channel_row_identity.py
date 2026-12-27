@@ -61,18 +61,6 @@ def _dispatcher_class(module):
     raise AssertionError(f"no _persist_turn owner in {module.__name__}")
 
 
-def _persist(cls, host, key, user_text, reply_text, is_new):
-    """Call ``_persist_turn`` across the two signatures in play.
-
-    WhatsApp's takes no ``agent``, so keywords alone
-    cannot cover both shapes.
-    """
-    try:
-        cls._persist_turn(host, key, user_text, reply_text, is_new, agent="kirocrew-research")
-    except TypeError:
-        cls._persist_turn(host, key, user_text, reply_text, is_new)
-
-
 def _rows_on_disk(log: ConversationLog, key: str) -> list[dict]:
     """The raw JSONL message rows for *key*.
 
@@ -122,7 +110,7 @@ def test_persist_turn_stamps_a_durable_mid_on_both_rows(channel, mod_name, tmp_p
     host = SimpleNamespace(conv_log=log)
     key = f"{channel}:row-identity-test"
 
-    _persist(_dispatcher_class(module), host, key, "hello", "world", True)
+    _dispatcher_class(module)._persist_turn(host, key, "hello", "world", True)
 
     rows = _rows_on_disk(log, key)
     assert [r["role"] for r in rows] == [
@@ -147,8 +135,8 @@ def test_persist_turn_ids_are_unique_across_turns(channel, mod_name, tmp_path) -
     host = SimpleNamespace(conv_log=log)
     key = f"{channel}:row-identity-unique"
 
-    _persist(cls, host, key, "first", "one", True)
-    _persist(cls, host, key, "second", "two", False)
+    cls._persist_turn(host, key, "first", "one", True)
+    cls._persist_turn(host, key, "second", "two", False)
 
     mids = [row_mid(r) for r in _rows_on_disk(log, key)]
     assert len(mids) == 4
@@ -163,7 +151,7 @@ def test_persist_turn_still_writes_an_empty_reply(channel, mod_name, tmp_path) -
     host = SimpleNamespace(conv_log=log)
     key = f"{channel}:row-identity-noreply"
 
-    _persist(_dispatcher_class(module), host, key, "hello", "", False)
+    _dispatcher_class(module)._persist_turn(host, key, "hello", "", False)
 
     rows = _rows_on_disk(log, key)
     assert [r["role"] for r in rows] == ["user"]

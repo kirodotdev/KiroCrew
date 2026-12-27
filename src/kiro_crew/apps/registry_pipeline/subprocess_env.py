@@ -20,7 +20,13 @@ from kiro_crew import platform_compat
 from kiro_crew.agent_sdk.drivers.acp import resolve_ssh_auth_sock
 from kiro_crew.apps.registry_pipeline import _FACADE
 from kiro_crew.mcp_gateway.agent_socket import agent_socket_refusal
-from kiro_crew.sandbox import scrub_env
+from kiro_crew.sandbox import (
+    cgroup_scope_argv,
+    create_subprocess_limited,
+    scrub_env,
+    wrap_argv,
+    wrap_argv_async,
+)
 
 logger = logging.getLogger(_FACADE)
 
@@ -301,6 +307,52 @@ def isolated_git_home():
 
 
 @contextlib.contextmanager
+def isolated_user_config(app_root: str):
+    """Yield env keys that keep a spawn off user-level config and caches a shell can write.
+
+    For a spawn that may write its own app folder *app_root* (``npm install``, a
+    lifecycle script, pip provisioning): a sandboxed shell can write ``~/.npmrc``, the
+    user ``pip.conf``, ``~/.gitconfig``, a user-site ``.pth``, the npm and pip caches
+    and the system temp folder, and that spawn would run what they hold. The real
+    ``HOME`` stays, so what a postinstall saves there (a puppeteer browser) is still
+    there for the backend. Only the config moves, by env: npm's user config, pip's
+    config file and git's global config are empty files, and Python skips the user
+    site; the npm and pip caches are fresh empty folders. All sit in one dot-folder
+    INSIDE *app_root* (removed after the block): this spawn may write there, while
+    every other sandboxed spawn sees the app folder read-only (``sandbox_app_seal``).
+    An existing ``PIP_CONFIG_FILE`` skips only the user ``pip.conf``: pip still reads
+    ``/etc/pip.conf`` and its other global and site files, and npm its global npmrc.
+
+    Native Windows yields no keys: the app seal is a POSIX sandbox layer, so there
+    is no app-folder exemption to protect, and the operator's npm user config (a
+    private registry) keeps working there.
+    """
+    if platform_compat.IS_WINDOWS:
+        yield {}
+        return
+    base = mkdtemp(prefix=".kirocrew-spawn-", dir=app_root)
+    try:
+        fresh = {"PYTHONNOUSERSITE": "1"}
+        for key, leaf in (("npm_config_cache", "npm-cache"), ("PIP_CACHE_DIR", "pip-cache")):
+            fresh[key] = os.path.join(base, leaf)
+            os.mkdir(fresh[key], 0o700)
+        for keys, leaf in (
+            (("NPM_CONFIG_USERCONFIG", "npm_config_userconfig"), "npmrc"),
+            (("PIP_CONFIG_FILE",), "pip.conf"),
+            (("GIT_CONFIG_GLOBAL",), "gitconfig"),
+        ):
+            path = os.path.join(base, leaf)
+            with open(path, "x", encoding="utf-8"):
+                pass
+            fresh.update(dict.fromkeys(keys, path))
+        yield fresh
+    finally:
+        # shortcut: a gateway killed mid-spawn leaves this dot-folder behind in the app
+        # folder; it is empty of secrets and the next update replaces the tree.
+        platform_compat.rmtree_force(base)
+
+
+@contextlib.contextmanager
 def transfer_home(owner_designated: bool):
     """The HOME/XDG overlay for a network TRANSFER, by credential posture.
 
@@ -464,6 +516,69 @@ def anonymous_git_env(**extra: str) -> dict[str, str]:
     env["LC_ALL"] = _GIT_CLONE_LOCALE
     env.update(extra)
     return _with_windows_longpaths(env)
+
+
+async def _system_tls_backend(git_bin: str) -> str:
+    """*git_bin*'s own system ``http.sslBackend``, or ``""`` when it names none.
+
+    The git comes from ``PATH``, so it runs in the strict sandbox with
+    :func:`anonymous_git_env`. ``--system`` names the file, so git reads it although
+    that environment masks it; a named file's includes count only with ``--includes``.
+    Every failure reads as no answer.
+    """
+    try:
+        argv, _cleanup = await wrap_argv_async(
+            [git_bin, "config", "--system", "--includes", "--get", "http.sslBackend"],
+            mode="strict",
+            _prepare=wrap_argv,
+        )
+        proc = await create_subprocess_limited(
+            *cgroup_scope_argv(argv),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+            env=anonymous_git_env(),
+            start_new_session=platform_compat.IS_POSIX,
+            creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
+        )
+    except (OSError, RuntimeError):
+        return ""
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=10)
+    except asyncio.TimeoutError:
+        await platform_compat.kill_and_reap(proc)
+        return ""
+    except asyncio.CancelledError:
+        await platform_compat.kill_and_reap(proc)
+        raise
+    return out.decode(errors="replace").strip() if proc.returncode == 0 else ""
+
+
+async def _index_tls_config(git_bin: str, git_url: str) -> list[tuple[str, str]]:
+    """The TLS config an index or ``gh`` sign-in transfer of *git_url* by *git_bin* gets.
+
+    Git for Windows keeps ``http.sslBackend=schannel`` in the system gitconfig the
+    transfer masks. Without it schannel checks certificate revocation strictly, and
+    behind a TLS-inspecting CA whose revocation status cannot be checked the fetch
+    fails with ``CRYPT_E_NO_REVOCATION_CHECK``. It is put back only for a git whose
+    own system config says ``schannel``: a git built with OpenSSL alone refuses the
+    value. The key picks a TLS library and names no program or credential.
+
+    With that backend set, git stops handing schannel a CA bundle, so an operator's
+    ``GIT_SSL_CAINFO`` also needs ``http.schannelUseSSLCAInfo`` to stay the trust root.
+    Schannel does not read a CA directory, so with ``GIT_SSL_CAPATH`` nothing is put back.
+    ``SSL_CERT_FILE`` and ``SSL_CERT_DIR`` do not count: the curl of Git for Windows has
+    a CA file of its own and does not read them with OpenSSL either.
+    """
+    if not (platform_compat.IS_WINDOWS and git_bin and _uses_http_proxy(git_url)):
+        return []
+    if os.environ.get("GIT_SSL_CAPATH"):
+        return []
+    if await _system_tls_backend(git_bin) != "schannel":
+        return []
+    pairs = [("http.sslBackend", "schannel")]
+    if os.environ.get("GIT_SSL_CAINFO"):
+        pairs.append(("http.schannelUseSSLCAInfo", "true"))
+    return pairs
 
 
 def _with_windows_longpaths(env: dict[str, str]) -> dict[str, str]:

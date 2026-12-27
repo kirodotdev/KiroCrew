@@ -16,14 +16,16 @@ from __future__ import annotations
 import asyncio
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
+from kiro_crew.context_assembly import inclusion
 from kiro_crew.execution_context import ExecutionContext, read_session_execution
 from kiro_crew.sandbox import SandboxCeilingUnsealable, SandboxUnavailableError
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.task_models import Project, Task, TaskStatus
 from kiro_crew.task_planner import (
     PlanSandboxRefused,
+    approval_flag,
     auto_name,
     decompose,
     dep_indices,
@@ -95,6 +97,8 @@ async def plan(
     session_key: str = "",
     execution_context: ExecutionContext | None = None,
     start_priority: StartPriority = StartPriority.BACKGROUND,
+    include_memory: bool = True,
+    before_start: Callable[[str], Awaitable[None]] | None = None,
 ) -> Project:
     execution = await capture_admission_execution(
         self._ctx,
@@ -103,6 +107,10 @@ async def plan(
         capture_fn=self._capture_execution,
     )
     self._require_workflow_ready()
+    # The planning turn gets the run's memory scope, like its steps. Named only when it
+    # is not the default, as in ``decompose_recording_refusal``.
+    groups, _shadow = inclusion.run_scope(include_memory, False)
+    scope: dict[str, Any] = {} if groups is None else {"context_groups": groups}
     if source == "file":
         p = Path(spec_path)
         if not await asyncio.to_thread(p.exists):
@@ -164,11 +172,13 @@ async def plan(
             status="planned",
             task_id=task_id,
             work_dir=str(task_dir),
-            name=workflow_name or auto_name(spec_content or original_input, spec_path),
+            name=workflow_name
+            or await asyncio.to_thread(auto_name, spec_content or original_input, spec_path),
             workflow_id=workflow_id,
             workflow_slug=workflow_slug,
             workflow_revision=workflow_revision,
             agent=agent,
+            include_memory=include_memory,
             execution_context=execution,
             origin_project=origin_project,
         )
@@ -184,7 +194,9 @@ async def plan(
                 source=source,
                 spec_name=Path(spec_path).name if spec_path else "",
             )
-            run.name = workflow_name or auto_name(spec_content, spec_path, run.tasks[0].title)
+            run.name = workflow_name or await asyncio.to_thread(
+                auto_name, spec_content, spec_path, run.tasks[0].title
+            )
         else:
             try:
                 run.tasks = await asyncio.wait_for(
@@ -194,6 +206,7 @@ async def plan(
                         task_id,
                         start_priority=start_priority,
                         agent=run.agent,
+                        **scope,
                     ),
                     timeout=180,
                 )
@@ -225,7 +238,9 @@ async def plan(
         raise
     committed = False
     try:
-        await self._workflow_begin(run, source=workflow_source)
+        # *before_start* comes before the run or the project is kept anywhere: when it
+        # raises, the cleanup below has nothing on disk to take back.
+        await self._workflow_begin(run, source=workflow_source, before_start=before_start)
         await self._workflow_set_plan(
             run,
             pause=True,
@@ -283,8 +298,11 @@ async def start_workflow_definition(
     author: str = "",
     session_key: str = "",
     execution_context: ExecutionContext | None = None,
+    before_start: Callable[[str], Awaitable[None]] | None = None,
 ) -> dict[str, str | bool]:
-    """Execute one saved task-plan revision through the existing TaskRunner."""
+    """Execute one saved task-plan revision through the existing TaskRunner.
+
+    *before_start* is ``WorkflowService.start``'s."""
     del author  # reserved for a future TaskRunner attribution surface
     run = await self.plan(
         str(definition.get("source", "")),
@@ -296,10 +314,11 @@ async def start_workflow_definition(
         workflow_source=str(definition.get("source", "")),
         session_key=session_key,
         execution_context=execution_context,
+        before_start=before_start,
     )
     run.original_input = input_text
-    await self._apersist_runs()
     try:
+        await self._apersist_runs()
         await self.execute_plan(run.task_id)
     except ValueError as exc:
         # Planning owns a durable TaskRunner project and shared workflow run
@@ -310,6 +329,10 @@ async def start_workflow_definition(
         if self._admission_closed():
             return {"error": str(exc), "admission_closed": True}
         return {"error": str(exc)}
+    except Exception:
+        # Not started either, as on a full disk.
+        await self.delete_run(run.task_id)
+        raise
     return {"task_id": run.task_id, "run_id": run.workflow_run_id}
 
 
@@ -370,13 +393,13 @@ async def update_task(self: TaskRunner, task_id: str, index: int, updates: dict)
             raise ValueError("depends_on must be a list")
         changes["depends_on"] = dep_indices(deps, index)
     if "requires_approval" in updates:
-        changes["requires_approval"] = bool(updates["requires_approval"])
+        changes["requires_approval"] = approval_flag(updates["requires_approval"])
     if "force_approval" in updates:
         # force_approval is intentionally mutable — the user who sets it is the same user
         # who can remove it. There's no cross-principal security boundary; it's a personal
         # workflow gate, not an access control mechanism. The gate re-triggers on resume
         # regardless, so removing it is an explicit user decision.
-        changes["force_approval"] = bool(updates["force_approval"])
+        changes["force_approval"] = approval_flag(updates["force_approval"])
     previous_source = plan_to_yaml(run.tasks)
     # Apply atomically
     for key, value in changes.items():

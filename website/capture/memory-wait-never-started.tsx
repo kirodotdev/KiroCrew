@@ -13,6 +13,9 @@
  * `?scene=chip` shows a wave waiting under macOS pressure with a 30-minute
  * bound; `?scene=ended` shows a wave where two members ran out the low-memory
  * wait and one the pressure hold, on the card and in the panel.
+ * `?wave=lane-share` (optionally `&gate=main`, `&shared=N`, `&bound=none|0`)
+ * swaps in the per-lane share hold's fixtures instead
+ * (`capture-lane-share-wait.mjs`).
  *
  * Theme comes from the query string: ?theme=dark|light
  */
@@ -48,15 +51,35 @@ globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
 
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 
-// The gate's two terminals, verbatim (`subagent_wait_reasons.py`).
+// The gate's terminals, verbatim (`subagent_wait_reasons.py`).
 const LOW_MEMORY = 'never started: waiting for memory (not enough memory freed up in time); retry once memory frees up'
 const PRESSURE = 'never started: waiting for memory (macOS memory pressure did not ease in time); retry once it eases or a running agent finishes'
+const LANE_SHARE = 'never started: waiting for its turn (subagents in another lane kept waiting to start and this lane already ran its share); retry once a running agent finishes'
 
-const ended: Array<[string, string]> = [['a1b2c3d4', LOW_MEMORY], ['e5f6a7b8', LOW_MEMORY], ['c9d0e1f2', PRESSURE]]
+// `?wave=lane-share`: a start the per-lane memory share held beside one the
+// floor held. With `&gate=main` it is fed what the gate sent before it named
+// the share: a label with no cause, the low-memory terminal for both.
+const laneShare = params.get('wave') === 'lane-share'
+const before = params.get('gate') === 'main'
+// `&shared=N`: how many members the share held (the rest of the wave, one, the floor).
+const shared = Math.max(1, Number(params.get('shared')) || 1)
+const ended: Array<[string, string]> = laneShare
+  ? [
+    ...['a1b2c3d4', 'c9d0e1f2', 'b7c8d9e0'].slice(0, shared).map((id): [string, string] => [id, before ? LOW_MEMORY : LANE_SHARE]),
+    ['e5f6a7b8', LOW_MEMORY],
+  ]
+  : [['a1b2c3d4', LOW_MEMORY], ['e5f6a7b8', LOW_MEMORY], ['c9d0e1f2', PRESSURE]]
+const queuedFrame = laneShare
+  ? { reason: 'low_memory', ...(before ? {} : { cause: 'lane_share' }) }
+  : { reason: 'memory_pressure' }
+// `&bound=none` drops the frame's max wait (an older gateway), `&bound=0` is no
+// time limit; otherwise the default 30-minute bound.
+const bound = params.get('bound')
+const maxWait = bound === 'none' ? {} : { max_wait_secs: bound === '0' ? 0 : 1800 }
 
 store.dispatch(switchSlot({ key: SLOT }))
 if (scene === 'chip') {
-  store.dispatch(sseSubagentQueued({ slot: SLOT, queued: 2, reason: 'memory_pressure', max_wait_secs: 1800 }))
+  store.dispatch(sseSubagentQueued({ slot: SLOT, queued: 2, ...maxWait, ...queuedFrame }))
 } else {
   for (const [id, error] of ended) {
     store.dispatch(sseSubagentSpawn({ slot: SLOT, id, task: 'Summarize the release notes', agent: 'kirocrew' }))

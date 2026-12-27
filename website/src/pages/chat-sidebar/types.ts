@@ -9,6 +9,8 @@ export interface Slot {
   running: boolean
   /** Shared Crew: the running turn still waits in fair admission and has not started. */
   admission_queued?: boolean
+  /** The waiting turn's work id, which Start now names. */
+  admission_work_id?: string
   /**
    * The session that OPENED this one through `session_create`, or null when nobody
    * did. Comes straight off the slots broadcast (`_attach_slot_parents`).
@@ -215,6 +217,7 @@ export interface HistoryItem {
   agent?: string  // persisted in JSONL metadata (set on session create + agent switch)
   memory_mode?: 'persistent' | 'incognito' | 'temporary'
   folder_id?: string  // folder the session was filed in; used to group search results
+  attribution?: SessionAttribution | null  // who started it, on a Shared Crew
 }
 
 export interface AgentInfo {

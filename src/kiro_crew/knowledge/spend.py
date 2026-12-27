@@ -68,9 +68,29 @@ def source_spend(store: Any, sources: list[dict]) -> dict[str, dict[str, int]]:
     and zero remaining calls, which is truthful: nothing is queued for it. Its
     ``chunks_embedded`` still counts, since that is what its ingestion produced.
     """
+    out, outstanding = source_progress(store, sources)
+    for sid, (paths, headroom) in outstanding.items():
+        out[sid]["estimated_llm_calls_remaining"] = estimate_scan_cost(
+            paths, max_files=headroom)["llm_calls"]
+    return out
+
+
+def source_progress(
+    store: Any, sources: list[dict],
+) -> tuple[dict[str, dict[str, int]], dict[str, tuple[list[tuple[str, float]], int]]]:
+    """:func:`source_spend` without its per-file ``stat``: database reads only.
+
+    Returns the counters with ``estimated_llm_calls_remaining`` still 0, and, per
+    source that owes work, the outstanding ``(path, mtime)`` rows plus the file
+    headroom left under its cap -- the two arguments :func:`estimate_scan_cost`
+    takes. The stat touches the source's folder, which can sit on a mount that
+    never answers, so a request handler runs that part on the bounded path-probe
+    pool instead of the shared default executor.
+    """
     out: dict[str, dict[str, int]] = {s["id"]: _empty() for s in sources if s.get("id")}
+    owed: dict[str, tuple[list[tuple[str, float]], int]] = {}
     if not out:
-        return out
+        return out, owed
     ids = list(out)
     ph = ",".join("?" * len(ids))
 
@@ -130,6 +150,5 @@ def source_spend(store: Any, sources: list[dict]) -> dict[str, dict[str, int]]:
         # order the sweep takes them in, same per-file cap, same one-call-per-chunk
         # plus one-summary-per-file arithmetic. Like that preview it is an order-of-
         # magnitude figure, never a bound the sweep enforces.
-        entry["estimated_llm_calls_remaining"] = estimate_scan_cost(
-            paths, max_files=headroom)["llm_calls"]
-    return out
+        owed[sid] = (paths, headroom)
+    return out, owed

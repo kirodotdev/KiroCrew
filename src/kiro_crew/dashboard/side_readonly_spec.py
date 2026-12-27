@@ -461,16 +461,18 @@ def _grant_entry(value: Any, key: str) -> dict[str, Any]:
 def credential_denied_paths() -> tuple[str, ...]:
     """kiro-cli ``deniedPaths`` globs for the host's credential paths.
 
-    The targets are :func:`~kiro_crew.security.sandbox_credential_targets`, the
-    same set the claude side session denies (``client_claude_session``), each as
-    itself and as everything under it. Blocking (resolves the roots).
+    The targets are :func:`~kiro_crew.security.credential_rule_targets`: the mask's set and
+    each profile-folder store under a moved folder, as the environment names it, and each one
+    where its folder resolves to, from one root lookup; the same set the claude side session
+    denies (``client_claude_session``), each as itself and as everything under it. Blocking
+    (resolves the roots).
     """
-    from kiro_crew.security import sandbox_credential_targets
+    from kiro_crew.security import credential_rule_targets
 
     paths: list[str] = []
-    for target in sandbox_credential_targets():
+    for target in credential_rule_targets():
         paths.extend((target, f"{target.rstrip('/')}/**"))
-    return tuple(paths)
+    return tuple(dict.fromkeys(paths))
 
 
 def derive_readonly_spec(

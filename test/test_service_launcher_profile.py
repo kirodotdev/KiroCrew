@@ -194,6 +194,26 @@ class TestLauncherExecPathIsSafeToAttach:
         assert "glob syntax" in problem
 
     @posix_only
+    def test_rejects_a_path_that_is_not_utf8(self, durable_dir):
+        """A raw 0xff byte decodes to a surrogate, which the UTF-8 profile cannot hold."""
+        from kiro_crew.service import apparmor as aa
+
+        folder = os.path.join(os.fsencode(str(durable_dir)), b"bad\xff")
+        try:
+            os.mkdir(folder)
+        except (OSError, UnicodeError):
+            pytest.skip("this filesystem refuses a name that is not UTF-8")
+        app = os.path.join(folder, b"kirocrew.AppImage")
+        with open(app, "wb") as fh:
+            fh.write(b"#!/bin/sh\n")
+        os.chmod(app, 0o755)
+
+        resolved, problem = aa.validate_exec_path(os.fsdecode(app))
+
+        assert resolved is None
+        assert "not valid UTF-8" in problem
+
+    @posix_only
     def test_accepts_a_durable_path_with_a_space(self, durable_dir):
         """A space is fine — the rendered attachment is quoted."""
         from kiro_crew.service import apparmor as aa
@@ -1059,6 +1079,8 @@ class TestAppArmorConflictingAttachment:
             '"/opt/KiroCrew.AppImage" flags=(attach_disconnected) {}',
             "profile local /opt/KiroCrew.AppImage {}",
             "profile local\n/opt/KiroCrew.AppImage",
+            "/opt/KiroCrew.AppImage flags=(unconfined) {}",
+            'profile own # mine\n"/opt/KiroCrew.AppImage" flags = (unconfined) # why\n{\n}\n',
         ],
     )
     def test_each_attachment_spelling_is_found(self, body: str, monkeypatch, tmp_path):
@@ -1069,7 +1091,8 @@ class TestAppArmorConflictingAttachment:
 
     def test_a_profile_for_another_path_is_not_a_conflict(self, monkeypatch, tmp_path):
         aa = self._dir(monkeypatch, tmp_path)
-        (tmp_path / "other").write_text('"/opt/SomethingElse.AppImage" {}')
+        body = '"/opt/Else" {\n  /opt/KiroCrew.AppImage ix,\n}\n# /opt/KiroCrew.AppImage {}\n'
+        (tmp_path / "other").write_text(body)
         assert aa.conflicting_attachment(_APPIMAGE) is None
 
     def test_a_subdirectory_is_skipped(self, monkeypatch, tmp_path):
@@ -1079,19 +1102,20 @@ class TestAppArmorConflictingAttachment:
         (tmp_path / "abstractions").mkdir()
         assert aa.conflicting_attachment(_APPIMAGE) is None
 
-    def test_an_unreadable_file_is_skipped_not_fatal(self, monkeypatch, tmp_path):
+    @pytest.mark.parametrize("step", ["is_file", "read_text"])
+    def test_an_unreadable_file_is_skipped_not_fatal(self, step, monkeypatch, tmp_path):
         aa = self._dir(monkeypatch, tmp_path)
         (tmp_path / "unreadable").write_text("x")
         good = tmp_path / "zz-real"
         good.write_text('"/opt/KiroCrew.AppImage" {}')
-        real_read = Path.read_text
+        real_step = getattr(Path, step)
 
-        def _read(self, *a, **kw):
+        def _refused(self, *a, **kw):
             if self.name == "unreadable":
-                raise OSError("EACCES")
-            return real_read(self, *a, **kw)
+                raise PermissionError("EACCES")
+            return real_step(self, *a, **kw)
 
-        monkeypatch.setattr(Path, "read_text", _read)
+        monkeypatch.setattr(Path, step, _refused)
         assert aa.conflicting_attachment(_APPIMAGE) == str(good)
 
     def test_a_missing_directory_is_not_an_error(self, monkeypatch, tmp_path):

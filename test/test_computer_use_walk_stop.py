@@ -74,21 +74,24 @@ class TestTheNoteNamesTheCut:
             f"[tree truncated at {MAX_TREE_NODES_LIMIT} nodes: the max_tree_nodes budget is full]"
         )
 
-    def test_a_tree_cut_to_the_response_size_suggests_no_larger_budget(self):
-        """The rows already stop short of the walk, so more nodes would show nothing."""
+    def test_a_tree_cut_to_the_response_size_says_what_a_larger_budget_does(self):
+        """A larger walk does not lengthen the reply, but it can reach what is shown first."""
         snap = _snap(30, walk_stop=walk_stop.NODES)
         assert walk_stop.truncated_note(snap, response_cut=True) == (
-            "[tree truncated at 30 nodes: the max_tree_nodes budget is full]"
+            "[tree truncated at 30 nodes: the max_tree_nodes budget is full. A larger "
+            f"max_tree_nodes, up to {MAX_TREE_NODES_LIMIT}, does not make the reply longer, but "
+            "it can reach the focus or content that is not here, which is then shown first]"
         )
 
-    def test_the_rendered_tree_drops_the_remedy_when_the_response_cut_it(self):
+    def test_a_rendered_tree_cut_by_both_says_so(self):
         elements = tuple(
             ElementRec(index=i, role="AXStaticText", title="x" * 450) for i in range(400)
         )
         snap = dataclasses.replace(_snap(0, walk_stop=walk_stop.NODES), elements=elements)
         text = render.render_tree(snap, text_limit=_TEXT_LIMIT)
         assert text.shown is not None, "the fixture no longer overflows the response size"
-        assert _notes(text) == ["[tree truncated at 400 nodes: the max_tree_nodes budget is full]"]
+        assert _notes(text) == [walk_stop.truncated_note(snap, response_cut=True)]
+        assert "does not make the reply longer" in text
 
     def test_a_time_cut_names_the_limit_and_the_unread_branches_and_no_budget(self):
         text = render.render_tree(

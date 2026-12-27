@@ -33,6 +33,7 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
+from kiro_crew.agent_sdk.tool_input import stated_reason
 from kiro_crew.dashboard import answering_mode, session_approvals
 from kiro_crew.dashboard.deny_override import (
     DENY_OVERRIDE_KEY_SHOWN_AS,
@@ -126,7 +127,7 @@ def spawned_child_chat_yolo(root_session_key: str | None, info: Any, *, state: A
         return False
 
 
-def _offered_key(tier: str, reason: str) -> str | None:
+def offered_key(tier: str, reason: str) -> str | None:
     """The unlocked deny rule's key a card may offer, else ``None``. Blocking."""
     key = unlocked_deny_key(tier, reason)
     if key is None or not deny_override_enabled():
@@ -171,7 +172,7 @@ async def spawned_child_override(
     state, slot = answering_mode.owners_chat(root_session_key, state)
     if slot is None:
         return frozenset()
-    key = await asyncio.to_thread(_offered_key, tier, reason)
+    key = await asyncio.to_thread(offered_key, tier, reason)
     if key is None:
         return frozenset()
     stop = await asyncio.to_thread(deny_scope.rule_stop, key)
@@ -330,16 +331,17 @@ async def _ask_owner(
         "kiro_crew.dashboard.chat_runner"
     )._deny_override_card_meta
 
+    event = ask.shown
     card: dict[str, str] = {}
     _deny_override_card_meta(
         card,
         DenyOverrideOffer(key=key, reason=reason or "blocked", detail=deny_key_description(key)),
         await soft_confirm.card_mark(
-            ask.event, session_approvals.cloud_services(slot) if mode else frozenset()
+            event, session_approvals.cloud_services(slot) if mode else frozenset()
         ),
     )
     # Every display field is redacted where the coordinator records the card.
-    command = extract_bash_command(getattr(ask.event, "tool_input", "") or "") or ""
+    command = extract_bash_command(getattr(event, "tool_input", "") or "") or ""
     if command:
         card["deny_override_command"] = command
     if mode and deny_scope.held_for_a_person(key):
@@ -370,9 +372,9 @@ async def _ask_owner(
             approved = await state.request_approval(
                 approval_id,
                 "subagent",
-                getattr(ask.event, "title", "") or "",
-                tool_input=getattr(ask.event, "tool_input", "") or "",
-                tool_purpose=getattr(ask.event, "tool_purpose", "") or "",
+                getattr(event, "title", "") or "",
+                tool_input=getattr(event, "tool_input", "") or "",
+                tool_purpose=stated_reason(event),
                 slot=slot.key,
                 # Told an expiry's cause; a stop's cancellation reaches the run.
                 on_host_decision=expired.append,
