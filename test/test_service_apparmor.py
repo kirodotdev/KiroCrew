@@ -8,6 +8,7 @@ the unit start.
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,6 +24,8 @@ from service_helpers import (  # noqa: F401 -- fixtures are found by name
     _restart_settle_without_waiting,
     durable_dir_fixture,
 )
+
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 class TestAppArmorGate:
@@ -1369,3 +1372,209 @@ class TestAttachmentCovers:
 
         assert not aa.attachment_covers("/a/{b,c}/kirocrew", "/a/b/kirocrew")
         assert not aa.attachment_covers("/a/[bc]/kirocrew", "/a/b/kirocrew")
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="the service profile is Linux-only, and validate_exec_path refuses Windows paths",
+)
+class TestInstallWithoutSudo:
+    """What ``service install`` says when sudo refuses and the host needs the profile."""
+
+    @pytest.fixture
+    def host(self, monkeypatch, durable_dir):
+        """A restricted host with no profile; returns the module and the launcher."""
+        from kiro_crew.service import apparmor as aa
+        from kiro_crew.service import linux as svc_linux
+
+        launcher = durable_dir / "my venv" / "bin" / "kirocrew"
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text("#!/bin/sh\n", encoding="utf-8")
+        launcher.chmod(0o755)
+        monkeypatch.setenv("USER", "tester")
+        monkeypatch.setenv("KIROCREW_SERVICE_BIN", str(launcher))
+        uid = launcher.stat().st_uid
+        monkeypatch.setattr(svc_linux, "_current_uid", lambda _user: uid)
+        # The host running the suite may have no sudo binary.
+        monkeypatch.setattr(svc_linux, "_require_privilege", lambda: None)
+        monkeypatch.setattr(aa, "should_install", lambda: (True, "restricted"))
+        monkeypatch.setattr(aa, "userns_restricted", lambda: True)
+        monkeypatch.setattr(aa, "apparmor_is_active", lambda: True)
+        monkeypatch.setattr(aa, "parser_path", lambda: "/usr/sbin/apparmor_parser")
+        monkeypatch.setattr(aa, "parser_version", lambda _p: (4, 0))
+        monkeypatch.setattr(aa, "detect_abi", lambda: "4.0")
+        monkeypatch.setattr(aa, "validate", lambda _p, _t: (True, ""))
+        monkeypatch.setattr(aa, "_resolve_trusted", lambda _name: "/bin/sh")
+        etc = durable_dir / "etc apparmor"
+        etc.mkdir()
+        monkeypatch.setattr(aa, "PROFILE_PATH", etc / "kirocrew-userns")
+        monkeypatch.setattr(aa, "LAUNCHER_PROFILE_PATH", etc / "kirocrew-launcher")
+        return aa, launcher
+
+    @staticmethod
+    def _paste(msg: str, cwd: Path) -> int:
+        """Run the printed administrator command in a real shell, without real privilege.
+
+        PATH holds no tool: the command must name every program it runs in full.
+        """
+        command = msg[msg.index("sudo /bin/sh -c") : msg.index("\n\n   If it fails")]
+        assert "<<" not in command  # fish has no heredoc
+        return subprocess.run(
+            ["/bin/sh", "-c", 'sudo() { "$@"; }\n' + command],
+            timeout=FALLBACK_TIMEOUT_SECS,
+            cwd=cwd,
+            env={"PATH": str(cwd / "no-tools")},
+        ).returncode
+
+    @staticmethod
+    def _parser(monkeypatch, aa, root: Path, rc: int) -> Path:
+        """Stand in for apparmor_parser, exiting *rc*; returns the file it logs its argv to."""
+        parser = root / "my parser"
+        log = root / "loaded"
+        parser.write_text(f'#!/bin/sh\necho "$@" > "{log}"\nexit {rc}\n', encoding="utf-8")
+        parser.chmod(0o755)
+        monkeypatch.setattr(aa, "parser_path", lambda: str(parser))
+        return log
+
+    @staticmethod
+    def _message() -> str:
+        from kiro_crew.service import linux as svc_linux
+
+        refused = MagicMock(returncode=1, stdout="", stderr="sudo: 3 incorrect password attempts")
+        with (
+            patch("kiro_crew.service.linux.subprocess.run", return_value=refused),
+            pytest.raises(svc_linux.ServiceInstallError) as exc_info,
+        ):
+            svc_linux.install()
+        return str(exc_info.value)
+
+    def test_it_names_the_missing_profile_and_the_administrator_command(self, host):
+        aa, launcher = host
+        msg = self._message()
+
+        flat = " ".join(msg.split())
+        assert "The AppArmor profile was not installed" in flat
+        assert "Agents cannot run on this machine without it, under tmux or screen too" in flat
+        assert "An administrator must run this one command" in flat
+        assert "Without sudo rights, keep" not in flat
+        assert f'profile {aa.PROFILE_NAME} "{launcher.resolve()}" flags=(unconfined) {{' in msg
+        # Root must never run a file this account can edit.
+        command = msg[msg.index("sudo /bin/sh -c") : msg.index("# Managed by Kiro Crew")]
+        assert str(launcher) not in command
+
+    @pytest.mark.parametrize("parser_rc", [0, 1])
+    def test_the_printed_command_writes_and_loads_the_profile(
+        self, host, tmp_path, monkeypatch, parser_rc
+    ):
+        aa, launcher = host
+        log = self._parser(monkeypatch, aa, root=tmp_path, rc=parser_rc)
+        msg = self._message()
+
+        assert self._paste(msg, tmp_path) == parser_rc
+
+        assert aa.installed_attachment(aa.PROFILE_PATH, aa.PROFILE_NAME) == str(launcher.resolve())
+        assert aa.PROFILE_PATH.stat().st_mode & 0o777 == 0o644
+        assert log.read_text(encoding="utf-8") == f"-r -W {aa.PROFILE_PATH}\n"
+        # A service may hold the gateway's lock, so no start command is given.
+        assert "restart the gateway" in msg and "' gateway" not in msg
+        # The installed unit may start another launcher, or override the attachment.
+        assert f"The profile covers {launcher}. If the service's unit starts another" in msg
+        assert "has an AppArmorProfile= line" in msg
+        # The file alone does not prove a load, so the next run gives the load step only.
+        again = self._message()
+        assert "only root can see whether it is" in again
+        assert f"\nsudo '{tmp_path / 'my parser'}' -r -W '{aa.PROFILE_PATH}'\n" in again
+        assert "sudo /bin/sh -c" not in again
+        assert "restart the gateway" in again and "' gateway" not in again
+
+    def test_a_command_pasted_after_another_install_leaves_its_profile_alone(
+        self, host, tmp_path, monkeypatch
+    ):
+        aa, _launcher = host
+        log = self._parser(monkeypatch, aa, root=tmp_path, rc=0)
+        msg = self._message()
+        other = aa.render_profile("4.0", "/opt/other/kirocrew")
+        aa.PROFILE_PATH.write_text(other, encoding="utf-8")
+
+        assert self._paste(msg, tmp_path) != 0
+
+        assert aa.PROFILE_PATH.read_text(encoding="utf-8") == other
+        assert not log.exists()
+
+    def test_a_profile_that_serves_another_launcher_is_never_overwritten(self, host):
+        aa, _launcher = host
+        aa.PROFILE_PATH.write_text(aa.render_profile("4.0", "/opt/other/kirocrew"), "utf-8")
+        msg = self._message()
+
+        assert f"{aa.PROFILE_PATH} already serves /opt/other/kirocrew" in msg
+        assert "sudo /bin/sh -c" not in msg
+
+    @pytest.mark.skipif(not os.path.exists("/dev/full"), reason="needs /dev/full")
+    def test_a_write_that_fails_leaves_no_file_to_block_the_next_run(
+        self, host, tmp_path, monkeypatch
+    ):
+        aa, _launcher = host
+        log = self._parser(monkeypatch, aa, root=tmp_path, rc=0)
+        msg = self._message()
+        aa.PROFILE_PATH.symlink_to("/dev/full")  # opens, then every write fails: a full disk
+
+        assert self._paste(msg, tmp_path) != 0
+
+        assert not os.path.lexists(aa.PROFILE_PATH)
+        assert not log.exists()
+
+    @pytest.mark.parametrize("which", ["PROFILE", "LAUNCHER_PROFILE"])
+    def test_a_covering_profile_is_only_loaded_while_the_launcher_is_safe(
+        self, host, monkeypatch, which
+    ):
+        aa, launcher = host
+        path, name = getattr(aa, f"{which}_PATH"), getattr(aa, f"{which}_NAME")
+        path.write_text(f'profile {name} "{launcher.resolve()}" {{\n}}\n', encoding="utf-8")
+        msg = self._message()
+        assert f"\nsudo /usr/sbin/apparmor_parser -r -W '{path}'\n" in msg
+        assert "sudo /bin/sh -c" not in msg
+
+        monkeypatch.setattr(aa, "_substitutable_by_others", lambda *_a, **_k: "OTHERS CAN WRITE")
+        msg = self._message()
+        assert "OTHERS CAN WRITE" in msg
+        assert "\nsudo " not in msg
+
+    def test_an_unreadable_lsm_list_is_left_to_the_administrator(self, host, monkeypatch):
+        aa, _launcher = host
+        assert str(aa._LSM_PATH) not in self._message()
+        monkeypatch.setattr(aa, "apparmor_is_active", lambda: False)
+        monkeypatch.setattr(aa, "should_install", lambda: (False, "not an active LSM"))
+        msg = self._message()
+        assert "\nsudo /bin/sh -c" in msg
+        assert f"cannot see AppArmor in {aa._LSM_PATH}" in msg
+
+    @pytest.mark.parametrize("case", ["loop", "mode", "parser", "compile", "shell", "uid"])
+    def test_a_profile_that_cannot_be_prepared_gives_the_reason_and_no_command(
+        self, host, monkeypatch, case
+    ):
+        aa, launcher = host
+        if case == "loop":
+            launcher.unlink()
+            launcher.symlink_to(launcher)
+            reason = "could not be resolved"
+        elif case == "mode":
+            launcher.chmod(0o644)
+            reason = "is not executable by this account"
+        elif case == "parser":
+            monkeypatch.setattr(aa, "should_install", lambda: (False, "older than 4.x"))
+            monkeypatch.setattr(aa, "parser_version", lambda _p: (3, 0))
+            reason = "apparmor_parser 4.x or newer was not found"
+        elif case == "compile":
+            monkeypatch.setattr(aa, "validate", lambda _p, _t: (False, "syntax error"))
+            reason = "did not compile: syntax error"
+        elif case == "shell":
+            monkeypatch.setattr(aa, "_resolve_trusted", lambda _name: None)
+            reason = "a trusted sh"
+        else:
+            monkeypatch.setattr("kiro_crew.service.linux._current_uid", lambda _user: None)
+            reason = "this account's uid could not be found"
+        msg = self._message()
+
+        assert reason in msg
+        assert "under tmux or screen too" in msg
+        assert "\nsudo " not in msg

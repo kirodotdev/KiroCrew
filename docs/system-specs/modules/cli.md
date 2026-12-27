@@ -3770,7 +3770,22 @@ pins the contract.
     with a clear `ServiceInstallError` rather than an uncaught
     `FileNotFoundError`. A unit write that `sudo install` refuses ends with
     the no-service fallback: keep `kirocrew gateway` running under tmux or
-    screen, or ask an administrator for sudo access. `cli.sh`'s Next steps
+    screen, or ask an administrator for sudo access. On a host that needs the
+    AppArmor profile, it instead says that agents cannot run without the profile,
+    under tmux too, and prints one command for an administrator that writes and
+    loads it (`apparmor.without_sudo_advice`). That command runs system tools only,
+    never the user's `kirocrew` as root, and never replaces a file already there.
+    A write that fails removes the file it began, so a later run can try again.
+    When a profile file covers the launcher (this one, or that of `sandbox
+    install-profile`), only root can see whether it is
+    loaded, so the command only loads it. A launcher that fails the attachment
+    checks or is not executable, a missing or too old `apparmor_parser`, or a profile
+    already there for another launcher, gets the reason instead of either command. An
+    LSM list the account cannot read is left to the administrator to check. After a
+    command, the text names the launcher the profile covers, says that a unit that
+    starts another install or has an `AppArmorProfile=` line must be corrected first,
+    and says to restart the gateway, with no start command: a service may already hold
+    the gateway lock. `cli.sh`'s Next steps
     mark the `service install` line `asks for sudo on Linux` for the same reason
     (run without `sudo` in front: a root `HOME` would write the installer's venv
     path into the unit again).

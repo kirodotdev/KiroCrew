@@ -1196,6 +1196,11 @@ profile cannot be written, loaded, or verified, you get a warning and the
 install continues. `kirocrew service uninstall` unloads and removes it, so a
 host is left as it was found rather than carrying an orphaned userns permission.
 
+**Without sudo rights**, run `kirocrew service install` anyway: when sudo refuses,
+it prints one command that installs this profile, for an administrator to run.
+After that, restart the gateway. Where no service runs it, keep `kirocrew gateway`
+running under tmux or screen.
+
 The one-line installer (`cli.sh`) reads the same sysctl. When it is `1` and
 `/etc/apparmor.d/kirocrew-userns` is not there, the installer says, before its
 next steps, that agents cannot run until this command installs the profile.

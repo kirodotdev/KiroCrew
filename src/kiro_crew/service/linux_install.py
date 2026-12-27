@@ -513,12 +513,22 @@ def install(*, headless: bool = False) -> apparmor.ProfileOutcome:
             raise ServiceInstallError("Cancelled: nothing was installed or changed.") from None
         raise
     if write_res.returncode != 0:
+        # tmux keeps a gateway alive, but gives it no userns profile. The sysctl alone
+        # decides: AppArmor sets it, and needs_profile is also false without a parser.
+        advice = (
+            apparmor.without_sudo_advice(service_attach_path(bin_path), _current_uid(user))
+            if apparmor.userns_restricted()
+            else None
+        )
         raise ServiceInstallError(
             "Failed to write the unit file. The sudo step is required because "
             f"{UNIT_PATH} is owned by root.\n"
             f"   sudo install said: {(write_res.stderr or write_res.stdout).strip()}\n"
-            "   Without sudo rights, keep `kirocrew gateway` running under tmux or\n"
-            "   screen instead, or ask an administrator for sudo access."
+            + (
+                advice
+                or "   Without sudo rights, keep `kirocrew gateway` running under tmux or\n"
+                "   screen instead, or ask an administrator for sudo access."
+            )
         )
 
     # Seed the operator-editable overrides file (create-if-absent), so a later

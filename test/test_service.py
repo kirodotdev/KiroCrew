@@ -486,8 +486,11 @@ class TestLinuxUnitRendering:
         install MUST raise with a clear message rather than continuing on
         and silently leaving the system half-configured, and name what a user
         without sudo can run instead."""
+        from kiro_crew.service import apparmor
         from kiro_crew.service import linux as svc_linux
 
+        # A host that restricts user namespaces gets the AppArmor advice instead.
+        monkeypatch.setattr(apparmor, "userns_restricted", lambda: False)
         monkeypatch.setenv("USER", "tester")
         monkeypatch.setattr(svc_linux.os, "geteuid", lambda: 1000, raising=False)
         install_failed = MagicMock(

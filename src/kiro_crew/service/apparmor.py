@@ -563,6 +563,100 @@ def install(
     )
 
 
+def without_sudo_advice(exec_path: str, expected_uid: int | None) -> str:
+    """What a user without sudo is told on a host that needs the service profile.
+
+    Call it only where :func:`userns_restricted` says yes, which AppArmor alone can
+    cause: an LSM list this account cannot read is left to the administrator to
+    check, and does not withhold the command. The text carries one command
+    for an administrator that writes and loads the profile. It runs system tools
+    only: ``sudo kirocrew ...`` from another account would run files this user can
+    edit as root. It may be pasted much later, so the shell's noclobber (``set -C``)
+    creates the file only where none is, and nothing is loaded otherwise. A write
+    that fails takes its own file away, so the next run is not blocked by it. The
+    profile is a quoted argument, not a heredoc, which fish cannot read. A file that
+    already covers *exec_path* does not prove the kernel has it, and asking needs
+    root, so that case gets a load-only command. The attachment passes the checks
+    :func:`install` makes; when one fails, or a profile that serves another launcher
+    is in place, the text says what to fix instead of printing a command. It prints no
+    gateway command: a service may already run the gateway and hold its lock.
+    """
+    lsm_check = (
+        f"   This account cannot see AppArmor in {_LSM_PATH}. If the command\n"
+        "   fails, an administrator must check, as root, that the file lists apparmor.\n"
+    )
+    then_run = (
+        f"{'' if apparmor_is_active() else lsm_check}"
+        f"   The profile covers {exec_path}. If the service's unit starts another\n"
+        "   Kiro Crew install or has an AppArmorProfile= line, an administrator must\n"
+        "   correct that unit first.\n"
+        "   After that, restart the gateway. Where no service runs it, keep it running\n"
+        "   under tmux or screen."
+    )
+    parser = parser_path()
+    version = parser_version(parser) if parser else None
+    if version is None or version[0] < _MIN_PARSER_MAJOR:
+        parser = None
+    shell = _resolve_trusted("sh")
+    profile = shlex.quote(str(PROFILE_PATH))
+    attached = installed_attachment(PROFILE_PATH, PROFILE_NAME)
+    # Before either command: a load grants as much as a new file does.
+    resolved, problem = validate_exec_path(exec_path, expected_uid=expected_uid)
+    if resolved and not os.access(resolved, os.X_OK):
+        resolved, problem = None, f"{resolved} is not executable by this account"
+    # The direct launch's profile counts too: a second one on its path is ambiguous.
+    held = ((PROFILE_PATH, attached), (LAUNCHER_PROFILE_PATH, installed_attachment()))
+    covering = [p for p, a in held if resolved and a and attachment_covers(a, str(resolved))]
+    if parser and expected_uid is not None and covering:
+        return (
+            "   The AppArmor profile file is in place, but only root can see whether it is\n"
+            "   loaded. Agents cannot run until it is, under tmux or screen too. Unless an\n"
+            "   administrator has loaded it, one must run this (safe to repeat):\n"
+            f"\nsudo {shlex.quote(parser)} -r -W {shlex.quote(str(covering[0]))}\n\n{then_run}"
+        )
+    head = (
+        "   The AppArmor profile was not installed either. Agents cannot run on this\n"
+        "   machine without it, under tmux or screen too.\n"
+    )
+    text = ""
+    if parser is None:
+        problem = f"apparmor_parser {_MIN_PARSER_MAJOR}.x or newer was not found"
+    elif shell is None or expected_uid is None:
+        problem = "a trusted sh or this account's uid could not be found"
+    elif resolved and os.path.lexists(PROFILE_PATH):
+        problem = (
+            f"{PROFILE_PATH} already serves {attached or 'something else'}, and replacing\n"
+            "   it would stop agents there. If that install is gone, an administrator can\n"
+            "   delete the file."
+        )
+    elif resolved:
+        text = _render_attached_profile(
+            detect_abi(),
+            PROFILE_NAME,
+            service_attachment(resolved, expected_uid=expected_uid),
+            "# Managed by Kiro Crew. Lets its launcher create user namespaces for\n"
+            "# the agent sandbox, and restricts nothing else.\n",
+        )
+        valid, detail = validate(parser, text)
+        problem = "" if valid else f"the profile did not compile: {detail}"
+    if problem:
+        return (
+            f"{head}   An administrator must install it, but it cannot be prepared yet:\n"
+            f"   {problem}\n"
+            "   Fix that, then run `kirocrew service install` again."
+        )
+    return (
+        f"{head}   An administrator must run this one command (copy all of it):\n"
+        "\n"
+        f"""sudo {shell} -c 'umask 022; set -C; : > "$0" || exit 1; printf %s "$2" >> "$0" """
+        """|| { /bin/rm -f "$0"; exit 1; }; "$1" -r -W "$0"' """
+        f"{profile} {shlex.quote(parser or '')} {shlex.quote(text)}\n"
+        "\n"
+        "   If it fails, run `kirocrew service install` again for the next step.\n"
+        f"{then_run}"
+    )
+
+
 def uninstall(sudo_run) -> ProfileOutcome:
     """Unload and remove the profile. Idempotent, and never raises.
 
@@ -874,7 +968,7 @@ def validate_exec_path(raw: str, expected_uid: int | None = None) -> tuple[Path 
         return (None, f"{candidate} is not an absolute path")
     try:
         resolved = candidate.resolve(strict=True)
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:  # RuntimeError: a symlink loop before Python 3.13
         return (None, f"{candidate} could not be resolved ({exc})")
     if not resolved.is_file():
         return (None, f"{resolved} is not a regular file")
