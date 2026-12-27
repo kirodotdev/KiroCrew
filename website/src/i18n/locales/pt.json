@@ -18489,7 +18489,7 @@
         "all_allowed": "Tudo permitido",
         "allow_list_rules": "Lista de permissões · {{rules}}",
         "block_list_rules": "Lista de bloqueio · {{rules}}",
-        "no_policy_author_ceiling": "Nenhuma política ou perfil do host limita a superfície do host. Perfis de app e de tarefa ainda podem limitar os próprios escopos. Para definir um teto, escreva <policy/> e <profiles/> por superfície.",
+        "no_policy_author_ceiling": "Nenhuma política ou perfil do host limita a superfície do host. Perfis de app e de tarefa ainda podem limitar os próprios escopos. Para definir um teto, escreva <policy/> e <profiles/> por superfície. Uma mudança de política aparece após o próximo reinício.",
         "rule_count_one": "{{count}} regra",
         "rule_count_many": "{{count}} de regras",
         "rule_count_other": "{{count}} regras",

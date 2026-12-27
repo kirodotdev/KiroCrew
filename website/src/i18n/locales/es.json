@@ -18489,7 +18489,7 @@
         "all_allowed": "Todo permitido",
         "allow_list_rules": "Lista de permitidos · {{rules}}",
         "block_list_rules": "Lista de bloqueados · {{rules}}",
-        "no_policy_author_ceiling": "Ninguna política ni perfil del host limita la superficie del host. Los perfiles de apps y tareas aún pueden limitar sus propios ámbitos. Para fijar un límite, escribe <policy/> y <profiles/> por superficie.",
+        "no_policy_author_ceiling": "Ninguna política ni perfil del host limita la superficie del host. Los perfiles de apps y tareas aún pueden limitar sus propios ámbitos. Para fijar un límite, escribe <policy/> y <profiles/> por superficie. Un cambio de política se ve tras el siguiente reinicio.",
         "rule_count_one": "{{count}} regla",
         "rule_count_many": "{{count}} de reglas",
         "rule_count_other": "{{count}} reglas",

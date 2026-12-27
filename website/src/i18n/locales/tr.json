@@ -20430,7 +20430,7 @@
         "loading_governance_policy": "Yönetişim ilkesi yükleniyor…",
         "loading_security_posture": "Güvenlik duruşu yükleniyor…",
         "no_enterprise_policy_in_effect": "Yürürlükte kurumsal ilke yok",
-        "no_policy_author_ceiling": "Ana makine yüzeyini sınırlayan bir ilke veya ana makine profili yok. Uygulama ve görev profilleri yine kendi kapsamlarını sınırlayabilir. Üst sınır belirlemek için <policy/> ve yüzey başına <profiles/> yazın.",
+        "no_policy_author_ceiling": "Ana makine yüzeyini sınırlayan bir ilke veya ana makine profili yok. Uygulama ve görev profilleri yine kendi kapsamlarını sınırlayabilir. Üst sınır belirlemek için <policy/> ve yüzey başına <profiles/> yazın. İlke değişikliği bir sonraki yeniden başlatmadan sonra görünür.",
         "no_rules_match": "“{{query}}” ile eşleşen kural yok.",
         "not_restricted": "Kısıtlanmamış",
         "nothing_allowed": "Hiçbir şeye izin verilmiyor",
