@@ -420,6 +420,9 @@ def _credential_env(provider: str = "git") -> dict[str, str]:
         AZURE_EXTENSION_USE_DYNAMIC_INSTALL="no",
         PYTHONNOUSERSITE="1",
     )
+    # WSL interop gives a Windows credential helper only the variables WSLENV
+    # names; this minimal env carries no WSLENV of its own. Off WSL nothing reads it.
+    env["WSLENV"] = "GCM_INTERACTIVE"
     return env
 
 

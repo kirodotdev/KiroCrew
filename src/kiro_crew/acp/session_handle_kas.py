@@ -28,7 +28,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import platform_compat
-from kiro_crew.acp import kas_background_jobs, kas_profile, kas_wire
+from kiro_crew.acp import kas_background_jobs, kas_profile, kas_steer_move, kas_wire
 from kiro_crew.acp._dispatch import kas_crew_agent_id, redact_text
 from kiro_crew.acp.client import (
     AcpError,
@@ -626,6 +626,7 @@ def _handle_kas_session_info(self: AcpSessionHandle, update: dict) -> list[AcpEv
             # The steer now sits in history after the prompt; a rewind to
             # the prompt would drop it too.
             self._kas_prompt_row = None
+            kas_steer_move.steer_read(self, str(kiro.get(kas_wire.FIELD_CONTENT) or ""))
         text = redact_text(str(kiro.get(kas_wire.FIELD_CONTENT) or ""))
         steer_kind = (
             EVENT_STEER_CONSUMED if kind == kas_wire.KIND_STEERING_INJECTED else EVENT_STEER_QUEUED

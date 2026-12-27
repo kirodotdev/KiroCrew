@@ -6121,7 +6121,14 @@ session or Stop generation, or a claimed cancel ends it with no cancel, and so
 does a client whose `steer_reaches_next_step` is True (a claude steer queued as a
 `session/prompt`, `acp/claude_queued_steer.py`): the model reads that steer at its
 next step without the running tool being cut, so a cancel would only throw the
-turn's work away. The
+turn's work away. On a KAS session with background jobs and Auto background on, a shell
+command that holds the steer back is moved to the background 1.5 s after the steer, or
+1.5 to 2 s after it starts (`acp/kas_steer_move.py`, [acp-client](acp-client.md)). A command that
+started late can still be on its way out when the timer fires (the client's
+`steer_moving_command`), so
+the timer then waits another 3.0 s and asks again. The cancel is the fallback: for another tool,
+for a command whose move failed,
+and for one whose job Kiro Crew's limits would stop at once. The
 unconsumed steer stays registered, so the cancelled turn's teardown requeues it
 once through `_requeue_unconsumed_steers` as protected priority on its existing
 row; a turn that ends during the grace requeues it the same way. The turn-end
