@@ -427,6 +427,8 @@ class _PumpMixin(ManagerComponent):
         self._unmark_dispatching(params)
         until = _time.monotonic() + self.taskq_admit_wait_secs()
         params[self.MEMORY_WAIT_UNTIL_KEY] = until
+        # A retry pace, not a gate deferral: its queued reads name no deferral.
+        self._manager._admission.memory_wait_detail_cleared(agent_id)
         self._manager._queue.insert(0, params)
         _glue_logger.warning("Queued spawn %s: dispatch failed, re-queued for a retry", agent_id)
         self._manager._emit_queue_depth(

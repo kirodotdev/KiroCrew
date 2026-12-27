@@ -48,6 +48,7 @@ class _Slot:
         self._pending_steers: list[str] = []
         self._steer_retract = None
         self._steer_clear = None
+        self._native_subagent_output: dict[str, list[str]] = {}
 
     def append(self, role, content, cls="", ts="", *, meta=None, **_kw):
         row = {"role": role, "content": content, "cls": cls, "meta": meta}

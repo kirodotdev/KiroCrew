@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, cast
 from ..aws_project_profiles import ResolvedAwsProfile  # noqa: F401 - re-exported
 from ..constants import DENY_CAUSE_SURFACE_POLICY
 from ..hooks import permission_pre_tool_block
+from ..late_approvals import LateApprovals
 from ..metrics import events as metric_events
 from ..subagent_persistence import (
     publish_live_cleanup_identity,
@@ -66,6 +67,21 @@ _QUEUE_DEPTH_RETRY_SECS = 10.0
 _QUEUE_DEPTH_MAX_WITHHOLD_SECS = 1.0
 #: The burst's clock for that cap (monotonic; a seam for tests).
 _queue_depth_clock = _time.monotonic
+
+
+def _revoked_unless_senders_admitted(
+    info: Any, revoked: Callable[[], bool] | None
+) -> Callable[[], bool]:
+    """*revoked*, also answering True once a teammate whose turn started run *info* is not
+    admitted (``answering_mode.run_senders_admitted``), asked at each request."""
+    from kiro_crew.dashboard.answering_mode import run_senders_admitted
+
+    def _revoked() -> bool:
+        if not run_senders_admitted(info):
+            return True
+        return revoked is not None and revoked() is True
+
+    return _revoked
 
 
 def _one_wave(batch_ids: set[str]) -> str:
@@ -143,7 +159,7 @@ class _ApprovalPrompt:
             info,
             approval_id=approval_id,
             tool=ask.event.tool_name or "",
-            reason=ask.event.title or "",
+            reason=ask.shown.title or "",
         )
         # Its span, under the child's own open turn (tracing/steps.py).
         trace = trace_steps.approval_opened(
@@ -151,15 +167,21 @@ class _ApprovalPrompt:
             subagent_id=info.id,
             tool_call_id=str(getattr(ask.event, "tool_call_id", "") or ""),
         )
-        return approval_id, origin, trace
+        token = approval_id, origin, trace
+        if info._late_approvals is not None:
+            info._late_approvals.held_at = token
+        return token
 
     def closed(self, token: object, decision: str, by: str, cause: str) -> None:
         from kiro_crew.tracing import steps as trace_steps
 
         approval_id, origin, trace = cast("tuple[str, tuple[str, int], Approval | None]", token)
-        self._info._awaiting_approval = False
-        self._info.last_activity = _time.time()
-        self._info._last_activity_mono = _time.monotonic()
+        late = self._info._late_approvals
+        if late is None or late.held_at is token:
+            # Not for a card the run went on from: it can be held at another one now.
+            self._info._awaiting_approval = False
+            self._info.last_activity = _time.time()
+            self._info._last_activity_mono = _time.monotonic()
         self._run._record_crew_log_approval_decided(
             origin, approval_id=approval_id, decision=decision, by=by, cause=cause
         )
@@ -171,6 +193,22 @@ class _ApprovalPrompt:
             approved=decision == "approved",
             by=trace_steps.decided_by(host=True) if by == "host" else "",
         )
+
+
+def _late_approvals_of(info: SubagentInfo) -> LateApprovals:
+    """The open cards of *info*'s run, whose turns do not wait them out."""
+    from kiro_crew.messaging import owner_grants
+
+    def _waiting(waits: bool) -> None:
+        info._awaiting_approval = waits
+        info.last_activity = _time.time()
+        info._last_activity_mono = _time.monotonic()
+
+    # A message another person steers into the run changes one of these two.
+    return LateApprovals(
+        waiting=_waiting,
+        authority=lambda: (owner_grants.withheld_of(info), info._deny_follows_chat_mode),
+    )
 
 
 class _SubagentNarrator(Narrator):
@@ -1069,6 +1107,8 @@ class RunEventCoordinator(ManagerComponent):
         manager = self._manager
         # A non-owner's steer ends an "auto" that rests on the owner's grants.
         parent_revoked = owner_grants.revoked_unless_owner(info, parent_revoked)
+        # A teammate whose turn started the run lost access: its inherited "auto" ends.
+        parent_revoked = _revoked_unless_senders_admitted(info, parent_revoked)
         # Copied from the spawn's context; a queued member's was carried.
         _state = SPAWN_DASHBOARD_STATE.get() or getattr(manager, "spawn_dashboard_state", None)
         _followed = answering_mode.followed_session(info, _state)
@@ -1089,6 +1129,8 @@ class RunEventCoordinator(ManagerComponent):
 
         rows = SubagentRows(info.id)
         prompt = _ApprovalPrompt(self, info)
+        if info._late_approvals is None:
+            info._late_approvals = _late_approvals_of(info)
 
         # Each approver is asked only while its responder reports it attached.
         def _factory_approver() -> Callable[[LLMEvent], Awaitable[object]]:
@@ -1134,7 +1176,7 @@ class RunEventCoordinator(ManagerComponent):
         )
         # A job's own sub-agent reads the job's live mode, never the "auto" its session
         # stored when the run started: the owner may have changed the job since.
-        _jobs = _root.startswith("cron:") and info._deny_follows_chat_mode is True
+        _jobs = _root.startswith("cron:") and answering_mode.run_follows(info)
         _parent_mode = ParentMode(
             "" if _jobs and info._approval_lineage else parent_policy,
             functools.partial(mode_answers_with_no_chat, _state, info),
@@ -1146,6 +1188,7 @@ class RunEventCoordinator(ManagerComponent):
         )
         return Policy(
             gate=HookGate(consult),
+            late=info._late_approvals,
             audit=SelAudit(rows, on_refusal_failure="answer", sel=sel, log=log),
             otherwise=Refusal.host("headless", _HEADLESS_DENY_REASON, DENY_CAUSE_SURFACE_POLICY),
             floors=(

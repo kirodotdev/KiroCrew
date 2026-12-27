@@ -1120,12 +1120,54 @@ class ChannelServersConfig:
             restart=True,
         ),
     )
+    inboxes: dict[str, dict[str, Any]] = field(
+        default_factory=dict,
+        metadata=_meta(
+            "Inboxes",
+            "Inbox name -> {session, address, path, account} for a local file, or "
+            "{session, address, url, token} for an inbox service. session is the "
+            "session key each message starts an untrusted turn in; address is what "
+            "python -m kiro_crew.portable_events create printed; token is a "
+            "secret://NAME reference to a Settings -> Secrets entry, never a value. "
+            "Empty (the default) runs nothing. A bad entry is skipped with a warning. "
+            "Takes effect after a restart.",
+            restart=True,
+            sensitive=True,
+        ),
+    )
+    wakes: dict[str, Any] = field(
+        default_factory=dict,
+        metadata=_meta(
+            "Wakes",
+            "Where the wake-ups a chat schedules for itself wait until it takes them: "
+            "{path, account} for a local file, or {url, token} for an inbox service. "
+            "token is a secret://NAME reference to a Settings -> Secrets entry, never a "
+            "value. Empty (the default) turns the schedule, list and cancel tools "
+            "off. Takes effect after a restart.",
+            restart=True,
+            sensitive=True,
+        ),
+    )
+    webhook_inbox: bool = field(
+        default=False,
+        metadata=_meta(
+            "Webhook inbox",
+            "When on, a webhook connection's message that has to wait for a busy "
+            "chat or Bot is written to a durable inbox before it is answered, and "
+            "still starts its turn after a gateway restart; a message whose turn "
+            "starts at once is not written. Off (the default), a waiting message "
+            "is kept in memory only. Takes effect after a restart.",
+            restart=True,
+        ),
+    )
 
 
 def build_channel_servers_config(data: dict[str, Any]) -> ChannelServersConfig:
     servers = data.get("servers")
     subs = data.get("auto_event_subscriptions")
     sessions = data.get("auto_event_sessions")
+    inboxes = data.get("inboxes")
+    wakes = data.get("wakes")
     return ChannelServersConfig(
         servers=(
             {str(k): dict(v) for k, v in servers.items() if isinstance(v, dict)}
@@ -1140,4 +1182,11 @@ def build_channel_servers_config(data: dict[str, Any]) -> ChannelServersConfig:
         auto_event_sessions=(
             [str(k) for k in sessions if isinstance(k, str)] if isinstance(sessions, list) else []
         ),
+        inboxes=(
+            {str(k): dict(v) for k, v in inboxes.items() if isinstance(v, dict)}
+            if isinstance(inboxes, dict)
+            else {}
+        ),
+        wakes=dict(wakes) if isinstance(wakes, dict) else {},
+        webhook_inbox=data.get("webhook_inbox") is True,
     )

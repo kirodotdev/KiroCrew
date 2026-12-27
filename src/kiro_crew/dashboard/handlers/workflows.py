@@ -800,6 +800,19 @@ async def api_workflow_definition_run(request: web.Request) -> web.Response:
 
 async def api_workflow_author(request: web.Request) -> web.Response:
     """POST /api/workflows/author — NL intent → validated workflow script."""
+    # The same split by caller class as ``api_workflow_run_intent``: only a
+    # dashboard-user request (``app == ""``) can be judged as the owner, and an
+    # ``X-Internal-Secret`` caller (the ``workflow_author`` MCP tool) arrives with
+    # ``app`` ABSENT. Authoring is a model turn on the owner's account whose prompt
+    # carries the owner's saved workflow sources, so the gate comes before the body.
+    if request.get("internal_auth") is not True and request.get("app") == "":
+        # Body-scope import: ``source_providers`` reaches back into sibling
+        # handler modules, so a module-scope import here would close a cycle.
+        from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+
+        owner_denied = await require_owner_dashboard_request(request, "workflow.author")
+        if owner_denied is not None:
+            return owner_denied
     svc = _svc(request)
     if svc is None:
         return web.json_response({"error": "workflows not available"}, status=503)
@@ -1472,7 +1485,15 @@ async def api_workflow_run_cancel(request: web.Request) -> web.Response:
     return web.json_response({"run_id": run_id, "cancelled": cancelled})
 
 
-@launch_on_arrival
+def _rerun_chat(request: web.Request) -> str | None:
+    """The session the prior run of a rerun started from, which the dashboard's rerun
+    reports to (``WorkflowService.rerun_subtree``), or ``None`` for no such run."""
+    registry = getattr(_svc(request), "registry", None)
+    prior = registry.get(request.match_info.get("run_id", "")) if registry is not None else None
+    return None if prior is None else str(getattr(prior, "session_key", "") or "")
+
+
+@functools.partial(launch_on_arrival, noted=_rerun_chat)
 async def api_workflow_run_rerun(request: web.Request) -> web.Response:
     """POST /api/workflows/runs/{id}/rerun — restart, replaying the prefix."""
     arrival = read_arrival(request)  # before any await, as the spawn route

@@ -5,7 +5,7 @@ and keeps the first result, ``None`` included. A test that replaces
 ``ctypes.CDLL`` or ``ctypes.util.find_library`` (or writes one of the cached
 handle names directly) and lets a first build happen inside that window leaves
 the fake, or ``None``, cached for every later test in the worker. The
-``fresh_darwin_libc_handles`` fixture in ``conftest.py`` puts the cache back at
+``fresh_darwin_libc_handles`` fixture in ``conftest_opt_in.py`` puts the cache back at
 each test's teardown, so every such file requests it from its module
 ``pytestmark``. This test fails a file that patches without the request.
 
@@ -171,7 +171,7 @@ def test_the_scan_still_finds_the_files_known_to_patch() -> None:
 
 
 def test_the_cache_names_match_what_the_fixture_resets() -> None:
-    tree = ast.parse((_TEST_ROOT / "conftest.py").read_text(encoding="utf-8"))
+    tree = ast.parse((_TEST_ROOT / "conftest_opt_in.py").read_text(encoding="utf-8"))
     fixture = next(
         node
         for node in ast.walk(tree)

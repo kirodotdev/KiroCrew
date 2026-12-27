@@ -379,6 +379,16 @@ def _confirm_up(*, user: bool) -> tuple[str, str] | None:
         time.sleep(_RESTART_POLL_SECS)
 
 
+def confirm_installed_unit() -> ScopeRestart:
+    """Whether the system unit :func:`install` just started stayed up (:func:`_confirm_up`)."""
+    outcome = _confirm_up(user=False)
+    if outcome is None:
+        return ScopeRestart("system", True)
+    kind, reason = outcome
+    hint = _journal_hint(user=False) if kind == RESTART_NOT_UP else "kirocrew service status"
+    return ScopeRestart("system", False, reason=reason, kind=kind, hint=hint)
+
+
 def _restart_scope(*, user: bool) -> ScopeRestart:
     """``systemctl restart`` the unit in one scope and confirm it came back up.
 
@@ -398,11 +408,18 @@ def _restart_scope(*, user: bool) -> ScopeRestart:
     NOT UP, a hand-run restart fails the same way, and the remedy is its
     journal. A zero exit is only the manager's word that the restart job ran;
     :func:`_confirm_up` decides whether the gateway is up.
+
+    ``reset-failed`` runs first in the same scope, best-effort and without a sudo
+    prompt (a host may allow only the restart without a password): ``StartLimitBurst``
+    counts every start, so planned restarts would otherwise spend the crash-loop
+    budget and the manager would stop a healthy gateway, then refuse to start it.
+    The manager's own ``Restart=`` starts still count, so a crash loop stays capped.
     """
     unit = f"{SERVICE_NAME}.service"
     scope = "user" if user else "system"
     spelled = "systemctl --user" if user else "sudo systemctl"
     restart_hint = user_restart_command_hint() if user else system_restart_command_hint()
+    _systemctl("reset-failed", unit, user=user, prompt=False)
     res = _systemctl("restart", unit, user=user)
     if res.returncode != 0:
         diag = _first_line(res)
@@ -601,8 +618,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PROBE_CWD,
         _env_file_is_untouched_seed,
         _install_file_via_sudo,
+        _running_gateway_refusal,
         _seed_env_file,
         _sudo_capture,
+        _sudo_install_stdin,
         _sudo_run_checked,
         _user_scope_remedy,
         _write_unit_via_sudo,
@@ -683,11 +702,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     import logging  # noqa: F401
     import os  # noqa: F401
+    import re  # noqa: F401
     import shlex  # noqa: F401
     import shutil  # noqa: F401
     import subprocess  # noqa: F401
     import sys  # noqa: F401
-    import tempfile  # noqa: F401
     from pathlib import PurePosixPath  # noqa: F401
 
     from kiro_crew.gateway_lock import (  # noqa: F401
@@ -701,6 +720,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.service import (  # noqa: F401
         apparmor,
+        running_gateway,
         selinux,
     )
     from kiro_crew.service.common import (  # noqa: F401

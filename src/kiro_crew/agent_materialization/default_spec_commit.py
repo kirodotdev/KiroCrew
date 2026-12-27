@@ -17,6 +17,7 @@ from kiro_crew import agent as agent_mod
 from kiro_crew.agent_materialization import auto_approve, mcp_aliases, mcp_sources
 from kiro_crew.config import config_dir
 from kiro_crew.mcp_cleanup import prune_dangling_tool_refs
+from kiro_crew.mcp_provenance import is_missing_mute
 from kiro_crew.mcp_utils import mcp_server_alias
 
 
@@ -110,8 +111,14 @@ def write_default_spec(
     sources: mcp_sources.McpSources,
     resolved: mcp_sources.ResolvedServers,
     app_owned_at_start: dict[str, bool],
+    mounted: dict[str, str] | None = None,
 ) -> None:
-    """Write the default spec: the locked app re-merge, the final reconcile, the commit."""
+    """Write the default spec: the locked app re-merge, the final reconcile, the commit.
+
+    *mounted* maps each source key to the key normalization wrote it at
+    (``mcp_aliases.normalize_server_keys``), so an unresolved entry is found under a
+    collision suffix too.
+    """
     kirocrew_mcp = sources.kirocrew
     shared_mcp = sources.kiro_global
     extra_shared_mcp = sources.provider_global
@@ -271,10 +278,39 @@ def write_default_spec(
                 # next, and `allowedTools` never reaches the PreToolUse gate,
                 # while dropping it costs one approval a human can grant again.
                 _exempt_grants.add(_n)
+        # An entry kept only under the missing-program mute (``mcp_rebuild_mutes``) is
+        # judged here exactly as an unresolved server the spec left out: its name is
+        # in ``_narrowed_away``, so the mount stays and the grant follows the rule
+        # above. It goes back into the map afterwards, unless an app ever claimed the
+        # name or it is a shipped server: those are re-added by their owner, never
+        # kept by this file.
+        # Local: a module-level name here would shadow the facade's own binding.
+        from kiro_crew.mcp_cleanup import mcp_entry_is_muted  # noqa: PLC0415
+
+        _map: dict = servers_map if isinstance(servers_map, dict) else {}
+        # A user's own mute on an unresolved entry counts too, found at the exact key
+        # it was written at (a collision suffix included). Only a muted entry is one
+        # the rebuild kept: a live server whose key shares an unresolved alias, or a
+        # shipped one, is never set aside.
+        _kept_keys = {(mounted or {}).get(_n, _n) for _n in resolved.unresolved}
+        _kept_missing = {
+            _n: _e
+            for _n, _e in _map.items()
+            if _n not in managed_names
+            and (is_missing_mute(_e) or (_n in _kept_keys and mcp_entry_is_muted(_e)))
+        }
+        for _n in _kept_missing:
+            del _map[_n]
+        # Its mount is kept under the key it is written at, which a collision suffix
+        # can make differ from the unresolved name in ``_narrowed_away``.
+        _exempt_mounts.update(_kept_missing)
         # Snapshot the grant list, because only this side is a permission
         # decision: `tools` mounts, `allowedTools` auto-approves.
         _grants_before = [_r for _r in (config.get("allowedTools") or []) if isinstance(_r, str)]
         prune_dangling_tool_refs(config, declared=_exempt_mounts, declared_grants=_exempt_grants)
+        for _n, _e in _kept_missing.items():
+            if _n not in _ever_app_owned and _n not in managed_names:
+                _map[_n] = _e
         _grants_after = set(config.get("allowedTools") or [])
         _revoked = [_r for _r in _grants_before if _r not in _grants_after]
         if _revoked:

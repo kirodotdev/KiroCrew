@@ -29,11 +29,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, NamedTuple, Sequence
 
 from kiro_crew import member_records
-from kiro_crew.apps import (
-    agent_readonly_dirs,
-    credential_masks,
-    protected_app_state,
-)
+from kiro_crew.apps import protected_app_state
 from kiro_crew.apps.execution import APP_NAME_RE
 from kiro_crew.apps.host_exec_grants import revoke_host_exec
 from kiro_crew.apps.manifest import AppManifest, Permissions
@@ -483,14 +479,15 @@ def _record_lock_path(name: str) -> Path:
 
 
 @contextmanager
-def app_record_lock(name: str) -> Iterator[None]:
+def app_record_lock(name: str, *, timeout: float | None = None) -> Iterator[None]:
     """Hold *name*'s cross-process record lock; reentrant within one thread.
 
     POSIX ``flock`` / Windows ``msvcrt.locking`` via ``platform_compat.file_lock``,
     bounded and FAIL-CLOSED: a lock that cannot be taken raises, so no writer
     proceeds unserialized. A nested acquire in the same thread (a transaction
     calling ``_write_installed``) reuses the held lock instead of deadlocking on
-    a second descriptor.
+    a second descriptor. *timeout* is how long to wait, ``file_lock``'s own ceiling
+    when ``None``; 0 tries once.
     """
     held: dict[str, int] = getattr(_record_lock_state, "held", None) or {}
     _record_lock_state.held = held
@@ -507,7 +504,7 @@ def app_record_lock(name: str) -> Iterator[None]:
     ensure_directory(path.parent)
     fd = platform_compat.open_create_or_existing(path, os.O_RDWR)
     try:
-        with platform_compat.file_lock(fd, exclusive=True):
+        with platform_compat.file_lock(fd, exclusive=True, timeout=timeout):
             held[name] = 1
             try:
                 yield
@@ -665,46 +662,6 @@ def _credential_free_source_metadata(value: str) -> str:
     return _strip_git_target_userinfo(candidate)
 
 
-def _session_approval_save_rule(
-    name: str, meta: InstalledApp, *, session_approval_consent: bool
-) -> str:
-    """How a save writes *name*'s ``sessionApprovalConsentPending``.
-
-    ``"as_is"`` writes the caller's value, ``"pending"`` writes True and
-    ``"unrecorded"`` leaves the key out. One read of the record ON DISK and one
-    look for the manifest decide it, so two observations can never disagree.
-
-    When the disk copy has no consent key (it never had a consent moment) or
-    already says pending, a save may record "no consent needed" only when the
-    owner just consented, or when the live manifest is readable and does not
-    declare the grant. A manifest that cannot be read keeps it pending. With no
-    manifest at all a pending record stays pending and a key-less one stays
-    key-less, so a manifest that returns with the grant still asks for consent.
-    So an unreadable or missing manifest, an early save, a stale copy written
-    back by a rollback, or two writers overlapping never record a consent that
-    was not given.
-    """
-    if meta.sessionApprovalConsentPending or session_approval_consent:
-        return "as_is"
-    try:
-        raw = json.loads((app_dir(name) / INSTALLED_META_FILENAME).read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return "as_is"  # a new record; its writer decides from the manifest
-    except (OSError, ValueError):
-        return "pending"
-    if not isinstance(raw, dict):
-        return "pending"
-    on_disk = raw.get(SESSION_APPROVAL_PENDING_KEY, None)
-    if SESSION_APPROVAL_PENDING_KEY in raw and on_disk is not True:
-        return "as_is"
-    if not os.path.lexists(app_dir(name) / APP_MANIFEST_FILENAME):
-        return "pending" if on_disk is True else "unrecorded"
-    manifest = get_app_manifest(name)
-    if manifest is None or manifest.permissions.sessionApproval:
-        return "pending"
-    return "as_is"
-
-
 def _enabled_on_disk(meta_path: Path) -> bool:
     """Whether the record on disk reads enabled; an unreadable one reads as enabled.
 
@@ -830,9 +787,15 @@ def app_token_iat_floor(name: str) -> float:
 
 
 def _write_installed(
-    name: str, meta: InstalledApp, *, session_approval_consent: bool = False
+    name: str,
+    meta: InstalledApp,
+    *,
+    session_approval_consent: bool = False,
+    on_written: Callable[[], None] = lambda: None,
 ) -> None:
     """Write credential-free installed.json metadata for an app.
+
+    *on_written* is called once the file is replaced: a later step here can still raise.
 
     ``session_approval_consent`` is True only on the write that records the
     owner's consent (``enable_app``). Without it, a record that has no consent
@@ -861,8 +824,19 @@ def _write_installed(
     # The save rule's on-disk read and the replace run under the record lock,
     # so no other writer can land between them.
     with app_record_lock(name):
+        # Deferred: a record write alone needs it, not an MCP helper's import.
+        from kiro_crew.apps.session_approval_save import (  # noqa: PLC0415
+            _session_approval_save_rule,
+        )
+
         rule = _session_approval_save_rule(
-            name, meta, session_approval_consent=session_approval_consent
+            app_dir(name),
+            pending=meta.sessionApprovalConsentPending,
+            consented=session_approval_consent,
+            meta_filename=INSTALLED_META_FILENAME,
+            manifest_filename=APP_MANIFEST_FILENAME,
+            key=SESSION_APPROVAL_PENDING_KEY,
+            read_manifest=lambda: get_app_manifest(name),
         )
         credential_free_meta = replace(
             meta,
@@ -884,6 +858,7 @@ def _write_installed(
             protected_app_state.set_owner_disabled(name, True)
         meta_path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write(meta_path, json.dumps(body, indent=2) + "\n", fsync=turning_off)
+        on_written()
         # A record written into an existing entry does not move the apps folder's
         # mtime, which is what other processes key their listing on. Cached scans
         # here go stale but keep their names (see _recorded_app_names).
@@ -899,16 +874,10 @@ def _write_installed(
                 "could not touch %s; other processes may list stale apps", meta_path.parent.parent
             )
         # The credential masks the manifest declares must outlive it beside the data
-        # (apps.credential_masks). Best-effort here: the update and the uninstall
-        # refresh the record again, strictly, before they move the manifest or the data.
-        try:
-            credential_masks.remember_declaration(name)
-        except OSError:
-            logger.warning("could not record %s's credential masks", name, exc_info=True)
-        try:
-            agent_readonly_dirs.remember_declaration(name)
-        except OSError:
-            logger.warning("could not record %s's agent read-only dirs", name, exc_info=True)
+        # (apps.credential_masks).
+        from kiro_crew.apps.recorded_outcome import keep_declarations  # noqa: PLC0415
+
+        keep_declarations(name)
         # REVOKE-ONLY: drop any host-exec grant whenever a write leaves the app
         # disabled, so no disable path (disable, widen-until-consent, update) can leave
         # a stale grant that still starts a pod. Deliberately never GRANTS here: this
@@ -922,6 +891,10 @@ def _write_installed(
             # Same revoke-only rule for the app's worker auto-approve grants: one
             # minted while a disable was in flight ends once the record says so.
             revoke_worker_auto_approve(name)
+            # And what the gateway's audit route kept for it (limiter, retry ids).
+            from kiro_crew.apps.sel_routes import forget_app  # noqa: PLC0415
+
+            forget_app(name)
         # Pause-or-narrow only, for the same reason: never makes or resumes a grant.
         # Deferred: keeps the Crew API grant code off the facade's import path.
         from kiro_crew.apps import crew_api_grant  # noqa: PLC0415
@@ -1108,6 +1081,12 @@ def _import_app_tree_grants_locked() -> None:
         # the owner's (a built-in's start carries the stored one, ``builtin_approved_grants``).
         never_carried = (*_OWNER_APPROVED_FAMILIES, UNATTENDED)
         grants = {**grants, **{family: [] for family in never_carried}}
+        # Nor the pods lifecycle entry or one for the app's own Bots: no build wrote
+        # them to an app tree; the owner approves them only where a card or the page named them.
+        from kiro_crew.apps.crew_api_grant import without_unshown_bot_entries  # noqa: PLC0415
+        from kiro_crew.apps.pods_grant import without_unshown_lifecycle  # noqa: PLC0415
+
+        grants = without_unshown_bot_entries(without_unshown_lifecycle(grants, None), None)
         protected_app_state.write_grants_text_locked(name, _approved_grants_text(grants))
     protected_app_state.mark_grants_imported()
 
@@ -1119,16 +1098,17 @@ def _read_approved_grants(name: str) -> dict[str, list[str]] | None:
     nothing. A set stored as "approve what is declared", or one written before a
     family existed, is fixed once to what the manifest declares at this first read
     (:func:`_freeze_declared`), so a later write to the agent-writable manifest
-    widens nothing. A built-in's ``pods`` entry and the ``api`` entries its host-grants
-    row holds read as approved only where the owner approved them on the app's page
-    (``builtin_owner_held``).
+    widens nothing. A set holding a value that is not a list of strings is never fixed:
+    it approves only the entries it names, and no read changes the file. A built-in's
+    ``pods`` entry and the ``api`` entries its host-grants row holds read as approved only
+    where the owner approved them on the app's page (``builtin_owner_held``).
     """
     return _approved_grants(name, strict=False)
 
 
-def _approved_grants(name: str, *, strict: bool) -> dict[str, list[str]]:
+def _approved_grants(name: str, *, strict: bool, partial: bool = False) -> dict[str, list[str]]:
     """:func:`_read_approved_grants`; when *strict*, a set that cannot be read or
-    parsed raises instead of approving nothing."""
+    parsed whole (*partial*: at all) raises instead of approving nothing."""
     nothing: dict[str, list[str]] = {family: [] for family in STAGED_GRANT_FAMILIES}
     try:
         _import_app_tree_grants()
@@ -1149,6 +1129,12 @@ def _approved_grants(name: str, *, strict: bool) -> dict[str, list[str]]:
         if strict:
             raise
         return nothing
+    from kiro_crew.apps.crew_api_grant import holds_malformed_value  # noqa: PLC0415
+
+    malformed = holds_malformed_value(raw, STAGED_GRANT_FAMILIES)
+    if malformed and strict and not partial:
+        # Parsing drops such a value, so a writer would store the set without it.
+        raise ValueError("an approved set holds a value that is not a list of entries")
     if isinstance(raw, dict) and raw.get(_AWAITING_MANIFEST_KEY) is True:
         return nothing
     parsed = (
@@ -1156,7 +1142,11 @@ def _approved_grants(name: str, *, strict: bool) -> dict[str, list[str]]:
         if isinstance(raw, dict) and raw.get(_APPROVE_DECLARED_KEY) is True
         else _parse_approved_grants(raw)
     )
-    if parsed is None or not all(family in parsed for family in STAGED_GRANT_FAMILIES):
+    if malformed:
+        # Never fixed to the manifest: storing it would erase the value that parsing drops,
+        # so a family the set lacks approves nothing and the file stays as it is.
+        parsed = {**nothing, **(parsed or {})}
+    elif parsed is None or not all(family in parsed for family in STAGED_GRANT_FAMILIES):
         parsed = _freeze_declared(name, text, parsed)
     # Function-local, so this facade owner gains no module name (``_facade_mirror``).
     from kiro_crew.apps.builtin_owner_held import without_unconsented  # noqa: PLC0415
@@ -1299,6 +1289,10 @@ def _declared_grant_entries(permissions: Any) -> dict[str, list[str]]:
 #: entries its trust card listed (``install_app(agent_tools_consent=...)``).
 #: ``harnessRequirements``: the guarantees an app's runs may require, which may move
 #: such a run off the owner's default harness.
+#: ``hosts``: machines the app launches in the owner's cloud account, which bill them. An
+#: install approves it only where its card showed it (``hosts_grant.approved_on_install``).
+#: ``ownerActions``: what an app's tools may ask the owner to do. An install approves only
+#: the kinds its card listed (``owner_actions_manifest.approved_kinds_on_install``).
 _OWNER_APPROVED_FAMILIES = (
     BOT_GRANT_FAMILY,
     "browserSites",
@@ -1308,18 +1302,30 @@ _OWNER_APPROVED_FAMILIES = (
     "browserRecipeWatch",
     "agentTools",
     "harnessRequirements",
+    "hosts",
+    "ownerActions",
 )
 
 
-def _card_approved_agent_tools(name: str, declared: Any, consent: Any) -> list[str]:
+def _turned_off(name: str, tools: Any) -> frozenset[str] | None:
+    """What the owner of *name* turned off: from *tools* when the caller has it, else read."""
+    if tools is not None:
+        return tools.revoked
+    return protected_app_state.revoked_agent_tools_or_none(name)
+
+
+def _card_approved_agent_tools(
+    name: str, declared: Any, consent: Any, *, tools: Any = None
+) -> list[str]:
     """The declared ``agentTools`` entries an install card's *consent* approves.
 
     Only entries the card listed and the manifest declares, and never a tool the
     owner turned off on the app's page (``read_revoked_agent_tools``): that tool
-    waits for the owner's turn-on. A revoked list that cannot be read approves none.
+    waits for the owner's turn-on. A revoked list that cannot be read approves none;
+    an on-loop caller passes the *tools* it resolved off-loop (``_widening_entries``).
     """
     shown = {e for e in consent if isinstance(e, str)}
-    revoked = protected_app_state.revoked_agent_tools_or_none(name)
+    revoked = _turned_off(name, tools)
     if revoked is None:
         return []
     return [
@@ -1329,14 +1335,25 @@ def _card_approved_agent_tools(name: str, declared: Any, consent: Any) -> list[s
     ]
 
 
-def _consented_grant_entries(permissions: Any) -> dict[str, list[str]]:
+def _consented_grant_entries(permissions: Any, shown: Any = None) -> dict[str, list[str]]:
     """What an install or a first registration approves: the declared entries, less
-    every :data:`_OWNER_APPROVED_FAMILIES` family, which starts empty."""
+    every :data:`_OWNER_APPROVED_FAMILIES` family, which starts empty.
+
+    The ``pods`` lifecycle entry (``pods_grant.LIFECYCLE_ENTRY``) is approved only when
+    *shown*, the entries the owner's trust card listed and sent back, names it: a CLI
+    install, a registration and a card rendered by a dashboard from before the entry
+    show no text naming start, restart and delete, so it waits on the app's page, as does a
+    ``crewApi`` entry for the app's Bots *shown* omits (``without_unshown_bot_entries``).
+    """
+    from kiro_crew.apps.crew_api_grant import without_unshown_bot_entries  # noqa: PLC0415
+    from kiro_crew.apps.pods_grant import without_unshown_lifecycle  # noqa: PLC0415
+
     declared = _declared_grant_entries(permissions)
-    return {
+    consented = {
         family: [] if family in _OWNER_APPROVED_FAMILIES else entries
         for family, entries in declared.items()
     }
+    return without_unshown_bot_entries(without_unshown_lifecycle(consented, shown), shown)
 
 
 def _approved_grants_after_manifest_change(
@@ -1388,7 +1405,10 @@ def _held_back_entries(
         # One set per family: a link-preview provider may list any number of hosts.
         granted = set(approved[family]) if family in approved else None
         held[family] = [] if granted is None else [e for e in declared[family] if e not in granted]
-    return held
+    # The pods lifecycle entry waits only where ``ctx.pods.cli`` can run.
+    from kiro_crew.apps.pods_grant import without_unneeded_lifecycle  # noqa: PLC0415
+
+    return without_unneeded_lifecycle(held)
 
 
 def _widening_entries(
@@ -1422,6 +1442,8 @@ def _widening_entries(
 #: root entries while it moves them out, and those entries once all are out.
 UPDATE_TREE_PHASES = ("new", "out", "old")
 
+UPDATE_STAGING_DIRNAME = ".kirocrew-update"  #: holds those trees; sealed for every sandboxed spawn
+
 
 def _update_tree_prefix(name: str, phase: str) -> str:
     """Name prefix of *name*'s ``update_app`` sibling tree in *phase*."""
@@ -1452,6 +1474,8 @@ _tree_swaps_active: dict[str, int] = {}
 
 _tree_swap_last: OrderedDict[str, int] = OrderedDict()
 
+_tree_swap_trees: dict[str, list[tuple[Path, ...]]] = {}  # open swaps' trees: all the seal trusts
+
 
 def _tree_swap_mark(name: str, delta: int) -> None:
     """Record a swap start (+1) or end (-1) for *name*; caller holds the guard."""
@@ -1469,14 +1493,26 @@ def _tree_swap_mark(name: str, delta: int) -> None:
 
 
 @contextmanager
-def _tree_swap(name: str) -> Iterator[None]:
+def _tree_swap(name: str, trees: tuple[Path, ...] = ()) -> Iterator[None]:
     with _tree_swap_guard:
         _tree_swap_mark(name, 1)
+        _tree_swap_trees.setdefault(name, []).append(trees)
     try:
         yield
     finally:
         with _tree_swap_guard:
             _tree_swap_mark(name, -1)
+            held = _tree_swap_trees.get(name, [])
+            if trees in held:
+                held.remove(trees)
+            if not held:
+                _tree_swap_trees.pop(name, None)
+
+
+def _tree_swap_paths(name: str) -> tuple[Path, ...]:
+    """Staging trees this process's open swaps of *name* made, never one found on disk."""
+    with _tree_swap_guard:
+        return tuple(p for trees in _tree_swap_trees.get(name, ()) for p in trees)
 
 
 def _tree_swap_state(name: str) -> _SwapState:
@@ -1696,9 +1732,17 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
     """
     # Deferred, the second one off the MCP servers' listing path, which imports this module.
     from kiro_crew.apps import browser_recipes  # noqa: PLC0415
-    from kiro_crew.apps import pull_requests_grant  # noqa: PLC0415
     from kiro_crew.apps import unattended_grant  # noqa: PLC0415
-    from kiro_crew.apps import members_grant, pods_grant, slack_grant  # noqa: PLC0415
+    from kiro_crew.apps import (  # noqa: PLC0415
+        hosts_grant,
+        members_grant,
+        pods_grant,
+        pull_requests_grant,
+        slack_grant,
+        webhook_connections_grant,
+    )
+    from kiro_crew.apps.aws_cli_operations import GRANT_KEY as AWS_CLI_KEY  # noqa: PLC0415
+    from kiro_crew.apps.github_cli_commands import GRANT_FAMILY as GITHUB_CLI_KEY  # noqa: PLC0415
     from kiro_crew.apps.host_data_grants import GRANT_KEY as HOST_DATA_KEY  # noqa: PLC0415
 
     name = str(app_info.get("name", ""))
@@ -1709,6 +1753,8 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
         slack_grant.GRANT_FAMILY,
         pods_grant.GRANT_FAMILY,
         pull_requests_grant.GRANT_FAMILY,
+        hosts_grant.GRANT_FAMILY,
+        webhook_connections_grant.GRANT_FAMILY,
     )
     for family in STAGED_GRANT_FAMILIES:
         if (
@@ -1716,14 +1762,17 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
             or family in WORKER_AUTO_APPROVE_GRANT_FAMILIES
             or family in members_grant.MEMBERS_GRANT_FAMILIES
             or family in flags
-            or family == HOST_DATA_KEY
+            or family in (HOST_DATA_KEY, AWS_CLI_KEY, GITHUB_CLI_KEY)
         ):
             # ``permissions.workerAutoApprove``, ``members``, ``unattended``, ``slack``,
-            # ``pods`` and ``pullRequests`` are flags, not entry lists, and
-            # ``permissions.hostData`` builds its seams from what is declared: each stays
-            # as declared, because every use re-reads the owner's approval
+            # ``pods``, ``pullRequests``, ``hosts`` and ``webhookConnections`` are flags, not
+            # entry lists, and
+            # ``permissions.hostData``, ``awsCli`` and ``githubCli`` build their seams from
+            # what is declared: each stays as declared, because every use re-reads the
+            # owner's approval
             # (``app_holds_worker_auto_approve``, ``app_members_sdk.grant_refusal``,
-            # ``FlagGrant.refusal``, ``host_data_grants.grant_refusal``), so an entry the
+            # ``FlagGrant.refusal``, ``host_data_grants.grant_refusal``,
+            # ``aws_cli_sdk.grant_refusal``, ``github_cli_sdk._granted``), so an entry the
             # owner approves after an update works with no restart.
             continue
 
@@ -1836,10 +1885,13 @@ class AppResult:
     #: left the app disabled pending consent). Serialized as ``notice`` so it can
     #: never be mistaken for the failure ``code``.
     notice: str = ""
-    #: What a SUCCESSFUL operation left for the owner to do by hand, each also in
-    #: ``message`` for the CLI. Not serialized here: the dashboard route that ran the
-    #: operation adds each to its own ``warnings`` list, which the dashboard shows.
+    #: What a SUCCESSFUL uninstall left for the owner to do by hand, each also in
+    #: ``message`` for the CLI, or the unknown ``permissions`` keys an enable or update
+    #: ignored. Not serialized here: the dashboard route that ran the operation adds
+    #: each to its own ``warnings`` list, which the dashboard and the CLI show.
     warnings: tuple[str, ...] = ()
+    #: The record this install, update or registration wrote is on disk, also when it failed later.
+    record_written: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {"ok": self.ok, "name": self.name}

@@ -97,6 +97,7 @@ from kiro_crew.portability_archive import (
     REBUILDABLE_DIRS,
     _chat_stem,
     _entry_is_link,
+    _is_damaged_segment,
     _is_link_entry,
     _is_memory_member,
     _is_rotation_header,
@@ -142,8 +143,12 @@ from kiro_crew.portability_templates import (
     unbundled_agent_templates,
 )
 from kiro_crew.portability_vetting import (
+    _disable_imported_mcp_servers,
     _disable_imported_script_hooks,
+    _hold_mcp_writers,
+    _live_mcp_document,
     _read_manifest_bytes,
+    _same_mcp_settings,
     _sanitize_imported_crons,
     _strip_host_local_store_state,
     _top_manifest,
@@ -151,6 +156,7 @@ from kiro_crew.portability_vetting import (
 )
 from kiro_crew.security import is_sensitive_canonical_path, is_sensitive_path
 from kiro_crew.snapshot import (
+    _AGENT_CONFIG_NAMES,
     _DB_SIDECAR_GLOBS,
     COMPONENTS,
     CRONS_HOME_FILE,
@@ -168,6 +174,9 @@ from kiro_crew.snapshot import (
     _merge_named_stores,
     _merge_notifications,
     _refuse_corrupt_source_databases,
+    _settings_installed_by_replace,
+    _settings_kept_by_replace,
+    _settings_withheld_by_replace,
     _staging_is_pinned,
     _windows_cannot_write,
     adopt_archive_crons_name,
@@ -723,7 +732,13 @@ def _merge_sessions(
                                 if companion_fd is None:
                                     continue
                                 if companion.parts[0] == ARCHIVE_DIR_NAME:
-                                    if not _is_rotation_header(_read_first_line_fd(companion_fd)):
+                                    first = _read_first_line_fd(companion_fd)
+                                    if not _is_rotation_header(first):
+                                        if _is_damaged_segment(first):
+                                            summary["items"].append(
+                                                f"sessions/{companion.as_posix()} "
+                                                "(skipped: its header is damaged)"
+                                            )
                                         continue
                                 install(member, companion_fd)
                         # The transcript is the existing-chat marker; publish it last.
@@ -813,6 +828,23 @@ def _read_member_json(zf: zipfile.ZipFile, name: str | zipfile.ZipInfo) -> objec
         return None
 
 
+def _judge_mcp_servers(
+    swap_guard: contextlib.ExitStack, staged: Path, live: Path
+) -> tuple[list[str], list[str]]:
+    """The servers of *staged* that arrive switched off, and those that stay on.
+
+    *swap_guard* holds the MCP writers' lock until the swap is done.
+    """
+    from kiro_crew.snapshot import SourceComponentUnsound
+
+    left_on: list[str] = []
+    try:
+        _hold_mcp_writers(swap_guard, staged)
+        return _disable_imported_mcp_servers(staged, live, left_on=left_on), left_on
+    except OSError as exc:
+        raise SourceComponentUnsound(str(exc)) from exc
+
+
 def apply_import_zip(
     zip_path: Path,
     mode: str = "merge",
@@ -821,16 +853,22 @@ def apply_import_zip(
     memory_only: bool = False,
     agent_templates: tuple[str, ...] = (),
     folder_merge: FolderMerge | None = None,
+    include_settings: bool = False,
 ) -> dict:
     """Extract and apply an import zip.
 
     Args:
         zip_path: Path to validated zip file.
         mode: "merge" (default, non-destructive) or "replace" (overwrites). Merge
-            never overwrites memory, crons, workspace files or skills, and installs
+            never overwrites memory, crons, workspace files or skills, holds back every
+            skill the archive carries (named in a ``skills (skipped: ...)`` item), and installs
             an archive settings document only where this install has none -- never
             the ``config.local.json`` overlay -- naming each it kept in
-            ``settings_kept`` (see `_merge_settings`). Replace restores all four.
+            ``settings_kept`` (see `_merge_settings`). Replace restores ui-prefs and the
+            notification settings, and installs ``config.json``, ``config.local.json`` and
+            ``hooks.json`` over an existing file only with *include_settings*; it names
+            each one it kept in ``settings_kept`` and fills a missing one regardless, except
+            a ``config.local.json`` beside a kept ``config.json`` (``settings_not_installed``).
         channel_settings: the running gateway's notification-settings store, so a
             restored mute applies at once and is not written back over by the
             in-memory copy. ``None`` (no gateway in this process) loads one from disk.
@@ -1024,8 +1062,8 @@ def apply_import_zip(
         # Script hooks get the same treatment as command/script crons: they run a
         # shell command on their own when their event fires, so they arrive off.
         disabled_hooks = _disable_imported_script_hooks(snap / "hooks.json")
-        if disabled_hooks:
-            summary["disabled_hooks"] = disabled_hooks
+        # Published below, once a branch has said whether this import installed the file.
+        hooks_installed = False
 
         # Before EITHER branch, for the same reason the cron re-vet is: both branches copy
         # the tree below. No export writes these entries, so an archive carrying one was
@@ -1093,7 +1131,7 @@ def apply_import_zip(
             # lock for the whole swap (rollback included): a write from another tab or
             # channel in between would publish its pre-import copy over the restored
             # file. The notification store also re-reads its file before letting go.
-            # Taken in one fixed order, ui-prefs then notifications.
+            # Taken in one fixed order: ui-prefs, notifications, then mcp.json.
             workspace_dir = _plan_workspace_dir(snap, mc, summary)
             _stage_workspace_dir_verdict(snap, mc, workspace_dir, summary)
             with contextlib.ExitStack() as swap_guard:
@@ -1105,19 +1143,58 @@ def apply_import_zip(
                         vetted_settings["notification_settings.json"],
                     )
                     swap_guard.enter_context(channel_settings.replacing_file(channels))
+                # A data-home mcp.json server starts its command (or is connected to) at the
+                # next agent session, so it arrives switched off too, but for one that is
+                # here already. Only a Replace installs the file, so only it judges them,
+                # against switches that nobody can change until the file is installed.
+                disabled_mcp_servers, mcp_servers_left_on = _judge_mcp_servers(
+                    swap_guard, snap / "mcp.json", mc / "mcp.json"
+                )
+                # Taken before the replace: afterwards every name exists and none looks kept.
+                kept_settings = _settings_kept_by_replace(snap, mc, None, include_settings)
+                withheld_settings = _settings_withheld_by_replace(snap, mc, None, include_settings)
+                installed_settings = _settings_installed_by_replace(
+                    snap, mc, None, include_settings
+                )
                 token = host_local_installable.set(frozenset({"workspace_dir"}))
                 try:
                     # Every component but `dashboard`: this import adds the archive's
                     # chat folders itself, without overwriting this install's
                     # (`import_folders` below).
                     replaced = [c for c in COMPONENTS if c != "dashboard"]
-                    _do_replace(snap, mc, replaced, allow_unpinned=not staging_pinned)
+                    _do_replace(
+                        snap,
+                        mc,
+                        replaced,
+                        allow_unpinned=not staging_pinned,
+                        include_settings=include_settings,
+                    )
                 finally:
                     host_local_installable.reset(token)
             summary["items"].append("full replace")
-            # Replace installs each config document that passed the vetting.
+            if kept_settings:
+                summary["settings_kept"] = kept_settings
+            # Not "kept": this install has no such file, and the archive's is not installed.
+            if withheld_settings:
+                summary["settings_not_installed"] = withheld_settings
+            # Named so the result can say that the archive's config is now in effect and
+            # may not come from this install: a picked file, or one this install lacked.
+            if installed_settings:
+                summary["settings_installed"] = installed_settings
+            hooks_installed = "hooks.json" in installed_settings
+            if (mc / "mcp.json").is_file():
+                if disabled_mcp_servers:
+                    summary["disabled_mcp_servers"] = disabled_mcp_servers
+                if mcp_servers_left_on:
+                    summary["mcp_servers_left_on"] = mcp_servers_left_on
+            # Replace installs each config document that passed the vetting, except the
+            # ones it kept: a kept config.json names no folder this install now uses.
             unmoved_installed.update(
-                folder for name, folder in unmoved_saved.items() if name in vetted_settings
+                folder
+                for name, folder in unmoved_saved.items()
+                if name in vetted_settings
+                and name not in kept_settings
+                and name not in withheld_settings
             )
             if "ui-prefs.json" in vetted_settings:
                 summary["ui_prefs_restored"] = True
@@ -1246,22 +1323,31 @@ def apply_import_zip(
                     )
 
             if (snap / "skills").is_dir():
-                (mc / "skills").mkdir(parents=True, exist_ok=True)
-                # Skip skills/auto/ — those must go through SkillsLoader APIs
-                for item in (snap / "skills").iterdir():
-                    if item.name == "auto":
-                        continue
-                    target = mc / "skills" / item.name
-                    if item.is_dir() and not target.exists():
-                        shutil.copytree(str(item), str(target))
-                    elif item.is_file() and not target.exists():
-                        shutil.copy2(str(item), str(target))
-                summary["items"].append("skills (merged, auto/ skipped)")
+                # A skill carries instructions and scripts an agent runs, and a Merge
+                # has no pick for them: hold back every one this install lacks and
+                # name them. skills/auto/ goes through SkillsLoader APIs, never here.
+                # shortcut: all-or-nothing hold, no per-skill pick; add one when the
+                # import preview gets a skills pick.
+                held = sorted(
+                    item.name
+                    for item in (snap / "skills").iterdir()
+                    if item.name != "auto" and not (mc / "skills" / item.name).exists()
+                )
+                if held:
+                    shown = ", ".join(held[:20])
+                    if len(held) > 20:
+                        shown += f" +{len(held) - 20} more"
+                        summary["skills_held_more"] = len(held) - 20
+                    summary["skills_held"] = held[:20]
+                    summary["items"].append(f"skills (skipped: held back, not installed: {shown})")
 
         # Both modes, and add-only in both: Replace restores the components it
         # names, and chats are not one of them, so an archive -- with chats or
         # without -- never deletes or overwrites a chat this install already has.
         # The chat folders follow the same rule (`dashboard.folder_portability`).
+        # A hook the import did not install changed nothing, so it is not reported.
+        if disabled_hooks and (hooks_installed or "hooks (copied)" in summary["items"]):
+            summary["disabled_hooks"] = disabled_hooks
         if not memory_only:
             import_folders(snap, summary, folder_merge or merge_folders_on_disk(mc))
         chats = _merge_sessions(
@@ -1330,6 +1416,7 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 #: What a star import binds: the unsplit module's public names, and TYPE_CHECKING.
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
+    from kiro_crew.history_files import damaged_segment_header  # noqa: F401
     from kiro_crew.portability_archive import (  # noqa: F401
         _DASHBOARD_STEM_PREFIX,
         _DRIVE_PREFIX,
@@ -1392,7 +1479,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _vet_bundled_template,
     )
     from kiro_crew.portability_vetting import (  # noqa: F401
+        _PREVIEW_READ_CODECS,
         _UNREADABLE_STORE,
+        _count_import_members,
+        _member_first_line,
+        _member_head,
         _publish_staged_cron_store,
         _read_staged_store_bytes,
         _sanitize_cron_text,

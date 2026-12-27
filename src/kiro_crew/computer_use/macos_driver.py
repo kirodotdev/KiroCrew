@@ -42,12 +42,13 @@ import logging
 import time
 from contextlib import contextmanager
 from dataclasses import replace
-from typing import Callable, Iterator
+from typing import Callable, Iterator, NamedTuple
 
 from kiro_crew.computer_use import (
     apps_macos,
     ax_select_macos,
     capture_macos,
+    chromium_page_macos,
     cursor_motion,
     disabled_target,
     effect,
@@ -66,10 +67,28 @@ from kiro_crew.computer_use import (
     session_macos,
     set_value_macos,
     snapshot_macos,
+    structured,
 )
 from kiro_crew.computer_use.backend import ComputerUseBackend
 from kiro_crew.computer_use.backend import run_guarded as _guarded
 from kiro_crew.computer_use.backend import run_launch
+from kiro_crew.computer_use.macos_driver_texts import (  # noqa: F401 - the import path
+    _DELIVERY_UNCONFIRMED,
+    _REASON_AX_ERROR,
+    _REASON_FOCUS_FAILED,
+    _REASON_UNSUPPORTED_TARGET,
+    _REFUSAL_PAGE_TAKES_NO_PRESS,
+    _action_failed,
+    _ancestor_pressed_text,
+    _ancestor_sent_text,
+    _background_shortcut_note,
+    _click_text,
+    _focus_failed,
+    _page_takes_no_press,
+    _pressed_text,
+    _sent_text,
+    _timed_out_press,
+)
 from kiro_crew.computer_use.types import (
     AX_ENABLED,
     AX_ENABLED_GOVERNED_ACTIONS,
@@ -83,7 +102,6 @@ from kiro_crew.computer_use.types import (
     CLICK_METHOD_SKY_CLICK,
     DEFAULT_DRAG_PATH,
     DEFAULT_DRAG_STEPS,
-    ERR_ACTION_FAILED,
     ERR_POINT_REQUIRED,
     ERR_UNKNOWN_CLICK_METHOD,
     MAX_ANCESTOR_AREA_RATIO,
@@ -188,18 +206,6 @@ _SCROLL_BAR_MOVED = EffectFact(readback=READBACK_MATCHED, same_handle=True)
 _SCROLL_BAR_AT_END = EffectFact(readback=READBACK_UNCHANGED, same_handle=True)
 _SCROLL_BAR_UNREAD = EffectFact(readback=READBACK_INCONCLUSIVE, same_handle=True)
 
-_REASON_UNSUPPORTED_TARGET = "element advertises no {action} action and none succeeded"
-_REASON_AX_ERROR = "accessibility error {code}"
-# Keyboard input whose addressed element could not be focused. ACTIONABLE on purpose
-# (it names the fix) because the alternative — typing into whatever the app happened
-# to have focused — is how a keystroke reaches a password field that
-# ``policy.check_input_target`` already refused.
-_REASON_FOCUS_FAILED = (
-    "could not focus element {index} of '{app}' (accessibility error {code}), so the "
-    "keystrokes were NOT sent — they would have gone to whatever that app currently "
-    "has focused, which is not the target you named. Call computer_get_state again "
-    "and address a focusable control, or click it first"
-)
 # ``sky_click`` routes by window id, so a vanished window is a distinct failure from
 # a vanished element: the model must re-snapshot to get a live id, and telling it
 # that is what stops it retrying the same dead id. An app-modal dialog has no window
@@ -642,10 +648,18 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
         if rec is None:
             return DriverResult(ok=False, text=REFUSAL_ACCESSIBILITY_NEEDS_INDEX)
         ladder = AX_MENU_LADDER if button == MOUSE_BUTTON_RIGHT else AX_PRESS_LADDER
-        with _addressed(app, rec, budget) as element:
+        # What was judged for a fast run is one press of this very element.
+        press_only = structured.guarded()
+        if press_only:
+            ladder = (AX_PRESS_ACTION,)
+        with _for_a_press(app, rec, budget, button != MOUSE_BUTTON_RIGHT) as (
+            element,
+            page,
+            unsure,
+        ):
             if isinstance(element, DriverResult):
                 return element
-            if ax_select_macos.routes(rec, button, count):
+            if not press_only and ax_select_macos.routes(rec, button, count):
                 selected = ax_select_macos.select(app, rec, element, disabled=_reports_disabled)
                 if selected is not None:
                     return selected
@@ -654,18 +668,26 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
             # round-trip — but an advertised action can still fail, so the result
             # code is what decides, not the advertisement.
             advertised = set(rec.actions or ())
+            if page:
+                # Chromium answers success for a press it drops, so only one the live
+                # element lists is sent.
+                advertised = chromium_page_macos.live_actions(app, element)
             first = _first_ladder_action(ladder, advertised)
             if _refuses_while_disabled(element, first):
                 return disabled_target.refusal(app, rec, first)
             last_action, last_err = ladder[0], macos_ffi.AX_ERR_ACTION_UNSUPPORTED
             for action in ladder:
-                if advertised and action not in advertised:
+                if (page or advertised) and action not in advertised:
                     continue
+                structured.gate()
                 err, timed_out = macos_ffi.ax_perform_bounded(element, action)
                 if timed_out:
                     return _timed_out_press(app, _sent_text(rec.index, action))
                 if err == macos_ffi.AX_ERR_SUCCESS:
-                    return DriverResult(ok=True, text=_pressed_text(rec.index, action), app=app)
+                    text = _pressed_text(rec.index, action) + (
+                        _DELIVERY_UNCONFIRMED if unsure else ""
+                    )
+                    return DriverResult(ok=True, text=text, app=app)
                 last_action, last_err = action, err
                 if err != macos_ffi.AX_ERR_ACTION_UNSUPPORTED:
                     # A REAL failure (a wedged app, a destroyed widget), not "wrong
@@ -675,8 +697,9 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                 # Nothing in the ladder was advertised at all: attempt the primary
                 # verb anyway. Advertisement is unreliable on web content, where a
                 # node can perform a press it never listed.
-                if not any(a in advertised for a in ladder):
+                if not page and not any(a in advertised for a in ladder):
                     last_action = ladder[0]
+                    structured.gate()
                     last_err, timed_out = macos_ffi.ax_perform_bounded(element, last_action)
                     if timed_out:
                         return _timed_out_press(app, _sent_text(rec.index, last_action))
@@ -694,13 +717,19 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
             # compare against: without geometry there is no way to tell the row
             # from the page, and pressing the page would activate something the
             # model never addressed. See :func:`_ancestor_press`.
-            if button != MOUSE_BUTTON_RIGHT and last_err in (
+            unsupported = last_err in (
                 macos_ffi.AX_ERR_ACTION_UNSUPPORTED,
                 macos_ffi.AX_ERR_ATTRIBUTE_UNSUPPORTED,
-            ):
-                outcome = _ancestor_press(element, rec)
+            )
+            if press_only and unsupported:
+                structured.not_known()
+            elif button != MOUSE_BUTTON_RIGHT and unsupported:
+                outcome = _ancestor_press(element, rec, page_of=app if page else None)
                 if outcome == _ANCESTOR_PRESSED:
-                    return DriverResult(ok=True, text=_ancestor_pressed_text(rec.index), app=app)
+                    text = _ancestor_pressed_text(rec.index) + (
+                        _DELIVERY_UNCONFIRMED if unsure else ""
+                    )
+                    return DriverResult(ok=True, text=text, app=app)
                 if outcome == _ANCESTOR_TIMED_OUT:
                     return _timed_out_press(app, _ancestor_sent_text(rec.index))
                 if outcome == _ANCESTOR_DISABLED:
@@ -710,6 +739,8 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                     # verb tried on the element itself was unsupported, so nothing
                     # reached a control.
                     return disabled_target.refusal(app, rec, AX_PRESS_ACTION)
+        if page and last_err == macos_ffi.AX_ERR_ACTION_UNSUPPORTED:
+            return _page_takes_no_press(app, rec)
         return _action_failed(app, rec, last_action, last_err)
 
     def type_text(
@@ -731,21 +762,25 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                     # Focus the addressed element first, so the keystrokes land
                     # where the model aimed rather than wherever the target app
                     # last had focus.
+                    structured.gate(acts=False)
                     focus_err = macos_ffi.ax_set_true(element, AX_FOCUSED)
-                # REFUSE on a focus failure — do not fall through to app-scoped
-                # input. ``policy.check_input_target`` cleared the element the model
-                # ADDRESSED (that is where ``ElementRec.secure`` comes from), so if
-                # focus did not move, ``post_text`` delivers to whatever the app
-                # already had focused — which can be the password field the check
-                # just refused to write into. Typing blind past a failed aim is the
-                # one case where "best effort" defeats the secure-field floor.
-                if focus_err != macos_ffi.AX_ERR_SUCCESS:
-                    return _focus_failed(app, rec, focus_err)
-                focused = True
-            # Unicode key events rather than a per-character keycode lookup: this
-            # is layout-independent and can emit characters the US layout cannot
-            # reach in one keystroke. Verified byte-identical round-trip.
-            macos_ffi.post_text(app.pid, text)
+                    # REFUSE on a focus failure — do not fall through to app-scoped
+                    # input. ``policy.check_input_target`` cleared the element the model
+                    # ADDRESSED (that is where ``ElementRec.secure`` comes from), so if
+                    # focus did not move, ``post_text`` delivers to whatever the app
+                    # already had focused — which can be the password field the check
+                    # just refused to write into. Typing blind past a failed aim is the
+                    # one case where "best effort" defeats the secure-field floor.
+                    if focus_err != macos_ffi.AX_ERR_SUCCESS:
+                        return _focus_failed(app, rec, focus_err)
+                    focused = True
+                    # Inside the block: a fast run looks at the element while it types.
+                    macos_ffi.post_text(app.pid, text)
+            else:
+                # Unicode key events rather than a per-character keycode lookup: this
+                # is layout-independent and can emit characters the US layout cannot
+                # reach in one keystroke. Verified byte-identical round-trip.
+                macos_ffi.post_text(app.pid, text)
             target = "the focused element" if rec is None else f"element {rec.index}"
             return DriverResult(
                 ok=True, text=f"typed {len(text)} character(s) into {target}", app=app
@@ -975,15 +1010,21 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
         budget: "SnapshotRequest | None" = None,
     ) -> DriverResult:
         def run() -> DriverResult:
-            with _addressed(app, rec, budget) as element:
+            press = action == AX_PRESS_ACTION
+            with _for_a_press(app, rec, budget, press) as (element, page, unsure):
                 if isinstance(element, DriverResult):
                     return element
                 if _refuses_while_disabled(element, action):
                     return disabled_target.refusal(app, rec, action)
+                if page and not chromium_page_macos.lists_press(app, element):
+                    return _page_takes_no_press(app, rec)
                 err = macos_ffi.ax_perform(element, action)
             if err != macos_ffi.AX_ERR_SUCCESS:
                 return _action_failed(app, rec, action, err)
-            return DriverResult(ok=True, text=f"performed {action} on element {rec.index}", app=app)
+            text = f"performed {action} on element {rec.index}"
+            return DriverResult(
+                ok=True, text=text + (_DELIVERY_UNCONFIRMED if unsure else ""), app=app
+            )
 
         return _guarded("perform_action", run)
 
@@ -1042,7 +1083,77 @@ def _addressed(
         if render.fingerprint(found) != render.fingerprint(rec):
             yield lookup_drift.refused(rec.index, found)
             return
-        yield element
+        aim = structured.Aimed(
+            rec,
+            lambda: snapshot_macos.read_again(element, found),
+            lambda: snapshot_macos.holds_focus(app, element),
+        )
+        with structured.aimed(aim):
+            yield element
+
+
+@contextmanager
+def _for_a_press(
+    app: AppRef, rec: ElementRec, budget: "SnapshotRequest | None", press: bool
+) -> "Iterator[tuple[object | DriverResult, bool, bool]]":
+    """:func:`_addressed` for a press: the element, is it on a Chromium page, is it unsure.
+
+    A page that takes no press yet is made to take one (:mod:`chromium_page_macos`), which
+    lasts seconds. Then the element is looked up again, and it must be the same one: rows
+    of a list look alike, and the page can take one out meanwhile. Unsure means that the
+    app never confirmed it. Without *press* both answers are False.
+    """
+    held: list[object] = []
+    try:
+        if press:
+            with _addressed(app, rec, budget) as element:
+                state = _page_state(app, rec, element)
+                if not state.asleep:
+                    yield state.element, state.page, state.unsure
+                    return
+                held.append(macos_ffi.retain(element))
+                chromium_page_macos.ready(app, element)
+        with _addressed(app, rec, budget) as element:
+            if not press:
+                yield element, False, False
+                return
+            state = _page_state(app, rec, element)
+            if isinstance(state.element, DriverResult) or macos_ffi.same_element(
+                state.element, held[0]
+            ):
+                yield state.element, state.page, state.unsure
+            else:
+                yield lookup_drift.refused(rec.index, None), False, False
+    finally:
+        if held:
+            macos_ffi.release_all(held)
+
+
+class _PageState(NamedTuple):
+    """An element looked up for a press, or the refusal in its place."""
+
+    element: "object | DriverResult"
+    #: It is on a page that Chromium draws.
+    page: bool = False
+    #: That page does not confirm that it takes a press.
+    unsure: bool = False
+    #: It would take one after a switch. Never for a disabled control, which is refused.
+    asleep: bool = False
+
+
+def _page_state(app: AppRef, rec: ElementRec, element: "object | DriverResult") -> _PageState:
+    """What a press on *element* has to know of its page."""
+    if isinstance(element, DriverResult):
+        return _PageState(element)
+    page = chromium_page_macos.is_page_element(app, element)
+    if page is None:
+        return _PageState(lookup_drift.refused(rec.index, None))
+    if not page:
+        return _PageState(element)
+    if _reports_disabled(element) or not chromium_page_macos.needs_switch(app, element):
+        unsure = not chromium_page_macos.takes_presses(app, element)
+        return _PageState(element, page=True, unsure=unsure)
+    return _PageState(element, page=True, unsure=True, asleep=True)
 
 
 #: What :func:`_ancestor_press` did: pressed an enclosing control, sent the press and
@@ -1053,7 +1164,9 @@ _ANCESTOR_TIMED_OUT = "timed_out"
 _ANCESTOR_DISABLED = "disabled"
 
 
-def _ancestor_press(element: object, rec: ElementRec) -> "str | None":
+def _ancestor_press(
+    element: object, rec: ElementRec, *, page_of: "AppRef | None" = None
+) -> "str | None":
     """Press the nearest ancestor that plausibly IS the control *rec* names.
 
     The last rung of the click ladder, and the one that recovers web content. A
@@ -1089,6 +1202,9 @@ def _ancestor_press(element: object, rec: ElementRec) -> "str | None":
     (open the folder vs. select the file), and this rung is already a heuristic —
     stacking a second one on top of it widens the blast radius for no clear gain.
 
+    With *page_of* an ancestor that does not list the press is climbed past: a Chromium
+    page answers success for one it drops (:mod:`chromium_page_macos`).
+
     Every ancestor reference is released, including on the success path.
     """
     if rec.frame is None:
@@ -1121,6 +1237,8 @@ def _ancestor_press(element: object, rec: ElementRec) -> "str | None":
                 # No geometry to judge by: keep climbing rather than pressing
                 # blind. A wrapper with no frame is common in web content and its
                 # own parent may well have one.
+                continue
+            if page_of is not None and not chromium_page_macos.lists_press(page_of, parent):
                 continue
             err, timed_out = macos_ffi.ax_perform_bounded(parent, AX_PRESS_ACTION)
             if timed_out:
@@ -1206,60 +1324,6 @@ def _running_app(name: str) -> "AppRef | None":
     return None
 
 
-def _pressed_text(index: int, action: str) -> str:
-    """Result prose that NAMES the winning action.
-
-    The verb is included so a model that needed ``AXOpen`` on a Finder row learns
-    that from the result instead of rediscovering the ladder on the next element of
-    the same kind.
-    """
-    verb = "pressed" if action == AX_PRESS_ACTION else f"activated via {action}"
-    return f"{verb} element {index}"
-
-
-def _ancestor_pressed_text(index: int) -> str:
-    """Result prose for the ancestor fallback — SAYS that it was the container.
-
-    Not reported as a plain "pressed element N". The model has to know the press
-    landed on the enclosing control rather than the node it addressed, because that
-    is the difference between "my click worked" and "something near my click
-    worked": if the observable outcome is wrong, this sentence is the only clue as
-    to why, and without it the model would re-try an action that already succeeded
-    on the wrong target.
-    """
-    return (
-        f"element {index} could not be activated directly; pressed its enclosing "
-        "control instead — verify the result is what you intended"
-    )
-
-
-def _sent_text(index: int, action: str) -> str:
-    """Result prose for a ladder action that got no answer: what was SENT, and to what.
-
-    Not :func:`_pressed_text`, which reports an action the app answered. The verb is
-    named for the same reason, and the Effect line says what the missing answer means.
-    """
-    return f"sent {action} to element {index}"
-
-
-def _ancestor_sent_text(index: int) -> str:
-    """:func:`_sent_text` for the enclosing-control rung, which says it was the container."""
-    return (
-        f"element {index} could not be activated directly, so {AX_PRESS_ACTION} was sent "
-        "to its enclosing control instead"
-    )
-
-
-def _timed_out_press(app: AppRef, text: str) -> DriverResult:
-    """The ok result of a ladder action that ran out its messaging timeout.
-
-    Ok rather than a refusal: the action was sent and may have landed, so an
-    ``Error:`` would invite a second press. ``effect.TIMED_OUT`` carries that to the
-    Effect line, and *text* says what was sent.
-    """
-    return DriverResult(ok=True, text=text, app=app, effect=effect.TIMED_OUT)
-
-
 def _sky_click(
     app: AppRef,
     req: ClickRequest,
@@ -1302,23 +1366,6 @@ def _sky_click(
         button=req.button,
     )
     return DriverResult(ok=True, text=_click_text(req, app), app=app)
-
-
-def _click_text(req: ClickRequest, app: AppRef) -> str:
-    """Confirmation prose for a coordinate click, naming the method it used.
-
-    The METHOD is in the text on purpose: a model that asked for ``auto`` needs to
-    know which path actually ran, because that determines whether a follow-up
-    should re-aim (an accessibility press landed on a control) or re-measure (a
-    coordinate click landed on a pixel). It is also the string the operator sees in
-    a transcript when the agent took their mouse.
-    """
-    point = req.point or (0.0, 0.0)
-    times = "" if req.count == 1 else f" x{req.count}"
-    return (
-        f"{req.button} click{times} at ({point[0]:.0f}, {point[1]:.0f}) "
-        f"in '{app.name}' ({req.method})"
-    )
 
 
 def _scroll_by_page_area(
@@ -1534,67 +1581,6 @@ def _toward_end(before: float, after: float, direction: str) -> bool:
     """True when the move from *before* to *after* went toward the end *direction* names."""
     end = 1.0 if direction in (SCROLL_DOWN, SCROLL_RIGHT) else 0.0
     return (after - before) * (end - before) > 0
-
-
-def _background_shortcut_note(app: AppRef, frontmost: "bool | None") -> str:
-    """Caveat for a Cmd shortcut posted to *app* while it is not frontmost.
-
-    *frontmost* is the probe read before the post, so the caveat says it of that
-    moment: the app can come to the front afterwards, which the same reply then says
-    too. An app that cannot be read as frontmost (``apps_macos.is_frontmost`` answers
-    ``None``) gets the caveat too, worded as a possibility: without it the reply would
-    claim a key landed when it may have been ignored, and stating it as fact would
-    contradict the possible focus take the same reply carries.
-    """
-    state = "may not have been" if frontmost is None else "was not"
-    return (
-        f", but '{app.name}' {state} the frontmost app when the shortcut was sent, and "
-        "macOS may ignore a Cmd shortcut sent to a background app. Check the refreshed "
-        "state before relying on it; if nothing changed, use computer_click, "
-        "computer_set_value or computer_perform_action on an element instead, or ask "
-        "the user to bring the app to the front"
-    )
-
-
-def _focus_failed(app: AppRef, rec: ElementRec, err: int) -> DriverResult:
-    """Refusal for keyboard input whose target could not be focused.
-
-    Fail-CLOSED rather than best-effort. ``check_input_target`` validated the element
-    the model ADDRESSED — ``ElementRec.secure`` is read from that element — so falling
-    through to app-scoped ``post_text``/``post_key`` after a failed focus delivers the
-    input to the app's EXISTING focus, which the policy layer never inspected and
-    which can be the secure field it just refused. Some elements genuinely are not
-    focusable and did accept typed input before this refusal; that legitimate case is
-    the cost, and it is recoverable (click the control, then type) whereas a
-    credential typed into the wrong field is not.
-    """
-    return DriverResult(
-        ok=False,
-        text=_REASON_FOCUS_FAILED.format(index=rec.index, app=app.bundle_id or app.name, code=err),
-    )
-
-
-def _action_failed(app: AppRef, rec: ElementRec, action: str, err: int) -> DriverResult:
-    """Refusal for an accessibility action that returned a non-zero code.
-
-    The RAW AX code is included. ``-25205`` in a support thread is immediately
-    diagnosable ("the element refused an action it advertised"); "the click
-    failed" is not.
-    """
-    detail = (
-        _REASON_UNSUPPORTED_TARGET.format(action=action)
-        if err == macos_ffi.AX_ERR_ACTION_UNSUPPORTED
-        else _REASON_AX_ERROR.format(code=err)
-    )
-    return DriverResult(
-        ok=False,
-        text=ERR_ACTION_FAILED.format(
-            action=action,
-            index=rec.index,
-            app=app.bundle_id or app.name,
-            detail=detail,
-        ),
-    )
 
 
 __all__ = ["MacOSBackend"]

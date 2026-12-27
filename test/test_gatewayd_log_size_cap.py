@@ -21,7 +21,7 @@ class _SpawnCaptured(RuntimeError):
     """Raised from the fake spawn once it has written to the daemon's stdout."""
 
 
-def _spawn_once_writing(monkeypatch, tmp_path: Path, line: bytes) -> Path:
+def _spawn_once_writing(monkeypatch, tmp_path: Path, sock_dir: Path, line: bytes) -> Path:
     """Run ``_spawn_once`` with a fake daemon that writes *line* to its stdout."""
     log_path = tmp_path / "logs" / "mcp-gatewayd.stdout"
 
@@ -30,7 +30,7 @@ def _spawn_once_writing(monkeypatch, tmp_path: Path, line: bytes) -> Path:
         raise _SpawnCaptured
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_spawn)
-    manager = GatewayManager(GatewaySpec(socket_path=tmp_path / "gateway.sock"))
+    manager = GatewayManager(GatewaySpec(socket_path=sock_dir / "gateway.sock"))
     monkeypatch.setattr(manager, "_gatewayd_log_path", lambda: log_path)
     monkeypatch.setattr(manager, "_credential_watch_paths", lambda: [])
     with pytest.raises(_SpawnCaptured):
@@ -38,24 +38,26 @@ def _spawn_once_writing(monkeypatch, tmp_path: Path, line: bytes) -> Path:
     return log_path
 
 
-def test_a_spawn_past_the_cap_moves_the_log_to_dot_one(monkeypatch, tmp_path) -> None:
+def test_a_spawn_past_the_cap_moves_the_log_to_dot_one(
+    monkeypatch, tmp_path, short_sock_dir
+) -> None:
     monkeypatch.setattr(manager_mod, "_GATEWAYD_LOG_MAX_BYTES", 8)
     log_path = tmp_path / "logs" / "mcp-gatewayd.stdout"
     log_path.parent.mkdir(parents=True)
     log_path.write_bytes(b"previous run output\n")
 
-    _spawn_once_writing(monkeypatch, tmp_path, b"this run\n")
+    _spawn_once_writing(monkeypatch, tmp_path, short_sock_dir, b"this run\n")
 
     assert log_path.read_bytes() == b"this run\n"
     assert (tmp_path / "logs" / "mcp-gatewayd.stdout.1").read_bytes() == b"previous run output\n"
 
 
-def test_a_spawn_under_the_cap_keeps_appending(monkeypatch, tmp_path) -> None:
+def test_a_spawn_under_the_cap_keeps_appending(monkeypatch, tmp_path, short_sock_dir) -> None:
     log_path = tmp_path / "logs" / "mcp-gatewayd.stdout"
     log_path.parent.mkdir(parents=True)
     log_path.write_bytes(b"previous run output\n")
 
-    _spawn_once_writing(monkeypatch, tmp_path, b"this run\n")
+    _spawn_once_writing(monkeypatch, tmp_path, short_sock_dir, b"this run\n")
 
     assert log_path.read_bytes() == b"previous run output\nthis run\n"
     assert not (tmp_path / "logs" / "mcp-gatewayd.stdout.1").exists()

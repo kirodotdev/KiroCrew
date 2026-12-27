@@ -217,7 +217,7 @@ class TestTheQuestion:
         from kiro_crew.decisions.points import skills_select as sel
 
         assert mr.MAX_MESSAGE_CHARS == sel.MAX_MESSAGE_CHARS == 2000
-        state = mr.build_state("x" * 5000)
+        state = mr.build_state("x " * 2500)
         assert len(state["message"]) == 2000
 
     def test_history_is_omitted_when_there_is_none(self):

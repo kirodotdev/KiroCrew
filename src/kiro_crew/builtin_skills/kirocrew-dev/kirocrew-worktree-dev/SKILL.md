@@ -186,7 +186,9 @@ refused, while a path is the sanitized config-only form. Other boot flags:
   boot flags. `pod token` re-mints a token; `pod url` prints the base URL without it.
 
 Pods need Linux `systemd --user` or macOS `launchd`; run `kirocrew pod install`
-once per host. See [pod platform requirements](../../../pod/README.md).
+once per host. A Linux container not booted with systemd runs pods as detached
+processes instead, with no resource ceilings; that needs pidfd (kernel 5.3 or
+later) and `pidfd_send_signal` allowed, else use `./dev-backend.sh`. See [pod platform requirements](../../../pod/README.md).
 Every verb above talks to that per-user service manager. On Linux, Kiro Crew's
 own sandbox hides that manager and the session bus from an agent's shell, so
 all of them fail to connect there; an agent session behind an outer sandbox with
@@ -196,8 +198,13 @@ its own user namespace gets `Permission denied` from them too, and
 gateway, which holds the host bus, and `pod_up` returns the `{base_url, port,
 checkout}` handle directly, with no token. `pod_provision_start` /
 `pod_provision_status` do the work of `pod provision`, and `pod_api` sends one
-authenticated GET or HEAD to a pod without handing you its token; a write is the
-owner's own `kirocrew pod api ... --allow-write`. They need the Dev Fleet app enabled.
+authenticated GET or HEAD to a pod without handing you its token. On a gateway
+at App Kit level 106, with a Dev Fleet whose `pod_api` takes a write method, it
+can also drive the pod's chats: send a message (`POST /api/chat`), retitle a
+chat, set the approval mode (`POST /api/chat/mode`) or turn on whole-pod YOLO
+(`POST /api/chat/yolo-scope`). Every other write, a config patch or a file
+included, is the owner's own `kirocrew pod api ... --allow-write`. They need the
+Dev Fleet app enabled.
 `pod ls`, `status`, `logs`, `provision`, `prune`, `exec` and `api` cover inspection,
 provisioning, removal of gone worktrees, in-pod commands and HTTP probes.
 Without a service manager, or for a foreground debugger, run `./dev-backend.sh`

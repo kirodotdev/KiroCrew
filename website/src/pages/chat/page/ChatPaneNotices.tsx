@@ -29,6 +29,7 @@ const UnrestoredTabsNotice = lazyRetry(() => import('./UnrestoredTabsNotice'), {
   layout: 'block',
   title: () => i18nT('pages.chatPage.could_not_check_restored_tabs'),
   scope: 'unrestored-tabs-notice',
+  read: true,
 })
 
 /**
@@ -254,12 +255,14 @@ export default function ChatPaneNotices({
       {/* No hand-off: navigating away would discard the unsent composer draft. */}
       <ErrorNotice
         message={copy.effortUnavailable}
+        read
         className="mx-4 mt-2 mb-0 animate-rise"
         testId="effort-capabilities-error"
       />
       {/* No hand-off: navigating away would discard the unsent composer draft. */}
       <ErrorNotice
         message={copy.configFailed}
+        read
         className="mx-4 mt-2 mb-0 animate-rise"
         testId="model-default-error"
       />

@@ -64,6 +64,7 @@ from kiro_crew.dashboard.chat_delivery import (
     steer_into_running_turn,
 )
 from kiro_crew.dashboard.responsive_chat import RESPONSE_GUIDANCE
+from kiro_crew.essential_delivery import EssentialDelivery
 from kiro_crew.providers import acp_turns
 from kiro_crew.session_lifecycle import SessionLifecycleService, SessionLifecycleState
 from kiro_crew.testing.wait import DEFAULT_INTERVAL_SECS, async_wait_until, default_timeout
@@ -95,7 +96,11 @@ async def test_the_message_runs_as_soon_as_the_agents_turn_gives_way(
     state, session = _make_state(tmp_path)
     slot = _make_slot()
     client, reader, sent = _steering_client()
-    provider = SimpleNamespace(_client=client, _to_llm_event=acp_turns._to_llm_event)
+    provider = SimpleNamespace(
+        _client=client,
+        _to_llm_event=acp_turns._to_llm_event,
+        essential_delivery=EssentialDelivery(),
+    )
     prompts: list[str] = []
     order: list[str] = []
 
@@ -181,7 +186,11 @@ async def test_a_turn_ends_for_no_message_once_the_last_refused_one_is_cancelled
     slot = _make_slot()
     client, reader, sent = _steering_client()
     prompts: list[str] = []
-    provider = SimpleNamespace(_client=client, _to_llm_event=acp_turns._to_llm_event)
+    provider = SimpleNamespace(
+        _client=client,
+        _to_llm_event=acp_turns._to_llm_event,
+        essential_delivery=EssentialDelivery(),
+    )
 
     async def stream_unsolicited(*args: Any, **kwargs: Any) -> Any:
         async for event in acp_turns.stream_unsolicited(provider, *args, **kwargs):
@@ -317,6 +326,7 @@ async def test_stop_settles_as_stopped_and_keeps_the_session(
     provider = SimpleNamespace(
         _client=client,
         _to_llm_event=acp_turns._to_llm_event,
+        essential_delivery=EssentialDelivery(),
         capabilities=SimpleNamespace(keeps_history_on_cancel=True),
     )
     provider.cancel = lambda **kwargs: acp_turns.cancel(provider, **kwargs)

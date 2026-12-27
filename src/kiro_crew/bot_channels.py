@@ -63,8 +63,8 @@ from kiro_crew.channel_host.slack_relay import lacks_own_app, relay_carries
 MANAGED_BY = "bots_page"
 _TOKEN_MAX = 500
 SECRET_PREFIX = "secret://"
-#: Among a Bot's senders: every person in the conversations the Bot lists, never a
-#: bot. Saved only beside at least one such conversation (:func:`build_entry`).
+#: Among a Bot's senders: everyone in the conversations the Bot lists, a person or
+#: another bot. Saved only beside at least one such conversation (:func:`build_entry`).
 EVERYONE = "*"
 
 
@@ -141,9 +141,14 @@ def server_name(kind: str, slug: str) -> str:
     return name
 
 
+#: The start of every vault name this module stores (:func:`vault_prefix`). No other
+#: writer uses it: a remote session may not write or delete any name with it.
+VAULT_NAME_PREFIX = "channel-"
+
+
 def vault_prefix(server: str) -> str:
     """The start of every vault name this module stores for *server*."""
-    return f"channel-{server}-"
+    return f"{VAULT_NAME_PREFIX}{server}-"
 
 
 def vault_name(server: str, field: SecretField, rev: str) -> str:

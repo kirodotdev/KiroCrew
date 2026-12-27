@@ -30,6 +30,7 @@ DEST = "i-0abc123456789def0"
         "empty",
         "foreign",
         "skip",
+        "api_key",
         "unsigned",
         "activation",
         "internal",
@@ -76,6 +77,9 @@ async def test_creation_request(tmp_path, monkeypatch, mode):
         )
     if mode == "skip":
         body["skip_signin"] = True
+    if mode == "api_key":
+        # The source is verified for the vault's Kiro sign-in, not for a saved key.
+        body["sign_in"] = "api_key"
     if mode == "malformed":
         body["memory_source_instance_id"] = {"id": SOURCE}
     req = _req("POST", "/api/cloud/launch", body=body, state=state)
@@ -86,12 +90,14 @@ async def test_creation_request(tmp_path, monkeypatch, mode):
         assert response.status == 400 and _body(response)["code"] == "memory_import_unsupported"
         assert not state.cloud_launch_store.list()
         return
-    if mode in ("skip", "malformed", "internal", "foreign"):
+    if mode in ("skip", "api_key", "malformed", "internal", "foreign"):
         assert (
             response.status
-            == {"skip": 400, "malformed": 400, "internal": 403, "foreign": 409}[mode]
+            == {"skip": 400, "api_key": 400, "malformed": 400, "internal": 403, "foreign": 409}[
+                mode
+            ]
         )
-        if mode in ("skip", "malformed"):
+        if mode in ("skip", "api_key", "malformed"):
             assert _body(response)["code"] == "invalid_memory_source"
         assert events == ([("authorize", SOURCE)] if mode == "foreign" else [])
         assert not state.cloud_launch_store.list()

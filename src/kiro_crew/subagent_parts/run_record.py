@@ -157,6 +157,14 @@ class SubagentInfo:
     # cards draw in its tab, since a ``subagent:<id>`` parent names none. Set at
     # admission from the spawning run's record; "" reads as the parent's own key.
     root_session_key: str = field(default="", kw_only=True)
+    # When the run's first Computer Use call that reached a window began (epoch
+    # seconds), or 0. The chat that draws the run's card then draws the window's live
+    # view (``dashboard/computer_use_live_runs.py``). In memory only.
+    computer_use_since: float = field(default=0.0, kw_only=True)
+    # The card's place in that chat, read as the spawn was accepted (``_live_place``): a
+    # row's ``(mid, ts)``, and for a nested run the one above it that the chat started.
+    computer_use_row: tuple[str, ...] = field(default=(), kw_only=True)
+    computer_use_top: str = field(default="", kw_only=True)
     # The agent noted for the cron turn streaming on the parent key when this run
     # registered (``cron_turn_agents``); the report turn into that cron session
     # is judged as it. "" when no cron turn was noted then.
@@ -797,6 +805,9 @@ class SubagentInfo:
     _usage_limit_wait: bool = False
     # True while the run waits for its own background jobs to end: the stall flag skips it.
     _jobs_wait: bool = False
+    # The run's approval cards its turns went on from, and the yeses it has not used
+    # (``late_approvals.LateApprovals``), while it executes.
+    _late_approvals: Any = None
     _force_dedicated: bool = False
     # Why the last sharing check said no ("" when it said yes), for the run's
     # placement log line (``run_start._should_use_session_sharing_impl``).
@@ -836,6 +847,15 @@ class SubagentInfo:
     # (``deny_override.stop_following_chat_mode``). Never persisted, so a run a restart
     # resumes reads False. None on a record no admission made.
     _deny_follows_chat_mode: bool | None = None
+    # The Shared Crew teammates whose words the turn that started this run ran
+    # (``turn_sender.Senders``), read with the flag above: the run follows the chat's mode
+    # only while each is still admitted (``answering_mode.run_senders_admitted``).
+    _spawn_senders: tuple[str, ...] = ()
+    # The steers into this run whose delivery is still open, and its senders and flag
+    # above before the first (``turn_sender.run_steered``): a refused one takes back only
+    # what it changed; a settled one folds into that state.
+    _steer_holds: dict[object, list[Any]] | None = None
+    _pre_steer: tuple[tuple[str, ...], bool | None] | None = None
     # Whether a non-owner's channel turn started, continued or steered this run or one
     # above it (``messaging.owner_grants``): the owner's YOLO, the room's Trust and the
     # spawn auto-approve hook do not reach it. Carried on its queued row.
@@ -1209,6 +1229,7 @@ def seed_run_folder(
         require=info.require,
         depth=info.depth,
         silent=info.silent,
+        label=info.label,
         memory_store=info.memory_store,
         execution_context=info.execution_context,
         memory_mode=info.memory_mode,

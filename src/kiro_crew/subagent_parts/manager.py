@@ -194,6 +194,14 @@ class SubagentManager:
         self._orphan_notice_gate: asyncio.Event | None = (
             asyncio.Event() if hold_orphan_notices else None
         )
+        #: By run id, the pid record of each orphan whose process the boot sweep did not
+        #: judge, identify or end: it holds the run's conversation until the
+        #: continuation gate (``_leaked_process_holding``) finds the process gone.
+        self._held_orphans: dict[str, dict[str, Any]] = {}
+        #: Clear from ``start_reaper`` until the boot sweep has judged every orphan's
+        #: process, so a continuation waits for ``_held_orphans`` to be complete.
+        self._orphans_judged = asyncio.Event()
+        self._orphans_judged.set()
         # ``_max_concurrent`` is the EFFECTIVE cap every admission read site
         # consults: ``min(user cap, adaptive cap)``. The user's resolved cap
         # (``agent.max_subagents`` / the auto ceiling) is the ceiling in
@@ -218,6 +226,9 @@ class SubagentManager:
         self._on_spawn_approval = on_spawn_approval
         self._is_yolo = is_yolo
         self._on_event = on_event
+        #: ``(parent, root) -> [mid, ts, top]``: the chat's row a spawn accepted now comes from
+        #: (``computer_use_live_runs.spawn_place``). Gateway-wired; None places no card.
+        self.spawn_place: Callable[[str, str], list[str]] | None = None
         # Orphan-notification delivery (gateway-wired). ``on_orphan_notify``
         # injects a message into the parent dashboard slot (returns True on
         # success); ``on_orphan_dm`` is the owner-DM / notification fallback.
@@ -421,6 +432,7 @@ class SubagentManager:
         # Member id -> True for a queued member whose spawn follows its chat's approval
         # mode, and the dashboard state that chat lives in (``carry_spawn_follows``).
         self._queued_spawn_follows: dict[str, bool] = {}
+        self._queued_spawn_senders: dict[str, tuple[str, ...]] = {}
         self.spawn_dashboard_state: Any = None
         self._pressure_recheck_handle: asyncio.TimerHandle | None = None
         # One-shot timers, one per held wave result, that run the hold-deadline
@@ -946,7 +958,9 @@ class SubagentManager:
     carry_spawn_attempt = _admission_surface.carry_spawn_attempt
     _take_spawn_attempt = _admission_surface._take_spawn_attempt
     carry_spawn_follows = _admission_surface.carry_spawn_follows
+    keep_queued_senders = _admission_surface.keep_queued_senders
     _take_spawn_follows = _admission_surface._take_spawn_follows
+    _take_spawn_senders = _admission_surface._take_spawn_senders
     _drain_queue = _admission_surface._drain_queue
     _admit_released_start = _admission_surface._admit_released_start
     _release_admitted_start = _admission_surface._release_admitted_start

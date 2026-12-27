@@ -191,6 +191,7 @@ function pointInRegions(regions, x, y) {
  *   backendUrl: string,
  *   fetchGatewayAuth?: () => Promise<{value: string, viaCookie?: boolean}>,
  *   cookieHeader?: (backendUrl: string, value: string) => string,
+ *   portShared?: (backendUrl: string) => boolean,
  *   fetchImpl?: typeof fetch,
  *   preloadPath: string,
  *   log?: (line: string) => void,
@@ -315,6 +316,8 @@ function createAppWindowHost(deps) {
 
   /** The URL and headers that carry *auth* to this shell's gateway, or null. */
   function withAuth(path, auth) {
+    // A shared `localhost` port gets no credential, cached or not.
+    if (deps.portShared && deps.portShared(backendUrl)) return null;
     let url = `${backendUrl}${path}`;
     const headers = {};
     if (auth.viaCookie) {

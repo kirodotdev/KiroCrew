@@ -24,16 +24,17 @@ import { includesFolded } from '../../utils/fuzzyMatch'
 import { historyRowIdentity } from './rowIdentity'
 import { isMeaningRow } from './search'
 import { RelatedLabel, SemanticCoverageNote } from './searchHits'
+import { OlderWindowDivider, SearchOlderButton } from './olderWindows'
 import { DisclosureChevron, dateSegment } from './chrome'
 import { HISTORY_SEARCH_SCOPE_CHIP_ID, SearchScopeChip, historySearchPlaceholder, noSessionsMatchText, searchScanNoteText } from './searchScope'
 import type { SidebarScope } from './scope'
 
 /** The splitter, the footer and the pane, as the sidebar root draws them. */
 export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
-  const { clearClosedSessionsWithConfirm, collapsedHistoryGroups, connected, gatewayConnecting, defaultAgent,
-    deleteHistorySessionWithConfirm, dispatch, folderSortMode, allFolders, history, historyDragging,
+  const { clearClosedSessionsWithConfirm, clearSessionsHeld, collapsedHistoryGroups, connected, gatewayConnecting, defaultAgent,
+    deleteHistorySessionWithConfirm, mayDeleteHistorySession, dispatch, folderSortMode, allFolders, history, historyDragging,
     historyFilter, historyHasMore, historyHeight, historyOpen, historyResize, historySearchFailed, historySearchResults,
-    historySearchScan, historySearchSemantic, onSelectSlot, openHistoryPane, openHitSlot, searchScope, selectInstance, setCollapsedHistoryGroups, setHistoryFilter, setHistoryOpen, sortKey: listSortKey,
+    historySearchSemantic, historyOlder, onSelectSlot, openHistoryPane, openHitSlot, searchScope, selectInstance, setCollapsedHistoryGroups, setHistoryFilter, setHistoryOpen, sortKey: listSortKey,
     tintAgents } = shell
   // Older sessions have no place in the manual order (it orders the open ones),
   // and none is running or unread, so under Manual, "In progress, then newest" and
@@ -111,7 +112,7 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
         <span className="flex items-center gap-3 shrink-0">
           {/* Delete all removes every closed session, so it is withdrawn while a folder
               scope shows only some of them. */}
-          {historyOpen && history.length > 0 && !searchScope.folder && (
+          {historyOpen && history.length > 0 && !searchScope.folder && !clearSessionsHeld && (
             <button
               className="px-2 py-0.5 rounded-md border border-border bg-transparent text-muted text-[12px] cursor-pointer hover:text-danger hover:border-danger transition-all"
               onClick={async e => { e.stopPropagation(); await clearClosedSessionsWithConfirm() }}
@@ -215,15 +216,13 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
                 // needs to say so rather than render a search box over blank space.
                 // A filtered-to-nothing list is a different statement and reuses the
                 // wording the two sibling panes already use for it.
-                if (sortedHistory.length === 0) {
-                  return (
-                    <div className="px-3 py-4 text-[12px] text-muted text-center">
-                      {historyFilter || searchScope.folder
-                        ? noSessionsMatchText(searchScope)
-                        : i18nT('pages.chatSidebar.no_older_sessions')}
-                    </div>
-                  )
-                }
+                const emptyState = sortedHistory.length === 0 ? (
+                  <div className="px-3 py-4 text-[12px] text-muted text-center">
+                    {historyFilter || searchScope.folder
+                      ? noSessionsMatchText(searchScope)
+                      : i18nT('pages.chatSidebar.no_older_sessions')}
+                  </div>
+                ) : null
                 let prevSeg = ''
                 // Derive agent color the same way renderSessionRow does so history rows
                 // match the session-row visual language (agent name tinted by source).
@@ -301,7 +300,7 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
                       // future onClick: AT-synthesized clicks have detail 0 and would be
                       // silently dropped, breaking screen-reader activation.
                       e.preventDefault()
-                      if ((e.target as HTMLElement).closest?.('[data-close]')) { if (!remoteInstanceId) deleteHistorySessionWithConfirm(s.key); return }
+                      if ((e.target as HTMLElement).closest?.('[data-close]')) { if (!remoteInstanceId && mayDeleteHistorySession(s)) deleteHistorySessionWithConfirm(s.key); return }
                       if (!connected) return
                       activateRow()
                     }}>
@@ -359,7 +358,7 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
                           Hidden for remote rows: deleteHistorySession targets the
                           LOCAL session file, which for a remote row is at best a
                           same-keyed unrelated conversation. */}
-                      {!remoteInstanceId && <div className="absolute top-1/2 -translate-y-1/2 right-1.5 opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 group-focus-visible:opacity-100 group-has-[:focus-visible]:opacity-100 transition-all flex items-center gap-0.5 rounded-md p-1 bg-card border border-border shadow-sm">
+                      {!remoteInstanceId && mayDeleteHistorySession(s) && <div className="absolute top-1/2 -translate-y-1/2 right-1.5 opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 group-focus-visible:opacity-100 group-has-[:focus-visible]:opacity-100 transition-all flex items-center gap-0.5 rounded-md p-1 bg-card border border-border shadow-sm">
                         <button type="button" title={i18nT('pages.chatSidebar.delete_history_session')} aria-label={i18nT('pages.chatSidebar.delete_history_session')} className="text-[12px] text-muted cursor-pointer p-[4px] rounded hover:text-danger-text hover:bg-danger-subtle transition-all bg-transparent border-none" onMouseDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); deleteHistorySessionWithConfirm(s.key) }}><X size={12} /></button>
                       </div>}
                     </div>
@@ -368,8 +367,34 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
                 // Folder-grouped view: during an active content search, regroup the
                 // relevance-ranked results under collapsible folder headers (+ Unfiled)
                 // by the folder each session was filed in, instead of date segments.
+                // The older scan windows the reader asked for, each below a divider
+                // naming its range, after the newest window's results.
+                const listed = new Set(sortedHistory.map(historyRowIdentity))
+                const olderWindows = searchActive && historyOlder.windows.map(w => {
+                  const rows = w.rows.filter(s => !listed.has(historyRowIdentity(s)))
+                  return (
+                    <Fragment key={`older-${w.from}`}>
+                      <OlderWindowDivider from={w.from} to={w.to} />
+                      {w.matched === 0 && (
+                        <div className="px-3 py-2 text-[12px] text-muted text-center">{noSessionsMatchText(searchScope)}</div>
+                      )}
+                      {rows.map((s, i) => (
+                        <Fragment key={historyRowIdentity(s)}>
+                          {historyRow(s)}
+                          {i < rows.length - 1 && <div className="mx-3 border-b border-border" />}
+                        </Fragment>
+                      ))}
+                    </Fragment>
+                  )
+                })
+                if (emptyState) {
+                  // Below matches from older windows, "No sessions match" alone would
+                  // contradict them: it names the range it answers for.
+                  const newest = searchActive && historyOlder.windows.length > 0 ? historyOlder.newestRange : null
+                  return <>{newest && <OlderWindowDivider from={newest.from} to={newest.to} />}{emptyState}{olderWindows}</>
+                }
                 if (searchActive) {
-                  return groupHistoryByFolder(sortedHistory, allFolders, folderSortMode).map(({ key: gid, folder, rows }) => {
+                  return <>{groupHistoryByFolder(sortedHistory, allFolders, folderSortMode).map(({ key: gid, folder, rows }) => {
                     const collapsed = collapsedHistoryGroups.has(gid)
                     const groupName = folder ? folder.name : i18nT('pages.chatSidebar.unfiled')
                     return (
@@ -388,7 +413,7 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
                         ))}
                       </Fragment>
                     )
-                  })
+                  })}{olderWindows}</>
                 }
                 return sortedHistory.map((s, idx) => {
                   const tsForSegment = s.modified ?? s.created
@@ -416,10 +441,13 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
                   must say it did not look rather than read as "not in history".
                   Under the results AND under the empty state, gated on the same
                   "search active" test the list uses. */}
-              {historySearchScan && historySearchResults && historyFilter.trim().length >= SEARCH_MIN_CHARS && (
+              {historyOlder.scan && historySearchResults && historyFilter.trim().length >= SEARCH_MIN_CHARS && (
                 <div role="status" className="px-3 pt-2 pb-1 text-[11px] text-muted text-center" data-testid="history-search-scan-note">
-                  {searchScanNoteText(searchScope, historySearchScan)}
+                  {searchScanNoteText(searchScope, historyOlder.scan)}
                 </div>
+              )}
+              {(historyOlder.scan || historyOlder.exhausted) && historySearchResults && historyFilter.trim().length >= SEARCH_MIN_CHARS && (
+                <SearchOlderButton older={historyOlder} className="px-3 pb-1 text-[11px] text-center" />
               )}
               {historySearchResults && historyFilter.trim().length >= SEARCH_MIN_CHARS && (
                 <SemanticCoverageNote

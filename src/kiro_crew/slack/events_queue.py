@@ -665,6 +665,7 @@ def notify_slack_undelivered(
             ),
             meta={"channel": channel, "msg_ts": msg_ts, "session_key": session_key},
             i18n={"id": f"slack_undelivered_{subject_kind}_{place_kind}", "params": params},
+            waits_on_person=True,
         )
     except Exception:
         logger.warning("Could not post the Slack undelivered notice", exc_info=True)

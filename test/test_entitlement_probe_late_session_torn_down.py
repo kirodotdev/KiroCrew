@@ -1,11 +1,12 @@
-"""A timed-out entitlement probe's late ``session/new`` answer is torn down.
+"""An abandoned entitlement probe's late ``session/new`` answer is torn down.
 
 ``probe_advertised_models`` opens a throwaway session on the SHARED runtime and
 promises to end it. When its ``session/new`` outlives the probe's budget,
 ``_send_and_await`` keeps the request registered (the ``adopted_future`` it hands
 a start collector), and the host may later answer with a session it created.
 Nothing else owns that answer on the probe path, so without a teardown the
-session stays in the shared process for the runtime's whole life.
+session stays in the shared process for the runtime's whole life. The same holds
+for a probe whose caller is cancelled while the request is outstanding.
 
 The test drives the real wire (``_send_and_await``, the reader loop) on a fake
 process. The loop's clock is a value the test moves past the probe's budget, so
@@ -19,7 +20,14 @@ import asyncio
 import json
 
 import pytest
-from acp_runtime_helpers import _drain, _feed, _make_runtime, _start_reader, _stop_reader
+from acp_runtime_helpers import (
+    _bounded,
+    _drain,
+    _feed,
+    _make_runtime,
+    _start_reader,
+    _stop_reader,
+)
 
 from kiro_crew.acp import runtime_session_create as create
 from kiro_crew.acp.runtime_session_create import _ENTITLEMENT_PROBE_TIMEOUT
@@ -43,11 +51,12 @@ def _written_requests(proc) -> list[dict]:
     return frames
 
 
-async def _probe_then_answer_late(monkeypatch, late):
+async def _probe_then_answer_late(monkeypatch, late, *, cancel=False, expire=True):
     """Run a probe that gives up, then let *late* happen to its request.
 
-    *late* is ``(rt, reader, req_id) -> None``. Returns ``(torn_down, unclaimed)``:
-    the session ids handed to ``terminate_session``, and whether each was in
+    With *cancel* the probe's caller is cancelled first, and *expire* says whether
+    the request's own budget runs out after that. *late* is
+    ``(rt, reader, req_id) -> None``. Returns ``(torn_down, unclaimed)``: the session ids handed to ``terminate_session``, and whether each was in
     ``_unclaimed_new_sessions`` then (a host-side teardown, not a local unregister).
     """
     rt, reader, proc = _make_runtime()
@@ -67,24 +76,33 @@ async def _probe_then_answer_late(monkeypatch, late):
         await async_wait_until(
             lambda: probe.done() or _sent_new(proc), describe=lambda: "no session/new was sent"
         )
-        # Move the loop's clock past the probe's budget until its wait gives up,
-        # however many loop turns arming that deadline takes. The clock keeps
-        # running after the jump, so the bounded waits below still time out.
-        real_time = loop.time
-        skipped = [0.0]
-        monkeypatch.setattr(loop, "time", lambda: real_time() + skipped[0])
-        for _ in range(50):
-            if probe.done():
-                break
-            skipped[0] += _ENTITLEMENT_PROBE_TIMEOUT + 1.0
-            await asyncio.sleep(0)
-        assert probe.done(), "the probe's session/new wait never timed out"
-        # The probe gives up: no evidence, and nothing torn down yet.
-        assert await probe == []
-        assert torn_down == []
         (request,) = [f for f in _written_requests(proc) if f.get("method") == METHOD_SESSION_NEW]
+        if cancel:
+            probe.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await _bounded(probe, what="the cancelled probe to end")
+            assert not rt._entitlement_probe_lock.locked()
+        if expire:
+            # Move the loop's clock past the probe's budget until its wait gives up,
+            # however many loop turns arming that deadline takes. The clock keeps
+            # running after the jump, so the bounded waits below still time out.
+            real_time = loop.time
+            skipped = [0.0]
+            monkeypatch.setattr(loop, "time", lambda: real_time() + skipped[0])
+            for _ in range(50):
+                if request["id"] in rt._pending_requests.adopted and probe.done():
+                    break
+                skipped[0] += _ENTITLEMENT_PROBE_TIMEOUT + 1.0
+                await asyncio.sleep(0)
+            assert probe.done(), "the probe's session/new wait never timed out"
+            assert request["id"] in rt._pending_requests.adopted, "the request never timed out"
+        if not cancel:
+            # The probe gives up: no evidence.
+            assert await probe == []
+        assert torn_down == []
         pending = rt._pending_requests.get(request["id"])
-        assert pending is not None, "the timed-out session/new should stay registered"
+        assert pending is not None, "the abandoned session/new should stay registered"
+        assert not pending.done(), "the abandoned session/new was given up on"
 
         late(rt, reader, request["id"])
         await _drain(reader)
@@ -113,6 +131,30 @@ async def test_a_probe_session_new_answered_after_its_budget_is_torn_down(monkey
         f"teardowns issued {torn_down!r}"
     )
     assert unclaimed == [True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expire", [False, True], ids=["within_budget", "past_budget"])
+async def test_a_cancelled_probes_session_is_torn_down_when_its_answer_lands(monkeypatch, expire):
+    torn_down, unclaimed = await _probe_then_answer_late(
+        monkeypatch,
+        lambda rt, reader, req_id: _answer(reader, req_id, result={"sessionId": _LATE_ID}),
+        cancel=True,
+        expire=expire,
+    )
+    assert torn_down == [_LATE_ID]
+    assert unclaimed == [True]
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_probe_whose_runtime_dies_tears_nothing_down(monkeypatch):
+    torn_down, _ = await _probe_then_answer_late(
+        monkeypatch,
+        lambda rt, reader, req_id: rt._mark_dead("test: the process went away"),
+        cancel=True,
+        expire=False,
+    )
+    assert torn_down == []
 
 
 @pytest.mark.asyncio

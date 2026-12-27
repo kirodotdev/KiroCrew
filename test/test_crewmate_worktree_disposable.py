@@ -219,6 +219,24 @@ def test_a_commit_left_on_a_detached_head_keeps_the_worktree(worker_worktree):
     assert why == f"it holds a commit no shared branch, tag or reflog keeps ({sha[:12]})"
 
 
+def test_the_history_read_puts_no_commit_name_on_the_command_line(worker_worktree, monkeypatch):
+    """A long history stays under the command-line limit (WinError 206 on Windows)."""
+    found = worker_worktree()
+    sha = _commit_left_detached(found)
+    wt = cw._wt()
+    real_run_git = wt._run_git
+    rev_list_args: list[str] = []
+
+    def run_git(args, cwd, **kwargs):
+        if args[:1] == ["rev-list"]:
+            rev_list_args.extend(args)
+        return real_run_git(args, cwd, **kwargs)
+
+    monkeypatch.setattr(wt, "_run_git", run_git)
+    removable, why = _verdict(found)
+    assert (removable, sha[:12] in why, sha in rev_list_args) == (False, True, False)
+
+
 @pytest.mark.parametrize("ref", ["refs/worktree/keep", "refs/bisect/bad"])
 def test_a_commit_only_a_per_worktree_ref_keeps_keeps_the_worktree(worker_worktree, ref):
     found = worker_worktree()

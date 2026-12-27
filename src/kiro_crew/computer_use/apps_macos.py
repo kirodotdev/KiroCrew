@@ -78,6 +78,10 @@ logger = logging.getLogger(__name__)
 PLIST_BUNDLE_ID_KEY = "CFBundleIdentifier"
 PLIST_BUNDLE_NAME_KEYS: tuple[str, ...] = ("CFBundleName", "CFBundleDisplayName")
 BUNDLE_SUFFIX = ".app"
+# A program can live in a bundle that is not an application: the administrator sign-in
+# prompt is drawn by ``SecurityAgent.bundle/Contents/MacOS/SecurityAgent``, with no
+# ``.app`` above it. Its id is read for the deny paths only (:func:`_program_bundle_id`).
+PROGRAM_BUNDLE_SUFFIX = ".bundle"
 BUNDLE_INFO_RELPATH = os.path.join("Contents", "Info.plist")
 
 # Largest Info.plist we will parse. A bundle's Info.plist is a few KB; anything
@@ -219,7 +223,14 @@ def list_apps() -> tuple[AppRef, ...]:
             ),
         )
         chosen = floors.representative_window(ordered, bot_name=bot_name) or ordered[0]
-        apps.append(replace(chosen, bundle_id=resolve_identity(pid).bundle_id))
+        identity = resolve_identity(pid)
+        apps.append(
+            replace(
+                chosen,
+                bundle_id=identity.bundle_id,
+                program_bundle_id=_program_bundle_id(identity.executable),
+            )
+        )
     return tuple(apps)
 
 
@@ -415,6 +426,20 @@ def bundle_identity_at(bundle: str) -> tuple[str, str]:
     return bundle_id, display
 
 
+def _program_bundle_id(executable: str) -> str:
+    """The id of the nearest ``*.bundle`` above *executable* when no ``*.app`` encloses it.
+
+    ``""`` for a program inside an application, and when that nearest bundle's
+    ``Info.plist`` gives no id: a bundle further out is not read in its place. Never
+    part of the application identity (:func:`resolve_identity`): :func:`list_apps` puts
+    it in ``AppRef.program_bundle_id``, which only a deny reads.
+    """
+    if not executable or _enclosing_bundle(executable):
+        return ""
+    bundle = _enclosing_bundle(executable, PROGRAM_BUNDLE_SUFFIX)
+    return bundle_identity_at(bundle)[0] if bundle else ""
+
+
 def bundle_of(pid: int) -> str:
     """The ``.app`` directory *pid* runs from, read now and never cached, or ``""``.
 
@@ -431,8 +456,8 @@ def bundle_of(pid: int) -> str:
     return _enclosing_bundle(executable) if executable else ""
 
 
-def _enclosing_bundle(executable: str) -> str:
-    """The nearest ancestor directory ending in ``.app``, or ``""``.
+def _enclosing_bundle(executable: str, suffix: str = BUNDLE_SUFFIX) -> str:
+    """The nearest ancestor directory ending in *suffix* (``.app``), or ``""``.
 
     Bounded by the path's own depth: the loop terminates when ``dirname`` stops
     changing, so a malformed or relative path cannot spin. ``proc_pidpath`` reports an
@@ -445,7 +470,7 @@ def _enclosing_bundle(executable: str) -> str:
         if parent == current:
             return ""
         current = parent
-        if current.endswith(BUNDLE_SUFFIX):
+        if current.endswith(suffix):
             return current
 
 

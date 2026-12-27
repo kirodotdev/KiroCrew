@@ -69,7 +69,8 @@ def open_url(url: str, platform: str = sys.platform) -> tuple[bool, str]:
     """Hand *url* to the OS. Returns ``(ok, detail)``; never raises.
 
     On macOS and Linux the shared launcher starts ``/usr/bin/open`` or
-    ``/usr/bin/xdg-open`` with ``PATH`` pinned to trusted directories and waits
+    ``xdg-open`` (from ``/usr/bin``, or on NixOS from its system profile) with
+    ``PATH`` pinned to trusted directories and waits
     up to :data:`_LAUNCHER_WAIT_SECS` for it to exit. A non-zero exit means no
     application took the scheme, which is the case this command must report. A
     launcher still running at the deadline counts as opened, so an ``xdg-open``

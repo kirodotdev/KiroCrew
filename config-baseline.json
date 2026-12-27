@@ -349,7 +349,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Fallback model",
-      "help": "Model tried when the active model's transient-retry budget is exhausted (throttle/capacity). Default 'auto' defers to the backend's availability-aware routing; a concrete model id (as advertised by the provider, e.g. 'claude-opus-4.8') is tried first with 'auto' as the final fallthrough; empty ('') disables fallback entirely (fail loudly, pre-feature behavior). A fallback swap is announced in chat, sticks until the primary recovers, and the serving model is recorded in every turn's stats — never silent.",
+      "help": "Model tried when the active model's transient-retry budget is exhausted (throttle/capacity). Default 'auto' defers to the backend's availability-aware routing; a concrete model id (as advertised by the provider, e.g. 'claude-opus-4.8') is tried first with 'auto' as the final fallthrough, except that a chat whose own model is that model stays on it and never moves to 'auto'; empty ('') disables fallback entirely (fail loudly, pre-feature behavior). A fallback swap is announced in chat, sticks until the primary recovers, and the serving model is recorded in every turn's stats — never silent.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": "auto"
@@ -985,7 +985,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Codex: use codex-acp's external-sandbox mode",
-      "help": "When true, a codex chat whose codex-acp offers the external-sandbox mode runs in it: commands run inside Kiro Crew's sandbox under Codex's 'untrusted' approvals, so a command Codex counts as safe (such as a plain file read) runs without asking Kiro Crew. When false (the default), Kiro Crew keeps Codex in its read-only mode even when the adapter offers external-sandbox, so each command that leaves Codex's own sandbox asks Kiro Crew's gate first. Either way, a command that runs can read every file Codex reads, including ~/.codex/auth.json. Applies to sessions started after the change.",
+      "help": "When true, a codex chat on macOS or Linux with codex-acp 2.17.0 or later runs its commands in Kiro Crew's sandbox alone, because Codex's own sandbox cannot start inside it. Codex then asks Kiro Crew before commands and patches, unless a rule saved in Codex allows them, and cannot open an interactive terminal. A CODEX_CONFIG or CODEX_PATH you set yourself keeps Codex's own sandbox. When false (the default), Codex keeps its own sandbox, so a command fails until Codex asks to run it without that sandbox. Either way, a command that runs can read every file Codex reads, including ~/.codex/auth.json. Applies to sessions started after the change.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -2185,7 +2185,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Tool Approval Timeout (secs)",
-      "help": "How long a chat turn waits for a human to answer a tool-approval prompt before declining it and telling the user to resend. Kept well below the chat-turn ceiling on purpose: a window at or above it can never fire, so an unattended turn burns the whole ceiling and is then misreported as a turn timeout. Clamped to 30s..7200s, and additionally to 60s below the turn ceiling at load time.",
+      "help": "How long a chat turn waits for a human to answer a tool-approval prompt before declining it and telling the user to resend. In your own chat the card then stays open instead, and the agent goes on: after 30s while this holds its default, else after this long. Kept well below the chat-turn ceiling on purpose: a window at or above it can never fire, so an unattended turn burns the whole ceiling and is then misreported as a turn timeout. Clamped to 30s..7200s, and additionally to 60s below the turn ceiling at load time.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 600
@@ -2619,12 +2619,14 @@
         "empty_response_auto_continue": true,
         "empty_response_max_continues": 1,
         "autocompact_pct": 70.0,
+        "background_compaction": true,
         "context_cap": true,
         "worker_context_cap": false,
         "idle_compaction": false,
         "idle_compaction_min_context_pct": 50.0,
         "claude_prompt_cache_ttl": "1h",
         "compact_wait_secs": 0.0,
+        "compaction_method": "native",
         "pool_size": 0,
         "pool_agent": "",
         "pool_ttl_secs": 1800,
@@ -2740,6 +2742,20 @@
       "defaultValue": 70.0
     },
     {
+      "path": "session.background_compaction",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Background Compaction",
+      "help": "On a Kiro Agent dashboard chat (not a scheduled job's chat) whose Auto-Compact Threshold is 50% or more and whose model window is 400K tokens or more, write the summary in the background while the chat keeps working, starting 10 points below the lower of the threshold and 80%, and move the chat to a new session seeded with it between two turns, instead of stopping a turn to compact. Other chats keep the usual compaction. Read at each turn, so a change needs no restart.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
+    },
+    {
       "path": "session.context_cap",
       "kind": "core",
       "type": "boolean",
@@ -2826,6 +2842,23 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0.0
+    },
+    {
+      "path": "session.compaction_method",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Compaction Method",
+      "help": "What runs when the Auto-Compact Threshold fires. native (default): one model call summarizes the context; large windows take minutes; everything is kept as a summary. On DeepSeek, native restarts the session with no summary. soft: a fresh session with only the recent turns; no summary call; older turns are gone from the agent's memory (the transcript stays on screen). soft runs in dashboard tabs only. Before it restarts, soft waits up to 10 minutes for the sub-agents that share the chat's process, and new messages wait with it; then it stops any still running. When soft would not free enough context, or cannot run, native runs. A running turn defers the attempt to the next check. The chat notice names the method that ran.",
+      "hasChildren": false,
+      "enumValues": [
+        "native",
+        "soft"
+      ],
+      "defaultValue": "native"
     },
     {
       "path": "session.pool_size",
@@ -3402,6 +3435,7 @@
         "writes_enabled": true,
         "lesson_extraction_enabled": true,
         "repeated_failures_notice": false,
+        "show_lesson_sweep_notice": false,
         "kind_routing": "enforce",
         "pref_kind_routing": "off",
         "extraction_instructions": "",
@@ -4086,6 +4120,20 @@
       "defaultValue": false
     },
     {
+      "path": "memory.show_lesson_sweep_notice",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Show Removed-Lesson Notice in Chat",
+      "help": "On: when a new lesson makes the agent remove an older one that contradicts it, the chat that saved the new lesson shows a line naming both. Off by default; the agent is still told either way.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "memory.kind_routing",
       "kind": "core",
       "type": "string",
@@ -4750,7 +4798,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Auto-Add Documents",
-      "help": "Let the agent add documents it comes across during normal work to the Knowledge Library, so they become searchable later. The agent reads the document with its own tools, under your approval, and hands over the text -- Kiro Crew fetches nothing itself, so the doc-ingest host allowlist below does not apply. Added documents appear in a single aggregate 'Auto-added' source you can remove in one click. Off by default: the Library should only hold what you asked it to hold. Renamed from auto_ingest_doc_links, which is still accepted.",
+      "help": "Let the agent add documents it comes across during normal work to the Global library, so every chat can search them later. The agent reads the document with its own tools, under your approval, and hands over the text -- Kiro Crew fetches nothing itself, so the doc-ingest host allowlist below does not apply. Added documents appear in a single aggregate 'Auto-added' source you can remove in one click. Off by default: the Global library should only hold what you asked it to hold. This does not cover a bot's own library, which other bots' searches leave out: a bot can add documents there even when this is off. Renamed from auto_ingest_doc_links, which is still accepted.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -5882,7 +5930,10 @@
       "defaultValue": {
         "servers": {},
         "auto_event_subscriptions": {},
-        "auto_event_sessions": []
+        "auto_event_sessions": [],
+        "inboxes": {},
+        "wakes": {},
+        "webhook_inbox": false
       }
     },
     {
@@ -5971,6 +6022,79 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": null
+    },
+    {
+      "path": "channel_servers.inboxes",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": true,
+      "tags": [],
+      "label": "Inboxes",
+      "help": "Inbox name -> {session, address, path, account} for a local file, or {session, address, url, token} for an inbox service. session is the session key each message starts an untrusted turn in; address is what python -m kiro_crew.portable_events create printed; token is a secret://NAME reference to a Settings -> Secrets entry, never a value. Empty (the default) runs nothing. A bad entry is skipped with a warning. Takes effect after a restart.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {},
+      "requiresRestart": true
+    },
+    {
+      "path": "channel_servers.inboxes.*",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "*",
+      "help": "",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": null
+    },
+    {
+      "path": "channel_servers.wakes",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": true,
+      "tags": [],
+      "label": "Wakes",
+      "help": "Where the wake-ups a chat schedules for itself wait until it takes them: {path, account} for a local file, or {url, token} for an inbox service. token is a secret://NAME reference to a Settings -> Secrets entry, never a value. Empty (the default) turns the schedule, list and cancel tools off. Takes effect after a restart.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {},
+      "requiresRestart": true
+    },
+    {
+      "path": "channel_servers.wakes.*",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "*",
+      "help": "",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": null
+    },
+    {
+      "path": "channel_servers.webhook_inbox",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Webhook inbox",
+      "help": "When on, a webhook connection's message that has to wait for a busy chat or Bot is written to a durable inbox before it is answered, and still starts its turn after a gateway restart; a message whose turn starts at once is not written. Off (the default), a waiting message is kept in memory only. Takes effect after a restart.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false,
+      "requiresRestart": true
     },
     {
       "path": "stt",
@@ -6698,7 +6822,11 @@
         "response_spill_threshold_bytes": 262144,
         "resource_subscriptions": {
           "enabled": false,
+          "event_service": false,
           "max_pinned_backends": 16
+        },
+        "event_subscriptions": {
+          "enabled": false
         }
       }
     },
@@ -7137,7 +7265,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Keep-Alive Servers",
-      "help": "MCP server names whose shared backend is kept for the whole gateway run instead of being drained after idle_timeout_secs. For a server that keeps its sign-in only in memory, this makes it sign in once per run instead of again after each idle drain. Applies only to a server that is stubbed (stub_servers) and shared (enabled); a server not named here keeps the idle drain, except an enabled app's server, which every chat mounts and is kept without being named. The max_backends cap and a credential-file change can still restart it. Empty by default.",
+      "help": "MCP server names whose shared backend is kept for the whole gateway run instead of being drained after idle_timeout_secs. For a server that keeps its sign-in only in memory, this makes it sign in once per run instead of again after each idle drain. Applies only to a server that is stubbed (stub_servers) and shared (enabled); a server not named here keeps the idle drain, except an enabled app's server, which every chat mounts and is kept without being named. After the server is upgraded, only the build a chat reached last is kept; its older builds drain after idle_timeout_secs. The max_backends cap and a credential-file change can still restart it. Empty by default.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": [],
@@ -7201,6 +7329,7 @@
       "enumValues": null,
       "defaultValue": {
         "enabled": false,
+        "event_service": false,
         "max_pinned_backends": 16
       }
     },
@@ -7220,6 +7349,21 @@
       "requiresRestart": true
     },
     {
+      "path": "mcp_gateway.resource_subscriptions.event_service",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Durable Resource Wakes",
+      "help": "Send resource wakes through the Event service into the chat's own durable inbox instead of straight into the chat, so a wake that is owed or waiting survives a gateway restart. Needs Resource Subscriptions on and the chat wake inbox (channel_servers.wakes) set. A wake keeps today's rights. Takes effect after a restart. Default False -- opt-in.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false,
+      "requiresRestart": true
+    },
+    {
       "path": "mcp_gateway.resource_subscriptions.max_pinned_backends",
       "kind": "core",
       "type": "integer",
@@ -7232,6 +7376,37 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 16
+    },
+    {
+      "path": "mcp_gateway.event_subscriptions",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Event Subscriptions",
+      "help": "MCP event subscriptions a session keeps after its harness exits.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {
+        "enabled": false
+      }
+    },
+    {
+      "path": "mcp_gateway.event_subscriptions.enabled",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Event Subscriptions",
+      "help": "Let an agent subscribe its chat to the events (SEP-3415) of a local MCP server the gateway fronts: subscribe(server, event, arguments, text), list(kind=sources), list(kind=event) and cancel. Kiro Crew then holds one gateway connection per session and server, and each event wakes the chat once, as an untrusted turn, also after a restart. Needs the chat wake inbox (channel_servers.wakes) set. Takes effect after a restart. Default False -- opt-in.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false,
+      "requiresRestart": true
     },
     {
       "path": "mcp",
@@ -8271,6 +8446,101 @@
       "defaultValue": 15
     },
     {
+      "path": "app_hosts",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "App hosts",
+      "help": "Limits on the remote hosts an app launches through its hosts grant: how many at once, how long each stands, and which sizes.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {
+        "max_live_per_app": 2,
+        "lifetime_hours": 4,
+        "max_attached_per_app": 3,
+        "sizes": [
+          "light",
+          "light-x86"
+        ]
+      }
+    },
+    {
+      "path": "app_hosts.max_live_per_app",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Hosts per app",
+      "help": "The most remote hosts one app may have launched and not removed at once, through an app's hosts grant (for its agent tools). 0 stops apps from launching hosts. Default 2; loads clamped to [0, 20]. Read at each launch.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 2
+    },
+    {
+      "path": "app_hosts.lifetime_hours",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Host lifetime (hours)",
+      "help": "How long a host an app launched stands before Kiro Crew removes it. An app may ask for less, never more. Default 4; loads clamped to [1, 72]. Read at each launch: a host keeps the lifetime it was launched with.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 4
+    },
+    {
+      "path": "app_hosts.max_attached_per_app",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Attached machines per app",
+      "help": "The most machines you already have, reached over SSH, that you may attach for one app. They cost nothing here and have no lifetime, so they do not count against Hosts per app. 0 stops attaching. Default 3; loads clamped to [0, 20].",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 3
+    },
+    {
+      "path": "app_hosts.sizes",
+      "kind": "core",
+      "type": "array",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Host sizes apps may use",
+      "help": "The size keys an app may launch a host with (the EC2 tiers are light, balanced, power and their -x86 forms; another lane's keys are its own). Default: the two cheapest EC2 tiers, light and light-x86. Empty stops apps from launching hosts.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": [
+        "light",
+        "light-x86"
+      ]
+    },
+    {
+      "path": "app_hosts.sizes.*",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "*",
+      "help": "",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": null
+    },
+    {
       "path": "files",
       "kind": "core",
       "type": "object",
@@ -8958,7 +9228,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Max processes",
-      "help": "Per-scope TASK budget: the cgroup TasksMax on Linux, which counts TASKS (threads), and the Job object ActiveProcessLimit on Windows. 0 is rejected by systemd, so 0 or unset means the module default. It sets no POSIX rlimit; the per-user process cap is the separate max_user_processes.",
+      "help": "Per-scope TASK budget: the cgroup TasksMax on Linux, which counts TASKS (threads), and the Job object ActiveProcessLimit on Windows. 0 is rejected by systemd, so 0 or unset means the module default. It sets no POSIX rlimit; the per-user process cap is the separate max_user_processes. Accepted up to 4294967295 (the Windows field's width); a larger value uses the module default.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": null,
@@ -8988,7 +9258,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Max memory (MB)",
-      "help": "Per-scope RESIDENT memory ceiling: the cgroup MemoryMax on Linux and the Job object JobMemoryLimit on Windows. 0 is rejected by systemd, so 0 or unset means the host-proportional module default. It sets no POSIX rlimit; the virtual address-space cap is the separate max_address_space_mb.",
+      "help": "Per-scope memory ceiling. On Linux it is the cgroup MemoryMax, which counts resident memory. On Windows it is the Job object JobMemoryLimit, which counts COMMITTED memory, so an allocation is refused once commitments pass the limit even when little of it is in RAM. 0 is rejected by systemd, so 0 or unset means the host-proportional module default. It sets no POSIX rlimit; the virtual address-space cap is the separate max_address_space_mb. Accepted up to 17592186044415 (2^44 - 1, the Windows field's width in MB); a larger value uses the module default.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": null,
@@ -9345,7 +9615,7 @@
         "slack"
       ],
       "label": "Trusted Bot Turn Limit",
-      "help": "Maximum consecutive turns a thread may run on trusted-bot messages before a human message is required (loop guard for mutually trusted gateways). A message from an allowed human resets the count. Minimum 1; values below 1 are treated as 1.",
+      "help": "Maximum consecutive turns a thread may run on trusted-bot messages before a human message is required (loop guard for mutually trusted gateways). A message from an allowed human resets the count. Minimum 1; values below 1 are treated as 1. On a Bot connected to Slack through a channel server, the same limit bounds the turns in a row a thread takes from bots heard only through * in allow_senders.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 5
@@ -12057,6 +12327,7 @@
           "containment_enabled": true,
           "hard_limits": false,
           "tailnet_direct": false,
+          "tailnet_direct_https_port": 0,
           "ssm": false,
           "ssm_port": 5477,
           "typing_idle_seconds": 10
@@ -12070,6 +12341,7 @@
         "crewmate_threads": false,
         "crewmates_in_agent_picker": false,
         "feature_previews": {
+          "bot_messaging": true,
           "installed_app_crew_api": true
         },
         "qr_session_until_restart": true,
@@ -12136,9 +12408,11 @@
         "language": "",
         "recent_tint_count": 0,
         "warm_task_brief_away_minutes": 30,
+        "smart_notification": false,
         "show_unread_dot": true,
         "expand_linked_items": false,
         "command_bar_enabled": true,
+        "focus_mode_default": false,
         "channels_enabled": false,
         "schedule_enabled": true,
         "bots_enabled": true,
@@ -12206,7 +12480,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Entry Port",
-      "help": "Off at 0. From 1024 to 65535: also listen at this port on both loopback addresses (127.0.0.1 and ::1; the bind address is not configurable), for a reverse proxy on this computer that forwards callers on other machines. The port serves the Crew API only, reads no cookie, never treats a request as a direct local request (it always counts as forwarded by the proxy) and refuses Owner routes. The proxy must send a Host naming 127.0.0.1, [::1] or localhost; a request to a Crew API route with any other Host is refused with 400. A computer with no IPv6 loopback serves 127.0.0.1 alone. An integer that is neither 0 nor 1024 to 65535, or that equals the gateway's own port or dashboard.shared_crew.ssm_port while the SSM listener is on, stops the start of the regular or headless kirocrew gateway (EntryPortError), as does a port that cannot be bound. The API-only server (--slack-only) does not check the value: it logs a warning and starts. Shared config validation replaces wrong-typed values (8443.5, \"abc\", true, null) with 0, so the entry port stays off, and logs Config: type mismatch at 'dashboard.entry_port': ...; using default. Legacy numeric handling coerces \"8443\" and 8443.0 to integer 8443, so the port opens if it can be bound.",
+      "help": "Off at 0. From 1024 to 65535: also listen at this port on both loopback addresses (127.0.0.1 and ::1; the bind address is not configurable), for a reverse proxy on this computer that forwards callers on other machines. The port serves the Crew API only, reads no cookie, never treats a request as a direct local request (it always counts as forwarded by the proxy) and refuses Owner routes, except the few open to a credential made with kirocrew grants create-remote. The proxy must send a Host naming 127.0.0.1, [::1] or localhost; a request to a Crew API route with any other Host is refused with 400. A computer with no IPv6 loopback serves 127.0.0.1 alone. An integer that is neither 0 nor 1024 to 65535, or that equals the gateway's own port or dashboard.shared_crew.ssm_port while the SSM listener is on, stops the start of the regular or headless kirocrew gateway (EntryPortError), as does a port that cannot be bound. The API-only server (--slack-only) does not check the value: it logs a warning and starts. Shared config validation replaces wrong-typed values (8443.5, \"abc\", true, null) with 0, so the entry port stays off, and logs Config: type mismatch at 'dashboard.entry_port': ...; using default. Legacy numeric handling coerces \"8443\" and 8443.0 to integer 8443, so the port opens if it can be bound.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0,
@@ -12371,6 +12645,7 @@
         "containment_enabled": true,
         "hard_limits": false,
         "tailnet_direct": false,
+        "tailnet_direct_https_port": 0,
         "ssm": false,
         "ssm_port": 5477,
         "typing_idle_seconds": 10
@@ -12460,6 +12735,21 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false,
+      "requiresRestart": true
+    },
+    {
+      "path": "dashboard.shared_crew.tailnet_direct_https_port",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Direct Tailnet HTTPS Port",
+      "help": "Off at 0. From 1024 to 65535 (any other value reads as off), with the Direct Tailnet Link on: also listen at this port over HTTPS on this machine's own Tailscale addresses, with the certificate Tailscale issues for this machine's MagicDNS name (`tailscale cert`; HTTPS must be enabled for the tailnet). Everyone is admitted exactly as on the plain listener, by Tailscale naming the connection's own peer, so it works the same on macOS, Linux and Windows. Open https://<machine>.<tailnet>.ts.net:<port>/. A port equal to the dashboard's own port, or one that cannot be bound, leaves it off, as does a port `tailscale serve` already uses. On Linux `tailscale cert` needs root or `tailscale set --operator=$USER`. Needs Shared Crew turned on in Feature Previews; without it this reads as its default.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 0,
       "requiresRestart": true
     },
     {
@@ -12559,7 +12849,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Session-less internal calls",
-      "help": "What the gateway does with an internal call that names no session and comes from a process it cannot place outside the agent sandbox. 'log' admits it and writes a security log row (one per caller and path every 10 minutes; an 'unchecked' row means the check was skipped while busy, so that caller is not yet shown clear); 'enforce' refuses it. Stays 'log' until the log shows no Kiro Crew tool of this shape. Takes effect on the next call; no restart.",
+      "help": "What the gateway does with an internal call that names no session and comes from a process it cannot place outside the agent sandbox. 'log' admits it and writes a security log row (one per caller and path every 10 minutes); 'enforce' refuses it. A caller whose process cannot be identified at all is refused in both. Stays 'log' until the log shows no Kiro Crew tool of this shape. Takes effect on the next call; no restart.",
       "hasChildren": false,
       "enumValues": [
         "log",
@@ -12635,10 +12925,11 @@
       "sensitive": false,
       "tags": [],
       "label": "Feature previews",
-      "help": "Which unreleased dashboard features are turned on under Settings > Developer > Feature previews, by name, each true or false. Kept here so a switch stays as set on every browser, device and dashboard address of this gateway. A name that is absent reads as off, except installed_app_crew_api, which reads as on until it is set false. Takes effect on the next dashboard read; no restart.",
+      "help": "Which unreleased dashboard features are turned on under Settings > Developer > Feature previews, by name, each true or false. Kept here so a switch stays as set on every browser, device and dashboard address of this gateway. A name that is absent reads as off, except bot_messaging and installed_app_crew_api, which read as on until set false. The dashboard reads a change on its next read; a preview the gateway reads at start (bot_messaging, slack_v2, mcp_events, channel_servers) starts or stops only after a gateway restart.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {
+        "bot_messaging": true,
         "installed_app_crew_api": true
       }
     },
@@ -12671,6 +12962,20 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.feature_previews.ask_kiro_crew",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: ask_kiro_crew",
+      "help": "Turn on the 'ask_kiro_crew' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.feature_previews.automations",
       "kind": "core",
       "type": "boolean",
@@ -12680,20 +12985,6 @@
       "tags": [],
       "label": "Feature preview: automations",
       "help": "Turn on the 'automations' feature preview.",
-      "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": false
-    },
-    {
-      "path": "dashboard.feature_previews.background_compaction",
-      "kind": "core",
-      "type": "boolean",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "Feature preview: background_compaction",
-      "help": "Turn on the 'background_compaction' feature preview.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -12724,7 +13015,7 @@
       "help": "Turn on the 'bot_messaging' feature preview.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": false
+      "defaultValue": true
     },
     {
       "path": "dashboard.feature_previews.bridge_approvals",
@@ -12834,6 +13125,20 @@
       "tags": [],
       "label": "Feature preview: explore",
       "help": "Turn on the 'explore' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "dashboard.feature_previews.first_run_cards",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: first_run_cards",
+      "help": "Turn on the 'first_run_cards' feature preview.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -12979,20 +13284,6 @@
       "defaultValue": false
     },
     {
-      "path": "dashboard.feature_previews.webhooks",
-      "kind": "core",
-      "type": "boolean",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "Feature preview: webhooks",
-      "help": "Turn on the 'webhooks' feature preview.",
-      "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": false
-    },
-    {
       "path": "dashboard.feature_previews.widgets",
       "kind": "core",
       "type": "boolean",
@@ -13130,7 +13421,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Refresh Auto Titles",
-      "help": "Re-examine a session's auto-generated title as the conversation goes on, on the schedule set by title_refresh_every_turns. Off keeps the first auto title: the only refresh left is the one after the first turn for a title that began as a bare link, a ticket key or the truncated first message. Takes effect on the next turn; no restart.",
+      "help": "Re-examine a session's auto-generated title as the conversation goes on, on the schedule set by title_refresh_every_turns. Off keeps the first auto title: the only refresh left is one for a title that began as a bare link, a ticket key or the truncated first message. It comes after the first turn, or after a later one when the model found no topic in the first. Takes effect on the next turn; no restart.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
@@ -13242,7 +13533,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Loop-stall Hard-exit Budget (secs)",
-      "help": "Seconds the gateway's event loop may go silent before it dumps all thread stacks and exits. Leave unset for the automatic default: 25 seconds for desktop/foreground launches and 90 seconds for a managed systemd/launchd service. An explicit value overrides both. Raise it on a host that does heavy subprocess work (long builds, test suites, many child reaps), which can wedge the loop briefly without being genuinely dead. Clamped to 10s..300s. The desktop app waits up to about five minutes before it restarts a silent gateway (about one minute on a Windows source install).",
+      "help": "Seconds the gateway's event loop may go silent before it dumps all thread stacks and exits. Leave unset for the automatic default: 25 seconds for desktop/foreground launches and 90 seconds for a managed systemd/launchd service, a pod, or a gateway whose own supervisor sets KIROCREW_SUPERVISED=1. An explicit value overrides the automatic choice. Raise it on a host that does heavy subprocess work (long builds, test suites, many child reaps), which can wedge the loop briefly without being genuinely dead. Clamped to 10s..300s. The desktop app waits up to about five minutes before it restarts a silent gateway (about one minute on a Windows source install).",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": null,
@@ -14078,6 +14369,20 @@
       "defaultValue": 30
     },
     {
+      "path": "dashboard.smart_notification",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Smart notification",
+      "help": "When it is on, notifications that need nothing from you are no longer shown, make no sound, banner or push and are not forwarded to a chat app; the bell lists what waits on you and you answer it there. They are still stored, so turning it off shows them again. Read at each delivery; no restart.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.show_unread_dot",
       "kind": "core",
       "type": "boolean",
@@ -14118,6 +14423,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
+    },
+    {
+      "path": "dashboard.focus_mode_default",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Start in focus mode",
+      "help": "Open the dashboard in focus mode, with the top bar and nav rail hidden until you move the pointer to the window edge. The shortcut and the top bar button still turn it off until the next reload. This setting does not apply on a phone or a touch screen.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
     },
     {
       "path": "dashboard.channels_enabled",

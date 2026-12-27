@@ -965,8 +965,16 @@ async def _on_error(turn: _ChatTurn, exc) -> None:
     # capability/session-start refusal (`_err_meta["code"]`) carry their own
     # guided-fix card and a retry repeats them unchanged, so they are not the
     # "work silently stopped" case the bell exists for. A host that cannot build a
-    # sandbox still rings it: the owner is the one who can fix it.
-    if _host_refusal is not None or not (isinstance(_err_meta, dict) and _err_meta.get("code")):
+    # sandbox still rings it: the owner is the one who can fix it. With Smart
+    # notification on, the bell is the list of everything that waits on the person, and
+    # such a chat waits on the fix its card offers, so it rings for that end too.
+    from kiro_crew.notifications import inbox
+
+    if (
+        _host_refusal is not None
+        or not (isinstance(_err_meta, dict) and _err_meta.get("code"))
+        or inbox.enabled()
+    ):
         turn.died_notice = "chat_stopped_error"
     # The SIBLING of the tagged-start report in the AcpError branch (_on_acp_error_card).
     # A session start on the SHARED runtime raises AcpRequestTimeout /

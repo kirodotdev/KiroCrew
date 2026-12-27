@@ -392,7 +392,7 @@ Each item's pane in Settings → Secrets has a **Used by** card. It lists the pl
 - **Integration**: the Bitbucket Server host token, the Linear API key, the Jev
   decision key (while referenced and consented to) and vault-sourced
   OpenTelemetry trace headers.
-- **Approved API**: an item `kirocrew secrets authorize` approved for an origin.
+- **Approved API**: an item `kirocrew secrets authorize` approved for an origin. On Windows, unless the agent runs under a harness with the Windows credential mask (Low integrity), its account can read the key that signs these approvals, so there an approval keeps the value from the model, not from a steered agent.
 - **Sprites profile**: the token a Sprites profile names, and the token each
   saved Sprites machine was made with (it is still needed to archive, reopen or
   delete that machine after its profile is removed).

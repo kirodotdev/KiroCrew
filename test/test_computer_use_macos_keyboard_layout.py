@@ -574,6 +574,15 @@ def test_every_carbon_row_declares_argtypes_and_restype() -> None:
         assert restype is not None, symbol
 
 
+def test_secure_entry_is_one_flag_and_unreadable_is_no_answer(fakes: _Fakes, monkeypatch) -> None:
+    assert _kbl().secure_entry() is False
+    fakes.carbon.secure_entry = 1
+    assert _kbl().secure_entry() is True
+    monkeypatch.setattr(_kbl(), "_bind_carbon", lambda: None)
+    with pytest.raises(ComputerUseError):
+        _kbl().secure_entry()
+
+
 def test_no_library_is_loaded_at_import() -> None:
     tree = ast.parse(inspect.getsource(_kbl()))
     for node in tree.body:

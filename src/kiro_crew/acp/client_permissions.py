@@ -1647,6 +1647,7 @@ def _build_permission_event(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent | 
     # The folder this client started its agent in: a Windows read of a share at or
     # under it keeps the read-only auto-approval (``hooks.share_read_needs_card``).
     event.session_cwd = str(getattr(self, "_work_dir", "") or "")
+    event.asking_session = str(getattr(self, "_session_key", "") or "")
     # The ``KIROCREW_SCRATCH`` this process was launched with (``launch.py`` exports
     # exactly ``work_scratch_dir``), for the self-kill floor; ``""`` when it has none, and
     # for a call another process runs (an MCP server's, a remote workspace's).

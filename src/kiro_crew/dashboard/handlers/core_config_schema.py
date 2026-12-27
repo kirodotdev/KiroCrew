@@ -58,6 +58,7 @@ from kiro_crew.config.sections import (
     BROWSER_LOCAL_ORIGINS_MAX,
     COMPACT_WAIT_SECS_MAX,
     COMPACT_WAIT_SECS_MIN,
+    COMPACTION_METHODS,
     CREDENTIAL_DOMAIN_PATTERN,
     CREDENTIAL_DOMAINS_CAP,
     DECISION_BUCKET_MAX,
@@ -356,6 +357,12 @@ _EDITABLE_CONFIG: dict[str, dict] = {
         "max": COMPACT_WAIT_SECS_MAX,
         "clamp_fn": lambda v: _clamp_compact_wait_secs(v, 0.0),
     },
+    # The Settings > Chat > Advanced control beside the threshold. The value set
+    # is the load path's own tuple, so a method added there is writable here
+    # without a second list to keep in step.
+    "session.compaction_method": {"type": "enum", "values": list(COMPACTION_METHODS)},
+    # The Settings > Chat > Advanced switch beside the threshold. Read at each turn.
+    "session.background_compaction": {"type": "bool"},
     # Opt-in, because each idle compaction is a model call the user pays for.
     # The live config watcher applies a change: turning it off ends every
     # pending idle timer, so no restart is needed.
@@ -475,6 +482,7 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # the system notification, the top-bar pill). Settings → About writes it; a
     # required update is shown either way.
     "dashboard.update_reminders": {"type": "bool"},
+    "dashboard.smart_notification": {"type": "bool"},
     # Default shell for the built-in terminal panel (Settings → Display →
     # Terminal). "" = unset, use $SHELL / the platform default. The executable
     # check lives as an off-loop special case in the PATCH handler (a PATH
@@ -508,6 +516,9 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # General -> Controls). Default on; only a literal `false` opens the search
     # palette instead.
     "dashboard.command_bar_enabled": {"type": "bool"},
+    # The dashboard opens in focus mode (Settings -> General -> Controls). Default
+    # off; only a literal `true` turns it on.
+    "dashboard.focus_mode_default": {"type": "bool"},
     # Channels' sidebar row and Search Everywhere result (the former `channels`
     # app's enabled state). Default off; only a literal `true` shows them.
     "dashboard.channels_enabled": {"type": "bool"},
@@ -592,7 +603,8 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # the loader accepts rather than a second copy. Without the Feature preview
     # the gateway reads every one of these as its default
     # (``shared_crew.preview``), so a stored value waits for the preview.
-    # ``tailnet_direct``, ``ssm`` and ``ssm_port`` take effect on the next gateway start.
+    # ``tailnet_direct``, ``tailnet_direct_https_port``, ``ssm`` and ``ssm_port`` take effect
+    # on the next gateway start.
     # ``hard_limits`` and ``containment_enabled`` stay config-file-only: they refuse work or
     # start per-person cgroup slices, which this surface does not offer.
     "dashboard.shared_crew.admission_enabled": {"type": "bool"},
@@ -612,6 +624,12 @@ _EDITABLE_CONFIG: dict[str, dict] = {
         "type": "int",
         "min": SHARED_CREW_BOUNDS["ssm_port"][0],
         "max": SHARED_CREW_BOUNDS["ssm_port"][1],
+    },
+    "dashboard.shared_crew.tailnet_direct_https_port": {
+        "type": "int",
+        "min": SHARED_CREW_BOUNDS["tailnet_direct_https_port"][0],
+        "max": SHARED_CREW_BOUNDS["tailnet_direct_https_port"][1],
+        "off_value": 0,
     },
     "dashboard.shared_crew.typing_idle_seconds": {
         "type": "int",
@@ -663,8 +681,11 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     "memory.repeated_failures_notice": {"type": "bool"},
     # Settings -> Memory's account sync switch (MemoryCloudSyncSetting.tsx). The PATCH
     # refuses `true` with a 403 under a security policy that forbids account sync
-    # (core_config_patch.py); `false` is always writable. Default ON in MemoryConfig.
+    # (core_config_patch.py); `false` is always writable. Default OFF in MemoryConfig.
     "memory.cloud_sync_enabled": {"type": "bool"},
+    # Settings -> Memory: the chat line naming a contradiction-sweep removal
+    # (handlers/cron_lesson_supersede.py). Default OFF in MemoryConfig.
+    "memory.show_lesson_sweep_notice": {"type": "bool"},
     # Pinned memory (``pinned_memory.py``): curated so a setting.change card can
     # turn it on or off, as the Settings -> Memory switch already can (the
     # Advanced row links to that switch). ``resettable`` keeps the reset it had as

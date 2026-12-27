@@ -199,6 +199,10 @@ def resolve_peer_tenancy(
         tenants=answer.tenants,
         tenant_count=answer.tenant_count,
         chain=chain,
+        # A closer pid's mapping that would not verify still counts when an
+        # ancestor answers: the answer names the ANCESTOR's session, and the pid
+        # in between may be a runtime of its own whose record is mid-republish.
+        unverifiable=unverifiable,
     )
 
 

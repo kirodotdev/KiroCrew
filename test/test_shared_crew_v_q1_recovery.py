@@ -101,7 +101,7 @@ async def test_startup_drains_only_restored_parked_sends(
     slot = state.get_or_create_slot("parked")
     ordinary = state.get_or_create_slot("ordinary")
 
-    async def restore(_state):
+    async def restore(_state, **_kwargs):
         slot._queue[:] = sanitize_restored_queue(saved)
         ordinary._queue[:] = sanitize_restored_queue([{"id": "plain", "content": "wait for me"}])
 

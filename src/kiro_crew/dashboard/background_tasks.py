@@ -46,9 +46,9 @@ WS_WAKE_TURN = "background_wake_turn"
 WS_WAKE_TURN_END = "background_wake_turn_end"
 
 #: Most turns KAS may start on one chat in :data:`WAKE_WINDOW_SECS`.
-WAKE_CAP = 10
+WAKE_CAP = 60
 #: Most turns KAS may start across every chat of this gateway in :data:`WAKE_WINDOW_SECS`.
-GATEWAY_WAKE_CAP = 30
+GATEWAY_WAKE_CAP = 240
 WAKE_WINDOW_SECS = 3600.0
 
 #: ``meta.kind`` of the notice rows this module writes.
@@ -977,6 +977,35 @@ WAKE_DECLINE_NOTICE = (
 WAKE_DECLINE_REASON = "a turn a background job started in a Bot's chat has nobody to approve it"
 
 
+def bot_slot_check() -> Callable[[Any], bool]:
+    """:func:`is_bot_slot` with its ``kiro_crew.members`` reads taken once, for a loop.
+
+    Each facade read costs a ``MirroredModule.__getattr__``, so a caller asking for every
+    slot (a slots flush, ``slots_frame``) takes the check once per pass, not per row.
+    The reads happen here, at the call, so a patch of the facade made before it applies.
+    """
+    from kiro_crew import members
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+    dm_mode = members.DM_SLOT_MODE
+    checks = (
+        members.is_member_session_key,
+        members.is_member_app_turn_key,
+        members.is_crewmate_worker_session,
+    )
+
+    def check(slot: Any) -> bool:
+        try:
+            if getattr(slot, "mode", "") == dm_mode:
+                return True
+            key = effective_session_key(slot)
+            return any(test(key) for test in checks)
+        except Exception:  # noqa: BLE001 -- unknown: treated as a Bot's, which asks nobody
+            return True
+
+    return check
+
+
 def is_bot_slot(slot: Any) -> bool:
     """Whether *slot* is a Bot's: its thread, an app's turn for it, or its worker. Never raises.
 
@@ -985,12 +1014,7 @@ def is_bot_slot(slot: Any) -> bool:
     Unreadable reads as a Bot's.
     """
     try:
-        from kiro_crew import members
-        from kiro_crew.dashboard.chat_utils_slots import effective_session_key
-
-        return getattr(slot, "mode", "") == members.DM_SLOT_MODE or is_bot_session(
-            effective_session_key(slot)
-        )
+        return bot_slot_check()(slot)
     except Exception:  # noqa: BLE001 -- unknown: treated as a Bot's, which asks nobody
         return True
 
@@ -1327,12 +1351,19 @@ async def tell_linked_thread(state: Any, slot: Any, session_key: str) -> None:
         logger.debug("wake decline not posted to the linked thread", exc_info=True)
 
 
+def wake_mark_is_clean(state: Any, slot_key: str) -> bool:
+    """Whether only the owner and its verified creator wrote in the chat *slot_key*."""
+    slot = state._slots.get(slot_key) if slot_key else None
+    return getattr(slot, "_wake_foreign_wrote", True) is False
+
+
 def creator_vouches(state: Any, slot: Any, sender_key: str) -> bool:
     """Whether text *sender_key* sent into *slot* leaves its wake mark clean. Never raises.
 
-    *sender_key* is the caller slot key the gateway resolved for a live
-    ``session_send`` (``target_authorization.refuse_caller_identity``), passed in
-    memory only: never one read from the message, a queue entry or trace meta.
+    *sender_key* is the caller slot key the gateway resolved for a ``session_send``
+    (``target_authorization.refuse_caller_identity``), kept in memory only while the text
+    waits in the queue (``slot_queue_repository.LIVE_SENDER_KEY``): never one read from
+    the message, a restored entry or trace meta.
     True only when a gateway-authored record says that slot created *slot*
     (``approval_inheritance._verified_child``), and the creator is live, the owner's
     (``deny_override.slot_is_owners``), not a Bot's, holds no remote-dispatch Trust,
@@ -1352,7 +1383,7 @@ def creator_vouches(state: Any, slot: Any, sender_key: str) -> bool:
             return False
         if str(getattr(creator, "_trust_scope", "") or "").startswith(REMOTE_TRUST_SCOPE_PREFIX):
             return False
-        return getattr(creator, "_wake_foreign_wrote", True) is False
+        return wake_mark_is_clean(state, sender_key)
     except Exception:  # noqa: BLE001 -- unreadable: the send marks the chat
         return False
 
@@ -1410,9 +1441,11 @@ def wake_turn_started(state: Any, slot_key: str, session_id: str) -> None:
     dashboard could not stop or mark the turn while it thinks or runs a tool.
     """
     _registry(state).setdefault("announced", {})[slot_key] = True
-    _broadcast(
-        state, WS_WAKE_TURN, {"slot": slot_key, "task_id": bt.STORE.wake_task_id(session_id)}
-    )
+    payload: dict[str, Any] = {"slot": slot_key, "task_id": bt.STORE.wake_task_id(session_id)}
+    if bt.STORE.wake_check_in(session_id):
+        # A check-in names no job; without this the dashboard reads it as a job's end.
+        payload["reason"] = "check_in"
+    _broadcast(state, WS_WAKE_TURN, payload)
 
 
 def wake_turn_ended(state: Any, slot_key: str) -> None:
@@ -1535,6 +1568,7 @@ __all__ = [
     "end_outside_mark",
     "wake_takes_no_grant",
     "creator_vouches",
+    "wake_mark_is_clean",
     "watch",
     "timed_grant_on",
     "grant_chat",

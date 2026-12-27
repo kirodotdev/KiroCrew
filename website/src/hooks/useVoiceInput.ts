@@ -192,6 +192,9 @@ export function useVoiceInput(
   // per-session map or request token is needed. Null when idle.
   const [sessionOwner, setSessionOwner] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // The stream's code for *error* ('' without one): the message is text in the
+  // language it failed in, so a caller that acts on the cause reads this.
+  const [errorCode, setErrorCode] = useState('')
   // The failed request whose audio the inbox still holds, read from the inbox
   // when it settled, with the message that reports it. The audio itself stays
   // in the inbox: this names which held capture the notice is about. Kept apart
@@ -205,7 +208,7 @@ export function useVoiceInput(
   errorRef.current = error
   // What a capture started with `holdReports` has failed with so far: its error
   // and whether it stopped on its own. Null while failures are reported at once.
-  const heldRef = useRef<{ error: string | null; stopped: boolean } | null>(null)
+  const heldRef = useRef<{ error: string | null; code: string; stopped: boolean } | null>(null)
   const [level, setLevel] = useState(0)
   const [deviceLabel, setDeviceLabel] = useState('')
   // The deviceId the live track is ACTUALLY capturing from (may be '' when
@@ -311,10 +314,10 @@ export function useVoiceInput(
     handedOffRef.current = { id: beginTranscription(sessionId).id, sessionId, ...shown }
     return true
   }, [])
-  const streamOnError = useCallback((msg: string) => {
+  const streamOnError = useCallback((msg: string, code = '') => {
     if (handedOffRef.current) handedOffRef.current.error = msg
-    else if (heldRef.current) heldRef.current.error = msg
-    else setError(msg)
+    else if (heldRef.current) Object.assign(heldRef.current, { error: msg, code })
+    else { setError(msg); setErrorCode(code) }
   }, [])
   const streamOnStopped = useCallback(() => {
     if (heldRef.current) heldRef.current.stopped = true
@@ -501,7 +504,7 @@ export function useVoiceInput(
       if (result.text) {
         if (result.replaces === undefined) onTextRef.current(result.text, result.sessionId, 'batch')
         else onTextRef.current(result.text, result.sessionId, 'batch', undefined, result.replaces)
-        if (result.error) setError(result.error)
+        if (result.error) { setError(result.error); setErrorCode('') }
       } else if (result.error) {
         // A failure whose audio the inbox holds is shown through `kept`, which
         // lasts as long as the audio does; any other failure is a plain error.
@@ -510,7 +513,7 @@ export function useVoiceInput(
           const next = { id: result.id, retryable: capture.retryable, message: result.error }
           keptRef.current = next
           setKept(next)
-        } else setError(result.error)
+        } else { setError(result.error); setErrorCode('') }
       }
     },
     // The notice was about that audio; with the audio gone it has nothing left
@@ -636,7 +639,7 @@ export function useVoiceInput(
       // stream actually starts — so a mid-startup slot switch can't misattribute
       // this stream to the slot now on screen.
       if (startingRef.current) return
-      heldRef.current = opts?.holdReports ? { error: null, stopped: false } : null
+      heldRef.current = opts?.holdReports ? { error: null, code: '', stopped: false } : null
       startupTransportRef.current = 'stream'
       startingRef.current = true
       // Stop spoken replies before capture can feed them back into dictation.
@@ -670,7 +673,7 @@ export function useVoiceInput(
       return
     }
     if (!voiceInputSupported || startingRef.current) return
-    heldRef.current = opts?.holdReports ? { error: null, stopped: false } : null
+    heldRef.current = opts?.holdReports ? { error: null, code: '', stopped: false } : null
     startupTransportRef.current = 'batch'
     startingRef.current = true
     if (!opts?.duplex) window.dispatchEvent(new CustomEvent('voice-stop'))
@@ -771,8 +774,8 @@ export function useVoiceInput(
       warmRef.current = null
       warmPromiseRef.current = null
       setSessionOwner(null)
-      if (heldRef.current) heldRef.current.error = humanizeMicError(e)
-      else setError(humanizeMicError(e))
+      if (heldRef.current) Object.assign(heldRef.current, { error: humanizeMicError(e), code: '' })
+      else { setError(humanizeMicError(e)); setErrorCode('') }
     }
     if (gen === startGenRef.current) startingRef.current = false
   }, [streamEnabled, streamStart, streamStop, acquireWarm])
@@ -794,7 +797,7 @@ export function useVoiceInput(
     const held = heldRef.current
     heldRef.current = null
     if (held?.stopped) dispatchMcNotification(DICTATION_STOPPED_KIND)
-    if (held?.error) setError(held.error)
+    if (held?.error) { setError(held.error); setErrorCode(held.code) }
   }, [])
 
   const stop = useCallback(() => {
@@ -1019,5 +1022,5 @@ export function useVoiceInput(
   const shownError = error ?? kept?.message ?? null
   const shownKept = error ? null : keptRecording
 
-  return { recording: isRecording, muted, setMuted, transcribing: transcribing || !!streamDraining, transport: ownTransport, drainCancellable, sessionOwner, follows, streamEnabled, toggle, start, stop, cancel, cut, releaseReports, prewarm, error: shownError, keptRecording: shownKept, level, deviceLabel, deviceId, clearError, partial, download, sampleRef, switchDevice, deviceSwitchIsLive }
+  return { recording: isRecording, muted, setMuted, transcribing: transcribing || !!streamDraining, transport: ownTransport, drainCancellable, sessionOwner, follows, streamEnabled, toggle, start, stop, cancel, cut, releaseReports, prewarm, error: shownError, errorCode: error ? errorCode : '', keptRecording: shownKept, level, deviceLabel, deviceId, clearError, partial, download, sampleRef, switchDevice, deviceSwitchIsLive }
 }

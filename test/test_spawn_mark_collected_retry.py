@@ -7,6 +7,7 @@ transport failure (timeout, reset) is retried; a definite refusal is not.
 
 from __future__ import annotations
 
+import urllib.error
 from unittest.mock import MagicMock
 
 import pytest
@@ -52,6 +53,13 @@ def test_transport_failure_is_sent_again(monkeypatch: pytest.MonkeyPatch) -> Non
     )
     body = {"ids": ["a1"], "parent_session": "dashboard:owner", "written": True}
     assert calls == [(body, 5), (body, 10)]
+
+
+def test_a_mark_that_was_never_sent_is_sent_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    never_sent = mcp_core._transport_failure(
+        urllib.error.URLError(FileNotFoundError(2, "no agent socket")), True
+    )
+    assert len(_settle(monkeypatch, [never_sent, {"status": "ok", "marked": 1}])) == 2
 
 
 def test_success_is_sent_once(monkeypatch: pytest.MonkeyPatch) -> None:

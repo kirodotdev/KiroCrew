@@ -140,6 +140,21 @@ describe('a recovered send whose text reached the page draft while another draft
     reload()
     expect(mountPage().applied('q-refused')).toBe(false)
   })
+  it('holds a start-screen card while dictation is still transcribing, as Send does, and lets it go out after', async () => {
+    const voice = { voiceOwned: true, voice: { transcribing: true } }
+    const dispatch = vi.fn(() => ({ unwrap: () => Promise.reject(new Error('zzq create')) }))
+    const { result } = renderHook(() => useComposerSend({
+      connected: true, activeSlot: null, slots: [], dispatch, slotRunning: false, autoFollowAllowed: () => false, scrollBottom: vi.fn(),
+      composerRef: ref({ voice: () => voice }), activeSlotRef: ref<string | null>(null), composerSlotRef: ref<string | null>(null), newSessionRef: ref(false), sendingRef: ref(false),
+      pendingAgentRef: ref(''), pendingModelRef: ref(''), pendingProjectRef: ref(''), messageQuote: { recoverInto: vi.fn() }, createFailReason: () => 'zzq', setActionError: vi.fn(),
+    } as never))
+    const card = () => result.current.send('zzq card', undefined, undefined, true, false, undefined, undefined, [], 'software', true)
+    expect(await card()).toBe(false)
+    expect(dispatch).not.toHaveBeenCalled()
+    voice.voice.transcribing = false
+    await card()
+    expect(dispatch).toHaveBeenCalledTimes(1)
+  })
   it('drops the applied ids with a draft that was cleared or sent, so a later recovery appends normally', () => {
     const first = mountPage()
     first.restore(sentTurn('first recovered'), { ids: ['q1'], applied: false })

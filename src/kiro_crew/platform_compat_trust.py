@@ -945,7 +945,13 @@ def desktop_launcher_available() -> bool:
         return os.path.isfile(r"C:\Windows\explorer.exe") and (
             windows_desktop.refusal_reason(windows_desktop.session_id()) is None
         )
-    if not os.path.isfile("/usr/bin/xdg-open"):
+    # NixOS keeps only `env` in /usr/bin and installs xdg-open in its root-owned
+    # system profile, which _TRUSTED_SYSTEM_BIN_DIRS already lists after /usr/bin.
+    # Both are fixed literals, so no PATH entry can supply the launcher, and the
+    # spawns below pick between the same two in the same order.
+    if not os.path.isfile("/usr/bin/xdg-open") and not os.path.isfile(
+        "/run/current-system/sw/bin/xdg-open"
+    ):
         return False
     # The display servers a launcher reaches a desktop session through, X11 and
     # Wayland; an empty value names neither.
@@ -1068,7 +1074,7 @@ _desktop_session_lock = threading.Lock()
 _desktop_session_cache: tuple[float, dict[str, str]] | None = None
 
 
-def _user_manager_desktop_session() -> dict[str, str]:
+def _user_manager_desktop_session(*, recheck_absent: bool = False) -> dict[str, str]:
     """The live desktop session the user's systemd manager names, or ``{}``.
 
     A desktop login (GNOME, KDE) exports its display variables to the user's
@@ -1083,7 +1089,8 @@ def _user_manager_desktop_session() -> dict[str, str]:
     a logout is seen at once. One lookup runs at a time: a caller arriving during
     one waits for it and shares its answer. Asked only off macOS and Windows; the
     callers ask it only when the gateway's own environment names no display
-    server.
+    server. *recheck_absent* asks again when the kept answer names no live session,
+    for a caller whose decision outlasts the answer.
     """
 
     global _desktop_session_cache
@@ -1091,7 +1098,11 @@ def _user_manager_desktop_session() -> dict[str, str]:
         return {}
     with _desktop_session_lock:
         cached = _desktop_session_cache
-        if cached is None or time.monotonic() >= cached[0]:
+        if (
+            cached is None
+            or time.monotonic() >= cached[0]
+            or (recheck_absent and not _live_desktop_session(cached[1]))
+        ):
             lines = _user_manager_environment()
             values = _desktop_session_from(lines) if lines is not None else {}
             cached = (time.monotonic() + _DESKTOP_SESSION_TTL_SECS, values)
@@ -1287,7 +1298,11 @@ def reveal_in_file_manager(target: str) -> bool:
             # reads as "no file manager here" rather than spawning something else.
             subprocess.Popen([r"C:\Windows\explorer.exe", folder], env=env)
             return True
-        subprocess.Popen(["/usr/bin/xdg-open", folder], env=env)
+        # The launcher check above found one of the two; see that function.
+        if os.path.isfile("/usr/bin/xdg-open"):
+            subprocess.Popen(["/usr/bin/xdg-open", folder], env=env)
+        else:
+            subprocess.Popen(["/run/current-system/sw/bin/xdg-open", folder], env=env)
         return True
     except OSError:
         logger.warning(
@@ -1324,8 +1339,10 @@ def open_with_default_app(target: str, *, wait_for_exit: float | None = None) ->
     try:
         if sys.platform == "darwin":
             proc = subprocess.Popen(["/usr/bin/open", target], env=env)
-        else:
+        elif os.path.isfile("/usr/bin/xdg-open"):
             proc = subprocess.Popen(["/usr/bin/xdg-open", target], env=env)
+        else:
+            proc = subprocess.Popen(["/run/current-system/sw/bin/xdg-open", target], env=env)
     except OSError:
         logger.warning(
             "default application did not start for %s; caller should degrade", target, exc_info=True

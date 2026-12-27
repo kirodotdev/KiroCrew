@@ -10,6 +10,7 @@ import asyncio
 import os
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -26,10 +27,11 @@ from test_crew_api_grant_turn import (  # noqa: F401 -- the autouse fixture regi
 from test_local_authorization import ISSUER, REDIRECT, SUBJECT, VERIFIER
 
 from kiro_crew import session_mounts
-from kiro_crew.dashboard import crew_api_app_turn, crew_api_grant_turn
+from kiro_crew.dashboard import crew_api_app_turn, crew_api_conversations, crew_api_grant_turn
 from kiro_crew.dashboard import crew_api_response_background as backgrounds
 from kiro_crew.dashboard import crew_api_responses as responses
 from kiro_crew.dashboard import local_authorization as la
+from kiro_crew.dashboard.crew_api_conversations import CONVERSATIONS_KEY
 
 IDENTITY = "test_crew_api_grant_turn._identity"
 # The route client, token auth and grant store of the grant store test.
@@ -273,3 +275,125 @@ def test_an_installed_apps_own_folder_is_not_asked_of_its_grant(monkeypatch) -> 
     workspace = session_mounts.SessionWorkspace(("/work/apps/x",), "/work/apps/x/sub")
     turn = crew_api_grant_turn.GrantTurn("grt_x", ROSTER[BOT], "read", workspace)
     assert crew_api_grant_turn.may_continue(turn) is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("taken", [True, False])
+@pytest.mark.parametrize("asked", ["missing", "full"])
+async def test_a_refused_conversation_in_a_folder_taken_away_says_only_that(
+    client, app, folders, monkeypatch, asked, taken
+) -> None:
+    """The folder is taken away while its path is looked at, or the places are counted."""
+    a, b = folders
+    kept = {
+        "missing": (400, "mount_not_found"),
+        "full": (403, "conversation_limit_reached"),
+    }[asked]
+    loop = asyncio.get_running_loop()
+
+    def _take() -> None:
+        if taken:
+            changed = asyncio.run_coroutine_threadsafe(_keep_folders(client, app, [b]), loop)
+            assert changed.result(30) == 200
+
+    if asked == "missing":
+        workdir = os.path.join(a, "missing")
+        pinned = session_mounts._pinned_directory
+
+        def _looked_at(*args: Any) -> Any:
+            monkeypatch.setattr(session_mounts, "_pinned_directory", pinned)
+            _take()
+            return pinned(*args)
+
+        monkeypatch.setattr(session_mounts, "_pinned_directory", _looked_at)
+    else:
+        workdir = os.path.join(a, "sub")
+
+        def _full(*_args: Any) -> None:
+            _take()
+
+        monkeypatch.setattr(crew_api_conversations, "_create_within_limit", _full)
+    answer = await client.post(
+        "/v1/conversations", json={"crew": {"workdir": workdir}}, headers=app.headers
+    )
+    body = await answer.json()
+    expected = (403, "mount_outside_grant") if taken else kept
+    assert (answer.status, body["error"]["code"]) == expected, body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("taken", [True, False])
+@pytest.mark.parametrize("background", [True, False])
+async def test_a_turn_refused_for_another_reason_is_judged_by_its_folder_too(
+    client, app, folders, monkeypatch, background, taken
+) -> None:
+    """The gateway is full, and by then the turn's folder is not in the grant."""
+    a, b = folders
+    made = await client.post(
+        "/v1/conversations", json={"crew": {"workdir": os.path.join(a, "sub")}}, headers=app.headers
+    )
+    asked = {**ASK, "background": background, "conversation": (await made.json())["id"]}
+    loop = asyncio.get_running_loop()
+    continued = responses._continued
+
+    def _taken_then_full(*args: Any) -> str:
+        if taken:
+            changed = asyncio.run_coroutine_threadsafe(_keep_folders(client, app, [b]), loop)
+            assert changed.result(30) == 200
+        return continued(*args)
+
+    monkeypatch.setattr(responses, "_continued", _taken_then_full)
+    monkeypatch.setattr(responses, "MAX_LIVE_SLOTS", 0)
+    answer = await client.post(PATH, json=asked, headers=app.headers)
+    body = await answer.json()
+    expected = (403, "workspace_not_granted") if taken else (429, "concurrency_limit")
+    assert (answer.status, body["error"]["code"]) == expected, body
+    assert client.turn.entered == []
+    assert client.app[CONVERSATIONS_KEY].claim(asked["conversation"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("taken", [True, False])
+@pytest.mark.parametrize("background", [True, False])
+async def test_what_is_wrong_with_a_turns_folder_is_told_only_while_it_is_given(
+    client, app, folders, monkeypatch, background, taken
+) -> None:
+    """The turn's folder is gone from the disk, and then from the grant."""
+    a, b = folders
+    workdir = os.path.join(a, "sub")
+    made = await client.post(
+        "/v1/conversations", json={"crew": {"workdir": workdir}}, headers=app.headers
+    )
+    asked = {**ASK, "background": background, "conversation": (await made.json())["id"]}
+    os.rmdir(workdir)
+    loop = asyncio.get_running_loop()
+    recheck = session_mounts.recheck
+
+    def _looked_at_then_taken(*args: Any) -> Any:
+        try:
+            return recheck(*args)
+        finally:
+            if taken:
+                changed = asyncio.run_coroutine_threadsafe(_keep_folders(client, app, [b]), loop)
+                assert changed.result(30) == 200
+
+    monkeypatch.setattr(session_mounts, "recheck", _looked_at_then_taken)
+    answer = await client.post(PATH, json=asked, headers=app.headers)
+    body = await answer.json()
+    expected = (403, "workspace_not_granted") if taken else (409, "mount_not_found")
+    assert (answer.status, body["error"]["code"]) == expected, body
+    assert client.turn.entered == []
+
+
+@pytest.mark.asyncio
+async def test_a_folder_never_given_is_judged_once(client, app, folders, monkeypatch) -> None:
+    """The refusal is already the one the last check would give, with its audit row."""
+    outside = os.path.join(os.path.dirname(folders[0]), "outside")
+    os.makedirs(outside)
+    again = AsyncMock()
+    monkeypatch.setattr(crew_api_conversations, "refused_again", again)
+    answer = await client.post(
+        "/v1/conversations", json={"crew": {"workdir": outside}}, headers=app.headers
+    )
+    assert (answer.status, (await answer.json())["error"]["code"]) == (403, "mount_outside_grant")
+    again.assert_not_awaited()

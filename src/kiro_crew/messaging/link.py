@@ -554,6 +554,15 @@ def split_dm_session_key(key: str) -> tuple[str, int] | None:
     return None
 
 
+def session_key_agent(key: str) -> str:
+    """The agent a channel conversation's *key* was built under, ``""`` when it names none.
+
+    Both shapes :func:`build_dm_session_key` writes hold it as the second segment.
+    """
+    split = split_dm_session_key(key)
+    return split[0].split(":")[1] if split else ""
+
+
 #: ``direct`` (1:1 DM) is the baseline; ``forum`` keys a Telegram supergroup
 #: forum Topic ``(chat_id, thread_id)`` to its own session (Slack-thread style).
 #: ``direct_topic`` keys a Telegram *private-chat* forum Topic

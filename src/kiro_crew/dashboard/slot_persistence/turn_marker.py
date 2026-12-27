@@ -114,6 +114,8 @@ _LOCAL_TURN_PROMPT_META_KEYS = (
     "channelOrigin",
     "turnActor",
     "appLabel",
+    "webhookLabel",
+    "outOfMemory",
     "author",
 )
 #: Marks kept only as the literal ``True`` their writers stamp.
@@ -125,9 +127,10 @@ _LOCAL_TURN_PROMPT_TRUE_MARKS = (
     "slackText",
     "personAuthorityWithheld",
     "channelOrigin",
+    "outOfMemory",
 )
 #: Marks kept as a non-empty string, bounded like the identity fields.
-_LOCAL_TURN_PROMPT_LABEL_MARKS = ("turnActor", "appLabel")
+_LOCAL_TURN_PROMPT_LABEL_MARKS = ("turnActor", "appLabel", "webhookLabel")
 #: Bounds on the opening-row copy the marker retains. The attachment bounds are
 #: the send path's own (``chat_delivery.ATTACHMENT_LIST_MAX_ITEMS`` entries of
 #: ``ATTACHMENT_PATH_MAX_LEN`` chars), so every row the send path accepts fits

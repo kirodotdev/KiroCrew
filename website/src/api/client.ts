@@ -141,6 +141,8 @@ export type {
   DeniedCommandRule,
   DeniedUserRule,
   AwsConsentStatus,
+  BotsMissingData,
+  BotsMissingLoss,
   ConfigPendingChange,
   ConfigPendingData,
   ConfigPendingLeaf,
@@ -257,6 +259,8 @@ export type {
   WebhookContextEntry,
   WebhookRunRecord,
   WebhooksView,
+  WebhookTarget,
+  WebhookTargetKind,
   WebhookTokenCreated,
   WebhookTestResult,
 } from './client/hooks'
@@ -629,10 +633,9 @@ function showSessionExpiredBanner(lead?: string): void {
    * Both entry points share this ONE body on purpose: the parse, the exchange, the
    * refusal wording, the owner-latch rule and the query invalidation below are
    * single-sourced, so a scan cannot drift from a paste. Answers null when *raw*
-   * carried nothing to send (a URL with no `token`), without touching the screen:
-   * the paste path treats that as a no-op, and the scan path words it, since a
-   * scanned code that is not a sign-in code needs an answer. Otherwise answers the
-   * exchange that settles the attempt.
+   * carried nothing to send (a URL with no `token`), after saying so on the status
+   * line: a paste or a scanned code that silently does nothing reads as a broken
+   * banner. Otherwise answers the exchange that settles the attempt.
    *
    * One exchange at a time. A second submit while one is in flight gets the running
    * exchange back and sends nothing: the first answer is the answer, and two
@@ -644,8 +647,11 @@ function showSessionExpiredBanner(lead?: string): void {
   const submitToken = (raw: string): Promise<void> | null => {
     let t: string | null = null
     try { t = new URL(raw).searchParams.get('token') } catch { t = raw }
-    if (!t) return null
     if (exchange) return exchange
+    if (!t) {
+      failure.textContent = signInSentence(i18nT('api.client.not_a_sign_in_url'))
+      return null
+    }
     // Disabled for the round trip so a second Enter cannot start a second
     // exchange. The pasted text is left in the field: on a refusal the user
     // corrects it rather than re-pasting from scratch.
@@ -770,10 +776,7 @@ function showSessionExpiredBanner(lead?: string): void {
           if (raw === null) return
           // The decoded string is never logged: in the intended use it IS the token.
           const settled = submitToken(raw.trim())
-          if (!settled) {
-            failure.textContent = signInSentence(i18nT('api.client.token_not_accepted'))
-            return
-          }
+          if (!settled) return
           scan.disabled = true
           void settled.finally(() => { scan.disabled = false })
         },
@@ -1381,6 +1384,7 @@ const jRelayViewer = (r: Response) => parseJson(r, RELAY_VIEWER_ROUTINE)
  * not the dashboard owner. The shell reads it on every page for the Settings nav dot, and for
  * a guest that refusal means "nothing to review", so journaling it would file one error report
  * per page load. Apply and Discard keep `j`: a refusal there is a real failure.
+ * `GET /api/security/bots-missing`, the card beside it, answers the same way.
  */
 const CONFIG_PENDING_NOT_OWNER: BenignDenial = { status: 403, code: 'owner_only' }
 const jConfigPending = (r: Response) => parseJson(r, CONFIG_PENDING_NOT_OWNER)
@@ -1968,14 +1972,12 @@ export const api = {
     endpoint?: string,
     toolArgs?: boolean,
     compaction?: boolean,
-    memoryText?: boolean,
   ) =>
     put('/api/decisions/consent', enabled === undefined
       ? {
         endpoint,
         ...(toolArgs === undefined ? {} : { tool_args: toolArgs }),
         ...(compaction === undefined ? {} : { compaction }),
-        ...(memoryText === undefined ? {} : { memory_text: memoryText }),
       }
       : enabled
         ? {
@@ -1983,7 +1985,6 @@ export const api = {
           endpoint,
           ...(toolArgs === undefined ? {} : { tool_args: toolArgs }),
           ...(compaction === undefined ? {} : { compaction }),
-          ...(memoryText === undefined ? {} : { memory_text: memoryText }),
         }
         : { enabled }).then(j) as Promise<DecisionsConsentData>,
   ...decisions.scopesAndFeedback,

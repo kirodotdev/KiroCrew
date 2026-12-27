@@ -184,7 +184,9 @@ def _find_launched(
     *listed* is each window with its owner's executable name and Flatpak id. The
     executable may carry either name: the one the entry calls it by
     (``who.key``), or, for a program started directly, the vetted file's own
-    name, which is what ``/proc`` reports when the entry's name is a link.
+    name, which is what ``/proc`` reports when the entry's name is a link. A script's
+    process reports its interpreter instead, so it is known by the script its command
+    line names (``who.script``), never by the interpreter alone.
 
     Never by WM_CLASS or title: any process can set those, so a decoy that
     copies them is not taken for the launched app, and ``refuse_launched``
@@ -197,7 +199,7 @@ def _find_launched(
     hits = [
         app
         for app, exe_name, flatpak_id in listed
-        if _runs_launched(self, keys, app.pid, exe_name, flatpak_id)
+        if _runs_launched(self, who, keys, app.pid, exe_name, flatpak_id)
     ]
     apps = _per_process(hits)
     if not apps:
@@ -206,21 +208,35 @@ def _find_launched(
 
 
 def _launch_keys(who: LaunchIdentity, target: str) -> frozenset[str]:
-    """The names a process running what a launch resolved to may report, folded."""
+    """The names a process running what a launch resolved to may report, folded.
+
+    None when the entry starts an interpreter: every app it runs reports its name.
+    """
     from kiro_crew.computer_use import launch_linux
 
+    if who.script is not None and who.script.interpreter_led:
+        return frozenset()
     keys = {k.strip().casefold() for k in (who.key, launch_linux.executed_name(target))}
     keys.discard("")
     return frozenset(keys)
 
 
 def _runs_launched(
-    backend: LinuxBackend, keys: frozenset[str], pid: int, exe_name: str, flatpak_id: str
+    backend: LinuxBackend,
+    who: LaunchIdentity,
+    keys: frozenset[str],
+    pid: int,
+    exe_name: str,
+    flatpak_id: str,
 ) -> bool:
     """Whether process *pid* runs what a launch resolved to, as :meth:`_find_launched` judges."""
-    return bool(keys & {exe_name.casefold(), flatpak_id.casefold()}) and backend._exe_trusted(
-        os.path.join(backend._proc_root, str(pid), "exe")
-    )
+    # Deferred: it loads x11_wire, which test_computer_use_linux_native_pins.py forbids here.
+    from kiro_crew.computer_use import launch_linux
+
+    return (
+        bool(keys & {exe_name.casefold(), flatpak_id.casefold()})
+        or launch_linux.runs_script(who.script, pid, proc_root=backend._proc_root)
+    ) and backend._exe_trusted(os.path.join(backend._proc_root, str(pid), "exe"))
 
 
 def _unread_launched(
@@ -237,6 +253,7 @@ def _unread_launched(
     return any(
         _runs_launched(
             backend,
+            who,
             keys,
             pid,
             launch_linux.exe_name(pid, proc_root=backend._proc_root),

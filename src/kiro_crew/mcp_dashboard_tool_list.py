@@ -1407,42 +1407,28 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "session_status",
-        "description": "List the sessions YOU stood up and what each one is doing right "
-        "now — the roster a conductor patrols. Each live row's `activity` "
-        "names its turn, turn admission, running or queued sub-agents, workflow, "
-        "synthesis, "
-        "preparation, compaction or automation. Its status is `working` "
-        "when current execution is active, `queued` when an idle session "
-        "has messages or sub-agents that will start on their own, "
-        "`idle` (open and doing nothing — this is the one that needs a "
-        "decision), `closed` (the crew log recorded a DELIBERATE tab close "
-        "and the dashboard no longer holds it: a worker that FINISHED and "
-        "closed its tab — ignore it, it carries `closed_at`), `lost` (the "
-        "crew log remembers the session, the dashboard no longer holds it, "
-        "and it did NOT close cleanly — a turn was still open, a process "
-        "recycle or destroy tore it down, or its lifecycle could not be "
-        "read: treat it as lost with the process that ran it and "
-        "re-dispatch it), or `unknown` (birth metadata records that you "
-        "created it, but neither a live session nor an attested crew-log "
-        "edge exists — it was created and its fate is not recorded, so "
-        "read it before you re-dispatch it). A row with "
-        "`pending_approval: true` is parked on a tool approval a person "
-        "must answer (`pending_approval_tool` names the tool when known): "
-        "it still reads `working`, but waiting will not move it. `closed` "
-        "and `lost` are the reason to use this instead of "
-        "reading sessions one at a time: a worker that vanished is absent "
-        "from any live list, so a live list cannot tell a worker that "
-        "finished from one lost mid-task from one you never dispatched. "
-        "Read both quality fields before "
-        "trusting the count: `tree` describes the crew-log roster and "
-        "`history` describes transcript birth metadata. For either one, "
-        "`readable` means that source was read completely, `incomplete` "
-        "means its rows may be missing, and `unreadable` means that "
-        "durable source was unavailable. `roster_omitted` is separate "
-        "again: it counts rows this reply dropped because the three "
-        "sources' union exceeded the row bound, which no source's quality "
-        "field describes. The result caveats each gap "
-        "under its own source name. READ-only.",
+        "description": "List the sessions YOU stood up and what each is doing now (the "
+        "roster a conductor patrols). A live row's `activity` names its turn, turn "
+        "admission, running or queued sub-agents, workflow, synthesis, preparation, "
+        "compaction or automation. Status: `working` (executing); `queued` (idle, with "
+        "messages or sub-agents that will start on their own); `idle` (open and doing "
+        "nothing: the one that needs a decision); `closed` (the crew log recorded a "
+        "DELIBERATE tab close and the dashboard no longer holds it: a finished worker, "
+        "ignore it; carries `closed_at`); `lost` (remembered by the crew log, gone from "
+        "the dashboard, not closed cleanly: a turn was open, a recycle or destroy tore "
+        "it down, or its lifecycle was unreadable; re-dispatch it); `unknown` (birth "
+        "metadata records that you created it, but no live session or attested "
+        "crew-log edge exists; read it before you re-dispatch it). `pending_approval: "
+        "true` (`pending_approval_tool` names the tool when known): still `working`, "
+        "but parked on a tool approval a person must answer, so waiting will not move "
+        "it. `closed` and `lost` are why to use this rather than reading sessions one "
+        "by one: a live list cannot tell a finished worker from a lost or "
+        "never-dispatched one. Read both quality fields before trusting the count: "
+        "`tree` (the crew-log roster) and `history` (transcript birth metadata), each "
+        "`readable` (read completely), `incomplete` (rows may be missing) or "
+        "`unreadable` (that durable source was unavailable). `roster_omitted` counts "
+        "rows this reply dropped over the row bound, which neither quality field "
+        "describes. The result caveats each gap under its own source name. READ-only.",
         "schema": {"type": "object", "properties": {}},
     },
     {
@@ -1615,13 +1601,13 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
         "how you see where it sits and reorder your entries by priority. A correction to "
         "an earlier message should stay AFTER it, so the target reads it last. "
         "action=list returns the first 50 queued entries in run order (the "
-        "rest are counted in `omitted`, not listed), each with its id, its position (0 "
+        "rest are counted in `omitted`), each with its id, its position (0 "
         "runs next), a redacted excerpt and whether YOU queued it. action=move puts one "
-        "entry at `position`; it applies ONLY to entries you queued with session_send: "
+        "entry at `position` (messages a sign-out put back stay together); it applies "
+        "ONLY to entries you queued with session_send: "
         "a person's queued message, or another session's, is never movable here. A "
         "move to an earlier position may pass only your own entries; a move later is "
-        "always allowed. Entries queued before a gateway restart lose their sender "
-        "stamp and list as not yours.",
+        "always allowed. Entries queued before a gateway restart list as not yours.",
         "schema": {
             "type": "object",
             "properties": {
@@ -1643,7 +1629,7 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
                     "type": "integer",
                     "description": (
                         "move only: the 0-based position to put the entry at (0 runs next). "
-                        "A position past the end moves it to the back."
+                        "Past the end moves it to the back."
                     ),
                 },
             },

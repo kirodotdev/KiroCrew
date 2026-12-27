@@ -193,6 +193,73 @@ def chat_lacks_goal_tools(agent: str, spec: Any) -> bool:
     return not (isinstance(spec, dict) and spec_has_mate_tools(spec))
 
 
+def session_uses_mate_tools(agent: str | None, session_key: str | None) -> bool:
+    """Whether a session of *agent* under *session_key* has a caller ``kirocrew-mate`` answers.
+
+    Every tool of the server acts on the calling Bot and answers only a turn in that
+    Bot's own dashboard thread (``dashboard.handlers.guide._resolve_agent_caller``,
+    ``member_self._caller_member``). Only Kiro Crew's default agent is judged here, by
+    positive identity, with ``None`` read as that agent as context assembly reads it: a
+    session of it keyed as a Bot's thread (``is_member_session_key``, all three
+    spellings) or as an app's turn for a Bot (``is_member_app_turn_key``) keeps the
+    server, and any other session of it has no caller the tools would answer. Every
+    other agent answers True, so its spec decides, as before. A key-less session
+    (a pre-warmed one) answers False: a Bot's thread never takes a warm session.
+    """
+    default = AGENT_FILENAME.removesuffix(".json")
+    if (agent or default) != default:
+        return True
+    from kiro_crew.members import is_member_app_turn_key, is_member_session_key
+
+    return is_member_session_key(session_key) or is_member_app_turn_key(session_key)
+
+
+def _names_mate_server(ref: Any) -> bool:
+    """Whether a ``tools`` / ``allowedTools`` entry names the server or one of its tools."""
+    return isinstance(ref, str) and (ref == _MATE_REF or ref.startswith(_MATE_REF + "/"))
+
+
+def without_idle_mate_server(spec: Any, agent: str | None, session_key: str | None) -> Any:
+    """*spec* without ``kirocrew-mate`` where :func:`session_uses_mate_tools` says no.
+
+    The server's entry leaves ``mcpServers``, and its ``@`` refs leave ``tools`` and
+    ``allowedTools`` with it, so the spec names nothing it does not declare. Pure: the
+    caller's spec is not changed, and a spec this does not apply to is returned as is.
+    """
+    if not isinstance(spec, dict) or session_uses_mate_tools(agent, session_key):
+        return spec
+    servers = spec.get("mcpServers")
+    servers = servers if isinstance(servers, dict) else {}
+    declared = MATE_SERVER in servers
+    refs = [
+        key
+        for key in ("tools", "allowedTools")
+        if isinstance(spec.get(key), list) and any(_names_mate_server(t) for t in spec[key])
+    ]
+    if not declared and not refs:
+        return spec
+    out = dict(spec)
+    if declared:
+        out["mcpServers"] = {k: v for k, v in servers.items() if k != MATE_SERVER}
+    for key in refs:
+        out[key] = [t for t in spec[key] if not _names_mate_server(t)]
+    return out
+
+
+def without_idle_mate_elements(
+    elements: list[dict[str, Any]], agent: str | None, session_key: str | None
+) -> list[dict[str, Any]]:
+    """A ``session/new`` server array (or its broker stubs) without ``kirocrew-mate``.
+
+    The array half of :func:`without_idle_mate_server`, for a host that is handed its
+    servers as elements: a pooled stub mounts its server whatever the spec holds, so
+    the element goes too. Pure; the list is returned as is when the session keeps it.
+    """
+    if not elements or session_uses_mate_tools(agent, session_key):
+        return elements
+    return [e for e in elements if not (isinstance(e, dict) and e.get("name") == MATE_SERVER)]
+
+
 def member_has_mate_tools(member: str) -> bool:
     """:func:`binding_has_mate_tools` for the configured crewmate *member*."""
     from kiro_crew.config.loader import KiroCrewConfig

@@ -47,6 +47,10 @@ _ARN = "arn:aws:codewhisperer:us-east-1:111122223333:profile/ORG"
 _CLIENT = {"kiro": {"resource": {"source": {"origin": "client"}}}}
 _LISTED = "run only once that registry lists them"
 _UNREAD = "could not read your organization's MCP settings"
+#: The read also fails offline and on a dead key, so both texts name those first.
+_UNREAD_CHECK = (
+    "Check that this machine is online and that your Kiro sign-in or API key still works"
+)
 
 
 def _status(servers: tuple[str, ...] = (), **lists: object) -> JsonRpcMessage:
@@ -227,8 +231,9 @@ async def test_a_sign_in_and_registry_case(name, tmp_path, monkeypatch):
         governed=case.registry_mode,
     )
     if case.stops:
-        with pytest.raises(KasGovernanceOffError, match=_UNREAD):
+        with pytest.raises(KasGovernanceOffError, match=_UNREAD) as refused:
             await wait
+        assert _UNREAD_CHECK in str(refused.value)
         return
     await wait
     report = handle._mcp_report
@@ -251,3 +256,4 @@ async def test_a_sign_in_and_registry_case(name, tmp_path, monkeypatch):
         assert case.notice in notice
         assert all(f"• {server}" in notice for server in required)
         assert (_LISTED in notice) is (case.notice == _LISTED)
+        assert (_UNREAD_CHECK in notice) is (case.notice == _UNREAD)

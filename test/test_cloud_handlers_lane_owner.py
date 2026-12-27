@@ -40,7 +40,7 @@ def _as(who, method, path, *, state, body=None, match_info=None):
 
 
 @pytest.mark.asyncio
-async def test_a_real_teammate_is_refused_on_the_lane_and_unchanged_on_ec2(tmp_path, monkeypatch):
+async def test_a_real_teammate_is_refused_on_the_lane_and_the_ec2_delete(tmp_path, monkeypatch):
     from kiro_crew.shared_crew import owner
     from kiro_crew.shared_crew.teammate_access import teammate_passes_owner_gate
 
@@ -67,7 +67,7 @@ async def test_a_real_teammate_is_refused_on_the_lane_and_unchanged_on_ec2(tmp_p
     resp = await hc.api_cloud_destroy(
         _as("ssm", "DELETE", "/api/cloud/kc-0a1b2c", state=state, match_info=tag)
     )
-    assert (resp.status, _body(resp)["code"]) == (403, "owner_only")
+    assert (resp.status, _body(resp)["code"]) == (403, "cloud_owner_only")
 
     from kiro_crew.dashboard.handlers_cloud_signin_skip import api_cloud_launch_signin_skip
 
@@ -81,13 +81,23 @@ async def test_a_real_teammate_is_refused_on_the_lane_and_unchanged_on_ec2(tmp_p
     )
     assert (resp.status, _body(resp)["code"]) == (403, "owner_only")
 
+    from kiro_crew.dashboard.handlers_cloud_launch_close import api_cloud_launch_forget
+
+    path = f"/api/cloud/launch/{job.id}/forget"
+    resp = await api_cloud_launch_forget(
+        _as("ssm", "POST", path, state=state, match_info={"id": job.id})
+    )
+    assert (resp.status, _body(resp)["code"]) == (403, "owner_only")
+    assert state.cloud_launch_store.get(job.id) is not None
+
     # The machine owner passes the same lane check and reaches the lane's own answer.
     resp = await hc.api_cloud_destroy(
         _as("owner", "DELETE", "/api/cloud/kc-0a1b2c", state=state, match_info=tag)
     )
     assert (resp.status, _body(resp)["code"]) == (409, "lane_delete_elsewhere")
 
-    # EC2 is unchanged: the same teammate's delete goes on to the EC2 path.
+    # An EC2 crew's delete takes its disk with it, so it is the owner's too; the
+    # owner's goes on to the EC2 path.
     reached: list[str] = []
     monkeypatch.setattr(hc.ec2, "destroy", lambda *a, **k: reached.append("ec2.destroy") or {})
     monkeypatch.setattr(hc.ec2, "describe", lambda *a, **k: {"instance_id": "i-0abc"})
@@ -95,8 +105,14 @@ async def test_a_real_teammate_is_refused_on_the_lane_and_unchanged_on_ec2(tmp_p
     ec2 = state.cloud_launch_store.create(profile="dev", region="us-east-1", size_key="balanced")
     ec2.tag = "kc-ec2aaa"
     state.cloud_launch_store.save(ec2)
+    ec2_tag = {"tag": "kc-ec2aaa"}
     resp = await hc.api_cloud_destroy(
-        _as("ssm", "DELETE", "/api/cloud/kc-ec2aaa", state=state, match_info={"tag": "kc-ec2aaa"})
+        _as("ssm", "DELETE", "/api/cloud/kc-ec2aaa", state=state, match_info=ec2_tag)
+    )
+    assert (resp.status, _body(resp)["code"]) == (403, "cloud_owner_only")
+    assert reached == []
+    resp = await hc.api_cloud_destroy(
+        _as("owner", "DELETE", "/api/cloud/kc-ec2aaa", state=state, match_info=ec2_tag)
     )
     assert resp.status == 200, _body(resp)
     assert reached == ["ec2.destroy"]
@@ -347,3 +363,38 @@ async def test_a_teammate_ec2_collision_with_an_ec2_launch_still_names_it(tmp_pa
     assert (resp.status, _body(resp)["code"]) == (409, "launch_already_running")
     assert _body(resp)["job"]["id"] == running.id
     assert _body(resp)["job"]["signin"]["code"] == "LANE-CODE"
+
+
+@pytest.mark.asyncio
+async def test_a_teammate_cannot_read_an_attached_host_through_the_launch_routes(
+    tmp_path, monkeypatch
+):
+    from kiro_crew.cloud.attach_engine import ATTACH_PROVISIONER_ID
+    from kiro_crew.shared_crew import owner
+    from kiro_crew.shared_crew.teammate_access import teammate_passes_owner_gate
+
+    monkeypatch.setenv("KIROCREW_SHARED_CREW_PREVIEW", "1")
+    monkeypatch.setattr(owner, "_owner_subject", OWNER)
+    state = _state(tmp_path)
+    state.owner_id = OWNER
+    job = state.cloud_launch_store.create(
+        profile="me@box.example", region="", size_key="", provider_id=ATTACH_PROVISIONER_ID
+    )
+    job.attach = {"remote_user": "me", "hostname": "box.example", "app": "demo"}
+    state.cloud_launch_store.save(job)
+
+    def get(who):
+        path = f"/api/cloud/launch/{job.id}"
+        return hc.api_cloud_launch_get(
+            _as(who, "GET", path, state=state, match_info={"id": job.id})
+        )
+
+    req = _as("ssm", "GET", f"/api/cloud/launch/{job.id}", state=state, match_info={"id": job.id})
+    assert teammate_passes_owner_gate(req)
+    resp = await get("ssm")
+    assert (resp.status, _body(resp)["code"]) == (403, "owner_only")
+    assert "attach" not in _body(resp)
+
+    resp = await get("owner")
+    assert resp.status == 200
+    assert _body(resp)["attach"]["remote_user"] == "me"

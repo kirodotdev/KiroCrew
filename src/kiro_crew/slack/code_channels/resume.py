@@ -1160,7 +1160,8 @@ def _names(state: Any, keys: list[str]) -> str:
     titles = []
     for key in keys:
         slot = state.get_slot(key) if callable(getattr(state, "get_slot", None)) else None
-        title = str(getattr(slot, "title", "") or key)
+        # Masked before the escape below, so the escape runs once on what is shown.
+        title = surface.display_text(str(getattr(slot, "title", "") or key), mentions=False)
         titles.append(title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
     text = ", ".join(titles)
     if len(text) <= 300:
@@ -1367,6 +1368,7 @@ def _notify_dashboard(
             "Code channel work to resume" if held else "Code channel work resumed",
             "\n\n".join(parts),
             meta={"channel_id": binding.channel_id, "session_key": binding.session_key},
+            waits_on_person=bool(held),
         )
     except Exception:  # pragma: no cover
         logger.debug("restart-resume dashboard notification failed", exc_info=True)

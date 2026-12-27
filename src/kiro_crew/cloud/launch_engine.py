@@ -4,7 +4,8 @@ job's abstract steps to the tested ``cloud/`` engine functions.
 Kept separate from the HTTP handlers so it can be unit tested by monkeypatching
 the ``cloud`` modules, with no aiohttp and no live AWS. It adds **no** new AWS
 logic: ``preflight`` reuses ``iam.reachability_check``, ``provision`` reuses
-``ec2.deploy``, sign-in reuses ``login.*``, and ``register`` reuses
+``ec2.deploy``, sign-in reuses ``login.*`` (or ``api_key_handoff`` for a launch that
+signs in with this computer's saved Kiro API key), and ``register`` reuses
 ``connect.register_instance`` — the same calls the CLI wizard already makes.
 
 The one read of its own is best-effort progress: given ``on_progress``,
@@ -22,6 +23,7 @@ import threading
 from typing import Any, Callable, Optional
 
 from kiro_crew import platform_compat
+from kiro_crew.cloud import api_key_handoff
 from kiro_crew.cloud import connect as connect_mod
 from kiro_crew.cloud import ec2, iam, instance_types, login, sizes
 from kiro_crew.cloud.aws import AWSError
@@ -294,6 +296,65 @@ class RealLaunchEngine:
         on_network_fallback: Optional[Callable[[str], None]] = None,
         on_progress: Optional[Callable[[str], None]] = None,
         cancelled: Optional[Callable[[], bool]] = None,
+        on_tag_checked: Optional[Callable[[], None]] = None,
+        on_stack_id: Optional[Callable[[str], None]] = None,
+    ) -> str:
+        """Create the stack for a fresh *tag* and return its instance id.
+
+        *on_stack_id* gets the id of each stack this launch created (``ec2.deploy``), so
+        a later delete names that stack and never one rebuilt under the same name.
+
+        Until ``ec2.deploy``'s lookup has found no stack with the name, the tag may be
+        another launch's: a failure before then (in this setup, a check, the lookup, or a
+        name already in use) is marked ``tag_unverified`` and ``created_nothing``, so
+        ``run_launch`` deletes nothing by it. So is a create AWS refuses because the name
+        was taken after the lookup. *on_tag_checked* is called once the name is
+        checked free, before any create, so ``run_launch`` can write that down.
+        """
+        checked: list[bool] = []
+
+        def _checked() -> None:
+            checked.append(True)
+            if on_tag_checked is not None:
+                on_tag_checked()
+
+        try:
+            return self._create(
+                tag=tag,
+                size_key=size_key,
+                profile=profile,
+                region=region,
+                subnet_id=subnet_id,
+                instance_type=instance_type,
+                defer_first_crewmate=defer_first_crewmate,
+                on_network_fallback=on_network_fallback,
+                on_progress=on_progress,
+                cancelled=cancelled,
+                on_tag_checked=_checked,
+                on_stack_id=on_stack_id,
+            )
+        except Exception as exc:
+            # Refused by the create after the lookup: the name went to another launch.
+            if not checked or isinstance(exc, ec2.TagInUse):
+                setattr(exc, "tag_unverified", True)
+                raise ec2._created_nothing(exc)
+            raise
+
+    def _create(
+        self,
+        *,
+        tag: str,
+        size_key: str,
+        profile: str,
+        region: str,
+        subnet_id: str = "",
+        instance_type: str = "",
+        defer_first_crewmate: bool = False,
+        on_network_fallback: Optional[Callable[[str], None]] = None,
+        on_progress: Optional[Callable[[str], None]] = None,
+        cancelled: Optional[Callable[[], bool]] = None,
+        on_tag_checked: Optional[Callable[[], None]] = None,
+        on_stack_id: Optional[Callable[[str], None]] = None,
     ) -> str:
         self._fresh_target = None
         # A custom type is checked against the Region's offerings again here: the
@@ -324,6 +385,11 @@ class RealLaunchEngine:
                 on_network_fallback=on_network_fallback,
                 cancelled=cancelled,
                 proc_sink=sink,
+                # ``run_launch`` drew this tag for this launch: a stack with the name
+                # is someone else's, and updating it would hand it to this job.
+                create_only=True,
+                on_tag_checked=on_tag_checked,
+                on_stack_id=on_stack_id,
             )
         finally:
             if unwatch is not None:
@@ -346,6 +412,7 @@ class RealLaunchEngine:
         profile: str,
         region: str,
         on_progress: Optional[Callable[[str], None]] = None,
+        stack_id: str = "",
     ) -> str:
         """The instance of the stack a launch stopped by a gateway restart had started.
 
@@ -353,13 +420,16 @@ class RealLaunchEngine:
         create, and a second stack for one launch bills twice. A stack AWS is still
         creating is waited on; one that is not complete with an instance after that
         raises, so the launch fails and its rollback runs as for any failed provision.
+        By *stack_id* when the launch kept one. Else by name, as before ids were kept;
+        the id that lookup finds is not recorded (the name may hold a stack rebuilt while
+        the gateway was down). ``run_launch`` never resumes an app's host that way.
         """
         halt = _start_progress_poller(tag, profile, region, on_progress) if on_progress else None
         try:
-            stack = ec2.describe(tag, profile, region)
+            stack = ec2.describe(tag, profile, region, **ec2.by_id(stack_id))
             if stack.get("stack_status") == "CREATE_IN_PROGRESS":
-                ec2.wait_for_create(tag, profile, region)
-                stack = ec2.describe(tag, profile, region)
+                ec2.wait_for_create(tag, profile, region, **ec2.by_id(stack_id))
+                stack = ec2.describe(tag, profile, region, **ec2.by_id(stack_id))
         finally:
             if halt is not None:
                 halt()
@@ -398,6 +468,22 @@ class RealLaunchEngine:
         self._fresh_target = None  # A timeout must not authorize a second dispatch.
         launch_memory_import.send(instance_id, profile, region, source_id, owner_binding)
 
+    def sign_in_with_api_key(
+        self,
+        *,
+        instance_id: str,
+        profile: str,
+        region: str,
+        api_key: str,
+        pod_key: str = "",
+        pod_mode: str = "",
+    ) -> api_key_handoff.Handoff:
+        """Save *api_key* (and *pod_key*) on the instance, sealed over SSM.
+
+        See ``cloud/api_key_handoff.py``.
+        """
+        return api_key_handoff.hand_over(instance_id, profile, region, api_key, pod_key, pod_mode)
+
     def register(self, *, instance_id: str, tag: str, profile: str, region: str) -> None:
         # remote_port stays at register_instance's own default, which matches
         # the stack's DashboardPort default bound above — the two ends of one
@@ -421,11 +507,11 @@ class RealLaunchEngine:
                 "crew, or delete it, so it does not sit idle."
             )
 
-    def resource_exists(self, *, tag: str, profile: str, region: str) -> bool:
+    def resource_exists(self, *, tag: str, profile: str, region: str, stack_id: str = "") -> bool:
         """Whether this launch's stack exists; raises when AWS cannot say."""
-        return ec2.find_stack(tag, profile, region) is not None
+        return ec2.find_stack(tag, profile, region, **ec2.by_id(stack_id)) is not None
 
-    def teardown(self, *, tag: str, profile: str, region: str) -> bool:
+    def teardown(self, *, tag: str, profile: str, region: str, stack_id: str = "") -> bool:
         """Delete a stack this launch created — the rollback for a cancelled setup.
 
         Returns True only when AWS CONFIRMS the stack is gone. Requesting the delete
@@ -436,6 +522,21 @@ class RealLaunchEngine:
         The request is issued with ``wait=False`` and confirmed separately so the
         caller can persist "cancelled" immediately and only then block on the
         (minutes-long) confirmation.
+
+        By *stack_id*, the stack this launch created, when it kept one; by name for a
+        launch that keeps no id (``LaunchJob.may_delete_unattended`` refuses an app's
+        host without one before this runs).
         """
-        ec2.destroy(tag, profile, region, wait=False)
-        return bool(ec2.wait_for_delete(tag, profile, region))
+        ec2.destroy(tag, profile, region, wait=False, stack_id=stack_id)
+        return bool(ec2.wait_for_delete(tag, profile, region, **ec2.by_id(stack_id)))
+
+    def pod_transport(self, *, instance_id: str, tag: str, profile: str, region: str) -> Any:
+        """The ``PodTransport`` ``ctx.hosts.pod`` uses on a host this lane launched.
+
+        Run Command and Session Manager forwards to *instance_id* (``ec2_pod_transport``);
+        *tag* is unused here, since the built-in lane reaches a host by its instance.
+        """
+        from kiro_crew.cloud.ec2_pod_transport import Ec2PodTransport
+
+        del tag
+        return Ec2PodTransport(instance_id, profile, region)
