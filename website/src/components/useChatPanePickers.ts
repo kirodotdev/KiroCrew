@@ -155,6 +155,15 @@ export function useChatPanePickerModels({ slotKey, paneSlot, provider, dispatch,
   const projectLocked = useAppSelector(s => selectProjectChipLocked(s, slotKey))
   const [projectPickerOpen, setProjectPickerOpen] = useState(false)
   const { rect: projectBtnRect, anchorTo: anchorProjectBtn } = useAnchoredTriggerRect(projectPickerOpen)
+  // A pick needs the gateway, so a pane gone offline closes its open pickers,
+  // as the main composer does, instead of closing on a refused pick.
+  const paneOnline = usePaneOnline()
+  const { setOpen: setAgentOpen } = agentDD
+  const { setOpen: setModelOpen } = modelDD
+  useEffect(() => {
+    if (paneOnline) return
+    setAgentOpen(false); setModelOpen(false); setProjectPickerOpen(false)
+  }, [paneOnline, setAgentOpen, setModelOpen])
   // See ChatPage: display what will actually run, not a pin the account lost
   // access to. The slot's own `model_withheld` verdict answers that when the
   // backend has one; the unconfirmed flag gates only the list-membership

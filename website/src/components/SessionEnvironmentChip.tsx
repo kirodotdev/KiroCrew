@@ -144,9 +144,6 @@ function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
   // A menu left open as the pane went offline: its rows dim and name why.
   const rowOffline = paneOnline ? {} : { offline: true, ...offlineProps(false, t('utils.offline.use_session_menus')) }
   const choose = useMutation({
-    // Run (and fail) at once: the default 'online' mode holds a switch picked
-    // while the browser reads offline and applies it on reconnect, unpressed.
-    networkMode: 'always',
     mutationFn: (profile: string | null) => api.setChatSlotEnvironment(slot, profile),
     onSuccess: async (result) => {
       // A placement read started before this switch (opening the menu refetches)

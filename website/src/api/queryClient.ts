@@ -254,7 +254,9 @@ export function invalidateAcrossQueryClients(
  */
 export function refetchQueriesThatNeverLoaded(): void {
   invalidateAcrossQueryClients({
-    predicate: (q) => q.state.status === 'error' && q.state.data === undefined,
+    // `meta.refetchAfterOutage` opts in a failed query whose data no draft is
+    // built from (a sign-in poll stopped on a transport error mid-flow).
+    predicate: (q) => q.state.status === 'error' && (q.state.data === undefined || q.meta?.refetchAfterOutage === true),
   })
 }
 

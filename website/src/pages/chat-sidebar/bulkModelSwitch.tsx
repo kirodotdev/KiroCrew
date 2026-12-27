@@ -155,8 +155,6 @@ export function useBulkModelSwitch({ localSlots, slots }: {
   // Back to a fresh panel: no model, no effort, no notice.
   const resetBulkPanel = () => { setBulkModel(''); setBulkEffort(BULK_EFFORT_KEEP); setBulkModelError('') }
   const bulkModelMutation = useMutation({
-    // Sent now or failed now: a switch pressed offline must not replay later.
-    networkMode: 'always',
     // 'auto' goes on the wire verbatim (not collapsed to ''): '' doubles as the
     // "never chosen" state that every reader re-resolves to the agent template's
     // model, so it cannot express an explicit Auto pick.

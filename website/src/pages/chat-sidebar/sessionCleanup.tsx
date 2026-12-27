@@ -48,9 +48,6 @@ export function useSessionCleanup({ cleanupOpen, setCleanupOpen, activeSlot, dis
   const cleanupPreview = cleanupPreviewData?.keys ?? null
   const activeIsStale = cleanupPreviewData?.active_is_stale ?? false
   const cleanupMutation = useMutation({
-    // Sent now or failed now: an archive pressed offline must not pause and
-    // run on reconnect.
-    networkMode: 'always',
     mutationFn: () => api.cleanupSessions(cleanupDays, activeSlot || ''),
     onSuccess: (res) => {
       if (res.keys?.length) {

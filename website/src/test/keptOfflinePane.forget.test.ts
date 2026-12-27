@@ -4,9 +4,9 @@
  * announce readiness itself, so the load watchdog still covers it.
  */
 import { describe, it, expect } from 'vitest'
-import { forgetKept, holdKeptSrc, releaseKept, settleRecoveryMint } from '../components/KeptOfflinePane'
+import { armHold, forgetKept, holdKeptSrc, releaseKept, settleRecoveryMint } from '../components/KeptOfflinePane'
 
-const refs = () => ({ hold: {} as Record<string, string>, until: {} as Record<string, number>, heldReady: {} as Record<string, string>, recovering: {} as Record<string, true | string> })
+const refs = () => ({ hold: {} as Record<string, string>, until: {} as Record<string, number>, heldReady: {} as Record<string, string>, recovering: {} as Record<string, true | string>, pending: {} as Record<string, true> })
 const cached = { load: '7779|old||0', src: 'http://127.0.0.1:7779/?t=old' }
 
 describe('forgetKept', () => {
@@ -45,5 +45,17 @@ describe('auth-recovery mint', () => {
     expect(kept.recovering.p).toBeUndefined()
     kept.hold.p = cached.src
     expect(holdKeptSrc(kept, 'p', cached, '7779|later||0', 7779, 0, false)).toEqual({ load: '7779|later||0', src: cached.src })
+  })
+})
+
+describe('card Reconnect', () => {
+  it('keeps its hold past the grace while the reconnect is outstanding, and lets it lapse once settled', () => {
+    const kept = refs()
+    const disarm = armHold(kept, 'p', cached.src)
+    kept.until.p = 1 // the grace ran out while the credential was still being minted
+    expect(holdKeptSrc(kept, 'p', cached, '7779|late||0', 7779, 0, false)).toEqual({ load: '7779|late||0', src: cached.src })
+    disarm()
+    kept.hold.p = cached.src
+    expect(holdKeptSrc(kept, 'p', cached, '7779|later||0', 7779, 0, false)).toBeNull()
   })
 })

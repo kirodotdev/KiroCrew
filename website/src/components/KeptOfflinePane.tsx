@@ -38,6 +38,9 @@ interface KeptRefs {
   until: Record<string, number>
   /** A mint `holdKeptSrc` just held: its page never left, so it is still ready. */
   heldReady: Record<string, string>
+  /** Panes whose card Reconnect has not settled: their hold does not lapse on
+   *  `until`, since the same-port credential may arrive after it. */
+  pending: Record<string, true>
   /** Panes waiting on an auth-recovery mint: no hold is armed for them until
    *  that credential has reached the document. `true` while the mint is asked
    *  for; the token it committed once it did (`settleRecoveryMint`), and only
@@ -54,7 +57,7 @@ export function useKeptOfflineState(): KeptOfflineState {
     // Back: ask for the tunnel status now instead of at the next poll.
     if (online) void queryClient.invalidateQueries({ queryKey: ['instances'] })
   }, [queryClient])
-  const refs = useRef<KeptRefs>({ hold: {}, until: {}, heldReady: {}, recovering: {} }).current
+  const refs = useRef<KeptRefs>({ hold: {}, until: {}, heldReady: {}, recovering: {}, pending: {} }).current
   return { readsRef, paneOnline, setPaneOnline, refs }
 }
 
@@ -83,8 +86,8 @@ export const HOLD_GRACE_MS = 15_000
  *  `disarm` runs once the connect settles, so a mint that never came (a failed
  *  connect, an unchanged token) leaves no hold behind. */
 export function armHold(kept: KeptRefs, id: string, src: string | undefined): () => void {
-  if (src) kept.hold[id] = src
-  return () => { if (kept.hold[id] === src) delete kept.hold[id] }
+  if (src) { kept.hold[id] = src; kept.pending[id] = true }
+  return () => { delete kept.pending[id]; if (kept.hold[id] === src) delete kept.hold[id] }
 }
 
 /** srcFor's hold: a same-port mint for the kept page, with no Retry asked for,
@@ -102,7 +105,7 @@ export function holdKeptSrc(
     return null
   }
   const armed = kept.hold[id]
-  if (armed && kept.until[id] !== undefined && Date.now() > kept.until[id]) { delete kept.hold[id]; delete kept.until[id] }
+  if (armed && !kept.pending[id] && kept.until[id] !== undefined && Date.now() > kept.until[id]) { delete kept.hold[id]; delete kept.until[id] }
   if (!kept.hold[id] || !cached || relayed || cached.src !== armed) return null
   if (!cached.load.startsWith(`${port}|`) || !cached.load.endsWith(`||${seq}`)) return null
   // Left armed: this runs during render, which React may repeat, and the hold
@@ -136,6 +139,7 @@ export function settleRecoveryMint(kept: KeptRefs, id: string, token: string | n
 export function forgetKept(kept: KeptRefs, id: string): void {
   delete kept.hold[id]
   delete kept.until[id]
+  delete kept.pending[id]
   delete kept.heldReady[id]
 }
 

@@ -160,9 +160,6 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
   const paneOnline = usePaneOnline()
   const mutation = useMutation({
     retry: false,
-    // Sent now or failed now: a decision made offline must never pause and
-    // replay on reconnect.
-    networkMode: 'always',
     mutationFn: (action: CardAction) =>
       api.crewWorkerApprove(root, worker, action, approval.request_id, approval.request_mid || '', approval.request_instance || '',
         ...(action === 'approve' && sessionAllowLabel(approval.session_allow) ? ['session'] as const : [])),

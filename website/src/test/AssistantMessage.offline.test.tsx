@@ -6,7 +6,8 @@
  */
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { act, fireEvent, renderHook, screen } from '@testing-library/react'
-import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query'
+import { QueryClientProvider, onlineManager } from '@tanstack/react-query'
+import { newQueryClient } from '../api/queryClient'
 import { createElement, type ReactNode } from 'react'
 import { renderWithProviders } from './helpers'
 import AssistantMessage from '../pages/chat/AssistantMessage'
@@ -55,7 +56,8 @@ describe('reply More menu offline', () => {
 
   it('sends a pin pressed while the browser reads offline, so it is never held for a replay', async () => {
     onlineManager.setOnline(false)
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    // The pane's own client, whose default sends a write at once in an embedded pane.
+    const qc = newQueryClient()
     const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: qc }, children)
     const { result } = renderHook(() => useChatPins('s1'), { wrapper })
     await act(async () => {

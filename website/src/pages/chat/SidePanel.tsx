@@ -704,16 +704,20 @@ export default function SidePanel({
   // already gone by then.
   const deleteTerminalSession = useDeleteTerminalSession()
   const paneOnline = usePaneOnline()
+  // Read when the close runs: a batch close awaits its confirm, and the link
+  // can drop before the user answers it.
+  const paneOnlineRef = useRef(paneOnline)
+  paneOnlineRef.current = paneOnline
   const handleCloseTab = useCallback((id: string) => {
     const t = tabs.find(x => x.id === id)
     if (t?.kind === 'terminal' && t.sessionId) {
       // An embedded pane offline cannot stop the shell, so the tab stays.
-      if (!paneOnline) return
+      if (!paneOnlineRef.current) return
       deleteTerminalSession.mutate(t.sessionId)
       disposeTerminalSession(t.sessionId)
     }
     closeTab(id)
-  }, [tabs, closeTab, deleteTerminalSession, paneOnline])
+  }, [tabs, closeTab, deleteTerminalSession])
   // Each mounted file, working-tree diff or artifact tab's own close guard, by
   // tab id. The chip's × and middle-click close through it, so they ask the
   // same questions as the panel's own close (unsaved edits, a buffer whose file

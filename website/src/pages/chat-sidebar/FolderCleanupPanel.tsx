@@ -167,8 +167,6 @@ export default function FolderCleanupPanel({ folders, root, closeOnly = false, o
   const { data: cronJobs } = useQuery({ ...cronJobsQuery, enabled: false })
   const notes = toClose.map((s, i) => joinSentences([busy[i], jobsLine(reportingJobNames(s.key, cronJobs), 'close')]))
   const cleanup = useMutation({
-    // Sent now or failed now: a close pressed offline must not replay later.
-    networkMode: 'always',
     mutationFn: async () => {
       if (!root) return { res: await api.cleanupChatFolders({ includeTopLevel, ids: previewIds ?? [] }), titles: new Map<string, string>() }
       // Titles as submitted: a close the server pushes meanwhile takes the row

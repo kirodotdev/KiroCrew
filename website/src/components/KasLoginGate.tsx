@@ -799,7 +799,8 @@ function Chooser({
   )
 }
 
-function LoopbackWaiting({
+/** Exported for its offline test. */
+export function LoopbackWaiting({
   session,
   provider,
   busy,
@@ -879,7 +880,7 @@ function LoopbackWaiting({
         testId="kas-login-settle-error"
       />
       <div className="mt-6 flex flex-wrap items-center gap-2">
-        <Btn type="button" primary disabled={busy} onClick={() => openAuthTab(session.auth_url)}>
+        <Btn type="button" primary disabled={busy} onClick={() => openAuthTab(session.auth_url)} data-offline-local="">
           <ExternalLink className="lucide-inline" />
           {i18nT('components.kasLogin.loopback_open_again')}
         </Btn>
@@ -891,7 +892,7 @@ function LoopbackWaiting({
       </div>
       {/* The page opens on its own after an await, which a popup blocker
           refuses; the address itself stays on screen as the way on. */}
-      <ShownLink url={session.auth_url} className="mt-3 max-w-md" testId="kas-login-auth-url" />
+      <ShownLink url={session.auth_url} className="mt-3 max-w-md" testId="kas-login-auth-url" offlineLocal />
       <button
         type="button"
         disabled={busy}
