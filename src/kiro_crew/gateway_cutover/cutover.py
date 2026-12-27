@@ -408,6 +408,102 @@ async def _staged_cancel_available() -> bool:
     return await service._staged_cancel_available_local()
 
 
+async def _take_back_restore(real: Path, *, dry_run: bool) -> dict:
+    """Re-pin *real*, the running checkout, while a Restore waits on its restart.
+
+    That Restore cleared the pointer (and on systemd removed the drop-in) and nothing
+    here could restart the gateway, so this process still runs *real*. Writing the
+    pointer back is enough: whatever starts the gateway next runs the installed build,
+    which re-executes into the pinned checkout (``live_target.maybe_reexec``), so no
+    restart is needed. Same lock, latch, restart-hold and removal-lease checks as the
+    staged cancel in :func:`_make_live_inner`.
+    """
+    global _LIVE_WORKTREE, _LIVE_CHECK_AT, _RESTORE_RESTART_PENDING
+    from kiro_crew import restart_pending
+
+    loop = asyncio.get_running_loop()
+    plan = {
+        "action": "cancel_restore_installed",
+        "keeps_live_target": str(real),
+        "pointer_path": str(
+            await loop.run_in_executor(subprocess_executor(), live_target.pointer_path)
+        ),
+        "restart": "not needed",
+    }
+    if dry_run:
+        return {"ok": True, "dry_run": True, "plan": plan}
+    if _MAKE_LIVE_LOCK.locked():
+        return {"ok": False, "code": "busy", "error": "another make-live cutover is in progress"}
+    async with _MAKE_LIVE_LOCK:
+        if _MAKE_LIVE_COMMITTED:
+            return {
+                "ok": False,
+                "code": "restart_pending",
+                "error": (
+                    "a cutover has been scheduled; the gateway is restarting — "
+                    "retry after it comes back"
+                ),
+            }
+        restarting = restart_pending.cutover_refusal()
+        if restarting is not None:
+            return restarting
+        if leases.removal_in_progress():
+            return {
+                "ok": False,
+                "code": "busy",
+                "error": "a worktree removal is in progress — retry once it has completed",
+            }
+        try:
+            prior = await loop.run_in_executor(subprocess_executor(), live_target.snapshot)
+            pinned = await loop.run_in_executor(subprocess_executor(), live_target.is_pinned)
+        except (OSError, ValueError) as exc:
+            return {
+                "ok": False,
+                "code": "write_failed",
+                "error": (
+                    "refusing to cancel the restore: the live target exists but could "
+                    f"not be read, so a failed cancel could not be rolled back: "
+                    f"{redact(str(exc))}"
+                ),
+            }
+        if not _RESTORE_RESTART_PENDING or pinned:
+            # Settled while waiting for the lock: a cutover pinned again.
+            return {
+                "ok": False,
+                "code": "already_live",
+                "error": f"{real.name} is already the live gateway",
+            }
+        try:
+            await loop.run_in_executor(subprocess_executor(), live_target.write_target, real)
+        except (live_target.InvalidTarget, OSError) as exc:
+            # write_target can fail after replacing the file (it restricts the mode
+            # last), so put the cleared document back.
+            rolled_back = await loop.run_in_executor(
+                subprocess_executor(), live_target.restore, prior
+            )
+            return {
+                "ok": False,
+                "code": "write_failed",
+                "rolled_back": rolled_back,
+                "error": (
+                    "refusing to cancel the restore: the running checkout could not be "
+                    f"pinned as the live target again: {redact(str(exc))}"
+                ),
+            }
+        _RESTORE_RESTART_PENDING = False
+        _LIVE_WORKTREE = None
+        _LIVE_CHECK_AT = 0.0
+        return {
+            "ok": True,
+            "cancelled": True,
+            "target": str(real),
+            "plan": plan,
+            "notice": (
+                f"Restore cancelled. {real.name} stays the live target and no restart " "is needed."
+            ),
+        }
+
+
 async def make_live(
     path: str,
     dry_run: bool = False,
@@ -654,6 +750,27 @@ async def _make_live_inner(
                 "fleet and retry"
             ),
         }
+    if _RESTORE_RESTART_PENDING and not await _off(subprocess_executor(), live_target.is_pinned):
+        # A Restore cleared the pointer and waits on a manual restart, which would boot
+        # the installed build. Making the checkout this process executes live takes that
+        # back. Judged by the process itself, not the fleet's display lookup, which can
+        # name a service definition's checkout once the pointer is cleared.
+        running = await _off(subprocess_executor(), service._running_checkout)
+        if running is not None and await _off(
+            subprocess_executor(), service._same_path, str(real), str(running)
+        ):
+            if expected_staged is not None:
+                # A cancel confirmed against a stage; a Restore has replaced it since.
+                return {
+                    "ok": False,
+                    "code": "stage_changed",
+                    "error": (
+                        "the staged cutover changed while you were confirming: a "
+                        "restore of the installed build replaced it — refresh the fleet "
+                        "and retry"
+                    ),
+                }
+            return await _take_back_restore(real, dry_run=dry_run)
     if same_as_running and await _off(subprocess_executor(), service._staged_target) is None:
         # Nothing staged: pointing at the checkout already running is a no-op on
         # EVERY host. This guard sits before the cancel below so that a drivable

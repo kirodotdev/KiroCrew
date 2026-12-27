@@ -216,7 +216,10 @@ told "it was done", like any other result. Asking to make the running
 checkout live while another is staged is the cancel of that stage: the question and the
 yes read the dry run the same way (`kinds_gateway.plan_of`), the facts carry `cancels`
 (the staged checkout), the line says nothing restarts, and the yes runs bound to that
-stage (`expected_staged`) and tells no restart line (`cancelled`). Any other cutover runs on
+stage (`expected_staged`) and tells no restart line (`cancelled`). Asking the same while a
+Restore installed build waits on its restart takes that restore back: the facts carry
+`cancels_restore`, the line says the pending restore is cancelled and nothing restarts,
+and the yes runs on the facts' `target` and tells no restart line (`cancelled`). Any other cutover runs on
 the facts' `target`, the resolved checkout the owner saw and the yes's dry run named again,
 never on the selector the tool passed, so a link in that selector swapped after the yes
 picks no other checkout.
