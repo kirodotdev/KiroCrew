@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from real_data_home import refuse_real_home
 
 from kiro_crew.apps.kiro_calls import KiroCallError
 from kiro_crew.memory_cloud_sync import records
@@ -323,8 +324,10 @@ def turn_sync_setting(home: Path, on: bool) -> None:
     """Write the owner's ``memory.cloud_sync_enabled`` into the home's ``config.json``."""
     from kiro_crew.config import loader
 
+    refuse_real_home()  # before ``config_path()``, which creates the data home
     path = loader.config_path()
     assert path.is_relative_to(home)
+    refuse_real_home(path)
     document = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     document.setdefault("memory", {})["cloud_sync_enabled"] = on
     path.write_text(json.dumps(document), encoding="utf-8")
