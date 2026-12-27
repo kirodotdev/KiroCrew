@@ -32,7 +32,8 @@ superseded-by: []
   [#39721](https://github.com/kirodotdev/KiroCrew/issues/39721), which scoped the sandbox
   in the other direction.
 - Claims about main were checked at `a43d031558`, and those in section 2.1 again at
-  `d9a786943b`. Each one names a file and a symbol.
+  `d9a786943b`. The edits of 2026-12-27 were checked at `794379ef9c`. Each claim names
+  a file and a symbol.
   A claim this document could not check on a running host says "unverified" where it
   is made. Section 10 lists them, and phase 0 measures the ones a phase depends on.
 - Decisions this document asks the maintainer for are marked **Decision** where they
@@ -70,15 +71,15 @@ where it needs a stricter contract than the AWS one.
 | The Linux launcher drops every capability and sets `NO_NEW_PRIVS` before it runs the agent, so `sudo` inside the sandbox fails | `drop_privileges` in `src/kiro_crew/sandbox_launcher_parts/exec_lockdown.py` |
 | The Linux sandbox shares the host's process ID namespace, so a sandboxed process may see other processes' command lines (unverified that `/proc` shows them inside the sandbox) | the docstring of `install_seccomp` in `src/kiro_crew/sandbox_launcher_parts/exec_lockdown.py` ("no CLONE_NEWPID here") |
 | On native Windows, the harnesses in `WINDOWS_MASK_STATE_FOLDERS` (Codex, OpenCode, Copilot CLI and Strands) run as a standard user at Low integrity, and the folders they must write get a Low label. Windows' default no-write-up rule keeps a Low process out of every other folder, as the #44253 Windows comment reports | `WINDOWS_MASK_STATE_FOLDERS` in `src/kiro_crew/agent_sdk/tool_gate.py`, module docstring and `build_token` in `src/kiro_crew/sandbox_windows_launcher.py`, started by `_windows_mask_argv` in `src/kiro_crew/acp/launch.py` through `sandbox_windows.mask_argv` |
-| An enforced harness does not start unmasked. With `agent.sandbox` at `off`, or with no sandbox backend and `sandbox_allow_unsandboxed_exec` set, the session is refused | `sandbox_floor_refusal` in `src/kiro_crew/agent_sdk/tool_gate.py`, `mask_refusal` in `src/kiro_crew/sandbox_windows.py` |
+| An enforced harness does not start unmasked. Its tier is `agent.sandbox` raised to its `agent.harness_sandbox` floor. On Linux and macOS the session is refused when that tier is `off`, or when there is no sandbox backend and `sandbox_allow_unsandboxed_exec` is set. On native Windows a harness in `WINDOWS_MASK_STATE_FOLDERS` starts masked unless `mask_refusal` gives a reason (a tier of `off` is one), and any other enforced harness is refused | `harness_sandbox_mode` and `sandbox_floor_refusal` in `src/kiro_crew/agent_sdk/tool_gate.py`, `mask_refusal` in `src/kiro_crew/sandbox_windows.py` |
 | So the owner's only way out today is `agent.sandbox=off` with an unenforced harness, which removes the sandbox for every agent on that harness | same, and `harness_sandbox_mode` in `src/kiro_crew/agent_sdk/tool_gate.py`, which raises `off` only by the `agent.harness_sandbox` floor of each enforced harness |
 | A tool call can be held for a person. Two kinds of call stay held under every approval mode: an organization's `ask` rule on a KAS call, and a deny rule held for a person (a disk or home wipe, a refused protected-branch push, a reverse shell). Every approval mode and the Trust and YOLO sweeps answer a first use of the AWS access tool. In a messaging conversation only the owner's own Trust or YOLO answers it | `needs_person`, `held_past_trust` and the module docstring in `src/kiro_crew/person_ask.py`, the module docstring of `src/kiro_crew/web_ask_rule.py`, `HELD_FOR_A_PERSON_RULE_IDS`, `HELD_FOR_A_PERSON_PREFIXES` and `DEFAULT_STOP_HELD` in `src/kiro_crew/security/deny_scope.py` |
 | The AWS route acts outside the sandbox only for a call the hold saw, but its spend matches session and argument digest only and ignores the call id | `aws_vend.state.note_approval` and `aws_vend.state.take_approval` in `src/kiro_crew/aws_vend/state.py` |
 | Each AWS step leaves one security event log row, and a failed write never stops the answer | `audit` in `src/kiro_crew/aws_vend/handout.py`, through `SecurityEventLog.log_api_access` in `src/kiro_crew/sel.py` |
-| No deny guidance row names a route for the `sudo` failure. A case-insensitive search of `src/kiro_crew` for the "no new privileges" text finds nothing | `src/kiro_crew/deny_guidance.py` |
+| A case-insensitive search of `src/kiro_crew` for the "no new privileges" text finds no guidance for the `sudo` failure | `src/kiro_crew/deny_guidance.py` |
 | The gateway's systemd unit sets no `NoNewPrivileges`, so the gateway can run `sudo` where the owner's sudoers allows it | `render_unit` in `src/kiro_crew/service/linux_unit.py` |
 | `/etc/kirocrew` is where that unit reads its `EnvironmentFile` | `ENV_DIR` and `ENV_FILE_PATH` in `src/kiro_crew/service/linux_unit.py` |
-| Script cron bodies are agent-writable and run in a sandboxed subprocess through `wrap_argv`. The #44253 Windows comment reports that they run unconfined on Windows (unverified here) | module docstring and `run_script_sandboxed` in `src/kiro_crew/cron_script.py` |
+| Script cron bodies are agent-writable and run in a sandboxed subprocess through `wrap_argv`. Native Windows has no OS sandbox backend. There a script cron with no secret grant runs unconfined (`wrap_argv` hands back its argv unwrapped) when `sandbox_allow_unsandboxed_exec` is true (the Windows default) and no governance `sandbox.min_level` floor requires a sandbox. Otherwise `wrap_argv` refuses, and the cron does not start. A cron with a secret grant is refused whenever it would run unconfined | module docstring and `run_script_sandboxed` in `src/kiro_crew/cron_script.py`, `wrap_argv` in `src/kiro_crew/sandbox_wrap.py`, `_no_backend_guidance` in `src/kiro_crew/sandbox_unavailable.py` |
 
 ### 2.2 What it costs
 
@@ -91,9 +92,9 @@ On native Windows the request has a second half. Clearing caches, reading event 
 running `sfc` and `DISM`, and managing startup apps and updates write to
 `%LOCALAPPDATA%`, `%ProgramData%` or the registry, which the Low harness cannot write.
 The admin steps fail because the harness token is a standard user's. The comment says
-`agent.sandbox=off` removes the mask. On main it does not: `mask_refusal` refuses an
-enforced harness at `off` instead (2.1). So the masked harnesses have no way out on
-Windows at all.
+`agent.sandbox=off` removes the mask. On main it does not: `mask_refusal` refuses a
+masked harness whose tier is `off` instead (2.1). So the masked harnesses have no way
+out on Windows at all.
 
 Both cases push the owner toward `agent.sandbox=off` with an unenforced harness. Or
 the owner writes their own root helper, with no record and no card. The
@@ -209,7 +210,7 @@ Where they live:
 
 | Kind | Store | Who can write it |
 |---|---|---|
-| user action | a new keystone leaf `host_actions.json` in the data home. A script a user action names is copied at declare time into a `host-actions-scripts` folder beside it with the same disposition, and runs from there | the owner, through an owner-gated Settings route behind `require_owner_dashboard_request` (`src/kiro_crew/dashboard/handlers/_shared_access.py`), or `kirocrew host-actions` in their own terminal. The leaf joins `_CREW_SECRET_LEAVES` in `src/kiro_crew/security/paths_lists.py`, beside `computer_use.json`, and takes the `READONLY` disposition the AGENTS.md "Keystone" invariant describes, pinned by `test_sandbox_governance_mask.py`. Agent file tools cannot read or write it. A sandboxed shell can read it and cannot write it |
+| user action | a new keystone leaf `host_actions.json` in the data home. A script a user action names is copied at declare time into a `host-actions-scripts` folder beside it with the same disposition, and runs from there | the owner, through an owner-gated Settings route behind `require_owner_dashboard_request` (`src/kiro_crew/dashboard/handlers/_shared_access.py`), or `kirocrew host-actions` in their own terminal. A new `host_actions.manage` row in `OWNER_RULES` (`src/kiro_crew/shared_crew/teammate_rules.py`), reason `SECURITY`, names every route that writes a declaration. The Settings control reads the same row through `useOwnerOnlyAction`. The AGENTS.md rule "A teammate has the owner's rights, and one table holds the exceptions" asks for both. Without a row the gate admits a Shared Crew teammate (`teammate_passes_owner_gate` in `src/kiro_crew/shared_crew/teammate_access.py`). The leaf joins `_CREW_SECRET_LEAVES` in `src/kiro_crew/security/paths_lists.py`, beside `computer_use.json`, and takes the `READONLY` disposition the AGENTS.md "Keystone" invariant describes, pinned by `test_sandbox_governance_mask.py`. Agent file tools cannot read or write it. A sandboxed shell can read it and cannot write it |
 | elevated action (Linux, macOS) | `/etc/kirocrew/host-actions.d/*.json`, root-owned, mode `0644`, in a root-owned `0755` folder | root only |
 | elevated action (Windows) | `%ProgramData%\KiroCrew\host-actions\`, with an access list that lets SYSTEM and Administrators write and the owner read | administrators only |
 
@@ -252,10 +253,13 @@ The tool joins `LOCAL_ONLY_CORE_TOOLS` in `src/kiro_crew/session_environment.py`
 beside `aws_access`, so a remote grant never carries it.
 
 The session's context gets a short block, like `[AWS ACCESS]`, that lists the declared
-action ids and titles and nothing else. When none are declared the block is absent. A
-`sudo` failure inside the sandbox gets a guidance row in `src/kiro_crew/deny_guidance.py`
-that names the tool. That is the error-message half of the third ask of #44253. This
-document is the other half, the documented pattern.
+action ids and titles, and on a Linux host one `sudo` line. When none are declared the
+block is absent. The line says that `sudo` fails inside the Linux sandbox and that this
+tool runs a declared task instead. A row in `src/kiro_crew/deny_guidance.py` would never
+show: that module answers a call the gate refuses, and a `sudo` failure is the result of
+a command the gate let run. That line is this document's answer to the error-message
+half of the third ask of #44253. This document is the other half, the documented
+pattern. The line is not added to the failed command's result.
 
 A call with an unknown id, a missing or extra param, or a value that fails its type is
 refused at once, with the reason and no card. Only a call that could run raises a
@@ -360,7 +364,11 @@ The gateway runs `program` with the substituted argv:
 - The program file is opened, checked and hashed when declared, and that same open
   file runs (5.8).
 - An environment built from a short allowlist (`PATH` from a fixed default, `HOME`,
-  `LANG`, `SystemRoot` on Windows). The gateway's own environment is never passed
+  `LANG`, `SystemRoot` on Windows). On Linux it also gets `XDG_RUNTIME_DIR`, and
+  `DBUS_SESSION_BUS_ADDRESS` when one is found, as `systemctl_user_env` in
+  `src/kiro_crew/service/common.py` resolves them, because `systemctl --user` cannot
+  reach the owner's bus without them.
+  No other variable of the gateway's environment is passed
   through, so no Kiro Crew secret leaks into it.
 - The working folder is the owner's home.
 - Stdin closed, stdout and stderr each capped (64 KiB proposed) and passed through the
@@ -647,8 +655,8 @@ until the named decision or probe is recorded.
 | Phase | Ships | Exit criteria | Blocked on |
 |---|---|---|---|
 | 0 | Probes only, recorded in `docs/request-for-change/assets/host-actions-probes.md`, and this RFC updated to point at each verdict | each item of section 10 marked for phase 0 has a dated result from a real host | nothing |
-| 1 | The schema, the keystone leaf with its `READONLY` disposition, the owner-gated Settings route and `kirocrew host-actions` for user actions, and a host actions section in `docs/system-specs/modules/security.md` and the command in `docs/system-specs/modules/cli.md`. No tool | the leaf is in `_CREW_SECRET_LEAVES` and in the disposition pin. An agent file tool read and write are refused, and a sandboxed shell write fails. A malformed or unreadable file reads as no actions. The route answers 403 to a non-owner. Every refusal rule of 5.2 has a test | the YOLO **Decision** (5.4), phase 0 POSIX write-roots probe (5.8) |
-| 2 | The `host_action` tool, the route, the hold and its `person_ask` edits, the approval store, the fatigue limits, the governed scope and its line in `docs/system-specs/modules/governance.md`, the record, the context block, the `sudo` guidance row, the agent's proposal of a user action through the change card, user actions on Linux, macOS and a non-elevated Windows gateway, and the security spec section updated | the tests of 6.1 for these parts pass. A user action on Linux cannot `sudo`. A setuid program is refused as a macOS user action. A user action on an elevated Windows gateway is refused | the YOLO **Decision** (5.4), the governance **Decision** (5.9), the phase 0 owner-check, redactor and call-id channel probes. For masked Windows harnesses, also phase 1 of `rfc-windows-agent-channel.md` |
+| 1 | The schema, the keystone leaf with its `READONLY` disposition, the owner-gated Settings route with its `OWNER_RULES` row and `kirocrew host-actions` for user actions, and a host actions section in `docs/system-specs/modules/security.md` and the command in `docs/system-specs/modules/cli.md`. No tool | the leaf is in `_CREW_SECRET_LEAVES` and in the disposition pin. An agent file tool read and write are refused, and a sandboxed shell write fails. A malformed or unreadable file reads as no actions. The route answers 403 to a non-owner, a Shared Crew teammate included. Every refusal rule of 5.2 has a test | the YOLO **Decision** (5.4), phase 0 POSIX write-roots probe (5.8) |
+| 2 | The `host_action` tool, the route, the hold and its `person_ask` edits, the approval store, the fatigue limits, the governed scope and its line in `docs/system-specs/modules/governance.md`, the record, the context block with its `sudo` line, the agent's proposal of a user action through the change card, user actions on Linux, macOS and a non-elevated Windows gateway, and the security spec section updated | the tests of 6.1 for these parts pass. A user action on Linux cannot `sudo`. A setuid program is refused as a macOS user action. A user action on an elevated Windows gateway is refused | the YOLO **Decision** (5.4), the governance **Decision** (5.9), the phase 0 owner-check, redactor and call-id channel probes. For masked Windows harnesses, also phase 1 of `rfc-windows-agent-channel.md` |
 | 3 | Linux elevation: the runner, its installer, the sudoers file, the ticket socket, the `doctor` row | an approved elevated call runs as root. The owner's account cannot edit the catalog, runner or config. The runner started by hand, by the owner or from the sandbox, runs nothing without a live ticket. The ticket socket's folder is in `_CREW_SECRET_LEAVES` and in the `MASKED` list of `test_sandbox_governance_mask.py`, which checks the `HIDDEN` disposition on Linux and macOS in every sandbox mode. `_CREW_SECRET_LEAVES` puts the folder on the tool gate, so the same file's disposition pin covers it too. Every runner refusal of 5.6 has a test. On a host where the owner's `sudo` needs a password, the installer follows the ruling on the 5.6 **Decision**, and a test pins that behavior | the password `sudo` **Decision** (5.6), phase 0 runner probes |
 | 4 | Windows elevation and Medium user actions on an elevated gateway | the consent prompt names the runner. A declined prompt reports `consent_not_given`. The runner started with no ticket, or from a Low process, runs nothing. The install step refuses with the secure desktop off | the #55733 **Decision** (5.7), phase 0 Windows probes, phase 1 of `rfc-windows-agent-channel.md` |
 | 5 | macOS elevation, the Settings panel, the example declarations | the Linux phase 3 criteria hold on macOS. The examples install and run on one Linux and one Windows host | macOS elevation only: the password `sudo` **Decision** (5.6) and the phase 0 macOS probe |
@@ -710,16 +718,19 @@ catalog.
 Removal runs in this order: the installer's `--uninstall` (removes the sudoers file
 first, then the runner, its config and the catalog, or on Windows the catalog folder),
 then the revert. The installer is a standalone file from the release, so it still works
-after the revert. `kirocrew doctor` on the reverted build reports a leftover sudoers
-file or catalog folder.
+after the revert. This document's `doctor` row ships in phase 3, so the reverted build
+has no check for these files and the installer checks them: `--uninstall` lists each
+path it could not remove, and when run again after the revert, it lists any that are
+still there.
 
 ## 8. Security considerations
 
 The boundary this design keeps is the one the sandbox draws: a sandboxed agent does not
 reach root or the owner's account except through a call the owner approved, for an
 action the owner declared. Processes the owner runs outside the sandbox are on the
-owner's side of that line. On Windows that includes KAS, MCP servers, hooks and script
-crons, which run unconfined there per the #44253 Windows comment (unverified here).
+owner's side of that line. On Windows that includes KAS, MCP servers and hooks, which
+run unconfined there per the #44253 Windows comment (unverified here), and script crons
+where 2.1 lets them run.
 
 | Threat | What stops it |
 |---|---|
@@ -792,17 +803,19 @@ typed card, no record and no admin-only catalog. It is the path this design repl
 
 ### 9.7 Script crons on Windows
 
-On Windows a script cron already runs unconfined, per the #44253 comment, so an agent
-could do user-level work through one today. It has no per-call card, its body is
+On Windows a script cron runs unconfined under the default of 2.1, so an agent could do
+user-level work through one today. It has no per-call card, its body is
 agent-writable (`cron_script.py` docstring), and on a non-elevated gateway it cannot
 elevate. On an elevated gateway it already runs as an administrator, and so do the
 other unconfined surfaces. A host action adds no reach there. It is the
-owner-reviewed, typed form of the same reach.
+owner-reviewed, typed form of the same reach. Where
+`sandbox_allow_unsandboxed_exec` is false, or a governance floor requires a sandbox, a
+script cron does not start, so this comparison does not hold for script crons there.
 
 ### 9.8 Document the copy and paste route, and fix the message
 
-This is the floor of option 3. Phase 2 ships the guidance row anyway. On its own it
-leaves the owner as the relay.
+This is the floor of option 3. Phase 2 ships the context block's `sudo` line anyway. On
+its own it leaves the owner as the relay.
 
 ## 10. Not measured
 
@@ -829,5 +842,5 @@ marked (P0) are phase 0 probes.
 - Whether each enforced harness sends a `host_action` call through a permission
   request the hold sees. Where one does not, the call is refused, as an `aws_access`
   call is.
-- That KAS, MCP servers, hooks and script crons run unconfined on Windows, taken from
-  the #44253 comment.
+- That KAS, MCP servers and hooks run unconfined on Windows, taken from the #44253
+  comment. The script cron case was read from source (2.1).
