@@ -6072,6 +6072,7 @@
         "opened_in_the_side_panel": "Opened in the side panel",
         "app_not_viewable_here": "An app from this step is not viewable here. Ask the agent to show it again.",
         "app_not_viewable_here_named": "The {{server}} app from this step is not viewable here. Ask the agent to show it again.",
+        "app_rebuild_failed": "Couldn't load this app",
         "wait_end_now": "End wait",
         "wait_ending": "Ending…",
         "wait_remaining": "{{time}} left",

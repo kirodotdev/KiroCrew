@@ -10125,6 +10125,7 @@
         "opened_in_the_side_panel": "사이드 패널에서 열었습니다",
         "app_not_viewable_here": "이 단계에서 만들어진 앱은 여기에서 보이지 않습니다. 에이전트에게 다시 보여달라고 요청하세요.",
         "app_not_viewable_here_named": "이 단계에서 만들어진 {{server}} 앱은 여기에서 보이지 않습니다. 에이전트에게 다시 보여달라고 요청하세요.",
+        "app_rebuild_failed": "앱을 불러올 수 없습니다",
         "wait_end_now": "대기 종료",
         "wait_ending": "종료 중…",
         "wait_remaining": "{{time}} 남음",

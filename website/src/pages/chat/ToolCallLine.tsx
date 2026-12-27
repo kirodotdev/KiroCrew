@@ -536,6 +536,26 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
   const rowSubAgent = typeof message.meta?.sub_agent === 'string' ? message.meta.sub_agent : ''
   const rebuildAsked = useRef(false)
   const [rebuildAsking, setRebuildAsking] = useState(false)
+  const [rebuildFailed, setRebuildFailed] = useState(false)
+  const askRebuild = useCallback(() => {
+    if (!rebuildSpool || !rowMid || !toolCallId || !waitSlotKey) return
+    setRebuildFailed(false)
+    setRebuildAsking(true)
+    // No cancel on unmount: the ask is made once per mount (StrictMode's
+    // remount included), so a dropped answer would leave the row waiting for
+    // good. The store write is harmless after an unmount.
+    void fetchRebuiltMcpApp(waitSlotKey, toolCallId, rebuildSpool, rowMid, rowSubAgent).then((res) => {
+      if (res.kind === 'app') {
+        // A rebuilt app already ran: take its auto-open claim first, so the side
+        // panel build does not open (and focus) a tab for it the way it does for
+        // a live render. The row's own open control still reaches it.
+        claimAppAutoOpen(waitSlotKey, toolCallId)
+        dispatch(sseMcpAppRender(res.payload))
+      }
+      setRebuildFailed(res.kind === 'error')
+      setRebuildAsking(false)
+    })
+  }, [rebuildSpool, rowMid, rowSubAgent, toolCallId, waitSlotKey, dispatch])
   useEffect(() => {
     // A row that has held a payload (live or rebuilt) never asks: when the
     // bounded cache later evicts it, the row shows the notice instead, so one
@@ -543,26 +563,14 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
     if (mcpApp) { rebuildAsked.current = true; return }
     if (rebuildAsked.current || !rebuildSpool || !rowMid || !toolCallId || !waitSlotKey) return
     rebuildAsked.current = true
-    setRebuildAsking(true)
-    // No cancel on unmount: the ask is made once per mount (StrictMode's
-    // remount included), so a dropped answer would leave the row waiting for
-    // good. The store write is harmless after an unmount.
-    void fetchRebuiltMcpApp(waitSlotKey, toolCallId, rebuildSpool, rowMid, rowSubAgent).then((payload) => {
-      if (payload) {
-        // A rebuilt app already ran: take its auto-open claim first, so the side
-        // panel build does not open (and focus) a tab for it the way it does for
-        // a live render. The row's own open control still reaches it.
-        claimAppAutoOpen(waitSlotKey, toolCallId)
-        dispatch(sseMcpAppRender(payload))
-      }
-      setRebuildAsking(false)
-    })
-  }, [mcpApp, rebuildSpool, rowMid, rowSubAgent, toolCallId, waitSlotKey, dispatch])
+    askRebuild()
+  }, [mcpApp, rebuildSpool, rowMid, toolCallId, waitSlotKey, askRebuild])
   // The notice waits only while the ask is in flight, so it does not flash
   // before the frame arrives. Once the ask has finished it shows whenever there
-  // is no payload: the ask failed, or the payload was later evicted from the
-  // bounded per-slot cache.
-  const rebuildPending = rebuildAsking
+  // is no payload: the server said the app is gone, or the payload was later
+  // evicted from the bounded per-slot cache. A failed ask (transport, server or
+  // reply error) shows an error with a retry instead, never that notice.
+  const rebuildPending = rebuildAsking || rebuildFailed
 
   const isRun = runMembers.length > 1
 
@@ -1519,6 +1527,13 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
       {isDone && !denied && computerUseSetupNeeded({ mcpServer, trustedToolName, output }) && <ComputerUseSetupLink />}
       {cronForkOffer && <CronForkHint />}
 
+      {rebuildFailed && !mcpApp && (
+        <ErrorNotice
+          message={i18nT('pages.chat.toolCallLine.app_rebuild_failed')}
+          testId="mcp-app-rebuild-error"
+          actions={<button type="button" onClick={askRebuild}>{i18nT('components.chatPane.retry')}</button>}
+        />
+      )}
       <McpAppSlot payload={mcpApp} notice={hadMcpApp && isFirstRowForCall && !rebuildPending} server={noticeServer} toolCallId={toolCallId} appInPanel={appInPanel} onOpenApp={onOpenApp} />
     </motion.div>
   )

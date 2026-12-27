@@ -10586,6 +10586,7 @@
         "opened_in_the_side_panel": "Ouvert dans le panneau latéral",
         "app_not_viewable_here": "Une application issue de cette étape n’est pas visible ici. Demandez à l’agent de l’afficher de nouveau.",
         "app_not_viewable_here_named": "L’application {{server}} issue de cette étape n’est pas visible ici. Demandez à l’agent de l’afficher de nouveau.",
+        "app_rebuild_failed": "Impossible de charger l’app",
         "wait_end_now": "Arrêter l’attente",
         "wait_ending": "Arrêt en cours…",
         "wait_remaining": "Il reste {{time}}",

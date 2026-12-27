@@ -9,7 +9,7 @@
  * reload, a reopened chat and an unattended turn all look like.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders, createTestStore } from './helpers'
 import ToolCallLine from '../pages/chat/ToolCallLine'
 import { sseMcpAppRender } from '../store/chatSlice'
@@ -101,6 +101,29 @@ describe('ToolCallLine rebuilds a claimed app after a reload', () => {
 
     await waitFor(() => expect(s.getState().chat.mcpApps[`${SLOT}\u001F${TC}`]).toBeTruthy())
     expect(claimAppAutoOpen(SLOT, TC)).toBe(false)
+  })
+
+  const failures: Array<[string, () => Promise<Response>]> = [
+    ['a transport error', () => Promise.reject(new TypeError('Failed to fetch'))],
+    ['an HTTP 500', () => Promise.resolve(new Response('boom', { status: 500 }))],
+    ['an invalid response', () => Promise.resolve(new Response('not json', { status: 200 }))],
+  ]
+  it.each(failures)('%s shows an error with a retry, not the absence notice', async (_name, fail) => {
+    fetchMock.mockImplementationOnce(fail)
+    // A fresh Response per call: a body can be read once.
+    fetchMock.mockImplementation(() => Promise.resolve(new Response(JSON.stringify(appBody), { status: 200, headers: { 'Content-Type': 'application/json' } })))
+    const msg = leadRow()
+    const { container } = renderWithProviders(<ToolCallLine message={msg} />, { store: emptyStore(msg) })
+
+    await waitFor(() => expect(screen.getByTestId('mcp-app-rebuild-error')).toBeTruthy())
+    expect(screen.queryByText(NOTICE)).toBeNull()
+    expect(rebuildCalls()).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole('button', { name: /retry/i }))
+    await waitFor(() => expect(rebuildCalls()).toHaveLength(2))
+    await waitFor(() => expect(container.querySelector('iframe')).toBeTruthy())
+    expect(screen.queryByTestId('mcp-app-rebuild-error')).toBeNull()
+    expect(rebuildCalls()).toHaveLength(2)
   })
 
   it('shows the notice when the record is gone', async () => {

@@ -10355,6 +10355,7 @@
         "opened_in_the_side_panel": "সাইড প্যানেলে খোলা হয়েছে",
         "app_not_viewable_here": "এই ধাপের অ্যাপ এখানে দেখা যায় না। এজেন্টকে অ্যাপটি আবার দেখাতে বলুন।",
         "app_not_viewable_here_named": "এই ধাপের {{server}} অ্যাপ এখানে দেখা যায় না। এজেন্টকে অ্যাপটি আবার দেখাতে বলুন।",
+        "app_rebuild_failed": "এই অ্যাপটি লোড করা যায়নি",
         "wait_end_now": "অপেক্ষা শেষ করো",
         "wait_ending": "শেষ করা হচ্ছে…",
         "wait_remaining": "{{time}} বাকি",

@@ -10125,6 +10125,7 @@
         "opened_in_the_side_panel": "サイドパネルで開きました",
         "app_not_viewable_here": "このステップのアプリはここでは表示できません。エージェントにもう一度表示してもらってください。",
         "app_not_viewable_here_named": "このステップの {{server}} アプリはここでは表示できません。エージェントにもう一度表示してもらってください。",
+        "app_rebuild_failed": "アプリを読み込めませんでした",
         "wait_end_now": "待機を終了",
         "wait_ending": "終了中…",
         "wait_remaining": "残り {{time}}",

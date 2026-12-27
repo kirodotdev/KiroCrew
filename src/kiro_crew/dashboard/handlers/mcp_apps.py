@@ -37,6 +37,7 @@ from kiro_crew.dashboard.chat_utils import (
 from kiro_crew.dashboard.handlers._shared import (
     _is_restricted_session,
     _read_session_key,
+    is_restricted_session_key,
     require_owner_dashboard_request,
 )
 from kiro_crew.dashboard.state import _displaying_slot, load_window_off_loop
@@ -44,7 +45,7 @@ from kiro_crew.mcp_apps_render import SPOOL_ORIGIN_KAS, load_spool, rebuild_fram
 from kiro_crew.mcp_gateway import transport
 from kiro_crew.mcp_gateway.backend import _mcp_apps_enabled
 from kiro_crew.mcp_gateway.rewriter import default_socket_path
-from kiro_crew.sel import SecurityEventLog
+from kiro_crew.sel import SecurityEventLog, sel, sel_is_warm
 
 logger = logging.getLogger(__name__)
 
@@ -219,21 +220,51 @@ async def _gate_app_capability_request(
             ),
         )
 
+    # The restricted check above reads the SUPPLIED spelling; a dashboard slot alias
+    # can name a restricted session under another key. The record binds the session
+    # that produced the app (and the caller resolved to it), so judge those keys too.
+    state = request.app["state"]
+    for bound in (record_session, caller_canonical):
+        if bound and is_restricted_session_key(state, bound):
+            _audit_denied(operation, caller_session, "restricted_session_block")
+            return (
+                None,
+                caller_session,
+                web.json_response(
+                    {"error": "not available in this session", "code": "restricted_session"},
+                    status=403,
+                ),
+            )
+
     return record, caller_session, None
 
 
 def _audit_denied(operation: str, caller_session: str, resources: str) -> None:
-    """SEL-audit one denied app-capability presentation (audit never breaks the deny)."""
+    """SEL-audit one denied app-capability presentation (audit never breaks the deny).
+
+    Called on the event loop. A warm log only enqueues to its writer thread; a cold
+    one reads files on first use, so that write goes to the executor instead.
+    """
+
+    def _write() -> None:
+        try:
+            sel().log_api_access(
+                caller=caller_session or "unknown",
+                operation=operation,
+                outcome="denied",
+                source="dashboard",
+                resources=resources,
+            )
+        except Exception:  # pragma: no cover — audit must not break the deny
+            logger.debug("SEL audit for denied %s failed", operation, exc_info=True)
+
+    if sel_is_warm():
+        _write()
+        return
     try:
-        SecurityEventLog().log_api_access(
-            caller=caller_session or "unknown",
-            operation=operation,
-            outcome="denied",
-            source="dashboard",
-            resources=resources,
-        )
-    except Exception:  # pragma: no cover — audit must not break the deny
-        logger.debug("SEL audit for denied %s failed", operation, exc_info=True)
+        asyncio.get_running_loop().run_in_executor(None, _write)
+    except RuntimeError:  # no loop: not on the event loop, so blocking is fine
+        _write()
 
 
 _REBUILD_SPOOL_ID_RE = re.compile(r"\A[0-9a-f]{32}\Z")

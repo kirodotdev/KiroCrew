@@ -11948,6 +11948,7 @@
         "answers_load_failed": "Yanıtlar yüklenemedi. Ağ geçidi bağlantısını denetleyip yeniden deneyin.",
         "app_not_viewable_here": "Bu adımdaki bir uygulama burada görüntülenemiyor. Ajandan onu yeniden göstermesini isteyin.",
         "app_not_viewable_here_named": "Bu adımdaki {{server}} uygulaması burada görüntülenemiyor. Ajandan onu yeniden göstermesini isteyin.",
+        "app_rebuild_failed": "Uygulama yüklenemedi",
         "approved_tag": "Onaylandı",
         "approved_tag_tip": "Bir istemde onaylandı. Onaylanan her çağrı kendi satırında gösterilir.",
         "aria_awaiting_approval": "Araç için onay bekleniyor: {{label}}",

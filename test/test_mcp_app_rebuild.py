@@ -262,6 +262,55 @@ class TestTheRebuildRoute:
             assert resp.status == 403
 
     @pytest.mark.asyncio
+    async def test_an_alias_of_a_restricted_session_is_refused(self, rebuild_client, spool):
+        """The caller's supplied key is not restricted, but it is a slot alias that
+        resolves to the restricted session the record binds: no frame, no secret."""
+        from types import SimpleNamespace
+
+        sid = _claimed(spool)
+        async with rebuild_client() as client:
+            state = client.app["state"]
+            state._restricted_keys = {"dashboard:s1"}
+            state._slots = {"dashboard:alias": SimpleNamespace(key="s1", linked_session_key="")}
+            resp = await client.post(
+                "/api/mcp-apps/rebuild",
+                headers={"X-Session-Key": "dashboard:alias"},
+                json={"spool_id": sid, "mid": "m-1"},
+            )
+            text = await resp.text()
+        assert resp.status == 403
+        assert "callback_secret" not in text
+
+    @pytest.mark.asyncio
+    async def test_a_cold_audit_log_does_not_block_the_loop(
+        self, rebuild_client, spool, monkeypatch
+    ):
+        """A denial with a cold log writes off the event loop thread."""
+        import asyncio
+        import threading
+
+        main = threading.get_ident()
+        wrote: dict = {}
+        done = threading.Event()
+
+        class _Cold:
+            def log_api_access(self, **kw):
+                wrote["thread"] = threading.get_ident()
+                done.set()
+
+        monkeypatch.setattr(mcp_apps_handlers, "sel_is_warm", lambda: False, raising=False)
+        monkeypatch.setattr(mcp_apps_handlers, "sel", lambda: _Cold(), raising=False)
+        monkeypatch.setattr(mcp_apps_handlers, "SecurityEventLog", _Cold)
+        sid = _claimed(spool)
+        async with rebuild_client() as client:
+            resp = await client.post(
+                "/api/mcp-apps/rebuild", headers=_OWNER, json={"spool_id": sid, "mid": "m-9"}
+            )
+            assert resp.status == 404
+            assert await asyncio.to_thread(done.wait, 5)
+        assert wrote["thread"] != main
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("caller", ["app_token", "guest", "restricted", "relayed_pane"])
     async def test_a_refused_caller_gets_no_secret(self, rebuild_client, spool, caller):
         """RFC D2(a): the secret rides only an owner-authenticated reply. An app token,

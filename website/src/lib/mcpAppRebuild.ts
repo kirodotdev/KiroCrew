@@ -21,36 +21,49 @@ export const rebuildableAppSpool = (msg: Pick<ChatMessage, 'meta'>): string => {
 export const isRebuildableAppRow = (msg: Pick<ChatMessage, 'meta'>): boolean =>
   rebuildableAppSpool(msg) !== ''
 
-/** The render payload for this row, or null when the app is no longer available
- *  (expired record, a row the claim does not name, a refused caller, a network
- *  error). Every null is shown as the existing "not viewable here" notice. */
+/** What a rebuild ask came back with. `unavailable` is the server saying the app
+ *  cannot be shown (expired record, a row the claim does not name, a refused
+ *  caller): the row keeps the "not viewable here" notice. `error` is a transport
+ *  failure, a server error or an unreadable reply: the app may still exist, so
+ *  the row says the load failed and offers a retry. */
+export type RebuildResult =
+  | { kind: 'app'; payload: McpAppRenderPayload }
+  | { kind: 'unavailable' }
+  | { kind: 'error' }
+
 export async function fetchRebuiltMcpApp(
   sessionKey: string,
   toolCallId: string,
   spoolId: string,
   mid: string,
   subAgent = '',
-): Promise<McpAppRenderPayload | null> {
+): Promise<RebuildResult> {
   try {
     const resp = await apiTransport.request('/api/mcp-apps/rebuild', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Session-Key': sessionKey },
       body: JSON.stringify({ spool_id: spoolId, mid }),
     })
-    if (!resp.ok) return null
+    // The route answers one 404 for every case where the app cannot be shown,
+    // and 403 for a refused session or a disabled feature.
+    if (resp.status === 404 || resp.status === 403) return { kind: 'unavailable' }
+    if (!resp.ok) return { kind: 'error' }
     const body = (await resp.json().catch(() => null)) as { app?: unknown } | null
     const app = body?.app
-    if (!app || typeof app !== 'object') return null
+    if (!app || typeof app !== 'object') return { kind: 'error' }
     // Keyed by this row's own slot and call, as the live event is. A sub-agent's
     // app names that sub-agent from the row's own `meta.sub_agent`, as the live
     // frame did; the record does not carry it.
     return {
-      ...(app as McpAppRenderPayload),
-      session_key: sessionKey,
-      tool_call_id: toolCallId,
-      ...(subAgent ? { sub_agent: subAgent } : {}),
+      kind: 'app',
+      payload: {
+        ...(app as McpAppRenderPayload),
+        session_key: sessionKey,
+        tool_call_id: toolCallId,
+        ...(subAgent ? { sub_agent: subAgent } : {}),
+      },
     }
   } catch {
-    return null
+    return { kind: 'error' }
   }
 }
