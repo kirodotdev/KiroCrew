@@ -813,7 +813,7 @@ exactly as with the switch off, and the page says why under the switch.
   - the app must stay internal: Slack blocks MCP for a publicly distributed app that is not
     listed in the Slack Marketplace;
   - each person still connects on their own: on the Slack card under **Settings →
-    Connections** they save this app's Client ID and Client Secret, then select
+    Connections & MCP** they save this app's Client ID and Client Secret, then select
     **Connect** (see `docs/guides/oauth-app-registration/slack.md`). The card offers
     **Connect** once the Crew-owned sign-in preview is on and chats run on Kiro Agent;
   - on a PKCE app Slack expires refresh tokens 30 days after sign-in, so each person

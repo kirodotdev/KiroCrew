@@ -1,7 +1,7 @@
 """Docs name the Connections page by the path the dashboard really has.
 
 The Connections cards (Connect, Disconnect, and each card's OAuth app) are the
-Settings tab with the ``connections`` key. Customize (``nav.agent_capabilities``)
+first page of the Settings tab with the ``connections`` key. Customize (``nav.agent_capabilities``)
 has no Connections tab, so ``Customize → Connections`` and
 ``Capabilities → Connections`` send the reader to a page that does not
 exist. This test reads the labels from the English catalog, so a rename there
@@ -22,6 +22,10 @@ DOC_ROOTS = (ROOT / "src" / "kiro_crew" / "docs", ROOT / "docs")
 SKIP = (ROOT / "docs" / "request-for-change",)
 
 
+#: What a doc may call the page after an arrow: the tab's label or the page's own name.
+PAGE_NAME = "Connections"
+
+
 def _labels() -> tuple[str, str, str]:
     catalog = json.loads(CATALOG.read_text(encoding="utf-8"))
     return (
@@ -31,10 +35,10 @@ def _labels() -> tuple[str, str, str]:
     )
 
 
-def _wrong_parent_hits(section: str, tab: str, old_section: str) -> list[str]:
+def _wrong_parent_hits(section: str, old_section: str) -> list[str]:
     # Any word or two, an arrow (→, -> or >), then the tab name. `\s` spans a
     # line wrap, and bold markers around either part are ignored.
-    pattern = re.compile(rf"\b(\w+(?: \w+)?)\**\s*(?:→|->|>)\s*\**\s*{re.escape(tab)}\b")
+    pattern = re.compile(rf"\b(\w+(?: \w+)?)\**\s*(?:→|->|>)\s*\**\s*{PAGE_NAME}\b")
     hits = []
     for doc_root in DOC_ROOTS:
         for path in sorted(doc_root.rglob("*.md")):
@@ -53,10 +57,10 @@ def _wrong_parent_hits(section: str, tab: str, old_section: str) -> list[str]:
 
 
 def test_labels_match_the_dashboard() -> None:
-    assert _labels() == ("Settings", "Connections", "Customize")
+    assert _labels() == ("Settings", "Connections & MCP", "Customize")
 
 
 def test_connections_paths_go_through_settings() -> None:
     section, tab, old_section = _labels()
-    hits = _wrong_parent_hits(section, tab, old_section)
+    hits = _wrong_parent_hits(section, old_section)
     assert not hits, f"Write '{section} → {tab}' for the Connections cards:\n" + "\n".join(hits)
