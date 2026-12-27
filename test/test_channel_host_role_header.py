@@ -315,7 +315,7 @@ async def test_an_unproven_sender_reads_guest_without_a_record_lookup(
         and data.get("kind", "message") == "message"
         and data.get("sender_is_bot", "false") == "false"
     )
-    # An app's post under a listed id follows the chat's grants (2026-12-21).
+    # An app's post under a listed id follows the chat's grants.
     where = READ_ONLY if named else trusted
     assert sent == [(f"{PROVEN if trusted else UNPROVEN}{HEAD}[role guest] {ANA}{TAIL}", where)]
     assert lookups == []
