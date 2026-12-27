@@ -129,7 +129,8 @@ a session that touched credentials / sensitive paths. Being asked does not make 
    that refuses an update merged from a stale base.
    Approving an update snapshots the live file to
    `auto/<slug>/.versions/v<N>-SKILL.md` before overwriting it and keeps the 20
-   newest snapshots, so the human can roll back.
+   newest snapshots, so the human can roll back from the skill's **Versions**
+   list in **Customize → Skills**.
 
    You write these files yourself, so no slug guard runs for you: the
    distinct-slug allocation (`<slug>-2`, `<slug>-3`, …) belongs to the automatic

@@ -227,59 +227,60 @@ def update_auto_skill(
             sk.AUTO_SKILL_MAX_PROCEDURE_CHARS,
         )
         return False
-    # Preserve the original creation timestamp — refinement must not
-    # clobber provenance history.  Callers typically pass a fresh
-    # provenance with created_at=now; we override from the existing
-    # frontmatter here so the write path is authoritative.  Uses
-    # ``dataclasses.replace`` because AutoSkillProvenance is frozen.
-    try:
-        existing_meta = loader._cached_frontmatter(skill_file, within=None, for_write=True)
-    except PermissionError:
-        # A rewrite read the skill file does not vet for: the file is left alone,
-        # and ``False`` lets the refine caller record why it was not applied.
-        logger.warning("Refusing to refine %s: its skill file did not vet", name)
-        return False
-    original_created_at = existing_meta.get("created_at")
-    if original_created_at:
-        provenance = replace(provenance, created_at=original_created_at)
-    slug = name.split("/", 1)[1]
-    content = sk._build_auto_skill_content(
-        slug=slug,
-        description=description,
-        triggers=triggers,
-        procedure_md=procedure_md,
-        provenance=provenance,
-    )
-    # Re-emit the lifecycle lines ``_build_auto_skill_content`` does not know
-    # about. Dropping ``version`` would make the next update-approval read the
-    # skill as v1 and overwrite an existing ``.versions/v1-SKILL.md`` snapshot;
-    # dropping ``pinned`` would silently remove the skill's archival exemption;
-    # dropping ``inject_on_trigger`` would turn full-body injection back on for
-    # a skill the user had made pointer-only — a setting undoing itself behind
-    # an unrelated refine. Dropping ``disable-model-invocation`` would offer the
-    # model a skill only the user may start.
-    _carry: list[str] = []
-    _ver = existing_meta.get("version", "")
-    try:
-        _vn = int(_ver)
-    except (TypeError, ValueError):
-        _vn = 0
-    if _vn > 1:
-        _carry.append(f"version: {_vn}")
-    if sk.frontmatter_pinned(existing_meta):
-        _carry.append("pinned: true")
-    if str(existing_meta.get("inject_on_trigger", "")).strip().lower() == "false":
-        _carry.append("inject_on_trigger: false")
-    if sk.invocation_disabled(existing_meta):
-        _carry.append("disable-model-invocation: true")
-    if _carry:
-        content = content.replace("\n---\n", "\n" + "\n".join(_carry) + "\n---\n", 1)
-    # Atomic replace through update_skill's pinned-directory write, which keeps
-    # the file's mode and ACL: a write that fails part way must leave the live
-    # skill as it was, not truncated.
-    if not loader.update_skill(name, content):
-        logger.warning("Refusing to refine %s: its skill file could not be replaced", name)
-        return False
+    with sk.SKILL_WRITE_LOCK:
+        # Preserve the original creation timestamp — refinement must not
+        # clobber provenance history.  Callers typically pass a fresh
+        # provenance with created_at=now; we override from the existing
+        # frontmatter here so the write path is authoritative.  Uses
+        # ``dataclasses.replace`` because AutoSkillProvenance is frozen.
+        try:
+            existing_meta = loader._cached_frontmatter(skill_file, within=None, for_write=True)
+        except PermissionError:
+            # A rewrite read the skill file does not vet for: the file is left alone,
+            # and ``False`` lets the refine caller record why it was not applied.
+            logger.warning("Refusing to refine %s: its skill file did not vet", name)
+            return False
+        original_created_at = existing_meta.get("created_at")
+        if original_created_at:
+            provenance = replace(provenance, created_at=original_created_at)
+        slug = name.split("/", 1)[1]
+        content = sk._build_auto_skill_content(
+            slug=slug,
+            description=description,
+            triggers=triggers,
+            procedure_md=procedure_md,
+            provenance=provenance,
+        )
+        # Re-emit the lifecycle lines ``_build_auto_skill_content`` does not know
+        # about. Dropping ``version`` would make the next update-approval read the
+        # skill as v1 and overwrite an existing ``.versions/v1-SKILL.md`` snapshot;
+        # dropping ``pinned`` would silently remove the skill's archival exemption;
+        # dropping ``inject_on_trigger`` would turn full-body injection back on for
+        # a skill the user had made pointer-only — a setting undoing itself behind
+        # an unrelated refine. Dropping ``disable-model-invocation`` would offer the
+        # model a skill only the user may start.
+        _carry: list[str] = []
+        _ver = existing_meta.get("version", "")
+        try:
+            _vn = int(_ver)
+        except (TypeError, ValueError):
+            _vn = 0
+        if _vn > 1:
+            _carry.append(f"version: {_vn}")
+        if sk.frontmatter_pinned(existing_meta):
+            _carry.append("pinned: true")
+        if str(existing_meta.get("inject_on_trigger", "")).strip().lower() == "false":
+            _carry.append("inject_on_trigger: false")
+        if sk.invocation_disabled(existing_meta):
+            _carry.append("disable-model-invocation: true")
+        if _carry:
+            content = content.replace("\n---\n", "\n" + "\n".join(_carry) + "\n---\n", 1)
+        # Atomic replace through update_skill's pinned-directory write, which keeps
+        # the file's mode and ACL: a write that fails part way must leave the live
+        # skill as it was, not truncated.
+        if not loader.update_skill(name, content):
+            logger.warning("Refusing to refine %s: its skill file could not be replaced", name)
+            return False
     loader._invalidate_iter_cache()  # so the refined triggers/description apply now
     logger.info("Refined auto skill: %s", name)
     return True

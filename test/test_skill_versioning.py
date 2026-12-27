@@ -334,6 +334,35 @@ def test_preview_returns_diff_and_versions(loader):
     assert "prev-one" in pv["diff"]
 
 
+def test_preview_marks_a_live_last_line_with_no_newline(loader):
+    """A body saved from the Skills editor ends with no newline: the diff keeps its
+    last line apart from the next one, as git does."""
+    _write_live(loader, "prev-open", version=1, body="old steps")
+    live = loader._dir / "auto" / "prev-open" / "SKILL.md"
+    live.write_text(live.read_text(encoding="utf-8").rstrip("\n"), encoding="utf-8")
+    _stage_update(loader, "prev-open-update", target="auto/prev-open", base_version=1)
+    diff = loader.preview_pending_update("prev-open-update")["diff"]
+    assert "-old steps\n\\ No newline at end of file\n" in diff
+    assert "+new steps\n" in diff
+
+
+def test_preview_keeps_a_unicode_line_separator_inside_diff_records(loader):
+    _write_live(loader, "prev-separator", body="shared\u2028old steps")
+    _stage_update(
+        loader,
+        "prev-separator-update",
+        target="auto/prev-separator",
+        body="shared\u2028new steps",
+    )
+
+    diff = loader.preview_pending_update("prev-separator-update")["diff"]
+
+    records = [record for record in diff.split("\n") if record]
+    assert all(record[0] in " -+@\\" for record in records)
+    assert "-shared\u2028old steps" in records
+    assert "+shared\u2028new steps" in records
+
+
 def test_preview_proposed_body_matches_what_approve_writes(loader):
     """The preview must show the EXACT post-approval content, so the reviewer's
     diff is what approving does (frontmatter rewrite included)."""
@@ -643,6 +672,47 @@ def test_approve_update_never_clobbers_an_existing_snapshot(loader):
     assert loader.get_auto_skill_version("auto/drift") == 3
 
 
+def test_approve_update_keeps_its_snapshot_below_a_full_drifted_history(loader):
+    """A live skill that reads as v1 under snapshots v2..v21 saves above v21: at v1
+    the snapshot would be the oldest of 21 and pruned the moment it was written."""
+    _write_live(loader, "drift-full", version=1, body="ORIGINAL-V1")
+    vdir = loader._dir / "auto" / "drift-full" / ".versions"
+    vdir.mkdir(parents=True, exist_ok=True)
+    for n in range(2, 22):
+        (vdir / f"v{n}-SKILL.md").write_text(f"SNAPSHOT-{n}\n", encoding="utf-8")
+
+    _stage_update(loader, "drift-full-update", target="auto/drift-full", base_version=1)
+    # The preview names the number the approval then writes.
+    preview = loader.preview_pending_update("drift-full-update")
+    assert (preview["from_version"], preview["to_version"]) == (1, 23)
+    assert "version: 23\n" in preview["proposed_body"]
+    assert loader.approve_pending_update_checked("drift-full-update") == "auto/drift-full"
+
+    names = {p.name for p in vdir.iterdir()}
+    assert len(names) == 20 and "v2-SKILL.md" not in names
+    assert "ORIGINAL-V1" in (vdir / "v22-SKILL.md").read_text(encoding="utf-8")
+    assert loader.get_auto_skill_version("auto/drift-full") == 23
+
+
+def test_approve_update_refuses_a_number_past_the_bound_before_any_write(loader):
+    """Past ``MAX_SKILL_VERSION_NUMBER`` the snapshot would be a name no listing shows."""
+    from kiro_crew.skills import MAX_SKILL_VERSION_NUMBER, PendingApprovalRefused
+
+    _write_live(loader, "overflow", version=MAX_SKILL_VERSION_NUMBER, body="LIVE")
+    live = loader._dir / "auto" / "overflow"
+    before = (live / "SKILL.md").read_bytes()
+    _stage_update(
+        loader, "overflow-update", target="auto/overflow", base_version=MAX_SKILL_VERSION_NUMBER
+    )
+
+    with pytest.raises(PendingApprovalRefused) as refused:
+        loader.approve_pending_update_checked("overflow-update")
+
+    assert refused.value.reason == "version_overflow"
+    assert (live / "SKILL.md").read_bytes() == before
+    assert not (live / ".versions").exists()
+
+
 def test_approve_update_rejects_symlinked_live_scripts_dir(loader, tmp_path):
     """A symlinked live `scripts/` would let promotion write candidate content
     outside the skill directory — refuse before any mutation."""
@@ -711,6 +781,25 @@ def test_preview_pending_update_refuses_symlinked_live_body(loader, tmp_path):
 
     _stage_update(loader, "sym-prev-update", target="auto/sym-prev")
     assert loader.preview_pending_update("sym-prev-update") is None
+
+
+@requires_symlinks
+def test_preview_never_follows_a_linked_history_folder(loader, tmp_path):
+    """The preview reads ``.versions`` only behind the link screen the approval runs
+    first, so copies in a folder the link points at never move its number."""
+    _write_live(loader, "prev-linked", version=1, body="LIVE")
+    outside = tmp_path / "outside-history"
+    outside.mkdir()
+    for n in range(1, 6):
+        (outside / f"v{n}-SKILL.md").write_text(f"OUTSIDE-{n}\n", encoding="utf-8")
+    linked = loader._dir / "auto" / "prev-linked" / ".versions"
+    linked.symlink_to(outside, target_is_directory=True)
+    _stage_update(loader, "prev-linked-update", target="auto/prev-linked", base_version=1)
+
+    preview = loader.preview_pending_update("prev-linked-update")
+
+    assert (preview["from_version"], preview["to_version"]) == (1, 2)
+    assert "version: 2\n" in preview["proposed_body"]
 
 
 def test_read_auto_skill_body_still_reads_a_normal_skill(loader):

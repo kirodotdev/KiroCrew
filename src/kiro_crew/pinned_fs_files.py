@@ -445,8 +445,10 @@ def write_new_file_pinned(
     *,
     mode: int,
     fsync: bool = False,
-) -> None:
-    """Create *name* under *dir_fd* with ``O_EXCL`` and write *data*, or leave nothing.
+) -> tuple[int, int]:
+    """Create *name* under *dir_fd* and return its ``(st_dev, st_ino)`` identity.
+
+    The create uses ``O_EXCL`` and writes *data*, or leaves nothing.
 
     THE single pinned create-if-absent transaction. The steering create, the skill
     create and the prompt create's by-name fallback each spelled this ~40-line
@@ -534,6 +536,8 @@ def write_new_file_pinned(
         if identity is not None:
             unlink_verified(dir_fd, name, (identity.st_dev, identity.st_ino))
         raise
+    assert leaf is not None  # a successful create always has its descriptor witness
+    return leaf.st_dev, leaf.st_ino
 
 
 def read_file_pinned(

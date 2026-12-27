@@ -8580,7 +8580,7 @@ calls the function owning the rule:
 | `read_credit` | Direct-read attribution (`resolve_tool_read_keys`, `resolve_tool_read_openings`, `credit_skill_reads`), ledger alias folding and `_record_use` |
 | `authoring` | `create_skill`, `update_skill`, `set_pinned` and `set_inject_on_trigger` |
 | `auto_skills` | Generated-skill create, refine and similarity, the lifecycle (archive, restore, eviction), the slug allocator and staging, and queue dismissal and pruning |
-| `versions` | Live auto-skill versions, `.versions/` snapshots and their pruning, and the frontmatter rewrite an update approval writes |
+| `versions` | Live auto-skill versions, `.versions/` snapshots and their pruning, the frontmatter rewrite an update approval writes, and the listing, plan and write behind restoring a saved version |
 | `shared_walk` | The process-wide record of the newest catalog walk per root set, which revalidations of loaders of the same roots share, and the process generation every invalidation moves |
 
 A member whose body lives in a top-level `kiro_crew.skills_<role>` owner is bound instead:
@@ -8601,7 +8601,7 @@ comment header per owner. The module-level code these owners hold is re-imported
 | `skills_selection` | `get_always_skills`, `get_triggered_skills` with its `trigger_score` call and the live per-message cap, the `repo_scope` gate, `scoped_skills`, and the user-first order of the startup index and the bounds it is rendered under |
 | `skills_builtin_restore` | `uninstalled_builtins` and `restore_builtin`: the shipped skills the user deleted that the package still ships, and putting one back through the startup installers |
 | `skills_candidate_tree` | A pending candidate's tree read without following a link: the link screen, the top-level layout guard both the verdict and the approve paths enforce, and the script collection walks with their entry and depth budgets |
-| `skills_review` | Operator review of untrusted skill text: the pending list, detail, script verdict, update preview and both approve paths, the consent picker's `catalog_project_skills`, and the redaction of everything they serve; it is the module `security_posture` registers as the pending detail and promotion redaction sink |
+| `skills_review` | Operator review of untrusted skill text: the pending list, detail, script verdict, update preview and both approve paths, a saved version's restore diff and its restore, the consent picker's `catalog_project_skills`, and the redaction of everything they serve; it is the module `security_posture` registers as the pending detail and promotion redaction sink |
 
 `skills.py` keeps `__init__` and `close`, the `skill_runtime` delegates, `delete_skill` and
 `_safe_name` (the link-screen baseline names `SkillsLoader.delete_skill`), `search_skills`,
@@ -10979,9 +10979,10 @@ next approval overwrite an existing `.versions/` snapshot), `pinned` (dropping i
 removes the archival exemption), `inject_on_trigger` (dropping it restores
 full-body injection on a skill the user made pointer-only), and
 `disable-model-invocation` (dropping it offers the model a skill only the user may
-start). This applies to both
-`update_auto_skill` (auto-refine) and `approve_pending_update_checked` — a candidate never
-declares any of the four, so live is authoritative. A new per-skill frontmatter
+start). This applies to `update_auto_skill` (auto-refine),
+`approve_pending_update_checked` and `restore_auto_skill_version` — neither a
+candidate nor a saved version is the authority for any of the four, so live is
+authoritative. A new per-skill frontmatter
 setting that the runtime reads must be added to that carry list, or an unrelated
 approval will silently undo it.
 
@@ -11470,6 +11471,111 @@ The HTTP statuses and `code` values of the pending endpoints are tabulated under
 **When the field is OMITTED.** The field is ABSENT, not `ok: false`, whenever `_pending_scripts_verdict` returns `None` — the honest answer is "no verdict". Three paths do that: (1) a platform without descriptor-relative opens (`pinned_fs.supports_pinned_walk()` false), for EVERY candidate, before any by-name layout scan — a link/junction check followed by a by-name scan races with replacement of the candidate root, so even a layout REFUSAL can expose the target's filenames; (2) a platform with pinned opens but without descriptor-relative tree walks (`pinned_fs.supports_pinned_tree_walk()` false), for a candidate whose pinned layout precheck is clean and that has a real `scripts/` directory; (3) a walk-budget breach — more than `_PENDING_SCRIPT_MAX_ENTRIES` entries (files and directories together), a tree deeper than 8 levels, or more than `_PENDING_SCRIPT_MAX_ENTRIES` × `MAX_SCRIPT_BYTES` aggregate bytes — because the walk stops there while approve's `_collect_scripts` is unbudgeted, so `ok: false` would promise a refusal that never comes. **On Windows the pre-click "fails validation" badge disappears entirely, because no trustworthy verdict can be computed without descriptor-relative opens.** **One verdict, two surfaces.** `approve_pending_skill_checked` / `approve_pending_update_checked` CONSULT the same `_pending_scripts_verdict` the badge serves, immediately after their layout guard: a computable `ok: false` verdict refuses the click with `script_validation_failed` carrying that verdict's own scrubbed report, so the badge and the click cannot disagree on any candidate the badge judged — the badge's word is a refusal by construction, not by parallel re-derivation. When the verdict is `None` (either omission platform, or a budget breach), the click path's own machinery — the layout guard, `validate_scripts` on the collected files, redaction and re-validation — decides alone, exactly as before; it also re-runs in full after a passing consult, because the files on disk at click time are what go live. A client MUST treat a missing `script_validation` as unknown — render no badge, let the 422 `report` speak — and never as an all-clear.
 
 **SEL outcome of a refused approval.** `api_skill_pending_approve` writes one `log_tool_invocation` (`agent="api"`, `source="dashboard"`, `tool_kind="skill"`) per request: `ok` with `{slug, name}` on promotion; `not_found` with `{slug, reason: "not_found"}` when the candidate does not exist; `rejected` with `{slug, reason}` for every other `PendingApprovalRefused` (`content_changed`, `live_exists`, `kind_mismatch`, `script_validation_failed`, `target_missing`, `stale_base`, `invalid_layout`, `redaction_failed`, `promotion_failed`), for a malformed slug (`reason: "invalid_slug"`) and for a body without the digest (`reason: "content_sha256_required"`); `error` for an unexpected exception. Previously every refusal was logged as `not_found`, so the audit trail could not tell a missing candidate from a rejected script. Refusals are audited at the handler only; the `*_checked` promotions emit their existing success-side audit.
+
+### Saved versions (`list_auto_skill_versions`, `read_auto_skill_version`, `restore_auto_skill_version`)
+
+An approved update saves the live text it replaces as `auto/<slug>/.versions/v<N>-SKILL.md`,
+and a restore saves the text it replaces the same way. A live learned skill's page in the
+Skills tab lists those copies, shows the diff a restore of each would write, and puts one
+back (`handlers/skills_versions.py`, rendered by `SkillVersionsRow` under the injection row
+for a `kirocrew`-source `auto/` skill with at least one saved version). The listing, the
+restore plan and its write are in `skill_runtime/versions.py`; the diff and the restore are
+in `skills_review.py`, the redaction sink of the pending detail and promotion:
+
+| Route | Gate | Answer |
+|---|---|---|
+| `GET /api/skills/{name}/-/versions` | gateway auth, like the skill's own `GET` | `{current_version, versions: [{version, saved_at}]}`, newest first; 404 `skill_not_found` |
+| `GET /api/skills/{name}/-/versions/{version}` | gateway auth | `{diff, base_hash, restored_hash, live, has_scripts}`; 400 `invalid_version`, 404 `skill_version_not_found`, 413 `skill_too_large` |
+| `POST /api/skills/-/restore-version` with `{name, version, base_hash, restored_hash}` | owner gate (`_deny_non_owner_skill_operation`), skill write lock, SEL `api_skill_restore_version` for every answer after the owner gate | `{ok, saved_as, version}`; 400 `body_not_object`, `invalid_field_type`, `name_required`, `invalid_version`, `base_hash_required` or `restored_hash_required`; 404 `skill_version_not_found`; 409 `content_conflict` or `version_overflow`; 413 `skill_too_large`; 500 `restore_failed` |
+
+All three answer the coded 400 `name_too_long` where the filesystem refuses the name for its
+length, as `GET /api/skills/{name}` does.
+
+- **Which skill.** The name is `auto/<slug>` with a slug `_is_pending_slug_safe` accepts, that
+  is one path component (`is_single_path_component`: no drive prefix such as `D:`, NUL or line
+  break), and a live `SKILL.md`. A bare slug is refused: on every other skill route it names
+  another skill.
+  A live folder with a link anywhere in it is refused by all three, through the guard the
+  update approval runs before it writes the same two files (`_candidate_has_symlink`).
+- **Which file.** A saved version is a regular file directly in `.versions/` named
+  `v<N>-SKILL.md`, N in at most nine ASCII digits with no leading zero, the numbers the
+  version routes take; the listing leaves out every other entry, and `saved_at` is the
+  file's modified time in UTC. The listing answers the
+  `MAX_SKILL_VERSIONS` highest numbers, the ones the next prune keeps, and holds no more
+  than those while it reads the folder. One parser, `_saved_version_number`, reads every
+  snapshot name for the listing, the numbering (`_resolve_snapshot_version`) and the prune,
+  under one bound, `MAX_SKILL_VERSION_NUMBER` (`skills_auto_model`): a name it skips, such
+  as `v021-SKILL.md` or a tenth digit, takes no slot of the cap. The version routes refuse a
+  number past the bound, and the restore and the update approval refuse a write that would
+  need one (409 `version_overflow`, and `PendingApprovalRefused("version_overflow")`). The read and the
+  restore build the name from the
+  number, so no other file can be asked for. They read it, and the live `SKILL.md`, through
+  `safe_read_file_bytes_nolink` under the skill's real folder, resolved once, at most
+  `_SKILL_TEXT_MAX_BYTES` (1 MiB, the skill file route's cap): a link on the file or on a
+  folder below the skills root, a hardlink and a non-regular file are refused on the
+  descriptor opened. A saved or live file over the cap answers 413 `skill_too_large` on
+  both the detail and restore routes; 404 `skill_version_not_found` means the saved version
+  is missing.
+- **What a restore writes.** The saved text and an update candidate use the shared
+  `_rewrite_frontmatter` writer; `_rewrite_update_frontmatter` keeps the update approval's
+  public seam. The saved description, triggers and body come back; `name`, `created_at`,
+  `pinned`, `inject_on_trigger` and `disable-model-invocation` stay the live skill's own;
+  `version` becomes the saved-as number plus one. The restore drops leading blank lines
+  and trailing whitespace from the body but keeps the first content line's indentation;
+  update approval strips surrounding body whitespace. The live fields and number are
+  parsed from the live bytes the plan read,
+  never from the metadata cache, which keys on the modified time. That text and the live
+  text are redacted (`_redact_text`), as in an update preview,
+  and the restore writes the redacted text. The diff runs between the two redacted texts
+  (`_unified_diff`, shared with the update preview, which marks a last line with no newline
+  as git does), so it is what the restore writes. `base_hash` is the sha256 of the live bytes
+  and `restored_hash` the sha256 of the text to write. `live` compares that text, at the
+  live `version`, with the live text as it is, so a live text still holding a credential
+  is never called live.
+- **In what order.** Unless the live bytes and the redacted text to write still hash to
+  `base_hash` and `restored_hash`, nothing is written and the answer is 409
+  `content_conflict`. A text to write over `_SKILL_TEXT_MAX_BYTES`, which the frontmatter
+  rewrite can make of a saved text at the cap, answers 413 `skill_too_large` before any
+  write. The live bytes are saved first as `v<saved_as>-SKILL.md` with an exclusive create,
+  so a name that exists, made by anyone at any moment, is refused, never replaced. Both
+  the descriptor-pinned and by-name creates request mode `0o600` before writing bytes,
+  which is owner-only on POSIX and matches the update approval's snapshot. Before the
+  live file is replaced, the pinned create syncs the copy and its directory entry, while
+  the by-name create flushes and syncs the copy. A failed sync removes the copy and
+  refuses the restore.
+  `.versions/` is made by itself, never with its parents, so a skill the lifecycle archived
+  meanwhile is not made again as an empty folder. `_resolve_snapshot_version` numbers the copy above every saved one whenever the
+  live `version` is not above them, then steps past every number whose name a lookup finds
+  (a disk that folds case finds a hand-made `V5-SKILL.md` for `v5-SKILL.md`), so a drifted
+  number never collides with or falls below existing history. Where the pinned walk works (`_DIR_FD_SUPPORTED`), `.versions/` is
+  pinned once with `pin_parent` (`_pin_versions_folder`), and the copy
+  (`write_new_file_pinned`) and its removal both go through that one descriptor, so a
+  `.versions/` swapped for a link after the copy is never followed. Elsewhere (Windows),
+  before `.versions/` is made, the restore refuses (`write_failed`) when the skill folder
+  or anything in it is a link or junction (`_candidate_has_symlink`, the plan's guard);
+  the copy and its removal then go by name, as the update approval does.
+  Then `SKILL.md` is replaced with `verified_replace_file_nolink` against the sha256 of the
+  saved bytes. The background refinement takes the same skill write lock as the dashboard's
+  writers, so neither lands inside the other's compare and replace; a writer in another
+  process takes no lock, and the compare-and-swap keeps its write with a 409. A refused
+  replace removes the copy, by its inode. After a successful replace, the restore trims
+  `.versions/` to the 20 newest copies with the approval path's own `_prune_versions`,
+  through the pinned descriptor before it closes (its `dir_fd`, as the instance
+  template's prune takes one), so a `.versions/` swapped for a link after the copy is
+  never listed or reached by name; without a descriptor (Windows) it prunes by name
+  behind the junction screen, as the update approval does there. Then
+  `_invalidate_iter_cache` runs, as after an approved update, so every
+  session reads the restored text on its next skill read. Scripts have no versions: a restore changes `SKILL.md` only, and the version
+  read's `has_scripts` lets the row say so beside **Restore** for a skill with a `scripts/`
+  folder.
+- **What the row shows.** An opened version shows the restore diff and **Restore**, with a
+  tip (`InfoTip`) beside it that the live text is saved as a new version first. A version
+  whose text is live shows only that it is live, since its diff would target a version no
+  control writes. The outcome of a restore shows above the **Versions** row, whatever the
+  next list read returns (the list, an empty list or a failed read), and takes the focus,
+  because the pressed button leaves with that read. A 409 `content_conflict` says that the
+  open version's changes below are read again from the new text, and to check them and press
+  **Restore** again; every other refusal names the version only.
 
 ### Refinement (`skills.auto_refine_on_deviation`)
 

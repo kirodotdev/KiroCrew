@@ -8725,7 +8725,20 @@
         "audit_empty": "No overlapping skills.",
         "audit_modal_title": "Overlapping skills",
         "audit_pending_badge": "Pending",
-        "audit_related_failed": "Could not check related skills."
+        "audit_related_failed": "Could not check related skills.",
+        "versions": "Versions",
+        "version_label": "v{{version}}",
+        "restore_version": "Restore v{{version}}",
+        "versions_load_failed": "Could not load the saved versions.",
+        "restore_version_failed": "Could not restore v{{version}}.",
+        "restore_version_conflict": "v{{version}} was not restored because the skill changed after you opened v{{version}}. The changes below are updated to the new text. Check them, then press Restore v{{version}} again.",
+        "restore_version_hint": "Restore saves the live text as a new version first, so you can undo it.",
+        "versions_live": "live v{{version}}",
+        "version_live_until": "live until {{date}}",
+        "version_load_failed": "Could not load this version.",
+        "version_is_live": "This text is live now.",
+        "restore_version_done": "Restored v{{version}} as v{{live}}. The text it replaced is saved as v{{saved_as}}.",
+        "restore_version_scripts": "The skill's scripts stay as they are."
       },
       "steeringTab": {
         "delete_confirm": "Delete “{{path}}”?",

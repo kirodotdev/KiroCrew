@@ -134,13 +134,13 @@ _LOADER_MEMBERS = {
         delete_skill dismiss_all_pending dismiss_pending_skill dismiss_pending_slugs
         find_similar get_always_skills get_auto_skill_version get_context
         get_pending_skill get_triggered_skills is_auto_generated
-        list_archived_auto_skills list_auto_skills list_pending_skills list_skills
-        load_selected_skill load_skill load_visible_skill pending_candidate_is_staged
-        preview_pending_update prune_pending
-        read_auto_skill_body read_scoped_skill read_scoped_skill_page reconfigure
+        list_archived_auto_skills list_auto_skill_versions list_auto_skills list_pending_skills
+        list_skills load_selected_skill load_skill load_visible_skill
+        pending_candidate_is_staged preview_pending_update prune_pending read_auto_skill_body
+        read_auto_skill_version read_scoped_skill read_scoped_skill_page reconfigure
         resolve_dollar_skills
         resolve_ledger_aliases resolve_tool_read_keys resolve_tool_read_openings
-        restore_auto_skill restore_builtin
+        restore_auto_skill restore_auto_skill_version restore_builtin
         run_skill_lifecycle scoped_skills search_skills search_skills_report
         set_inject_on_trigger set_pinned split_triggered stage_skill_candidate sync_builtins trigger_hint
         uninstalled_builtins update_auto_skill update_skill
@@ -208,7 +208,7 @@ _LOADER_SIGNATURES = {
     "_pending_scripts_verdict": "(self, pdir: 'Path') -> 'tuple[bool, dict] | None'",
     "_pending_scripts_verdict_at": "(self, root_fd: 'int') -> 'tuple[bool, dict] | None'",
     "_project_catalog_rows": "(self, project_key: 'str') -> 'list[tuple[str, Path, str | None]]'",
-    "_prune_versions": "(self, versions_dir: 'Path') -> 'None'",
+    "_prune_versions": "(self, versions_dir: 'Path', dir_fd: 'int | None' = None) -> 'None'",
     "_rank_key": "(self, s: 'dict') -> 'tuple[float, float]'",
     "_read_candidate_pinned": "(self, pdir: 'Path') -> 'tuple[str, dict, list[dict]] | None'",
     "_read_enumerated_skill_bytes": "(self, path: 'Path', within: 'str | None', *, max_bytes: 'int | None' = None, refusal_reasons: 'list[str] | None' = None, canonical_root: 'str | None' = None) -> 'bytes | None'",
@@ -268,6 +268,7 @@ _LOADER_SIGNATURES = {
     "has_dollar_candidate": "(text: 'str') -> 'bool'",
     "is_auto_generated": "(self, name: 'str') -> 'bool'",
     "list_archived_auto_skills": "(self) -> 'list[dict]'",
+    "list_auto_skill_versions": "(self, name: 'str') -> 'dict | None'",
     "list_auto_skills": "(self) -> 'list[dict]'",
     "list_pending_skills": "(self) -> 'list[dict]'",
     "list_skills": "(self, project_dir: 'str | Path | None' = None, *, _entries: 'list[_ScopedSkillEntry] | None' = None) -> 'list[dict]'",
@@ -278,6 +279,7 @@ _LOADER_SIGNATURES = {
     "preview_pending_update": "(self, slug: 'str', *, candidate: 'tuple[str, dict] | None' = None) -> 'dict | None'",
     "prune_pending": "(self, ttl_days: 'int', *, now: 'float | None' = None) -> 'int'",
     "read_auto_skill_body": "(self, name: 'str') -> 'str | None'",
+    "read_auto_skill_version": "(self, name: 'str', version: 'int') -> 'dict | None'",
     "read_scoped_skill": "(self, key: 'str', *, only: 'list[str] | None' = None, project_dir: 'str | Path | None' = None, max_bytes: 'int' = 99000) -> 'str | None'",
     "read_scoped_skill_page": "(self, key: 'str', *, only: 'list[str] | None' = None, project_dir: 'str | Path | None' = None, offset: 'int | None' = None, limit: 'int | None' = None, capacity: 'int' = 99000) -> 'SkillBodyPage | SkillReadRefusal'",
     "reconfigure": "(self, cfg: 'KiroCrewConfig') -> 'None'",
@@ -286,6 +288,7 @@ _LOADER_SIGNATURES = {
     "resolve_tool_read_keys": "(self, tool_name: 'str' = '', raw_params: 'dict | None' = None, command: 'str | None' = None) -> 'list[str]'",
     "resolve_tool_read_openings": "(self, tool_name: 'str' = '', raw_params: 'dict | None' = None, command: 'str | None' = None) -> 'dict[str, str]'",
     "restore_auto_skill": "(self, slug: 'str') -> 'str | None'",
+    "restore_auto_skill_version": "(self, name: 'str', version: 'int', base_hash: 'str', restored_hash: 'str') -> 'dict'",
     "restore_builtin": "(self, name: 'str') -> 'bool'",
     "run_skill_lifecycle": "(self, *, max_auto_skills: 'int', stale_after_days: 'int', archive_after_days: 'int', cron_referenced: 'set[str] | None' = None, exempt: 'set[str] | None' = None, now: 'float | None' = None) -> 'dict'",
     "scoped_skills": "(self, *, project_dir: 'str | Path | None' = None, only: 'list[str] | None' = None) -> 'list[dict]'",

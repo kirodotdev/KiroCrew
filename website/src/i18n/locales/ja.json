@@ -14924,7 +14924,20 @@
         "audit_empty": "重複するスキルはありません。",
         "audit_modal_title": "重複するスキル",
         "audit_pending_badge": "保留中",
-        "audit_related_failed": "関連スキルを確認できませんでした。"
+        "audit_related_failed": "関連スキルを確認できませんでした。",
+        "versions": "バージョン",
+        "version_label": "v{{version}}",
+        "restore_version": "v{{version}} を復元",
+        "versions_load_failed": "保存したバージョンを読み込めませんでした。",
+        "restore_version_failed": "v{{version}} を復元できませんでした。",
+        "restore_version_conflict": "v{{version}} を開いた後にスキルが変更されたため、v{{version}} は復元されませんでした。下の変更内容は新しいテキストに更新されています。確認してから、もう一度 [v{{version}} を復元] を押してください。",
+        "restore_version_hint": "復元すると、元に戻せるように、まず現在ライブのテキストを新しいバージョンとして保存します。",
+        "versions_live": "ライブ: v{{version}}",
+        "version_live_until": "{{date}} までライブ",
+        "version_load_failed": "このバージョンを読み込めませんでした。",
+        "version_is_live": "このテキストは現在ライブです。",
+        "restore_version_done": "v{{version}} を v{{live}} として復元しました。置き換えたテキストは v{{saved_as}} として保存されています。",
+        "restore_version_scripts": "スキルのスクリプトはそのまま残ります。"
       },
       "steeringTab": {
         "always_on_markdown_conventions_injected_into_eve": "エージェントが読む Markdown 規約。適用タイミングは各ファイルのインクルードモードで決まります: 常時、一致するファイルのときだけ、または必要時。グローバルファイルは ~/.kiro/steering にあり、どこでも適用されます。ワークスペースファイルは <project>/.kiro/steering にあり、そのプロジェクトだけに適用されます。",

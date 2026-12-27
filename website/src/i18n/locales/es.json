@@ -15700,7 +15700,20 @@
         "audit_empty": "No hay skills superpuestas.",
         "audit_modal_title": "Skills superpuestas",
         "audit_pending_badge": "Pendiente",
-        "audit_related_failed": "No se pudieron comprobar los skills relacionados."
+        "audit_related_failed": "No se pudieron comprobar los skills relacionados.",
+        "versions": "Versiones",
+        "version_label": "v{{version}}",
+        "restore_version": "Restaurar v{{version}}",
+        "versions_load_failed": "No se pudieron cargar las versiones guardadas.",
+        "restore_version_failed": "No se pudo restaurar v{{version}}.",
+        "restore_version_conflict": "v{{version}} no se restauró porque la habilidad cambió después de que abrieras v{{version}}. Los cambios de abajo ya muestran el texto nuevo. Revísalos y vuelve a pulsar Restaurar v{{version}}.",
+        "restore_version_hint": "Restaurar guarda primero el texto activo como una versión nueva, para que puedas deshacerlo.",
+        "versions_live": "activa: v{{version}}",
+        "version_live_until": "activa hasta el {{date}}",
+        "version_load_failed": "No se pudo cargar esta versión.",
+        "version_is_live": "Este texto está activo ahora.",
+        "restore_version_done": "Se restauró v{{version}} como v{{live}}. El texto que reemplazó está guardado como v{{saved_as}}.",
+        "restore_version_scripts": "Los scripts de la habilidad se quedan como están."
       },
       "steeringTab": {
         "always_on_markdown_conventions_injected_into_eve": "Convenciones Markdown que el agente lee. El modo de inclusión de cada archivo decide cuándo: siempre, solo para archivos coincidentes o bajo demanda. Los archivos globales están en ~/.kiro/steering y se aplican en todas partes; los del espacio de trabajo están en <project>/.kiro/steering y solo se aplican a ese proyecto.",

@@ -1,7 +1,8 @@
 """What an operator reviews before skill text nobody vetted goes live or loads: the pending
-auto-skill queue (list, detail, script verdict, update preview and both approve paths) and the
-consent picker's catalog of a project's skills. Every string these surfaces serve is redacted
-here, which makes this module the redaction sink ``security_posture`` registers for them.
+auto-skill queue (list, detail, script verdict, update preview and both approve paths), a live
+auto-skill's saved version (its restore diff and the restore), and the consent picker's catalog
+of a project's skills. Every string these surfaces serve is redacted here, which makes this
+module the redaction sink ``security_posture`` registers for them.
 
 Each function here whose first parameter is ``self`` is a ``SkillsLoader`` method: the class
 binds it by name.
@@ -27,13 +28,16 @@ from kiro_crew import pinned_fs, skill_trust
 from kiro_crew.atomic_write import atomic_write, rename_with_retry
 from kiro_crew.bounded_read import bounded_read, bounded_read_fd
 from kiro_crew.frontmatter import invocation_disabled
+from kiro_crew.hooks import FileTooLargeError
 from kiro_crew.platform_compat import pinned_directory
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
+from kiro_crew.skill_runtime import versions as _versions
 from kiro_crew.skills_auto_model import (
     _AUTO_NAME_PATTERN,
     _PENDING_DOCUMENT_MAX_BYTES,
     AUTO_SKILL_NAMESPACE,
+    MAX_SKILL_VERSION_NUMBER,
     _emit_pending_consumed,
     frontmatter_pinned,
 )
@@ -79,8 +83,9 @@ class PendingApprovalRefused(Exception):
     target is gone), ``stale_base`` (an update merged against an older live
     version), ``content_changed`` (the candidate on disk differs from the
     digest the reviewer's read returned), ``invalid_layout`` (symlink / unexpected candidate entry),
-    ``redaction_failed``, or ``promotion_failed`` (an OS-level I/O failure —
-    a read or write, a refused read of the live skill's metadata included).
+    ``redaction_failed``, ``version_overflow`` (the snapshot or live number would
+    pass ``MAX_SKILL_VERSION_NUMBER``), or ``promotion_failed`` (an OS-level I/O
+    failure — a read or write, a refused read of the live skill's metadata included).
     Raised by the ``*_checked`` approve variants so
     the dashboard can tell the user WHY the click did nothing.
     """
@@ -935,6 +940,27 @@ def _redact_validation_report(self, report: dict) -> dict:
     return safe
 
 
+def _unified_diff(old: str, new: str, *, fromfile: str, tofile: str) -> str:
+    """The unified diff from *old* to *new*, with git's marker on a last line with no newline.
+
+    ``difflib`` leaves such a line unterminated, so the next diff line is glued onto it
+    (``-last+first``) and the hunk's line counts stop matching its lines. Ending it with
+    ``\\ No newline at end of file``, as git does, keeps every line its own.
+    """
+
+    def lines(text: str) -> list[str]:
+        if not text:
+            return []
+        split = [line + "\n" for line in text.split("\n")]
+        if text.endswith("\n"):
+            split.pop()
+        else:
+            split[-1] += "\\ No newline at end of file\n"
+        return split
+
+    return "".join(difflib.unified_diff(lines(old), lines(new), fromfile, tofile, n=3))
+
+
 def preview_pending_update(
     self, slug: str, *, candidate: tuple[str, dict] | None = None
 ) -> dict | None:
@@ -989,13 +1015,24 @@ def preview_pending_update(
     try:
         current_version = self.get_auto_skill_version(target_name)
         _live_fm = self._cached_frontmatter(live_file, within=None, for_write=True)
+        # The number the approval writes, which moves above every saved copy when
+        # the live ``version`` is not above them (``_resolve_snapshot_version``).
+        # ``.versions`` is read only behind the link screen the approval runs before
+        # it reads the folder, so a link or junction there is never followed; a folder
+        # that screen refuses, which the approval refuses too, shows the next number.
+        versions_dir = self._versions_root(target_slug)
+        new_version = 1 + (
+            self._resolve_snapshot_version(versions_dir, current_version)
+            if not self._candidate_has_symlink(live_file.parent) and versions_dir.is_dir()
+            else current_version
+        )
     except OSError:
         return None
     proposed_body = self._rewrite_update_frontmatter(
         cand_body,
         target_name=target_name,
         created_at=_live_fm.get("created_at", ""),
-        version=current_version + 1,
+        version=new_version,
         pinned=frontmatter_pinned(_live_fm),
         pointer_only=str(_live_fm.get("inject_on_trigger", "")).strip().lower() == "false",
         user_only=invocation_disabled(_live_fm),
@@ -1005,14 +1042,11 @@ def preview_pending_update(
     # still hold a credential-shaped token).
     live_safe = self._redact_text(live_body)
     proposed_safe = self._redact_text(proposed_body)
-    diff = "".join(
-        difflib.unified_diff(
-            live_safe.splitlines(keepends=True),
-            proposed_safe.splitlines(keepends=True),
-            fromfile=f"{target_name} (v{current_version}, live)",
-            tofile=f"{target_name} (v{current_version + 1}, proposed)",
-            n=3,
-        )
+    diff = _unified_diff(
+        live_safe,
+        proposed_safe,
+        fromfile=f"{target_name} (v{current_version}, live)",
+        tofile=f"{target_name} (v{new_version}, proposed)",
     )
     raw_base = meta.get("base_version")
     return {
@@ -1020,10 +1054,78 @@ def preview_pending_update(
         "proposed_body": proposed_safe,
         "diff": diff,
         "from_version": current_version,
-        "to_version": current_version + 1,
+        "to_version": new_version,
         "base_version": raw_base,
         "stale_base": isinstance(raw_base, int) and raw_base != current_version,
     }
+
+
+def read_auto_skill_version(self, name: str, version: int) -> dict | None:
+    """Saved version *version* of the live auto-skill *name*, as the diff its restore writes.
+
+    Returns ``{"diff", "base_hash", "restored_hash", "live", "has_scripts"}``, or
+    ``None`` when there is no such saved version of a live auto-skill
+    (``skill_runtime.versions._restore_plan``). Both sides of ``diff`` are redacted, as
+    in a pending update's preview: the live text, and the text a restore writes, which
+    is the saved text, redacted, under the live skill's identity. ``base_hash`` is the
+    sha256 of the live bytes and ``restored_hash`` the sha256 of that text to write. A
+    restore takes both, so it writes only what this diff showed. ``live`` is true when
+    the live text is this saved text already, so a restore would change only the
+    ``version`` line. ``has_scripts`` says the skill has a ``scripts/`` folder, which
+    an approved update may have replaced and a restore leaves as it is. A saved or live
+    file over the read limit raises ``FileTooLargeError``.
+    """
+    plan = _versions._restore_plan(self, name, version)
+    if plan is None:
+        return None
+    live_safe = self._redact_text(plan.current)
+    restored_safe = self._redact_text(plan.restored)
+    diff = _unified_diff(
+        live_safe,
+        restored_safe,
+        fromfile=f"{plan.key} (v{plan.current_version}, live)",
+        tofile=f"{plan.key} (v{plan.saved_as + 1}, from v{version})",
+    )
+    return {
+        "diff": diff,
+        "base_hash": hashlib.sha256(plan.live_bytes).hexdigest(),
+        "restored_hash": hashlib.sha256(restored_safe.encode("utf-8")).hexdigest(),
+        # Against the live text as it is, not as shown: a live text that still holds
+        # a credential differs from the redacted one a restore would write.
+        "live": self._redact_text(plan.as_live) == plan.current,
+        "has_scripts": os.path.isdir(os.path.join(plan.root, "scripts")),
+    }
+
+
+def restore_auto_skill_version(
+    self, name: str, version: int, base_hash: str, restored_hash: str
+) -> dict:
+    """Put saved version *version* of the live auto-skill *name* back as its live text.
+
+    *base_hash* and *restored_hash* are what ``read_auto_skill_version`` returned with
+    the diff the user saw: nothing is written unless the live bytes and the redacted
+    text to write still hash to them. The write is
+    ``skill_runtime.versions._install_restored_version``: the live text is saved as a
+    new version first, then that redacted text replaces it. The caller holds the skill
+    write lock.
+
+    Returns ``{"saved_as", "version"}``, or ``{"refused": <reason>}``: ``not_found``
+    (no such saved version of a live auto-skill), ``content_changed``, ``too_large``,
+    ``version_overflow`` or ``write_failed``.
+    """
+    try:
+        plan = _versions._restore_plan(self, name, version)
+    except FileTooLargeError:
+        return {"refused": "too_large"}
+    if plan is None:
+        return {"refused": "not_found"}
+    restored_safe = self._redact_text(plan.restored)
+    if (
+        hashlib.sha256(plan.live_bytes).hexdigest() != base_hash
+        or hashlib.sha256(restored_safe.encode("utf-8")).hexdigest() != restored_hash
+    ):
+        return {"refused": "content_changed"}
+    return _versions._install_restored_version(self, plan, restored_safe)
 
 
 def approve_pending_update_checked(self, slug: str, *, src: Path | None = None) -> str:
@@ -1136,6 +1238,10 @@ def approve_pending_update_checked(self, slug: str, *, src: Path | None = None) 
         else current_version
     )
     new_version = snapshot_version + 1
+    if new_version > MAX_SKILL_VERSION_NUMBER:
+        # The snapshot and the live number would be names no listing shows.
+        _restore_redacted(redact_backup)
+        raise PendingApprovalRefused("version_overflow")
     # ``base_version`` records the live version the merge was computed
     # against. If the live skill advanced since staging, this candidate's body
     # was merged from an OLDER base, so writing it would replace whatever the

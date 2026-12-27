@@ -15,7 +15,6 @@ import hashlib
 import logging
 import os
 import re
-import threading
 import unicodedata
 from typing import Any
 
@@ -32,6 +31,7 @@ from kiro_crew.dashboard.handlers.prompts_paths import _is_path_too_long_error
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.executors import discovery_executor
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink, validate_file_path
+from kiro_crew.skills import SKILL_WRITE_LOCK as _CORE_SKILL_WRITE_LOCK
 from kiro_crew.skills import SkillHasNestedSkills
 from kiro_crew.skills_uninstalled import UninstallNotRecorded
 from kiro_crew.user_json import NOT_UTF8_REASON, wide_bom_reason
@@ -54,8 +54,9 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.prompts")
 #: The pin and inject-on-trigger toggles and pending-candidate approval rewrite
 #: the same SKILL.md, so they take it too; otherwise a write landing between a
 #: PUT's compare and its write would be overwritten with both requests
-#: reporting success.
-_SKILL_WRITE_LOCK = threading.Lock()
+#: reporting success. It is ``kiro_crew.skills.SKILL_WRITE_LOCK``, which the
+#: background refinement (``update_auto_skill``) also holds.
+_SKILL_WRITE_LOCK = _CORE_SKILL_WRITE_LOCK
 
 
 def _under_skill_write_lock(fn: Any, *args: Any) -> Any:

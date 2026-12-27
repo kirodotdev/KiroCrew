@@ -494,6 +494,41 @@ class TestUpdateRefusesAStaleBase:
         assert response.status == 200
         assert held == [True]
 
+    def test_auto_refine_writes_under_the_save_lock(self, tmp_path, _floor_monkeypatch):
+        from kiro_crew import skills as skills_facade
+        from kiro_crew.skills import AutoSkillProvenance, SkillsLoader
+
+        loader = SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False)
+        provenance = AutoSkillProvenance(
+            session_key="dashboard:chat-2",
+            created_at="2026-05-05T11:30:00+00:00",
+        )
+        assert loader.create_auto_skill(
+            "refine-me",
+            description="original desc",
+            triggers="original",
+            procedure_md="## Steps\nrun X\n",
+            provenance=provenance,
+        )
+        held: list[bool] = []
+        update_skill = loader.update_skill
+
+        def record_lock(name, content):
+            held.append(prompts._SKILL_WRITE_LOCK.locked())
+            return update_skill(name, content)
+
+        _floor_monkeypatch.setattr(loader, "update_skill", record_lock)
+
+        assert prompts._SKILL_WRITE_LOCK is skills_facade.SKILL_WRITE_LOCK
+        assert loader.update_auto_skill(
+            "auto/refine-me",
+            description="refined desc",
+            triggers="refined",
+            procedure_md="## Steps\nrun Y\n",
+            provenance=provenance,
+        )
+        assert held == [True]
+
     @pytest.mark.asyncio
     async def test_delete_runs_under_the_save_lock(self, audit):
         # Deleting a built-in records it as uninstalled, and restore re-runs the

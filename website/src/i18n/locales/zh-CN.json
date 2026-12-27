@@ -14924,7 +14924,20 @@
         "audit_empty": "没有重叠的技能。",
         "audit_modal_title": "重叠的技能",
         "audit_pending_badge": "待审核",
-        "audit_related_failed": "无法检查相关技能。"
+        "audit_related_failed": "无法检查相关技能。",
+        "versions": "版本",
+        "version_label": "v{{version}}",
+        "restore_version": "恢复 v{{version}}",
+        "versions_load_failed": "无法加载已保存的版本。",
+        "restore_version_failed": "无法恢复 v{{version}}。",
+        "restore_version_conflict": "打开 v{{version}} 后技能已更改，因此未恢复 v{{version}}。下方的更改已更新为新文本。请检查后再次点击“恢复 v{{version}}”。",
+        "restore_version_hint": "恢复会先把当前生效的文本保存为新版本，方便你撤销。",
+        "versions_live": "生效中：v{{version}}",
+        "version_live_until": "生效至 {{date}}",
+        "version_load_failed": "无法加载此版本。",
+        "version_is_live": "此文本当前已生效。",
+        "restore_version_done": "已将 v{{version}} 恢复为 v{{live}}。被替换的文本已保存为 v{{saved_as}}。",
+        "restore_version_scripts": "技能的脚本保持不变。"
       },
       "steeringTab": {
         "always_on_markdown_conventions_injected_into_eve": "智能体读取的 Markdown 约定。每个文件的包含模式决定何时生效：始终、仅匹配文件时，或按需。全局文件位于 ~/.kiro/steering 并处处生效；工作区文件位于 <project>/.kiro/steering，仅对该项目生效。",

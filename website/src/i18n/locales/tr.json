@@ -17171,7 +17171,20 @@
         "validation_findings": "Doğrulama bulguları",
         "version_range": "(v{{from}} → v{{to}})",
         "workspace": "çalışma alanı",
-        "your_account": "Hesabınız"
+        "your_account": "Hesabınız",
+        "versions": "Sürümler",
+        "version_label": "v{{version}}",
+        "restore_version": "v{{version}} sürümünü geri yükle",
+        "versions_load_failed": "Kaydedilen sürümler yüklenemedi.",
+        "restore_version_failed": "v{{version}} geri yüklenemedi.",
+        "restore_version_conflict": "v{{version}} açıldıktan sonra beceri değiştiği için v{{version}} geri yüklenmedi. Aşağıdaki değişiklikler artık yeni metni gösteriyor. Onları kontrol edin, ardından v{{version}} sürümünü geri yükle'ye yeniden basın.",
+        "restore_version_hint": "Geri yükleme, geri alabilmeniz için önce yayındaki metni yeni bir sürüm olarak kaydeder.",
+        "versions_live": "yayında: v{{version}}",
+        "version_live_until": "{{date}} tarihine kadar yayındaydı",
+        "version_load_failed": "Bu sürüm yüklenemedi.",
+        "version_is_live": "Bu metin şu an yayında.",
+        "restore_version_done": "v{{version}}, v{{live}} olarak geri yüklendi. Değiştirdiği metin v{{saved_as}} olarak kaydedildi.",
+        "restore_version_scripts": "Becerinin betikleri olduğu gibi kalır."
       },
       "steeringTab": {
         "always_on_markdown_conventions_injected_into_eve": "Ajanın okuduğu Markdown kuralları. Her dosyanın dahil etme modu ne zaman okunacağını belirler: her zaman, yalnızca eşleşen dosyalar için veya istek üzerine. Genel dosyalar ~/.kiro/steering içinde bulunur ve her yerde geçerlidir; çalışma alanı dosyaları <project>/.kiro/steering içinde bulunur ve yalnızca o projede geçerlidir.",

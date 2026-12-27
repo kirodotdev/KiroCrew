@@ -529,6 +529,13 @@ from kiro_crew.dashboard.handlers.skill_budget import (  # noqa: E402, F401
 
 # ── Skill overlap audit (handlers/skills_audit.py) ──
 from kiro_crew.dashboard.handlers.skills_audit import api_skills_audit  # noqa: E402, F401
+
+# ── A learned skill's saved versions (handlers/skills_versions.py) ──
+from kiro_crew.dashboard.handlers.skills_versions import (  # noqa: E402, F401
+    api_skill_restore_version,
+    api_skill_version,
+    api_skill_versions,
+)
 from kiro_crew.dashboard.handlers.sso_login import (  # noqa: E402, F401
     api_sso_login_ws,
 )

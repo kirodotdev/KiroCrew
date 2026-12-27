@@ -517,6 +517,16 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner gate (_deny_non_owner_skill_operation), under the skill write lock; reinstalls
     # one deleted shipped skill, audited as skill_restore_builtin.
     ("POST", "/api/skills/-/restore-builtin"): RouteAccess("skills.restore_builtin", UNSTABLE),
+    # Owner gate (_deny_non_owner_skill_operation), under the skill write lock; saves a
+    # learned skill's current text as a version, then puts a saved one back, audited
+    # as api_skill_restore_version (handlers/skills_versions.py).
+    ("POST", "/api/skills/-/restore-version"): RouteAccess("skills.restore_version", UNSTABLE),
+    # Gateway auth middleware, like the skill detail read; list a learned skill's saved
+    # versions and read one with its restore diff, writing nothing.
+    ("GET", "/api/skills/{name}/-/versions"): RouteAccess("skills.versions.read", UNSTABLE),
+    ("GET", "/api/skills/{name}/-/versions/{version}"): RouteAccess(
+        "skills.version.read", UNSTABLE
+    ),
     # Owner dashboard only (handlers/tailnet_mobile.py _guard); removes only the listed
     # phone-access keys from config.local.json.
     ("POST", "/api/tailnet/mobile/clear-overrides"): RouteAccess(
