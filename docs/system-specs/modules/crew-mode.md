@@ -8614,8 +8614,8 @@ A sub-agent never gets a twin. The policy is never weakened: the copy that stays
 agent-rank one.
 
 Every other ask list (the `work_report` schema, the goal-conductor skill, the
-worker-debate guide, the Bot conductor and worker pieces, `config/prompt.md`, the
-`ask_question` nudge and the `[APPROVAL MODE]` note) points at "(a)-(e)" instead
+worker-debate guide, the Bot conductor and worker pieces, `config/prompt.md`, and the
+`ask_question` nudge) points at "(a)-(e)" instead
 of repeating it, and names no place for it. The lesson headers say a lesson
 that forbids an action still binds, and a lesson that says to wait or ask adds
 no ask case. `deny_notice.POLICY_REROUTE_TEXT` is the one reroute line a

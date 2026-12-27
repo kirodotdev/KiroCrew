@@ -194,8 +194,9 @@ server keeps `agent.sandbox`. The values are `auto` (the standard tier) and
 floor never lowers a tier (`agent.sandbox: "strict"` stays `strict`). It is read
 only for those harnesses: an entry for Kiro CLI, KAS or Claude Code is ignored.
 It needs something that can apply the mask: a working sandbox backend, or on
-native Windows the harness mask that covers OpenAI Codex, OpenCode and GitHub
-Copilot CLI. Every other enforced harness is still refused on native Windows. A
+native Windows the harness mask that covers OpenAI Codex, OpenCode, GitHub
+Copilot CLI and Strands (a Strands chat is still refused there unless its
+provider needs no key, such as a local model). Every other enforced harness is still refused on native Windows. A
 change applies to sessions started after it; a chat already running
 keeps the tier it started with.
 

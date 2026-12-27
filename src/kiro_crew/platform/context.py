@@ -64,6 +64,7 @@ if TYPE_CHECKING:  # avoid import cycles — config.loader imports heavy modules
         ProviderRegistry,
         PublishRegistry,
         RemoteProvisionerProvider,
+        RemoteSignInProvider,
         SandboxPolicy,
         SkillDiscoveryProvider,
         SlackEnterpriseGate,
@@ -376,6 +377,10 @@ class PlatformContext:
     # id colliding with a built-in model fails boot. Read by
     # ``kiro_crew.decision_models``. v1 addition (no CONTRACT_VERSION bump).
     decision_models: "DecisionModelRegistry"
+    # The bearer the gateway's remote resource holder presents to a remote (url)
+    # MCP server. Read by ``kiro_crew.mcp_gateway.remote_sign_in``. v1 addition
+    # (no CONTRACT_VERSION bump).
+    remote_sign_in: "RemoteSignInProvider"
 
     # ── bundled feature apps ──
     feature_apps: "Tuple[FeatureApp, ...]"  # [RESERVED] — see RESERVED_SLOTS
