@@ -20,7 +20,9 @@ sibling owners, and the class binds each of their methods under its own name:
   back;
 * ``history_consolidation_skills`` -- auto-skill detection, dedupe, staging and
   publication;
-* ``history_consolidation_pass`` -- one pass end to end and the LLM turn it runs on.
+* ``history_consolidation_pass`` -- one pass end to end, apart from its model turn;
+* ``history_consolidation_turn`` -- dedicated background-session acquisition, usage
+  admission, billing classification and reply validation for one model turn.
 
 This module stays the import path and the patch surface. It installs
 :mod:`kiro_crew._facade_mirror`, so a patch of ``kiro_crew.history_consolidation.<name>``
@@ -56,6 +58,7 @@ from kiro_crew import history_consolidation_lease as _lease
 from kiro_crew import history_consolidation_memory as _memory
 from kiro_crew import history_consolidation_pass as _pass
 from kiro_crew import history_consolidation_skills as _skills
+from kiro_crew import history_consolidation_turn as _turn
 from kiro_crew import platform_compat
 from kiro_crew._facade_bindings import own_methods
 from kiro_crew.config import live
@@ -87,6 +90,7 @@ from kiro_crew.history_consolidation_span import (  # noqa: F401 - facade re-exp
     AttemptedSpan,
     PrefsWindow,
     _ConsolidationRefusedSentinel,
+    _ConsolidationUsagePauseDeferred,
     _LeaseLostMidRun,
     _no_pass_ran,
     _persistence_disabled,
@@ -193,6 +197,7 @@ _MEMBER_OWNERS = frozenset(
         "kiro_crew.history_consolidation_memory",
         "kiro_crew.history_consolidation_pass",
         "kiro_crew.history_consolidation_skills",
+        "kiro_crew.history_consolidation_turn",
     }
 )
 
@@ -207,7 +212,8 @@ class HistoryConsolidator:
 
     # ── One consolidation pass (history_consolidation_pass) ──
     _consolidate = _pass._consolidate
-    _call_llm = _pass._call_llm
+    # ── One consolidation model turn (history_consolidation_turn) ──
+    _call_llm = _turn._call_llm
 
     # ── Auto-skill extraction (history_consolidation_skills) ──
     _run_skill_detection = _skills._run_skill_detection
@@ -925,9 +931,10 @@ class HistoryConsolidator:
             )
             return
         if result is _CONSOLIDATION_STALE or result is _CONSOLIDATION_DEFERRED:
-            # Deferred: no person sent a row of the window, so it waits for one
-            # (memory.defer_unattended_consolidation). Not a failure, and without
-            # a wait every later automated turn would snapshot the window again.
+            # Deferred: policy held the pass before billing. An unattended span waits
+            # for a person row; a usage pause waits for its next bounded retry. Neither
+            # is a failure, and without a wait each later automated turn would snapshot
+            # the same window again.
             #
             # Stale: the user spoke while the model read the window, so its answer was
             # discarded. In a live chat that is every pass: without a wait, each
@@ -1532,6 +1539,7 @@ _BOUND_FOR_IMPORTERS = (
     VERDICT_DUP,
     VERDICT_NEW,
     VERDICT_UPDATE,
+    _ConsolidationUsagePauseDeferred,
     _MAX_CONSOLIDATION_SEMANTIC_VALUE_CHARS,
     _MAX_EPISODIC_PER_CONSOLIDATION,
     _MAX_LESSONS_PER_CONSOLIDATION,
@@ -1584,6 +1592,7 @@ _OWNERS = (
     "kiro_crew.history_consolidation_selection",
     "kiro_crew.history_consolidation_memory",
     "kiro_crew.history_consolidation_skills",
+    "kiro_crew.history_consolidation_turn",
     "kiro_crew.history_consolidation_pass",
 )
 for _owner in _OWNERS:
@@ -1597,7 +1606,10 @@ _SURFACE = frozenset().union(globals(), *(vars(_sys.modules[o]) for o in _OWNERS
     for n, m in vars(HistoryConsolidator).items()
     if getattr(m, "__module__", None) in _MEMBER_OWNERS
 }
-_SURFACE -= {"_ask_and_stage"}  # a helper the split file lacked: private to its owner
+_SURFACE -= {
+    "_ask_and_stage",  # helper the split file lacked: private to the skills owner
+    "_pass_stream_and_collect_json",  # split-only bridge to the historic pass seam
+}
 # Callers import the class from ``kiro_crew.history``, the path it is named by; set here so
 # the name holds however the class is first imported (that facade loads this on first use).
 HistoryConsolidator.__module__ = "kiro_crew.history"

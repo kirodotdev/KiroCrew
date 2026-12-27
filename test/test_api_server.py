@@ -558,6 +558,10 @@ class TestStartApiServerWiring:
         import kiro_crew.dashboard.server as _srv
         import kiro_crew.dashboard.state as _st
         import kiro_crew.kiro_prerequisite as _prerequisite
+        from kiro_crew.dashboard import usage_limit_refresh
+
+        start_usage_reads = MagicMock()
+        monkeypatch.setattr(usage_limit_refresh, "start_reads_while_armed", start_usage_reads)
 
         # start_api_server now persists .local_secret via server.data_home and
         # warms the token_auth revoked-nonce store via loader.config_dir; patch
@@ -592,6 +596,7 @@ class TestStartApiServerWiring:
             assert state._hook_store is not None
             assert runner.app["kiro_prerequisite_service"] is service
             assert state.kiro_prerequisite_service is service
+            start_usage_reads.assert_called_once_with(state)
             service_factory.assert_called_once_with(assume_ready=True)
             # Boot-time readiness warm-up must stay wired: without it the cold
             # probe runs on the dashboard's first status request instead, and

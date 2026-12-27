@@ -12,6 +12,7 @@
  */
 
 import type { KiroUsagePayload, KiroUsageRefreshResponse } from '../client'
+import type { KiroUsagePausePayload } from '../kiroUsageTypes'
 import type { ClientTransport } from './transport'
 
 /** WakaTime coding-stats payload (GET /api/wakatime/stats). When the
@@ -238,8 +239,9 @@ export function createTelemetryEndpoints({ get, post, j, jfetch: fetch }: Client
   }
 
   const creditUsage = {
-    /** `account` is an opaque tag of the signed-in account (absent when unknown). */
-    sessionsUsage: () => fetch('/api/sessions/usage').then(j) as Promise<{ usage?: KiroUsagePayload; account?: string }>,
+    /** `account` is an opaque tag of the signed-in account (absent when unknown); `usage_pause` is
+     *  the usage pause beside the reading. */
+    sessionsUsage: () => fetch('/api/sessions/usage').then(j) as Promise<{ usage?: KiroUsagePayload; account?: string; usage_pause?: KiroUsagePausePayload }>,
     /**
      * Refresh the credit reading now (the account modal's Refresh button). Same
      * `{usage}` envelope as `sessionsUsage`, so `parseKiroUsagePayload` reads

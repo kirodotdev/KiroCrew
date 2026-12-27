@@ -88,6 +88,7 @@ from kiro_crew.config.sections import (
     validate_deepseek_env_patch,
     validate_strands_env_patch,
 )
+from kiro_crew.config.sections_agent import USAGE_PAUSE_MAX_PERCENT, USAGE_PAUSE_MIN_PERCENT
 from kiro_crew.config.service_sections import LOW_BATTERY_PCT_MAX, ON_BATTERY_MODES
 from kiro_crew.config.strands_providers import validate_strands_providers_patch
 from kiro_crew.context_management import RESULT_FILE_MAX_BYTES
@@ -328,6 +329,14 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # Settings > Developer > Feature Previews > Session control. Read on every
     # session-control call, so no restart.
     "agent.session_control": {"type": "bool"},
+    # The usage pause under the Kiro account's usage bars (usage_pause_rule). Read on
+    # every check, so no restart.
+    "agent.usage_pause_enabled": {"type": "bool"},
+    "agent.usage_pause_percent": {
+        "type": "int",
+        "min": USAGE_PAUSE_MIN_PERCENT,
+        "max": USAGE_PAUSE_MAX_PERCENT,
+    },
     "agent.completion_keep": {"type": "enum", "values": ["head", "tail", "both"]},
     "agent.completion_keep_chars": {
         "type": "int",

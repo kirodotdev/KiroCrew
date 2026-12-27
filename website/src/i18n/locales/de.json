@@ -1233,6 +1233,19 @@
     }
   },
   "components": {
+    "usagePause": {
+      "label": "Agentenarbeit pausieren bei",
+      "unit": "% verbraucht",
+      "enable_now": "Jetzt aktivieren",
+      "save": "Speichern",
+      "turn_off": "Deaktivieren",
+      "paused": "{{name}} hat {{percent}} erreicht. Agentenarbeit pausiert bis {{time}}.",
+      "paused_no_name": "Agentenarbeit pausiert bis {{time}}.",
+      "hint": "Geplante Agent-Jobs und Hintergrundarbeit warten, bis das Fenster zurückgesetzt wird. Chats laufen weiter.",
+      "invalid": "Gib eine ganze Zahl zwischen {{min}} und {{max}} ein.",
+      "save_failed": "Die Nutzungspause konnte nicht gespeichert werden. Versuche es erneut.",
+      "read_failed": "Die Nutzung konnte gerade nicht gelesen werden. Die Nutzungspause ist aktiv. Tippe auf „Aktualisieren“, um die Nutzung erneut zu lesen."
+    },
     "startupModules": {
       "load_failed": "Startmodule konnten nicht geladen werden.",
       "retry": "Erneut versuchen",

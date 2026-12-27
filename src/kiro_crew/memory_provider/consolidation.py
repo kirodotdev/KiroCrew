@@ -140,6 +140,7 @@ async def publish(
     from kiro_crew.history_consolidation import (
         _ConsolidationNotDispatched,
         _ConsolidationReplyUnusable,
+        _ConsolidationUsagePauseDeferred,
         _fmt_message,
         _prompt_rows,
     )
@@ -181,6 +182,8 @@ async def publish(
         failure = ""
         try:
             result = await consolidator._call_llm(prompt, session_key=key)
+        except _ConsolidationUsagePauseDeferred:
+            return refused
         except _ConsolidationNotDispatched as exc:
             await consolidator._note_environment_failure(key, str(exc))
             return refused

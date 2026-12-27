@@ -1266,6 +1266,19 @@
     }
   },
   "components": {
+    "usagePause": {
+      "label": "Mettre en pause le travail des agents à",
+      "unit": "% utilisés",
+      "enable_now": "Activer maintenant",
+      "save": "Enregistrer",
+      "turn_off": "Désactiver",
+      "paused": "{{name}} a atteint {{percent}}. Le travail des agents est en pause jusqu'à {{time}}.",
+      "paused_no_name": "Le travail des agents est en pause jusqu'à {{time}}.",
+      "hint": "Les tâches planifiées des agents et le travail en arrière-plan attendent la réinitialisation de la fenêtre. Les chats continuent.",
+      "invalid": "Saisissez un nombre entier compris entre {{min}} et {{max}}.",
+      "save_failed": "Impossible d'enregistrer la pause d'utilisation. Réessaie.",
+      "read_failed": "Impossible de lire ton utilisation maintenant. La pause d'utilisation est activée. Appuie sur Actualiser pour relire ton utilisation."
+    },
     "startupModules": {
       "load_failed": "Les modules de démarrage n’ont pas pu être chargés.",
       "retry": "Réessayer",

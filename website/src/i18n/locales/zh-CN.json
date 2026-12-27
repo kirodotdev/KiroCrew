@@ -1200,6 +1200,19 @@
     }
   },
   "components": {
+    "usagePause": {
+      "label": "在以下用量时暂停代理工作",
+      "unit": "% 已用",
+      "enable_now": "立即启用",
+      "save": "保存",
+      "turn_off": "关闭",
+      "paused": "{{name}} 已达到 {{percent}}。代理工作暂停至 {{time}}。",
+      "paused_no_name": "代理工作暂停至 {{time}}。",
+      "hint": "定时代理任务和后台工作会等到该时段重置。聊天照常运行。",
+      "invalid": "请输入 {{min}} 到 {{max}} 之间的整数。",
+      "save_failed": "无法保存用量暂停。请重试。",
+      "read_failed": "现在无法读取你的用量。用量暂停已开启。按“刷新”再读取一次。"
+    },
     "startupModules": {
       "load_failed": "无法加载启动模块。",
       "retry": "重试",

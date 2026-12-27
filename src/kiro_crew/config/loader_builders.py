@@ -56,6 +56,8 @@ from kiro_crew.config.sections import (
     SUBAGENT_AUTO_MAX_CEILING,
     TOOL_APPROVAL_TIMEOUT_MAX,
     TOOL_APPROVAL_TIMEOUT_MIN,
+    USAGE_PAUSE_MAX_PERCENT,
+    USAGE_PAUSE_MIN_PERCENT,
     AgentConfig,
     DashboardConfig,
     ExternalRegistryConfig,
@@ -961,6 +963,10 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
             section.get("chat_runtime_sharing_harnesses")
         ),
         agent_started_turns=bool(section.get("agent_started_turns")),
+        usage_pause_enabled=section.read("usage_pause_enabled", _safe_bool),
+        usage_pause_percent=section.read(
+            "usage_pause_percent", _safe_int, USAGE_PAUSE_MIN_PERCENT, USAGE_PAUSE_MAX_PERCENT
+        ),
         kas_auto_background=section.get("kas_auto_background") is not False,
         max_subagents=section.read("max_subagents", _safe_int, 0, SUBAGENT_AUTO_MAX_CEILING),
         max_stop_hook_nudges=section.read("max_stop_hook_nudges", _safe_int, 0),

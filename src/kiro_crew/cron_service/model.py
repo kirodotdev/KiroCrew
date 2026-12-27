@@ -97,11 +97,12 @@ def held_for_usage_limit(last_status: object, last_error_kind: object) -> bool:
 
 
 def limit_hold_ends(job: Any) -> float:
-    """Epoch *job*'s usage-limit holds end, the later of its two; 0.0 for none.
+    """Epoch *job*'s usage-limit holds end, the latest of its three; 0.0 for none.
 
     ``limit_hold_until`` is a reset the limit itself named. ``usage_hold_until`` was read
     off the usage of ``usage_hold_account``, and counts only as far as the readings still
-    agree (:func:`~kiro_crew.usage_limit_pause.usage_hold_ends`).
+    agree (:func:`~kiro_crew.usage_limit_pause.usage_hold_ends`). The third is the usage
+    pause the user armed (:func:`usage_pause_ends`), saved nowhere.
     """
     named = _epoch(getattr(job, "limit_hold_until", 0.0))
     usage = _epoch(getattr(job, "usage_hold_until", 0.0))
@@ -110,7 +111,27 @@ def limit_hold_ends(job: Any) -> float:
         from kiro_crew.usage_limit_pause import usage_hold_ends
 
         usage = usage_hold_ends(getattr(job, "usage_hold_account", ""), usage)
-    return max(named, usage)
+    return max(named, usage, usage_pause_ends(job))
+
+
+def usage_pause_ends(job: Any) -> float:
+    """When the threshold rule lets *job* run again, or 0.0 when it holds none.
+
+    The rule includes the reading-based pause and the gateway's bounded initial-read
+    hold. It applies after the exemptions below, so no command, script, reminder or
+    one-shot waits. A manual Run now bypasses scheduled due evaluation entirely.
+    """
+    if getattr(job, "command", None) or getattr(job, "script", None):
+        return 0.0
+    if getattr(job, "notify_only", False) is True:
+        return 0.0
+    if getattr(job, "delete_after_run", False) is True:
+        return 0.0
+    if getattr(getattr(job, "schedule", None), "kind", None) == "at":
+        return 0.0
+    from kiro_crew.usage_limit_pause import threshold_hold_until  # lazy, as above
+
+    return threshold_hold_until() or 0.0
 
 
 def _epoch(at: object) -> float:

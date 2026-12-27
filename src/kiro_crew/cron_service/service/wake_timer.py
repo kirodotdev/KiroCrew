@@ -238,8 +238,19 @@ async def _on_timer(self: CronService) -> None:
             return
         snapshot = await asyncio.to_thread(self._tick_scan_locked)
         now = seams.time.time()
+        # A cron expression that matched while the bounded boot read held this job
+        # must run once after a no-window result. While the hold stands, and on the
+        # first tick after it lifts, search from the read's start rather than the
+        # immediately previous tick. Exempt jobs that ran meanwhile are protected by
+        # their own last_run_ts.
+        from kiro_crew.usage_limit_pause import initial_read_tick_since
+
+        boot_since = initial_read_tick_since(now)
+        since = self._last_tick_ts
+        if boot_since is not None:
+            since = boot_since if since is None else min(since, boot_since)
         # A cron minute between the previous tick and this one is due late (is_due).
-        since, self._last_tick_ts = self._last_tick_ts, now
+        self._last_tick_ts = now
         due = [
             j
             for j in snapshot

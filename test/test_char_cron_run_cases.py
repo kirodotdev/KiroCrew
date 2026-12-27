@@ -17,9 +17,11 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from _hot_reload_helpers import prime_live
 from test_cron_merge_result_busy_store import _ADMITTED, _service
 
 import kiro_crew.cron as cron_mod
+from kiro_crew import usage_limit_pause
 from kiro_crew.cron import CronService
 from kiro_crew.cron_service import claims as claims_mod
 from kiro_crew.cron_service import fields as fields_mod
@@ -106,6 +108,21 @@ async def test_run_now_on_a_paused_job_runs_it_and_it_stays_paused(tmp_path) -> 
     stored = CronService(base_dir=tmp_path).get_job(job.id)
     assert stored is not None
     assert (stored.enabled, stored.user_paused, stored.last_status) == (False, True, "ok")
+
+
+@pytest.mark.asyncio
+async def test_run_now_ignores_the_initial_usage_read_hold(tmp_path) -> None:
+    runs: list[str] = []
+    service = await _service(tmp_path, runs)
+    try:
+        job = await service.add_job_async("nightly", "m", every_secs=3600)
+        prime_live("agent", usage_pause_enabled=True, usage_pause_percent=85)
+        usage_limit_pause.begin_initial_read()
+        await _manual_run(service, job.id)
+    finally:
+        usage_limit_pause.finish_initial_read()
+        await service.stop()
+    assert runs == [job.id]
 
 
 @pytest.mark.asyncio

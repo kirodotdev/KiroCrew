@@ -238,7 +238,7 @@ def _stopped_in_a_bound_tab(chat, _monkeypatch):
 
 
 def _account_limit(_chat, monkeypatch):
-    monkeypatch.setattr(usage_limit_pause, "hold_in_force", lambda: True)
+    monkeypatch.setattr(usage_limit_pause, "spent_hold_in_force", lambda: True)
 
 
 def _ended_on_a_limit(chat, _monkeypatch):
@@ -261,6 +261,18 @@ def test_a_stop_or_a_spent_limit_keeps_the_output_for_the_next_message(tmp_path,
     assert chat.turns == []
     assert chat.notices() == ["terminal_output_waiting"]
     assert "built" in drain_pending_context(chat.slot)
+
+
+def test_a_threshold_pause_keeps_the_chat_continuation_running(tmp_path, monkeypatch):
+    async def scenario(chat):
+        monkeypatch.setattr(usage_limit_pause, "hold_in_force", lambda: True)
+        monkeypatch.setattr(usage_limit_pause, "spent_hold_in_force", lambda: False)
+        chat.ended("built")
+
+    chat = _run(tmp_path, monkeypatch, scenario)
+    assert len(chat.turns) == 1
+    assert "built" in chat.turns[0][1]
+    assert chat.notices() == []
 
 
 @pytest.mark.parametrize(

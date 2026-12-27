@@ -107,11 +107,32 @@ export interface KiroUsagePayload {
   user_id?: string
 }
 
+/**
+ * The usage pause beside a usage response (`usage_pause` in the envelope): whether it is armed
+ * (`agent.usage_pause_enabled`), the share used it pauses at (`agent.usage_pause_percent`),
+ * and, only while it pauses work, the reset it waits for (epoch seconds) and that window's name.
+ */
+export interface KiroUsagePausePayload {
+  enabled?: boolean
+  percent?: number
+  paused_until?: number
+  window?: string
+}
+
 /** `POST /api/sessions/usage/refresh` — the GET envelope plus the declined-scrape marker. */
 export interface KiroUsageRefreshResponse {
   usage?: KiroUsagePayload
+  usage_pause?: KiroUsagePausePayload
   skipped?: 'scrape_parked'
   retry_after?: number
+}
+
+/** The usage pause, with `pausedUntil` in epoch milliseconds as `resetsAt` is. */
+export interface KiroUsagePause {
+  enabled: boolean
+  percent: number
+  pausedUntil?: number
+  window?: string
 }
 
 /** Money used and granted, in the reading's `currency`; both set or neither. */
@@ -191,6 +212,8 @@ export interface KiroCreditUsage {
   canUpgrade?: boolean
   /** The plan can buy add-on credits. */
   canBuyAddOns?: boolean
+  /** The usage pause; set only beside windows, the readings it can pause on. */
+  usagePause?: KiroUsagePause
   /** The currency of every money amount in the reading; set only when one is sent. */
   currency?: string
   stale: boolean

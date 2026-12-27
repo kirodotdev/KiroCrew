@@ -152,7 +152,9 @@ an edited or shortened prefix refuses acknowledgement. Receipts are not pruned.
   operations delegate to its admitted SQLite handle; V1 keeps its file layout.
 - `history_consolidation_pass.py` (`HistoryConsolidator._consolidate`, bound
   through the `history_consolidation.py` facade) publishes a member span
-  atomically and recovers its receipt. `context.py` and `member_essential_context.py` assemble manual context
+  atomically and recovers its receipt; `history_consolidation_turn.py` owns the
+  dedicated model turn and keeps the pass module's historic stream-collector patch seam.
+  `context.py` and `member_essential_context.py` assemble manual context
   from the captured member, with an optional SQLite learned-rule component.
 - `member_memory_backup.py` and `memory_startup.py` coordinate ordinary backup,
   staged restoration and connection lifetime without a second identity authority.

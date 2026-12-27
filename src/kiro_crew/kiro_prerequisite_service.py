@@ -371,6 +371,17 @@ class KiroPrerequisiteService:
         self._identity_read_gen = 0
         self._identity_read_run_fingerprint = ""
         self._identity_read_run_start = 0
+        # The usage pause stamps each reading with this value. It changes for the
+        # first identified account, another account, or a proven sign-out of the
+        # component that owns usage.
+        self._identity_account_gen = 0
+        # Last fingerprint accepted for account-scoped caches. Failed absent reads do
+        # not replace it; partial reads merge present components. A proven owner sign-out
+        # clears only that slot, while a definitive all-empty sign-out clears all slots.
+        self._identity_account_fingerprint = ""
+        # Component index that supplied the accepted usage reading: store 0,
+        # API key 1, vault 2, or None before an owner is known.
+        self._identity_usage_component: int | None = None
 
     @property
     def cli_too_old(self) -> bool:
@@ -912,6 +923,11 @@ class KiroPrerequisiteService:
         """
 
         return self._interim_identity_gen
+
+    @property
+    def identity_account_generation(self) -> int:
+        """Count of observed sign-in identity changes for account-scoped caches."""
+        return self._identity_account_gen
 
     @property
     def identity_read_generation(self) -> int:

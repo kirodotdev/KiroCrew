@@ -313,6 +313,10 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         # Whether a long call moves to a background job on its own: when a call
         # runs, never what a chat can reach.
         "agent.kas_auto_background",
+        # The usage pause and its share: when scheduled and background work waits for a
+        # usage window's reset, never what a chat can reach.
+        "agent.usage_pause_enabled",
+        "agent.usage_pause_percent",
         "agent.fallback_model",
         "agent.model",
         # How Optimize prompt rewrites a draft. The optimizer runs no tools. One

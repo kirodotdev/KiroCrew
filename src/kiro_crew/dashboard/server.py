@@ -1560,6 +1560,9 @@ async def start_dashboard(
     # workflow service that exists, and a setting saved from here on takes effect.
     _kick_workflow_initialization(state)
     _kick_config_watch(app, state)
+    # The synchronous config prime above makes the enabled rule visible before this
+    # call arms its bounded boot hold. Cron starts only after this entrypoint returns.
+    usage_limit_refresh.start_reads_while_armed(state)
     # Bind the crew-log push to this loop and register it with the session emitter,
     # once the listener is serving: installing it imports and builds the publisher,
     # which the crew log's default-on flag would otherwise put in front of the bind.

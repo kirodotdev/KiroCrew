@@ -1,9 +1,15 @@
 import { useCallback, useSyncExternalStore } from 'react'
 import { useQuery, useQueryClient, type QueryState } from '@tanstack/react-query'
 import { api } from '../api/client'
-import { parseKiroUsagePayload, kiroUsageRefetchInterval, type KiroUsageState } from '../api/kiroUsage'
+import {
+  isUsagePauseState,
+  parseKiroUsagePayload,
+  kiroUsageRefetchInterval,
+  unwrapUsagePauseState,
+  type KiroUsageState,
+} from '../api/kiroUsage'
 import { isKiroHarness, kasInUse, type AcpBackendConfig } from '../api/acpBackend'
-import type { KiroAccountUsage } from '../components/KiroAccountModal'
+import type { KiroAccountNoReading, KiroAccountUsage, KiroAccountUsageWithoutPause } from '../components/KiroAccountModal'
 import { failedWithNoData, failedWithNoReading } from '../api/queryState'
 import { noteKiroAccount } from '../providers/adapters/acp'
 
@@ -113,11 +119,16 @@ export function useKiroAccountReading() {
   // that read has not landed yet a `signin-required` reading is still loading
   // (`null`). `signin-rejected` comes only from the kiro-cli read, so its remedy
   // is known and it keeps its own state.
-  const kiroUsageState: KiroAccountUsage = (kiroUsageSettled === 'none' || kiroUsageSettled === 'signin-required') && kirocrewCfgFailed
+  const settledPause = isUsagePauseState(kiroUsageSettled) ? kiroUsageSettled.usagePause : undefined
+  const settledUsage = unwrapUsagePauseState<KiroAccountUsageWithoutPause>(kiroUsageSettled)
+  const derivedUsageState: KiroAccountUsageWithoutPause = (settledUsage === 'none' || settledUsage === 'signin-required') && kirocrewCfgFailed
     ? 'config-unreadable'
-    : kiroUsageSettled === 'signin-required' && kirocrewCfg === undefined
+    : settledUsage === 'signin-required' && kirocrewCfg === undefined
       ? null
-      : kiroUsageSettled
+      : settledUsage
+  const kiroUsageState: KiroAccountUsage = settledPause && derivedUsageState !== null
+    ? { usagePauseState: true, state: derivedUsageState as KiroAccountNoReading, usagePause: settledPause }
+    : derivedUsageState
   // The states with NOTHING TRUE TO SHOW: a usage read that produced no
   // reading, where nothing here spends the Kiro account (`kiroAccountSpent`).
   // Whether this surface EXISTS is the HARNESS's verdict; the reading only
@@ -146,14 +157,14 @@ export function useKiroAccountReading() {
   // absence of an answer, so hiding it demands a SETTLED verdict: while the
   // config is unread, a dash the user can open beats silently dropping the only
   // surface that reports the failure.
-  const usageSegmentHidden = kiroUsageState === 'none' || kiroUsageState === 'api-key' || kiroUsageState === 'api-key-no-credits'
+  const usageSegmentHidden = derivedUsageState === 'none' || derivedUsageState === 'api-key' || derivedUsageState === 'api-key-no-credits'
     ? !kiroAccountSpent
-    : kiroUsageState === 'failed'
+    : derivedUsageState === 'failed'
       ? kirocrewCfgLoaded && !kiroAccountSpent
       : false
   // Off a Kiro main only a Bot on KAS spends the account, so only there is this
   // reading a read of Crew's own sign-in.
-  const signInRequiredBesideBot = kiroUsageState === 'signin-required' && kirocrewCfgLoaded && !kiroCreditSurface && kiroAccountSpent
+  const signInRequiredBesideBot = derivedUsageState === 'signin-required' && kirocrewCfgLoaded && !kiroCreditSurface && kiroAccountSpent
   // The modal only CLOSES on a settled verdict. A modal opened while the cache
   // was warming would otherwise be left over a pill that has just disappeared,
   // with nothing under it to refresh -- but an unloaded config is a pending
@@ -167,7 +178,7 @@ export function useKiroAccountReading() {
   // segment would show (`pillHidden` is the segment's own derivation) and never
   // for the warming `null` -- the desktop paints a spinner there and takes it
   // back if the cache settles on `none`, which for a section would blink in and out.
-  const kiroAccountEntry = kiroCreditSurface || (kiroUsageState !== null && !pillHidden)
+  const kiroAccountEntry = kiroCreditSurface || (derivedUsageState !== null && !pillHidden)
   return { kiroUsageState, usageSegmentHidden, pillHidden, kiroAccountEntry, signInRequiredBesideBot }
 }
 

@@ -4,8 +4,8 @@ import { Coins, Info, KeyRound, Loader2 } from 'lucide-react'
 import { api, type KasLoginStatus } from '../../api/client'
 import { useOpenKiroSignIn } from '../../pages/developer/useOpenKiroSignIn'
 import { useKiroSignInOffered } from '../../pages/developer/useKiroSignInOffered'
-import { isAccountOnly } from '../../api/kiroUsage'
-import type { KiroAccountUsage } from '../../components/KiroAccountModal'
+import { isAccountOnly, unwrapUsagePauseState } from '../../api/kiroUsage'
+import type { KiroAccountUsage, KiroAccountUsageWithoutPause } from '../../components/KiroAccountModal'
 import { fmtCompact } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { useKiroAccountReading } from '../../hooks/useKiroAccountReading'
@@ -62,7 +62,7 @@ export function kiroSignInSegment(openKiroSignIn: () => void, seg: string, isMob
 }
 
 /** The capsule's credits segment for the current reading, or nothing on a harness with no balance. */
-export function kiroUsageSegment({ kiroUsageState, usageSegmentHidden, setKiroUsageOpen }: {
+export function kiroUsageSegment({ kiroUsageState: wrappedUsageState, usageSegmentHidden, setKiroUsageOpen }: {
   kiroUsageState: KiroAccountUsage
   /**
    * The hook's own "this surface does not exist here" verdict. Passed in rather
@@ -72,6 +72,7 @@ export function kiroUsageSegment({ kiroUsageState, usageSegmentHidden, setKiroUs
   usageSegmentHidden: boolean
   setKiroUsageOpen: (open: boolean) => void
 }, seg: string, isMobile: boolean): ReactNode {
+  const kiroUsageState = unwrapUsagePauseState<KiroAccountUsageWithoutPause>(wrappedUsageState)
   let node: ReactNode = null
   // One predicate gates the whole chain rather than being re-stated per
   // branch: the branches below are states of a segment that EXISTS.

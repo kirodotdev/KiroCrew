@@ -813,10 +813,13 @@ describe('KiroSignInCard', () => {
     localStorage.removeItem('kirocrew:account-email-hidden')
   })
 
-  it('signed in on KAS, a cold-cache reading then a failed poll: the name placeholder settles to the provider title', async () => {
+  it('signed in on KAS, a pause-enabled cold cache then a failed poll: the pending name settles to the provider title', async () => {
     kasLoginStatus.mockResolvedValue(SIGNED_IN)
     const usage = vi.spyOn(api, 'sessionsUsage')
-      .mockResolvedValueOnce({ usage: {} } as Awaited<ReturnType<typeof api.sessionsUsage>>)
+      .mockResolvedValueOnce({
+        usage: {},
+        usage_pause: { enabled: true, percent: 85 },
+      } as Awaited<ReturnType<typeof api.sessionsUsage>>)
       .mockRejectedValueOnce(new Error('usage_read_failed'))
     const { queryClient } = renderWithProviders(<KiroSignInCard />)
     act(() => { queryClient.setQueryData(['kirocrewConfig'], ON_KAS) })

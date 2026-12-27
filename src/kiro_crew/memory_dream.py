@@ -147,6 +147,7 @@ from typing import (
 from kiro_crew import memory_kind_routing as _kind_log
 from kiro_crew import memory_lesson_dedup as _dedup
 from kiro_crew.config.memory_sections import dream_mode_from
+from kiro_crew.history_consolidation import _ConsolidationUsagePauseDeferred
 from kiro_crew.lesson_validation import _relevance_tokens
 from kiro_crew.memory_dream_work_state import is_work_state
 from kiro_crew.memory_item_identity import (
@@ -1403,6 +1404,9 @@ async def run_store(
             if merged is _SPENT:
                 interrupted = "budget"
                 break
+            if merged is _PAUSED:
+                interrupted = "usage_pause"
+                break
             if isinstance(merged, str):
                 keys = [pair.keep.key, pair.other.key]
                 candidates.append(
@@ -1529,6 +1533,11 @@ async def _judge_cluster(
     receipt.model_tokens += cost
     try:
         answer = await asyncio.wait_for(merge(prompt), timeout=left)
+    except _ConsolidationUsagePauseDeferred:
+        receipt.model_calls -= 1
+        receipt.model_tokens -= cost
+        receipt.clusters_deferred += 1
+        return None
     except Exception:
         # A call that failed judged nothing; the rows stay unclaimed for a later run.
         logger.debug("Dreaming cluster call failed", exc_info=True)
@@ -1549,6 +1558,7 @@ async def _judge_cluster(
 
 _TIMED_OUT: Final = object()
 _SPENT: Final = object()
+_PAUSED: Final = object()
 
 
 async def _ask_model(
@@ -1580,6 +1590,10 @@ async def _ask_model(
     except asyncio.TimeoutError:
         receipt.model_failed += 1
         return _TIMED_OUT
+    except _ConsolidationUsagePauseDeferred:
+        receipt.model_calls -= 1
+        receipt.model_tokens -= cost
+        return _PAUSED
     except Exception:
         # A call that failed judged nothing, so the run stops and the watermark
         # stays before this pair; the next run asks about it again.

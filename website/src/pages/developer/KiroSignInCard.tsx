@@ -6,7 +6,7 @@ import { isRelayedPane } from '../../lib/basePath'
 import { LookingGhost } from '../../assets/onboarding/LookingGhost'
 import { api, type KasLoginSources, type KasLoginStatus } from '../../api/client'
 import { isPermissionRefusal } from '../../api/apiError'
-import { isAccountOnly, parseKiroUsagePayload } from '../../api/kiroUsage'
+import { isAccountOnly, isUsagePauseState, parseKiroUsagePayload } from '../../api/kiroUsage'
 import { kasInUse, type AcpBackendConfig } from '../../api/acpBackend'
 import {
   ApiKeyOfferedContext,
@@ -124,7 +124,7 @@ function useKiroCliAccountName(sources: KasLoginSources | undefined): { name: st
   if (sources?.kiro_cli_harness && !(
     sources.kiro_cli.email || sources.kiro_cli.account_type || sources.kiro_cli.portal_host
   )) return { name: '', isEmail: false }
-  if (data && typeof data === 'object' && !isAccountOnly(data)) {
+  if (data && typeof data === 'object' && !isUsagePauseState(data) && !isAccountOnly(data)) {
     if (data.email) return { name: data.email, isEmail: true }
     if (data.account) return { name: data.account, isEmail: false }
   }

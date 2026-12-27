@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+import time
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -587,6 +588,32 @@ async def test_a_refused_idle_pass_sets_no_throttle(tmp_path):
 
     run.assert_awaited_once()
     assert KEY not in c._history_consolidated
+
+
+@pytest.mark.asyncio
+async def test_a_usage_paused_idle_pass_takes_no_lease_and_throttles_the_next_tick(tmp_path):
+    log = _log(tmp_path)
+    await _append(log, 3)
+    c = _consolidator(log)
+    _idle(c)
+
+    with (
+        patch("kiro_crew.usage_limit_pause.threshold_hold_until", return_value=time.time() + 3600),
+        patch.object(
+            c, "_acquire_consolidation_lease", wraps=c._acquire_consolidation_lease
+        ) as acquire,
+        patch.object(
+            log, "snapshot_for_consolidation", wraps=log.snapshot_for_consolidation
+        ) as snapshot,
+    ):
+        c.check_idle_sessions()
+        await _settle(c)
+        c.check_idle_sessions()
+        await _settle(c)
+
+    acquire.assert_not_called()
+    snapshot.assert_not_called()
+    assert KEY in c._history_consolidated
 
 
 # the chunks

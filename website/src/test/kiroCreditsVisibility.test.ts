@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { KiroAccountUsage } from '../components/KiroAccountModal'
+import type { KiroAccountNoReading, KiroAccountUsage } from '../components/KiroAccountModal'
 import { creditsVisible } from '../pages/developer/kiroCreditsVisibility'
 
 const reading: KiroAccountUsage = { used: 10, limit: 100, overage: 0, bonusCredits: [], stale: false, email: 'a@example.com' }
@@ -34,5 +34,16 @@ describe('creditsVisible', () => {
     // The Credits entry off hides it in every case; a build without the sign-in shows it in every case.
     expect(creditsVisible({ ...base, showCredits: false, crewStored: true, crewSignedIn: true, kiroCliHarness: true })).toBe(false)
     expect(creditsVisible({ ...base, signInOffered: false, crewStored: false, crewSignedIn: false })).toBe(true)
+  })
+
+  // An enabled usage pause can wrap a state with no reading. The card reads the
+  // state inside the pause, so each wrapped state gives the bare state's result.
+  it.each(table.filter(([, usage]) => usage !== null && usage !== reading))('%s inside an enabled pause', (_label, usage, nothingStored, signedIn, lapsed, kiroCli) => {
+    const wrapped: KiroAccountUsage = { usagePauseState: true, state: usage as KiroAccountNoReading, usagePause: { enabled: true, percent: 85 } }
+    const base = { showCredits: true, signInOffered: true, kiroCliHarness: false, usage: wrapped }
+    expect(creditsVisible({ ...base, crewStored: false, crewSignedIn: false })).toBe(nothingStored)
+    expect(creditsVisible({ ...base, crewStored: true, crewSignedIn: true })).toBe(signedIn)
+    expect(creditsVisible({ ...base, crewStored: true, crewSignedIn: false })).toBe(lapsed)
+    expect(creditsVisible({ ...base, crewStored: false, crewSignedIn: false, kiroCliHarness: true })).toBe(kiroCli)
   })
 })

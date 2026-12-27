@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 from unittest.mock import patch
 
 import pytest
@@ -1176,6 +1177,39 @@ class TestSkillDetectionFullWindow:
                     "an unchanged session must NOT be re-judged on the next "
                     "consolidation (length guard)"
                 )
+
+    @pytest.mark.asyncio
+    async def test_usage_pause_leaves_skill_detection_unmarked(self, tmp_path):
+        import asyncio as _asyncio
+        from unittest.mock import patch
+
+        from kiro_crew.memory import MemoryStore
+        from kiro_crew.skills import SkillsLoader
+
+        conv_log = ConversationLog(base_dir=tmp_path / "sessions")
+        conv_log.init()
+        mem = MemoryStore(workspace=tmp_path / "memory")
+        mem.init()
+        skills = SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False)
+        c = HistoryConsolidator(
+            log=conv_log,
+            memory=mem,
+            skills_loader=skills,
+            auto_skills_enabled=True,
+            approval_required=True,
+            auto_min_tool_calls=2,
+        )
+        c._sessions = object()
+        c._event_loop = _asyncio.get_running_loop()
+        key = "dashboard:chat-usage-paused-skill"
+        for i in range(4):
+            conv_log.append(key, "assistant", f"step {i}", tools=["execute_bash"])
+
+        with patch("kiro_crew.usage_pause_rule.paused_until", return_value=time.time() + 3600):
+            await c._run_skill_detection(key)
+
+        assert key not in c._last_skillgen_marker
+        assert skills.list_pending_skills() == []
 
     @pytest.mark.asyncio
     async def test_claim_lock_stall_reopens_detection_on_the_next_pass(self, tmp_path):

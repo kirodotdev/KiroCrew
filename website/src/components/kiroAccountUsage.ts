@@ -5,7 +5,12 @@
  * avatar and the sign-in card do not load the modal with the dashboard.
  */
 import type { KiroCreditUsage } from '../api/client'
-import { isAccountOnly, type KiroAccountOnly } from '../api/kiroUsage'
+import {
+  isAccountOnly,
+  unwrapUsagePauseState,
+  type KiroAccountOnly,
+  type KiroUsagePauseState,
+} from '../api/kiroUsage'
 
 /**
  * What the modal can be handed: a reading, `null` while the gateway's usage
@@ -21,12 +26,14 @@ import { isAccountOnly, type KiroAccountOnly } from '../api/kiroUsage'
  * balance to show), or `'config-unreadable'` when the gateway holds no reading
  * or asks for a sign-in AND the config read that decides whether this is a Kiro
  * harness at all failed -- so nothing can be shown as a fact, not even which
- * sign-in to restore, and the read is retried from here. `null` is the ONLY
- * value that means "still loading" —
- * the others have nothing more to wait for, so spinning on them would repeat
- * the defect this distinction exists to remove.
+ * sign-in to restore, and the read is retried from here. A settled no-reading
+ * state can sit inside `KiroUsagePauseState` when the same response reports an
+ * enabled pause, so the account view keeps its Turn off action. `null` remains
+ * the one "still loading" value. The other states have nothing more to wait
+ * for, so spinning on them would repeat the defect this distinction exists to
+ * remove.
  */
-export type KiroAccountUsage =
+export type KiroAccountUsageWithoutPause =
   | KiroCreditUsage
   | KiroAccountOnly
   | null
@@ -39,13 +46,26 @@ export type KiroAccountUsage =
   | 'no-limit'
   | 'config-unreadable'
 
+export type KiroAccountNoReading = Exclude<KiroAccountUsageWithoutPause, KiroCreditUsage | null>
+
+export type KiroAccountUsage =
+  | KiroAccountUsageWithoutPause
+  | KiroUsagePauseState<KiroAccountNoReading>
+
+/** The account state with any usage pause wrapper taken off. */
+export const withoutUsagePause = (usage: KiroAccountUsage): KiroAccountUsageWithoutPause =>
+  unwrapUsagePauseState<KiroAccountUsageWithoutPause>(usage)
+
 /** True only for an actual reading, so the sentinels cannot reach a field access. */
-export const isUsageReading = (usage: KiroAccountUsage): usage is KiroCreditUsage =>
-  typeof usage === 'object' && usage !== null && !isAccountOnly(usage)
+export const isUsageReading = (usage: KiroAccountUsage): usage is KiroCreditUsage => {
+  const state = withoutUsagePause(usage)
+  return typeof state === 'object' && state !== null && !isAccountOnly(state)
+}
 
 /** The name a reading carries (its email, else its account), or `''` with no reading. */
 export function accountIdentityName(usage: KiroAccountUsage): string {
-  const reading = isUsageReading(usage) ? usage : undefined
+  const state = withoutUsagePause(usage)
+  const reading = isUsageReading(state) ? state : undefined
   return reading?.email || reading?.account || ''
 }
 

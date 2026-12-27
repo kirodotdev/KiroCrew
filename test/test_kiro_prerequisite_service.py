@@ -169,6 +169,7 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
     "identity_changed_since_probe": ("function", True, "(self) -> 'bool'"),
     "identity_changed_since_sessions": ("function", True, "(self) -> 'tuple[bool, str]'"),
     "identity_component_dropped": ("function", False, "(self, live: 'str') -> 'bool'"),
+    "identity_account_generation": ("property", False, "(self) -> 'int'"),
     "identity_observation_generation": ("property", False, "(self) -> 'int'"),
     "identity_read_generation": ("property", False, "(self) -> 'int'"),
     "identity_read_other_than": (

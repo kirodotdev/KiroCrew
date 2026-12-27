@@ -486,6 +486,19 @@
     }
   },
   "components": {
+    "usagePause": {
+      "label": "Pause agent work at",
+      "unit": "% used",
+      "enable_now": "Enable now",
+      "save": "Save",
+      "turn_off": "Turn off",
+      "paused": "{{name}} reached {{percent}}. Agent work is paused until {{time}}.",
+      "paused_no_name": "Agent work is paused until {{time}}.",
+      "hint": "Scheduled agent jobs and background work wait until the window resets. Chats keep running.",
+      "invalid": "Enter a whole number from {{min}} to {{max}}.",
+      "save_failed": "Couldn't save the usage pause. Try again.",
+      "read_failed": "Couldn't read your usage now. The pause is on. Press Refresh to read it again."
+    },
     "offlineReading": {
       "answer_when_back": "Answer when back online",
       "offline_showing_loaded": "Offline – showing what's loaded",

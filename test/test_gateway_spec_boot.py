@@ -417,8 +417,18 @@ def test_the_dashboard_waits_before_the_first_writer_and_the_first_child():
         "_warm_materialized_agents",
         "_settle_apps",
         "_reserve_dashboard_port",
+        "start_reads_while_armed",
     ):
         assert min(lines[step]) > waits[0], f"{step} runs before the specs are settled"
+
+
+def test_both_entrypoints_prime_live_config_before_the_usage_reader() -> None:
+    for entrypoint in (server.start_dashboard, server.start_api_server):
+        tree = ast.parse(textwrap.dedent(inspect.getsource(entrypoint)))
+        lines = _lines(tree)
+        assert len(lines["_kick_config_watch"]) == 1
+        assert len(lines["start_reads_while_armed"]) == 1
+        assert lines["_kick_config_watch"][0] < lines["start_reads_while_armed"][0]
 
 
 def test_the_agent_snapshot_is_awaited_before_the_app_pass_writes_specs():

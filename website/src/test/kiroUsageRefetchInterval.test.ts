@@ -1,3 +1,4 @@
+import type { QueryState } from '@tanstack/react-query'
 import { describe, it, expect } from 'vitest'
 import {
   KIRO_USAGE_STEADY_POLL_MS,
@@ -6,7 +7,9 @@ import {
   kiroUsageRefetchInterval,
   parseKiroUsagePayload,
   type KiroCreditUsage,
+  type KiroUsageState,
 } from '../api/kiroUsage'
+import { settledKiroUsage } from '../hooks/useKiroAccountReading'
 
 /**
  * How fast the credit pill re-polls `/api/sessions/usage`.
@@ -97,6 +100,20 @@ describe('parseKiroUsagePayload warming vs settled', () => {
   it('maps an empty envelope to the warming null', () => {
     expect(parseKiroUsagePayload({ usage: {} })).toBeNull()
     expect(parseKiroUsagePayload(undefined)).toBeNull()
+  })
+
+  it('keeps a pause-enabled cold cache bare, fast-polled and failure-aware', () => {
+    const parsed = parseKiroUsagePayload({
+      usage: {},
+      usage_pause: { enabled: true, percent: 85 },
+    })
+    expect(parsed).toBeNull()
+    expect(kiroUsageRefetchInterval(parsed, false, 1, 0)).toBe(KIRO_USAGE_WARMING_POLL_MS)
+    expect(settledKiroUsage({
+      data: parsed,
+      dataUpdatedAt: 100,
+      errorUpdatedAt: 200,
+    } as QueryState<KiroUsageState>)).toBe('failed')
   })
 
   it('keeps a bonus grant above a million and drops the int32 placeholder', () => {

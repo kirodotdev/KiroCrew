@@ -7,7 +7,7 @@
  * One parser means the reading the modal shows after a click can never be
  * normalized differently from the reading the pill polls thirty seconds later.
  */
-import type { KiroAddOnPack, KiroExtraCredits } from './kiroUsageTypes'
+import type { KiroAddOnPack, KiroExtraCredits, KiroUsagePause, KiroUsagePausePayload } from './kiroUsageTypes'
 import type { KiroAddOnCredits, KiroAmounts, KiroAmountsPayload, KiroCreditPool, KiroCreditUsage, KiroUsagePayload, KiroUsageWindow } from './client'
 
 const MAX_KIRO_BONUS_GRANT_NAME_CHARS = 100
@@ -40,6 +40,28 @@ function parseUsageWindows(raw: unknown): KiroUsageWindow[] {
     const window = parseUsageWindow(entry)
     return window ? [window] : []
   })
+}
+
+/** The usage pause the gateway sent, validated; `undefined` from a gateway that sends none. */
+function parseUsagePause(raw: unknown): KiroUsagePause | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const { enabled, percent, paused_until: until, window } = raw as KiroUsagePausePayload
+  if (typeof enabled !== 'boolean' || !isUsagePausePercent(percent)) return undefined
+  if (typeof until !== 'number' || !Number.isFinite(until) || until <= 0) return { enabled, percent }
+  const name = typeof window === 'string' && window && [...window].length <= MAX_KIRO_WINDOW_NAME_CHARS
+    ? window
+    : undefined
+  return { enabled, percent, pausedUntil: until * 1000, ...(name ? { window: name } : {}) }
+}
+
+/** The shares the gateway's `agent.usage_pause_percent` accepts: a whole number, 1 to 100. */
+export const USAGE_PAUSE_MIN_PERCENT = 1
+export const USAGE_PAUSE_MAX_PERCENT = 100
+
+export function isUsagePausePercent(value: unknown): value is number {
+  return Number.isInteger(value)
+    && (value as number) >= USAGE_PAUSE_MIN_PERCENT
+    && (value as number) <= USAGE_PAUSE_MAX_PERCENT
 }
 
 /** Money used and granted, when both are sent and sane; `{}` otherwise, so the view shows credits. */
@@ -121,10 +143,9 @@ function parseCreditPool(raw: unknown): KiroCreditPool | undefined {
 /**
  * What the envelope resolves to: a reading, or one of the terminal sentinels the
  * pill and modal branch on, or `null` while the gateway's cache is still warming.
- * `null` is the ONLY value that means "still loading".
+ * `null` is the only value that means "still loading".
  */
-export type KiroUsageState =
-  | KiroCreditUsage
+export type KiroUsageNoReadingState =
   | KiroAccountOnly
   | 'none'
   | 'signin-required'
@@ -133,6 +154,30 @@ export type KiroUsageState =
   | 'api-key-no-credits'
   | 'no-limit'
   | null
+
+export type KiroUsageSettledNoReadingState = Exclude<KiroUsageNoReadingState, null>
+
+/** An enabled usage pause beside a settled state with no current usage reading. */
+export interface KiroUsagePauseState<TState = KiroUsageSettledNoReadingState> {
+  usagePauseState: true
+  state: TState
+  usagePause: KiroUsagePause
+}
+
+export type KiroUsageState =
+  | KiroCreditUsage
+  | KiroUsageNoReadingState
+  | KiroUsagePauseState
+
+export function isUsagePauseState(value: unknown): value is KiroUsagePauseState<unknown> {
+  return typeof value === 'object'
+    && value !== null
+    && (value as { usagePauseState?: unknown }).usagePauseState === true
+}
+
+export function unwrapUsagePauseState<TState>(value: TState | KiroUsagePauseState<TState>): TState {
+  return isUsagePauseState(value) ? value.state as TState : value as TState
+}
 
 /**
  * A sign-in with no balance (`reason: account_unproven`): the whoami names
@@ -154,9 +199,12 @@ export const isAccountOnly = (state: unknown): state is KiroAccountOnly =>
  * reading carries no monthly credit fields; a payload without them parses as the
  * monthly reading it always was.
  */
-export function parseKiroUsagePayload(d: { usage?: KiroUsagePayload } | undefined): KiroUsageState {
+export function parseKiroUsagePayload(
+  d: { usage?: KiroUsagePayload; usage_pause?: KiroUsagePausePayload } | undefined,
+): KiroUsageState {
   const u: KiroUsagePayload = d?.usage || {}
   const windows = parseUsageWindows(u.windows)
+  const usagePause = parseUsagePause(d?.usage_pause)
   const currency = parseCurrency(u.currency)
   const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined)
   const identity = {
@@ -173,6 +221,7 @@ export function parseKiroUsagePayload(d: { usage?: KiroUsagePayload } | undefine
     ...(currency ? { currency } : {}),
     ...(u.can_upgrade === true ? { canUpgrade: true } : {}),
     ...(u.can_buy_add_ons === true ? { canBuyAddOns: true } : {}),
+    ...(windows.length > 0 && usagePause ? { usagePause } : {}),
   }
   const addOnCredits = parseAddOnCredits(u.add_on_credits)
   const creditPool = parseCreditPool(u.credit_pool)
@@ -249,7 +298,10 @@ export function parseKiroUsagePayload(d: { usage?: KiroUsagePayload } | undefine
       ...identity,
     }
   }
-  return parseNoReading(u)
+  const noReading = parseNoReading(u)
+  return usagePause?.enabled && noReading !== null
+    ? { usagePauseState: true, state: noReading, usagePause }
+    : noReading
 }
 
 /** The bonus grants of a reading, validated; empty when the gateway sent none. */
@@ -288,7 +340,7 @@ function parseBonusCredits(raw: KiroUsagePayload['bonus_credits']): KiroCreditUs
 }
 
 /** The terminal sentinel, or `null`, for an envelope that carries no reading. */
-function parseNoReading(u: KiroUsagePayload): KiroUsageState {
+function parseNoReading(u: KiroUsagePayload): KiroUsageNoReadingState {
   // No reading (kiro-cli absent, or neither the API nor the /usage scrape
   // produced a plan) -> 'none': on a Kiro harness or beside a Bot on KAS a dash
   // whose modal carries the Refresh that can fill it, so the segment stays on

@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import { failedWithNoData, failedWithNoReading } from '../../api/queryState'
-import { isAccountOnly, parseKiroUsagePayload } from '../../api/kiroUsage'
+import { isAccountOnly, isUsagePauseState, parseKiroUsagePayload } from '../../api/kiroUsage'
 import { KIRO_ACCOUNT_EMAIL_HIDDEN_KEY } from '../../components/KiroAccountModal'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
 import { configuredAcpBackend, type AcpBackendConfig } from '../../api/acpBackend'
@@ -46,7 +46,7 @@ export function useSignedInAccount(): { name: string; hidden: boolean; isEmail: 
   if (cfg === undefined) return { ...none, pending: !failedWithNoData(cfgQuery) }
   if (configuredAcpBackend(cfg) !== KIRO_SIGN_IN_BACKEND) return none
   if (data == null) return usageFailed ? none : { ...none, pending: true }
-  if (typeof data !== 'object' || isAccountOnly(data)) return none
+  if (typeof data !== 'object' || isUsagePauseState(data) || isAccountOnly(data)) return none
   if (data.email) return { name: data.email, hidden: emailHidden, isEmail: true, pending: false }
   return { ...none, name: data.account || '' }
 }
