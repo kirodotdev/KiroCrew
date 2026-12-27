@@ -22,7 +22,7 @@ import kiro_crew.apps.builtins as builtins_pkg
 #: Per-app directories that still ship, keyed by the directory that holds them.
 SHIPPED_APP_DIRS: dict[str, frozenset[str]] = {
     "src/kiro_crew/apps/builtins": frozenset({"workflows"}),
-    "website/src/apps": frozenset({"crew-companion", "mochi", "workflows"}),
+    "website/src/apps": frozenset({"mochi", "workflows"}),
     "website/public/app-assets": frozenset(
         {
             "app-store",

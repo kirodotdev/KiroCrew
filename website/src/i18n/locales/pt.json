@@ -511,6 +511,12 @@
       "app_off": "Este app está desligado, então não pode mostrar o navegador. Ligue-o em Apps para ver a página de novo.",
       "actions": "O que o Bot fez"
     },
+    "chatDelete": {
+      "asked_by": "O app {{app}} pede para excluir este chat e todo o histórico dele. Isso não pode ser desfeito.",
+      "confirm": "Excluir chat",
+      "running": "Este chat ainda está respondendo. Ao excluí-lo, a resposta é interrompida.",
+      "title": "Excluir “{{title}}”?"
+    },
     "browserSites": {
       "add_title": "Permitir um site novo?",
       "add_asked_by": "{{app}} pede para adicionar o site abaixo às páginas em que o próprio agente pode navegar.",
@@ -538,73 +544,6 @@
       "refused_page_lead": "O {{productName}} rejeitou esta página ao iniciar, porque ela está configurada incorretamente nesta cópia. Tentar novamente não a trará de volta — quem montou esta cópia precisa corrigir isso.",
       "refused_page_title": "Não foi possível carregar {{route}}",
       "retry": "Tentar novamente"
-    },
-    "crewCompanion": {
-      "accessory": {
-        "coffee": "Café",
-        "noprop": "Sem adereço",
-        "partyhat": "Chapéu de festa",
-        "popper": "Confete",
-        "shades": "Óculos escuros",
-        "sleepmask": "Máscara de dormir"
-      },
-      "break": {
-        "breathe": {
-          "1": "Que tal algumas respirações lentas?",
-          "2": "Um minuto de respiração pode ajudar.",
-          "3": "Quer respirar comigo por um momento?",
-          "4": "Vamos respirar fundo algumas vezes juntos.",
-          "5": "Uma pausa curta para respirar, se você quiser."
-        },
-        "distance": {
-          "1": "Olhe para algo distante por um momento.",
-          "2": "Dê aos seus olhos uma vista mais longa.",
-          "3": "Descanse os olhos no horizonte por vinte segundos.",
-          "4": "Dê uma olhada pela janela por um instante.",
-          "5": "Deixe os olhos focarem em algo distante."
-        },
-        "stretch": {
-          "1": "Que tal um alongamento?",
-          "2": "Gire os ombros para trás por um segundo.",
-          "3": "Levante e sacuda o corpo.",
-          "4": "Suas costas pediriam um alongamento.",
-          "5": "Um alongamento rápido, e já volta ao trabalho."
-        },
-        "water": {
-          "1": "Que tal uma pausa para beber água?",
-          "2": "Hora de um gole de água.",
-          "3": "Seu copo pediria uma recarga.",
-          "4": "Um pouco de água cairia bem.",
-          "5": "Momento de hidratação — que tal beber algo?"
-        }
-      },
-      "breathe": {
-        "start": "Respire comigo"
-      },
-      "gallery": {
-        "noArt": "Esse companheiro não tinha arte utilizável",
-        "saveFailed": "Falha ao salvar"
-      },
-      "menu": {
-        "change_avatar": "Trocar avatar",
-        "quit": "Desligar companheiro"
-      },
-      "notif": {
-        "finishedTask": "Tarefa concluída",
-        "jobs_finished": "{{count}} tarefas concluídas",
-        "open_session": "Abrir sessão",
-        "stoppedNamed": "Interrompida: {{name}}",
-        "taskStopped": "Tarefa interrompida"
-      },
-      "panel": {
-        "breathe": {
-          "title": "Que tal uma pausa para respirar?"
-        },
-        "close": "Fechar"
-      },
-      "state": {
-        "approval_pending": "Aprovação pendente"
-      }
     },
     "mochi": {
       "approval": {
