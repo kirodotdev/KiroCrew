@@ -41,7 +41,6 @@ from kiro_crew.computer_use import point_click
 from kiro_crew.computer_use import service as cu_service
 from kiro_crew.computer_use import tools as cu_tools
 from kiro_crew.computer_use.backend import UnsupportedBackend
-from kiro_crew.computer_use.driver_runtime.backend import CuaBackend
 from kiro_crew.computer_use.linux_driver import LinuxBackend
 from kiro_crew.computer_use.macos_driver import MacOSBackend
 from kiro_crew.computer_use.point_click import PointHit
@@ -670,7 +669,7 @@ class TestEveryOtherClickKeepsItsPath:
 class TestOnlyTheWindowsDriverNamesRoles:
     @pytest.mark.parametrize(
         "backend",
-        [MacOSBackend, CuaBackend, LinuxBackend, UnsupportedBackend, FakeComputerUseBackend],
+        [MacOSBackend, LinuxBackend, UnsupportedBackend, FakeComputerUseBackend],
     )
     def test_every_other_backend_has_no_roles(self, backend: type) -> None:
         assert backend.point_click_roles == frozenset()

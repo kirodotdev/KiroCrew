@@ -576,40 +576,22 @@ def describe_activation_registrations(
     endpoint_url: str = "",
     timeout: int = 60,
 ) -> Optional[dict[str, Any]]:
-    """One SSM hybrid activation, or ``None`` when it is gone.
+    """One SSM hybrid activation, or ``None`` when it is gone (``ssm_hybrid``).
 
-    Lives here rather than in a second SSM module because the only reason this
-    lane touches activations is to launch and reap MicroVMs. ``RegistrationsCount``
-    is what tells a leaked activation from a used one, which is the question an
-    account-wide orphan sweep asks; this lane does not run one yet.
+    ``RegistrationsCount`` is what tells a leaked activation from a used one, which is the
+    question an account-wide orphan sweep asks; this lane does not run one yet.
     """
-    data = checked_json(
-        [
-            "ssm",
-            "describe-activations",
-            # ``FilterKey`` / ``FilterValues``, which are this filter's own member
-            # names. ``key`` / ``value`` is refused client-side:
-            #   Unknown parameter in Filters[0]: "key", must be one of:
-            #   FilterKey, FilterValues
-            # Note these differ from DescribeInstanceInformation's filter, whose
-            # members really are ``Key`` and ``Values`` -- two SSM calls in this
-            # one lane, two different spellings, and the lane had them swapped.
-            # Measured against real SSM.
-            "--filters",
-            f"FilterKey=ActivationIds,FilterValues={activation_id}",
-            *(["--endpoint-url", endpoint_url] if endpoint_url else []),
-        ],
-        profile,
-        region,
-        action="ssm:DescribeActivations",
+    from kiro_crew.cloud import ssm_hybrid
+
+    return ssm_hybrid.describe_activation(
+        activation_id,
+        profile=profile,
+        region=region,
+        endpoint_url=endpoint_url,
         timeout=timeout,
+        # This module's binding, read now, so a test that patches it reaches the call.
+        call=checked_json,
     )
-    if not isinstance(data, dict):
-        return None
-    entries = data.get("ActivationList") or []
-    if not entries or not isinstance(entries[0], dict):
-        return None
-    return entries[0]
 
 
 # ── Image build ──────────────────────────────────────────────────────────────

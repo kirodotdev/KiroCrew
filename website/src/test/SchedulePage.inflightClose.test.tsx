@@ -5,6 +5,7 @@ import { renderWithProviders } from './helpers'
 import SchedulePage from '../pages/SchedulePage'
 import { NavigationLeaveGuardProvider, useMayLeaveForNavigation, useNavigationStakeNow } from '../components/NavigationLeaveGuard'
 import { ApiError } from '../api/apiError'
+import { ERROR_HANDOFF_KEY, attachReport, buildErrorReport } from '../utils/errorReport'
 import type { CronJob } from '../types'
 
 // The Schedule page's job dialog while a save is in flight (#10307). A POST
@@ -181,5 +182,35 @@ describe('SchedulePage job dialog while a save is in flight', () => {
     const notice = await screen.findByTestId('schedule-late-save-error')
     expect(notice).toHaveTextContent('“Nightly digest” wasn\'t saved.')
     expect(notice).toHaveTextContent('Bad schedule')
+  })
+
+  it.each(['create', 'edit'])('hands the agent the failed request when a late %s refusal is shown localized', async kind => {
+    const { api } = await import('../api/client')
+    sessionStorage.clear()
+    const call = kind === 'create' ? vi.mocked(api).createCron : vi.mocked(api).updateCron
+    let fail!: (e: unknown) => void
+    call.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+    renderWithProviders(<SchedulePage />)
+    let dialog: HTMLElement
+    if (kind === 'create') dialog = await startCreate('Morning digest')
+    else {
+      fireEvent.click(await screen.findByText('Nightly report'))
+      dialog = await screen.findByRole('dialog', { name: 'Nightly report' })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    }
+    fireEvent.click(await within(dialog).findByText('Close', { selector: 'button' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+    const message = 'name: exceeds max length 500'
+    const detail = JSON.stringify({ error: message, code: 'invalid_name' })
+    const report = buildErrorReport({ source: 'api', message, status: 400, code: 'invalid_name', endpoint: '/api/crons', detail })
+    await act(async () => { fail(attachReport(new ApiError(400, message, detail), report)) })
+
+    const notice = await screen.findByTestId('schedule-late-save-error')
+    expect(notice).toHaveTextContent('The value for “Name” is too long or isn\'t valid.')
+    expect(within(notice).getByText(message)).toHaveClass('text-muted')
+    fireEvent.click(within(notice).getByText('Ask the agent'))
+    const staged = sessionStorage.getItem(ERROR_HANDOFF_KEY) ?? ''
+    for (const part of ['/api/crons -> HTTP 400', 'Code: invalid_name', message]) expect(staged).toContain(part)
   })
 })

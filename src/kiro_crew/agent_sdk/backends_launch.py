@@ -158,11 +158,20 @@ class SelfServedLaunch:
     A row whose ``install_command`` is ``npm i -g`` needs no entry for npm's own
     folder: :attr:`installs_with_npm_global` covers every such row.
 
+    ``linux_install_tool`` is a command-line tool ``install_command`` needs and a stock
+    Linux image can lack. The install probe looks for it, so the card names it before
+    the command that would fail without it.
+
     ``npm_bin_entries`` are the files, relative to ``node_modules``, that the harness's
     npm package names as its bin (or that its bin starts), preferred first. On Windows
     a ``.cmd`` shim npm wrote for one of them is started as that file instead
     (``acp.launch.self_served_command``), so the shim's ``cmd.exe`` does not run between
     Crew and the harness.
+
+    ``ships_native`` says the harness's own release is a native executable that runs
+    without Node, so ``kirocrew doctor`` need not ask for one. Left ``False`` for a
+    harness that runs on Node, or one never measured: a launcher's file format cannot
+    tell, as a version manager's native shim (Volta's, mise's) can start a Node script.
 
     Frozen because the table is module state every spawn reads: a mutation from one
     session would follow every session after it.
@@ -176,7 +185,9 @@ class SelfServedLaunch:
     protocol_version: int
     missing_hint: str
     install_dirs: tuple[str, ...] = ()
+    linux_install_tool: str = ""
     npm_bin_entries: tuple[str, ...] = ()
+    ships_native: bool = False
 
     @property
     def spawn_label(self) -> str:
@@ -291,6 +302,7 @@ ACP_BACKEND_LAUNCH: Mapping[str, SelfServedLaunch] = {
         install_dirs=("{home}/.opencode/bin",),
         # 1.16 on ships the native binary as its bin; earlier 1.x a Node script.
         npm_bin_entries=("opencode-ai/bin/opencode.exe", "opencode-ai/bin/opencode"),
+        ships_native=True,
     ),
     ACP_BACKEND_GOOSE: SelfServedLaunch(
         label="goose",
@@ -305,6 +317,9 @@ ACP_BACKEND_LAUNCH: Mapping[str, SelfServedLaunch] = {
         ),
         protocol_version=1,
         missing_hint="No adapter package is needed: this harness serves ACP itself.",
+        # The script downloads a .tar.bz2 on Linux and stops when it cannot unpack it.
+        linux_install_tool="bzip2",
+        ships_native=True,
     ),
     ACP_BACKEND_DEEPSEEK: SelfServedLaunch(
         label="DeepSeek Harness",

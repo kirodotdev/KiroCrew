@@ -956,6 +956,12 @@ describe('panelBridge history', () => {
     route('/api/sessions/', { ok: false, status: 500 }, 'DELETE')
     const again = await loadBridge()
     await expect(again.deleteHistory()).rejects.toThrow(/deleteHistory failed: 500/)
+
+    // A chat whose files are in use is refused; one that never was is a finished delete.
+    route('/api/sessions/', { ok: false, status: 409 }, 'DELETE')
+    await expect((await loadBridge()).deleteHistory()).rejects.toThrow(/deleteHistory failed: 409/)
+    route('/api/sessions/', { body: { ok: false } }, 'DELETE')
+    await expect((await loadBridge()).deleteHistory()).resolves.toBeUndefined()
   })
 })
 
@@ -1362,6 +1368,16 @@ describe('panelBridge edit-and-resend and file URLs', () => {
     expect(bodyOf(calls('/edit-resend', 'POST')[0])).toEqual({
       ts: '1712345678',
       content: 'fixed text',
+    })
+  })
+
+  it('adds the row id when the edited message has one', async () => {
+    const bridge = await loadBridge()
+    expect(await bridge.editResend('fixed text', '1712345678', 'mid-1')).toEqual({ ok: true })
+    expect(bodyOf(calls('/edit-resend', 'POST')[0])).toEqual({
+      ts: '1712345678',
+      content: 'fixed text',
+      at_message_id: 'mid-1',
     })
   })
 

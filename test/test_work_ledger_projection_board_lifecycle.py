@@ -840,9 +840,11 @@ def test_a_rebuild_refuses_while_a_units_header_cannot_be_read():
         },
         src="gateway",
     )
-    # A unit whose header is unreadable: an empty directory beside the real one.
+    # A unit whose header is unreadable: a segment holding no header, beside the real
+    # one. A folder with no segment at all holds no record and does not refuse.
     root = store.crew_log_dir(lg.KIND_SESSION, "u-conductor").parent
     (root / "u-torn").mkdir()
+    (root / "u-torn" / "log.jsonl").write_text("not a header\n")
     with pytest.raises(wl.WorkLedgerError) as caught:
         wl.rebuild_from_projection(CONDUCTOR)
     assert caught.value.code == "crew_log_incomplete"

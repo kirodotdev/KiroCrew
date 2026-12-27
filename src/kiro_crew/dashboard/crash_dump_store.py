@@ -48,6 +48,7 @@ import time
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from kiro_crew import install_liveness, platform_compat
 from kiro_crew.atomic_write import atomic_write
@@ -924,7 +925,7 @@ async def unmark_clean_exit() -> None:
 MARKER_STEP_BOUND_SECS = 1.0
 
 
-async def _off_loop_bounded(step: Callable[..., None], *args: int) -> None:
+async def _off_loop_bounded(step: Callable[..., object], *args: Any) -> None:
     with contextlib.suppress(asyncio.TimeoutError):
         await asyncio.wait_for(asyncio.to_thread(step, *args), timeout=MARKER_STEP_BOUND_SECS)
 
@@ -1118,7 +1119,8 @@ def _split_stack_content(stack_lines: list[str]) -> tuple[list[str], list[list[s
 
     *stack_lines* is the dump content AFTER the file header, empty lines
     removed.  The preamble is anything before the first thread header
-    (faulthandler's ``Timeout (0:00:25)!`` marker).  Each block starts with a
+    (faulthandler's ``Timeout (0:00:25)!`` marker) and every ``# `` note, so no
+    note is lost with the block it follows.  Each block starts with a
     ``Thread 0x...`` / ``Current thread 0x...`` header line and carries that
     thread's frames.
     """
@@ -1129,7 +1131,7 @@ def _split_stack_content(stack_lines: list[str]) -> tuple[list[str], list[list[s
         if _is_thread_header(ln.strip()):
             current = [ln]
             blocks.append(current)
-        elif current is None:
+        elif current is None or ln.startswith("# "):  # the watchdog's CPU note follows its block
             preamble.append(ln)
         else:
             current.append(ln)

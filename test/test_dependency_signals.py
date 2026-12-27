@@ -79,12 +79,18 @@ class TestSignal:
             dependency_scope="github:api",
             source="github",
             retry_at=NOW + 30,
-            detail="x" * 600,
+            detail="word " * 120,
         )
         back = DependencySignal.from_dict(sig.to_dict())
         assert back == sig
         assert len(sig.detail) == 500
         assert DependencySignal.from_dict({"kind": "nope"}) is None
+
+    def test_a_detail_that_is_one_run_with_no_space_keeps_only_the_mark(self) -> None:
+        sig = DependencySignal(
+            kind=KIND_RATE_LIMITED, dependency_scope="github:api", source="github", detail="x" * 600
+        )
+        assert sig.detail == "\u2026"
 
 
 # ── GitHub adapter ────────────────────────────────────────────────────────────

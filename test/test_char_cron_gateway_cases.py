@@ -90,6 +90,8 @@ async def test_a_slack_delivery_goes_through_the_gateways_own_client_and_names_n
     """
     stored = {f.name for f in dataclasses.fields(CronJob)}
     assert {"channel", "thread_ts"} <= stored
+    # The Kiro account whose usage limit held the job, as a digest: no delivery reads it.
+    stored -= {"usage_hold_account"}
     assert not {n for n in stored if any(k in n for k in ("account", "team", "workspace"))}
 
     job = _make_llm_job(name="sim", message="post the status", notify_only=True)

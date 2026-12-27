@@ -54,9 +54,20 @@ _bounded() (   # $1 = seconds, then the command
         perl -e '
             my $secs = shift @ARGV;
             my $pid;
+            # Kill the probe group until it is empty, for at most 1 s. On macOS
+            # a process forked while a group kill runs can miss it.
+            # shortcut: an emptied group id can be reused between two kills,
+            # as with the group kills in _bounded below; same upgrade path.
+            sub sweep {
+                for (1 .. 20) {
+                    kill("KILL", -$pid) or return;
+                    select(undef, undef, undef, 0.05);
+                }
+            }
             # Set before the fork, so a TERM right after it still ends the group.
             $SIG{TERM} = $SIG{HUP} = sub {
-                if ($pid) { kill "KILL", -$pid; kill "KILL", $pid; waitpid($pid, 0); }
+                alarm 0;
+                if ($pid) { kill "KILL", -$pid; kill "KILL", $pid; waitpid($pid, 0); sweep(); }
                 exit 143;
             };
             $pid = fork();
@@ -68,13 +79,16 @@ _bounded() (   # $1 = seconds, then the command
             setpgrp($pid, $pid);
             $SIG{ALRM} = sub {
                 kill "TERM", -$pid; sleep 2; kill "KILL", -$pid;
-                waitpid($pid, 0); exit 124;
+                waitpid($pid, 0); sweep(); exit 124;
             };
             alarm $secs;
             waitpid($pid, 0);
             my $status = $?;
+            # The probe has answered: a timeout during the sweep must not
+            # turn that into a 124.
+            alarm 0;
             # TERM-ignoring descendants can still hold the capture pipe open.
-            kill "KILL", -$pid;
+            sweep();
             exit($status & 127 ? 128 + ($status & 127) : $status >> 8);
         ' "$secs" "$@" &
     else

@@ -111,6 +111,8 @@ class _Chat:
         self.messages = rows
         self._queue: list[dict] = []
         self._turns_started = 0
+        self._disk_older_count = self._disk_older_durable_count = 0
+        self._disk_tab_files = {}
         self.executor = ""
 
 

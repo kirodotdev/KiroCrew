@@ -40,6 +40,16 @@ def _no_pip_index_settings(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     _floor_monkeypatch.setattr(sdk_extras, "_configured_index_env", lambda *a, **k: {})
 
 
+@pytest.fixture(autouse=True)
+def _fresh_metadata_lookup() -> None:
+    """Drop importlib.metadata's per-path lookup cache before each test builds its site.
+
+    The cache is keyed on the path and its mtime, and a passed test's tmp dir is
+    deleted, so the next parameter can get the same path and read its dist-info.
+    """
+    importlib.invalidate_caches()
+
+
 #: The distributions the gateway's interpreter must carry for its own copy to be used.
 _HARNESS_FAMILY = ("browser-harness", "cdp-use", "fetch-use")
 
@@ -737,6 +747,23 @@ def test_a_chromium_download_failure_is_an_install_error(tmp_path: Path, monkeyp
     with pytest.raises(install.InstallError) as excinfo:
         install.install_sync(tmp_path, components=(install.COMPONENT_CHROMIUM,))
     assert excinfo.value.stage == chromium.STAGE_DOWNLOADING
+    assert excinfo.value.message == f"{chromium.STAGE_DOWNLOADING}: offline"
+
+
+def test_a_certificate_failure_shows_its_plain_sentence_without_the_stage(
+    tmp_path: Path, monkeypatch
+) -> None:
+    detail = chromium.CERTIFICATE_FAILURE_MESSAGE + " Details: " + "x" * 5000
+
+    def boom(prefix: Path, progress=None, **kw) -> chromium.ChromiumState:
+        raise chromium.ChromiumCertificateError(detail)
+
+    monkeypatch.setattr(chromium, "download_chromium", boom)
+    with pytest.raises(install.InstallError) as excinfo:
+        install.install_sync(tmp_path, components=(install.COMPONENT_CHROMIUM,))
+    assert excinfo.value.stage == chromium.STAGE_DOWNLOADING
+    assert excinfo.value.message.startswith(chromium.CERTIFICATE_FAILURE_MESSAGE)
+    assert len(excinfo.value.message) == install.ERROR_DETAIL_CAP
 
 
 def test_the_prefix_leaf_is_spelled_the_same_in_every_fence() -> None:

@@ -192,9 +192,13 @@ def _remotes_of(server: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _methods_of(server: dict[str, Any]) -> list[str]:
     """Derive the install-method badges for an entry (priority order)."""
-    types = {_registry_type(p) for p in _packages_of(server) if not _serves_over_http(p)}
+    types = {
+        _registry_type(p)
+        for p in _packages_of(server)
+        if not _serves_over_http(p) and not _s(_first(p, "identifier", "name")).startswith("-")
+    }
     methods = [_METHOD_BY_REGISTRY_TYPE[t] for t in _REGISTRY_TYPE_PRIORITY if t in types]
-    if any(_s(r.get("url")) for r in _remotes_of(server)):
+    if _pick_remote(_remotes_of(server)):
         methods.append("url")
     return methods
 
@@ -300,13 +304,18 @@ def _pick_remote(remotes: list[dict[str, Any]]) -> str:
     def _remote_type(r: dict[str, Any]) -> str:
         return _s(_first(r, "type", "transportType", "transport_type")).lower()
 
+    def _url(r: dict[str, Any]) -> str:
+        # MCP remotes are HTTP transports; any other scheme (file:, made-up) is skipped.
+        url = _s(r.get("url"))
+        return url if url.lower().startswith(("https://", "http://")) else ""
+
     for preferred in ("streamable-http", "sse"):
         for r in remotes:
-            if _remote_type(r) == preferred and _s(r.get("url")):
-                return _s(r.get("url"))
+            if _remote_type(r) == preferred and _url(r):
+                return _url(r)
     for r in remotes:
-        if _s(r.get("url")):
-            return _s(r.get("url"))
+        if _url(r):
+            return _url(r)
     return ""
 
 
@@ -326,6 +335,10 @@ def translate_install_plan(
         rtype = _registry_type(pkg)
         identifier = _s(_first(pkg, "identifier", "name"))
         if _serves_over_http(pkg):
+            continue
+        # A leading dash would be read as an npx/uvx/docker option, not the
+        # package or image (`--privileged` before the image, for docker).
+        if identifier.startswith("-"):
             continue
         if rtype in _METHOD_BY_REGISTRY_TYPE and identifier and rtype not in by_type:
             by_type[rtype] = pkg

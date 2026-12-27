@@ -539,8 +539,26 @@ def _item_detail(store, item_id: str) -> dict | None:
 
     locations = [
         dict(r)
-        for r in store.db.execute("SELECT * FROM source_locations WHERE item_id = ?", (item_id,))
+        for r in store.db.execute(
+            "SELECT sl.*, s.name AS source_name, s.source_type FROM source_locations sl "
+            "LEFT JOIN sources s ON s.id = sl.source_id WHERE sl.item_id = ?",
+            (item_id,),
+        )
     ]
+    # Each citation names its document: the file (or artifact) of that location's
+    # own source, so a chunk with no section title is not shown by a source id.
+    # One lookup per distinct source; a source holds an item's file once.
+    label_by_source: dict[str, str] = {}
+    for sid in {loc["source_id"] for loc in locations}:
+        probe = {"id": item_id, "source_id": sid}
+        _attach_file_paths(store, [probe], sid)
+        if probe.get("_file_path"):
+            label_by_source[sid] = probe["_file_path"]
+    for loc in locations:
+        if loc["source_id"] in label_by_source:
+            # An artifact's label is a display name, not a path: a "/" in it is text.
+            key = "artifact_name" if loc["source_type"] == "artifact" else "file_path"
+            loc[key] = label_by_source[loc["source_id"]]
 
     return {**item, "entities": entities, "relations": relations, "source_locations": locations}
 

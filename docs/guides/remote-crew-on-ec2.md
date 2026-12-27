@@ -112,6 +112,10 @@ ARN; a shared-crew teammate uses the policy in the linked section instead):
 `ssm:StartSession` opens the shell and the tunnel. **Connect** mints its dashboard
 token over `ssm:SendCommand` and `ssm:GetCommandInvocation`, and a failed connection
 reads `ssm:DescribeInstanceInformation` to check that the box's SSM agent is online.
+The token comes back over a short port forward, so it never shows in the account's
+command history. That hand-over needs a Python on the box: with none, **Connect**
+says "This host has no Python to hand the token over safely.", closes the tunnel
+it opened, and opens no dashboard.
 Keep the launcher profile for `kirocrew cloud` commands.
 
 ## EC2 gotchas / troubleshooting

@@ -28,6 +28,7 @@ from kiro_crew.constants import (
     DENY_CAUSE_UNREADABLE_IDENTITY,
 )
 from kiro_crew.deny_notice import (
+    DENY_CAUSE_APPROVAL_DEFERRED,
     host_reject_kwargs,
     steer_refusal_notice,
     unreadable_identity_clause,
@@ -43,6 +44,7 @@ from kiro_crew.hooks import (
     title_is_trusted_mcp_identity,
     untruncated_shell_title,
 )
+from kiro_crew.late_approvals import ApprovalDeferred, LateApprovals
 from kiro_crew.llm_helpers_parts.tool_input_denials import (
     _MAX_SCANNABLE_TOOL_INPUT_CHARS,
     _edit_target_denial,
@@ -85,7 +87,10 @@ from kiro_crew.security.readonly_bash import (  # noqa: F401 - the facade serves
 from kiro_crew.tool_gate_busy import hook_gate_busy
 
 if TYPE_CHECKING:
+    from kiro_crew.dashboard.answering_mode import Answer
+    from kiro_crew.dashboard.workflow_step_mode import RunLaunch
     from kiro_crew.hooks import HookManager
+    from kiro_crew.tool_permission import Answer as PersonsAnswer
 
 logger = logging.getLogger("kiro_crew.llm_helpers")
 
@@ -595,7 +600,11 @@ def tool_input_screen(
             operator_regexes = hooks.operator_denied_regexes()
             if operator_regexes:
                 shown_reason = is_denied_synthesized_target(
-                    normalized, operator_regexes, segments=True, waived=waived
+                    normalized,
+                    operator_regexes,
+                    segments=True,
+                    waived=waived,
+                    posix_shell_only=_posix_shell_only,
                 )
                 if shown_reason:
                     return ("regex", shown_reason, normalized, "always_deny")
@@ -714,6 +723,65 @@ class _ReadsAwareGate:
         return self._hooks.on_tool_call(title, **kwargs)
 
 
+def _answer_for(
+    policy: ToolApprovalPolicy, session_key: str, app: str, launch: RunLaunch | None
+) -> Answer:
+    """What answers for a run of *policy* under *session_key* now (``answering_mode``).
+
+    A workflow step's run (*launch*) answers as the session that started its run lends it.
+    Never an app's own turn (a job an app made is a job), a messaging channel's or a
+    heartbeat's, which have their own rules, nor a turn whose policy approves nothing.
+    """
+    from kiro_crew.dashboard import answering_mode
+    from kiro_crew.messaging.link import is_channel_session_key
+    from kiro_crew.session_parts.policy import HEARTBEAT_KEY
+
+    if policy not in (ToolApprovalPolicy.AUTO_APPROVE, ToolApprovalPolicy.HOOK_BASED):
+        return answering_mode.NOTHING
+    asked = session_key if launch is None else launch.lender
+    if asked is None or asked == HEARTBEAT_KEY or is_channel_session_key(asked):
+        return answering_mode.NOTHING
+    if app and not asked.startswith("cron:"):
+        return answering_mode.NOTHING
+    if launch is not None:
+        return answering_mode.of_session(launch.state, asked, started=launch.follows_now)
+    if not asked.startswith("cron:"):
+        asked = ""  # no chat's own turn runs here, so a chat's key lends none of its Trust
+    return answering_mode.of_session(None, asked)
+
+
+#: Why a call whose card stays open is refused for now.
+WAITING_FOR_APPROVAL = "waiting for approval"
+
+
+async def _ask_person(
+    provider: Any,
+    event: LLMEvent,
+    on_tool_approval: Callable[[LLMEvent], Awaitable[bool]],
+    held: list[str],
+    late: LateApprovals | None,
+) -> PersonsAnswer:
+    """The caller's approver's answer to *event*, told the limits it is *held* under; by way
+    of the turn's open cards when it keeps any (*late*)."""
+    from contextlib import nullcontext
+
+    from kiro_crew import mate_held_rules
+    from kiro_crew.tool_permission import Answer, asked_for
+
+    async def _asked() -> Answer:
+        with (
+            approval_expiry_watch() as expired,
+            mate_held_rules.held_call(held) if held else nullcontext(),
+        ):
+            approved = bool(await on_tool_approval(event))
+        return Answer(approved=approved, expired=not approved and bool(expired))
+
+    if late is None:
+        return await _asked()
+    kind = asked_for("card", *sorted(held))
+    return await late.ask(event, provider, kind, _asked, lambda one: one.approved)
+
+
 async def _resolve_permission(
     provider: LLMProvider,
     event: LLMEvent,
@@ -729,10 +797,15 @@ async def _resolve_permission(
     also_agent: str = "",
     turn_floor: Callable[[LLMEvent], Awaitable[tuple[str, str] | None]] | None = None,
     turn_withdrawal: Callable[[], tuple[str, str] | None] | None = None,
+    turn_approval_answered: Callable[[bool], bool] | None = None,
     deny_waivers: frozenset[str] = frozenset(),
     trust_reads: Callable[[], bool] | None = None,
+    late: LateApprovals | None = None,
 ) -> bool:
     """Resolve a tool permission request. Returns True if approved.
+
+    *late*, when given, keeps the turn's open cards: a call nobody answers soon is
+    refused for now with the reason :data:`WAITING_FOR_APPROVAL`, and its card stays open.
 
     *trust_reads*, when given, is asked once per request: True hands the hook gate
     ``trust_reads``, the Reads approval mode's one extra read-only proof (Kiro
@@ -756,7 +829,9 @@ async def _resolve_permission(
     floor and the approval (an unattended task's grant can end while the gate judges the
     call). It is read right before the approval is sent and, on a provider whose type
     takes ``withdraw_if``, again by the transport under its write lock; a ``(reason, mechanism)`` it returns refuses the call as the floor does. It is
-    cheap and never raises.
+    cheap and never raises. *turn_approval_answered*, when given, is called with
+    whether that approval was sent, once the transport answered it; it never raises. True
+    says the turn already wrote the audit row of that approval, so none is added here.
 
     *also_agent*, when given, is a second name the hook gate judges the call under,
     beside *agent*, and the stricter verdict holds: a deny under either name denies,
@@ -794,10 +869,12 @@ async def _resolve_permission(
     """
     # Never a sub-agent's call: the owner allowed the rule for the job's own agent.
     from kiro_crew.dashboard.deny_override import (
+        call_may_override,
         client_accepts_deny_waivers,
         request_is_agents_own,
         request_waivers,
     )
+    from kiro_crew.dashboard.workflow_step_mode import current_launch
     from kiro_crew.hooks import TOOL_AUTO_APPROVE, TOOL_DENY
     from kiro_crew.sel import sel
     from kiro_crew.wrapper_chain import effective_agent
@@ -807,9 +884,15 @@ async def _resolve_permission(
         if deny_waivers and request_is_agents_own(event)
         else frozenset()
     )
+    # A mode reaches a run nobody watches as it reaches a chat, a sub-agent's call
+    # included: no deny rule it passes there refuses here, where no card could ask. A
+    # workflow step under its chat's Trust also passes what the owner already allowed there.
+    _answer = _answer_for(policy, session_key, app or app_run[0], current_launch())
+    if _answer.mode and call_may_override(event) and client_accepts_deny_waivers(provider):
+        _waived |= await asyncio.to_thread(_answer.waivers)
     _waiver_kwargs: dict[str, Any] = {"deny_waivers": _waived} if _waived else {}
 
-    def _log(outcome: str, **extra):
+    def _log(outcome: str, *, audited: bool = False, **extra):
         # Single funnel for every decision path, so the sink cannot miss one.
         if on_decision is not None:
             _meta = extra.get("metadata") or {}
@@ -822,6 +905,8 @@ async def _resolve_permission(
                 )
             except Exception:
                 logger.debug("on_decision sink failed", exc_info=True)
+        if audited:
+            return
         sel().log_tool_invocation(
             session_key=session_key,
             agent=agent,
@@ -894,6 +979,10 @@ async def _resolve_permission(
             await provider.reject_tool(event.request_id, **reject_kwargs)
             return False
 
+    def _turn_recorded(sent: bool) -> bool:
+        """Tell the turn how the send ended; True when it already wrote this approval's row."""
+        return turn_approval_answered is not None and turn_approval_answered(sent)
+
     async def _approve(**approved: Any) -> bool:
         """Send the approval and audit it; True once sent. Refused if the turn withdraws it.
 
@@ -912,8 +1001,11 @@ async def _resolve_permission(
             try:
                 approval_sent = await provider.approve_tool(event.request_id, **guard)
                 if approval_sent is not False:
-                    _log("auto_approved", **approved)
+                    _log("auto_approved", audited=_turn_recorded(True), **approved)
+                    if late is not None:
+                        late.note_approved(event, provider)
                 else:
+                    _turn_recorded(False)
                     _log_send_refused()
                 return approval_sent is not False
             except permission_floor.ApprovalWithdrawn:
@@ -1154,9 +1246,10 @@ async def _resolve_permission(
     # no rung below approves a call it covers on its own; the caller's approver
     # is asked as a person's (``held_call``), and with none the call is refused.
     # A READ_ONLY turn has no approver, so a held read is refused there.
-    # A call only a person may approve (``person_ask``: an organisation's ``ask`` on
+    # A call no rule may approve (``person_ask``: an organisation's ``ask`` on
     # a KAS web call, the AWS access tool, a Kiro Agent plan handoff) is held the
-    # same way under every policy.
+    # same way under every policy. YOLO, and a workflow step's chat's Trust, answer what
+    # they answer in a chat.
     from kiro_crew import mate_held_rules, person_ask
     from kiro_crew.security import soft_confirm
 
@@ -1176,6 +1269,10 @@ async def _resolve_permission(
     # surfaces nobody drives (cron, task runner, headless runs), so their grants
     # answer it as before and it leaves an audit row, whichever rung approves it.
     _person_held = await person_ask.held_phrases(event)
+    if _answer.mode:
+        _bot_held = _answer.limits_left(_bot_held)
+        _person_held = person_ask.held_past_trust(_person_held)
+        person_ask.answered_by_mode(event, _answer.mode)
     await soft_confirm.audit_unattended(
         event,
         session_key=session_key,
@@ -1406,13 +1503,28 @@ async def _resolve_permission(
 
     # Interactive approval if callback provided
     if on_tool_approval:
-        with approval_expiry_watch() as _expired:
-            if _held:
-                with mate_held_rules.held_call(_held):
-                    approved = await on_tool_approval(event)
-            else:
-                approved = await on_tool_approval(event)
-        if not approved and _expired:
+        try:
+            answer = await _ask_person(
+                provider,
+                event,
+                on_tool_approval,
+                _held,
+                late if request_is_agents_own(event) else None,
+            )
+        except ApprovalDeferred:
+            _why = WAITING_FOR_APPROVAL
+            _log("rejected", error=_why, metadata={"reason": "approval_deferred"})
+            reject_kwargs = host_reject_kwargs(event, _why, cause=DENY_CAUSE_APPROVAL_DEFERRED)
+            await _steer_host_deny(
+                provider,
+                event,
+                _why,
+                cause=DENY_CAUSE_APPROVAL_DEFERRED,
+                reason_sent=bool(reject_kwargs),
+            )
+            await provider.reject_tool(event.request_id, **reject_kwargs)
+            return False
+        if answer.expired:
             # Nobody answered before the prompt's window closed: the host
             # declined, so the model is told nobody refused it.
             _log("rejected", metadata={"reason": "approval_expired"})
@@ -1428,7 +1540,7 @@ async def _resolve_permission(
             await provider.reject_tool(event.request_id, **reject_kwargs)
             return False
 
-        if not approved:
+        if not answer.approved:
             # The person said no: no notice (kiro-cli's wording is the truth
             # here), but the audit still precedes the wire like every other deny.
             _log("rejected", metadata={"reason": "interactive_rejected"})

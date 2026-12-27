@@ -122,14 +122,16 @@ export interface DashboardState extends CloseWatchState {
    *  merely because a complete WebSocket frame arrives before it: the reply may
    *  predate that frame and omit a session it lists. Once such a frame HAS
    *  arrived, its key set (`completeKeys`) is the authority the reply's drain
-   *  defers to, so the reply drains only what both lists omit. Entries leave
-   *  when the request settles. */
+   *  defers to, so the reply drains only what both lists omit. `listedKeys` is
+   *  the key set of the last frame, complete or not: its rows still on screen stay
+   *  when the reply omits them. Entries leave when the request settles. */
   slotFetchWriteMark: Record<string, {
     writeSeq: number
     unreadDrainHeld: boolean
     heldKeys: string[]
     holdChannels: boolean
     completeKeys: string[] | null
+    listedKeys: string[]
   }>
   // Slot keys in the order the session sidebar actually DISPLAYS them
   // (pinned-first + the user's sort, flat-view aware). Published by
@@ -189,6 +191,17 @@ export interface DashboardState extends CloseWatchState {
    *  `unreadDrainHeld`, false until the gateway says so: it is what the unread
    *  counts read to leave out sessions a restoring gateway has not listed yet. */
   slotsListPartial: boolean
+  /** Set while the last partial `slots` frame said the gateway is still restoring
+   *  sessions: `[done, total]` open tabs it has gone through, total 0 when it named
+   *  no count. Null once nothing more is on its way. */
+  slotsRestoring: [number, number] | null
+  /** True from `sseConnected` until that socket's first `slots` frame. A list read
+   *  over HTTP meanwhile fills the rows but may predate the restore, so it does not
+   *  make the list complete. False at boot: a store with no socket reads as before. */
+  slotsAwaitSocketList: boolean
+  /** True when the socket closed, or never opened, before it sent a list: what is on
+   *  screen may still be a part of the chats, so nothing is deleted for being left out. */
+  slotsListUnconfirmed: boolean
   /** Known omitted keys that remain unsafe to drain after the global hold clears. */
   slotsHeldKeys: string[]
   /** Hold every channel-origin key when the gateway could not list channel sessions. */

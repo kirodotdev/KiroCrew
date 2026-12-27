@@ -24,7 +24,8 @@ import logging
 import os
 import re
 import shutil
-from typing import NamedTuple
+import subprocess
+from typing import Any, NamedTuple
 
 from kiro_crew import platform_compat
 from kiro_crew.cloud import ssm as cloud_ssm
@@ -319,6 +320,27 @@ def build_candidate_command(
     )
 
 
+def run_marker_words(port: int) -> tuple[str, tuple[str, ...]]:
+    """The run-marker paths for *port* as double-quoted remote shell words.
+
+    ``(pointer, markers)``: the ``gateway-<port>.home`` pointer (a home line, then a
+    launcher line) and the ``gateway-<port>.bin`` markers (one launcher line each) in
+    the order :func:`_run_marker_clause` probes them. ``${KIROCREW_HOME:+...}`` expands
+    to the value only when KIROCREW_HOME is set and non-empty (else an empty word, which
+    a reader skips), so an unset override never degrades to a bare ``/run/...`` path.
+    The home segments come from the shared config.paths constants, so reader and writer
+    never drift apart on a home move.
+    """
+    fname = f"run/gateway-{int(port)}.bin"
+    pointer = f'"$HOME/{CONFIG_DIR_NAME}/run/gateway-{int(port)}.home"'
+    markers = (
+        f'"${{KIROCREW_HOME:+$KIROCREW_HOME/{fname}}}"',
+        f'"$HOME/{CONFIG_DIR_NAME}/{fname}"',
+        f'"$HOME/{LEGACY_CONFIG_DIR_NAME}/{fname}"',
+    )
+    return pointer, markers
+
+
 def _run_marker_clause(subcommand: str, port: int) -> str:
     """Shell prelude that execs the gateway's recorded launcher for *port*.
 
@@ -364,19 +386,8 @@ def _run_marker_clause(subcommand: str, port: int) -> str:
     nothing regresses.
     """
     fname = f"run/gateway-{int(port)}.bin"
-    # ``${KIROCREW_HOME:+...}`` expands to the value only when KIROCREW_HOME is
-    # set and non-empty (else an empty word, skipped below) — so an unset
-    # override never degrades to a bare ``/run/...`` absolute path. The default
-    # and legacy home segments come from the shared config.paths constants (not
-    # re-hardcoded here) so reader and writer never drift apart on a home move.
-    homes = " ".join(
-        [
-            f'"${{KIROCREW_HOME:+$KIROCREW_HOME/{fname}}}"',
-            f'"$HOME/{CONFIG_DIR_NAME}/{fname}"',
-            f'"$HOME/{LEGACY_CONFIG_DIR_NAME}/{fname}"',
-        ]
-    )
-    pointer = f'"$HOME/{CONFIG_DIR_NAME}/run/gateway-{int(port)}.home"'
+    pointer, markers = run_marker_words(port)
+    homes = " ".join(markers)
     # The pointed home is not the default one, so a bare ``restart`` would miss this
     # gateway. Every ``restart`` form gets the port, its idle-gated one included.
     if subcommand == "restart" or subcommand.startswith("restart "):
@@ -634,8 +645,23 @@ _LEADER_SCRIPT_STDIN = "exec 3<&0; " + _LEADER_SCRIPT.replace(
     '"$@" & c=$!; ', '"$@" <&3 3<&- & c=$!; '
 )
 
+# The leader for an ssh that may start a shared connection (``ControlMaster=auto`` with  # wokeignore:rule=master
+# ``ControlPersist``): the connection's background process keeps the ``ProxyCommand`` this
+# ssh started, which stays in the leader's group, and ends it itself when it exits. So the
+# group is signalled after ssh exits only when ssh exited 255, when no connection was made
+# and nothing owns the proxy.
+_FINAL_TERM = "trap '' TERM; kill -TERM 0 2>/dev/null; "
+_SHARED_FINAL_TERM = "trap '' TERM; [ \"$rc\" = 255 ] && kill -TERM 0 2>/dev/null; "
 
-def under_group_leader(argv: list[str], *, keep_stdin: bool = False) -> list[str]:
+
+def _leader_script(keep_stdin: bool, shared: bool) -> str:
+    script = _LEADER_SCRIPT_STDIN if keep_stdin else _LEADER_SCRIPT
+    return script.replace(_FINAL_TERM, _SHARED_FINAL_TERM) if shared else script
+
+
+def under_group_leader(
+    argv: list[str], *, keep_stdin: bool = False, shared: bool = False
+) -> list[str]:
     """*argv* (an ssh command line) run under a POSIX shell that ends what ssh leaves.
 
     ssh runs a host's ``ProxyCommand`` in ssh's own process group, and on exit
@@ -655,14 +681,16 @@ def under_group_leader(argv: list[str], *, keep_stdin: bool = False) -> list[str
     nowhere): spawning it raises the ``OSError`` callers read as "no ssh
     client", where under the leader it would be the shell's exit 127, which a
     remote command that is not found also exits with.
+
+    With *shared* (an ssh that may start a shared connection) the leader signals the group
+    after ssh exits only on an exit of 255 (:func:`_leader_script`).
     """
     if not platform_compat.IS_POSIX:
         return list(argv)
     head = argv[0] if argv else ""
     if not (os.path.isabs(head) and os.path.isfile(head) and os.access(head, os.X_OK)):
         return list(argv)
-    script = _LEADER_SCRIPT_STDIN if keep_stdin else _LEADER_SCRIPT
-    return [_LEADER_SHELL, "-c", script, _LEADER_NAME, *argv]
+    return [_LEADER_SHELL, "-c", _leader_script(keep_stdin, shared), _LEADER_NAME, *argv]
 
 
 async def spawn_one_shot_ssh(
@@ -685,6 +713,31 @@ async def spawn_one_shot_ssh(
         stdin=stdin,
         stdout=stdout,
         stderr=stderr,
+        env=env,
+        start_new_session=platform_compat.IS_POSIX,
+    )
+
+
+def popen_one_shot_ssh(
+    argv: list[str],
+    env: dict[str, str],
+    *,
+    keep_stdin: bool = False,
+    stderr: Any = None,
+    shared: bool = False,
+) -> "subprocess.Popen[bytes]":
+    """:func:`spawn_one_shot_ssh` for a blocking caller: the same argv, env and leader.
+
+    For the attach lane's pod transport (``cloud/ssh_pod_transport.py``), whose calls
+    are synchronous. stdout is a pipe; stdin is one when *keep_stdin* is set, else the
+    null device; *stderr* is a pipe unless the caller passes a file. *shared* is
+    :func:`under_group_leader`'s. Raises ``OSError`` when no ssh client can be started.
+    """
+    return subprocess.Popen(
+        under_group_leader(argv, keep_stdin=keep_stdin, shared=shared),
+        stdin=subprocess.PIPE if keep_stdin else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE if stderr is None else stderr,
         env=env,
         start_new_session=platform_compat.IS_POSIX,
     )

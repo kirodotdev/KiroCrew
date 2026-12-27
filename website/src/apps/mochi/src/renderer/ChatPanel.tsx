@@ -31,6 +31,7 @@ import { usePointerMotion } from '../../../../hooks/usePointerMotion'
 import type { ChatMessage } from '../shared/types'
 import { applyTheme, type ThemeId } from '../shared/themes'
 import { formatShortcut } from '../shared/shortcut'
+import { ConfirmDangerDialog } from './ConfirmDangerDialog'
 import { ContextMenu } from './ContextMenu'
 
 import { api } from '../mochiApi'
@@ -111,6 +112,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
   // each keystroke survives a pointer resting over the menu.
   const cmdPointerMoved = usePointerMotion(input.startsWith('/'))
   const [editingTs, setEditingTs] = useState<string | null>(null)
+  // The server id (`meta.mid`) of the row `editingTs` names, when it has one. Set with it.
+  const editingMidRef = useRef<string | undefined>(undefined)
   const [isAtBottom, setIsAtBottom] = useState(true)
   const [screenshot, setScreenshot] = useState<string | null>(null)
   const [ssDisplay, setSsDisplay] = useState<string | null>(null)
@@ -205,7 +208,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
   const [gatewayMsg, setGatewayMsg] = useState<string>('')
   // In cloud-desktop mode, assume connecting on startup until WS connects
   const [cloudAutoConnecting, setCloudAutoConnecting] = useState(false)
-  const [actionLoading, setActionLoading] = useState(false)
   const scrollerRef = useRef<HTMLDivElement>(null)
   const sentinelRef = useRef<HTMLDivElement>(null)
   const wasNearBottomRef = useRef(true)
@@ -804,7 +806,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
       editPendingRef.current = true
       setEditPending(true)
       try {
-        const result = await api?.editResend?.(text, editTsStr)
+        const result = await api?.editResend?.(text, editTsStr, editingMidRef.current)
         if (result?.ok) {
           clearSent()
           setMessages(prev => prev.filter(m => !cut.has(m.id)))
@@ -817,9 +819,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
         }
         if (result?.refused) {
           // The gateway refused the edit and ran nothing: a plain send would
-          // run a turn the user did not ask for. A rotated chat refuses every
-          // edit, so the draft stays as a plain message to send; a busy one
-          // keeps the edit to retry once its reply ends.
+          // run a turn the user did not ask for. A rotated chat that cannot
+          // place this row refuses it for good, so the draft stays as a plain
+          // message to send; a busy one keeps the edit to retry once its reply ends.
           setIsWaiting(false)
           setTurnActive(false)
           if (result.code === 'rewind_rotated_chat') {
@@ -1006,34 +1008,21 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
 
       {/* Reset confirmation dialog */}
       {showResetConfirm && (
-        <div style={{
-          position: 'fixed', inset: 0, zIndex: 1000,
-          background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center',
-        }}>
-          <div style={{
-            background: 'var(--bg-elevated)', borderRadius: 10, padding: '16px 20px', width: 240,
-            border: '1px solid var(--border)', boxShadow: '0 8px 24px var(--shadow)',
-          }}>
-            <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text)', marginBottom: 8 }}>{i18nT('apps.mochi.reset.title', { name: petName })}</div>
-            <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 16, lineHeight: 1.4 }}>
-              {i18nT('apps.mochi.reset.desc', { name: petName })}
-            </div>
-            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-              <button onClick={() => setShowResetConfirm(false)} style={{
-                background: 'var(--bg-input)', border: '1px solid var(--border)', borderRadius: 6,
-                padding: '5px 12px', color: 'var(--text)', fontSize: 12, cursor: 'pointer',
-              }}>{i18nT('apps.mochi.reset.cancel')}</button>
-              <button disabled={actionLoading} onClick={async () => {
-                setActionLoading(true)
-                try { await api?.resetMochi?.(); setMessages([]); setAllHistory([]) } finally { setActionLoading(false); setShowResetConfirm(false) }
-              }} style={{
-                background: 'var(--danger)', border: 'none', borderRadius: 6,
-                padding: '5px 12px', color: 'var(--danger-fg, #fff)', fontSize: 12, fontWeight: 600,
-                cursor: actionLoading ? 'wait' : 'pointer', opacity: actionLoading ? 0.6 : 1,
-              }}>{actionLoading ? '...' : i18nT('apps.mochi.reset.confirm')}</button>
-            </div>
-          </div>
-        </div>
+        <ConfirmDangerDialog
+          title={i18nT('apps.mochi.reset.title', { name: petName })}
+          desc={i18nT('apps.mochi.reset.desc', { name: petName })}
+          cancelLabel={i18nT('apps.mochi.reset.cancel')}
+          confirmLabel={i18nT('apps.mochi.reset.confirm')}
+          failed={i18nT('apps.mochi.reset.failed', { name: petName })}
+          run={async () => {
+            const outcome = await api?.resetMochi?.()
+            if (outcome === 'owner_only') return { text: i18nT('apps.mochi.reset.owner_only', { name: petName }), closeOnly: i18nT('apps.mochi.watchPanel.close') }
+            if (outcome === 'history_kept') return { text: i18nT('apps.mochi.reset.history_kept') }
+            setMessages([]); setAllHistory([])
+            return undefined
+          }}
+          onClose={() => setShowResetConfirm(false)}
+        />
       )}
 
       {/* Context menu */}
@@ -1073,34 +1062,19 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
 
       {/* Clear chat confirmation */}
       {showClearConfirm && (
-        <div style={{
-          position: 'fixed', inset: 0, zIndex: 1000,
-          background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center',
-        }}>
-          <div style={{
-            background: 'var(--bg-elevated)', borderRadius: 10, padding: '16px 20px', width: 240,
-            border: '1px solid var(--border)', boxShadow: '0 8px 24px var(--shadow)',
-          }}>
-            <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text)', marginBottom: 8 }}>{i18nT('apps.mochi.deleteHistory.title')}</div>
-            <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 16, lineHeight: 1.4 }}>
-              {i18nT('apps.mochi.deleteHistory.desc', { name: petName })}
-            </div>
-            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-              <button onClick={() => setShowClearConfirm(false)} style={{
-                background: 'var(--bg-input)', border: '1px solid var(--border)', borderRadius: 6,
-                padding: '5px 12px', color: 'var(--text)', fontSize: 12, cursor: 'pointer',
-              }}>{i18nT('apps.mochi.clear.cancel')}</button>
-              <button disabled={actionLoading} onClick={async () => {
-                setActionLoading(true)
-                try { await api?.deleteHistory?.(); setMessages([]); setAllHistory([]) } finally { setActionLoading(false); setShowClearConfirm(false) }
-              }} style={{
-                background: 'var(--danger)', border: 'none', borderRadius: 6,
-                padding: '5px 12px', color: 'var(--danger-fg, #fff)', fontSize: 12, fontWeight: 600,
-                cursor: actionLoading ? 'wait' : 'pointer', opacity: actionLoading ? 0.6 : 1,
-              }}>{actionLoading ? '...' : i18nT('apps.mochi.deleteHistory.confirm')}</button>
-            </div>
-          </div>
-        </div>
+        <ConfirmDangerDialog
+          title={i18nT('apps.mochi.deleteHistory.title')}
+          desc={i18nT('apps.mochi.deleteHistory.desc', { name: petName })}
+          cancelLabel={i18nT('apps.mochi.clear.cancel')}
+          confirmLabel={i18nT('apps.mochi.deleteHistory.confirm')}
+          failed={i18nT('apps.mochi.deleteHistory.failed')}
+          run={async () => {
+            await api?.deleteHistory?.()
+            setMessages([]); setAllHistory([])
+            return undefined
+          }}
+          onClose={() => setShowClearConfirm(false)}
+        />
       )}
 
 
@@ -1158,6 +1132,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
                 setTurnActive(false)
                 setStreaming('')
                 setInput(content)
+                const mid = (msg as { meta?: { mid?: unknown } }).meta?.mid
+                editingMidRef.current = typeof mid === 'string' && mid ? mid : undefined
                 setEditingTs(msg.timestamp ? String(msg.timestamp) : null)
                 setTimeout(() => {
                   if (inputRef.current) {

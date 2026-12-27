@@ -34,9 +34,11 @@ def settings_value_error(key: str, value: object) -> str | None:
     printed (kirodotdev/KiroCrew#48647). A profile slug the block does not match is kept
     as text, and the profile block a session starts with names nothing for it. A rule
     with a clamp function stays as it was: Settings stores the clamped value there, and
-    so does the loader. An object value is checked leaf by leaf, and a refusal names the leaf.
+    so does the loader. The two ``memory.history_*`` numbers have no PATCH rule and are
+    held to the lowest value the loader keeps. An object value is checked leaf by leaf, and a refusal names the leaf.
     ``agent.model``, ``agent.role_models.<role>`` and ``agents.<name>.model`` refuse the
-    chat picker's Auto (decision model) entry, which no backend serves as a model id.
+    chat picker's Auto (decision model) entry, which no backend serves as a model id,
+    and a value that is neither text nor null, which is no model id either.
     """
     return _value_error(key.split("."), value)
 
@@ -79,6 +81,21 @@ def _value_error(parts: list[str], value: object) -> str | None:
         if coerce_effort(value):
             return None
         return "must be one of: " + ", ".join(("(empty)", *EFFORT_LEVELS))
+    if _is_model_pin(parts):
+        # The loader reads a role or Bot pin that is not text as unset, so the role or
+        # the Bot runs on the model it inherits. Checked before the object walk, so an
+        # object written at this key is refused too. Any text stays writable except the
+        # picker's entry, and so does null (unset).
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            return "must be a model id (text), or null for unset"
+        if value.strip().lower() == _JEV_ROUTE_MODEL:
+            return (
+                f"{_JEV_ROUTE_MODEL} is the chat picker's Auto (decision model) entry, not a "
+                "model id. Pick Auto (decision model) in a chat's model picker instead."
+            )
+        return None
     if parts == ["decisions", "nudge_wake", "provider"]:
         # The reader takes a name it does not know as ``auto``, so the wake judge
         # runs on the lane ``auto`` picks, whatever name the command printed. A name
@@ -120,25 +137,26 @@ def _value_error(parts: list[str], value: object) -> str | None:
             if error:
                 return error if error.startswith(f"{path}.") else f"{path}: {error}"
         return None
-    if isinstance(value, str) and _is_model_pin(parts):
-        if value.strip().lower() == _JEV_ROUTE_MODEL:
-            return (
-                f"{_JEV_ROUTE_MODEL} is the chat picker's Auto (decision model) entry, not a "
-                "model id. Pick Auto (decision model) in a chat's model picker instead."
-            )
-        return None
     if any("." in part for part in parts):
         return None
-    # Deferred: they load the whole dashboard handlers package, which only a time zone or
-    # a number pays for.
     if key == "timezone":
-        from kiro_crew.dashboard.handlers.config_all_settings import _timezone_error
+        from kiro_crew.cron_service.schedule import timezone_setting_error
 
-        return _timezone_error(value) if isinstance(value, str) else None
+        return timezone_setting_error(value) if isinstance(value, str) else None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     if isinstance(value, float) and not math.isfinite(value):
         return None  # kept on its own path: saved with a warning (_non_finite_paths)
+    if key in ("memory.history_max_days", "memory.history_idle_hours"):
+        # The Memory page writes these through its own route, so they have no PATCH
+        # rule. The loader replaces a number below the floor (days: by the default;
+        # hours: by the default or the floor) and keeps any above it, which the page
+        # leaves alone too, so only the floor is held here.
+        from kiro_crew.config.memory_sections import HISTORY_IDLE_HOURS_MIN
+
+        floor = 0 if key == "memory.history_max_days" else HISTORY_IDLE_HOURS_MIN
+        return f"must be {floor} or more" if value < floor else None
+    # Deferred: it loads the whole dashboard handlers package, which only a number pays for.
     from kiro_crew.dashboard.handlers.core import _editable_config_spec
 
     spec = _editable_config_spec(key)

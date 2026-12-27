@@ -33,6 +33,19 @@ describe('Toggle tone', () => {
     expect(switchEl().className).toBe(plain)
   })
 
+  it('marks a switch the reader cannot use, off or on, and not one that is saving', () => {
+    const dashed = () => switchEl().className.split(' ').includes('outline-dashed')
+    for (const checked of [false, true]) {
+      const { rerender, unmount } = render(<Toggle checked={checked} disabled onChange={vi.fn()} label="t" />)
+      expect(dashed()).toBe(true)
+      rerender(<Toggle checked={checked} busy onChange={vi.fn()} label="t" />)
+      expect(dashed()).toBe(false)
+      rerender(<Toggle checked={checked} onChange={vi.fn()} label="t" />)
+      expect(dashed()).toBe(false)
+      unmount()
+    }
+  })
+
   it('keeps aria-checked truthful regardless of tone', () => {
     render(<Toggle checked onChange={vi.fn()} label="t" tone="muted" />)
     expect(switchEl()).toHaveAttribute('aria-checked', 'true')

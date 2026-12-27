@@ -113,13 +113,16 @@ async def _restart_or_stop(state: DashboardState) -> None:
 
 
 def _idle(state: DashboardState) -> bool:
-    """No restart or update step owns the process and the census reads quiescent."""
+    """No restart or update step owns the process and the census reads quiescent.
+
+    A claimed cron run counts as work (``updates_apply._restart_census``).
+    """
     from kiro_crew.dashboard.handlers import updates
 
     if state._gateway_restart_in_progress or update_ownership.current_owner() is not None:
         return False
     # Unwired or failed reads ``None``: not idle.
-    census = updates._quiescence_of(state, quiet_window_secs=quiescence.QUIET_WINDOW_SECS)
+    census = updates._restart_census(state, quiet_window_secs=quiescence.QUIET_WINDOW_SECS)
     return census is not None and census.quiescent
 
 

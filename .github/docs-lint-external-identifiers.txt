@@ -133,7 +133,6 @@ CanonicalDomains
 BatchProcessor
 RuntimeDefault
 localhostProfile
-seccompProfile
 
 # macOS, Windows
 AppCrash

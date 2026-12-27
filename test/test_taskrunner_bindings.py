@@ -120,7 +120,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "execute_plan": ("function", True, "912f368aeeb5", "taskrunner"),
     "mint_task_id": ("function", False, "1c1aaf154bb8", "run_lifecycle"),
     "pause": ("function", False, "2b842e351101", "run_lifecycle"),
-    "plan": ("function", True, "75ded80d96af", "plan_mode"),
+    "plan": ("function", True, "cebb5d4eb646", "plan_mode"),
     "plan_to_chat_context": ("function", False, "5e6fa4118b91", "plan_mode"),
     "retry_from_task": ("function", True, "4b92d34b83ba", "taskrunner"),
     "run": ("function", True, "009afad1e01c", "run_lifecycle"),

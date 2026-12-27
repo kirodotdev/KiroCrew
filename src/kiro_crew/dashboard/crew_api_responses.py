@@ -32,7 +32,12 @@ What this route serves:
   conversation, the part holds its ``[file: <file_id>]`` line, and the record keeps that
   line alone, never the file's name or text
   (:func:`_content_text`).
-* ``background``, tools and the other phase 2 fields answer
+* ``background: true`` (:func:`_background`): the turn is started as any turn is and
+  answered ``queued`` at once; it runs on without the request. ``GET
+  /v1/responses/{id}`` reads it while it runs and after, ``POST .../cancel`` stops it,
+  and its end is one ``response.<status>`` event on its caller's instance stream
+  (``crew_api_instance_events``). With ``stream: true`` it is ``422``.
+* Tools and the other phase 2 fields answer
   ``422 capability_unavailable``: the endpoint exists and this Kiro Crew cannot do
   them yet.
 * A turn charged to its caller. Fair admission (``shared_crew.turn_gate``) judges the
@@ -57,20 +62,24 @@ import sys as _sys
 import time
 import uuid
 from collections.abc import Awaitable, Callable  # noqa: F401
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Final
 
 from aiohttp import web
 
 # An import marked F401 is read by an owner, not by the route's own code: the facade
 # binds it, so a patch through this module reaches the owner that reads it.
-from kiro_crew import _facade_mirror, session_mounts
+from kiro_crew import _facade_mirror, remote_turn, session_mounts
 from kiro_crew.agent_sdk import TURN_STOP_REASON_CANCELLED  # noqa: F401
 from kiro_crew.agent_sdk.drivers.acp_vocab import STOP_REASON_CANCEL_UNACKED  # noqa: F401
+from kiro_crew.chat_names import ClearedName
 from kiro_crew.context_assembly.markers import _apply_marker_spans, _marker_spans
 from kiro_crew.dashboard import crew_api_chat_stream, crew_api_grant_turn
 from kiro_crew.dashboard import crew_api_idempotency as idempotency
+from kiro_crew.dashboard import crew_api_owner_remote
+from kiro_crew.dashboard import crew_api_response_background as backgrounds
 from kiro_crew.dashboard import crew_api_structured_output as structured
+from kiro_crew.dashboard import crew_api_turn_withdrawal as withdrawal
 from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
 from kiro_crew.dashboard.chat_delivery import COMMANDS_OFF_META_KEY, EXPANSIONS_OFF_META_KEY
 from kiro_crew.dashboard.chat_handlers import (  # noqa: F401
@@ -95,11 +104,11 @@ from kiro_crew.dashboard.crew_api_approvals import (
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_conversations import (
     CONVERSATIONS_KEY,
-    OWNER,
     WORKSPACE_FIELD,
     Caller,
     ConversationStore,
     busy_is_callers,
+    caller_of,
     metadata_refusal,
     still_granted,
     workspace_roots,
@@ -261,6 +270,9 @@ class ParsedRequest:
     metadata: dict[str, str] = field(default_factory=dict)
     ignored: list[str] = field(default_factory=list)
     stream: bool = False
+    #: ``background: true``: answered ``queued`` at once; the turn runs on without the
+    #: request (:func:`_background`).
+    background: bool = False
     #: The input items, each its role and its text: an ``input_file`` part is its
     #: ``[file: <file_id>]`` line. ``instructions`` is not one.
     items: tuple[tuple[str, str], ...] = ()
@@ -282,11 +294,6 @@ def _flag(body: dict[str, Any], name: str) -> bool:
     if value is not True:
         raise _invalid(f"{name} must be a boolean")
     return True
-
-
-def _switch(body: dict[str, Any], name: str) -> None:
-    if _flag(body, name):
-        raise _not_served(f"{name}: true")
 
 
 def _content_text(
@@ -435,13 +442,16 @@ def parse_request(body: object, files: FileReader | None = None) -> ParsedReques
         raise Refusal(
             400,
             "unsupported_parameter",
-            "crew is set on POST /v1/conversations; a turn runs in its conversation's",
+            "a turn takes no crew: an app sets it on POST /v1/conversations, and a turn "
+            "runs in its conversation's",
         )
     for name in ("conversation", "previous_response_id"):
         if body.get(name) is not None and not isinstance(body[name], str):
             raise _invalid(f"{name} must be a string")
     stream = _flag(body, "stream")
-    _switch(body, "background")
+    background = _flag(body, "background")
+    if stream and background:
+        raise _not_served("stream: true with background: true")
     _tools(body)
     output_format = _output_format(body)
     reasoning = body.get("reasoning")
@@ -474,6 +484,7 @@ def parse_request(body: object, files: FileReader | None = None) -> ParsedReques
         metadata=_metadata(body.get("metadata")),
         ignored=sorted(name for name in body if name not in _READ_FIELDS),
         stream=stream,
+        background=background,
         items=items,
         files=file_context,
         instructions=instructions or "",
@@ -992,13 +1003,18 @@ def _file_reader(request: web.Request) -> FileReader | None:
     another caller uploaded reads as one that does not exist: ``404 not_found``. So
     does an expired or deleted one. A file whose bytes cannot be read right now, or
     are not the UTF-8 text the upload checked, is ``503 instance_unavailable``. A
-    file that is not text (an image) is ``422``: no turn takes an image yet.
+    file that is not text (an image) is ``422``: no turn takes an image yet. An
+    ``owner_remote`` credential that may not upload has every such part ``422``.
     """
     files = request.app.get(FILES_STORE_KEY)
     if not isinstance(files, FileStore):
         return None
-    credential = request.get(CREDENTIAL_KEY)
-    grant = None if credential is None else str(credential.grant_id)
+    remote = crew_api_owner_remote.admitted(request)
+    if remote is not None and crew_api_owner_remote.refusal_for(
+        ("POST", "/v1/files"), remote.scopes
+    ):
+        return None
+    grant = caller_of(request).grant
 
     def read(file_id: str) -> tuple[str, str]:
         try:
@@ -1025,32 +1041,36 @@ async def _respond(request: web.Request) -> web.StreamResponse:
         raise _invalid("the body must be JSON") from None
     # Off the loop: an input_file part reads a file from disk.
     parsed = await asyncio.to_thread(parse_request, body, _file_reader(request))
+    # Before an earlier answer is given again and before a conversation is kept longer.
+    if await crew_api_owner_remote.stopped_meanwhile(request):
+        raise Refusal(401, "token_revoked", "the credential no longer works")
     credential = request.get(CREDENTIAL_KEY)
     grant: GrantTurn | None = None
     # Judged for every turn: no turn is allowed by what an earlier one was.
     if credential is not None:
         try:
-            # Off the loop: it reads the Bot roster and the grant record.
-            grant = await asyncio.to_thread(crew_api_grant_turn.admit, credential, parsed.model)
+            grant = await withdrawal.admitted(request, credential, parsed.model)
         except crew_api_grant_turn.TurnRefused as refused:
             raise Refusal(refused.status, refused.code, refused.message) from None
     elif parsed.model not in {row["id"] for row in await usable_models_off_loop()}:
         raise Refusal(404, "model_not_found", "no agent or Bot has that name")
     # After the checks above, so they answer a retry as they answer any request. An
     # app's keys are its grant's (``crew_api_idempotency._caller``).
-    return await idempotency.run_once(
+    answer = await idempotency.run_once(
         request,
         body,
-        lambda: _respond_parsed(request, parsed, grant),
+        lambda: (_background if parsed.background else _respond_parsed)(request, parsed, grant),
         result=idempotency.TURN,
         replay=replay_turn,
     )
+    return answer if parsed.background else await withdrawal.judged(request, answer)
 
 
 async def _respond_parsed(
     request: web.Request, parsed: ParsedRequest, grant: GrantTurn | None
 ) -> web.StreamResponse:
-    caller = OWNER if grant is None else Caller(grant.grant_id)
+    # The credential's grant, an ``owner_remote`` one included, else the machine owner.
+    caller = caller_of(request)
     store: ResponseStore = request.app[STORE_KEY]
     conversations: ConversationStore = request.app[CONVERSATIONS_KEY]
     # What the record will keep of the request. A request too large to keep is run
@@ -1060,7 +1080,10 @@ async def _respond_parsed(
     sent = [text for _role, text in parsed.items]
     if request_bytes(sent, parsed.ignored) <= MAX_REQUEST_BYTES:
         items = await asyncio.to_thread(_input_items, parsed)
-    if grant is not None and items is None:
+    if parsed.background and items is None:
+        # Not kept, it could not be read back, and nobody waits on its answer.
+        raise Refusal(413, "payload_too_large", "the input is too large for a background turn")
+    if caller.grant is not None and items is None:
         # A turn that is not kept is not among the running turns a revoked grant's
         # are stopped from (``crew_api_response_cancel``), so a grant runs none.
         raise Refusal(413, "payload_too_large", "the input is too large")
@@ -1084,8 +1107,10 @@ async def _respond_parsed(
             # Judged before the continuation renews the conversation's retention: a
             # turn refused here keeps nothing alive.
             workspace = await asyncio.to_thread(
-                _workspace_of, request, conversations, conversation_id, caller
+                _workspace_of, request, conversations, conversation_id, caller, grant
             )
+            if grant is not None:
+                grant = withdrawal.judged_as(request, replace(grant, workspace=workspace))
             prompt = await asyncio.to_thread(
                 _continued, parsed, conversation_id, conversations, store, caller
             )
@@ -1098,6 +1123,37 @@ async def _respond_parsed(
         conversations.release(conversation_id)
 
 
+#: Where a background turn's handler is told the turn started: the request key of the
+#: future :func:`_run` sets to its ``queued`` answer.
+_STARTED: Final = "crew_api_background_started"
+
+
+async def _background(
+    request: web.Request, parsed: ParsedRequest, grant: GrantTurn | None
+) -> web.StreamResponse:
+    """Answer a ``background: true`` request ``queued`` once its turn started.
+
+    The turn runs in a task of its own, the whole of :func:`_respond_parsed`: the
+    conversation it holds is let go when the turn ends, not when this request does.
+    A refusal before the turn starts is this request's answer, as for any turn. The
+    task is not the handler's, so a caller that hangs up does not stop the turn: it
+    stops by its own end, ``POST /v1/responses/{id}/cancel``, a revoke or pause of
+    its grant, which stops every running turn of the grant, or its grant's lease
+    (``crew_api_response_background.hold_lease``).
+    """
+    stream = await backgrounds.prepare_stream(request.app["state"], caller_of(request))
+    started: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
+    request[_STARTED] = started
+    task = asyncio.ensure_future(_respond_parsed(request, parsed, grant))
+    backgrounds.hold_turn(task, stream)
+    waits: set[asyncio.Future[Any]] = {started, task}
+    await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+    if started.done():
+        return web.json_response(started.result())
+    # It ended before it started: a refusal, raised here as the request's answer.
+    return task.result()
+
+
 #: What a local grant's prompt row carries: every limit of its first run that
 #: ``chat_regenerate`` reads back from a row.
 _GRANT_ROW_MARKS: Final = (
@@ -1106,6 +1162,45 @@ _GRANT_ROW_MARKS: Final = (
     COMMANDS_OFF_META_KEY,
     EXPANSIONS_OFF_META_KEY,
 )
+#: The same for a turn of the owner's ``owner_remote`` grant. A program wrote it, so it
+#: runs no command and expands no mention; it is no card, so the owner can regenerate it.
+_REMOTE_ROW_MARKS: Final = (
+    TEXT_INJECTED_META_KEY,
+    COMMANDS_OFF_META_KEY,
+    EXPANSIONS_OFF_META_KEY,
+)
+
+#: The stops of turns whose ``owner_remote`` grant ran out, held so the loop keeps them.
+_EXPIRING: set["asyncio.Task[int]"] = set()
+#: How often a running turn reads its grant's end again: a renewal may bring it nearer.
+_END_READ_SECS: Final = 60.0
+
+
+async def _stop_when_expired(
+    state: Any, store: ResponseStore, turn: dict[str, Any], remote: Any
+) -> None:
+    """Stop *turn* when *remote*'s grant runs out, as a revoke stops it. A grant renewed
+    meanwhile is waited for to its new end; one that cannot be read, to the end last read."""
+    # Deferred: that module reads this one's records.
+    from kiro_crew.dashboard import local_authorization as la
+    from kiro_crew.dashboard.crew_api_response_cancel import _stop_turns_of_grant
+
+    end = remote.expires_at
+    while (left := end - time.time()) > 0:
+        await asyncio.sleep(min(left, _END_READ_SECS))
+        try:
+            # One call in the thread: making the store reads files too.
+            end = await asyncio.to_thread(
+                lambda: la.gateway_local_authorization().ends_at(remote.grant_id)
+            )
+        except Exception:  # noqa: BLE001 - the end last read still stops the turn
+            logger.warning("could not read when a grant ends", exc_info=True)
+    # A task of its own: the turn's end cancels this wait and must not cancel the stop.
+    task = asyncio.ensure_future(
+        _stop_turns_of_grant(state, store, remote.grant_id, entries=[turn])
+    )
+    _EXPIRING.add(task)
+    task.add_done_callback(_EXPIRING.discard)
 
 
 def _with_instruction(prompt: str, instruction: str) -> SegmentedPrompt:
@@ -1123,18 +1218,26 @@ def _start_nudge(
     while the request's handler still holds the session's turns.
     """
     nudge = SegmentedPrompt([(SOURCE_INJECTED, structured.NUDGE)])
-    meta: dict[str, Any] = (
-        dict.fromkeys(_GRANT_ROW_MARKS, True)
-        if grant is not None
-        else {TEXT_INJECTED_META_KEY: True}
-    )
-    slot.append("user", nudge, "msg msg-u", meta=meta)
+    remote = crew_api_owner_remote.admitted(request) is not None
+    marks: tuple[str, ...] = (TEXT_INJECTED_META_KEY,)
+    if grant is not None:
+        marks = _GRANT_ROW_MARKS
+    elif remote:
+        marks = _REMOTE_ROW_MARKS
+    slot.append("user", nudge, "msg msg-u", meta=dict.fromkeys(marks, True))
     with initiated_by(actor_budget(request)):
         task = spawn_guarded_turn(
             state,
             slot,
             _run_chat(
-                state, slot, nudge, _directive_user_origin=grant is None, _message_is_typed=False
+                state,
+                slot,
+                nudge,
+                _directive_user_origin=grant is None and not remote,
+                _directive_owner_origin=grant is None and not remote,
+                _message_is_typed=False,
+                _commands_off=remote,
+                _expansions_off=remote,
             ),
         )
     slot.task = task
@@ -1172,6 +1275,7 @@ def _workspace_of(
     conversations: ConversationStore,
     conversation_id: str,
     caller: Caller,
+    grant: GrantTurn | None,
 ) -> session_mounts.SessionWorkspace | None:
     """The workspace *conversation_id*'s turns run in, judged again against the caller's
     grant as it is now; ``None`` for a conversation with none. Blocking.
@@ -1183,6 +1287,8 @@ def _workspace_of(
     if record is None or WORKSPACE_FIELD not in record:
         return None
     workspace = session_mounts.from_record(record[WORKSPACE_FIELD])
+    if grant is not None:  # What is wrong with the folder is told only while it is given.
+        withdrawal.judged_as(request, replace(grant, workspace=workspace))
     try:
         credential = request.get(CREDENTIAL_KEY)
         return still_granted(
@@ -1221,23 +1327,39 @@ async def _run(
     state: DashboardState = request.app["state"]
     store: ResponseStore = request.app[STORE_KEY]
     conversations: ConversationStore = request.app[CONVERSATIONS_KEY]
+    remote = crew_api_owner_remote.admitted(request)
+    grants: Any = None
+    if remote is not None:
+        from kiro_crew.dashboard import local_authorization as la
+
+        # Made off the loop, for the check right before the turn starts: it reads the
+        # gateway's signing key. Before the ceiling, which nothing may await after.
+        grants = await asyncio.to_thread(la.gateway_local_authorization)
+
+    def _refuse_stopped() -> None:
+        # Revoked, paused or ended since token auth read it.
+        if remote is not None and crew_api_owner_remote.stopped(remote, grants):
+            raise Refusal(401, "token_revoked", "the credential no longer works")
+
     if state.live_slot_count() >= MAX_LIVE_SLOTS:
         raise Refusal(
             429, "concurrency_limit", "too many sessions are live", extra={"limit": "turns"}
         )
     response_id = "resp_" + uuid.uuid4().hex
-    slot_key = ("resp-" if grant is None else GRANT_SLOT_PREFIX) + response_id.removeprefix("resp_")
+    owners = "resp-" if remote is None else remote_turn.SLOT_PREFIX
+    slot_key = (owners if grant is None else GRANT_SLOT_PREFIX) + response_id.removeprefix("resp_")
+    # A remote credential's session is closed at its turn's end too, with all it runs.
     # Bound before the slot exists, so no process of this session can start without
     # the conversation's working directory; unbound once the slot is gone (below).
-    bound_key = session_key_for(slot_key, "") if workspace is not None else ""
+    bound_key = session_key_for(slot_key, "") if workspace is not None or remote is not None else ""
     if workspace is not None:
         session_mounts.bind(bound_key, workspace)
     try:
         if grant is None:
-            slot = state.get_or_create_slot(slot_key)
+            slot = state.get_or_create_slot(ClearedName(slot_key))
         else:
             slot = state.get_or_create_slot(
-                slot_key,
+                ClearedName(slot_key),
                 app=grant.claim,
                 memory_mode=session_memory_mode(grant.memory),
             )
@@ -1256,12 +1378,22 @@ async def _run(
     started: str | None = None
     #: This turn's writes to its conversation's event stream, once it is announced.
     stream_of_turn: _TurnStream | None = None
+    #: How a background turn that started ended, for its instance event: its kept
+    #: record's status, ``None`` while no record can be read (``_keep``).
+    ended_as: str | None = None
+    #: Whether ``_keep`` ran: a turn's record is settled, and its end written, once.
+    kept_once = False
+    #: A grant's turn's lease, while it runs.
+    lease: asyncio.Task[None] | None = None
+    expiry: asyncio.Task[None] | None = None
     try:
         refusal = await _engine_refusal(request, state, slot)
         if refusal is not None:
             _retract_failed_newborn(state, slot)
             raise refusal
         await _audit(request, response_id, slot.key, parsed.model, grant)
+        # Before the first record this request writes: its body took as long as it liked.
+        _refuse_stopped()
         # A request too large to keep starts no conversation: the conversation would
         # not hold the turn, and a later turn would run without it.
         if conversation_id is None and items is not None:
@@ -1271,7 +1403,7 @@ async def _run(
                 if not conversations.claim(new_id):
                     raise ValueError("the conversation is already claimed")
                 started = new_id
-                await asyncio.to_thread(conversations.create, {}, caller, conversation_id=new_id)
+                await conversations.create_whole(new_id, caller)
             except Exception as exc:  # the record must never change the turn's answer
                 if started is not None:
                     conversations.release(started)
@@ -1306,12 +1438,17 @@ async def _run(
             )
         if grant is not None:
             meta: dict[str, Any] | None = dict.fromkeys(_GRANT_ROW_MARKS, True)
+        elif remote is not None:
+            meta = dict.fromkeys(_REMOTE_ROW_MARKS, True)
         elif isinstance(prompt, SegmentedPrompt):
             meta = {TEXT_INJECTED_META_KEY: True, PERSON_REQUEST_META_KEY: True}
             if (last_user := sole_user_segment(prompt)) is not None:
                 meta[CARRIED_USER_SEGMENT_META_KEY] = last_user
         else:
             meta = None
+        # Again: the record's write can yield. Nothing awaits between here and the turn's
+        # entry in ``store.live``, where a later revoke finds and stops it.
+        _refuse_stopped()
         slot.append("user", prompt, "msg msg-u", meta=meta)
         with slot.pending_consumer():
             # The turn is charged to its caller: fair admission judges it inside
@@ -1324,19 +1461,31 @@ async def _run(
                         state,
                         slot,
                         prompt,
-                        _directive_user_origin=grant is None,
+                        _directive_user_origin=grant is None and remote is None,
+                        # With neither, only the machine's owner gets this far
+                        # (``_host_owner_refusal``).
+                        _directive_owner_origin=grant is None and remote is None,
                         # The prompt is composed from the request's items, not typed.
                         _message_is_typed=False,
+                        _commands_off=remote is not None,
+                        _expansions_off=remote is not None,
                     ),
                 )
             slot.task = task
             with state.suspend_slots_push():
                 state.push_slots_update()
             answering = _Answering(
-                response_id, int(time.time()), parsed, conversation_id, app=grant is not None
+                response_id,
+                int(time.time()),
+                parsed,
+                conversation_id,
+                app=grant is not None,
+                slot=slot,
             )
 
             async def _keep(response: dict[str, Any], stream: dict[str, Any] | None) -> None:
+                nonlocal ended_as, kept_once
+                kept_once = True
                 kept = False
                 if items is None:
                     logger.warning(
@@ -1345,12 +1494,20 @@ async def _run(
                     )
                 else:
                     kept = await _record(store, response, items, stream, caller)
+                    if not kept and request.get(_STARTED) is not None:
+                        # A turn answered ``queued`` reads as ended, never as gone: a
+                        # reply that cannot be kept keeps a short failed record instead.
+                        response = answering.response("failed", error="the reply was not kept")
+                        kept = await _record(store, response, items, None, caller)
+                # The end event tells what a read finds; none when nothing can be read.
+                ended_as = response["status"] if kept else None
                 if conversation_id is not None:
                     noted = await _note_turn(
                         conversations, store, conversation_id, response, kept, caller
                     )
                     if kept and not noted:
                         await _unkeep(store, response_id)
+                        ended_as = None
                     # After the records: an event names only what can be read.
                     listed = [*(items or []), *response["output"]] if kept and noted else []
                     if stream_of_turn is not None:
@@ -1371,7 +1528,13 @@ async def _run(
                     "slot": slot,
                     "ended": asyncio.get_running_loop().create_future(),
                     "stream": None,
+                    backgrounds.LEASED: grant,
                 }
+                if remote is not None:
+                    store.live[response_id]["owner_remote"] = remote.grant_id
+                    expiry = asyncio.create_task(
+                        _stop_when_expired(state, store, store.live[response_id], remote)
+                    )
                 # Readable from here, so a retry that finds it running can be told it.
                 idempotency.note_result(request, response_id, stream=parsed.stream)
             if conversation_id is not None:
@@ -1379,24 +1542,65 @@ async def _run(
                 if items is not None:
                     store.live[response_id]["stream"] = stream_of_turn
                 await asyncio.shield(stream_of_turn.started())
+            background: asyncio.Future[dict[str, Any]] | None = request.get(_STARTED)
+            if background is not None:
+                # Readable from here (``store.live``), so its id reads the turn at once.
+                background.set_result(answering.response("queued"))
+            hold, lease = withdrawal.hold_turn(request, state, store, grant, response_id)
             if parsed.stream:
                 return await _stream(
-                    request, state, slot, task, answering, _keep, stream_of_turn, result
+                    request, state, slot, task, answering, _keep, stream_of_turn, result, hold
                 )
             final = await _answer_turn(
-                request, state, slot, task, answering, None, stream_of_turn, result
+                # No caller waits on a background turn: there is no reader to lose.
+                None if background is not None else request,
+                state,
+                slot,
+                task,
+                answering,
+                None,
+                stream_of_turn,
+                result,
             )
+            if hold is not None:
+                hold.mark(answering.kept, final)
             # The record keeps the reply alone: the tool items are the live answer's.
             await _keep(dict(answering.kept), None)
             return web.json_response(final)
     finally:
+        if lease is not None:
+            lease.cancel()
+        if expiry is not None:
+            expiry.cancel()
         structured.detach(slot)
+        background_ran = request.get(_STARTED) is not None and request[_STARTED].done()
+        if background_ran and not kept_once and items is not None:
+            # A turn answered ``queued`` that failed before its record reads as ended,
+            # never as gone: it keeps a short failed record, once (``_keep``), while it
+            # still holds its conversation, so no continuation or delete runs between.
+            try:
+                await asyncio.shield(
+                    _keep(answering.response("failed", error="the turn did not finish"), None)
+                )
+            except (Exception, asyncio.CancelledError):  # the shutdown step marks it lost
+                logger.warning("Crew API response %s: no failed record kept", response_id)
+        cancelled: asyncio.CancelledError | None = None
         if started is not None:
+            if task is None:
+                # No turn began: the conversation this request made holds nothing, and its
+                # caller is never told its id.
+                _gone, cancelled = await conversations.discard_unused(started, caller, store)
             # The caller of this function releases a conversation it named.
             conversations.release(started)
         running = store.live.pop(response_id, None)
         if running is not None:
             running["ended"].set_result(None)
+            if background_ran and ended_as is None:
+                # Nothing a read can find: the caller is told to resync instead.
+                backgrounds.lose_end(caller)
+            elif background_ran and ended_as is not None:
+                # After the record: the event names a turn that can be read.
+                backgrounds.announce_end(caller, conversation_id, response_id, ended_as)
         if stream_of_turn is not None and not stream_of_turn.ended:
             # The turn was announced and this handler ends without its answer. Not
             # awaited: a cancelled handler must not wait here, and the write never raises.
@@ -1422,6 +1626,8 @@ async def _run(
             released = asyncio.ensure_future(_release_workspace(state, bound_key, task))
             _RELEASING.add(released)
             released.add_done_callback(_RELEASING.discard)
+        if cancelled is not None:
+            raise cancelled
 
 
 async def _create_response(request: web.Request) -> web.StreamResponse:

@@ -78,7 +78,7 @@ async def spawn_supervised_oneshot(argv: list[str], **kwargs: Any) -> asyncio.su
     group leader for the whole call and then ends what the command left in the
     group. Pass the already sandbox- and cgroup-wrapped *argv*; the supervisor
     goes outermost. Keyword arguments go to ``create_subprocess_limited``. Its
-    interpreter is ``supervised_tree.supervisor_interpreter()``, on Linux the program
+    interpreter is ``supervised_tree.supervisor_interpreter_prefix()``, on Linux the program
     the gateway runs: in a virtual environment ``sys.executable`` is its
     ``bin/python``, which the sandbox leaves writable. ``-S`` keeps the ``.pth`` files
     of that program's site folders out of it, as ``supervised_tree.supervisor_argv`` does.
@@ -108,7 +108,7 @@ async def spawn_supervised_oneshot(argv: list[str], **kwargs: Any) -> asyncio.su
         if target:
             supervised = True
             argv = [
-                supervised_tree.supervisor_interpreter(),
+                *supervised_tree.supervisor_interpreter_prefix(),
                 "-I",
                 "-S",
                 "-c",
@@ -575,7 +575,7 @@ async def _run_process(
             # mutable package path would also let a same-UID agent replace code
             # immediately before an owner-triggered install. For the same reason
             # its interpreter is the program the gateway runs, not the path it was
-            # started from (``supervised_tree.supervisor_interpreter``), and ``-S``
+            # started from (``supervised_tree.supervisor_interpreter_prefix``), and ``-S``
             # runs no ``.pth`` file of its site folders.
             #
             # It also carries the resource limits (``--rlimits=``) rather than a
@@ -586,7 +586,7 @@ async def _run_process(
             # applies the same setrlimits after exec, single-threaded, and the
             # exec'd child inherits them.
             spawn_argv = [
-                supervised_tree.supervisor_interpreter(),
+                *supervised_tree.supervisor_interpreter_prefix(),
                 "-I",
                 "-S",
                 "-c",

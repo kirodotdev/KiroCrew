@@ -859,6 +859,7 @@ class TestOrphanNoticeRelease:
         from kiro_crew.dashboard import channel_slots
         from kiro_crew.dashboard import server as srv
         from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
+        from kiro_crew.history_cache import _LRUCache
         from kiro_crew.history_projection import METADATA_LINE_CORRUPT
         from kiro_crew.subagent import SubagentManager
         from kiro_crew.testing.wait import await_until
@@ -879,6 +880,7 @@ class TestOrphanNoticeRelease:
             metadata_line_state=lambda _key: METADATA_LINE_CORRUPT,
             mtime_of=lambda _key: None,
             read_messages=MagicMock(return_value=[{"role": "user", "content": "hello"}]),
+            _meta_cache=_LRUCache(4),
         )
         state.sessions.channel_key_for_stem = lambda stem: (
             "slack:1.1" if stem == "slack_1.1" else ""
@@ -1644,8 +1646,6 @@ class TestBgSessionDashboardBranch:
             opened.set()
 
         orch._auto_open_dashboard = _open
-        # A user's own lookup value keeps the faked opener in process on Windows too.
-        monkeypatch.setenv("NoDefaultCurrentDirectoryInExePath", "1")
         monkeypatch.delenv("SSH_CONNECTION", raising=False)
         monkeypatch.delenv("SSH_CLIENT", raising=False)
         stdout = io.StringIO()
@@ -1686,7 +1686,12 @@ class TestBgSessionDashboardBranch:
             stack.enter_context(patch.object(stdout, "isatty", return_value=tty))
             stack.enter_context(patch("sys.stdout", stdout))
             # Raising TimeoutError takes the branch the 5 s bound takes, with no wait.
-            browser = stack.enter_context(patch("webbrowser.open", side_effect=TimeoutError))
+            browser = stack.enter_context(
+                patch(
+                    "kiro_crew.platform_compat.browser_open_with_user_lookup",
+                    side_effect=TimeoutError,
+                )
+            )
             # The boot's subprocess-pool jobs, the browser open among them, run on the
             # test loop's own executor, which teardown joins, so no shared
             # kiro_crew.executors pool is left busy.
@@ -1704,7 +1709,7 @@ class TestBgSessionDashboardBranch:
             browser.assert_not_called()
             return
         assert "Dashboard:\n" in printed
-        assert "?token=" in browser.call_args.args[0]
+        assert "?token=" in browser.call_args.args[1]
         if tty:
             assert printed.count("   http://127.0.0.1:6779?token=") == 2
         else:

@@ -664,6 +664,15 @@ class MemoryConfig:
             "written to memory either way.",
         ),
     )
+    show_lesson_sweep_notice: bool = field(
+        default=False,
+        metadata=_meta(
+            "Show Removed-Lesson Notice in Chat",
+            "On: when a new lesson makes the agent remove an older one that contradicts "
+            "it, the chat that saved the new lesson shows a line naming both. Off by "
+            "default; the agent is still told either way.",
+        ),
+    )
     kind_routing: str = field(
         default="enforce",
         metadata=_meta(
@@ -1262,12 +1271,14 @@ class KnowledgeConfig:
         metadata=_meta(
             "Auto-Add Documents",
             "Let the agent add documents it comes across during normal work to the "
-            "Knowledge Library, so they become searchable later. The agent reads the "
+            "Global library, so every chat can search them later. The agent reads the "
             "document with its own tools, under your approval, and hands over the "
             "text -- Kiro Crew fetches nothing itself, so the doc-ingest host "
             "allowlist below does not apply. Added documents appear in a single "
             "aggregate 'Auto-added' source you can remove in one click. Off by "
-            "default: the Library should only hold what you asked it to hold. "
+            "default: the Global library should only hold what you asked it to hold. "
+            "This does not cover a bot's own library, which other bots' searches leave "
+            "out: a bot can add documents there even when this is off. "
             "Renamed from auto_ingest_doc_links, which is still accepted.",
         ),
     )

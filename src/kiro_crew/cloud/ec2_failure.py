@@ -116,6 +116,7 @@ def deploy_error(
         lines = "; ".join(f"{f['resource']}: {f['reason']}" for f in failures[:4])
         detail = f" — root cause: {lines}"
     missing = aws.map_missing_action(err)
+    denial = err
     # The whole stderr, so its describe-stack-events command keeps the full
     # stack name.
     raw = err.strip()
@@ -135,12 +136,18 @@ def deploy_error(
         for f in failures:
             if not missing and f["resource"] != "WaitCondition":
                 missing = aws.map_missing_action(f["reason"])
+                denial = f["reason"]
         if missing:
-            plain = f"grant `{missing}` (see `kirocrew cloud iam-policy`) and retry"
+            plain = aws.grant_remedy(missing, denial)
         elif refusal := account_refusal(failures, tier):
             plain = refusal
         elif capacity_zones:
             plain = capacity_refusal(tier, capacity_zones, explicit_subnet=explicit_subnet)
+    # The card's action is picked from all of them, whichever one the error names.
+    denials = [err, *(f["reason"] for f in failures if f["resource"] != "WaitCondition")]
+    if extra_managed_policy_arns:
+        # The second launcher policy grants a host policy's attach, not the one the card copies.
+        denials = [d for d in denials if "iam:AttachRolePolicy" not in d]
     cause = f"{plain} — {raw}" if plain else raw
     return aws.AWSError(
         f"cloudformation deploy failed: {cause}{detail}",
@@ -150,4 +157,5 @@ def deploy_error(
         stderr=err,
         summary=f"cloudformation deploy failed: {plain}" if plain else "",
         detail=f"{raw}{detail}" if plain else "",
+        denials=denials,
     )

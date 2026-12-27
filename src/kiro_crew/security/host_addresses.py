@@ -6,8 +6,9 @@ and returns the addresses as strings, best-effort: a platform mismatch or any
 failure contributes an empty set and raises nothing.  ``_windows_computer_names``
 reads the names Windows keeps for this machine the same way.  ``argv_floor_hosts``
 composes the addresses into the own-host name set that backs ``_host_is_self``, and
-``paths_resolver._own_share_hosts`` reads the names and that set as the hosts of this
-machine's own drive shares.  They live in their own module so that ctypes/struct
+``paths_resolver._own_share_hosts`` reads the names, that set and the adapter table's
+addresses (a link-local one with its zone) as the hosts of this machine's own drive
+shares.  They live in their own module so that ctypes/struct
 wire-format plumbing does not count against the floor module's size, whose
 per-module liveness cap exists to stop any one file growing back into a monolith.
 
@@ -36,8 +37,9 @@ def _windows_interface_addresses() -> "set[str]":
 
     Reads the adapter table via ``GetAdaptersAddresses`` (iphlpapi) with the
     DNS-server/anycast/multicast lists skipped: a pure local-table read, no
-    resolver and no packet, so it is safe inside the synchronous seed.  Off
-    Windows (or on any failure) it contributes an empty set.
+    resolver and no packet, so it is safe inside the synchronous seed.  An IPv6
+    address with a scope id (a link-local one) comes with its zone (``fe80::1%12``).
+    Off Windows (or on any failure) it contributes an empty set.
     """
     if sys.platform != "win32":
         return set()
@@ -83,7 +85,9 @@ def _windows_interface_addresses() -> "set[str]":
                         if sa.family == socket.AF_INET:
                             addrs.add(socket.inet_ntop(socket.AF_INET, raw[2:6]))
                         elif sa.family == socket.AF_INET6:
-                            addrs.add(socket.inet_ntop(socket.AF_INET6, raw[6:22]))
+                            addr = socket.inet_ntop(socket.AF_INET6, raw[6:22])
+                            scope = int.from_bytes(raw[22:26], "little")
+                            addrs.add(f"{addr}%{scope}" if scope else addr)
                     except Exception:
                         pass
                 unicast = ctypes.c_void_p.from_address(unicast + 8).value

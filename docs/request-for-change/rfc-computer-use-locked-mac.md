@@ -235,7 +235,7 @@ One lease per session; the window takes its own display-hold lease so the idle t
 mid-turn. A lease ends when its turn ends (`is_busy` false, checked every second), at
 `computer_end_turn`, or after 60 s with no call. The Mac relocks when the last lease ends, or at once
 after 900 s, on local input, a display change or a new device, when the helper's pipe closes or either
-process exits (`driver_runtime/lifecycle.py` stops `screen_unlock` before `display_awake`), or when the
+process exits (`computer_use/lifecycle_hooks.py` stops `screen_unlock` before `display_awake`), or when the
 switch or a policy turns it off. **Order:** lock, confirm, then drop the cover and close the marker.
 Unconfirmed after 5 s: the cover stays, the display hold is released so the system idle lock can act,
 the marker stays, the owner is notified (`relock_failed`). Which call locks is P7.

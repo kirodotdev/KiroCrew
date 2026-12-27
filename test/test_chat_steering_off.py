@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -541,8 +542,11 @@ def test_a_full_disk_keeps_the_old_record(home, monkeypatch):
     store.set_steering_off("main", "/a.md", True)
     real_write = os.write
     calls = []
+    saving_thread = threading.get_ident()
 
     def full(fd, data):
+        if threading.get_ident() != saving_thread:  # the audit log's own writer
+            return real_write(fd, data)
         calls.append(len(data))
         if len(calls) > 1:  # the rollback reuses the space the cut save freed
             return real_write(fd, data)

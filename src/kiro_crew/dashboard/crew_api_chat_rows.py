@@ -23,7 +23,9 @@ out. It leaves out:
 * on a Kiro Crew where Shared Crew runs, every chat whose own recorded creator is not
   the machine owner, a legacy or unattributed one included; elsewhere, a chat whose
   recorded creator is another person. A grant is approved by the machine owner
-  alone, so the owner is always the person who approved it.
+  alone, so the owner is always the person who approved it. A Shared Crew teammate's
+  own read (``crew_api_teammate``) skips this one rule, as the dashboard shows them
+  every person's chats.
 
 A chat's ``id`` is ``chat_`` and a keyed hash, under this gateway's own secret, of the
 chat's history key, which stays the same across restarts where a slot key does not.
@@ -45,6 +47,7 @@ from kiro_crew.dashboard.crew_api_app_turn import gone_grant_claim
 from kiro_crew.dashboard.crew_api_chat_names import ID_PREFIX, OBJECT
 from kiro_crew.dashboard.nest_parent import is_nest_edge
 from kiro_crew.dashboard.state import NEW_SESSION_TITLE
+from kiro_crew.imessage.plaintext import _grapheme_boundary
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 #: Every field a row carries, in the schema's order.
@@ -103,7 +106,18 @@ def redacted_title(value: object) -> str | None:
         return None
     value, _ = redact_exfiltration_urls(value)
     value, _ = redact_credentials(value)
-    return value[:TITLE_MAX_CHARS] or None
+    return value[: _grapheme_boundary(value, TITLE_MAX_CHARS)] or None
+
+
+def maybe_cut(title: object) -> bool:
+    """Whether *title* may have been cut before it was saved, which can leave half a
+    credential, which redaction cannot recognise.
+
+    A title is cut at 60 characters with an ellipsis (``chat_title``), at 80 or at 200. One
+    that got shorter after its cut did so by a redaction, which leaves its placeholder."""
+    return isinstance(title, str) and (
+        "…" in title or len(title) >= TITLE_MAX_CHARS or "[redacted" in title.lower()
+    )
 
 
 def unix_seconds(value: object) -> int | None:
@@ -133,12 +147,18 @@ def _is_channel_key(key: object) -> bool:
 
 
 def listed(
-    row: Mapping[str, Any], slot: Any, is_owner: Callable[[Any], bool], *, shared: bool
+    row: Mapping[str, Any],
+    slot: Any,
+    is_owner: Callable[[Any], bool],
+    *,
+    shared: bool,
+    any_creator: bool = False,
 ) -> bool:
     """Whether the chat of *row* (its live *slot*) may be listed to an app at all.
 
     *is_owner* says whether a recorded creator principal is the machine owner;
-    *shared* says whether Shared Crew runs on this gateway.
+    *shared* says whether Shared Crew runs on this gateway. *any_creator* lists a chat
+    whoever started it, for a Shared Crew teammate; every other rule holds.
     """
     if slot is None or not isinstance(row.get("key"), str) or not row["key"]:
         return False
@@ -167,6 +187,8 @@ def listed(
     if row["key"].startswith("workflow-") and linked and linked != session_key_for(row["key"]):
         # A result tab is not its own chat: listing it gives two rows one transcript id.
         return False
+    if any_creator:
+        return True
     from kiro_crew.shared_crew.attribution import is_person, slot_attribution
     from kiro_crew.shared_crew.contracts import AttributionAvailability
 
@@ -190,17 +212,25 @@ def build(
     models: Collection[str],
     is_owner: Callable[[Any], bool],
     shared: bool,
+    any_creator: bool = False,
 ) -> list[dict[str, Any]]:
     """The chat rows of *rows* (sidebar rows of the live *slots*), oldest first by
     ``created_at``, then by ``id``. A chat :func:`listed` refuses is left out.
 
     *models* is every id ``GET /v1/models`` lists to the owner; a chat whose agent is
-    not one of them has a null ``model``.
+    not one of them has a null ``model``. With *any_creator*, a title that
+    :func:`maybe_cut` names is null.
     """
     kept = [
         row
         for row in rows
-        if listed(row, slots.get(str(row.get("key") or "")), is_owner, shared=shared)
+        if listed(
+            row,
+            slots.get(str(row.get("key") or "")),
+            is_owner,
+            shared=shared,
+            any_creator=any_creator,
+        )
     ]
     ids = {row["key"]: chat_id(id_key_bytes, row["history_key"]) for row in kept}
     out: list[dict[str, Any]] = []
@@ -216,11 +246,13 @@ def build(
             else None
         )
         agent = row.get("agent")
+        saved = getattr(slots[row["key"]], "title", None)
+        whole = not (any_creator and (maybe_cut(saved) or maybe_cut(row.get("title"))))
         built = {
             "id": ids[row["key"]],
             "object": OBJECT,
             "instance": instance,
-            "title": redacted_title(row.get("title")) if titles else None,
+            "title": redacted_title(row.get("title")) if titles and whole else None,
             "model": agent if isinstance(agent, str) and agent in models else None,
             # Only a parent that is itself listed: an id never points at a chat the
             # caller may not see.

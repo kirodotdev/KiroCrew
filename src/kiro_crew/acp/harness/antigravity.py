@@ -213,7 +213,8 @@ def probe_antigravity_runtime() -> AntigravityResolution:
 def resolve_antigravity_runtime() -> AntigravityResolution:
     """Return both Antigravity executables, cached for this gateway process.
 
-    Blocking. Spawns call it off the event loop. Ordinary reads must not
+    Blocking. Spawns call it off the event loop. A cached file that is gone is
+    resolved again (``acp.launch.resolution_gone``). Ordinary reads must not
     invalidate the cache and change what the next spawn will do behind the
     caller's back; :func:`probe_antigravity_runtime` is the side-effect-free
     fresh read for the install probe.
@@ -223,13 +224,20 @@ def resolve_antigravity_runtime() -> AntigravityResolution:
         cached = _cache
         generation = _cache_generation
     if cached is not None:
-        return cached
+        # An incomplete pair is a cached miss: it waits for the re-check, as the row says.
+        pair = [cached.server, cached.helper]
+        if not all(pair) or not launch_mod.resolution_gone((pair, cached.search_path)):
+            return cached
 
     resolved = _resolve_antigravity_runtime()
     with _cache_lock:
-        if _cache_generation == generation and _cache is None:
+        if _cache is not cached:
+            return _cache or resolved
+        if _cache_generation == generation and (
+            cached is None or (resolved.server and resolved.helper)
+        ):
             _cache = resolved
-        return _cache or resolved
+        return resolved
 
 
 def antigravity_cached_resolution() -> AntigravityResolution | None:

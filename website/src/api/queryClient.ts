@@ -1,9 +1,10 @@
-import { QueryClient } from '@tanstack/react-query'
+import { QueryCache, QueryClient, type Query } from '@tanstack/react-query'
 import { isEdgeChallengeError, isPermissionRefusal } from './apiError'
 import { edgeThrottleDelayMs } from './edgeThrottleRetry'
-import { sharedRetryDelayMs } from './transportHealth'
+import { lateOutageFailure, sharedRetryDelayMs } from './transportHealth'
 import { isInstancesDisabledError } from '../utils/instancesDisabled'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
+import { paneReadsOffline } from '../lib/paneOffline'
 
 /**
  * True when the error is an HTTP 429 (edge/proxy rate limit). When the
@@ -147,7 +148,19 @@ export const retryDelayPolicy = (attempt: number, error: unknown): number =>
  * client can reach another's through a mutated object.
  */
 export function newQueryClient(): QueryClient {
+  const readAgain = new WeakMap<Query<unknown, unknown, unknown>, number>()
   const client = new QueryClient({
+    queryCache: new QueryCache({
+      onError: (error, query) => {
+        // Answered with the ended outage's refusal: read it again, once, and take
+        // the error back first so nothing shows it meanwhile.
+        const ended = lateOutageFailure(error)
+        if (!ended || !query.isActive() || readAgain.get(query) === ended) return
+        readAgain.set(query, ended)
+        query.setState({ ...query.state, error: null, status: query.state.data === undefined ? 'pending' : 'success' })
+        queueMicrotask(() => { query.fetch().catch(() => {}) })
+      },
+    }),
     defaultOptions: {
       queries: {
         retry: retryPolicy,
@@ -160,6 +173,10 @@ export function newQueryClient(): QueryClient {
         // still refetch on focus as React Query intends.
         staleTime: Infinity,
       },
+      // An embedded pane offline refuses every write at the API client. With
+      // the default 'online' mode a mutation would instead pause while the
+      // browser is offline and run on reconnect with no new press.
+      ...(paneReadsOffline() ? { mutations: { networkMode: 'always' as const } } : {}),
     },
   })
   client.setQueryDefaults(['instances'], instancesQueryDefaults)
@@ -237,7 +254,9 @@ export function invalidateAcrossQueryClients(
  */
 export function refetchQueriesThatNeverLoaded(): void {
   invalidateAcrossQueryClients({
-    predicate: (q) => q.state.status === 'error' && q.state.data === undefined,
+    // `meta.refetchAfterOutage` opts in a failed query whose data no draft is
+    // built from (a sign-in poll stopped on a transport error mid-flow).
+    predicate: (q) => q.state.status === 'error' && (q.state.data === undefined || q.meta?.refetchAfterOutage === true),
   })
 }
 

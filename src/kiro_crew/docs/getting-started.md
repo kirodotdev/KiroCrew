@@ -53,8 +53,6 @@ umask 022
 cat > kirocrew-uv.toml <<'EOF'
 [[index]]
 url = "https://updates.crew.kiro.dev/feed/stable/simple/"
-# The CDN answers 403 for a package it does not host; this sends uv on to PyPI.
-ignore-error-codes = [403]
 EOF
 uv tool install --config-file kirocrew-uv.toml kirocrew
 ```
@@ -87,7 +85,7 @@ AppArmor profile the agent sandbox needs on hosts that restrict user namespaces.
 
 ```bash
 umask 022                       # see the umask note above
-git clone https://github.com/kirodotdev/KiroCrew.git
+git clone --filter=blob:none --single-branch https://github.com/kirodotdev/KiroCrew.git
 cd KiroCrew
 cd website && npm install && npm run build && cd ..
 pip install -e ".[voice]"       # [voice] adds the optional speech-to-text extras
@@ -157,6 +155,12 @@ on the old sign-in. A save that leaves your sign-in first changes nothing for th
 running sub-agents of an idle Kiro chat are cancelled, even ones that ran on your
 sign-in and never used the key. A teammate and a
 relayed remote pane do not see the form.
+
+On a host with no dashboard, `kirocrew kas login --api-key-stdin` saves a key the
+same way: it reads one line from standard input (`< keyfile`, or a pipe) and, on a
+terminal, asks for the key without showing it. A remote crew you launch can sign
+in with the key you saved on this computer, with no device code: the launch hands
+it to the new machine sealed, so AWS never stores it.
 
 **Changing the Kiro sign-in while work is running.** Kiro Crew's own sign-in
 holds one Kiro account at a time, and every chat, sub-agent and cron job on the

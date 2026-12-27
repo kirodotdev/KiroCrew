@@ -11,6 +11,7 @@ from __future__ import annotations
 import errno
 import time
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from test_crew_api_responses import _hermetic_home  # noqa: F401 -- autouse fixture
@@ -20,6 +21,7 @@ from test_crew_api_schedules import (  # noqa: F401 -- client and grants are fix
     _call,
     _create,
     _item,
+    _settled,
     client,
     grants,
 )
@@ -129,3 +131,88 @@ async def test_a_removed_schedule_drops_its_refusal_at_once(client, removal) -> 
     else:
         assert await schedules.remove_grant_schedules(client.state, GRANT) == 1
     assert job_id not in schedule_runs.refused
+
+
+@pytest.mark.asyncio
+async def test_a_removed_schedules_refusal_is_not_kept(client) -> None:  # noqa: F811
+    # The refusal memory holds only live schedules: one deleted while it waited never
+    # fires again to clear its own entry, so the next write drops it.
+    schedule_runs = runs.runs_of(client.state)
+    schedule_runs.refused["gone0000"] = ("failed: busy", True, None, None)
+    _, conversation = await _call(client, "POST", "/v1/conversations", {})
+    at = {"at": int(time.time()) + 3600}
+    _, created = await _create(client, {**ASK, "schedule": at, "conversation": conversation["id"]})
+    job_id = created["id"].removeprefix("sch_")
+    crons = client.state.crons
+    assert schedule_runs.conversations.claim(conversation["id"])
+    try:
+        await crons._run_claimed_manual(job_id, crons._claim_run(job_id, "scheduled"))
+    finally:
+        schedule_runs.conversations.release(conversation["id"])
+    assert set(schedule_runs.refused) == {job_id}
+
+
+@pytest.mark.asyncio
+async def test_a_quiet_one_shot_retry_preserves_the_first_response(
+    client, monkeypatch  # noqa: F811
+) -> None:
+    _, conversation = await _call(client, "POST", "/v1/conversations", {})
+    at = {"at": int(time.time()) + 3600}
+    _, created = await _create(client, {**ASK, "schedule": at, "conversation": conversation["id"]})
+    job_id = created["id"].removeprefix("sch_")
+    crons = client.state.crons
+    schedule_runs = runs.runs_of(client.state)
+    save = Mock(wraps=schedule_runs.store.save)
+    monkeypatch.setattr(schedule_runs.store, "save", save)
+    assert schedule_runs.conversations.claim(conversation["id"])
+    try:
+        await crons._run_claimed_manual(job_id, crons._claim_run(job_id, "scheduled"))
+        first = crons.get_job(job_id).crew_api_response
+        assert first and schedule_runs.store.load(first)["response"]["status"] == "failed"
+        await crons._run_claimed_manual(job_id, crons._claim_run(job_id, "scheduled"))
+        assert (save.call_count, crons.get_job(job_id).crew_api_response) == (1, first)
+
+        response, started = await _call(client, "POST", _item(created["id"], run=True))
+        assert response.status == 202, started
+        await _settled(client, created["id"])
+        promised = started["response"]
+        assert promised != first and crons.get_job(job_id).crew_api_response == promised
+        assert schedule_runs.store.load(promised)["response"]["status"] == "failed"
+    finally:
+        schedule_runs.conversations.release(conversation["id"])
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_whose_response_was_not_saved_is_saved_on_the_next_retry(
+    client, monkeypatch  # noqa: F811
+) -> None:
+    # After a failed Response write (a full disk), the next identical retry writes the
+    # Response again, and the streak still writes one history row.
+    _, conversation = await _call(client, "POST", "/v1/conversations", {})
+    at = {"at": int(time.time()) + 3600}
+    _, created = await _create(client, {**ASK, "schedule": at, "conversation": conversation["id"]})
+    job_id = created["id"].removeprefix("sch_")
+    crons = client.state.crons
+    schedule_runs = runs.runs_of(client.state)
+    real_save = schedule_runs.store.save
+    failing = [True]
+
+    def save(record: Any) -> None:
+        if failing[0]:
+            raise OSError("no space left on device")
+        real_save(record)
+
+    monkeypatch.setattr(schedule_runs.store, "save", save)
+    assert schedule_runs.conversations.claim(conversation["id"])
+    try:
+        await crons._run_claimed_manual(job_id, crons._claim_run(job_id, "scheduled"))
+        assert not crons.get_job(job_id).crew_api_response
+        failing[0] = False
+        await crons._run_claimed_manual(job_id, crons._claim_run(job_id, "scheduled"))
+        kept = crons.get_job(job_id).crew_api_response
+        assert kept and schedule_runs.store.load(kept)["response"]["status"] == "failed"
+        # The failed write did not reopen the streak: still one history row.
+        rows, _total = await crons.get_history().get_job_history(job_id)
+        assert len(rows) == 1
+    finally:
+        schedule_runs.conversations.release(conversation["id"])

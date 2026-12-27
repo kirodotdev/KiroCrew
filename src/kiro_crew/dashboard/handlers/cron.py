@@ -131,12 +131,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _candidate_sweepable_source,
         _classify_contradiction,
         _contradiction_verdict,
+        _lesson_sweep_notice_shown,
         _record_contradiction_notice,
         _resolve_and_supersede,
         _resolve_contradictions,
         _show_removal_in_saving_chat,
         _take_contradiction_notices,
         _unique_key_object,
+        _verdict_words,
     )
     from kiro_crew.dashboard.handlers.cron_lessons import (  # noqa: F401
         _LESSON_EMBED_DEADLINE_SECS,
@@ -161,10 +163,17 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.dashboard.handlers.cron_runs import (  # noqa: F401
         _HISTORY_PAGE_MAX,
-        _ack_job,
+        _audit_sandboxed_ack_denial,
+        _audit_store_unconfirmed,
+        _cron_write,
+        _foreign_job_refusal,
         _history_page,
         _member_own_job_guard,
+        _note_not_saved,
         _run_target_missing,
+        _sandboxed_caller,
+        _sandboxed_own_jobs,
+        _store_unconfirmed,
         api_cron_ack,
         api_cron_cancel,
         api_cron_history,
@@ -260,13 +269,21 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         take_stored_created_at,
     )
     from kiro_crew.dashboard.cron_note_ack import (  # noqa: F401
-        cron_item_already_recorded,
+        clear_cron_item_recorded,
+        cron_ack_pending,
+        cron_item_pending,
         cron_note_transition,
         mark_cron_item_recorded,
         new_ack_id,
+        recorded_cron_item,
     )
     from kiro_crew.dashboard.cron_timeout_field import (  # noqa: F401
         timeout_secs_from_body,
+    )
+    from kiro_crew.dashboard.external_turns import (  # noqa: F401
+        EXTERNAL_TURN_CODE,
+        external_turn_active,
+        external_turn_refusal,
     )
     from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
         RouteGuard,
@@ -294,6 +311,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.dashboard.handlers.source_providers import (  # noqa: F401
         is_owner_dashboard_request,
     )
+    from kiro_crew.dashboard.notification_coordinator import unsaved  # noqa: F401
     from kiro_crew.dashboard.slot_ownership import (  # noqa: F401
         app_holds_gateway_key,
     )
@@ -348,6 +366,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.messaging.link import (  # noqa: F401
         is_channel_session_key,
     )
+    from kiro_crew.notifications import (  # noqa: F401
+        inbox,
+    )
     from kiro_crew.project_scope import (  # noqa: F401
         canonical_scope,
         scope_is_admissible,
@@ -362,6 +383,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         refuses,
     )
     from kiro_crew.shared_crew.admission_entry import run_initiator  # noqa: F401
+    from kiro_crew.usage_limit_cron_hold import usage_limit_wait  # noqa: F401
     from kiro_crew.validation import (  # noqa: F401
         _MODEL_NAME_RE,
         ALLOWED_LESSON_SCOPES,
@@ -382,4 +404,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         normalize_lesson_category,
         validate_string_field,
         validate_tool_args,
+    )
+    from kiro_crew.vector_memory_constants import (  # noqa: F401
+        _DEFAULT_IGNORABLE_RE as _INVISIBLE_RE,
     )

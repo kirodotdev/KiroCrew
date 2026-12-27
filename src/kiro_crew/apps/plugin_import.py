@@ -744,8 +744,10 @@ def _copy_tree_without_links(
     return copied, skipped
 
 
-def _discover_skill_dirs(root: Path) -> list[Path]:
+def _discover_skill_dirs(root: Path, warnings: list[str] | None = None) -> list[Path]:
     """Directories under ``root`` holding a skill entry file, breadth-first.
+
+    Each ceiling that can leave a part of the tree unsearched adds one line to *warnings*.
 
     Stops at :data:`MAX_SKILLS`. The cap belongs HERE and not only at the caller
     that emits them: a package can be wide as well as deep, and a walk that
@@ -764,8 +766,11 @@ def _discover_skill_dirs(root: Path) -> list[Path]:
     found: list[Path] = []
     frontier: collections.deque[tuple[Path, int]] = collections.deque([(root, 0)])
     enqueued = 1
+    cuts = warnings if warnings is not None else []
+    listing_cut = depth_cut = False
     while frontier:
         if len(found) >= MAX_SKILLS:
+            cuts.append(f"{MAX_SKILLS} skills found in {root}; the rest of it is not searched")
             break
         # A deque, popped from the LEFT. A list popped at index 0 is O(n) per step,
         # so a wide tree turned a breadth-first walk quadratic in its own frontier.
@@ -774,11 +779,6 @@ def _discover_skill_dirs(root: Path) -> list[Path]:
             entries, entries_complete = _bounded_sorted_entries(current)
         except OSError:
             continue
-        # Not reported here: this function answers with directories alone, and a
-        # listing wide enough to truncate is already far past MAX_SKILLS, which the
-        # caller does report. Adding a channel for it would change this signature to
-        # carry a message the operator already gets.
-        _ = entries_complete
         # Same link-check-first rule the directory walk below applies, and for the
         # same reason: is_file() RESOLVES the path, so a SKILL.md symlinked at a UNC
         # target makes Windows authenticate to a host the PACKAGE chose. The
@@ -789,9 +789,25 @@ def _discover_skill_dirs(root: Path) -> list[Path]:
             found.append(current)
             continue
         if depth >= MAX_SKILL_TREE_DEPTH:
+            if entries and not depth_cut:
+                depth_cut = True
+                cuts.append(
+                    f"folders more than {MAX_SKILL_TREE_DEPTH} levels below {root} are not "
+                    f"searched for skills; the first folder at that depth is {current}"
+                )
             continue
+        if not entries_complete and not listing_cut:
+            listing_cut = True
+            cuts.append(
+                f"a folder with more than {MAX_DIR_ENTRIES} entries is not searched whole "
+                f"for skills: {current}"
+            )
         for entry in entries:
             if enqueued >= MAX_SKILL_TREE_DIRS:
+                cuts.append(
+                    f"{root} holds {MAX_SKILL_TREE_DIRS} folders or more; "
+                    "the search for skills stops there"
+                )
                 return found
             # Link check FIRST. On Windows a probe resolves the path, so asking
             # is_dir() of a junction whose target is a UNC share makes the OS
@@ -847,6 +863,15 @@ def _first_nonempty(*values: object) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _warn_repeated_root(
+    key: object, skills_root: Path, repeated: set[object], report: ImportReport
+) -> None:
+    """Name a skills root declared more than once, the first time it repeats."""
+    if key not in repeated:
+        repeated.add(key)
+        report.warnings.append(f"skills root declared more than once, walked once: {skills_root}")
+
+
 def _convert_skills(root: Path, declared: object, out_dir: Path, report: ImportReport) -> list[str]:
     roots = _declared_path_list(root, declared, "skills")
     if not roots:
@@ -858,13 +883,50 @@ def _convert_skills(root: Path, declared: object, out_dir: Path, report: ImportR
 
     emitted: list[str] = []
     seen: set[str] = set()
+    # A root declared again, by any spelling of the same folder, would find the same
+    # skills again, each a duplicate: it is walked once and named once. Each spelling
+    # (the exact string: Windows Path equality ignores case) maps to the folder's key,
+    # its (st_dev, st_ino) with its case-folded name (a root that is itself a skill is
+    # named by it), or the spelling where the volume gives no file ID. ``None`` marks
+    # a spelling that is no directory, already reported.
+    key_of: dict[str, object] = {}
+    walked: set[object] = set()
+    repeated: set[object] = set()
+    capped = False
     for skills_root in roots:
+        if len(emitted) >= MAX_SKILLS:
+            # Every later skill is past the cap, so no later root is walked.
+            if not capped:
+                report.warnings.append(
+                    f"{MAX_SKILLS} skills found; later skills roots are not read"
+                )
+            break
+        spelled = str(skills_root)
+        if spelled in key_of:
+            if (known := key_of[spelled]) is not None:
+                _warn_repeated_root(known, skills_root, repeated, report)
+            continue
         if not skills_root.is_dir():
+            key_of[spelled] = None
             report.warnings.append(f"declared skills root is not a directory: {skills_root}")
             continue
-        for skill_dir in _discover_skill_dirs(skills_root):
+        key: object = spelled
+        try:
+            st = skills_root.stat()
+            # A volume that reports no file ID (0) names no folder by it: the path decides.
+            if st.st_ino:
+                key = (st.st_dev, st.st_ino, skills_root.name.casefold())
+        except OSError:
+            pass
+        key_of[spelled] = key
+        if key in walked:
+            _warn_repeated_root(key, skills_root, repeated, report)
+            continue
+        walked.add(key)
+        for skill_dir in _discover_skill_dirs(skills_root, report.warnings):
             if len(emitted) >= MAX_SKILLS:
                 report.warnings.append(f"more than {MAX_SKILLS} skills found; the rest are skipped")
+                capped = True
                 break
             name = skill_dir.name
             if name.casefold() in seen:

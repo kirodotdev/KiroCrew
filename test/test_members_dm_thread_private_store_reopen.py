@@ -222,7 +222,7 @@ async def test_running_private_thread_refuses_ownership_changed_during_read(
     tmp_path, monkeypatch, fault
 ):
     """A completed owner change must invalidate an in-flight, read-only reopen."""
-    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.config.loader import KiroCrewConfig, update_config_locked
     from kiro_crew.dashboard.handlers import agents
     from kiro_crew.member_memory_auth import read_private_session_store
     from kiro_crew.memory_stores import memory_stores_root, provision_member_memory
@@ -273,7 +273,13 @@ async def test_running_private_thread_refuses_ownership_changed_during_read(
             elif fault == "store_rebound":
                 current.agents[CREW].memory_store = "default"
             elif fault == "store_missing":
-                del current.memory_stores[store]
+                # An ordinary save refuses to drop the only named store.
+                def drop_store(data):
+                    del data["memory_stores"][store]
+                    return data
+
+                update_config_locked(mutate=drop_store, allow_bot_loss=True)
+                return
             elif fault == "store_version":
                 current.memory_stores[store].memory_version = 1
             elif fault == "store_owner":

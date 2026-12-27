@@ -319,6 +319,8 @@ class SessionWorker(_pool.Worker):
             # The check before the call reads the file; this one reads what the
             # session itself registered, before any document text is sent on it.
             confirm_session=functools.partial(self._confirm_session, model=model),
+            # A cut extraction would parse as its first entity: stored as empty, not failed.
+            limits_fail=True,
         )
 
     async def shutdown(self) -> None:

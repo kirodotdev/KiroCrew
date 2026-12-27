@@ -473,8 +473,9 @@ def _propose_env(monkeypatch: Any, *, flush_fails: bool) -> list[str]:
             if flush_fails:
                 raise CardError(503, "checkpoint_failed", "disk full")
 
-        def discard(self, _card_id: str) -> None:
+        def discard(self, _card_id: str) -> list[dict[str, Any]]:
             calls.append("discard")
+            return []
 
     async def build(*_a: Any, **_kw: Any) -> tuple[str, dict, dict]:
         return "preview", {}, {}

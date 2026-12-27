@@ -478,6 +478,9 @@ class _Pointing:
             return "no hit"
 
         monkeypatch.setattr(windows_driver.apps_windows, "hwnd_owns_point", owns)
+        monkeypatch.setattr(
+            windows_driver.apps_windows, "point_in_owned_popup", lambda app, x, y: False
+        )
         monkeypatch.setattr(windows_desktop, "input_desktop_reachable", probe)
         monkeypatch.setattr(ffi, "_send", send)
         monkeypatch.setattr(windows_driver.apps_windows, "window_bounds", bounds)

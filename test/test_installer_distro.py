@@ -253,10 +253,32 @@ def test_cli_falls_back_to_pinned_uv_when_no_python(tmp_path: Path) -> None:
     recorded = (markers / "curl").read_text()
     assert "https://github.com/astral-sh/uv/releases/download/" in recorded
     assert ".tar.gz" in recorded
-    # The failure guidance must tell the user what to do next, without
+    # The last line names the failed download and every way on, without
     # hardcoding one distro's package manager as the answer.
-    combined = result.stdout + result.stderr
-    assert "Python >=3.12 is required and could not be found or provisioned" in combined
+    last = result.stderr.splitlines()[-1]
+    assert "Python >=3.12 is required" in last
+    assert "from github.com failed. Check the network or proxy" in last
+    assert "KIROCREW_UV_URL" in last
+    assert "UV_PYTHON_INSTALL_MIRROR" in last
+    assert "Or install Python 3.12+ yourself" in last
+
+
+def test_cli_does_not_blame_a_download_it_never_tried(tmp_path: Path) -> None:
+    """A computer no pinned uv build covers downloads nothing, so the last line
+    keeps the plain install-Python advice."""
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    uname = fake_bin / "uname"
+    uname.write_text('#!/bin/sh\n[ "$1" = -m ] && echo riscv64 || echo Linux\n')
+    uname.chmod(0o755)
+    result, markers = _run_cli_with_fake_env(
+        tmp_path, extra_env={"PATH": f"{fake_bin}{os.pathsep}{tmp_path / 'tools'}"}
+    )
+
+    assert not (markers / "curl").exists()
+    last = result.stderr.splitlines()[-1]
+    assert "Python >=3.12 is required and could not be found or provisioned" in last
+    assert "KIROCREW_UV_URL" not in last
 
 
 def test_cli_never_executes_a_path_uv(tmp_path: Path) -> None:
@@ -301,8 +323,10 @@ def test_cli_managed_python_flag_skips_system_interpreters(tmp_path: Path) -> No
     assert (markers / "curl").exists(), result.stderr
     assert "astral-sh/uv/releases/download" in (markers / "curl").read_text()
     assert result.returncode != 0  # recording curl fails the download
-    combined = result.stdout + result.stderr
-    assert "could not provision a managed Python via uv" in combined
+    last = result.stderr.splitlines()[-1]
+    assert "could not provision a managed Python via uv: the download of uv" in last
+    assert "KIROCREW_UV_URL" in last
+    assert "Or re-run with --system-python" in last
 
 
 def test_cli_rejects_a_tampered_uv_download(tmp_path: Path) -> None:
@@ -791,6 +815,10 @@ def test_cli_uv_download_honors_a_mirror_base(tmp_path: Path) -> None:
         tmp_path,
         extra_env={"KIROCREW_UV_URL": "https://mirror.example.com/uv/"},
     )
+    # The failure names the mirror by its variable: a mirror URL can carry a password.
+    last = result.stderr.splitlines()[-1]
+    assert "from the KIROCREW_UV_URL mirror failed" in last
+    assert "mirror.example.com" not in last
 
     recorded = (markers / "curl").read_text()
     assert "https://mirror.example.com/uv/" in recorded, result.stderr

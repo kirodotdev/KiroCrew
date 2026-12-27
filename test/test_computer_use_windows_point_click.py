@@ -196,6 +196,9 @@ def native_fixture(monkeypatch: pytest.MonkeyPatch) -> _Native:
     monkeypatch.setattr(windows_ffi, "window_bounds", fake.window_bounds)
     monkeypatch.setattr(windows_ffi, "window_is_live", fake.window_is_live)
     monkeypatch.setattr(windows_driver.apps_windows, "hwnd_owns_point", fake.owns)
+    monkeypatch.setattr(
+        windows_driver.apps_windows, "point_in_owned_popup", lambda app, x, y: False
+    )
     monkeypatch.setattr(snapshot_windows, "addressed", fake.addressed)
     monkeypatch.setattr(point_hit_windows, "hit", fake.hit)
     monkeypatch.setattr(point_hit_windows, "confirm", fake.confirm)

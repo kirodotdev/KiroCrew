@@ -144,12 +144,14 @@ async def api_memory_provider_migrations(request: web.Request) -> web.Response:
 
 async def api_memory_provider_migration(request: web.Request) -> web.Response:
     """GET (status) / DELETE (cancel) /api/memory/provider/migrations/{id}."""
-    operation = "migrations.get" if request.method == "GET" else "migrations.cancel"
-    caller = await base._caller(request, operation)
+    # Only a DELETE cancels. The GET route also answers HEAD, which the CSRF check
+    # treats as a read, so every other method must stay on the read branch.
+    cancel = request.method == "DELETE"
+    caller = await base._caller(request, "migrations.cancel" if cancel else "migrations.get")
     found = await asyncio.to_thread(_job_or_404, request.match_info["id"], caller)
     if isinstance(found, web.Response):
         return found
-    if request.method == "GET":
+    if not cancel:
         return web.json_response(_job_body(found))
     job = await asyncio.to_thread(migration.cancel, found.id)
     base._audit(caller, "migrations.cancel", "allowed", resources=found.id)

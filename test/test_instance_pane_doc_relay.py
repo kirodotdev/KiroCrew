@@ -704,6 +704,103 @@ def test_browser_facing_pane_urls_keep_the_public_mount():
     assert _pane_prefix(root, "cap1") == "/instance-pane/cap1/"
 
 
+async def _pane_scopes(
+    tmp_path, monkeypatch, dashboard_url, headers, *, allowed=None
+) -> list[list[str]]:
+    """The connect-src and form-action sources of a relayed pane's response, with
+    the capability written as CAP. The live origin set is *allowed*, or by default
+    holds the ``dashboard_url`` origin, as at start."""
+    from kiro_crew.dashboard.urls import dashboard_origin
+
+    app, cap, _mgr, _store = _doc_app(tmp_path, monkeypatch)
+    app["dashboard_url"] = dashboard_url
+    app["allowed_origins"] = allowed or {dashboard_origin(dashboard_url)}
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.get(f"/instance-pane/{cap}/", headers=headers)
+        assert resp.status == 200
+        policy = resp.headers["Content-Security-Policy"].split(",")[0].replace(cap, "CAP")
+    directives = {d.split()[0]: d.split()[1:] for d in policy.split("; ")}
+    return [directives["connect-src"], directives["form-action"]]
+
+
+_LOCAL_SOURCES = [
+    "https://localhost:5476/instance-pane/CAP/",
+    "wss://localhost:5476/instance-pane/CAP/",
+]
+_PUBLIC_SOURCES = [
+    "https://hub.example/instance-pane/CAP/",
+    "wss://hub.example/instance-pane/CAP/",
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("forwarded_host", [None, "hub.example", "evil.example"])
+async def test_the_pane_csp_names_the_public_origin_when_a_proxy_rewrites_host(
+    tmp_path, monkeypatch, forwarded_host
+):
+    # The proxy sends `Host: localhost:<port>`; the browser is on `dashboard.url`.
+    # Both origins are named, and X-Forwarded-Host never changes the policy.
+    headers = {"Host": "localhost:5476", "X-Forwarded-Proto": "https"}
+    if forwarded_host:
+        headers["X-Forwarded-Host"] = forwarded_host
+    scopes = await _pane_scopes(tmp_path, monkeypatch, "https://hub.example", headers)
+    assert scopes == [_LOCAL_SOURCES + _PUBLIC_SOURCES] * 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("dashboard_url", "host", "expected"),
+    [
+        ("", "localhost:5476", _LOCAL_SOURCES),
+        ("https://hub.example", "hub.example", _PUBLIC_SOURCES),
+        # Not one plain CSP source: a wildcard, or a character that ends one.
+        ("https://*.example", "localhost:5476", _LOCAL_SOURCES),
+        ("https://a.example; script-src *", "localhost:5476", _LOCAL_SOURCES),
+        ("https://a.example,b.example", "localhost:5476", _LOCAL_SOURCES),
+    ],
+)
+async def test_the_pane_csp_adds_no_origin_beyond_a_plain_differing_dashboard_url(
+    tmp_path, monkeypatch, dashboard_url, host, expected
+):
+    headers = {
+        "Host": host,
+        "X-Forwarded-Proto": "https",
+        "X-Forwarded-Host": "evil.example",
+    }
+    scopes = await _pane_scopes(tmp_path, monkeypatch, dashboard_url, headers)
+    assert scopes == [expected] * 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dashboard_url", ["https://hub.example", "https://bücher.example"])
+async def test_the_pane_csp_drops_a_dashboard_url_origin_governance_withdrew(
+    tmp_path, monkeypatch, dashboard_url
+):
+    headers = {"Host": "localhost:5476", "X-Forwarded-Proto": "https"}
+    scopes = await _pane_scopes(
+        tmp_path, monkeypatch, dashboard_url, headers, allowed={"https://other.example"}
+    )
+    assert scopes == [_LOCAL_SOURCES] * 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allowed_as_ascii", [False, True])
+@pytest.mark.parametrize(
+    ("host", "ascii_host"),
+    [("bücher.example", "xn--bcher-kva.example"), ("faß.example", "xn--fa-hia.example")],
+)
+async def test_the_pane_csp_names_an_international_dashboard_url_as_a_browser_does(
+    tmp_path, monkeypatch, host, ascii_host, allowed_as_ascii
+):
+    headers = {"Host": "localhost:5476", "X-Forwarded-Proto": "https"}
+    allowed = {f"https://{ascii_host if allowed_as_ascii else host}:8443"}
+    scopes = await _pane_scopes(
+        tmp_path, monkeypatch, f"https://{host}:8443", headers, allowed=allowed
+    )
+    public = [f"{s}://{ascii_host}:8443/instance-pane/CAP/" for s in ("https", "wss")]
+    assert scopes == [_LOCAL_SOURCES + public] * 2
+
+
 @pytest.mark.asyncio
 async def test_a_document_redirect_keeps_the_public_mount(tmp_path, monkeypatch):
     app, cap, mgr, _store = _doc_app(tmp_path, monkeypatch)

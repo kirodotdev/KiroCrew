@@ -77,6 +77,8 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from kiro_crew.config.resolution import NOT_UTF8_NOTICE
+
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from multiprocessing.context import SpawnProcess
     from types import ModuleType
@@ -147,6 +149,7 @@ def _configure_child_logging(log_level: int) -> None:
         handler.setFormatter(
             logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s", "%H:%M:%S")
         )
+        handler.addFilter(lambda r: not hasattr(r, NOT_UTF8_NOTICE))  # the gateway logs it itself
         root.addHandler(handler)
     root.setLevel(log_level)
 

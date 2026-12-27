@@ -26,6 +26,7 @@ from kiro_crew.config.sections import (
 )
 from kiro_crew.stt import models
 from kiro_crew.stt import session as stt_session
+from kiro_crew.testing.links import make_dir_link
 
 _PAYLOAD = b"custom weights" * 64
 _DIGEST = hashlib.sha256(_PAYLOAD).hexdigest()
@@ -154,7 +155,7 @@ def test_a_symlinked_folder_pointing_out_is_refused(models_dir, tmp_path):
     outside = tmp_path / "elsewhere"
     outside.mkdir()
     (outside / _NAME).write_bytes(_PAYLOAD)
-    (models_dir / "linked").symlink_to(outside, target_is_directory=True)
+    make_dir_link(models_dir / "linked", outside)
 
     with pytest.raises(models.CustomModelPathError) as excinfo:
         models.custom_model_file(f"linked/{_NAME}")

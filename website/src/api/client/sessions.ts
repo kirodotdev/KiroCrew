@@ -171,7 +171,8 @@ export function createSessionsEndpoints({ get, post, del, j, jfetch: fetch, send
     // first, for a folder menu's Recently closed submenu.
     sessions: (limit = 30, offset = 0, preview = false, excludeOpen = false, userOnly = false, folderId?: string) => fetch('/api/sessions?limit=' + limit + '&offset=' + offset + (preview ? '&preview=1' : '') + (excludeOpen ? '&exclude_open=1' : '') + (userOnly ? '&user_only=1' : '') + (folderId ? '&folder_id=' + encodeURIComponent(folderId) : '')).then(j),
     // `folderId` scopes the search to that folder and every folder nested under it.
-    sessionsSearch: (q: string, limit = 50, folderId?: string) => fetch('/api/sessions/search?q=' + encodeURIComponent(q) + '&limit=' + limit + (folderId != null ? '&folder_id=' + encodeURIComponent(folderId) : '')).then(j),
+    /** `window` N > 0 scores the N-th scan window past the newest sessions. */
+    sessionsSearch: (q: string, limit = 50, folderId?: string, window = 0) => fetch('/api/sessions/search?q=' + encodeURIComponent(q) + '&limit=' + limit + (folderId != null ? '&folder_id=' + encodeURIComponent(folderId) : '') + (window > 0 ? '&window=' + window : '')).then(j),
     // Search all chats: every matching message, grouped by chat, with optional
     // bot, speaker and date filters (`GET /api/sessions/search/messages`).
     sessionsSearchMessages: (params: MessageSearchParams, signal?: AbortSignal) => {

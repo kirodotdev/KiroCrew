@@ -55,7 +55,7 @@ from kiro_crew.atomic_write import atomic_write, retry_read_sharing_window
 from kiro_crew.constants import WINDOWS_DEVICE_STEMS
 from kiro_crew.dashboard.urls import dashboard_socket_name
 from kiro_crew.platform_compat import IS_LINUX, IS_MACOS, IS_WINDOWS, file_lock, open_lock_file
-from kiro_crew.pod import env_overrides, launchd
+from kiro_crew.pod import detached, env_overrides, launchd
 from kiro_crew.pod import provision as prov
 from kiro_crew.pod import windows as win_backend
 from kiro_crew.pod.config import PodConfig
@@ -107,13 +107,11 @@ if TYPE_CHECKING:  # served by ``__getattr__`` at runtime; named here for mypy
     )
     from kiro_crew.pod.runtime_home import (  # noqa: F401
         SeedError,
-        StoreMapping,
         atomic_write_at,
         cleanup_home,
         is_link_or_junction,
         is_scenario_ref,
         left_behind_homes,
-        open_file_no_reparse,
         orphan_homes,
         pin_directory,
         resolve_seed_scenario,
@@ -509,7 +507,14 @@ def resolve_checkout(
     # 2. Ask git. `ref` is the repo hint or the invoking working directory.
     ref = cfg.repo_hint or (cwd or Path.cwd())
     wts = _git_worktrees(ref)
-    hit = wts.get(name) or wts.get(f"feat/{name}")
+    # Basename first, as documented: the map shares one key space between
+    # basenames and branches in listing order, so an earlier worktree whose
+    # BRANCH is *name* would otherwise beat the worktree folder named *name*.
+    # A registration whose folder is gone (deleted, not yet pruned) or cannot be
+    # read is no basename match (os.path.isdir answers False, never raises); the
+    # branch lookups below still see the map as main built it.
+    hit = next((p for p in wts.values() if p.name == name and os.path.isdir(p)), None)
+    hit = hit or wts.get(name) or wts.get(f"feat/{name}")
     if hit is not None:
         return hit
 
@@ -1000,6 +1005,16 @@ def require_systemd() -> None:
         )
 
 
+def uses_systemd() -> bool:
+    """Whether pods here are ``systemd --user`` units: not launchd, Windows or detached."""
+    return not (IS_MACOS or IS_WINDOWS or detached.selected())
+
+
+def _record_backend() -> ModuleType:
+    """The backend that keeps its own process record: Task Scheduler, or detached."""
+    return win_backend if IS_WINDOWS else detached
+
+
 def require_backend() -> None:
     """Gate on whatever service manager THIS host uses for pods.
 
@@ -1028,6 +1043,9 @@ def require_backend() -> None:
                 f"Task Scheduler did not answer within {exc.timeout}s; run "
                 "`sc.exe query Schedule` to check the Task Scheduler service"
             ) from exc
+        return
+    if detached.selected():
+        detached.require_backend()
         return
 
     require_systemd()
@@ -1064,8 +1082,8 @@ def is_active(cfg: PodConfig, name: str) -> bool:
             # Fail closed as the documented pod error, not a traceback: the
             # probe REFUSES to call a pod absent when launchctl cannot answer.
             raise PodError(str(exc)) from exc
-    if IS_WINDOWS:
-        return win_backend.is_active(cfg, name)
+    if IS_WINDOWS or detached.selected():
+        return _record_backend().is_active(cfg, name)
     cp = systemctl("is-active", "--quiet", pod_unit(cfg, name))
     return cp.returncode == 0
 
@@ -1096,8 +1114,8 @@ def main_pid(cfg: PodConfig, name: str) -> int | None:
     """
     if IS_MACOS:
         return launchd.main_pid(cfg, name)
-    if IS_WINDOWS:
-        return win_backend.main_pid(cfg, name)
+    if IS_WINDOWS or detached.selected():
+        return _record_backend().main_pid(cfg, name)
     cp = systemctl("show", pod_unit(cfg, name), "-p", "MainPID")
     for ln in cp.stdout.splitlines():
         if ln.startswith("MainPID="):
@@ -1127,8 +1145,8 @@ def unit_state(cfg: PodConfig, name: str) -> tuple[str, int]:
     """
     if IS_MACOS:
         return launchd.unit_state(cfg, name)
-    if IS_WINDOWS:
-        return win_backend.unit_state(cfg, name)
+    if IS_WINDOWS or detached.selected():
+        return _record_backend().unit_state(cfg, name)
     cp = systemctl("show", pod_unit(cfg, name), "-p", "ActiveState", "-p", "NRestarts")
     state, restarts = "unknown", 0
     for ln in cp.stdout.splitlines():
@@ -1158,8 +1176,8 @@ def journal_mark(cfg: PodConfig, name: str) -> dict[str, int]:
     """
     if IS_MACOS:
         return launchd.journal_mark(cfg, name)
-    if IS_WINDOWS:
-        return win_backend.journal_mark(cfg, name)
+    if IS_WINDOWS or detached.selected():
+        return _record_backend().journal_mark(cfg, name)
     return {JOURNAL_SINCE_USEC: time_ns() // 1000}
 
 
@@ -1176,8 +1194,8 @@ def recent_journal(
     """
     if IS_MACOS:
         return launchd.recent_journal(cfg, name, lines=lines, since=since)
-    if IS_WINDOWS:
-        return win_backend.recent_journal(cfg, name, lines=lines, since=since)
+    if IS_WINDOWS or detached.selected():
+        return _record_backend().recent_journal(cfg, name, lines=lines, since=since)
     # journalctl is a sibling of systemctl, not routed through it — gate it too,
     # or this one call still raises a bare FileNotFoundError off-Linux.
     require_systemd()
@@ -1209,8 +1227,8 @@ def active_names(cfg: PodConfig) -> set[str]:
             return launchd.active_names(cfg)
         except launchd.LaunchdError as exc:
             raise PodError(str(exc)) from exc
-    if IS_WINDOWS:
-        return win_backend.active_names(cfg)
+    if IS_WINDOWS or detached.selected():
+        return _record_backend().active_names(cfg)
     pat = f"{cfg.unit_prefix}@*.service"
     cp = systemctl("list-units", pat, "--state=active", "--no-legend", "--plain", "--no-pager")
     if cp.returncode != 0:
@@ -1472,11 +1490,9 @@ def build_pod_env(
     "Connected" from a grant the operator minted on the real machine, and a
     grant minted inside the pod is a real, durable machine-level credential
     that OUTLIVES ``pod down``. This directory is nested INSIDE ``home_dir`` so
-    ``cleanup_home``'s teardown reclaims it with everything else. It holds no
-    secret by itself -- see ``_seed_pod_os_home`` for what is staged into it,
-    and ``acp/client.py`` / ``acp/runtime.py`` for the matching ``HOME`` remap
-    on the pod's OWN kiro-cli children, which is what makes kiro-cli's writes
-    land in this same tree.
+    ``cleanup_home``'s teardown reclaims it with everything else. Nothing from
+    the host is copied into it (see ``_seed_pod_os_home``), so it holds only the
+    grants the pod itself makes.
 
     ``skip_model_download`` boots the pod in the documented no-embedding-model
     mode by exporting ``KIROCREW_SKIP_MODEL_DOWNLOAD=1`` into THIS env only. It is
@@ -1745,38 +1761,30 @@ _EXPORTS_BY_OWNER: dict[str, tuple[str, ...]] = {
     ),
     "kiro_crew.pod.runtime_home": (
         "SeedError",
-        "StoreMapping",
         "_CREATE_ATTEMPTS",
         "_HOME_RECLAIM_ATTEMPTS",
         "_HOME_RECLAIM_PAUSE_SECS",
-        "_RUNTIME_AUTH_STORE_FILE_CAP",
-        "_SQLITE_SIDECAR_SUFFIXES",
-        "_SQLITE_SUFFIXES",
         "_fixture_name_from_manifest_text",
-        "_is_sqlite_sidecar",
         "_open_seed_regular_file",
         "_pin_created_dir_windows",
         "_pin_outermost_existing_windows",
         "_prepare_seeded_home_dir",
         "_prepare_seeded_home_fd",
         "_refuse_reparse_chain",
+        "_remove_staged_sign_in_copies",
         "_rmtree_bounded",
-        "_runtime_auth_store_mappings",
         "_seed_home_windows",
         "_seed_pod_os_home",
         "_seed_pod_os_home_windows",
         "_seeded_scenario_from_fd",
         "_seeded_scenario_in_dir",
-        "_snapshot_sqlite_pinned",
-        "_stage_runtime_auth_store",
-        "_stage_runtime_auth_store_windows",
+        "_staged_sign_in_dirs",
         "_surviving_entries",
         "atomic_write_at",
         "cleanup_home",
         "is_link_or_junction",
         "is_scenario_ref",
         "left_behind_homes",
-        "open_file_no_reparse",
         "orphan_homes",
         "pin_directory",
         "resolve_seed_scenario",

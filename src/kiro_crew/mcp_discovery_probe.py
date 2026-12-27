@@ -52,6 +52,8 @@ from kiro_crew.mcp_discovery_probe_state import (
     _warn_probe_sandbox_unavailable_once,
     _warn_unresolvable_once,
     downgrade_protocol_version,
+    list_every_page,
+    listed_tool_names,
 )
 from kiro_crew.mcp_discovery_remote import _probe_remote
 from kiro_crew.mcp_discovery_server_info import McpServerInfo
@@ -1071,23 +1073,16 @@ async def probe_server(
         await proc.stdin.drain()
 
         # Request tool list
-        list_req = (
-            json.dumps(
-                {
-                    "jsonrpc": "2.0",
-                    "id": 2,
-                    "method": "tools/list",
-                    "params": {},
-                }
-            )
-            + "\n"
-        )
-        proc.stdin.write(list_req.encode())
-        await proc.stdin.drain()
+        stdin, stdout, list_wait = proc.stdin, proc.stdout, _get_local_probe_timeout()
 
-        resp2 = await _read_stdio_jsonrpc_response(
-            proc.stdout, _get_local_probe_timeout(), name=server.name, skipped=stdout_skipped
-        )
+        async def ask(request: dict[str, Any]) -> dict | None:
+            stdin.write((json.dumps(request) + "\n").encode())
+            await stdin.drain()
+            return await _read_stdio_jsonrpc_response(
+                stdout, list_wait, name=server.name, skipped=stdout_skipped
+            )
+
+        resp2 = await list_every_page(ask, list_wait)
         if resp2 is None:
             # initialize succeeded but tools/list yielded no response (banner
             # flood or EOF on this read). "ok" here would certify a server no
@@ -1142,18 +1137,17 @@ async def probe_server(
             logger.warning("MCP probe failed [%s]: %s", server.name, server.error)
             cache_on_exit = client_info is None
             return server
-        server.tools = [
-            name for t in tools_data if isinstance(t, dict) and (name := t.get("name", ""))
-        ]
+        server.tools = listed_tool_names(tools_data)
         # ``annotations`` (MCP's March 2025 revision on) is the only spec-native hint
         # about whether a tool mutates anything. Collected as positive
         # evidence only — a server on an older protocol version sends none,
         # and that must never read as "this tool writes".
-        server.tool_annotations = [
-            ann
+        by_tool = {  # a tool on two pages counts once, as its name does
+            json.dumps([t.get("name"), ann], sort_keys=True): ann
             for t in tools_data
             if isinstance(t, dict) and isinstance(ann := t.get("annotations"), dict)
-        ]
+        }
+        server.tool_annotations = list(by_tool.values())
 
         server.status = "ok"
 

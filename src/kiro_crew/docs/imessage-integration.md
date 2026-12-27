@@ -98,6 +98,11 @@ signal iMessage offers — a sent message cannot be edited, so there is no
 placeholder to update the way the other channels do. Long answers arrive as
 several messages, split at paragraph boundaries.
 
+A message you send while a reply is running is folded into that reply, or, when
+it cannot be, dropped with a note asking you to send it again in a minute. Each
+of those two notes is sent at most once per conversation every 30 seconds, so a
+burst of messages gets a few notes rather than one each.
+
 Markdown is flattened before sending, since Messages renders none of it. Code
 blocks are the exception: their contents pass through exactly as written, so
 what you copy out of the message is what the agent wrote.

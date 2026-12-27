@@ -550,6 +550,7 @@ def _write_merged_crons(
     *dst_fd* itself, opened read-write, so the inode and its ACL are kept.
     """
     from kiro_crew.atomic_write import atomic_write, pinned_parent_replace_supported
+    from kiro_crew.cron_service.store import record_load_error
     from kiro_crew.cron_service.zone_default_migration import settle_documents_before_merge
 
     # A backup from before "local" became the default keeps its unzoned jobs on UTC.
@@ -567,11 +568,22 @@ def _write_merged_crons(
     # holds. Only a string can be a loaded job's id.
     taken = {j["id"] for j in dst.get("jobs", []) if isinstance(j.get("id"), str)}
     imported = 0
+    left_out = 0
     for job in src.get("jobs", []):
         name = job.get("name")
-        if not name or name in existing:
-            continue
         seed = f"{name}-imported"
+        # The scheduler skips a job it cannot build, so importing one would count a job
+        # that never runs: leave it out, and say so, before a shared name can pass it off
+        # as a duplicate. The import re-ids every job, so the bundle's own id is not judged.
+        error = record_load_error({**job, "id": seed})
+        if error is not None or not name:
+            # The new id is derived from the name, so a job without one is not imported.
+            why = f"the scheduler cannot load it ({error!r})" if error else "it has no name"
+            print(f"  ⚠️  Left out cron job {name!r} (id={job.get('id')!r}): {why}")
+            left_out += 1
+            continue
+        if name in existing:
+            continue
         job_id = hashlib.md5(seed.encode(), usedforsecurity=False).hexdigest()[:8]
         attempt = 0
         while job_id in taken:
@@ -606,7 +618,9 @@ def _write_merged_crons(
             view = view[os.write(dst_fd, view) :]
         os.fsync(dst_fd)
         total = len(src.get("jobs", []))
-        print(f"  Cron jobs imported: {imported} (skipped {total - imported} duplicates)")
+        print(
+            f"  Cron jobs imported: {imported} (skipped {total - imported - left_out} duplicates)"
+        )
         return True
     pinned = dst_dir_fd is not None and pinned_parent_replace_supported()
     atomic_write(
@@ -621,7 +635,7 @@ def _write_merged_crons(
         parent_dir_fd=dst_dir_fd if pinned else None,
     )
     total = len(src.get("jobs", []))
-    print(f"  Cron jobs imported: {imported} (skipped {total - imported} duplicates)")
+    print(f"  Cron jobs imported: {imported} (skipped {total - imported - left_out} duplicates)")
     return True
 
 
@@ -764,8 +778,8 @@ def _merge_notifications(src_path: Path, dst_path: Path) -> None:
 
     Both handles are binary and framing comes from :func:`strict_raw_records`:
     text mode drops the ``\\r`` of ``\\r\\n``, splits a record at a bare ``\\r``,
-    and under a single-byte locale lets invalid UTF-8 into the live file, after
-    which its loader returns no rows at all.
+    and under a single-byte locale lets invalid UTF-8 into the live file, whose
+    loader skips such a line.
 
     The posture is abort (raise), never skip or warn: a skipped record is a
     deleted one, and callers (``apply_import_zip``, the dashboard handler) report
@@ -960,9 +974,8 @@ def _install_notifications(src_path: Path, dst_path: Path) -> None:
 
     The no-live-file sibling of ``_merge_notifications``, with the same posture: ABORT on
     a record the destination's reader cannot decode, never install it.
-    ``_load_notifications`` decodes the whole file in one ``try`` that returns ``[]``, so
-    one invalid byte hides every row, and the next ``_rewrite_notifications`` (any
-    delete, ack or clear) persists that empty view.
+    ``_load_notifications`` skips a line that is not valid UTF-8, so installing one would
+    report an import of a note the bell never shows.
 
     It does not call the merge with an empty destination: the merge opens the
     destination for read first (a missing one would hit its fail-closed arm), and it

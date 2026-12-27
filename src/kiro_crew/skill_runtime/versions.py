@@ -112,6 +112,19 @@ def read_auto_skill_body(loader: SkillsLoader, name: str) -> str | None:
         return None
 
 
+# The frontmatter an approved update takes from the live skill, never the candidate.
+_LIVE_KEYS = frozenset(
+    {
+        "name",
+        "created_at",
+        "version",
+        "pinned",
+        "inject_on_trigger",
+        "disable-model-invocation",
+    }
+)
+
+
 def _rewrite_update_frontmatter(
     candidate_content: str,
     *,
@@ -120,21 +133,23 @@ def _rewrite_update_frontmatter(
     version: int,
     pinned: bool = False,
     pointer_only: bool = False,
+    user_only: bool = False,
 ) -> str:
     """Rebuild an update candidate's body as the new live SKILL.md.
 
     Keeps the candidate's description/triggers/source/body (the merged new
     content) but forces ``name`` to the live target, preserves the live
     ``created_at``, and stamps ``version``. Any ``name`` / ``created_at`` /
-    ``version`` / ``pinned`` / ``inject_on_trigger`` lines from the candidate
-    are dropped and re-emitted so the live skill's identity + history are
+    ``version`` / ``pinned`` / ``inject_on_trigger`` /
+    ``disable-model-invocation`` lines from the candidate are dropped and re-emitted so the live skill's identity + history are
     authoritative, not the candidate's. ``pinned`` is carried from the LIVE
     skill: a candidate never sets it, and losing it would drop the target's
     lifecycle exemption and expose a user-pinned skill to archival.
     ``pointer_only`` is carried the same way and for the same reason: a
     candidate never sets ``inject_on_trigger``, so dropping it would silently
     re-enable full-body injection on a skill the user had opted out — a
-    setting reverting itself behind an unrelated approval.
+    setting reverting itself behind an unrelated approval. ``user_only`` too:
+    without it the approval would offer the model a skill only the user may start.
     """
     # A leading BOM or CRLF fence is still frontmatter: missing it would carry
     # the candidate's whole block into the body under the rebuilt one.
@@ -152,7 +167,7 @@ def _rewrite_update_frontmatter(
         # belongs to a block-scalar value and is kept as the author wrote it.
         if ln[:1] not in ("", " ", "\t"):
             key = ln.split(":", 1)[0].strip() if ":" in ln else ""
-            if key in ("name", "created_at", "version", "pinned", "inject_on_trigger"):
+            if key in _LIVE_KEYS:
                 continue
         kept.append(ln)
     # Leading blank lines belong to no value. Trailing ones are kept: a final
@@ -168,6 +183,8 @@ def _rewrite_update_frontmatter(
         new_fm.append("pinned: true")
     if pointer_only:
         new_fm.append("inject_on_trigger: false")
+    if user_only:
+        new_fm.append("disable-model-invocation: true")
     return "---\n" + "\n".join(new_fm) + "\n---\n\n" + body.strip() + "\n"
 
 

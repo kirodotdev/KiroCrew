@@ -23,6 +23,7 @@ from kiro_crew.config.loader import config_dir, read_local_secret
 from kiro_crew.cron_history import keep_ends
 from kiro_crew.cron_inflight import running_note, running_since_by_job
 from kiro_crew.cron_service.folders import load_cron_folders
+from kiro_crew.cron_service.model import usage_limit_wait
 from kiro_crew.cron_service.schedule import (
     compute_next_run_ts,
     format_schedule,
@@ -30,7 +31,7 @@ from kiro_crew.cron_service.schedule import (
     job_zone_name,
     never_fires,
 )
-from kiro_crew.loopback_http import loopback_urlopen
+from kiro_crew.loopback_http import gateway_socket_kwargs, loopback_urlopen
 from kiro_crew.platform import redact_via_context as redact
 from kiro_crew.port_resolution import resolve_serving_port
 
@@ -181,7 +182,8 @@ def _fold_runs(records: Iterable[dict[str, Any]]) -> dict[str, Any]:
     ``records`` are history rows as the store serializes them, so each carries at
     least ``status`` and ``summary``. A row whose status is present and not
     ``success`` counts as a failure and contributes to no other tally: a run that
-    crashed says nothing about whether the job had work to do.
+    crashed says nothing about whether the job had work to do. A ``held`` row, a run
+    that waits for the usage limit, is neither a failure nor a run and counts nowhere.
 
     ``same_every_run`` needs more than one run to mean anything, so a single
     recorded run reports False rather than trivially True.
@@ -192,6 +194,8 @@ def _fold_runs(records: Iterable[dict[str, Any]]) -> dict[str, Any]:
     seen: set[str] = set()
     for rec in records:
         status = str(rec.get("status") or "")
+        if status == "held":
+            continue
         if status and status != "success":
             failures += 1
             continue
@@ -235,6 +239,7 @@ def _fetch_history_stats(
         return {}, "no gateway credential on this host, so run history cannot be read"
 
     headers = {**(identity_headers or {}), "X-Internal-Secret": secret}
+    over = {} if identity_headers else gateway_socket_kwargs(port)
     stats: dict[str, dict[str, Any]] = {}
     refused: list[str] = []
     started = time.time()
@@ -244,7 +249,7 @@ def _fetch_history_stats(
         url = f"http://127.0.0.1:{port}/api/crons/{jid}/history?limit={_JSON_HISTORY_LIMIT}"
         req = urllib.request.Request(url, method="GET", headers=headers)
         try:
-            with loopback_urlopen(req, timeout=_JSON_HISTORY_TIMEOUT_SECS) as resp:
+            with loopback_urlopen(req, timeout=_JSON_HISTORY_TIMEOUT_SECS, **over) as resp:
                 body = json.loads(resp.read())
         except urllib.error.HTTPError as exc:
             # The gateway answered for THIS job (a one-shot job that removed itself
@@ -394,7 +399,12 @@ def _render_cron_list_full(jobs: list[Any]) -> str:
             entry += f"\n  Warning: {withheld_note(j)}"
         if j.wait_for_host_sign_in is False:
             entry += "\n  wait_for_host_sign_in: false"
-        if j.last_status == "error" and j.last_error:
+        held, held_until = usage_limit_wait(j, now)
+        if held_until is not None:
+            entry += "\n  Waiting: the usage limit was reached; it runs again after the reset"
+        elif held:
+            entry += "\n  The last run met the usage limit"
+        elif j.last_status == "error" and j.last_error:
             san_err = _sanitize(j.last_error)
             entry += f"\n  Warning: last error: {san_err}"
         elif (
@@ -488,13 +498,17 @@ def _render_cron_list_compact(jobs: list[Any]) -> str:
         if channel:
             extras.append(f"channel={_sanitize(channel)}")
         last_status = getattr(j, "last_status", None)
-        if isinstance(last_status, str) and last_status:
+        held, held_until = usage_limit_wait(j, now)
+        if held:
+            waits = "waiting for" if held_until is not None else "met"
+            extras.append(f"last={waits} the usage limit")
+        elif isinstance(last_status, str) and last_status:
             extras.append(f"last={_sanitize(last_status)}")
         # Show last_error preview when in error; otherwise last_result for
         # script/command jobs whose result isn't the trivial "ok".
         if withheld_note(j):
             extras.append("auto=paused (approval record unreadable)")
-        if last_status == "error" and isinstance(j.last_error, str) and j.last_error:
+        if not held and last_status == "error" and isinstance(j.last_error, str) and j.last_error:
             # Start and end both kept: a refusal names its rule at the end.
             extras.append(f"err={keep_ends(_sanitize(j.last_error), _ERR_PREVIEW_LEN)}")
         elif (

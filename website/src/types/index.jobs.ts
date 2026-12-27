@@ -22,6 +22,10 @@ export interface CronJob {
   host_sign_in_held?: boolean
   /** Sent only by such an edition: held, the wait is on and the sign-in still reads expired. */
   host_sign_in_waiting?: boolean
+  /** The last run met a spent usage limit and held the job for its reset: a wait, not a failure. */
+  usage_limit_held?: boolean
+  /** Epoch seconds of that reset while it is still ahead; null once it has passed. */
+  usage_limit_held_until?: number | null
   /** When true, this cron's runs do not appear as a chat session in the active
    * session list (results still go to Slack/notifications + History). Default false. */
   hide_in_chat?: boolean
@@ -114,6 +118,9 @@ export interface CronJob {
   /** True when each run of this stateless agent job opens its own chat tab on
    *  its own session. Absent on an older gateway. */
   new_chat_per_run?: boolean
+  /** A reminder: its message is delivered as written, with no agent session.
+   *  Absent on an older gateway. */
+  notify_only?: boolean
   /** What the job's own tab shows when a run reopens it after the person closed
    *  it: its history (`resume`) or none of it (`fresh`). Absent on an older
    *  gateway. */

@@ -61,6 +61,34 @@ def _percent_decoded_host(host: str) -> str | None:
     return decoded
 
 
+def _ipv4_number(part: str) -> bool:
+    """Whether *part* is one IPv4 number as a browser reads it.
+
+    Decimal digits, ``0x`` and hex digits (a bare ``0x`` is 0), or a leading ``0`` and octal
+    digits. Python's ``int(part, 0)`` also takes ``_``, ``+`` and ``0b``, which a browser
+    reads as part of a name.
+    """
+    if part.startswith("0x"):
+        return all(ch in "0123456789abcdef" for ch in part[2:])
+    if part.startswith("0"):
+        return all(ch in "01234567" for ch in part[1:])
+    return bool(part) and all(ch in "0123456789" for ch in part)
+
+
+def _literal_text(host: str) -> str:
+    """*host* (lowercase, trailing dots dropped) folded to its canonical IP text, or unchanged.
+
+    An IPv4 host is a literal only when every part is an :func:`_ipv4_number`; any other
+    spelling (``1_2.0.0.1``) is a name, so the gateway resolves it as one.
+    """
+    if ":" in host:
+        return canonicalize_ip(host)  # IPv6: urlsplit dropped the brackets
+    parts = host.split(".")
+    if len(parts) <= 4 and all(_ipv4_number(part) for part in parts):
+        return canonicalize_ip(".".join("0" if part == "0x" else part for part in parts))
+    return host
+
+
 def target_is_public(url: str) -> bool:
     """True iff ``url`` is an ordinary public http(s) page, judged by how its host is written.
 
@@ -75,7 +103,8 @@ def target_is_public(url: str) -> bool:
     ``::/96`` literal). The host is first run through ``security.canonicalize_ip`` so
     an alternate IPv4 encoding the browser would still normalize -- decimal
     (``2852039166``), hex (``0x...``), octal, short/mixed, IPv6-mapped -- is
-    resolved to dotted-quad and caught rather than mistaken for a DNS name. DNS
+    resolved to dotted-quad and caught rather than mistaken for a DNS name; a spelling
+    that is no number to a browser (``1_2.0.0.1``) is judged as a name (:func:`_literal_text`). DNS
     names are NOT resolved here (the shim calls this on its hot path); the gateway
     resolves the name this admits (:func:`public_dns_name`) before the browser
     opens it and on every landing (``browser_harness.host_vet``).
@@ -94,12 +123,27 @@ def public_dns_name(url: str) -> str | None:
     (``localhost``, ``127.0.0.1``, ``[::1]``): only a name that still has to be
     resolved is returned, folded as the browser reads it.
     """
-    public, name = _judge(url)
+    public, name, _address = _judge(url)
     return name if public else None
 
 
-def _judge(url: str) -> tuple[bool, str | None]:
-    """``(public, dns_name)`` for :func:`target_is_public` and :func:`public_dns_name`."""
+def literal_address(url: str) -> str | None:
+    """The address *url*'s host is an IP literal for, as the gate folded it, or ``None``.
+
+    ``None`` for a host name and for a URL the gate refuses outright. An alternate or
+    percent-encoded spelling (``1572395022``, ``93.184.215.14.``) comes back canonical
+    (``93.184.216.14``, ``93.184.215.14``), whether or not it is public: ``http_get``
+    dials this address, never the host text, which ``http.client`` and the OS resolver
+    can read as something else. ``None`` too for a host ending in two or more dots
+    (``8.8.8.8..``): a browser reads it as a name, so it is handed to ``host_vet`` as
+    that name (:func:`public_dns_name`).
+    """
+    address = _judge(url)[2]
+    return None if address is None else str(address)
+
+
+def _judge(url: str) -> tuple[bool, str | None, Any]:
+    """``(public, dns_name, literal address)`` for the functions above."""
     raw = url.strip()
     # Parser-differential SSRF: reject backslash (Chromium treats it as '/'),
     # and any control/whitespace char (tab/CR/LF and the rest), which browsers
@@ -108,28 +152,38 @@ def _judge(url: str) -> tuple[bool, str | None]:
     # here yet Chromium navigates to the metadata endpoint. A legitimate URL
     # needs none of these (percent-encode instead), so refuse rather than parse.
     if "\\" in raw or " " in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
-        return False, None
+        return False, None, None
     parts = urlsplit(raw)
     if parts.scheme.lower() not in ("http", "https"):
-        return False, None
+        return False, None, None
+    try:
+        parts.port
+    except ValueError:
+        # ``http://1.2.3.4:x.example:80/``: urlsplit ends the host at the first colon,
+        # ``http.client`` at the last, and a browser refuses the URL.
+        return False, None, None
     host = parts.hostname or ""
     if "%" in host and ":" not in host:  # bracketed IPv6 keeps its own path
         decoded = _percent_decoded_host(host)
         if decoded is None:
-            return False, None
+            return False, None, None
         host = decoded
-    host = host.lower().rstrip(".")
+    host = host.lower()
+    # A browser drops one trailing dot and reads a host with more as a name, so a
+    # literal spelled that way goes to ``host_vet`` as that name.
+    dotted_name = host if host.endswith("..") else None
+    host = host.rstrip(".")
     if not host or host in _LOOPBACK_HOST_NAMES or host.endswith(".localhost"):
-        return False, None
+        return False, None, None
     # Reject non-ASCII hosts: a fullwidth-digit / IDN form the browser may
     # normalize toward a private IP would otherwise slip through the DNS branch
     # below. Legitimate IDN sites are reached by their ASCII punycode (xn--...).
     if any(ord(ch) > 0x7F for ch in host):
-        return False, None
+        return False, None, None
     try:
-        addr: Any = ipaddress.ip_address(canonicalize_ip(host))
+        addr: Any = ipaddress.ip_address(_literal_text(host))
     except ValueError:
-        return True, host  # a DNS name (not an IP in any encoding): the gateway resolves it
+        return True, host, None  # a DNS name: the gateway resolves it
     candidates = [addr]
     for embedding in ("ipv4_mapped", "sixtofour"):
         embedded = getattr(addr, embedding, None)
@@ -137,7 +191,10 @@ def _judge(url: str) -> tuple[bool, str | None]:
             candidates.append(embedded)
     if addr in _NAT64 or addr in _V4_COMPAT:
         candidates.append(ipaddress.IPv4Address(int(addr) & 0xFFFFFFFF))
-    return all(c.is_global for c in candidates), None
+    public = all(c.is_global for c in candidates)
+    if dotted_name is not None:
+        return public, dotted_name if public else None, None
+    return public, None, addr
 
 
 def target_is_allowed_local(url: str, allowed: frozenset[str], gateway_port: int | None) -> bool:
@@ -234,7 +291,7 @@ def _browser_origin(url: str) -> str:
         host = _percent_decoded_host(host) or ""
     host = host.lower().rstrip(".")
     try:
-        host = str(ipaddress.ip_address(canonicalize_ip(host)))
+        host = str(ipaddress.ip_address(_literal_text(host)))
     except ValueError:
         pass  # a DNS name, compared as folded above
     if scheme not in ("http", "https") or not host:
@@ -270,4 +327,10 @@ def url_allowed(
     return all(_browser_origin(own) != origin for own in own_origins)
 
 
-__all__ = ["public_dns_name", "target_is_allowed_local", "target_is_public", "url_allowed"]
+__all__ = [
+    "literal_address",
+    "public_dns_name",
+    "target_is_allowed_local",
+    "target_is_public",
+    "url_allowed",
+]
