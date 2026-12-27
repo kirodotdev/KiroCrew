@@ -1670,7 +1670,8 @@ it before step 1, and no other request is affected: loopback, the unix socket an
    failure or a different node key closes it.
 
 The CSRF origin check still applies: the listener's own origins
-(`http://<magicdns-name>:<port>` and `http://<tailnet-ip>:<port>`) join
+(`http://<magicdns-name>:<port>` and `http://<tailnet-ip>:<port>`, and
+`https://<magicdns-name>:<https-port>` when `tailnet_direct_https_port` is set) join
 `allowed_origins` after the listener binds, so the `Host` barrier and `Origin`
 check accept exactly those. Rules and platform status are in
 [shared-crew.md](shared-crew.md) section 2.
@@ -1872,14 +1873,13 @@ three exclusions:
 
 - `SPA_FALLBACK_EXCLUDED_PREFIXES`: `/api/`, `/v1/` (OpenAI-compat data API),
   the static mounts (`/assets/`, `/static/`, `/sprites/`, `/vendor/`, `/fonts/`,
-  `/app-assets/`, `/artifact-app/`, `/sandbox-doc/`) and `/feature-videos/`.
+  `/app-assets/`, `/artifact-app/`, `/sandbox-doc/`), `/feature-videos/` and
+  `/app-windows/` (app window pages, the missing ones included).
   `/apps/` is deliberately not in the tuple.
 - `_APPS_SPA_EXCLUDED_RE` for `/apps/`: only `/apps/<name>/api/…`,
   `/apps/<name>/art/…` and `/apps/<name>/ui/…` have server handlers. Every
   other `/apps/` path (bare `/apps/<name>`, `/apps/detail/<name>`,
   `/apps/migrate/<name>`) is a React Router entry and gets the shell.
-- The app window entry paths `server.py` registers at startup
-  (`register_app_window_paths`), matched exactly.
 
 Both the auth middleware (this bypass) and the SPA fallback middleware in
 `server_runtime/middleware_chain.py` call the same predicate, so they cannot
@@ -2562,7 +2562,11 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   (`member_request_scope` verified) it runs as an agent-origin send: the
   agent-origin redaction, no human-turn mark, the `crew` actor. With none it is
   refused 403 `session_required`. An attested `cron:` caller keeps its own
-  `cron_creator` path and is not judged here.
+  `cron_creator` path and is not judged here. The body's `slot`, when an open slot
+  has that name, must be its own (`effective_session_key`), one it opened
+  (`_sandboxed_opener`, held on the slot in memory), or one `session_send` would let it reach: `chat_target_refusal`
+  runs `authorize_target(..., operation="send")` and answers its refusal 403 with
+  its code. A name no open slot has opens a new chat, as before.
 - `POST /v1/chat/completions` holds it the same way (`openai_compat.api_completions`):
   with an attested session the turn runs with `_directive_user_origin=False` and
   the `crew` actor; with none it is refused 403 `session_required` in the route's
@@ -2594,8 +2598,8 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   to end quietly with `nothing_to_do`, whoever sent the row: the person pressed
   it to get a new answer.
 - On the routes in `OWN_SLOT_ROUTES` (`POST …/project`, `…/workspace`, `…/agent`,
-  `…/fork`, `…/stop`, `…/interrupt` and `DELETE /api/chat/slots/{slot}`), the
-  per-slot checkpoint admits it
+  `…/fork`, `…/stop`, `…/interrupt`, `…/slack-link`, `…/mirror-link` and
+  `DELETE /api/chat/slots/{slot}`), the per-slot checkpoint admits it
   only when its attested key equals `effective_session_key(slot)`, or when an
   attested `cron:` key equals the slot's `_created_by` (the slots that script cron
   opened, the same fence `cron_creator_admission` applies on its other routes). A
@@ -2638,6 +2642,18 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   refine status, cancel and answer routes, and a refine start while another runs,
   are held to the session that started the refine. 403 `session_required` with no
   attested session, else 403 `owner_only`, with the same `denied` row.
+
+Two body fields that name a session are held to the request's own key for every
+internal caller, sandboxed or not:
+
+- `POST /api/send-message` keeps `caller_session` only when it names the caller:
+  the attested `X-Session-Key`, else the bare header, `cron:` keys compared by job
+  id. Any other value is dropped (the send goes to the notification) with a
+  `send_message` `denied` row, `caller_session_not_caller`; nothing is refused.
+- `POST /api/browser/op`, `/api/browser/handback` and `/api/browser/ask/poll`
+  refuse 403 `session_key_mismatch` a body `session_key` that differs from the
+  header, or one with no header unless it is the tool's `anonymous:<pid>`
+  (`session_key_match`, the rule the computer-use invoke route uses).
 
 Windows has no OS sandbox to tell such a caller apart, so this rule does not apply
 there.
@@ -2836,7 +2852,7 @@ the owner gates' question, not the transport's):
 |---|---|---|
 | Local-only | `relay_local_only` | the strict internal API paths, and any request presenting `X-Internal-Secret`, `X-Local-Secret` or `X-App-Secret` |
 | Instances | `instances_disabled` | `/api/instances` and everything under it, for everyone remote. The code the instances gate already answers when the feature is off, which the dashboard reads as "no instances here" |
-| Local token and secret routes | `relay_local_credential` | `/api/token/local`, `/api/auth/mobile-link`, `/api/tailnet/mobile/qr`, `/api/auth/refresh`, `/api/apps/<name>/token`, `/api/apps/register`, each path a shipped built-in app declares as a `relay_credential_paths` host grant, or a former built-in's pin row froze from its deleted copy (`apps.builtin_host_grants.is_relay_credential_path`, read on each request, never at import; today Dev Fleet's `/api/apps/dev-fleet/pod-token` and `/apps/dev-fleet/api/pod/token`, a pod's dashboard token), and while the frozen read raises, every path a frozen row could name: below the root of `/api/apps/<app>/` or `/apps/<app>/` for an `<app>` a pin row may carry (`manifest_names.app_name_error`, so never a shared `/api/apps/<segment>` route) that this build ships no copy of ([App Kit §34](app-kit-platform.md#34-what-a-built-in-asks-of-the-host-is-the-built-ins-own-data)), `/api/webhooks/tokens` and `/v1/crew/inbound-webhooks`, each with what is under it (a webhook bearer and signing secret that invoke an agent on their own), `/api/logout`, `/api/logout/link`, `/api/update/revalidate`, `/api/secrets` and under it, `/api/relay-viewer` and under it (the relay viewer calls the control plane with this machine's Kiro sign-in and mints relay access tokens) |
+| Local token and secret routes | `relay_local_credential` | `/api/token/local`, `/api/auth/mobile-link`, `/api/tailnet/mobile/qr`, `/api/auth/refresh`, `/api/apps/<name>/token`, `/api/apps/register`, each path a shipped built-in app declares as a `relay_credential_paths` host grant, or a former built-in's pin row froze from its deleted copy (`apps.builtin_host_grants.is_relay_credential_path`, read on each request, never at import; today Dev Fleet's `/api/apps/dev-fleet/pod-token` and `/apps/dev-fleet/api/pod/token`, a pod's dashboard token), and while the frozen read raises, every path a frozen row could name: below the root of `/api/apps/<app>/` or `/apps/<app>/` for an `<app>` a pin row may carry (`manifest_names.app_name_error`, so never a shared `/api/apps/<segment>` route) that this build ships no copy of ([App Kit §34](app-kit-platform.md#34-what-a-built-in-asks-of-the-host-is-the-built-ins-own-data)), `/api/webhooks/tokens` and `/v1/crew/inbound-webhooks`, each with what is under it (a webhook bearer and signing secret that invoke an agent on their own), `/api/logout`, `/api/logout/link`, `/api/update/revalidate`, `/api/secrets` and under it, `/api/security/redacted-value` (the owner reveal of a redacted credential; the other credential routes `instance_pane_route_class` classes are not in this row yet), `/api/relay-viewer` and under it (the relay viewer calls the control plane with this machine's Kiro sign-in and mints relay access tokens) |
 | Shutdown | `relay_shutdown_refused` | `/api/shutdown` |
 | Non-canonical path | `relay_path_noncanonical` | a path with a `%` left after decoding, an empty segment or a dot segment, checked before any route: a later hop could read it as another path (the app proxy re-encodes what it captured, so `%2574` reaches an app's backend as `t`) |
 

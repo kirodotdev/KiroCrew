@@ -368,11 +368,13 @@ async def test_a_version_it_cannot_read_stops_neither_a_save_nor_the_watcher(mon
     bots_missing.started(config_path().read_bytes())
 
 
-async def test_a_second_loss_goes_back_to_before_the_first() -> None:
+async def test_a_second_loss_goes_back_to_before_the_first(monkeypatch, manual_clock) -> None:
+    manual_clock.install(monkeypatch, bots_missing, time=False, datetime=True)
     _begin("a", "b", "c", "d")
     _from_outside(_settings("a", "b"))
     _watch()
     first = bots_missing.loss()
+    manual_clock.advance(1)
     _from_outside(_settings())
     _watch()
     second = bots_missing.loss()
@@ -562,12 +564,16 @@ async def test_a_told_loss_is_not_found_again_by_the_first_load_that_parses(monk
     assert bots_missing.loss() == found
 
 
-async def test_new_bots_lost_while_down_ring_though_an_older_loss_is_open(monkeypatch) -> None:
+async def test_new_bots_lost_while_down_ring_though_an_older_loss_is_open(
+    monkeypatch, manual_clock
+) -> None:
+    manual_clock.install(monkeypatch, bots_missing, time=False, datetime=True)
     _begin("a", "b")
     _from_outside(None)
     _watch()
     first = bots_missing.loss()
     assert first is not None
+    manual_clock.advance(1)
     _save(_settings("c", "d"))
     _restart(monkeypatch)
     _from_outside(_settings())
@@ -1022,13 +1028,15 @@ async def test_an_edit_that_waits_for_review_counts_as_a_later_change(monkeypatc
     )
     waits = (await _call(state, "get"))[1]["loss"]
     assert waits["changed_since"] is True and waits["can_undo"] is False
-    # Another edit in its place is not the one the owner was shown.
-    _from_outside(_settings(note="another edit"))
-    assert (await _call(state, "get"))[1]["loss"]["over"] != waits["over"]
+    # Another edit in its place is not the one the owner was shown. It is the same settings in
+    # other bytes, so only the part of ``over`` that names the waiting edit tells them apart.
+    same = json.loads(config_path().read_bytes())
+    config_path().write_text(json.dumps(same, indent=1), encoding="utf-8")
     was = config_path().read_bytes()
-    status, body = await _call(state, "put-back", {"at": before["at"], "over": before["over"]})
-    assert (status, body["code"]) == (409, "settings_changed")
-    assert config_path().read_bytes() == was
+    for shown in (before, waits):
+        status, body = await _call(state, "put-back", {"at": shown["at"], "over": shown["over"]})
+        assert (status, body["code"]) == (409, "settings_changed")
+        assert config_path().read_bytes() == was
 
 
 async def test_an_answered_or_unknown_loss_is_refused() -> None:

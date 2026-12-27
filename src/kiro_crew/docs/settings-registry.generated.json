@@ -966,7 +966,7 @@
       "label": "Default Approval Mode",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=key%3Adashboard.default_approval_mode",
-      "hint": "New chats start on this mode. Turn on Apply to open chats to change your open chats too, even ones you set by hand. Chats that can't use Approve for me are on Normal.",
+      "hint": "New chats start on this mode. Apply to open chats changes them all, even ones you or other people set by hand. Bots' own, app, scheduled and Slack chats don't change. Chats that can't use Approve for me get Normal.",
       "configKey": "dashboard.default_approval_mode",
       "guidable": false
     },
@@ -2702,6 +2702,15 @@
       "tab": "notifications",
       "route": "/settings/notifications/percategory?highlight=notifications.sound-category-heartbeat",
       "description": "Heartbeat task results",
+      "guidable": true
+    },
+    {
+      "id": "notifications.include-remote-crews",
+      "label": "Include remote crews",
+      "tab": "notifications",
+      "route": "/settings/notifications/sources?highlight=key%3Adashboard.smart_notification_remote_crews",
+      "hint": "Each crew needs its own Smart notification on.",
+      "configKey": "dashboard.smart_notification_remote_crews",
       "guidable": true
     },
     {

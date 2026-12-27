@@ -143,6 +143,7 @@ def _forget_chat_event_streams():
         if events is not None:
             for table in (events._CHATS, events._TURNS, events._SEEN, events._TURN_CHATS):
                 table.clear()
+            events._ENDED_AWAY.clear()
 
     clear()
     try:
@@ -384,6 +385,19 @@ def _reset_crew_workers_cache():
     if mod is not None:
         mod._reset_for_tests()
     yield
+
+
+@per_test_guard
+def _forget_followed_crew_boards():
+    """Drop what ``dashboard.crew_work`` keeps of followed boards, their questions included.
+
+    Read from ``sys.modules``, so it never loads the module for a test.
+    """
+    mod = sys.modules.get("kiro_crew.dashboard.crew_work")
+    # ``getattr``: prove.py runs these tests against the base's module too.
+    for name in ("_asks", "_asks_only"):
+        if held := getattr(mod, name, None):
+            held.clear()
 
 
 @per_test_guard

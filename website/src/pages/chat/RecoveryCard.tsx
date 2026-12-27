@@ -580,6 +580,9 @@ export function resolveInjectCard(m: { content: string; meta?: Record<string, un
   }
 }
 
+/** The `inject` row a Resume press lands as (the `manual` kind); the resume after a restart sends the same row. */
+export const isResumePress = (m: ChatMessage): boolean => m.role === 'inject' && resolveInjectCard(m)?.kind === 'manual'
+
 /**
  * Compact one-line card for an automatic turn-recovery continuation.
  *

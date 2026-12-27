@@ -220,6 +220,7 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     # a removal lease call takes one path or one token. Both read at 32 KiB: two paths
     # of up to 4096 characters, JSON-escaped, and two flags.
     "handlers/gateway_cutover.py::api_gateway_cutover": ("_MAX_BODY_BYTES", _BOUNDED_SIZED_TO_BODY),
+    "handlers/gateway_cutover.py::api_gateway_restore": ("_MAX_BODY_BYTES", _BOUNDED_SIZED_TO_BODY),
     "handlers/gateway_cutover.py::_lease_field": ("_MAX_BODY_BYTES", _BOUNDED_SIZED_TO_BODY),
     # One diagram source, read under the default body cap.
     "handlers/plantuml_render.py::api_plantuml_svg": ("<default>", _BOUNDED_BY_DEFAULT),
@@ -277,6 +278,11 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "handlers/computer_use_live.py::_run": ("_MAX_BODY_BYTES", _BOUNDED_EXPLICIT),
     # The desktop agent's ask: one `new` flag, so the route caps the body at 4 KiB.
     "handlers/computer_use_desktop_agent.py::api_desktop_agent_ask": (
+        "MAX_BODY_BYTES",
+        _BOUNDED_SIZED_TO_BODY,
+    ),
+    # The desktop agent's summon: one `new` flag, so the same 4 KiB cap.
+    "handlers/computer_use_desktop_agent.py::api_desktop_agent_summon": (
         "MAX_BODY_BYTES",
         _BOUNDED_SIZED_TO_BODY,
     ),
@@ -584,6 +590,8 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
         "ELICITATION_BODY_MAX_BYTES",
         _BOUNDED_EXPLICIT,
     ),
+    # The machine owner's answer to the same form through the Crew API.
+    "crew_api_questions.py::answer_question": ("ELICITATION_BODY_MAX_BYTES", _BOUNDED_EXPLICIT),
     "chat_api/slot_settings.py::api_chat_slot_color": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "chat_api/pending_context.py::api_chat_slot_context": ("None", _UNBOUNDED_USER_CONTENT),
     "chat_api/slot_note.py::api_chat_slot_note": ("None", _UNBOUNDED_USER_CONTENT),

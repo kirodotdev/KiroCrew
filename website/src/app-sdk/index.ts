@@ -480,7 +480,8 @@ export type { ChatLaunchMemoryMode }
  * manifest's `permissions.chatLaunch`. The gateway refuses anything else.
  */
 export interface ChatCreateOptions {
-  /** `chatLaunch.keyPrefix` followed by 1-128 of `[A-Za-z0-9._-]`. The same key
+  /** `chatLaunch.keyPrefix` followed by 1-128 of `[A-Za-z0-9._-]`, or your app's own name
+   *  when the manifest declares `chatLaunch.ownKey` (App Kit seam level 120). The same key
    *  reopens the same chat; a key holding another app's or a core slot is refused. */
   slotKey: string
   /** One of `chatLaunch.agents`. */

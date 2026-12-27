@@ -922,6 +922,52 @@ class TestLogsCmdUserScope:
         assert "--user" not in exc.value.argv
 
 
+class TestLogsCmdWithoutJournalctl:
+    """`systemctl` is on PATH and `journalctl` is not (a slim container)."""
+
+    @pytest.fixture(params=["system", "user", "both"])
+    def journal_probes(self, request, monkeypatch, tmp_path) -> list[list[str]]:
+        """A host whose unit is in the given scope(s); returns the probes asked."""
+        unit = tmp_path / "kirocrew.service"
+        if request.param != "user":
+            unit.write_text("[Unit]\n", encoding="utf-8", newline="\n")
+        user = request.param != "system"
+        monkeypatch.setattr(cli_server, "current_platform", lambda: Platform.SYSTEMD)
+        monkeypatch.setattr(svc_linux, "UNIT_PATH", unit)
+        monkeypatch.setattr(svc_linux, "system_unit_runs_without_unit_file", lambda: False)
+        monkeypatch.setattr(svc_linux, "user_unit_installed", lambda: user)
+        monkeypatch.setattr(svc_linux, "user_unit_active", lambda: user)
+        monkeypatch.setattr(cli_server, "config_dir", lambda: tmp_path)
+        # A terminal, so a wrongly taken sudo rung would exec instead of refusing.
+        monkeypatch.setattr(sys, "stdin", types.SimpleNamespace(isatty=lambda: True))
+        probes: list[list[str]] = []
+
+        def missing(argv, *a, **k):
+            probes.append(list(argv))
+            raise FileNotFoundError(2, "No such file or directory", argv[0])
+
+        monkeypatch.setattr(subprocess, "run", missing)
+        return probes
+
+    def test_the_log_file_is_tailed(
+        self, tmp_path, sel_rec, fake_execvp, journal_probes: list[list[str]]
+    ) -> None:
+        log = tmp_path / "gateway.log"
+        log.write_text("hi\n", encoding="utf-8", newline="\n")
+        with pytest.raises(_ExecCalled) as exc:
+            cli_server._logs_cmd(argparse.Namespace(follow=False, lines=5))
+        assert exc.value.argv == ["tail", "-n", "5", str(log)]
+        assert [probe[0] for probe in journal_probes] == ["journalctl"]
+
+    def test_no_log_file_exits_with_guidance(
+        self, sel_rec, fake_execvp, capsys, journal_probes: list[list[str]]
+    ) -> None:
+        with pytest.raises(SystemExit) as exc:
+            cli_server._logs_cmd(argparse.Namespace(follow=False, lines=5))
+        assert exc.value.code == 1
+        assert "No gateway logs found" in capsys.readouterr().err
+
+
 class TestLogsCmdOtherSources:
     """launchd stdout file, plain log file, and the "nothing to tail" refusal."""
 

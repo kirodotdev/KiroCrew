@@ -75,12 +75,24 @@ export function useTargetPick(from?: WebhookTarget | null) {
   }
 }
 
+function pickText(kind: WebhookTargetKind): string {
+  return kind === 'chat'
+    ? i18nT('pages.settings.webhooksPanel.pick_chat')
+    : i18nT('pages.settings.webhooksPanel.pick_bot')
+}
+
+/** Beside a dialog's Create button while it is off: the first thing still to do. */
+export function StillNeeded({ field, pick }: { field: string | undefined; pick: ReturnType<typeof useTargetPick> }) {
+  const text = field
+    ? i18nT('pages.settings.webhooksPanel.still_needed', { name: field })
+    : pick.ready ? '' : pickText(pick.kind)
+  return <span className="mr-auto min-w-0 self-center text-[12px] text-muted" data-testid="still-needed">{text}</span>
+}
+
 /** A chat, a Bot, or a new chat each time; then which one. */
 export function TargetPicker({ pick, label }: { pick: ReturnType<typeof useTargetPick>; label: string }) {
   const { kind } = pick
-  const placeholder = kind === 'chat'
-    ? i18nT('pages.settings.webhooksPanel.pick_chat')
-    : i18nT('pages.settings.webhooksPanel.pick_bot')
+  const placeholder = pickText(kind)
   return (
     <Field label={label}>
       <div>

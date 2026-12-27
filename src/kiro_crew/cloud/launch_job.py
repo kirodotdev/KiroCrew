@@ -38,7 +38,7 @@ from typing import Callable, List, Literal, Mapping, Optional, Protocol
 
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, fsync_dir
-from kiro_crew.cloud import instance_types, launch_api_key, sizes
+from kiro_crew.cloud import iam, instance_types, launch_api_key, sizes
 from kiro_crew.cloud.launch_failure_log import clip_words, failure_log_text, scrub_home
 
 # The job's state model lives in ``launch_job_model``; every name is served here too,
@@ -565,11 +565,14 @@ class LaunchJobStore:
         with self._lock:
             self._owned.discard(job_id)
 
-    def update(self, job_id: str, change: Callable[["LaunchJob"], None]) -> Optional["LaunchJob"]:
+    def update(
+        self, job_id: str, change: Callable[["LaunchJob"], None], *, durable: bool = False
+    ) -> Optional["LaunchJob"]:
         """Apply *change* to the job's file under the store's writer lock; ``None`` when absent.
 
         The read, the change and the save hold one lock, so a worker's save cannot land
-        between them and be overwritten by a copy read before it.
+        between them and be overwritten by a copy read before it. *durable* is
+        :meth:`save`'s: the change is on disk before this returns.
         """
         with self._lock:
             try:
@@ -582,7 +585,7 @@ class LaunchJobStore:
             if job is None:
                 return None
             change(job)
-            self.save(job)
+            self.save(job, durable=durable)
             return job
 
     def save_signin(self, job: LaunchJob) -> None:
@@ -1120,11 +1123,23 @@ def _rollback_cancelled_stack(
     logger.warning("Rollback of %s did not confirm deletion", job.tag)
 
 
+#: What a lane's teardown may take from its ``LaneState``: each names this launch's own.
+_LANE_KEYS = (
+    "source_key",
+    "ec2_id",
+    "instance_arn",
+    "activation_id",
+    "node",
+    "account",
+    "create_started_at",
+)
+
+
 def _lane_kw(engine: "LaunchEngine", job: "LaunchJob") -> dict:
     """What a lane kept for its own teardown (``LaneState``), for an engine that takes it."""
     return {
         key: job.lane_state[key]
-        for key in ("source_key", "ec2_id", "instance_arn")
+        for key in _LANE_KEYS
         if job.lane_state.get(key) and _accepts_keyword(engine.teardown, key)
     }
 
@@ -1394,6 +1409,11 @@ def _run_launch(
                         on_progress=show_progress,
                         **keep,
                         **({"lane_state": notes} if _accepts_keyword(resume, "lane_state") else {}),
+                        **(
+                            {"cancelled": cancel.is_set}
+                            if _accepts_keyword(resume, "cancelled")
+                            else {}
+                        ),
                     )
                 else:
                     job.instance_id = engine.provision(
@@ -1640,6 +1660,9 @@ def _run_launch(
         whole = _whole_text(exc)
         if not summary and job.error != scrub_home(whole):
             _keep_detail(job, whole)
+        # The first refusal that a grant lifts: the one ``error`` names may be a Deny statement.
+        grantable = map(iam.grantable_action, getattr(exc, "denials", ()))
+        job.missing_action = next(filter(None, grantable), "")
         if active is not None:
             active.state = STEP_FAILED
             active.detail = job.error

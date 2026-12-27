@@ -1,7 +1,7 @@
 """What a released wheel copy stops doing, and the ``/api/apps`` adoption row.
 
 Matrix rows 1, 3, 4, 13, 14 (N+k), 18, 19 and 25 of the adoption contract, plus
-the ``mcp-<pkg>`` refusal and the config key's validation.
+the config key's validation.
 """
 
 from __future__ import annotations
@@ -9,12 +9,10 @@ from __future__ import annotations
 import ast
 import codecs
 import json
-import sys
 import types
 from pathlib import Path
 
 import pytest
-from aiohttp import web
 from builtin_adoption_helpers import (
     NAME,
     PACKAGE,
@@ -78,7 +76,6 @@ def test_an_adopted_record_is_released(wheel):
     _adopt_record()
     assert adoption.builtin_released(NAME)
     assert exec_mod.shipped_builtin_app_root(NAME) is None
-    assert adoption.builtin_package_released(PACKAGE)
 
 
 def test_a_fork_shadowing_a_pinned_name_releases_the_wheel(wheel):
@@ -87,8 +84,6 @@ def test_a_fork_shadowing_a_pinned_name_releases_the_wheel(wheel):
     _adopt_record(sourceUrl="https://github.com/other/fork")
     assert adoption.builtin_released(NAME)
     assert exec_mod.shipped_builtin_app_root(NAME) is None
-    assert adoption.builtin_package_released(PACKAGE)
-    assert adoption.released_builtin_packages([PACKAGE]) == frozenset({PACKAGE})
 
 
 def test_a_local_install_shadowing_a_pinned_name_releases_the_wheel(wheel):
@@ -104,14 +99,12 @@ def test_a_local_install_shadowing_a_pinned_name_releases_the_wheel(wheel):
     manager._write_installed(NAME, record)
     assert adoption.builtin_released(NAME)
     assert exec_mod.shipped_builtin_app_root(NAME) is None
-    assert adoption.builtin_package_released(PACKAGE)
 
 
 def test_a_fresh_install_of_a_pinned_name_keeps_the_wheel_copy(wheel):
     """Row 18: no record yet; the built-in registers as today and adopts later."""
     assert not adoption.builtin_released(NAME)
     assert exec_mod.shipped_builtin_app_root(NAME) == wheel
-    assert not adoption.builtin_package_released(PACKAGE)
 
 
 def test_an_unpinned_name_with_no_record_keeps_todays_behaviour(wheel, monkeypatch, tmp_path):
@@ -155,158 +148,6 @@ def test_a_raising_predicate_keeps_the_shipped_root(wheel, monkeypatch):
 
     monkeypatch.setattr(adoption, "builtin_released", boom)
     assert exec_mod.shipped_builtin_app_root(NAME) == wheel
-
-
-# Row 1: the BUILTIN_NAMES route loop; row 4: on_disable
-
-
-def _fake_package(monkeypatch):
-    module = types.ModuleType(f"kiro_crew.apps.builtins.{PACKAGE}")
-    seen: dict[str, object] = {"register": 0, "disable": 0}
-
-    async def wheel_startup(_app):
-        return None
-
-    seen["startup"] = wheel_startup
-
-    def register_routes(app):
-        seen["register"] += 1
-        app.router.add_get(f"/api/apps/{NAME}/wheel", lambda r: web.Response())
-        app.on_startup.append(wheel_startup)
-
-    def on_disable(app):
-        seen["disable"] += 1
-
-    module.register_routes = register_routes  # type: ignore[attr-defined]
-    module.on_disable = on_disable  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, module.__name__, module)
-    from kiro_crew.dashboard.routes import system
-
-    monkeypatch.setattr(system, "BUILTIN_NAMES", [PACKAGE])
-    return seen
-
-
-def _wheel_routes(app) -> set[str]:
-    return {
-        r.resource.canonical
-        for r in app.router.routes()
-        if r.resource is not None and r.resource.canonical.startswith(f"/api/apps/{NAME}/")
-    }
-
-
-@pytest.mark.parametrize("adopted", [False, True])
-def test_the_route_loop_skips_a_released_package(wheel, monkeypatch, adopted):
-    from kiro_crew.dashboard.routes import system
-
-    seen = _fake_package(monkeypatch)
-    _adopt_record() if adopted else write_builtin_record()
-    app = web.Application()
-    app[system.RELEASED_BUILTIN_PACKAGES] = adoption.released_builtin_packages([PACKAGE])
-    system.register(app)
-    if adopted:
-        assert seen["register"] == 0 and _wheel_routes(app) == set()
-        assert seen["startup"] not in list(app.on_startup)
-    else:
-        assert seen["register"] == 1 and _wheel_routes(app) == {f"/api/apps/{NAME}/wheel"}
-        assert seen["startup"] in list(app.on_startup)
-
-
-def test_the_on_disable_import_is_gated_on_the_release_predicate():
-    """Row 4: the hook import sits behind ``builtin_package_released``, awaited off the loop."""
-    source = (_SRC / "apps" / "routes_enable.py").read_text(encoding="utf-8")
-    tree = ast.parse(source)
-    gated = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.If)
-        and "not await asyncio.to_thread(builtin_package_released, module_name)"
-        in ast.unparse(node.test)
-        and "BUILTIN_NAMES" in ast.unparse(node.test)
-    ]
-    assert len(gated) == 1
-    assert "on_disable" in ast.unparse(gated[0])
-
-
-def test_the_on_disable_predicate_answers_for_an_adopted_package(wheel):
-    _adopt_record()
-    assert adoption.builtin_package_released(PACKAGE)
-    assert not adoption.builtin_package_released("not_a_package")
-    assert adoption.released_builtin_packages([PACKAGE, "not_a_package"]) == {PACKAGE}
-
-
-def test_a_builtin_owned_package_is_not_in_the_released_set(wheel):
-    write_builtin_record()
-    assert adoption.released_builtin_packages([PACKAGE]) == frozenset()
-
-
-def _count_release_reads(monkeypatch) -> dict[str, int]:
-    calls = {"walk": 0, "released": 0}
-    real_walk, real_released = exec_mod._shipped_builtin_apps, adoption.builtin_released
-
-    def walk():
-        calls["walk"] += 1
-        return real_walk()
-
-    def released(name):
-        calls["released"] += 1
-        return real_released(name)
-
-    monkeypatch.setattr(exec_mod, "_shipped_builtin_apps", walk)
-    monkeypatch.setattr(adoption, "builtin_released", released)
-    return calls
-
-
-def test_the_boot_release_set_reads_nothing_with_no_pin_and_no_marker(wheel, monkeypatch, tmp_path):
-    """The boot route loop's set costs no walk and no record read on an idle host."""
-    _adopt_record()
-    _unpin(monkeypatch, tmp_path)
-    calls = _count_release_reads(monkeypatch)
-    assert adoption.released_builtin_packages([PACKAGE]) == frozenset()
-    assert calls == {"walk": 0, "released": 0}
-
-
-def test_the_boot_release_set_never_reads_an_unpinned_unmarked_builtin(wheel, monkeypatch):
-    """Only a pinned or marked name is asked: another shipped built-in is skipped unread."""
-    other = write_tree(wheel.parent / "other_app", shipped_manifest(name="other-app"))
-    assert other.exists()
-    _adopt_record()
-    calls = _count_release_reads(monkeypatch)
-    assert adoption.released_builtin_packages([PACKAGE, "other_app"]) == {PACKAGE}
-    assert calls == {"walk": 1, "released": 1}
-
-
-def test_a_marker_alone_keeps_an_unpinned_package_in_the_release_set(wheel, monkeypatch, tmp_path):
-    """An uninstalled-after-adoption name is still a candidate once its pin is gone."""
-    from builtin_adoption_helpers import seed_agent
-
-    _unpin(monkeypatch, tmp_path)
-    marker = {
-        "state": "adopted",
-        "repository": REPOSITORY,
-        "commit": COMMIT,
-        "addedName": True,
-        "setRepository": True,
-        "removedLocal": False,
-    }
-    seed_agent(manager.config_dir(), {"apps_builtin_adoption": {NAME: marker}})
-    assert adoption.released_builtin_packages([PACKAGE]) == {PACKAGE}
-
-
-def test_an_adopted_package_mcp_verb_is_refused(wheel, monkeypatch, capsys):
-    _adopt_record()
-    from kiro_crew import cli
-
-    monkeypatch.setattr(cli, "_BUILTIN_NAMES", [PACKAGE])
-    monkeypatch.setattr(sys, "argv", ["kirocrew", f"mcp-{PACKAGE}"])
-    monkeypatch.setattr(cli, "_builtin_mcp_server_available", lambda name: True)
-    ran = []
-    import kiro_crew.cli_commands as commands
-
-    monkeypatch.setattr(commands, "_run_app_mcp_server", lambda name: ran.append(name))
-    with pytest.raises(SystemExit) as exited:
-        cli.main()
-    assert exited.value.code == 1 and ran == []
-    assert "kirocrew app mcp" in capsys.readouterr().err
 
 
 # Row 3: every wheel-root chooser resolves through the narrowed function

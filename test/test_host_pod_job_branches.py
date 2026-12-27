@@ -18,6 +18,7 @@ records what was asked. What is pinned:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import socket
@@ -180,7 +181,9 @@ def test_a_read_never_stops_another_read_that_still_holds_its_port() -> None:
         SHA_RE=job_mod.SHA_RE,
         answer_unit=lambda name, port: "a",
         prepare=lambda: None,
-        backend=lambda: "detached",
+        answers_lock=lambda *a: contextlib.nullcontext(),
+        GRACE_SECS=1,  # flake-ok: a stub job, no lock is ever waited for
+        runner_of=lambda unit, name: "detached",
         detached_info=lambda unit, name: {"alive": True},
         job_alive=lambda info: True,
         stop_job=lambda *a: stopped.append(a),
@@ -203,6 +206,7 @@ def _failed_serve_job(tmp_path, error: str) -> SimpleNamespace:
         write_json=lambda path, value: None,
         HANDOUT_SECS=1,
         ANSWER_WORK_SECS=1,
+        TOKEN_MINT_SECS=1,
         launch=lambda *a: None,
         read_json=lambda path: next(phases),
     )

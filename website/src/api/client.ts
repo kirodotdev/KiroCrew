@@ -27,6 +27,7 @@ import {
 } from './staleOwnerSignal'
 import { edgeChallengeMessage, noteEdgeAuthChallenge } from './edgeAuthChallenge'
 import { flattenCrewApiError } from './crewApiError'
+import { CREW_INBOX_POLL_ROUTINE, CREW_POLL_ROUTINE, CREW_ROOM_POLL_ROUTINE, type BenignDenial } from './crewPollDenials'
 import { AUTH_BANNER_BUTTON_CSS, AUTH_BANNER_CSS } from './authBannerStyles'
 import { CALLER_CHANGED_EVENT, announceCallerChange, openCallerChannel } from './callerChannel'
 import { isCameraPermissionDenied, qrScanSupported, scanQrCode } from './qrScan'
@@ -37,6 +38,7 @@ import { isDeadlineError, queryClient, refetchQueriesThatNeverLoaded } from './q
 import { installDesktopSignInRecovery, rearmDesktopSignIn, signInOrElse, __resetDesktopSignInForTests } from './desktopSignIn'
 import { recordError, recordTransportRejection, attachReport, buildErrorReport, parseErrorCode, requestPath } from '../utils/errorReport'
 import { i18nT } from '../i18n/t'
+import { offlineWriteRefusal, paneOfflineNow } from '../lib/paneOffline'
 import { createElement } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
@@ -1182,17 +1184,6 @@ export interface SlotEnvironment {
   } | null
 }
 
-/**
- * A non-2xx this endpoint's caller handles itself, identified by the denial it
- * IS rather than by the status it arrives with.
- *
- * Status alone is not enough to identify a denial, and on the motivating
- * endpoint it is actively wrong: `/api/instances` answers 403 for a disabled
- * feature, for a non-owner caller, and for a Slack-origin request, and only the
- * first is routine. `code` is the machine-readable discriminator the gateway
- * emits for exactly that case, so both must match before anything is opted out.
- */
-type BenignDenial = { readonly status: number; readonly code: string }
 /** One benign denial, or the few one endpoint answers routinely (the relay viewer's list). */
 type Benign = BenignDenial | readonly BenignDenial[]
 
@@ -1398,35 +1389,12 @@ const jConfigPending = (r: Response) => parseJson(r, CONFIG_PENDING_NOT_OWNER)
 const KAS_LOGIN_READ_NOT_OWNER: BenignDenial = { status: 403, code: 'owner_only' }
 const jKasLoginRead = (r: Response) => parseJson(r, KAS_LOGIN_READ_NOT_OWNER)
 
-/**
- * The eleventh: the hub's routine answers to the sidebar's two polls of a crew it still calls
- * connected, the folder poll (`GET /api/instances/{id}/proxy/api/chat/folders`, every minute)
- * and the session poll (`GET /api/instances/{id}/chat-slots`, every 15 seconds):
- * `proxy_peer_not_connected` for a crew whose host or tunnel just went down, until the hub's
- * status catches up, and `proxy_peer_restarting` while the hub itself restarts that crew (its
- * Update or Restart). The sidebar says a folder poll's failure in that crew's group and a
- * session poll's in its remote-sessions banner, and each hand-off reads the report `apiFailure`
- * pins to the error, so journaling them would only file a dashboard-wide error report on
- * whatever route was open.
- * Named for the routes, not the denials: those two polls (`crewPeerFolders`, `instanceChatSlots`)
- * and the Channels page's crew room polls (`crewPeerRooms`, which also skip the crew's own
- * `503 channels_unavailable` while it boots, and which `isCrewRoomPollRoutine` keeps polling
- * through exactly that list) use them; `crewPeerGet`,
- * which backs the reads a person starts (opening a crew chat window), keeps `j`. Every other
- * refusal still journals from these polls: `proxy_no_credential` and `proxy_unauthorized` need a
- * person, and `proxy_peer_unreachable` is a crew failing to answer outside a restart the hub runs.
- */
-const CREW_POLL_ROUTINE: readonly BenignDenial[] = [
-  { status: 503, code: 'proxy_peer_not_connected' },
-  { status: 503, code: 'proxy_peer_restarting' },
-]
-const CREW_ROOM_POLL_ROUTINE: readonly BenignDenial[] = [...CREW_POLL_ROUTINE, { status: 503, code: 'channels_unavailable' }]
+// The eleventh: the hub's routine answers to the polls of a crew (`crewPollDenials`).
 const jCrewPeerFolders = (r: Response) => parseJson(r, CREW_POLL_ROUTINE)
 const jInstanceChatSlots = (r: Response) => parseJson(r, CREW_POLL_ROUTINE)
 const jCrewPeerRooms = (r: Response) => parseJson(r, CREW_ROOM_POLL_ROUTINE)
-/** Whether a crew room poll failed with an answer `jCrewPeerRooms` did not journal: the room polls go on through exactly these. */
-export const isCrewRoomPollRoutine = (e: unknown): boolean =>
-  e instanceof ApiError && !e.authRequired && CREW_ROOM_POLL_ROUTINE.some(b => b.status === e.status && parseErrorCode(e.body) === b.code)
+const jCrewPeerInbox = (r: Response) => parseJson(r, CREW_INBOX_POLL_ROUTINE)
+export { isCrewInboxPollRoutine, isCrewRoomPollRoutine, isCrewWithoutInbox } from './crewPollDenials'
 
 /**
  * `POST /api/auth/mobile-link/status` answering `not_found` for a sign-in link the
@@ -1591,6 +1559,7 @@ async function keepIfRefused(input: string, r: Response, generation: number): Pr
 function jfetch(input: string, init?: RequestInit, send: (input: string, init?: RequestInit) => Promise<Response> = fetch): Promise<Response> {
   const method = (init?.method ?? 'GET').toUpperCase()
   const isRead = method === 'GET'
+  if (!isRead && paneOfflineNow()) return offlineWriteRefusal()
   const refused = isRead ? refusedReads.get(input) : undefined
   if (refused && Date.now() - refused.at < REFUSAL_KEEP_MS) return Promise.resolve(refused.response.clone())
   if (refused) refusedReads.delete(input)
@@ -1760,6 +1729,7 @@ const transport: ClientTransport = {
   jCrewPeerFolders,
   jInstanceChatSlots,
   jCrewPeerRooms,
+  jCrewPeerInbox,
   jMobileLinkStatus,
   sessionKeyHeader: _sk,
   checkSessionExpired,

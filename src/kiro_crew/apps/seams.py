@@ -13,23 +13,13 @@ docstring says what it does then: degrade to a fixed answer, or refuse.
 
 How a provider gets here:
 
-* A builtin app ships a ``seams.py`` at its package root that calls :func:`register`
-  when it is imported. The first lookup, or a :func:`release_app` that runs before
-  any lookup, imports every such module once, for each name in ``BUILTIN_NAMES``. A
-  seam therefore answers the same in the gateway, in a CLI process and in a test,
-  whatever was imported first. Core callers that never load the app's backend import
-  that module, so it must stay light: heavy imports belong in the provider's methods,
-  which run at call time.
-* Any other in-process code, such as an installed app's ``on_startup`` hook, calls
-  :func:`register` itself. An installed copy of a builtin (an adopted former
-  built-in) registers under the builtin's id, and its provider answers whether it
-  registered before or after the one-time load. When that copy's modules are
-  unloaded (a disable, an update, an uninstall), :func:`release_app` hands each seam
-  back to the builtin's provider, which answers as it did before the copy was
-  installed.
-* A pin row whose builtin's wheel copy a release deleted carries the worker slot mode
-  that copy registered, and the same one-time load registers it from the row. No
-  provider is carried that way: a provider is code, and the row holds only data.
+* In-process code, such as an installed app's ``on_startup`` hook, calls
+  :func:`register` itself.
+* A former built-in's pin row carries the worker slot mode its deleted wheel copy
+  registered. The first lookup, or a :func:`release_app` that runs before any lookup,
+  registers it from the row, once, so a seam answers the same in the gateway, in a CLI
+  process and in a test. No provider is carried that way: a provider is code, and the
+  row holds only data.
 * The provider code of such a deleted copy comes from its ADOPTED tree instead. For
   each pin row with no wheel copy whose record is adopted under pin trust
   (``builtin_adoption_gate.adopted_under_pin_trust``), the same one-time load imports
@@ -44,9 +34,9 @@ How a provider gets here:
   the one-time load cannot hand a tree. It never replaces a holder, and
   :func:`release_app` removes what it registered.
 
-A provider the one-time load or a builtin's seams module registered answers whether or
-not its app is ENABLED. Every core feature above worked with its app switched off,
-which is the default, and a seam must not change what they do. A provider an app's
+A provider the one-time load registered answers whether or not its app is ENABLED. Every
+core feature above worked with its app switched off, which is the default, and a seam
+must not change what they do. A provider an app's
 context registered answers only while that app's code is loaded, since the context it
 runs through is the loaded app's; when the app is off, the core caller answers as with
 no provider.
@@ -59,7 +49,6 @@ id, through :func:`register_worker_slot_mode`.
 
 from __future__ import annotations
 
-import importlib
 import logging
 import os
 import sys
@@ -95,7 +84,8 @@ SEAM_STOPPED_LOOP_TOMBSTONE = "stopped_loop_tombstone"
 #: hook did not run.
 DECLARED_SEAMS = frozenset({SEAM_AWS_ACCOUNT_POLICY})
 
-#: The module a builtin app ships at its package root to register its providers.
+#: The module in which a former built-in's core package registered its providers; a pin
+#: row is frozen from it (``builtin_adoption_baseline``).
 BUILTIN_SEAMS_MODULE = "seams"
 #: The ``module:function`` in an adopted former built-in's tree that registers its
 #: providers, called with a registry that takes the record's own id alone.
@@ -290,11 +280,11 @@ def register_worker_slot_mode(app_id: str) -> None:
 
 
 def worker_slot_modes() -> tuple[str, ...]:
-    """Every registered worker slot mode, builtins in ``BUILTIN_NAMES`` order.
+    """Every registered worker slot mode, in registration order.
 
     Then the modes pin rows froze for builtins whose wheel copy is gone
     (:func:`_register_frozen_worker_slot_modes`), by name. ``dashboard.chat_handlers``
-    reads it once, at import, so only a builtin's seams module or a pin row reaches the
+    reads it once, at import, so only an adopted tree's hook or a pin row reaches the
     create paths: both are loaded by the first lookup, before any installed app runs.
     Empty when no app registered one.
     """
@@ -304,18 +294,13 @@ def worker_slot_modes() -> tuple[str, ...]:
 
 
 def _load_builtin_seams() -> None:
-    """Import each shipped builtin's ``seams`` module, once per process.
+    """Load what former built-ins provide, once per process: the providers of their
+    adopted trees (:func:`_load_adopted_seams`), then the worker slot modes their pin
+    rows froze.
 
-    Found by FILE rather than by import, because asking the import system whether a
-    submodule exists imports its package first. A broken provider module is logged
-    and skipped, so one app cannot take a core feature down.
-
-    A lookup on another thread waits on :data:`_load_lock` until the import ends, so
-    it never sees a half-loaded registry. A lookup from a seams module mid-import, on
-    the loading thread itself, returns at once with what is registered so far. The
-    adopted trees of deleted copies load after the wheel copies
-    (:func:`_load_adopted_seams`), and the worker slot modes pin rows froze for
-    deleted copies are registered last.
+    A lookup on another thread waits on :data:`_load_lock` until the load ends, so it
+    never sees a half-loaded registry. A lookup from a seams hook mid-load, on the
+    loading thread itself, returns at once with what is registered so far.
     """
     global _builtins_loaded, _loading_thread
     if _builtins_loaded or _loading_thread == threading.get_ident():
@@ -328,14 +313,6 @@ def _load_builtin_seams() -> None:
             from kiro_crew.apps import builtins as builtins_pkg
 
             root = Path(builtins_pkg.__file__).resolve().parent
-            for name in builtins_pkg.BUILTIN_NAMES:
-                if not (root / name / f"{BUILTIN_SEAMS_MODULE}.py").is_file():
-                    continue
-                module = f"{builtins_pkg.__name__}.{name}.{BUILTIN_SEAMS_MODULE}"
-                try:
-                    importlib.import_module(module)
-                except Exception:
-                    logger.warning("could not load the seam providers in %s", module, exc_info=True)
             _load_adopted_seams(root)
             _register_frozen_worker_slot_modes(root)
         finally:

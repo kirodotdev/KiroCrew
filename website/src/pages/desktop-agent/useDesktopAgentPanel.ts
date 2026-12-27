@@ -174,7 +174,7 @@ export function shellTookLive(bridge: DesktopAgentAPI | undefined, listening: bo
       resolve(took)
     }
     try {
-      Promise.resolve(bridge.reportState({ live: true, listening })).then(took => answer(took === true), () => answer(false))
+      Promise.resolve(bridge.reportState({ live: true, listening, tray: listening ? 'mic' : 'rest' })).then(took => answer(took === true), () => answer(false))
     } catch {
       answer(false)
     }
@@ -381,10 +381,10 @@ export function useDesktopAgentPanel() {
   const frontKnown = useRef(false)
   /** Ask the gateway to read the app in front now, the target hint the next
    *  ask seats. The read passes over Kiro Crew, so it names the person's app
-   *  even after a click in the panel made Kiro Crew active. This summon is the
-   *  newest from here on. */
+   *  even after a click in the panel made Kiro Crew active. It also starts the session
+   *  of the chat in use, unless New is chosen. This summon is the newest from here on. */
   const summonNow = useCallback(() => {
-    const answer = api.summonDesktopAgent().then(() => true, () => false)
+    const answer = api.summonDesktopAgent(freshRef.current).then(() => true, () => false)
     summonRef.current = answer
     // Without the keys the panel hears nothing of the person going elsewhere.
     frontKnown.current = document.hasFocus()
@@ -617,8 +617,9 @@ export function useDesktopAgentPanel() {
    *  not sent. `keepCapture`: the words are a hands-free utterance's, which
    *  already left the voice input, so the next capture keeps running. `meant`:
    *  the listening session that judged them still holds; once it no longer
-   *  does, a send still waiting sends nothing and the words come back. */
-  const sendRequest = useCallback(async (message: string, fromField: boolean, opts?: { keepCapture?: boolean; meant?: () => boolean }) => {
+   *  does, a send still waiting sends nothing and the words come back.
+   *  `clicked`: a card's answer, not the person's own words, so the agent does it. */
+  const sendRequest = useCallback(async (message: string, fromField: boolean, opts?: { keepCapture?: boolean; meant?: () => boolean; clicked?: boolean }) => {
     if (!message) return
     if (sendingRef.current) {
       if (!fromField) handBack(message)
@@ -687,7 +688,8 @@ export function useDesktopAgentPanel() {
         setError(i18nT('desktopAgent.panel.send_failed'))
         return
       }
-      const answer = await api.askDesktopAgent(fresh)
+      const sendId = mintSendId()
+      const answer = await api.askDesktopAgent(fresh, opts?.clicked ? undefined : sendId)
       if (!answer.ok) {
         giveBack()
         // A Stop that reached the gateway while `ask` was out: nothing failed.
@@ -723,7 +725,6 @@ export function useDesktopAgentPanel() {
       } else {
         setAskedSlot(answer.slot)
       }
-      const sendId = mintSendId()
       dispatch(appendSlotMessage({
         slot: target,
         message: { role: 'user', content: message, cls: 'msg msg-u', ts: new Date().toISOString(), meta: { optimistic: true, sendId } },
@@ -887,7 +888,7 @@ export function useDesktopAgentPanel() {
       void steer(message, false)
       return
     }
-    void sendRequest(message, false)
+    void sendRequest(message, false, { clicked: true })
   }, [slot, store, steer, sendRequest, cardsOpen, handBack])
 
   /** An answer whose wait is gone (the card's `onFallbackSend`): back into the
@@ -1265,6 +1266,7 @@ export function useDesktopAgentPanel() {
     submit,
     answerQuestion,
     restoreAnswer,
+    handBack,
     stop,
     pause,
     resume,

@@ -45,6 +45,9 @@ const ROWS: ChatMessage[] = [
 
 /** The remaining families, drawn in their own scene. */
 const MORE_ROWS: ChatMessage[] = [
+  row('notice', "A webhook message is waiting because the webhook settings can't be read. It runs when they can be read again.", {
+    notice: 'webhook_message_waiting',
+  }),
   row('error', '⟳ Connection lost — retrying…', { kind: 'transient_retry', notice: 'connection_lost_retrying' }),
   row('error', '⟳ Session busy — retrying…', { kind: 'transient_retry', notice: 'session_busy_retrying' }),
   row('error', '⟳ Recovering a stalled turn…', { kind: 'transient_retry', notice: 'turn_stalled_recovering' }),
@@ -81,6 +84,7 @@ const RECOVERY_ROWS: ChatMessage[] = [
   row("error", "⟳ The backend retained an image it can no longer process — restarting the model session without binary image history and continuing…", {"notice": "image_history_restarting", "kind": "transient_retry"}),
   row("error", "⟳ The backend keeps rejecting this conversation — restarting the model session and retrying (this chat's messages are kept; the model rebuilds its working context from them)…", {"notice": "conversation_rejected_restarting", "kind": "transient_retry"}),
   row("error", "⟳ Compaction failed — retrying…", {"notice": "compaction_retrying", "kind": "transient_retry"}),
+  row("error", "Send a message to continue. Compaction failed and ended this turn.", {"notice": "compaction_failed_turn_ended"}),
   row("error", "⟳ Session reset — processing next message with conversation history", {"notice": "session_reset_continuing"}),
   row("notice", "ℹ️ Auto-continue cancelled — your message takes over.", {"notice": "auto_continue_cancelled_superseded"}),
   row("notice", "ℹ️ Auto-continue cancelled — this chat moved to another session, nothing was run.", {"notice": "auto_continue_cancelled_rebound"}),

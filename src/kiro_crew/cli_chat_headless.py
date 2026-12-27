@@ -155,6 +155,8 @@ class Options:
     continue_slot: str = ""
     #: Return once the seed's turn has started and leave the run to the gateway.
     detach: bool = False
+    #: Seconds a detached run waits for the seed turn to start.
+    detach_start_secs: float = _DETACH_START_SECS
 
 
 @dataclass
@@ -253,6 +255,7 @@ def options_from_args(args: argparse.Namespace) -> Options:
             "--continue-slot takes no --folder or --title: they apply to a new chat only"
         )
     detach = bool(getattr(args, "detach", False))
+    detach_start_secs = _DETACH_START_SECS
     if detach:
         # Supplied is what counts, a zero (`--timeout 0`) included: each of these
         # parses to None, False or "" when it was not given. Compared by identity,
@@ -267,6 +270,18 @@ def options_from_args(args: argparse.Namespace) -> Options:
             raise UsageError(
                 f"--detach takes no --{owned.replace('_', '-')}: the run is not watched"
             )
+        raw_start_secs = os.environ.get("KIROCREW_HEADLESS_DETACH_START_SECS") or ""
+        if raw_start_secs:
+            try:
+                detach_start_secs = float(raw_start_secs)
+            except ValueError:
+                raise UsageError(
+                    "KIROCREW_HEADLESS_DETACH_START_SECS must be a positive finite number"
+                ) from None
+            if not math.isfinite(detach_start_secs) or detach_start_secs <= 0:
+                raise UsageError(
+                    "KIROCREW_HEADLESS_DETACH_START_SECS must be a positive finite number"
+                )
     return Options(
         message=message,
         mode=mode,
@@ -284,6 +299,7 @@ def options_from_args(args: argparse.Namespace) -> Options:
         keep_open=bool(getattr(args, "keep_open", False)),
         continue_slot=continue_slot,
         detach=detach,
+        detach_start_secs=detach_start_secs,
     )
 
 
@@ -1107,7 +1123,18 @@ def _seed_and_poll(
         },
     )
     if opts.detach:
-        return _detach(client, res, run_slots, t0, clock, sleep, poll)
+        seed_t0 = clock()
+        return _detach(
+            client,
+            res,
+            run_slots,
+            t0,
+            seed_t0,
+            clock,
+            sleep,
+            poll,
+            opts.detach_start_secs,
+        )
     return _poll(opts, client, res, run_slots, t0, clock, sleep, poll, since, settled)
 
 
@@ -1116,9 +1143,11 @@ def _detach(
     res: Result,
     run_slots: set[str],
     t0: float,
+    seed_t0: float,
     clock: Callable[[], float],
     sleep: Callable[[float], None],
     poll: float,
+    start_secs: float,
 ) -> Result:
     """Hand the started run to the gateway and return without owning it.
 
@@ -1145,8 +1174,8 @@ def _detach(
             # Once the same slot read is idle, the gateway refused or failed the seed.
             res.error = text[:300]
             return _stop(client, run_slots, res, classify_failure(text))
-        if res.wall_s >= _DETACH_START_SECS:
-            res.error = f"the seed's turn did not start within {int(_DETACH_START_SECS)} s"
+        if clock() - seed_t0 >= start_secs:
+            res.error = f"the seed's turn did not start within {start_secs:g} s"
             return _stop(client, run_slots, res, "error")
 
 

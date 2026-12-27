@@ -359,7 +359,11 @@ async def _draft_turn(request: web.Request, prompt: str) -> str:
 
     from kiro_crew.dashboard.handlers.usage import turn_usage_row
     from kiro_crew.dashboard.request_priority import owner_start_priority
-    from kiro_crew.llm_helpers import ToolApprovalPolicy, stream_and_collect
+    from kiro_crew.llm_helpers import (
+        ToolApprovalPolicy,
+        background_session_model,
+        stream_and_collect,
+    )
     from kiro_crew.session import BACKGROUND_AGENT
 
     sessions = request.app["state"].sessions
@@ -374,7 +378,10 @@ async def _draft_turn(request: web.Request, prompt: str) -> str:
             raise ValueError("lessons draft exceeded its output budget")
 
     provider, _new, _resumed = await sessions.get_or_create(
-        key, agent=BACKGROUND_AGENT, start_priority=owner_start_priority(request)
+        key,
+        agent=BACKGROUND_AGENT,
+        model=await asyncio.to_thread(background_session_model),
+        start_priority=owner_start_priority(request),
     )
     sid = ""
     try:

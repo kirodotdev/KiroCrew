@@ -85,7 +85,8 @@ In a very busy project one check reads the 200 latest changes of each list (400 
 comments). If there are more, one item in the message says so. A GitHub Actions run you
 start again is seen to fail again while it is among the 200 latest failed runs. The first
 check records up to 400 open requests. With more of them open, the first change to an older
-one is only recorded, and you hear about the one after it.
+one is only recorded, and you hear about the one after it. The watch and **Test** say when
+that is the case.
 
 Set **Ignore comments by** to the account your agent posts with. Without it the agent's
 own answer is a new comment, which wakes it again.
@@ -177,7 +178,7 @@ A watch pauses itself when waiting will not help, and the bell tells you:
 | The chat, Bot or agent is gone | 3 in a row | Delete it and make a new one |
 | Not found, or an answer it cannot read | 6 in a row | Press **Test** and correct the settings in a new watch |
 
-Turned on again, it tells you what it missed. After you turned it off yourself, it does not.
+The row then says **Paused after failures**. Turned on again, it tells you what it missed. After you turned it off yourself, it does not.
 
 ## From a script
 
@@ -211,9 +212,8 @@ teammate; an app or an agent gets `403`.
 - Watches stop while the webhooks switch in Settings is off, and **Test** does too.
 - One check may bring 1000 items. Of a longer list the first 999 are checked, and one item
   in **Test** says so: narrow the watch to follow the rest.
-- A message is never lost to a restart, but it can come twice: when the gateway stops before
-  the next check could see that a busy chat took it. If the watch had paused itself by then,
-  the message comes when you turn the watch on again.
+- A message that waits for a busy chat is not lost to a restart: it is sent again. It can
+  come twice when the gateway is killed within five seconds of the chat taking it.
 - A sign-in made under **Connections** is not used. The MCP server needs its own.
 
 ## See also

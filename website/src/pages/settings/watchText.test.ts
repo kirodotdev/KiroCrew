@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { choiceText, fieldExample, fieldText, intervalText, isRareField, pauseText, sourceText, targetText } from './watchText'
+import { choiceText, fieldExample, fieldText, failureText, intervalText, isRareField, pausedText, sourceText, targetText } from './watchText'
 
 /** The settings of each built-in source, as `event_watch` names them. */
 const SETTINGS: Record<string, Record<string, string>> = {
@@ -67,10 +67,17 @@ describe('the lines of a watch card', () => {
   )
 
   it.each([
-    ['', ''],
-    ['owner', ''],
     ['auth', 'It needs your sign-in or permission'],
     ['target_unavailable', 'Its chat, Bot or agent is gone'],
-    ['unavailable', 'Its checks kept failing'],
-  ])('says why it paused for "%s"', (reason, line) => expect(pauseText(reason)).toBe(line))
+    ['not_found', 'What it checks was not found'],
+    ['invalid', 'Its settings do not work'],
+    ['rate_limited', 'The service asked to slow down'],
+    ['unavailable', 'The last check failed'],
+    ['webhooks_off', 'Webhooks are off. Watches are not running.'],
+    ['from a newer gateway', 'The last check failed'],
+  ])('says what went wrong for "%s"', (code, line) => expect(failureText(code)).toBe(line))
+
+  it.each([['', 'Paused by hand'], ['owner', 'Paused by hand'], ['auth', 'Paused after failures']])(
+    'says who paused it for "%s"', (reason, line) => expect(pausedText(reason)).toBe(line),
+  )
 })

@@ -1125,7 +1125,7 @@ A `memory_version: 2` record whose `owner_member_id` is empty is a member store
 written before identities existed; the loader keeps it verbatim and every
 resolver refuses it. `repair_legacy_member_stores()` runs in the `cli.main`
 prologue after `boot_platform` for every CLI subcommand except `gateway`,
-`doctor`, `security report` and the `mcp-*` servers, and for the gateway in its post-readiness
+`doctor`, `slack-posts`, `security report` and the `mcp-*` servers, and for the gateway in its post-readiness
 memory preparation worker (never on the boot path), so both
 surfaces publish the missing `member_id` / `owner_member_id` pair before any
 member is resolved. It writes through `update_config_locked`, skips a config
@@ -2355,10 +2355,10 @@ made; the dashboard's Replace confirmation says so.
 `config/sections_shared_crew.py` owns the section. Every integer is clamped to
 `SHARED_CREW_BOUNDS` and a wrong-typed value reads as its default, so an edit can
 narrow or widen a limit but never remove one. The exposure switches `tailnet_direct` and `ssm`
-read fail-narrow: each turns on only for a literal `true`. `ssm_port` is 1024 to 65535. Its one runtime reader, `load_shared_crew_config`, answers every
+read fail-narrow: each turns on only for a literal `true`. `ssm_port` is 1024 to 65535. `tailnet_direct_https_port` is `0` (off) or 1024 to 65535; any other value leaves the HTTPS listener off at start, with a warning. Its one runtime reader, `load_shared_crew_config`, answers every
 value as its default until Shared Crew is turned on in Feature Previews
 (`shared_crew.preview`), and every help text says so; the listener fields
-(`tailnet_direct`, `ssm`, `ssm_port`) and `typing_idle_seconds` are marked
+(`tailnet_direct`, `tailnet_direct_https_port`, `ssm`, `ssm_port`) and `typing_idle_seconds` are marked
 `restart=True`. `effective_limits`
 resolves `0` (auto) values against a caller-supplied automatic Crew width and caps
 per-person limits at the Crew's. Every switch that changes behaviour is off by
@@ -4355,7 +4355,30 @@ are reconciled (`dashboard/server_runtime/config_watch.py` `_apply_default_model
 The `agent.role_models.background` applier raises on a failed or unwritten rebuild,
 a shared-home refusal (`wrote=False`) included, so the watcher keeps it stale and
 retries it, the same contract as the `agent.model` applier above, without a
-dashboard notification (`_apply_background_model`).
+dashboard notification (`_apply_background_model`). After a rebuild that wrote, it
+resets the open `_bg` and `_consolidate` sessions, which keep the model they
+started on across conversations, through `SessionManager.reset_after_turns`: an
+idle one at once, one a turn holds when that turn ends, so no running turn is cut.
+An idle one leaves the registry before its shutdown starts, so that shutdown runs as a
+task the manager owns and finishes even when the watcher's bound cancels the applier.
+A job that claims the session between that turn's end and the deferred reset still
+runs on the old model. An `agent.env` change resets the same two sessions the same way
+(`SessionManager._on_config_change`), since a process reads its environment only at
+spawn, and so does a change of `templates.kirocrew-lite.model`, the pin these sessions
+start on when it is set. The reset misses a start still in flight, so `background_turn`
+also keeps the model it named for each `_consolidate` session it started, with that
+session's generation (`_lite_start_models`). Once the session has started, that job
+compares it with the model it reads (`background_session_model`), for a save that lands
+during the start: that one job runs on the old model and the session is reset as it
+ends. The next job on that session compares it again before it takes the session, and
+first asks to reset a session started on another model, a reset that waits for a turn
+holding the session, as above. Every claim of the session moves its
+generation, so the record serves those two checks only; a job cancelled during the first
+one leaves it to the second. `_bg` is started by the shared start path (`_ensure_background`), which does not
+take that model, so it has no such check: a `_bg` start in flight during a save of
+either model leaves `_bg` on the old one until its next reset. A start of either
+session in flight during an `agent.env` change keeps the environment it spawned with
+until the next reset.
 A failed heartbeat spec install is held like a conductor spec, so the hourly maintenance
 wake (`retry_held_conductor_specs`) re-runs the rebuild until the heartbeat spec carries
 the new model.
@@ -6433,6 +6456,11 @@ corrupt existing document as described above.
   its unset default validates silently; the flattened `ConfigEntry.enum_values`
   leaves `null` out and `nullable` says it instead
 - An out-of-range number → clamped (see "Security-Bounded Config Clamp")
+
+### The `path` field
+
+`PATCH /api/config/kirocrew` takes one dotted key as a string. Any other JSON type is a 400
+`path must be a string` (`invalid_field_type`), with nothing written.
 
 ### Editable choices (`enum`)
 

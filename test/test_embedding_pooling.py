@@ -93,7 +93,8 @@ def test_an_unchanged_file_with_a_new_stamp_keeps_its_pooled_id(
     assert recorded_id == f"custom:sha256:{hashlib.sha256(model.read_bytes()).hexdigest()}@mean"
     recorded_stamp = list(emb._model_file_stamp(model))
     before = model.stat()
-    os.utime(model, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+    # Two seconds, so the stamp also moves on a volume that stores two-second stamps.
+    os.utime(model, ns=(before.st_atime_ns, before.st_mtime_ns + 2_000_000_000))
     assert list(emb._model_file_stamp(model)) != recorded_stamp
     reads: list[Path] = []
     monkeypatch.setattr(emb, "gguf_declared_pooling", lambda path: reads.append(path) or "cls")
@@ -133,7 +134,8 @@ def test_a_file_replaced_in_place_takes_its_own_pooling_under_a_custom_id(
     before = model.stat()
     _gguf(model, 1)
     # Same inode and size: move the mtime so the stamp both caches key on changes.
-    os.utime(model, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+    # Two seconds, so the stamp also moves on a volume that stores two-second stamps.
+    os.utime(model, ns=(before.st_atime_ns, before.st_mtime_ns + 2_000_000_000))
     new = hashlib.sha256(model.read_bytes()).hexdigest()
     configured = recorded.format(digest=old)
     config = tmp_path / "config.json"

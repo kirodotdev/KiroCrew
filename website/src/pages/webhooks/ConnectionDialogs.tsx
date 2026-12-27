@@ -9,7 +9,7 @@ import { Btn, Input, Textarea } from '../../components/ui'
 import { i18nT } from '../../i18n/t'
 import { connectionErrorText } from './connectionText'
 import { CodeBlock, CopyButton, CopyField } from './copyBlocks'
-import { Field, TargetPicker, useTargetPick } from './TargetPicker'
+import { Field, StillNeeded, TargetPicker, useTargetPick } from './TargetPicker'
 import { SENDER_EXAMPLES, senderExample, USERSCRIPT_TOKEN_COMMAND, type SenderExample } from './requestExamples'
 
 /** How long a rotated-out token may go on working (`webhooks.ROTATE_OVERLAP_MAX_SECONDS`). */
@@ -85,7 +85,7 @@ export function NewConnectionDialog({ from = {}, onClose }: { from?: Partial<Web
     onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ['webhooks'] }) },
   })
   const created = create.data
-  const ready = name.trim() !== '' && place.ready
+  const named = name.trim() !== ''
 
   return (
     <Modal
@@ -105,8 +105,9 @@ export function NewConnectionDialog({ from = {}, onClose }: { from?: Partial<Web
         )
         : (
           <div className="flex justify-end gap-2">
+            <StillNeeded field={named ? undefined : i18nT('pages.settings.webhooksPanel.name')} pick={place} />
             <Btn onClick={onClose} disabled={create.isPending}>{i18nT('pages.settings.webhooksPanel.cancel')}</Btn>
-            <Btn primary disabled={!ready} busy={create.isPending} onClick={() => create.mutate()}>
+            <Btn primary disabled={!named || !place.ready} busy={create.isPending} onClick={() => create.mutate()}>
               {i18nT('pages.settings.webhooksPanel.create')}
             </Btn>
           </div>

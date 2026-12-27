@@ -19,3 +19,8 @@ its window, comes after the Effect line.
 A `computer_set_value` that the element proves did not apply is refused instead: the
 field still holds its old value, so nothing changed. Click the field, then use
 `computer_type_text`.
+
+On macOS `computer_type_text` can add that nothing there changed, or that the whole text
+could not be read back. Look first whether the text is there, in a screenshot if you can.
+Only if it is not, put the insertion point there and type again: in an app that is not in
+front, a slide or a sheet (PowerPoint, Excel) takes only a `click_method: "sky_click"` click.

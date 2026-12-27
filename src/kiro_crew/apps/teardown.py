@@ -700,12 +700,15 @@ async def notify_app_disabled(app: str, *, state: Any = None) -> None:
 
     The app's worker auto-approve grants end FIRST, before its own hook runs, so a
     hook that fails or stalls cannot keep one alive (``worker_auto_approve``). The
-    goal loops on its slots stop next, for the same reason (``app_loops``).
+    goal loops on its slots stop next, for the same reason (``app_loops``), and so do
+    the owner's browser forwards to its hosts' pods (``host_pods_sdk``).
     """
     revoke_worker_auto_approve(app)
     from kiro_crew.apps.app_loops import stop_app_loops  # noqa: PLC0415
+    from kiro_crew.apps.host_pods_sdk import close_app_forwards  # noqa: PLC0415
 
     await stop_app_loops(app, state=state)
+    await close_app_forwards(app, state=state)
     hook = _APP_DISABLE_HOOKS.get(app)
     if hook is None:
         return

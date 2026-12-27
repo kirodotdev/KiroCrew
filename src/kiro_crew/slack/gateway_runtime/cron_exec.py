@@ -253,6 +253,10 @@ async def _cron_run_command(self: GatewayOrchestrator, job: CronJob) -> str | No
         else:
             job.last_status = "error"
             job.last_error = f"command failed (exit_code={result.get('exit_code')})"
+            if result.get("timed_out"):
+                # The words of a run past its own deadline, which the page shows as Timeout
+                # (cronTimedOutPattern). No command ended with a code here.
+                job.last_error = f"Timed out after {cmd_timeout}s"
             if not result.get("shell_refusal_cached"):
                 # A shell refusal from a probe failure this job already counted
                 # is not counted again: each job counts each failure once, so a
@@ -564,15 +568,23 @@ async def _deliver_script_result(
             if slot:
                 # Imported here: this function runs on the facade's globals,
                 # which a module-level import in this owner never reaches.
+                # The same wrapper a cron's send_message uses: the queue drain
+                # reads its prefix to write the cron row with the job's label.
+                # The job-authored name and message cannot close the frame early.
+                from kiro_crew.context_assembly.markers import (
+                    cron_notify_label,
+                    neutralize_cron_notify_closer,
+                )
                 from kiro_crew.dashboard import session_deliver
                 from kiro_crew.dashboard.state import (
                     CRON_NOTIFY_END,
                     CRON_NOTIFY_PREFIX,
                 )
 
-                # The same wrapper a cron's send_message uses: the queue drain
-                # reads its prefix to write the cron row with the job's label.
-                wrapped = f'{CRON_NOTIFY_PREFIX}"{label}"]\n{message}\n{CRON_NOTIFY_END}'
+                wrapped = (
+                    f'{CRON_NOTIFY_PREFIX}"{cron_notify_label(label)}"]\n'
+                    f"{neutralize_cron_notify_closer(message)}\n{CRON_NOTIFY_END}"
+                )
 
                 # The session decides idle (a cron row and a turn) vs running
                 # (a queued card); the cron names only itself. On a full live
