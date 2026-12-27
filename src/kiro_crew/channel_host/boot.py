@@ -326,9 +326,9 @@ async def _start_channel_host(
     from kiro_crew.config.sections_slack import is_slack_user_id
     from kiro_crew.mcp_gateway.secret_uri import resolve_secret_uris
     from kiro_crew.slack import bot_permission_door as bot_door
+    from kiro_crew.slack.events_inbound import TrustedBotTurnLedger
     from kiro_crew.slack.sender_label import records_hold
     from kiro_crew.slack.shared_access import is_owner_id
-    from kiro_crew.slack.events_inbound import TrustedBotTurnLedger
 
     global _apply, _listens
     home = data_home()
