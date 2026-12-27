@@ -218,7 +218,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _is_git_tar_to_self,
         _is_parallel,
         _observe_words,
-        _script_commands,
         _shell_read_views,
         _sshcommand_config_dials_self,
         _tar_command_targets_self,
@@ -236,6 +235,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _child_config_parameters,
         _env_for_reentry,
         _reenter_floors,
+        _script_commands,
         _value_names_literal_self,
         _value_word_names_literal_self,
     )
@@ -248,7 +248,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _LOCAL_FORM_OWNED_PREFIXES,
         _LOCAL_FORM_PATH_CHARS,
         _LOCAL_FORM_REFERENCE_RE,
+        _PLAIN_GIT_READS,
         _is_known_local_line,
+        _is_script_then_git_read,
     )
     from kiro_crew.security.argv_floor_git_tar_parallel import (  # noqa: F401
         _GIT_TAR_WORD_CAP,
