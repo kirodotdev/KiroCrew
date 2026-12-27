@@ -46,6 +46,9 @@ pairings stay (``pending_cloud_removal``) and the count is reported
 listing is checked across passes before any of its removals are applied. The
 owner applies them (:func:`apply_held_removals`); a later pass does when they are at
 most half of what was sent, and an item the owner deletes here settles its own.
+The owner's action names the batch it was shown (:func:`held_batch`), so removals
+held since are not applied with it.
+
 
 The pass saves its state after the pull and as it pushes. It stops at the first
 answer that says nothing more will be taken now (:data:`.cloud.STOPPING_KINDS`) and
@@ -55,6 +58,7 @@ raises it; what was done is saved.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
@@ -109,6 +113,8 @@ class PassResult:
     deletions_held: int = 0
     #: Removals the account names that a pass did not apply here, for the same reason.
     removals_held: int = 0
+    #: Names the removals kept for the owner (:func:`held_batch`); ``""`` for none.
+    removals_batch: str = ""
     #: The whole namespace was listed (first pass, or the cloud dropped the cursor).
     full_listing: bool = False
     #: Writes left for the next pass.
@@ -126,6 +132,22 @@ class PassResult:
 
 def _count(table: dict[str, int], reason: str) -> None:
     table[reason] = table.get(reason, 0) + 1
+
+
+def _held_rows(state: SyncState) -> list[Row]:
+    return [
+        row for row in state.rows.values() if row.status == HELD and row.reason == _PENDING_REMOVAL
+    ]
+
+
+def held_batch(state: SyncState) -> str:
+    """A name for the exact removals *state* keeps for the owner; ``""`` for none.
+
+    A digest of their record ids, never an id or text. The owner's action carries the
+    name it was shown, and is refused when the kept removals are not those.
+    """
+    ids = sorted(row.record_id for row in _held_rows(state))
+    return hashlib.sha256("\n".join(ids).encode("utf-8")).hexdigest()[:32] if ids else ""
 
 
 class _Pass:
@@ -199,11 +221,7 @@ class _Pass:
         # Commit the cursor and the removals it covers together. A store that is
         # absent or cannot delete an item does not hold up the rest of the feed.
         await self._save(force=True)
-        pending = [
-            row
-            for row in self.state.rows.values()
-            if row.status == HELD and row.reason == _PENDING_REMOVAL
-        ]
+        pending = _held_rows(self.state)
         sent = len(self.state.live_rows()) + len(pending)
         # Only a removal whose item is still here deletes anything.
         deletes = sum(1 for row in pending if row.local_id in self.entries)
@@ -446,9 +464,7 @@ async def apply_held_removals(local: LocalMemory, state: SyncState) -> int:
     entries = {entry.local_id: entry for entry in await local.items() if not entry.vacant}
     applied = 0
     try:
-        for row in list(state.rows.values()):
-            if row.status != HELD or row.reason != _PENDING_REMOVAL:
-                continue
+        for row in _held_rows(state):
             entry = entries.get(row.local_id)
             if entry is None or not await local.delete(entry):
                 continue

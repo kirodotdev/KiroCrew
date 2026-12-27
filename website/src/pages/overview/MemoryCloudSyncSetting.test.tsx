@@ -31,7 +31,7 @@ beforeEach(() => {
   api.themeBoot.mockResolvedValue({})
   api.dashboardConfig.mockResolvedValue({ memory_cloud_sync_permitted: true })
   api.patchConfig.mockResolvedValue({ ok: true })
-  api.memoryCloudSyncHeld.mockResolvedValue({ removals: 0, deletions: 0 })
+  api.memoryCloudSyncHeld.mockResolvedValue({ removals: 0, deletions: 0, batch: '' })
 })
 
 const theSwitch = () => screen.getByRole('switch', { name: LABEL })
@@ -223,22 +223,40 @@ describe('MemoryCloudSyncSetting', () => {
   })
 
   it('shows how many removals are held and deletes them here on one press', async () => {
-    api.memoryCloudSyncHeld.mockResolvedValue({ removals: 21, deletions: 0 })
-    api.applyMemoryCloudSyncHeld.mockResolvedValue({ applied: 21, removals: 0, deletions: 0 })
+    api.memoryCloudSyncHeld.mockResolvedValue({ removals: 21, deletions: 0, batch: 'shown' })
+    api.applyMemoryCloudSyncHeld.mockResolvedValue({ applied: 21, removals: 0, deletions: 0, batch: '' })
     await shown({ memory: { cloud_sync_enabled: false } })
     expect(await screen.findByText(HELD)).toBeInTheDocument()
     expect(api.applyMemoryCloudSyncHeld).not.toHaveBeenCalled()
-    api.memoryCloudSyncHeld.mockResolvedValue({ removals: 0, deletions: 0 })
+    api.memoryCloudSyncHeld.mockResolvedValue({ removals: 0, deletions: 0, batch: '' })
 
     await userEvent.click(screen.getByRole('button', { name: APPLY }))
 
     await waitFor(() => expect(screen.queryByText(HELD)).not.toBeInTheDocument())
     expect(api.applyMemoryCloudSyncHeld).toHaveBeenCalledTimes(1)
+    // The batch the count on screen belongs to, so removals held since are not deleted.
+    expect(api.applyMemoryCloudSyncHeld).toHaveBeenCalledWith('shown')
     expect(api.patchConfig).not.toHaveBeenCalled()
   })
 
+  it('shows the new count when more removals were held since the one on screen', async () => {
+    api.memoryCloudSyncHeld.mockResolvedValue({ removals: 21, deletions: 0, batch: 'shown' })
+    api.applyMemoryCloudSyncHeld.mockRejectedValue(new Error('The held removals changed. Check the count and confirm again.'))
+    await shown({ memory: { cloud_sync_enabled: true } })
+    expect(await screen.findByText(HELD)).toBeInTheDocument()
+    api.memoryCloudSyncHeld.mockResolvedValue({ removals: 31, deletions: 0, batch: 'later' })
+
+    await userEvent.click(screen.getByRole('button', { name: APPLY }))
+
+    expect(await screen.findByText(HELD.replace('(21)', '(31)'))).toBeInTheDocument()
+    expect(screen.getByText('The held removals changed. Check the count and confirm again.')).toBeInTheDocument()
+    api.applyMemoryCloudSyncHeld.mockResolvedValue({ applied: 31, removals: 0, deletions: 0, batch: '' })
+    await userEvent.click(screen.getByRole('button', { name: APPLY }))
+    await waitFor(() => expect(api.applyMemoryCloudSyncHeld).toHaveBeenLastCalledWith('later'))
+  })
+
   it('keeps the held line and says so when deleting them here fails', async () => {
-    api.memoryCloudSyncHeld.mockResolvedValue({ removals: 21, deletions: 0 })
+    api.memoryCloudSyncHeld.mockResolvedValue({ removals: 21, deletions: 0, batch: 'shown' })
     api.applyMemoryCloudSyncHeld.mockRejectedValue(new Error('The held removals could not be applied.'))
     await shown({ memory: { cloud_sync_enabled: true } })
 

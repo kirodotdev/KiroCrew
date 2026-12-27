@@ -8700,8 +8700,8 @@ with one button, **Delete them on this machine**:
 
 | Route | What it does |
 |---|---|
-| `GET /api/memory/cloud-sync/held` | answers `removals` and `deletions`, the two counts the last pass held; no memory |
-| `POST /api/memory/cloud-sync/held/apply` | `service.apply_held_removals`: under the lock rounds hold, deletes the local item of every kept pairing (`engine.apply_held_removals`), settles the pairings and lowers the recorded count. It asks the Kiro service nothing, so it needs no sign-in and does not ask the sync setting. A Shared Crew is refused. Audited as `memory.cloud_sync.held.apply` |
+| `GET /api/memory/cloud-sync/held` | answers `removals` and `deletions`, the two counts the last pass held, and `batch`, a digest of the held removals' record ids (`engine.held_batch`); no memory |
+| `POST /api/memory/cloud-sync/held/apply` | body `{batch}`, the name the read gave. `service.apply_held_removals`: under the lock rounds hold, deletes the local item of every kept pairing (`engine.apply_held_removals`), settles the pairings and lowers the recorded count. When the kept pairings are no longer the ones `batch` names (a pass held more since the count was shown), nothing is deleted and the answer is 409 `held_changed` with the counts as they are now. It asks the Kiro service nothing, so it needs no sign-in and does not ask the sync setting. A Shared Crew is refused. Audited as `memory.cloud_sync.held.apply` |
 
 Both admit the machine owner's own dashboard session only (`owner_browser_refusal`), as
 the erase route does, and a relayed pane never reaches them. Until the owner presses the

@@ -11,6 +11,7 @@ keep calling a service that said to stop.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 from types import SimpleNamespace
 
@@ -1040,12 +1041,13 @@ def test_the_state_directory_is_one_the_sandbox_seals() -> None:
 def test_last_reconciled_counts_survive_refusal_and_failure_until_recount(
     rounds, home, monkeypatch
 ):
+    monkeypatch.setattr(service, "held_batch", lambda state: "shown")
     rounds.result = PassResult(pushed=5, removals_held=8, deletions_held=3)
     asyncio.run(service.run_round())
     turn_sync_setting(home, False)
     refused = asyncio.run(service.run_round())
     assert refused["stopped"] == control.OFF_SETTING and "pass" not in refused
-    assert service.held() == {"removals": 8, "deletions": 3}
+    assert service.held() == {"removals": 8, "deletions": 3, "batch": "shown"}
 
     async def apply_some(local, state):
         return 2
@@ -1053,17 +1055,17 @@ def test_last_reconciled_counts_survive_refusal_and_failure_until_recount(
     monkeypatch.setattr(service, "engine_apply_held_removals", apply_some)
     with monkeypatch.context() as patch:
         patch.setattr(service, "read_status", lambda: pytest.fail("apply reread display status"))
-        assert asyncio.run(service.apply_held_removals()) == 2
+        assert asyncio.run(service.apply_held_removals("shown")) == 2
     turn_sync_setting(home, True)
     rounds.fail = ValueError("unavailable")
     failed = asyncio.run(service.run_round())
     assert failed["error"] == "local:ValueError" and "pass" not in failed
-    assert service.held() == {"removals": 6, "deletions": 3}
+    assert service.held() == {"removals": 6, "deletions": 3, "batch": "shown"}
 
     rounds.fail = None
     rounds.result = PassResult()
     asyncio.run(service.run_round())
-    assert service.held() == {"removals": 0, "deletions": 0}
+    assert service.held() == {"removals": 0, "deletions": 0, "batch": "shown"}
 
 
 def test_a_different_instances_counts_are_neither_displayed_nor_carried(rounds, home):
@@ -1071,7 +1073,7 @@ def test_a_different_instances_counts_are_neither_displayed_nor_carried(rounds, 
     status = asyncio.run(service.run_round())
     status["instance"]["id"] = "not-the-current-instance"
     service._write_status(status)
-    assert service.held() == {"removals": 0, "deletions": 0}
+    assert service.held() == {"removals": 0, "deletions": 0, "batch": ""}
     turn_sync_setting(home, False)
     refused = asyncio.run(service.run_round())
     assert refused["stopped"] == control.OFF_SETTING
@@ -1092,7 +1094,7 @@ def test_unreadable_status_prevents_mutations_before_local_or_remote_work(
 
     monkeypatch.setattr(service, "engine_apply_held_removals", must_not_apply)
     assert service.read_status() == {}
-    for mutate in (service.run_round, service.apply_held_removals):
+    for mutate in (service.run_round, functools.partial(service.apply_held_removals, "any")):
         with pytest.raises(ValueError):
             asyncio.run(mutate())
         assert path.read_bytes() == body and not rounds.bff.calls

@@ -466,7 +466,7 @@ def test_bulk_selection_survives_steps_and_interruption(account, monkeypatch, in
         result = asyncio.run(service.run_round())["pass"]
         assert result["removals_held"] == removed and result["removed_here"] == 0
         assert len(memory.held) == count
-    assert asyncio.run(service.apply_held_removals()) == removed
+    assert asyncio.run(service.apply_held_removals(service.held()["batch"])) == removed
     assert len(memory.held) == account.left() == count - removed
     if interrupted:
         assert account.step()["state"] == erase.MORE
@@ -504,6 +504,8 @@ def test_the_owner_applies_a_held_erase_on_the_crew_and_the_count_clears(
 ) -> None:
     count = engine.MASS_DELETE_MIN + 10
     memory, result = _erased_then_synced(account, count)
+    path = account.home / "memory_cloud_sync" / f"{account.namespace}.json"
+    batch = result.removals_batch = engine.held_batch(sync_state.load(path))
     status = service.read_status()
     status["pass"] = result.to_json()
     service._write_status(status)  # noqa: SLF001 -- what the round that ran this pass records
@@ -513,21 +515,52 @@ def test_the_owner_applies_a_held_erase_on_the_crew_and_the_count_clears(
 
     monkeypatch.setattr(service, "_open_stores", no_stores)
     monkeypatch.setattr(service, "InstanceLocal", lambda _stores: memory)
-    assert service.held() == {"removals": count, "deletions": 0}
+    assert service.held() == {"removals": count, "deletions": 0, "batch": batch}
     account.bff.calls.clear()
 
-    applied = asyncio.run(service.apply_held_removals())
+    applied = asyncio.run(service.apply_held_removals(batch))
 
     assert applied == count and memory.held == {}
-    assert service.held() == {"removals": 0, "deletions": 0}
+    assert service.held() == {"removals": 0, "deletions": 0, "batch": ""}
     assert account.bff.calls == [], "the account is asked nothing"
+
+
+def test_removals_held_after_the_owner_was_shown_the_count_are_not_applied(
+    account, monkeypatch
+) -> None:
+    """The owner confirms the removals on screen, not the ones a later pass holds."""
+    count = engine.MASS_DELETE_MIN + 10
+    memory, result = _erased_then_synced(account, count)
+    path = account.home / "memory_cloud_sync" / f"{account.namespace}.json"
+    state = sync_state.load(path)
+    shown = engine.held_batch(state)
+    # A pass since the count was shown holds one removal fewer: another batch.
+    row = engine._held_rows(state)[0]  # noqa: SLF001
+    state.put(sync_state.Row(row.record_id, sync_state.DEAD, origin_id=row.origin_id))
+    state.save()
+    result.removals_batch = engine.held_batch(state)
+    status = service.read_status()
+    status["pass"] = result.to_json()
+    service._write_status(status)  # noqa: SLF001
+
+    async def no_stores():
+        return []
+
+    monkeypatch.setattr(service, "_open_stores", no_stores)
+    monkeypatch.setattr(service, "InstanceLocal", lambda _stores: memory)
+
+    for stale in (shown, ""):
+        with pytest.raises(service.HeldRemovalsChanged):
+            asyncio.run(service.apply_held_removals(stale))
+    assert len(memory.held) == count, "nothing is deleted for a batch the owner was not shown"
+    assert asyncio.run(service.apply_held_removals(service.held()["batch"])) == count - 1
 
 
 def test_a_shared_crew_applies_no_held_removal(account, monkeypatch) -> None:
     monkeypatch.setattr(service, "_shared_crew", lambda: True)
 
     with pytest.raises(ValueError, match="shared_crew"):
-        asyncio.run(service.apply_held_removals())
+        asyncio.run(service.apply_held_removals("any"))
 
 
 def test_held_counts_read_nothing_from_a_status_without_a_pass(account) -> None:
@@ -535,4 +568,4 @@ def test_held_counts_read_nothing_from_a_status_without_a_pass(account) -> None:
         {"pass": {"removals_held": "many", "deletions_held": True}}
     )  # noqa: SLF001
 
-    assert service.held() == {"removals": 0, "deletions": 0}
+    assert service.held() == {"removals": 0, "deletions": 0, "batch": ""}

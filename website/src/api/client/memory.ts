@@ -61,8 +61,9 @@ export type MemoryCloudRestoreInstance = { id: string; name: string; synced_at: 
 export type MemoryCloudRestoreList = { instances: MemoryCloudRestoreInstance[]; reason: string }
 /** What the last sync pass held back on this Crew (`GET /api/memory/cloud-sync/held`):
  *  `removals` the account lists as deleted and the pass kept on this machine,
- *  `deletions` it kept in the account. Counts only. */
-export type MemoryCloudSyncHeld = { removals: number; deletions: number }
+ *  `deletions` it kept in the account. Counts only; `batch` names the removals
+ *  counted, and the apply sends it back so removals held since are not deleted. */
+export type MemoryCloudSyncHeld = { removals: number; deletions: number; batch: string }
 
 /** A box in layout units: `[x0, y0, x1, y1]`. */
 export type GraphBbox = [number, number, number, number]
@@ -282,8 +283,8 @@ export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch }:
     memoryCloudSyncHeld: () =>
       fetch('/api/memory/cloud-sync/held').then(j) as Promise<MemoryCloudSyncHeld>,
     /** The owner's answer to held removals: delete those memories on this machine. */
-    applyMemoryCloudSyncHeld: () =>
-      post('/api/memory/cloud-sync/held/apply', {}).then(j) as Promise<MemoryCloudSyncHeld & { applied: number }>,
+    applyMemoryCloudSyncHeld: (batch: string) =>
+      post('/api/memory/cloud-sync/held/apply', { batch }).then(j) as Promise<MemoryCloudSyncHeld & { applied: number }>,
     memoryRetired: (store?: string, limit?: number, offset = 0) =>
       fetch('/api/memory/retired' + memoryQuery({ store, limit, ...(offset ? { offset } : {}) })).then(j) as Promise<{ retired: RetiredMemory[] }>,
     memoryRestoreRetired: (id: string, store?: string) =>

@@ -88,13 +88,15 @@ export default function MemoryCloudSyncSetting() {
   })
   // Removals the account lists that a pass kept here because they were most of what
   // this Crew synced. A read that fails shows nothing: the count is not a setting.
-  const heldQ = useQuery<{ removals?: number }>({
+  const heldQ = useQuery<{ removals?: number; batch?: string }>({
     queryKey: ['memoryCloudSyncHeld'],
     queryFn: () => api.memoryCloudSyncHeld(),
     retry: false,
   })
   const applyHeld = useMutation({
-    mutationFn: () => api.applyMemoryCloudSyncHeld(),
+    // The batch the count on screen belongs to: a pass that held more since is
+    // refused, and the re-read shows the new count before anything is deleted.
+    mutationFn: (batch: string) => api.applyMemoryCloudSyncHeld(batch),
     onSettled: () => qc.invalidateQueries({ queryKey: ['memoryCloudSyncHeld'] }),
   })
   const heldRemovals = typeof heldQ.data?.removals === 'number' && heldQ.data.removals > 0 ? heldQ.data.removals : 0
@@ -146,7 +148,7 @@ export default function MemoryCloudSyncSetting() {
           <p className="text-[13px] text-warn" role="status">
             {i18nT('pages.overview.memoryTab.account_sync_held', { n: heldRemovals })}
           </p>
-          <Btn type="button" danger busy={applyHeld.isPending} onClick={() => applyHeld.mutate()}>
+          <Btn type="button" danger busy={applyHeld.isPending} onClick={() => applyHeld.mutate(heldQ.data?.batch ?? '')}>
             {i18nT('pages.overview.memoryTab.account_sync_held_apply')}
           </Btn>
         </div>

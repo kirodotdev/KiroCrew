@@ -26,14 +26,16 @@ def _json(response) -> dict:
 def crew(gateway, monkeypatch):  # noqa: F811
     """The routes over a synthetic service; ``applied`` counts the applies run."""
     applied: list[int] = []
-    counts = {"removals": 21, "deletions": 0}
+    counts = {"removals": 21, "deletions": 0, "batch": "shown"}
 
     async def audit(request, operation, outcome, resources):
         gateway.audits.append((operation, outcome, resources))
 
-    async def apply() -> int:
+    async def apply(batch: str) -> int:
+        if batch != counts["batch"]:
+            raise service.HeldRemovalsChanged
         applied.append(counts["removals"])
-        counts["removals"] = 0
+        counts.update(removals=0, batch="")
         return applied[-1]
 
     monkeypatch.setattr(routes, "_audit", audit)
@@ -72,29 +74,54 @@ async def test_non_owner_reads_no_count_and_applies_nothing(
 async def test_the_owner_reads_the_two_counts(crew):
     response = await routes.api_memory_cloud_sync_held(make_request(crew.state, READ, owner=True))
 
-    assert response.status == 200 and _json(response) == {"removals": 21, "deletions": 0}
+    assert response.status == 200
+    assert _json(response) == {"removals": 21, "deletions": 0, "batch": "shown"}
     assert crew.applied == [] and crew.audits == [], "a read changes nothing"
 
 
 @pytest.mark.asyncio
 async def test_the_owner_applies_the_held_removals_and_it_is_audited(crew):
-    request = make_request(crew.state, APPLY, body={}, owner=True)
+    request = make_request(crew.state, APPLY, body={"batch": "shown"}, owner=True)
 
     response = await routes.api_memory_cloud_sync_held_apply(request)
 
     assert response.status == 200
-    assert _json(response) == {"applied": 21, "removals": 0, "deletions": 0}
+    assert _json(response) == {"applied": 21, "removals": 0, "deletions": 0, "batch": ""}
     assert crew.applied == [21]
     assert crew.audits == [(routes.OPERATION_APPLY, "success", "applied=21")]
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "status", "code"),
+    [
+        ({"batch": "an earlier count"}, 409, "held_changed"),
+        ({}, 400, "invalid_body"),
+        ({"batch": 21}, 400, "invalid_body"),
+    ],
+)
+async def test_an_apply_for_removals_the_owner_was_not_shown_deletes_nothing(
+    crew, body, status, code
+):
+    request = make_request(crew.state, APPLY, body=body, owner=True)
+
+    response = await routes.api_memory_cloud_sync_held_apply(request)
+
+    assert response.status == status and _json(response)["code"] == code
+    assert crew.applied == []
+    if status == 409:
+        # The count as it is now, so the owner sees what the next press deletes.
+        assert _json(response)["removals"] == 21 and _json(response)["batch"] == "shown"
+        assert crew.audits == [(routes.OPERATION_APPLY, "denied", "error=held_changed")]
+
+
+@pytest.mark.asyncio
 async def test_an_apply_that_fails_says_so_and_names_nothing(crew, monkeypatch):
-    async def broken() -> int:
+    async def broken(batch: str) -> int:
         raise RuntimeError("private detail")
 
     monkeypatch.setattr(service, "apply_held_removals", broken)
-    request = make_request(crew.state, APPLY, body={}, owner=True)
+    request = make_request(crew.state, APPLY, body={"batch": "shown"}, owner=True)
 
     response = await routes.api_memory_cloud_sync_held_apply(request)
 
