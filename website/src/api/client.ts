@@ -33,7 +33,7 @@ import { isCameraPermissionDenied, qrScanSupported, scanQrCode } from './qrScan'
 import { beginArtifactWrite, endArtifactWrite } from '../lib/artifactWrites'
 import { withDeadline, type DeadlineOptions } from '../lib/withDeadline'
 import { installApiTransport } from './apiTransport'
-import { isDeadlineError, queryClient, refetchQueriesThatNeverLoaded } from './queryClient'
+import { isDeadlineError, isDeliberateAbort, queryClient, refetchQueriesThatNeverLoaded } from './queryClient'
 import { installDesktopSignInRecovery, rearmDesktopSignIn, signInOrElse, __resetDesktopSignInForTests } from './desktopSignIn'
 import { recordError, recordTransportRejection, attachReport, buildErrorReport, parseErrorCode, requestPath } from '../utils/errorReport'
 import { i18nT } from '../i18n/t'
@@ -71,7 +71,7 @@ import { createConnectionsEndpoints } from './client/connections'
 import { createConfigEndpoints } from './client/config'
 import { createCapabilityManagerEndpoints } from './client/capabilityManager'
 import { createVoiceEndpoints } from './client/voice'
-import { createSourceControlEndpoints } from './client/sourceControl'
+import { createSourceControlEndpoints, SOURCE_TITLE_QUERY_KEY } from './client/sourceControl'
 import { createMonitorsEndpoints } from './client/monitors'
 import { createChatOrganizationEndpoints } from './client/chatOrganization'
 import { createNotificationsEndpoints } from './client/notifications'
@@ -1347,6 +1347,15 @@ const MEMBERS_NOT_OWNER: BenignDenial = { status: 403, code: 'owner_only' }
 const jMembers = (r: Response) => parseJson(r, MEMBERS_NOT_OWNER)
 
 /**
+ * `POST /api/source/title` answering `owner_only` to a caller that is not the dashboard
+ * owner. A message chip reads it when its hover bubble opens, and for a guest that refusal
+ * means "show the address", so journaling it would file one error report per hover. Any
+ * other failure, a 403 without that code included, journals normally.
+ */
+const SOURCE_TITLE_NOT_OWNER: BenignDenial = { status: 403, code: 'owner_only' }
+const jSourceTitle = (r: Response) => parseJson(r, SOURCE_TITLE_NOT_OWNER)
+
+/**
  * The seventh: `GET /api/apps` answering `relay_apps_teammate` to a teammate who
  * reached the Crew through the Kiro relay, which refuses the app surface to
  * teammates (`kiro_relay/limits.py`). The shell's app rail, the panel-tab
@@ -1493,23 +1502,6 @@ function withJournaledDeadline<T>(
 const _sk = { 'X-Session-Key': 'dashboard:ui' }
 
 /**
- * A deliberate cancellation rather than a failure: an unmount, a navigation, or
- * a react-query key that was superseded aborts the in-flight request on purpose.
- * `fetch` rejects such a request with an `AbortError` DOMException. Recording it
- * would evict a real report from the 20-deep ring for a request nobody was still
- * waiting on — so these are the one transport rejection the journal skips.
- *
- * A `withDeadline` expiry is NOT an abort in this sense: it aborts with a
- * `TimeoutError`-named reason (see lib/withDeadline), which `isDeadlineError`
- * recognises and which is a genuine failure worth keeping.
- */
-function isDeliberateAbort(error: unknown): boolean {
-  if (isDeadlineError(error)) return false
-  return typeof error === 'object' && error !== null
-    && (error as { name?: unknown }).name === 'AbortError'
-}
-
-/**
  * GET reads this document was refused with a permission code
  * (`isPermissionRefusal`: `owner_only`, `relay_apps_teammate`), by exact URL.
  *
@@ -1540,6 +1532,7 @@ let callerGeneration = 0
 
 function callerMayHaveChanged(): void {
   callerGeneration += 1
+  void queryClient.resetQueries({ queryKey: SOURCE_TITLE_QUERY_KEY }) // owner-only chip titles, a read in flight too
   refusedReads.clear()
   resetCrewChatIdCache()
   if (typeof window !== 'undefined') window.dispatchEvent(new Event(CALLER_CHANGED_EVENT))
@@ -1753,6 +1746,7 @@ const transport: ClientTransport = {
   jRunBackgroundJobs,
   jSharedCrewPreview,
   jMembers,
+  jSourceTitle,
   jApps,
   jRelayViewer,
   jConfigPending,
