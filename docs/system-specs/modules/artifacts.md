@@ -674,7 +674,8 @@ tools' `_resolve_artifact_folder_id` takes the folder whose listed `path` has th
 same segments. The walk runs first, so a path that resolves name by name resolves
 the same way. `resolve_path` cleans each segment as a create cleans a name (`clean_name`: NFC, cut at 100 characters);
 the MCP tools match the path as typed first, following every folder a segment names, and
-refuse with their ids a path whose walk reaches two or more folders, or that the walk
+refuse with their ids a path whose walk reaches two or more folders, whose walk branched
+across same-named folders and another listed path also matches, or that the walk
 misses and two or more listed paths match: the list is sorted by depth and then by the
 sidebar's order, so its first folder is not one the caller chose. A walk that
 branched across same-named folders also counts the folders listed with that path, so

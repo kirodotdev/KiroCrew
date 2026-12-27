@@ -417,9 +417,11 @@ def _resolve_artifact_folder_id(ref: str) -> tuple[str, str | None]:
     A path whose walk reaches two or more folders is refused with their ids, and so
     is a path the walk misses that two or more listed paths match: the listing is
     sorted by depth and then by the order a drag in the sidebar sets, so its first
-    folder is not one the caller chose. A folder the walk reaches is taken over any
-    number of folders whose own name holds the path. The cut pass takes a sole match
-    and answers not found otherwise.
+    folder is not one the caller chose. A folder one unbranched chain reaches is taken
+    over any number of folders whose own name holds the path. After a walk that
+    branched across same-named folders, any other folder listed with that path counts
+    too, so the path is refused even when only one chain reaches its end. The cut pass
+    takes a sole match and answers not found otherwise.
     """
     ref = str(ref or "").strip()
     if not ref or ref.lower() == "root":
