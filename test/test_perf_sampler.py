@@ -328,11 +328,48 @@ class TestPySpy:
         # Kept in sync with pyspy-dump.js's PYSPY_CANDIDATES; a divergence means
         # one surface finds py-spy and the other reports it missing. Compared with
         # as_posix() so the assertion does not depend on the host separator.
-        names = {p.as_posix() for p in perf_sampler.pyspy_candidates()}
-        assert "/opt/homebrew/bin/py-spy" in names
-        assert "/usr/local/bin/py-spy" in names
-        assert any(n.endswith(".cargo/bin/py-spy") for n in names)
-        assert any(n.endswith(".local/bin/py-spy") for n in names)
+        names = [p.as_posix() for p in perf_sampler.pyspy_candidates()]
+        # No home folder: an agent can write there and this runs unsandboxed.
+        assert names == ["/opt/homebrew/bin/py-spy", "/usr/local/bin/py-spy"]
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX candidate probe and execute bits")
+    def test_a_py_spy_in_a_home_folder_is_not_picked(self, monkeypatch, tmp_path):
+        """``~/.cargo/bin`` and ``~/.local/bin`` are agent-writable."""
+        monkeypatch.setattr(perf_sampler.platform_compat, "IS_WINDOWS", False)
+        monkeypatch.setenv("HOME", str(tmp_path))
+        for folder in (".cargo", ".local"):
+            planted = tmp_path / folder / "bin" / "py-spy"
+            planted.parent.mkdir(parents=True)
+            planted.write_text("#!/bin/sh\n", encoding="utf-8")
+            planted.chmod(0o755)
+        monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+        assert all(not str(c).startswith(str(tmp_path)) for c in perf_sampler.pyspy_candidates())
+        found = perf_sampler.pyspy_path()
+        assert found is None or not found.startswith(str(tmp_path))
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX candidate probe")
+    @pytest.mark.parametrize("target", ["/opt/homebrew/bin/py-spy", "/usr/local/bin/py-spy"])
+    def test_a_py_spy_in_a_system_folder_is_found_as_before(self, monkeypatch, target):
+        monkeypatch.setattr(perf_sampler.platform_compat, "IS_WINDOWS", False)
+
+        class _OnlyTarget(type(Path())):  # module-local: pathlib itself is not patched
+            def is_file(self) -> bool:
+                return self.as_posix() == target
+
+        monkeypatch.setattr(perf_sampler, "Path", _OnlyTarget)
+        monkeypatch.setattr(perf_sampler.os, "access", lambda p, _m: str(p) == target)
+        monkeypatch.setattr(perf_sampler.shutil, "which", lambda _n: None)
+        assert perf_sampler.pyspy_path() == target
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX execute bits")
+    def test_a_py_spy_on_path_is_still_found(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(perf_sampler, "pyspy_candidates", lambda: ())
+        on_path = tmp_path / ".cargo" / "bin" / "py-spy"
+        on_path.parent.mkdir(parents=True)
+        on_path.write_text("#!/bin/sh\n", encoding="utf-8")
+        on_path.chmod(0o755)
+        monkeypatch.setenv("PATH", str(on_path.parent))
+        assert perf_sampler.pyspy_path() == str(on_path)
 
     def test_candidates_are_empty_on_windows(self, monkeypatch):
         # Those paths are POSIX locations, the binary is py-spy.exe, and X_OK is
@@ -736,38 +773,6 @@ class TestPySpyPathShortening:
         args = _sample_args(pid=7, output=tmp_path / "p.folded")
         assert cli_perf._sample_out_of_process(args, pid=7) == 3
         assert "Could not run py-spy" in capsys.readouterr().err
-
-    def test_candidates_degrade_when_home_is_unresolvable(self, monkeypatch):
-        """An unresolvable home must degrade, not raise out of a discovery helper.
-
-        Path.home() raises with no HOME and no passwd entry (systemd units, slim
-        containers).
-
-        IS_WINDOWS is pinned False so this exercises the POSIX branch on every
-        platform: the candidate list is empty on Windows by design, so asserting a
-        non-empty result would fail there for a reason unrelated to this
-        behaviour. The seam is perf_sampler._home_dir rather than
-        pathlib.Path.home, so pathlib is not mutated process-wide.
-        """
-        monkeypatch.setattr(perf_sampler.platform_compat, "IS_WINDOWS", False)
-
-        def _no_home():
-            raise RuntimeError("Could not determine home directory")
-
-        monkeypatch.setattr(perf_sampler, "_home_dir", _no_home)
-        candidates = perf_sampler.pyspy_candidates()
-        assert candidates  # absolute entries still offered
-        assert all("cargo" not in str(c) and ".local" not in str(c) for c in candidates)
-
-    def test_candidates_are_empty_on_windows_regardless_of_home(self, monkeypatch):
-        """The POSIX probe is gated off on Windows, so home never matters there."""
-        monkeypatch.setattr(perf_sampler.platform_compat, "IS_WINDOWS", True)
-
-        def _no_home():
-            raise AssertionError("home must not be consulted on Windows")
-
-        monkeypatch.setattr(perf_sampler, "_home_dir", _no_home)
-        assert perf_sampler.pyspy_candidates() == ()
 
 
 class TestShortenPathsWithSpaces:

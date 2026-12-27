@@ -58,7 +58,7 @@ KIROCREW_DEBUG=1 kirocrew perf sample --seconds 30 --output /tmp/gateway.folded
 A foreign process cannot be sampled from pure Python, so this path requires
 py-spy and is a deliberately optional extra. py-spy is located by probing the
 usual install locations first (`/opt/homebrew/bin`, `/usr/local/bin`,
-`~/.cargo/bin`, `~/.local/bin`) and only then `PATH` — a process launched by the
+not the agent-writable `~/.cargo/bin` or `~/.local/bin`, see #59499) and only then `PATH` — a process launched by the
 desktop app or launchd gets a minimal `PATH` with no shell profile sourced, so a
 `PATH`-only lookup reports "not installed" on machines that have it. The same
 list lives in `website/electron/pyspy-dump.js`; keep them in sync. Neither side
