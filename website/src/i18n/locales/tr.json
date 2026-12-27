@@ -9771,7 +9771,6 @@
       "this_app_requires_macos_and_needs_to_be_installe": "Bu uygulama macOS gerektirir ve yerel makinenize yüklenmelidir.\n                  Mac terminalinizde şunu çalıştırın:",
       "this_will_remove_the_app_and_all_its_registered": "Bu işlem uygulamayı ve kayıtlı tüm kaynaklarını kaldırır.",
       "trust_repository_and_update": "Depoya güven ve güncelle",
-      "unavailable_notice": "Ağ geçidi başlatılırken bu uygulama yüklenemedi, bu nedenle sayfası kullanılamıyor. Neden: {{reason}}",
       "uninstall": "Kaldır",
       "update": "Güncelle",
       "update_desktop_unsupported": "Bu uygulama, {{productName}} masaüstü sürümünde güncellenemez.",
@@ -14954,7 +14953,6 @@
       "tile_more_actions": "{{name}} için diğer eylemler",
       "tile_no_sidebar_page": "Kenar çubuğu sayfası yok",
       "tile_pinned": "Kenar çubuğunda",
-      "tile_unavailable": "Kullanılamıyor",
       "tile_unpinned": "Kenar çubuğunda değil",
       "unpin": "Sabitlemeyi kaldır",
       "unpin_from_sidebar": "{{name}} uygulamasının kenar çubuğundaki sabitlemesini kaldır"

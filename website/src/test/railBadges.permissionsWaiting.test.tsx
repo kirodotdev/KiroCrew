@@ -48,7 +48,6 @@ describe('the sidebar mark for an app with permissions waiting', () => {
       row('waiting', true, ['/api/apps/x/*']),
       row('approved', true, ['/api/apps/x/*', '/api/sessions']),
       row('disabled', false, ['/api/apps/x/*']),
-      { ...row('unavailable', true, ['/api/apps/x/*']), unavailable: { reason: 'OSError: unreadable' } },
     ])
     const store = createTestStore()
     const wrapper = ({ children }: { children: ReactNode }) => (

@@ -185,7 +185,7 @@ export function useRailBadges(approvalCount: number) {
   // from the same `['apps']` rows as the updates count above, which (like
   // `countUpdatables`) reads a cache entry that is not a list as no rows.
   const railAppPermissionsWaiting = useMemo(
-    () => new Set((Array.isArray(installedSnapshot) ? installedSnapshot : []).filter(a => a.enabled && !a.unavailable && hasPermissionsWaiting(a)).map(a => a.name)),
+    () => new Set((Array.isArray(installedSnapshot) ? installedSnapshot : []).filter(a => a.enabled && hasPermissionsWaiting(a)).map(a => a.name)),
     [installedSnapshot],
   )
   return { appBadges, discoverBadges, railAppBadges, railAppRunStates, railAppPermissionsWaiting, railAppStatus }
