@@ -163,7 +163,8 @@ class _ResumeHold:
         self.deadline = deadline
         self.held = False
         # The release is sent once, and again only after an answer that says
-        # acceptance is unknown or the task store could not complete it.
+        # acceptance is unknown, the request was never sent, or the task store
+        # could not complete it.
         self.released = False
         # A release that still owes the gateway a send: until a final answer
         # lands, a failed probe must not end the hold and drop it (see probe).
@@ -173,10 +174,9 @@ class _ResumeHold:
         """Tell the gateway to stop awaiting *ids*, the members settled as deferral-held.
 
         Without this, a deferred member would hold the parent's resume until it
-        ends. Sent once before the first probe. A transport failure, a
-        connection the gateway refused (nothing reached it), or a retryable
-        store outage sends it again on the next probe; every final answer
-        from the gateway is sent only once.
+        ends. Sent once before the first probe. A transport failure (sent or
+        not) or retryable store outage sends it again on the next probe; every
+        final answer, a refusal included, is sent only once.
         """
         if self.released or not self.parent_id or not ids:
             return
@@ -190,9 +190,12 @@ class _ResumeHold:
             )
         except Exception:
             return  # transport: try again on the next probe
+        # A refused connection proves nothing reached the gateway
+        # (_retry_refused), so the release is still owed: resend it.
+        if isinstance(res, dict) and res.get("refused"):
+            return
         if isinstance(res, dict) and (
             res.get("transport_error")
-            or res.get("refused")
             or res.get("not_sent")
             or res.get("retry")
             or res.get("code") == _TASK_STORE_UNAVAILABLE_CODE
