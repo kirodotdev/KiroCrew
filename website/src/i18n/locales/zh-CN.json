@@ -10427,6 +10427,7 @@
         "terminal_output_not_queued_secret": "如果智能体需要，请自己粘贴输出。它看起来像密码或密钥。",
         "program_wake_failed": "此 Bot 未能完成你的程序发来的请求（ref: {{ref}}），且不会重试。请先检查它已经做了什么，再让你的程序重新发送。",
         "background_job_memory_stopped": "内存严重不足，{{productName}} 正在停止这个对话中的后台任务\"{{description}}\"。在它能测量并停止的后台任务中，这个任务占用的内存最多（{{mb}} MB）。",
+        "queue_removal_unsaved": "一条排队消息已移除，但此移除尚未保存。如果它在重启后运行，请停止它。",
         "webhook_message_waiting": "Webhook 设置无法读取，一条 webhook 消息正在等待。设置恢复可读后会运行。"
       },
       "turnBlock": {

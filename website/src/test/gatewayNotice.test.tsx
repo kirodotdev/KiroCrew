@@ -783,6 +783,17 @@ describe('the row for a webhook message that waits', () => {
   })
 })
 
+describe('the row for a queue removal that is not saved', () => {
+  const UNSAVED = 'A queued message was removed, but this is not saved yet. If it runs after a restart, stop it.'
+
+  it('is drawn from its token and from its words alone', () => {
+    const drawn = { card: 'notice', tone: 'warn', text: UNSAVED }
+    const tokened = msg('notice', { content: 'fallback prose', meta: { notice: 'queue_removal_unsaved' } } as Partial<ChatMessage>)
+    expect(resolveGatewayNotice(tokened, [], 0)).toEqual(drawn)
+    expect(resolveGatewayNotice(msg('notice', { content: UNSAVED }), [], 0)).toEqual(drawn)
+  })
+})
+
 describe('the row for a program wake that is not run again', () => {
   const FAILED = "This bot failed your program's request (ref: msg_1) and won't retry. Check what it already did, then have your program send it again."
   const row = (role: string, notice: string) => msg(role, { content: `fallback prose for ${notice}`, meta: { notice, notice_args: { ref: 'msg_1' } } } as Partial<ChatMessage>)

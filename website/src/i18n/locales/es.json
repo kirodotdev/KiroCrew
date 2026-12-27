@@ -10901,6 +10901,7 @@
         "terminal_output_not_queued_secret": "Pega tú mismo la salida si el agente la necesita. Parecía una contraseña o una clave.",
         "program_wake_failed": "Este bot no pudo completar la solicitud de tu programa (ref: {{ref}}) y no volverá a intentarlo. Revisa lo que ya hizo y haz que tu programa la envíe de nuevo.",
         "background_job_memory_stopped": "La memoria está en un nivel crítico, así que {{productName}} está deteniendo la tarea en segundo plano \"{{description}}\" de este chat. De las tareas en segundo plano que pudo medir y detener, esta era la que más memoria usaba ({{mb}} MB).",
+        "queue_removal_unsaved": "Se quitó un mensaje en cola, pero esto aún no se ha guardado. Si se ejecuta tras un reinicio, detenlo.",
         "webhook_message_waiting": "Un mensaje de webhook está en espera porque no se puede leer la configuración de webhooks. Se ejecutará cuando se pueda leer de nuevo."
       },
       "turnBlock": {
