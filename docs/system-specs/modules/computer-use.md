@@ -1230,7 +1230,7 @@ and gives a downstream edition one place to reintroduce a decision.
 | Credential-shaped output | `policy.redact_result` | The repo-wide egress control every other surface already runs. Applied to the action HEADER as well as the tree — the header interpolates app-supplied text (a process name), so it was an unredacted egress path on its own. |
 | Indexless keyboard input | `tools._ELEMENT_REQUIRED_TOOLS` | `computer_type_text` / `computer_press_key` REQUIRE `element_index`. An unnamed target has no role or subrole, so the password-field check above has nothing to inspect and the keystroke would land in whatever the app happened to have focused. `press_key("tab")` is included because it can *move* focus onto a password box. An earlier draft of this document listed this under "no longer refuses"; that was never implemented, and the doc was the thing that was wrong. |
 | A Windows chord that acts on the whole desktop | `policy.check_session_chord`, in `service.press_key` | On Windows a key press reaches the shell whichever window holds focus, so these chords act on the user's desktop, not in the target app. The closed set `policy.SESSION_CHORDS` refuses before any input, on every Windows driver, and the refusal names the effect: `win+d`, `win+m`, `win+shift+m`, `win+comma` and `win+home` hide or show every window; `alt+tab`, `alt+shift+tab`, `alt+esc`, `alt+shift+esc`, `ctrl+alt+tab`, `win+tab`, `win+t`, `win+b`, `win+<digit>` and `win+ctrl+<digit>` switch the user's front app; `win+ctrl+left`, `win+ctrl+right`, `win+ctrl+d` and `win+ctrl+f4` switch, add or close a virtual desktop; `win+shift+<digit>` and `win+ctrl+shift+<digit>` start a taskbar app; `ctrl+esc`, `ctrl+shift+esc`, `win+e`, `win+r`, `win+s`, `win+q`, `win+x`, `win+i`, `win+a`, `win+n`, `win+v`, `win+g`, `win+h`, `win+k`, `win+p`, `win+u`, `win+c`, `win+shift+s`, `win+space`, `win+period`, `win+ctrl+enter`, `win+alt+d` and `win+alt+<digit>` open a system surface over the user's app; `win+l` locks the session. A bad row refuses every Windows key press. A chord is matched as `keymap.parse_spec` returns it, so an alias (`option+tab`, `cmd+esc`) or an implied shift (`win+M`) is its row's chord, and a spec with a capital letter is also matched in lowercase, so `win+L` is refused as `win+l` is. `win` alone is not a key the grammar names, so the parser refuses it. Other `win` chords, and every chord on macOS and Linux, are unchanged. No setting turns it off. Pinned by `test_computer_use_session_chords.py`. |
-| A macOS Cmd chord that is a menu shortcut of a background native app | `menu_bar_macos.background_chord_refusal`, in `macos_driver.press_key` | macOS hands a Cmd shortcut to the frontmost app, so one posted to a background app can do nothing while the result says it was sent. Before the post, a Cmd chord to an app that does not read as frontmost, is not a browser and is not an Electron app is matched against the app's menu shortcuts; a match refuses, naming the item and whether it is enabled, and no key is sent. The rule and what keeps the key route are under [The ctypes layer](#the-ctypes-layer-four-findings-from-running-real-code). Pinned by `test_computer_use_menu_chords_macos.py`. |
+| A macOS Cmd chord that is a menu shortcut of a background native app | `menu_bar_macos.background_item`, `why_not` and `refusal`, in `macos_driver.press_key` | Posted to an app without a key window, such a chord can do nothing while the result says it was sent, or act in another window of the app. A Cmd chord to an app that does not read as frontmost, is not a browser and is not an Electron app is matched against the app's menu shortcuts. A match is posted only while the window the call names is borrowed as the key window; without a borrow it refuses with nothing sent, naming the item. Quit, Close, Hide and Minimize refuse, and in an app that does not name its items everything but the usual editing chords. The rule and what keeps the key route are under [The ctypes layer](#the-ctypes-layer-four-findings-from-running-real-code). Pinned by `test_computer_use_menu_chords_macos.py`. |
 | A macOS character key the current keyboard layout does not type | `macos_keyboard_layout.parse_key`, in `macos_driver.press_key` | A macOS key code is a key position on a US keyboard, so on a French layout `cmd+a` sent on the US code arrives as Cmd+Q, and on a German one `cmd+z` arrives as Cmd+Y. A character key goes on the key that types it on the current layout; a character no key of it types with or without Shift, or a layout that cannot be read, refuses with nothing sent and no menu or focus read, because the US code would press a different key. Named keys are not asked. See [The ctypes layer](#the-ctypes-layer-four-findings-from-running-real-code). Pinned by `test_computer_use_macos_keyboard_layout.py`. |
 | Launch query that is not a name | `floors.check_launch_query`, in `service.launch_app` | A path, a flag or a URL would make `computer_launch_app` run an arbitrary program. Checked before any driver is called, so it holds for every driver, not only for the ones whose catalog happens to match no path. Shell syntax is not refused: every driver compares the query with its catalog's names, and an installed app's name can hold `&`. |
 | A real-pointer gesture while another session's holds the pointer for longer than the lane's bound | `service._pointer_lane`, in `service.click` and `service.drag` | Two sessions' posted events interleaved on the one cursor, and a click could land in the other session's window. A pointer-moving gesture on a driver that sets `serializes_real_pointer` (macOS, Windows) holds one process-wide lane; a second one waits up to `POINTER_LANE_WAIT_SECS` and then refuses with nothing sent (`ERR_POINTER_LANE_BUSY`). See [Threading](#one-real-pointer-gesture-at-a-time-the-pointer-lane). |
@@ -1883,7 +1883,7 @@ What the flag does not do:
 - **A Cmd shortcut right after a launch meets a background app**, unless the app brought
   itself forward. The Cmd shortcut caveat under
   [The ctypes layer](#the-ctypes-layer-four-findings-from-running-real-code) applies:
-  a chord that is one of a native app's menu shortcuts is refused before it is sent,
+  a chord that is one of a native app's menu shortcuts goes into the window the call names,
   and macOS may ignore any other, which the result says.
 - **An app that waits to be activated before it opens its first window** reports no
   window, through the no-window success
@@ -3788,16 +3788,16 @@ return a failed `DriverResult` naming what did *not* happen ("the keystrokes wer
 NOT sent"), because a model told only "focus failed" would assume the input landed
 and go verify a change that never occurred.
 
-**A background Cmd chord that is a menu shortcut refuses on macOS, and any other is sent
-with a caveat.** macOS hands a Cmd shortcut to the frontmost app's menu bar and key
-window, so one posted to a background app can do nothing while a bare "sent" reads as
-success. Measured: Cmd+A posted to a background TextEdit left the selection unchanged,
-pressing Edit > Select All through `AXPress` did nothing either, and the same Cmd+A
-selected all the text once TextEdit was frontmost. Other apps and shortcuts were not
-measured, and the key goes to the target app's pid either way, so it is never delivered
-to the wrong app. So for a key carrying the Cmd modifier the macOS driver asks
-`apps_macos.is_frontmost` before anything is sent, and when the app does not read as
-frontmost it asks `menu_bar_macos.background_chord_refusal`:
+**A background Cmd chord that is a menu shortcut goes into the named window on macOS, and
+any other is sent with a caveat.** An app looks a chord up in its menus while it has a key
+window. Without one, Cmd+A posted to a background TextEdit left the selection unchanged.
+Posted while its window was borrowed (`macos_skylight.key_window`), measured on macOS 26
+with another app in front: Select All, Copy and Undo acted in TextEdit, Word and
+PowerPoint, Save wrote the file in Word and PowerPoint, Select All and Copy acted in
+Preview, and with two TextEdit documents open Undo changed the one that was borrowed. The
+app in front and the pointer stayed. So for a key carrying the Cmd modifier the macOS
+driver asks `apps_macos.is_frontmost` before anything is sent, and when the app does not
+read as frontmost it asks `menu_bar_macos.background_item`:
 
 - **A browser or an Electron app keeps the key route**, since its Cmd chords reach the
   page or the app's own handlers as well as the menu: a bundle id in
@@ -3811,11 +3811,27 @@ frontmost it asks `menu_bar_macos.background_chord_refusal`:
   table of the current keyboard layout, so `cmd+shift+s` and an item drawn as
   Shift-Cmd-S compare equal, and a letter's case never adds Shift. The
   chord's Fn and Caps Lock bits are left out of the comparison. The first item that
-  matches, in menu order, refuses the chord, naming the item's path from the bar and
-  whether it is enabled. No key is sent and no item is pressed in its place: the
-  measured press did nothing, and an item acts on the app's key window, which need
-  not be the window the agent read. The refusal comes before the focus write, so the
-  app's own focus does not move either.
+  matches, in menu order, is the chord's item.
+- **The chord is posted into the borrowed window**, after the focus write when the call
+  names an element. When the window cannot be borrowed, the chord refuses with nothing sent
+  and the focus as it was (`WHY_NO_WINDOW`). The app acts in the window that has its keys, so
+  an Undo sent while the person turned to a second document would change that one: the keys
+  have to go to the window of the call (`other_space_macos.has_keys`), as for text. The result
+  names the item and says that it was sent. What it did there is for the next
+  `computer_get_state`: a copy or a save changes no text, so no reading would prove it.
+- **No item is pressed in its place.** `AXPress` on Select All, Copy, Undo and Save
+  answered success and did nothing in TextEdit and Preview. An item also reads as it was
+  when its menu was last open: a Copy that worked read as disabled. So the item's enabled
+  state is not asked.
+- **Quit, Close, Hide and Minimize refuse** (`menu_bar_macos.why_not`), since the window the
+  agent works in would be gone. The item is known by its `AXIdentifier`, its action's name,
+  which no language and no changed shortcut alters: AppKit's (`performClose:`, `terminate:`)
+  and those Word and Excel give (`QuitApplication_MenuItem`). Any other named item is sent.
+  Finder and TextEdit number theirs (`_NS:428`), which says nothing, so in such an app only the
+  usual editing chords are sent (Save, Undo, Redo, Select All, Copy, Cut, Paste, Find, Bold,
+  Italic, Underline). The rest refuses with that reason (`WHY_UNNAMED`): it could be a Close
+  that a person put there. Known limit: a Close that a person put on one of these very chords
+  is sent. Titles are translated, and nothing else in the menu tells it apart.
 - **A walk names nothing past its bounds**: `MAX_MENU_ITEMS` items, `MAX_MENU_DEPTH`
   menu levels below a bar item, or `MENU_READ_BUDGET_SECS` of reading. An item whose
   character no key of the current layout types (an arrow, a function key, Delete) is
@@ -12196,7 +12212,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/session_macos.py` | The macOS desktop-session facts (the console owner, the window server's session dictionary, the screen lock), their closed cause codes and sentences, the setup and dispatch readings of them, and the locked-screen sentence an empty window read gives |
 | `computer_use/apps_macos.py` | Window-list app enumeration + pid resolution (never `pgrep`), an app-modal dialog listed first for its app (`_is_modal_panel`) and told apart by window id (`is_modal_dialog`), the one frontmost probe (`is_frontmost`, the app's `AXFrontmost`), and `bundle_of`, the `.app` a pid runs from, read fresh. Bundle `Info.plist` reads honour `security.is_sensitive_path`, so a bundle planted under a protected directory resolves to "identity unknown" rather than being opened. Re-exports the point guard below, and stays its import path |
 | `computer_use/macos_keyboard_layout.py` | The current macOS keyboard layout as a `LayoutTable` (`current_table()`, read through Carbon's Text Input Sources and `UCKeyTranslate` under one lock, cached per input source id), and the key a character goes on: `parse_key()` for `press_key`, `shortcut_key()` for a menu item's character; `secure_entry()`, whether secure keyboard entry is on, for the drawing rule; fails closed with `ComputerUseError` |
-| `computer_use/menu_bar_macos.py` | The one reader of a macOS app's `AXMenuBar`: which menu item a Cmd chord reaches (`find_menu_item`, `item_chord`, skipping the Apple menu and bounded in items, depth and time), whether a browser or an Electron app keeps the key route (`keeps_key_route`), and the refusal for a background native app's menu shortcut (`background_chord_refusal`) `macos_driver.press_key` asks before a Cmd chord is sent |
+| `computer_use/menu_bar_macos.py` | The one reader of a macOS app's `AXMenuBar`: which menu item a Cmd chord reaches (`find_menu_item`, `item_chord`, skipping the Apple menu and bounded in items, depth and time), whether a browser or an Electron app keeps the key route (`keeps_key_route`), which item a background native app's chord is the shortcut of (`background_item`), which ones are never sent there (`leaves`), and the refusal (`refusal`) `macos_driver.press_key` asks before a Cmd chord is sent |
 | `computer_use/point_guard_macos.py` | The real-pointer confinement verdict for `global` (`point_verdict`): one window-list snapshot per gesture without the agent cursor's own window (`on_screen_windows`), read again with the button state once accessibility has answered, the walk with its look past the identified Dock and Notification Center backing windows and its award to the target window, never to the window-sharing indicator (`sharing_indicator_ids`, which `apps_macos.list_apps` also reads), the accessibility hit test that must agree, and the held-button and display-corner refusals; and, for `app_post`, whether another window of the app covers a point above the target (`window_above_target`) |
 | `computer_use/chromium_page_macos.py` | Makes a page in a Chromium browser or an Electron app take a press: the switch to the complete accessibility mode before the first one, and whether a live element lists it |
 | `computer_use/snapshot_macos.py` | Iterative AX walk, `AXManualAccessibility` and Chromium `AXEnhancedUserInterface` retries, secure detection |

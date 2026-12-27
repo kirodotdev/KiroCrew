@@ -197,8 +197,13 @@ class Aim(NamedTuple):
 
 
 @contextmanager
-def aimed(app: AppRef, element: object, *, borrow: bool) -> "Iterator[Aim]":
+def aimed(
+    app: AppRef, element: "object | None", *, borrow: bool, or_nothing: bool = False
+) -> "Iterator[Aim]":
     """Give *element* the focus, in its app's key window when *borrow* asks for it.
+
+    ``None`` leaves the focus where the app has it in that window. *or_nothing* is for keys
+    that go out only into a borrowed window: without one, the focus is not touched either.
 
     The focus is written after the window is borrowed and right before the caller sends
     its keys: becoming key can move an app's focus, and so can a click that held the
@@ -206,10 +211,15 @@ def aimed(app: AppRef, element: object, *, borrow: bool) -> "Iterator[Aim]":
     """
     window = macos_skylight.key_window(app.pid, app.window_id) if borrow else nullcontext(False)
     with window as borrowed:
+        if or_nothing and not borrowed:
+            yield Aim(macos_ffi.AX_ERR_SUCCESS, False, False)
+            return
         served_call.check()
-        err, wrote = focus(app, element)
-        if borrowed and err == macos_ffi.AX_ERR_SUCCESS:
-            _refuse_password_focus(app)
+        err, wrote = macos_ffi.AX_ERR_SUCCESS, False
+        if element is not None:
+            err, wrote = focus(app, element)
+            if borrowed and err == macos_ffi.AX_ERR_SUCCESS:
+                _refuse_password_focus(app)
         yield Aim(err, wrote, borrowed)
 
 
