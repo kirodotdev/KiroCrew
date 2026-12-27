@@ -1,9 +1,9 @@
 ---
 title: Worker tools for a dispatched agent — mount work_brief and work_report on a conductor's chat whatever agent it runs
-status: draft
+status: accepted
 author: abhiravg (drafted with an agent session)
 created: 2026-12-23
-last-audited: 2026-12-23
+last-audited: 2026-12-27
 audited-at: c92187c3d8
 doc-pr: 58001
 implementation-prs: []
@@ -14,11 +14,13 @@ superseded-by: []
 
 # RFC: Worker tools for a dispatched agent
 
-Status: draft. Nothing is built, and this document changes no code. It answers
-[#54823](https://github.com/kirodotdev/KiroCrew/issues/54823), where a
-maintainer asked for a design sign-off before any change. Acceptance is
-requested from a maintainer; the status moves to `accepted` when one records
-it here. Code read at `c92187c3d8`.
+Status: accepted 2026-12-25 by maintainer bolichen97, on `04c2287f1b`, with
+the default answer written for each of the five open questions
+([sign-off on #58001](https://github.com/kirodotdev/KiroCrew/pull/58001#issuecomment-8057592063)). The
+answers are recorded as decided in §10. Nothing is built, and this document
+changes no code. It answers
+[#54823](https://github.com/kirodotdev/KiroCrew/issues/54823). Code read at
+`c92187c3d8`.
 
 ## 1. Summary
 
@@ -99,7 +101,8 @@ for Bot sessions:
   `kirocrew-work` tools themselves.
 - Worker profiles (#47375), which extend `kirocrew-worker` rather than mount
   onto other agents.
-- kiro-cli v2 and strands support (§6.5). They keep today's transcript fallback.
+- strands, copilot and antigravity support (§6.5). They keep today's transcript
+  fallback.
 - Turning the setting on by default. That is a later product-shape decision
   (§7, Phase 3).
 
@@ -193,7 +196,7 @@ bound by a conductor) has no mount until its servers are re-initialized:
 - KAS: mark it for re-inject; it applies at the next turn boundary
   (`acp/session_provider_mcp_reinject.py`).
 - Array hosts: the next `session/load` picks it up.
-- kiro-cli: never (§6.5).
+- The hosts in §6.5: never.
 
 A tool list cannot change mid-session: the servers declare `listChanged: false`.
 
@@ -228,18 +231,19 @@ in-process child does not: Claude's Task runs inside the parent process
 (`acp/client_native_children.py`), and KAS sub-agent targets share the session's
 Crew servers under its identity (`acp/kas_subagent_targets.py`). Either could
 call `work_report` as the parent. This already holds for `kirocrew-worker`; the
-mount widens it to orchestrator agents, which use sub-agents more. Open
-question 1.
+mount widens it to orchestrator agents, which use sub-agents more. Decision 1.
 
 ### 6.5 Hosts that cannot take it
 
-- kiro-cli v2 has no channel for a per-session tool set
-  (`agent_sdk/backends_members.py`).
 - strands' credential mask hides the gateway secret from a child it starts.
 - copilot and antigravity are not in the member backend set.
 
 These keep the transcript fallback and `UndeliveredCallWatch`
-(`undelivered_call_watch.py`). Open question 4.
+(`undelivered_call_watch.py`); decision 4 covers their dispatch. The Kiro CLI
+harness is not among them: it is removed, and a stored `"kiro"` backend runs on
+KAS (AGENTS.md, "Harness parity"), which takes the mount (§5.2). The comment on
+`ACP_BACKENDS_MEMBER_DISPATCH` in `agent_sdk/backends_members.py` that still
+names kiro-cli v2 is out of date.
 
 ## 7. Migration plan
 
@@ -264,8 +268,8 @@ These keep the transcript fallback and `UndeliveredCallWatch`
 **Phase 2: bind after start, and the dispatch note.** §5.6's re-inject on bind,
 and a line in the `work_dispatch` reply when the target backend cannot mount
 (§6.5). Exit: a KAS session bound after spawn lists the two tools on its next
-turn; a dispatch to kiro-cli of an agent without `kirocrew-work` says it cannot
-report. Blocked on open question 4 for the wording.
+turn; a dispatch to a §6.5 host of an agent without `kirocrew-work` says the
+worker cannot report, and the dispatch goes ahead (decision 4).
 
 **Phase 3: default on.** After one release with the setting off. A changed
 default is a product-shape decision, so it needs its own maintainer sign-off.
@@ -282,32 +286,29 @@ withhold the spec or the host writes still wins. Nothing is removed or renamed.
 
 | | What | For | Against |
 |---|---|---|---|
-| (a) | This RFC: a session-level `kirocrew-work`, two tools | Reuses the member-mount pattern, its identity and withholds; no file edits; cost only on conductor-created chats; keeps conductor verbs out by construction | New predicate and include path; kiro-cli v2 and strands excluded; a bind after start needs a reload |
-| (b) | Two relay tools on `kirocrew-core` | Core already reaches custom agents, kiro-cli included | Adds schemas to every session unless hidden by policy, the cost `mcp_work.py` rejects; same timing race; splits one surface over two servers |
+| (a) | This RFC: a session-level `kirocrew-work`, two tools | Reuses the member-mount pattern, its identity and withholds; no file edits; cost only on conductor-created chats; keeps conductor verbs out by construction | New predicate and include path; strands, copilot and antigravity excluded; a bind after start needs a reload |
+| (b) | Two relay tools on `kirocrew-core` | Core already reaches custom agents on every harness | Adds schemas to every session unless hidden by policy, the cost `mcp_work.py` rejects; same timing race; splits one surface over two servers |
 | (c) | The agent's package adds `kirocrew-work` to its spec | No Kiro Crew change | Launch command, home pin and identity are Kiro Crew internals; package updates rewrite the file; adds all seven tools; one vendor at a time |
 | (d) | Keep the transcript fallback | Nothing to build | The conductor guesses; the failure in §2.2 repeats; the undelivered watch only flags |
 
-## 10. Open questions
+## 10. Decisions
 
-Each has the default this RFC proposes. A maintainer's answer replaces it.
+Accepted 2026-12-25 by bolichen97 with the default this RFC proposed for each
+question. Each is now decided.
 
-1. **Should native in-process sub-agents (Claude Task, KAS sub-agent targets)
-   be refused the worker tools?** Proposed default: no new refusal in Phase 1.
-   The exposure equals `kirocrew-worker`'s today, and nothing yet tells such a
-   child apart from its parent. Revisit when a harness gives children their own
-   identity.
-2. **Is "the creator held a ledger" the right predicate, or should
-   `session_create` take an explicit dispatch mark?** Proposed default: the
-   ledger-holder stamp plus the binding (§5.1). It needs no new parameter and
-   is decided before the eager spawn. An explicit mark set by `work_dispatch`
-   would be narrower, at the cost of a field on the create route.
-3. **Is two tool schemas on every conductor-created chat an acceptable context
-   cost?** Proposed default: yes. Only conductor-created chats pay it, and the
-   setting is off by default for one release so the cost can be measured first.
-4. **Should a kiro-cli dispatch of an agent without `kirocrew-work` be refused,
-   or warned about?** Proposed default: warned. The `work_dispatch` reply says
-   the worker cannot report (Phase 2), and the dispatch still goes ahead.
-5. **Should the injected grant auto-approve, or always prompt for agents Kiro
-   Crew did not write?** Proposed default: auto-approve through `allowedTools`
-   under the governance ceiling, as for `kirocrew-worker`, never an
+1. **Native in-process sub-agents (Claude Task, KAS sub-agent targets) are not
+   refused the worker tools in Phase 1.** The exposure equals
+   `kirocrew-worker`'s today, and nothing yet tells such a child apart from its
+   parent. Revisit when a harness gives children their own identity.
+2. **The predicate is the ledger-holder stamp plus the binding (§5.1)**, not an
+   explicit dispatch mark on `session_create`. It needs no new parameter and is
+   decided before the eager spawn.
+3. **Two tool schemas on every conductor-created chat is an acceptable context
+   cost.** Only conductor-created chats pay it, and the setting is off by
+   default for one release so the cost can be measured first.
+4. **A dispatch of an agent without `kirocrew-work` to a host that cannot mount
+   it (§6.5) is warned about, not refused.** The `work_dispatch` reply says the
+   worker cannot report (Phase 2), and the dispatch still goes ahead.
+5. **The injected grant auto-approves through `allowedTools` under the
+   governance ceiling**, as for `kirocrew-worker`, never through an
    `autoApprove` key. A governed host still prompts.
