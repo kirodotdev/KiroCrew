@@ -6942,7 +6942,7 @@ the agent's spec mounts on `toolSearch.neverDefer` for a spec that grants
 | a custom agent (`CUSTOM_AGENT_JOB_TOOLS`) | `spawn_run`, `spawn_sub_agents`, `spawn_status`, `mcp_server_wait` | 3,050 (`CUSTOM_AGENT_JOB_TOOL_BUDGET`) |
 
 A desktop agent chat (Ask Kiro Crew) keeps `DESKTOP_CHAT_TOOLS` loaded beside its agent's
-row: the eleven `computer_*` tools and the five session and drawing tools only that chat is
+row: the twelve `computer_*` tools and the five session and drawing tools only that chat is
 given, of those its spec mounts (`desktop_chat_tool_ids`, budget 4,900). The handshake adds
 them for a process whose founding session is such a chat
 (`identity.is_desktop_chat_key`), with and without the loader in the spec. Nearly every
@@ -6951,7 +6951,7 @@ front of it cost 1.35 s (median). On KAS the chat founds and joins no shared cha
 (`desktop_agent_chat`, `chat_sharing_ineligible_reason`), so no other chat's list changes.
 Its own sub-agents and workflow steps on that process take the list too. The five are never
 given to them (`desktop_agent_sessions.with_desktop_tools`), so one that mounts
-`kirocrew-computer` carries the eleven, 3,137 schema tokens a request, against a process and
+`kirocrew-computer` carries the twelve, 3,310 schema tokens a request, against a process and
 a start of its own. A loaded tool gives no right: every call is judged by its caller as before.
 
 A row reaches the engine through the `initialize` request of the process the agent's

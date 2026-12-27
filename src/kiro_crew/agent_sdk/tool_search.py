@@ -421,6 +421,7 @@ DESKTOP_CHAT_TOOLS: tuple[str, ...] = (
     "kirocrew-computer::computer_get_state",
     "kirocrew-computer::computer_launch_app",
     "kirocrew-computer::computer_list_apps",
+    "kirocrew-computer::computer_list_windows",
     "kirocrew-computer::computer_perform_action",
     "kirocrew-computer::computer_press_key",
     "kirocrew-computer::computer_scroll",
