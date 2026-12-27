@@ -490,8 +490,8 @@ rows you turned off, and turning one back on makes it ask again.
 **Turn all off** stops every row from asking at once, after a confirm step;
 you can still turn single rows back on, and **Turn all on** makes every row ask
 again.
-Only commands typed through a CLI are seen; SDK calls (boto3, Terraform, CDK) are
-not.
+Only commands typed through a CLI are seen, also through a function or a variable the
+same command line sets. SDK calls (boto3, Terraform, CDK) are not.
 
 ## Related
 

@@ -20,7 +20,6 @@ if TYPE_CHECKING:
         DistFileResponse,
         _vendor_preflight_handler,
         logger,
-        register_app_window_paths,
         static_asset_executor,
     )
 
@@ -228,20 +227,11 @@ def _register_dist_static_routes(app: web.Application, dist_dir: Path) -> None:
     #
     # Routes are registered from the files enumerated HERE, at startup; the
     # request path never becomes a filesystem path, so there is no
-    # traversal surface. The same enumeration feeds the SPA-shell fallback
-    # exclusion (token_auth.register_app_window_paths): the fallback answers
-    # UNAUTHENTICATED GETs so the token bootstrap can load, and a window entry
-    # left inside it would be shadowed by an unauthenticated dashboard shell.
-    # Registering both from one loop makes route/exclusion drift impossible.
-    #
-    # A missing entry is not a small failure: the SPA fallback would answer
-    # with the dashboard shell, so the window would open showing a full
-    # dashboard instead of its own UI.
+    # traversal surface. The SPA-shell fallback leaves the whole namespace alone
+    # (token_auth_paths.SPA_FALLBACK_EXCLUDED_PREFIXES), so a page needs a session
+    # and a missing one is a 404, never the dashboard in an app's window.
     windows_root = dist_dir / _APP_WINDOWS_SUBDIR
-    window_paths: list[str] = []
     for route_path, entry in discover_app_window_entries(windows_root):
         rel = f"{entry.parent.name}/{entry.name}"
         app.router.add_get(route_path, _window_entry_handler(dist_dir, rel))
-        window_paths.append(route_path)
-    register_app_window_paths(window_paths)
     logger.info("Serving React build from %s", dist_dir)

@@ -368,13 +368,19 @@ def request_bytes(texts: list[str], ignored: list[str]) -> int:
     return sum(_size(text) for text in [*texts, *ignored])
 
 
+def running_grant(turn: dict[str, Any]) -> str:
+    """The grant a running turn belongs to, ``""`` for the machine owner's. A turn of the
+    owner's ``owner_remote`` grant runs in an owner session, so its entry names the grant."""
+    return str(turn.get("owner_remote") or grant_of(turn["slot"]))
+
+
 def belongs_to(turn: dict[str, Any], grant: str | None) -> bool:
     """Only the turn's caller may read or cancel it, including the machine owner.
 
-    A running turn belongs to its slot's grant; a kept record names its grant
+    A running turn belongs to :func:`running_grant`; a kept record names its grant
     (``None``: the owner's).
     """
-    owner = (grant_of(turn["slot"]) or None) if "slot" in turn else turn["created_by_grant"]
+    owner = (running_grant(turn) or None) if "slot" in turn else turn["created_by_grant"]
     return owner == grant
 
 

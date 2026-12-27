@@ -419,10 +419,16 @@ async def api_upload_file(request: web.Request) -> web.Response:
             fname = part.filename or "upload"
             # Sanitize: strip path components to prevent traversal
             safe_name = _safe_upload_name(Path(fname).name)
-            ext = Path(safe_name).suffix.lower()
+            if platform_compat.IS_WINDOWS:
+                # Windows drops trailing dots, so "pic.png." is stored, checked and
+                # handled as pic.png.
+                safe_name = safe_name.rstrip(".") or "upload"
             # A browser sends any length; past the file-system's name limit the
             # open below would refuse it with "File name too long".
             safe_name = _fit_stored_name(safe_name, name_max)
+            # Read from the name as stored ("<uuid>_<name>", shortened): a bare
+            # ".png", or a long name cut down to one ending ".png", is a .png.
+            ext = Path("_" + safe_name).suffix.lower()
             # Any file type is accepted. Nothing here runs or renders an upload:
             # it is stored 0o600 with no exec bit, file-read serves text/plain,
             # file-download is attachment + nosniff, and file-raw content-sniffs.
@@ -542,8 +548,10 @@ async def api_upload_file(request: web.Request) -> web.Response:
             # rather than refused: the content passed the same allowlist, only
             # the filename lied, and the stored suffix must tell the truth for
             # everything downstream that infers the mime from the path.
+            # Only the head is copied: a second whole body doubles the memory.
+            head = bytes(data[:SNIFF_BYTES])
             if ext in _RASTER_EXT_MIME:
-                true_ext = _resolve_raster_ext(ext, bytes(data))
+                true_ext = _resolve_raster_ext(ext, head)
                 content_ok = true_ext is not None
                 if true_ext is not None and true_ext != ext:
                     logger.info(
@@ -558,7 +566,7 @@ async def api_upload_file(request: web.Request) -> web.Response:
                     tail = Path(dest.name[_STORED_NAME_PREFIX_BYTES:]).with_suffix(true_ext).name
                     dest = dest.with_name(prefix + _fit_stored_name(tail, name_max))
             else:
-                content_ok = _content_matches_ext(ext, bytes(data))
+                content_ok = _content_matches_ext(ext, head)
             if not content_ok:
                 await _cleanup()
                 _sel().log_api_access(
@@ -570,13 +578,13 @@ async def api_upload_file(request: web.Request) -> web.Response:
                 )
                 return web.json_response(
                     {
-                        "error": _content_mismatch_message(ext, bytes(data)),
+                        "error": _content_mismatch_message(ext, head),
                         "code": "content_mismatch",
                     },
                     status=400,
                 )
             try:
-                await asyncio.to_thread(_write_file_restricted, dest, bytes(data))
+                await asyncio.to_thread(_write_file_restricted, dest, data)
             except Exception as exc:
                 if (refused := await _refuse_path_too_long(exc, fname, dest)) is not None:
                     return refused
@@ -942,10 +950,10 @@ async def api_directory_upload(request: web.Request) -> web.Response:
                 413,
                 resources=filename,
             )
-    raw = bytes(data)
+    raw = memoryview(data)  # no second copy: a slice of it copies nothing either
     if not raw:
         return _denied("empty_upload", "no file content received", 400, resources=filename)
-    if not _content_matches_ext(ext, raw):
+    if not _content_matches_ext(ext, bytes(raw[:SNIFF_BYTES])):
         return _denied(
             "content_signature_mismatch",
             f"File content does not match its type: {ext}",

@@ -91,6 +91,9 @@ class _Cards:
         )
         return True
 
+    async def standing(self, state: Any, req: Any) -> Any:
+        return None
+
     async def still_open(self, state: Any, req: flow.OwnerRequest) -> Any:
         return None
 
@@ -157,6 +160,22 @@ def test_the_press_saves_the_key_and_the_key_is_nowhere_else(env, home, caplog) 
     )
     assert KEY not in seen
     assert KEY not in caplog.text
+
+
+def test_a_save_that_raised_is_not_known_and_its_words_are_kept_nowhere(
+    env, home, monkeypatch, caplog
+) -> None:
+    async def perform(state: Any, kind: str, args: dict, actor: Any) -> tuple[int, dict]:
+        raise RuntimeError(f"cannot save {args['key']}")
+
+    monkeypatch.setattr("kiro_crew.owner_actions.executor.perform", perform)
+    caplog.set_level(logging.DEBUG)
+    _ask(env)
+    (card,) = env.carrier.cards
+    status, body = _run(cards.perform_card(env.state, card, secret=KEY, by=BY_OWNER))
+    assert status == 504 and body["code"] == flow.OUTCOME_UNKNOWN
+    assert "raised RuntimeError" in caplog.text
+    assert KEY not in caplog.text and KEY not in json.dumps(body)
 
 
 def test_a_teammates_press_types_no_key(env, home) -> None:

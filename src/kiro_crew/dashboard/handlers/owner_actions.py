@@ -152,6 +152,7 @@ async def api_owner_action_request(request: web.Request) -> web.Response:
     resource = f"{app}:{name} kind={ask['kind'][:64]}"
     if not enabled:
         return _refuse(403, "app_not_enabled", f"app {app!r} is not enabled", resource, sender)
+    act = float(wait)
     if ask.get("wait", True) is False:
         wait = 0
     wait = min(float(wait), await asyncio.to_thread(approval_wait_limit))
@@ -165,6 +166,7 @@ async def api_owner_action_request(request: web.Request) -> web.Response:
         args=ask.get("args") or {},
         chat=chat,
         wait_secs=max(0.0, wait),
+        act_secs=act,
         turn_by=sender,
     )
     _audit(

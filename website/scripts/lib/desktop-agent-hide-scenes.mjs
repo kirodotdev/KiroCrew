@@ -17,16 +17,14 @@ async function hoverHide(page) {
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 4 })
 }
 
-/** The panel rests as the orb, and the pointer is on it. */
+/** The panel rests as the icon, and the pointer is on it. */
 async function pointAtOrb(page, viewIs) {
-  await page.getByTestId('desktop-agent-field').focus()
-  await page.getByTestId('desktop-agent-field').blur()
   await viewIs(page, 'orb')
   await page.mouse.move(18, 18)
   await page.locator('[data-testid="desktop-agent-rest"][data-revealed="true"]').waitFor({ timeout: 5_000 })
 }
 
-export function hideScenes({ assert, agentState, viewIs, listen, sttOpened, speechPosts }) {
+export function hideScenes({ assert, agentState, viewIs, openField, listen, sttOpened, speechPosts }) {
   /** The line reads in full inside the face, and the pointer is still on the
    *  button. Returns the face's size. */
   async function hideLineWhole(page) {
@@ -47,21 +45,21 @@ export function hideScenes({ assert, agentState, viewIs, listen, sttOpened, spee
     // The button's line, once the pointer rested on it: a row of the face, whole
     // inside the window, with the button still under the pointer.
     ...[
-      { name: 'panel-rest-hide-line', says: 'Hide. Open it again with {{shortcut}}.', to: page => pointAtOrb(page, viewIs) },
+      { name: 'panel-rest-hide-line', view0: 'orb', says: 'Hide. Open it again with {{shortcut}}.', to: page => pointAtOrb(page, viewIs) },
       { name: 'panel-typing-hide-line', says: 'Hide. Open it again with {{shortcut}}.', to: async () => {} },
       { name: 'panel-listening-hide-line', voice: true, says: 'Stop and hide. Open it again with {{shortcut}}.', to: async (page, ctl) => { await listen(page); await sttOpened(page, ctl) } },
-      { name: 'panel-rest-hide-line-no-shortcut', hotkey: '', says: 'Hide. Open it again from the menu bar.', to: page => pointAtOrb(page, viewIs) },
-    ].map(({ name, voice = false, hotkey = 'Alt+Space', says, to }) => ({
+      { name: 'panel-rest-hide-line-no-shortcut', view0: 'orb', hotkey: '', says: 'Hide. Open it again from the menu bar.', to: page => pointAtOrb(page, viewIs) },
+    ].map(({ name, view0 = 'pill', voice = false, hotkey = 'Alt+Space', says, to }) => ({
       name,
       state: agentState(),
       input: voice ? 'voice' : 'typing',
       streaming: voice,
-      view0: 'pill',
+      view0,
       keepPointer: true,
       bridge: { config: { enabled: true, hotkey: 'Alt+Space', suggested: 'Alt+Space', offered: true, registered: hotkey, menuBarIcon: true } },
       act: async (page, ctl) => {
         await to(page, ctl)
-        await page.locator('[data-desktop-agent-surface][data-morphing="false"]').waitFor({ timeout: 5_000 })
+        await page.waitForTimeout(500)
         await hoverHide(page)
         await page.getByTestId('desktop-agent-hide-tip').waitFor({ timeout: 5_000 })
       },
@@ -73,6 +71,40 @@ export function hideScenes({ assert, agentState, viewIs, listen, sttOpened, spee
         await hideLineWhole(page)
       },
     })),
+    {
+      // Outside the circle, and outside a bar's round ends, clicks are for the app
+      // under the window, and the pointer opens nothing. On the face they are its own.
+      name: 'check-clear-corners',
+      shot: false,
+      once: true,
+      state: agentState(),
+      input: 'typing',
+      unattended: true,
+      view0: 'orb',
+      act: async page => {
+        const passes = () => page.evaluate(() => window.__desktopAgentFixture.passes)
+        const frame = async () => page.getByTestId('desktop-agent-frame').boundingBox()
+        const corners = ({ x, y, width, height }) => [[x + 1, y + 1], [x + width - 2, y + 1], [x + 1, y + height - 2], [x + width - 2, y + height - 2]]
+        for (const [cx, cy] of corners(await frame())) {
+          await page.mouse.move(300, 300)
+          await page.mouse.move(cx, cy)
+          await page.waitForTimeout(300)
+          assert(`a click at ${cx}, ${cy} goes past the icon`, (await passes()).at(-1) === true, JSON.stringify(await passes()))
+          assert('and the hover opened nothing', (await frame()).width === 36)
+        }
+        await page.mouse.move(18, 18)
+        await page.waitForFunction(() => window.__desktopAgentFixture.passes.at(-1) === false, null, { timeout: 2_000 })
+        await page.getByTestId('desktop-agent-orb').click()
+        await viewIs(page, 'pill')
+        await page.waitForTimeout(500)
+        for (const [cx, cy] of corners(await frame())) {
+          await page.mouse.move(cx, cy)
+          assert(`a click at ${cx}, ${cy} goes past the row`, (await passes()).at(-1) === true)
+          await page.mouse.move(120, 18)
+          assert('and is the row\'s again', (await passes()).at(-1) === false)
+        }
+      },
+    },
     {
       // The line in each language, on the narrowest faces that show it.
       name: 'check-hide-line-languages',
@@ -88,7 +120,7 @@ export function hideScenes({ assert, agentState, viewIs, listen, sttOpened, spee
         const got = {}
         for (const lang of LANGS) {
           await page.reload({ waitUntil: 'domcontentloaded' })
-          await viewIs(page, 'pill')
+          await openField(page)
           await listen(page)
           await speakIn(page, lang)
           await page.waitForTimeout(500)
@@ -110,7 +142,7 @@ const STEP_MS = 1100
 export async function hideVideos({ record, save, assert, viewIs, state }) {
   for (const theme of ['light', 'dark']) {
     const name = theme === 'light' ? 'rest-orb-hover' : 'rest-orb-hover-dark'
-    const rec = await record(state, theme)
+    const rec = await record({ ...state, unattended: true, view0: 'orb' }, theme)
     const { page, hold, settle } = rec
     await page.evaluate(() => {
       const dot = document.createElement('div')
@@ -120,9 +152,6 @@ export async function hideVideos({ record, save, assert, viewIs, state }) {
     })
     const go = (x, y) => page.mouse.move(x, y, { steps: 25 })
     const field = page.getByTestId('desktop-agent-field')
-    await field.focus()
-    await field.blur()
-    await viewIs(page, 'orb')
     await go(200, 160)
     await settle(0)
     await page.evaluate(() => { window.__daFrames.done = true })

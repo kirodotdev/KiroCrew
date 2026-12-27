@@ -375,6 +375,9 @@ class _FakeCarrier:
     async def _yes(self, state: Any, req: flow.OwnerRequest) -> None:
         flow.settle(state, req.id, await flow.run_now(state, req, VIA_CARD))
 
+    async def standing(self, state: Any, req: Any) -> Any:
+        return None
+
     async def still_open(self, state: Any, req: flow.OwnerRequest) -> Optional[dict]:
         return self.ends
 
@@ -579,6 +582,7 @@ def _held(rid: str, *, answered: bool = False, waited: bool = False) -> flow.Own
         (flow.DONE, "granted"),
         (flow.DECLINED, "denied"),
         (flow.REFUSED, "denied"),
+        (flow.APPROVED, "granted"),
         (flow.ASKED, "no_decision"),
         (flow.OWNER_NO_ANSWER, "no_decision"),
         (flow.OWNER_ABSENT, "no_decision"),

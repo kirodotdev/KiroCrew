@@ -28,7 +28,14 @@ rounds*). The comment ends with the round and what the run read.
   changed. A new item on a part of your patch you did not touch (no changed line within
   10 lines) does not block, unless it is about security, a crash, data loss or a removed
   guard.
+- **From round 3:** a GPT finding on a rule with `blocking: true` no longer blocks for the
+  flag alone. The adjudicator weighs its harm against the fix, except for a permission, an
+  approval or the sandbox. Do not wait for it: fix or answer the finding in the round it
+  comes up.
+- **After round 5:** only those four classes block. Every other item is a `- LATER` line,
+  but an open item in a file you did not change since the last review still blocks.
 - **Rebase with nothing open:** no model runs and the verdict carries over.
+- **Edited title or description:** GPT and Opus do not start over.
 
 **Design and First Principles keep a pass.** They judge again when the goal changes (the
 title, or the description above `## What changed`), or when you change more than 100
@@ -48,6 +55,19 @@ What to do:
 4. For a `- LATER ...` line, no disposition is needed. Fix it when it costs a few lines
    in a file you already change. Otherwise list all of them in **one** follow-up issue
    before the merge, and name that issue in the report.
+
+## Recorded decisions
+
+The GPT lane gets the recorded decisions and running projects near your change, from the base
+commit (`docs/ci/ci-and-reviews.md`, *Project memory*). `local_review.py` puts the same list
+into the local GPT brief, under *Project memory*. Read it before you write code:
+
+- When your change goes against a decision there, stop. Only a maintainer changes a
+  decision, with an entry that supersedes it.
+- When a lane reports a decided behaviour as a defect, rebut it with the path of the
+  record and the sentence that decided it.
+- When your change rests on a decision or an RFC, link its file in the description. The
+  linked records come first in the list.
 
 ## Write the disposition for the ledger, not for a reader
 

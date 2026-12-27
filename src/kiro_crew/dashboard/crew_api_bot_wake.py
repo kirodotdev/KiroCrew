@@ -36,6 +36,10 @@ What this route serves:
 * ``Idempotency-Key`` (``crew_api_idempotency``): after the caller, body and Bot
   checks, a retry with a key this caller sent in the last 24 hours, with the same
   Bot and ref, answers the first ``202`` again. It is not counted and starts no turn.
+  The key is on disk before the turn starts or the ref waits (``keep_first``), so it
+  never wakes the Bot twice, a restart included: when the ``202`` was not kept, the
+  retry is ``404 idempotency_result_gone``. A key that cannot be written wakes nothing
+  (``500``, and the key stays free if its record can be removed).
 
 A pause or revoke stops a running wake turn as it stops the grant's other turns
 (``crew_api_response_cancel``, through :func:`running_entries`), and a waiting ref
@@ -331,18 +335,23 @@ def _no_such_bot(request_id: str) -> web.Response:
     return contract_error(404, "not_found", _NO_SUCH_BOT, request_id)
 
 
-async def _bot_refusal(request: web.Request, grant_id: str, bot: str) -> web.Response | None:
-    """The answer for a Bot *grant_id* may not wake now, with its ``denied`` row, else
-    ``None``. A roster or record that cannot be read refuses the wake too, with its row."""
+async def _bot_refusal(request: web.Request, grant_id: str | None, bot: str) -> web.Response | None:
+    """The answer for a Bot *grant_id* (``None``: the owner) may not wake now, else
+    ``None``; an app's has its ``denied`` row. A roster or record that cannot be read
+    refuses the wake too."""
     try:
         label = await asyncio.to_thread(_admit, grant_id, bot)
     except Exception:  # noqa: BLE001 - neither the roster's nor the record's text is kept
+        if grant_id is None:
+            return _roster_unavailable(request_id_for(request))
         logger.warning("Crew API wake: the Bot roster or grant record was not read")
         return await refused_again(
             request, 503, "instance_unavailable", "the Bot roster is unavailable"
         )
     if label is not None:
         return None
+    if grant_id is None:
+        return _no_such_bot(request_id_for(request))
     return await refused_again(request, 404, "not_found", _NO_SUCH_BOT)
 
 
@@ -738,6 +747,28 @@ async def _wake(request: web.Request) -> web.StreamResponse:
     return response
 
 
+def _no_room(
+    state: Any, wakes: Wakes, caller: str, bot: str, request_id: str
+) -> web.Response | None:
+    """The refusal of a wake the stop, a limit or the session ceiling holds back now, or
+    ``None``."""
+    if wakes.stopping:
+        return contract_error(503, "instance_unavailable", "the gateway is stopping", request_id)
+    limited = wakes.over_limit(caller, bot, _now())
+    if limited is not None:
+        return _limited(request_id, *limited)
+    if (caller, bot) not in wakes.pairs and state.live_slot_count() >= MAX_LIVE_SLOTS:
+        return contract_error(
+            429,
+            "concurrency_limit",
+            "too many sessions are live",
+            request_id,
+            headers={"Retry-After": "5"},
+            extra={"retry_after": 5, "limit": "turns"},
+        )
+    return None
+
+
 async def _accept(
     request: web.Request,
     state: Any,
@@ -749,24 +780,31 @@ async def _accept(
 ) -> web.Response:
     """Count the wake, then start its turn or queue its ref; or refuse it at a limit."""
     request_id = request_id_for(request)
-    if wakes.stopping:
-        return contract_error(503, "instance_unavailable", "the gateway is stopping", request_id)
     caller = grant_id or OWNER_STREAM
+    # Asked first too, so a wake over its limit writes nothing.
+    if (refused := _no_room(state, wakes, caller, bot, request_id)) is not None:
+        return refused
+    try:
+        # On disk before a turn can start or a ref wait: a key never wakes the Bot twice.
+        await idempotency.keep_first(request)
+    except Exception as exc:  # noqa: BLE001 - the 500 frees the key: nothing started
+        logger.warning("Crew API wake: the key was not recorded: %s", type(exc).__name__)
+        return contract_error(500, "internal_error", "the wake was not recorded", request_id)
+    # During that write the token may have expired, or the owner may have taken the scope,
+    # the grant or the Bot away. A refusal from here on removes the key's record.
+    if idempotency.HEADER in request.headers:
+        if grant_id is None:
+            refused = await _bot_refusal(request, None, bot)
+        else:
+            refused = await idempotency.refused_now(request)
+        if refused is not None:
+            return refused
+    # Nothing waits from here until the turn starts or the ref is queued.
+    if (refused := _no_room(state, wakes, caller, bot, request_id)) is not None:
+        return refused
     now = _now()
-    limited = wakes.over_limit(caller, bot, now)
-    if limited is not None:
-        return _limited(request_id, *limited)
     pair_key = (caller, bot)
     pair = wakes.pairs.get(pair_key)
-    if pair is None and state.live_slot_count() >= MAX_LIVE_SLOTS:
-        return contract_error(
-            429,
-            "concurrency_limit",
-            "too many sessions are live",
-            request_id,
-            headers={"Retry-After": "5"},
-            extra={"retry_after": 5, "limit": "turns"},
-        )
     wake = _Wake(grant_id, bot, ref, label, actor_budget(request))
     bot_count, caller_count = wakes.count(caller, bot, now)
     if pair is None:

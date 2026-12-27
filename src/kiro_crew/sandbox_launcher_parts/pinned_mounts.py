@@ -19,8 +19,10 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from kiro_crew.sandbox_launcher_program import (
+        _EINVAL,
         _ELOOP,
         _MNT_DETACH,
+        _MOUNTINFO,
         _MS_BIND,
         _MS_NODEV,
         _MS_NOEXEC,
@@ -32,6 +34,7 @@ if TYPE_CHECKING:
         _S_IFREG,
         _denied_by_nondumpable,
         _mount_id_of,
+        _StageRemoved,
         _stand_in_mkdtemp,
     )
 
@@ -89,15 +92,43 @@ def _mount_or_die(launch, source, target, flags, what):
 
     ``sandbox_level`` is the explicit opt-out for a host that cannot mount; a silent
     unhidden credential is not.
+
+    One failure is not refused here: an ``EINVAL`` while the private stand-in stage is no
+    longer mounted in this namespace (:func:`_stand_in_stage_removed`) raises
+    :class:`_StageRemoved`, which ``main`` answers by building the sandbox again in a
+    fresh child, and by this same refusal if the stage is removed again.
     """
     if launch.libc.mount(source, target, None, flags, None) != 0:
         _err = ctypes.get_errno()
+        if _err == _EINVAL and _stand_in_stage_removed(launch):
+            raise _StageRemoved(what)
         sys.exit(
             "sandbox: BLOCKED -- %s failed: errno %d (%s). The sandbox could not "
             "establish this control, so the agent would run with the path "
             "visible. Lower agent.sandbox to run without this control "
             "deliberately." % (what, _err, os.strerror(_err))
         )
+
+
+def _stand_in_stage_removed(launch):
+    """Whether the private stand-in stage has been taken out of this mount namespace.
+
+    The stage's mount is the one the held stage descriptor sits on. When the host removes
+    the stage's directory, that mount leaves this namespace's table while the descriptor
+    keeps it alive, so its ID is missing from ``mountinfo``. ``False`` without a stage, or
+    when either the ID or the table cannot be read.
+    """
+    if launch.stand_in_stage is None:
+        return False
+    mount_id = _mount_id_of(launch.stand_in_stage[0])
+    if mount_id is None:
+        return False
+    try:
+        with open(_MOUNTINFO, "rb") as _table:
+            listed = [line.split(b" ", 1)[0] for line in _table.read().splitlines()]
+    except OSError:
+        return False
+    return mount_id not in listed
 
 
 def _mount_or_warn(launch, source, target, flags, what):

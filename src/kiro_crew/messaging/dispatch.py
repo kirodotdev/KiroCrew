@@ -371,6 +371,9 @@ class _TransientCompactionRetryGuard(Renderer):
     async def on_turn_start(self) -> None:
         await self.inner.on_turn_start()
 
+    async def on_person_wait(self) -> None:
+        await self.inner.on_person_wait()
+
     def localize_notice(self, notice: str) -> str:
         localize = getattr(self.inner, "localize_notice", None)
         return localize(notice) if callable(localize) else notice
@@ -1338,6 +1341,9 @@ class ChannelTurns:
                     is_new_session=is_new,
                     stopped=lambda: session_stop_generation(sessions, session_key)
                     != stop_gen_at_entry,
+                    turn_awaited=(
+                        None if monitor is not None else lambda: sessions.turn_awaited(session_key)
+                    ),
                     **driver_extra,
                 )
                 if replaying and retry_guard is not None:

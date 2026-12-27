@@ -549,8 +549,12 @@ def endorsing_at(home_fd: int, leaf: str, content: str) -> Iterator[None]:
         os.close(dir_fd)
 
 
-def endorsed_bytes(leaf: str) -> bytes | None:
+def endorsed_bytes(leaf: str, *, strict: bool = False) -> bytes | None:
     """The gateway-endorsed copy of *leaf*, or ``None`` when there is none.
+
+    *strict* reads it as a regular file only (:func:`read_regular_with_retry`) and
+    raises on any read error but absence, wherever the sandbox seals or not: for a
+    reader that fails closed on a copy it cannot read.
 
     Where the sandbox seals these files, a copy that EXISTS but cannot be read raises
     (``OSError``) rather than reading as "none": "none" serves the on-disk bytes, so a
@@ -559,11 +563,11 @@ def endorsed_bytes(leaf: str) -> bytes | None:
     """
     path = _endorsed_path(leaf)
     try:
-        held: bytes | None = path.read_bytes()
+        held: bytes | None = read_regular_with_retry(path) if strict else path.read_bytes()
     except FileNotFoundError:
         held = None
     except OSError:
-        if enforcement_active():
+        if strict or enforcement_active():
             raise
         logger.debug("loosening provenance: endorsed copy for %s unreadable", leaf, exc_info=True)
         return None

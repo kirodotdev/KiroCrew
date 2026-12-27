@@ -35,7 +35,7 @@ const ROW: Notification = {
 const NOTE: Notification = { kind: 'agent', title: 'Pick a branch', body: 'Which branch?', ts: '1700000100.5', inbox: 'waiting', slot: 's1' }
 
 /** The inbox as the bell builds it, from the store's notes alone. */
-function Harness(props: { openInbox?: ReactNode; onOpenChat?: () => void; onOpenUrl?: (url: string) => void; onHandoff?: () => void; narrow?: boolean }) {
+function Harness(props: { openInbox?: ReactNode; onOpenChat?: () => void; onOpenUrl?: (url: string) => void; onHandoff?: () => void; narrow?: boolean; dismiss?: NotificationInboxData['dismiss']; dismissFailed?: NotificationInboxData['dismissFailed'] }) {
   const notes = useAppSelector(s => s.notifications.items)
   const marks = useAppSelector(s => approvalMarks(s.notifications), shallowEqual)
   const slots = useAppSelector(s => s.dashboard.slots)
@@ -45,6 +45,7 @@ function Harness(props: { openInbox?: ReactNode; onOpenChat?: () => void; onOpen
     items,
     // As the gateway's read answers the owner: every note may be marked done.
     loading: false, stale: false, onQuestionDraftChange: () => {}, onQuestionSend: () => {}, questionDraft: () => undefined, extras: new Map(items.filter(i => i.kind === 'note').map(i => [i.id, { ackable: true }])), restoredQuestionNotices: [], dismissRestoredQuestionNotice: () => {}, extrasFailed: false,
+    dismiss: props.dismiss ?? (async () => {}), dismissFailed: props.dismissFailed ?? false,
     settleNote: n => { void dispatch(ackNotification(n.ts)) }, settleFailed: {},
   }
   return <InboxWithCard inbox={inbox} narrow={props.narrow} openInbox={props.openInbox} onOpenChat={props.onOpenChat} onOpenUrl={props.onOpenUrl} onHandoff={props.onHandoff} />
@@ -96,10 +97,63 @@ describe('NotificationInbox: the list', () => {
     expect(first).toHaveClass('outline-accent')
     expect(second).not.toHaveClass('outline-accent')
     expect(second).not.toHaveAttribute('aria-current')
-    // The rows answer nothing: every control in the list is a row's own opener.
-    expect(within(list()).getAllByRole('button')).toEqual(toggles())
+    // The rows answer nothing: beside its opener a row only has the control that takes it off the list.
+    const dismissers = within(list()).getAllByRole('button', { name: /^(Take off this list|Dismiss notification)$/ })
+    // Removing the approval answers nothing and says so; a note is deleted.
+    expect(dismissers.map(b => b.getAttribute('aria-label'))).toEqual(['Take off this list', 'Dismiss notification'])
+    expect(within(list()).getAllByRole('button')).toEqual(toggles().flatMap((t, i) => [t, dismissers[i]]))
     expect(within(list()).queryByRole('button', { name: /^(Approve|Reject|Mark read)$/ })).toBeNull()
     expect(within(card()).getByRole('heading', { name: 'Tool approval: shell' })).toBeInTheDocument()
+  })
+
+  it('takes one item off with its own control and all of them with two presses of Remove all from list, answering none', () => {
+    const dismiss = vi.fn().mockResolvedValue(undefined)
+    setup([ROW, NOTE], { dismiss })
+    fireEvent.click(within(list()).getAllByRole('button', { name: /^(Take off this list|Dismiss notification)$/ })[1])
+    expect(dismiss.mock.calls[0][0].map((i: { id: string }) => i.id)).toEqual([toggles()[1].closest<HTMLElement>('[data-inbox-item]')!.dataset.inboxItem])
+    // The press reached the dismiss control alone: the row under it did not open.
+    expect(toggles()[0]).toHaveAttribute('aria-current', 'true')
+    expect(screen.getByText('Remove 2? Chats still wait')).not.toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Remove all from list' }))
+    expect(dismiss).toHaveBeenCalledTimes(1)
+    // Armed, it reads as a question and looks unlike the button beside it. Both texts stay
+    // in its box, so the first press moves nothing and covers no neighbour.
+    const armed = screen.getByRole('button', { name: 'Remove 2? Chats still wait' })
+    expect(armed.firstElementChild).toHaveClass('border-accent')
+    expect(screen.getByText('Remove 2? Chats still wait')).toBeVisible()
+    expect(within(armed).getByText('Remove all from list')).not.toBeVisible()
+    expect(armed.querySelector('.absolute')).toBeNull()
+    fireEvent.click(armed)
+    expect(dismiss.mock.calls[1][0]).toHaveLength(2)
+  })
+
+  it('says without a press or a hover that a removed wait still waits, unless only notes are listed', () => {
+    const line = 'Removing an item answers nothing. Its chat still waits.'
+    setup([ROW, NOTE])
+    expect(screen.getByText(line)).toBeVisible()
+    cleanup()
+    setup([NOTE])
+    expect(screen.queryByText(line)).toBeNull()
+  })
+
+  it('offers no Remove all from list on an empty list, and says so when a clear failed', () => {
+    setup([], { dismissFailed: 'failed' })
+    expect(screen.queryByRole('button', { name: 'Remove all from list' })).toBeNull()
+    expect(screen.getByText('Some notifications could not be cleared. Try again.')).toBeInTheDocument()
+  })
+
+  it('says why items stay when the gateway has no room for more cleared ones', () => {
+    setup([ROW], { dismissFailed: 'full' })
+    expect(screen.getByText(/^Some items are still here: at most 500 waiting items/)).toBeInTheDocument()
+    expect(screen.queryByText(/could not be cleared/)).toBeNull()
+  })
+
+  it('gives the narrow card title its own full-width row under Back and Open chat', () => {
+    setup([ROW], { narrow: true })
+    fireEvent.click(toggles()[0])
+    const header = screen.getByTestId('notification-inbox-card-back').closest('header')!
+    expect(header).toHaveClass('flex-wrap')
+    expect(header.querySelector('.basis-full')).not.toBeNull()
   })
 
   it('opens a row with Enter and moves between rows with Up and Down', () => {

@@ -28,6 +28,7 @@ import {
   DECISIONS_NUDGE_WAKE_PROVIDER_PATH,
   judgeLaneNote,
   POINT_ACTIVE,
+  POINT_FAILURES,
   POINT_NEEDS_SCOPE,
   POINT_REFUSED,
   POINT_TOO_SLOW,
@@ -223,6 +224,8 @@ const SAVE_ERROR_TESTID = 'decisions-save-error'
 /** A point id is dotted; a DOM id may not be, so one spelling of the swap. */
 const domSafe = (id: string) => id.replace(/[^a-zA-Z0-9]+/g, '-')
 const pointRowId = (id: string) => `decisions-point-row-${domSafe(id)}`
+/** Statuses that ask something of the reader. */
+const WARNS: readonly string[] = [POINT_NEEDS_SCOPE, POINT_TOO_SLOW, ...POINT_FAILURES]
 const pointStatusId = (id: string) => `decisions-point-status-${domSafe(id)}`
 
 export function DecisionsCard() {
@@ -442,6 +445,7 @@ export function DecisionsCard() {
     'nudge.wake': i18nT('pages.developer.featurePreviewsTab.decisions_point_nudge_wake'),
     'browser.step': i18nT('pages.developer.featurePreviewsTab.decisions_point_browser_step'),
     'voice.addressed': i18nT('pages.developer.featurePreviewsTab.decisions_point_voice_addressed'),
+    'computer.task': i18nT('pages.developer.featurePreviewsTab.decisions_point_computer_task'),
   }
   const POINT_WHAT: Record<string, string> = {
     'skills.select': i18nT('pages.developer.featurePreviewsTab.decisions_what_skills_select'),
@@ -456,12 +460,16 @@ export function DecisionsCard() {
     'nudge.wake': i18nT('pages.developer.featurePreviewsTab.decisions_what_nudge_wake'),
     'browser.step': i18nT('pages.developer.featurePreviewsTab.decisions_what_browser_step'),
     'voice.addressed': i18nT('pages.developer.featurePreviewsTab.decisions_what_voice_addressed'),
+    'computer.task': i18nT('pages.developer.featurePreviewsTab.decisions_what_computer_task'),
   }
   const STATUS_WORD: Record<string, string> = {
     [POINT_ACTIVE]: i18nT('pages.developer.featurePreviewsTab.decisions_status_active'),
     [POINT_NEEDS_SCOPE]: i18nT('pages.developer.featurePreviewsTab.decisions_status_needs_scope'),
     [POINT_TOO_SLOW]: i18nT('pages.developer.featurePreviewsTab.decisions_status_too_slow'),
     [POINT_REFUSED]: i18nT('pages.developer.featurePreviewsTab.decisions_status_refused'),
+    key_refused: i18nT('pages.developer.featurePreviewsTab.decisions_status_key_refused'),
+    quota_used: i18nT('pages.developer.featurePreviewsTab.decisions_status_quota_used'),
+    no_key: i18nT('pages.developer.featurePreviewsTab.decisions_status_no_key'),
   }
   const smallModelJudgeWord = i18nT(
     'pages.developer.featurePreviewsTab.decisions_status_judged_by_small_model',
@@ -480,6 +488,7 @@ export function DecisionsCard() {
     memory_text: i18nT('pages.developer.featurePreviewsTab.decisions_memory_text'),
     nudge_evidence: i18nT('pages.developer.featurePreviewsTab.decisions_nudge_evidence'),
     desktop_text: i18nT('pages.developer.featurePreviewsTab.decisions_desktop_text'),
+    desktop_app_text: i18nT('pages.developer.featurePreviewsTab.decisions_desktop_app_text'),
     browser: i18nT('pages.developer.featurePreviewsTab.decisions_browser'),
   }
   // An older gateway may send a known key whole, so nothing is said of keys there.
@@ -520,6 +529,7 @@ export function DecisionsCard() {
       </>
     ),
     desktop_text: i18nT('pages.developer.featurePreviewsTab.decisions_desktop_text_desc'),
+    desktop_app_text: inBlocks(i18nT('pages.developer.featurePreviewsTab.decisions_desktop_app_text_desc'), textLimits),
     browser: inBlocks(
       i18nT('pages.developer.featurePreviewsTab.decisions_browser_desc'),
       i18nT('pages.developer.featurePreviewsTab.decisions_browser_desc_limits'),
@@ -536,6 +546,7 @@ export function DecisionsCard() {
     ].join(' '),
     browser: i18nT('pages.developer.featurePreviewsTab.decisions_browser_hint'),
     desktop_text: i18nT('pages.developer.featurePreviewsTab.decisions_desktop_text_hint'),
+    desktop_app_text: i18nT('pages.developer.featurePreviewsTab.decisions_desktop_app_text_hint'),
   }
   const BROWSER_LINE: Record<BrowserEgressLine, string> = {
     start_both: i18nT('pages.developer.featurePreviewsTab.decisions_egress_start_both'),
@@ -583,6 +594,7 @@ export function DecisionsCard() {
     memory_text: view.memoryText,
     nudge_evidence: view.nudgeEvidence,
     desktop_text: view.desktopText,
+    desktop_app_text: view.desktopAppText,
     browser: view.browser,
   }
 
@@ -1118,7 +1130,7 @@ export function DecisionsCard() {
                     className={`ml-auto shrink-0 rounded px-1 text-[10px] font-medium ${
                       row.status === POINT_ACTIVE
                         ? 'text-accent'
-                        : row.status === POINT_NEEDS_SCOPE || row.status === POINT_TOO_SLOW
+                        : WARNS.includes(row.status)
                           ? 'text-warn'
                           : 'text-muted'
                     }`}
@@ -1161,6 +1173,7 @@ export function DecisionsCard() {
                     row={shownRow}
                     name={nameOf(shownRow.id)}
                     what={POINT_WHAT[shownRow.id] ?? shownRow.id}
+                    keyless={onThisMachine}
                     scopeLabel={shownRow.needsScope ? SCOPE_LABEL[shownRow.needsScope] : undefined}
                     scopeDescription={
                       shownRow.needsScope ? SCOPE_DESC[shownRow.needsScope] : undefined

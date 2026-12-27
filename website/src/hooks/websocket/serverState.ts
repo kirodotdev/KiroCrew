@@ -202,6 +202,9 @@ const NARROW_KINDS: Readonly<Record<string, readonly RefreshTarget[]>> = {
   // Pushed when a `decisions` config key, the Decisions consent or its provider changes,
   // from any window, the CLI or an editor. Its three reads are `DECISIONS_READS`.
   decisions: [],
+  // Pushed when the decision model starts or stops failing. Only the consent answer, which
+  // holds the points, is re-read: the provider answer asks each edition model anew.
+  decisions_failure: [],
 }
 
 /** What the Decisions card writes its lines from (`refreshDecisionsReads`). Each read of
@@ -353,6 +356,7 @@ export function invalidateRefreshQueries(
 ): void {
   // Through the queued re-read: an answer whose first read is still out may be the old one.
   if (kinds?.includes('decisions')) for (const target of DECISIONS_READS) refreshDashboardReads(qc, target.queryKey)
+  else if (kinds?.includes('decisions_failure')) refreshDashboardReads(qc, ['decisionsConsent'])
   const narrow = !!kinds?.length && kinds.every(kind => Object.prototype.hasOwnProperty.call(NARROW_KINDS, kind))
   if (!narrow) {
     const turnEnd = isTurnEndOnly(kinds)

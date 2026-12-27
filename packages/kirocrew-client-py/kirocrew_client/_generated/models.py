@@ -222,6 +222,9 @@ class Features(BaseModel):
     instance_events: bool | None = None
     mcp_tools: bool | None = None
     mid_turn_question: bool | None = None
+    """
+    Amendment, 2026-12-23, proposed: whether the questions a chat waits on can be read and answered at /v1/crew/owner/questions. False to an app credential: only the machine owner answers them.
+    """
     tool_call_details: bool | None = None
     """
     Amendment, 2026-12-23, proposed: whether a tool call and an approval of a chat carry the fields the engine gave them (McpCallItemCrew, McpApprovalRequestItemCrew, the `crew` of an OwnerApproval) and the chat stream's Response its `crew.stop_reason`. False to an app credential: only the machine owner's routes give them.
@@ -441,7 +444,7 @@ class CreateEntryGrantRequest(BaseModel):
     """
     client_name: Annotated[str, Field(max_length=80, min_length=1)]
     """
-    The app's name as the owner wants to read it in the grant list.
+    The app's name as the owner wants to read it in the grant list. The gateway takes only the printable ASCII characters from space to tilde (no tab, newline or other control character); any other name is 400 invalid_request (accepted amendment, 2026-12-22).
     """
     expires_in_days: Annotated[int | None, Field(ge=1, le=365)] = None
     """
@@ -502,6 +505,25 @@ class CreateNotificationRequest(BaseModel):
     Third parties cannot send critical.
     """
     title: Annotated[str, Field(max_length=500)]
+
+
+class CreateOwnerRemoteGrantRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    client_name: Annotated[str, Field(max_length=80, min_length=1)]
+    """
+    The program's name, as the owner wants to read it in the grant list. The gateway takes only the printable ASCII characters from space to tilde (no tab, newline or other control character), and at least one that is not a space; any other name is 400 invalid_request.
+    """
+    expires_in_days: Annotated[int | None, Field(ge=1, le=90)] = None
+    """
+    Left out, 30.
+    """
+    kind: Literal["owner_remote"]
+    scopes: Annotated[
+        list[Literal["responses:write", "approvals:answer", "bots:manage", "owner:read"]],
+        Field(min_length=1),
+    ]
 
 
 class Reasoning(BaseModel):
@@ -649,11 +671,11 @@ class GrantBots(BaseModel):
     """
     ids: list[str] | None = None
     """
-    With mode selected, the bot ids the user ticked; empty means no Bot may be used. With the other modes, the Bots currently in the range (read only).
+    With mode selected, the bot ids the user ticked; empty means no Bot may be used. With the other modes, the Bots currently in the range (read only). Left out for an owner_remote grant (accepted amendment, 2026-12-22).
     """
     mode: str
     """
-    selected: the ones the user ticked; app_created: only the ones this app created; all: every Bot (a restricted range: the consent page lists each Bot by name, and when a Bot added later enters the range the instance stream sends a notice). Known values: selected, app_created, all. Open set: a later server may send others.
+    selected: the ones the user ticked; app_created: only the ones this app created; all: every Bot (a restricted range: the consent page lists each Bot by name, and when a Bot added later enters the range the instance stream sends a notice). An owner_remote grant is always all, with no such page or notice: its scopes alone say what it may do with a Bot (accepted amendment, 2026-12-22). Known values: selected, app_created, all. Open set: a later server may send others.
     """
 
 
@@ -1321,7 +1343,7 @@ class OwnerBotRegister(BaseModel):
     display_name: str | None = None
     kiro_agent: str | None = None
     """
-    The agent the Bot boots from. Required when the Bot is created.
+    The agent the Bot boots from. Required when the Bot is created. A remote owner credential is the exception and may not send it (accepted amendment, 2026-12-22).
     """
     model: str | None = None
     reasoning_effort: str | None = None
@@ -1495,6 +1517,90 @@ class OwnerKeyResultsWrite(BaseModel):
     member: str
 
 
+class OwnerQuestionAnswer(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    action: Literal["accept", "decline", "cancel"]
+    """
+    accept answers, or agrees to open the link. decline refuses. cancel closes the question with no choice. On a choice, decline and cancel both dismiss the card.
+    """
+    answers: dict[str, str] | None = None
+    """
+    accept on a choice only: one text per question, keyed by its id. An option's label, or the person's own words.
+    """
+    content: dict[str, Any] | None = None
+    """
+    accept on a form only: the fields' values, keyed by name.
+    """
+
+
+class Option(BaseModel):
+    label: str
+    value: str
+
+
+class OwnerQuestionField(BaseModel):
+    """
+    One field of a form, as the dashboard's card receives it. Limits the server did not set are left out.
+    """
+
+    default: Any | None = None
+    """
+    The value the server suggests.
+    """
+    description: str | None = None
+    format: str | None = None
+    kind: str
+    """
+    string, number, integer, boolean, enum or multi_enum. Open set.
+    """
+    max_items: int | None = None
+    max_length: int | None = None
+    maximum: float | None = None
+    min_items: int | None = None
+    min_length: int | None = None
+    minimum: float | None = None
+    name: str
+    """
+    The key of its value in content.
+    """
+    options: list[Option] | None = None
+    required: bool
+    title: str | None = None
+
+
+class Option1(BaseModel):
+    consequence: str | None = None
+    """
+    Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. What the agent says choosing this option leads to. Absent when it sent none.
+    """
+    description: str
+    label: str
+
+
+class OwnerQuestionItem(BaseModel):
+    header: str
+    id: str
+    """
+    q1, q2 and so on, the key of its answer.
+    """
+    multi_select: bool
+    """
+    More than one option may be chosen. The answer joins the labels with a comma and a space.
+    """
+    options: list[Option1]
+    question: str
+    recommended: str | None = None
+    """
+    Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. The label of the one option of this question the agent recommends, exactly as in options. It is on the question, not on the option. Nothing is chosen by it. Absent when the agent recommends none.
+    """
+    recommended_reason: str | None = None
+    """
+    Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. Why the agent recommends that option. There only with recommended, and absent when it gave no reason.
+    """
+
+
 class SummaryItem(BaseModel):
     text: str
     type: Literal["summary_text"]
@@ -1542,6 +1648,16 @@ class Result1(BaseModel):
 
 class RecallResult(BaseModel):
     results: list[Result1]
+
+
+class RenewGrantRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    expires_in_days: Annotated[int | None, Field(ge=1, le=90)] = None
+    """
+    Days from now until the grant ends. Left out, 30.
+    """
 
 
 class Conversation1(BaseModel):
@@ -2080,12 +2196,20 @@ class CreateConversationRequest(BaseModel):
     metadata: Metadata | None = None
 
 
+class CreateGrantRequest(RootModel[CreateEntryGrantRequest | CreateOwnerRemoteGrantRequest]):
+    root: CreateEntryGrantRequest | CreateOwnerRemoteGrantRequest
+    """
+    A grant for an app on another machine (kind entry), or, as an accepted amendment of 2026-12-22, the owner's own credential for a program there (kind owner_remote).
+    """
+
+
 class Error1(BaseModel):
     code: Annotated[
         str,
         Field(
             examples=[
                 "invalid_request",
+                "invalid_answer",
                 "unsupported_parameter",
                 "unsupported_tool_type",
                 "invalid_scope",
@@ -2108,6 +2232,7 @@ class Error1(BaseModel):
                 "chat_busy",
                 "chat_read_only",
                 "approval_already_resolved",
+                "question_already_resolved",
                 "grant_request_already_resolved",
                 "resync_required",
                 "payload_too_large",
@@ -2136,6 +2261,10 @@ class Error1(BaseModel):
     ]
     """
     Open enum: a client treats an unknown code by its HTTP status. The examples are the known values, not all of them; the table is in the RFC. stale_session_reauth (401): this first-party session signed in before an owner was configured, the owner check does not accept it, and the user has to sign in again. grant_paused is 403 (the user has to resume it; it is not rate limiting). prune_in_progress (503): the Bot roster is being tidied; retry later.
+    """
+    ended_reason: str | None = None
+    """
+    Only on question_already_resolved: why it ended; left out when it was answered.
     """
     entitlement: str | None = None
     """
@@ -2173,6 +2302,10 @@ class Error1(BaseModel):
     retry_after: Annotated[int | None, Field(ge=0)] = None
     """
     Only on 429: seconds to wait before retrying, the same as the Retry-After header; not sent with grant_paused.
+    """
+    state: str | None = None
+    """
+    Only on question_already_resolved: the state the question ended in.
     """
     type: Annotated[
         str,
@@ -2226,7 +2359,7 @@ class Event(BaseModel):
     """
     type: str
     """
-    Open enum. Known values: conversation.created, conversation.deleted, conversation.updated, turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided, turn.completed, grant.revoked, notice, bot.reply, bot.turn.completed, chat.turn.completed, chat.created, chat.updated, chat.closed, chat.turn.started, response.completed, response.failed, response.incomplete, response.cancelled. Open set: a later server may send others.
+    Open enum. Known values: conversation.created, conversation.deleted, conversation.updated, turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided, turn.completed, grant.revoked, notice, bot.reply, bot.turn.completed, chat.turn.completed, chat.created, chat.updated, chat.closed, chat.turn.started, question.requested, question.resolved, response.completed, response.failed, response.incomplete, response.cancelled. Open set: a later server may send others.
     """
 
 
@@ -2496,7 +2629,7 @@ class KeyResult(BaseModel):
 
 class McpApprovalRequestItem(BaseModel):
     """
-    The id is the instance-wide approval id. Amendment, 2026-12-18, proposed: in a turn's output an app credential gets `name` as in McpCallItem and an empty `arguments`. `approval_url` is not given yet.
+    The id is the instance-wide approval id. Amendment, 2026-12-18, proposed: in a turn's output an app credential gets `name` as in McpCallItem and an empty `arguments`. `approval_url` is not given yet. Accepted amendment, 2026-12-22: a remote owner credential gets `name` and `arguments` as the owner does.
     """
 
     approval_url: AnyUrl | None = None
@@ -2675,6 +2808,84 @@ class OwnerApproval(BaseModel):
 
 class OwnerApprovalList(BaseModel):
     data: list[OwnerApproval]
+    first_id: str | None = None
+    has_more: bool
+    last_id: str | None = None
+    object: Literal["list"]
+
+
+class OwnerQuestion(BaseModel):
+    """
+    Proposed amendment, 2026-12-23. What a question asks (message, mcp_server, tool_name, tool_call_id, questions, fields and url) is there only while it is pending, and only what its kind has. An ended question keeps its id, kind, state, times and chat.
+    """
+
+    background: str | None = None
+    """
+    Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. choice only, about the whole card, and only while it is pending. What the agent says led to the question. Absent when it sent none.
+    """
+    chat: Annotated[str, Field(pattern="^chat_")]
+    """
+    The chat that waits, as GET /v1/crew/chats lists it.
+    """
+    created_at: int
+    ended_at: int | None
+    ended_reason: str | None
+    """
+    Why it ended, null while pending and when answered. declined: dismissed (a choice), declined or cancelled. expired: timeout. withdrawn: turn_cancelled (the turn was stopped), superseded (the person sent a message instead) or tool_cancelled (the tool call that asked is gone). Open set.
+    """
+    expires_at: int
+    """
+    When the wait ends with no answer.
+    """
+    fields: list[OwnerQuestionField] | None = None
+    """
+    form only.
+    """
+    id: Annotated[str, Field(pattern="^que_[0-9a-f]{32}$")]
+    """
+    que_ and 128 random bits.
+    """
+    kind: str
+    """
+    choice: a question card an agent asks, one to four questions with options. form: a form of an MCP server or of the agent. link: an MCP server asks the person to open a page. Open set.
+    """
+    mcp_server: str | None = None
+    """
+    form and link. The MCP server that asks, null when none is known, as for a form of the agent's own. A client shows it with the question.
+    """
+    message: str | None = None
+    """
+    form and link. The text of who asks, the MCP server or the agent. It is not the user's.
+    """
+    object: Literal["question"]
+    questions: list[OwnerQuestionItem] | None = None
+    """
+    choice only. Every one needs an answer.
+    """
+    state: str
+    """
+    Known values: pending, answered, declined, expired, withdrawn. Open set: a later server may send others.
+    """
+    tool_call_id: str | None = None
+    """
+    form and link. The engine's id of the call.
+    """
+    tool_name: str | None = None
+    """
+    form and link. The tool that was called.
+    """
+    url: str | None = None
+    """
+    link only. The page to open. It can hold a one-time secret, so a client shows its host first, opens it only when the person asks, and does not store or log it.
+    """
+    why_you: str | None = None
+    """
+    Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. choice only, about the whole card, and only while it is pending. Why, as the agent says, only the person can decide. Absent when it sent none.
+    """
+
+
+class OwnerQuestionList(BaseModel):
+    data: list[OwnerQuestion]
     first_id: str | None = None
     has_more: bool
     last_id: str | None = None
@@ -2925,7 +3136,7 @@ class Grant(BaseModel):
     id: Annotated[str, Field(pattern="^grt_")]
     kind: str | None = None
     """
-    remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only. Known values: remote, local, installed, entry. Open set: a later server may send others.
+    remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name. owner_remote (accepted amendment, 2026-12-22): the owner's own credential for a program on another machine, made with POST /v1/crew/owner/grants on this machine only. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only. Known values: remote, local, installed, entry, owner_remote. Open set: a later server may send others.
     """
     last_used_at: int | None = None
     member: str | None = None
@@ -3026,7 +3237,7 @@ class GrantSelf(BaseModel):
 
 class McpCallItem(BaseModel):
     """
-    Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools. Amendment, 2026-12-18, proposed - in a turn's live output (POST /v1/responses; the stored response keeps no tool item) the machine owner gets the same texts as in the chat items. Tool and approval texts there are also redacted as reply text is, whatever the dashboard's redaction setting, before they are cut or counted; a cut never splits a redaction marker. An app credential gets `name` only when the engine named the tool, never the call's title, which the model can write, and "internal tool" otherwise; `arguments` is empty and `output` is null, since both can hold what the Bot read on the owner's machine. For the owner the arguments and outputs of one turn hold at most 1 MiB together, counted as the bytes of their JSON text as written (ASCII, with every other character escaped), the most reply a stored response keeps; a text past it is cut and ends with " [cut]", the mark counted too, or is empty when no room is left. Its `server_label` is as the owner's. `error` is null, because no part of a turn says a call was refused.
+    Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools. Amendment, 2026-12-18, proposed - in a turn's live output (POST /v1/responses; the stored response keeps no tool item) the machine owner gets the same texts as in the chat items. Tool and approval texts there are also redacted as reply text is, whatever the dashboard's redaction setting, before they are cut or counted; a cut never splits a redaction marker. An app credential gets `name` only when the engine named the tool, never the call's title, which the model can write, and "internal tool" otherwise; `arguments` is empty and `output` is null, since both can hold what the Bot read on the owner's machine. For the owner the arguments and outputs of one turn hold at most 1 MiB together, counted as the bytes of their JSON text as written (ASCII, with every other character escaped), the most reply a stored response keeps; a text past it is cut and ends with " [cut]", the mark counted too, or is empty when no room is left. Its `server_label` is as the owner's. `error` is null, because no part of a turn says a call was refused. Accepted amendment, 2026-12-22 - a remote owner credential (RFC, "Remote owner credential") gets the live output of its own turns as the owner does.
     """
 
     arguments: str | None = None
@@ -3210,7 +3421,7 @@ class CreateResponseRequest(BaseModel):
     metadata: Metadata | None = None
     model: str
     """
-    For a delegated credential: the template id of the app's capability bundle, <client_id>/<bundle.agent.id>, or a bot id in the grant's bots. The owner may also pass a template name. Anything else gets 404 model_not_found.
+    For a delegated credential: the template id of the app's capability bundle, <client_id>/<bundle.agent.id>, or a bot id in the grant's bots. The owner may also pass a template name. Anything else gets 404 model_not_found. Accepted amendment, 2026-12-22: a remote owner credential may pass any Bot or template name, as the owner may.
     """
     previous_response_id: Annotated[str | None, Field(pattern="^resp_")] = None
     """

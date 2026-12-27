@@ -62,6 +62,7 @@ POST /api/connection-proxy api_connection_proxy
 DELETE /api/connection-proxy api_connection_proxy
 POST /api/aws-access api_aws_access
 POST /api/slack/permissions api_slack_permissions
+POST /api/automation api_automation
 POST /api/pinned-memory api_pinned_memory
 POST /api/memory/rate api_memory_rate
 POST /api/crew-api/turn-result api_crew_api_turn_result
@@ -70,6 +71,10 @@ GET /api/desktop-agent-sessions/overview api_desktop_agent_sessions_overview
 HEAD /api/desktop-agent-sessions/find api_desktop_agent_sessions_find
 GET /api/desktop-agent-sessions/find api_desktop_agent_sessions_find
 POST /api/desktop-agent-sessions/open api_desktop_agent_open_in_app
+POST /api/desktop-agent-screen/draw api_desktop_agent_screen_draw
+POST /api/desktop-agent-screen/clear api_desktop_agent_screen_clear
+HEAD /api/crew-api/remote-credential-record api_crew_api_remote_credential_record
+GET /api/crew-api/remote-credential-record api_crew_api_remote_credential_record
 HEAD /api/crew-board api_work_ledger_board
 GET /api/crew-board api_work_ledger_board
 POST /api/crew-board/action api_work_ledger_board_action

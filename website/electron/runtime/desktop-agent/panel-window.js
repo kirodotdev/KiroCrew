@@ -20,7 +20,8 @@
 //   No vibrancy: a macOS material follows the system's light or dark, not the
 //   theme the page paints its text in, so a custom palette would put its text
 //   on the wrong material. The shadow is the window's own, which macOS draws
-//   from the page's opaque shapes, and it is redrawn after each fit, a size
+//   from the page's opaque shapes (with no corners of the window's own,
+//   `roundedCorners: false`), and it is redrawn after each fit, a size
 //   the window already has included: the surface may have changed shape
 //   inside it.
 // - The top-left corner is the spot of the orb the panel rests as
@@ -32,8 +33,11 @@
 //   it (`showInactive()`) or making it the key window does not activate the
 //   app. It is on every Space, above ordinary windows. A shortcut press or the
 //   tray's Ask also makes it the key window, so typing reaches it while the app
-//   in front stays in front. A click in the panel does activate the app as a
-//   rule; the gateway's takeover check allows for both.
+//   in front stays in front. A click in the panel does activate the app: the
+//   window server lets a click pass without that only for a real NSPanel, and
+//   Electron's "panel" is an NSWindow. The gateway's takeover check allows for
+//   both, and the app that was in front has the front back once the panel hides
+//   (front-return.js).
 // - Kiro Crew keeps its Dock tile, and stays the active app, while the panel
 //   shows and after it hides. On macOS the call that puts the panel on every
 //   Space and over full-screen apps would otherwise turn the app into an
@@ -160,6 +164,8 @@ function originOf(url) {
  *   reloading, its renderer died)
  * @param {() => void} [deps.onHidden] the panel's window hid, whatever hid it
  * @param {() => void} [deps.onShown] the panel's window shows, whatever showed it, or was placed again
+ * @param {{ pressed: () => void, keysLeft: () => void, shown: () => void, hiding: (hasKeys: boolean) => unknown }} [deps.front]
+ *   gives the front back to the app a click on the panel took it from (front-return.js)
  * @param {(line: string) => void} [deps.log]
  */
 function createPanelWindow({
@@ -175,6 +181,7 @@ function createPanelWindow({
   onGone = () => {},
   onHidden = () => {},
   onShown = () => {},
+  front = { pressed: () => {}, keysLeft: () => {}, shown: () => {}, hiding: () => {} },
   log = () => {},
 }) {
   const dashboardOrigin = originOf(backendUrl);
@@ -252,6 +259,9 @@ function createPanelWindow({
       fullscreenable: false,
       skipTaskbar: true,
       hasShadow: true,
+      // macOS else cuts the window to its own corners, and draws the shadow and its
+      // rim for that rounded square: a square frame around the round icon.
+      roundedCorners: false,
       // The page draws the island; around its rounded corners is the desktop.
       transparent: true,
       backgroundColor: "#00000000",
@@ -263,6 +273,7 @@ function createPanelWindow({
       },
     });
     win = panel;
+    passing = false;
     loaded = false;
     documents += 1;
     // The window facade's locality check reads the backend a window shows.
@@ -275,7 +286,9 @@ function createPanelWindow({
     panel.setContentProtection(true);
     panel.on("resize", () => redrawShadow());
     panel.on("hide", () => {
-      if (panel === win) onHidden();
+      if (panel !== win) return;
+      setPassing(false);
+      onHidden();
     });
     panel.on("show", () => {
       if (panel === win) onShown();
@@ -311,6 +324,7 @@ function createPanelWindow({
       focusedAt = -Infinity;
     };
     const keysWent = () => {
+      front.keysLeft();
       hasKeys = stopped = false;
       owedSince = null;
       focusedAt = -Infinity;
@@ -325,6 +339,7 @@ function createPanelWindow({
         tell(false, mouse);
       }
       if (mouse.type !== "mouseDown") return;
+      front.pressed();
       const activates = !stopped && (!hasKeys || (owedSince !== null && recent(owedSince)));
       owedSince = null;
       first = activates && mouse.button === "left";
@@ -375,6 +390,7 @@ function createPanelWindow({
       if (isMainFrame !== true || isInPlace) return;
       documents += 1;
       loaded = false;
+      setPassing(false);
       onGone();
     });
     // The top frame's new document is in: what the one before sent while it
@@ -481,6 +497,16 @@ function createPanelWindow({
     }
   }
 
+  /** Whether clicks go to what lies under the window, as last set on it. */
+  let passing = false;
+  function setPassing(on) {
+    if (passing === on || !alive()) return;
+    passing = on;
+    // The moves still reach the page, which says when the pointer is on it again.
+    if (on) win.setIgnoreMouseEvents(true, { forward: true });
+    else win.setIgnoreMouseEvents(false);
+  }
+
   /**
    * Deliver `channel`, with *payload* if any, to the document the panel shows now, at
    * once. Never kept for a document that loads later: it says what the
@@ -511,6 +537,7 @@ function createPanelWindow({
      */
     show({ focus = false } = {}) {
       const panel = ensure();
+      front.shown();
       if (!panel.isVisible()) {
         panel.setBounds(boundsUnderPointer());
         panel.showInactive();
@@ -522,7 +549,9 @@ function createPanelWindow({
       return panel;
     },
     hide() {
-      if (alive() && win.isVisible()) win.hide();
+      if (!alive() || !win.isVisible()) return;
+      void front.hiding(win.isFocused());
+      win.hide();
     },
     /**
      * Take the size the page reported, in CSS pixels. Not two finite numbers: ignored.
@@ -545,6 +574,11 @@ function createPanelWindow({
       }
       win.setBounds(target);
       return true;
+    },
+    /** The page says whether the pointer is over a clear corner of the window:
+     *  a click there is for the app under it, which macOS would not give it. */
+    passClicks(on) {
+      setPassing(on === true);
     },
     /** The room the page has, in whole CSS pixels, when its display holds less
      *  than the size it reported at its zoom; else null. */

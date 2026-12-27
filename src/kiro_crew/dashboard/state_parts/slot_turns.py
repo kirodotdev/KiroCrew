@@ -60,7 +60,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, NamedTuple
 
 from kiro_crew.dashboard.slot_buffers import SlotBufferCoordinator
 from kiro_crew.dashboard.slot_queue_repository import EMPTY_QUEUE_SIGNATURE, SlotQueueRepository
-from kiro_crew.dashboard.state_parts.transcript_rows import row_mid
+from kiro_crew.dashboard.state_parts.transcript_rows import append_and_surface, row_mid
 from kiro_crew.external_message_contract import is_out_of_memory, with_out_of_memory
 from kiro_crew.security.credential_sources import CredentialEvidence
 
@@ -536,6 +536,7 @@ def init_turns_fields(self: _ChatSlot) -> None:
     self._subagent_delivery_pending = {}
     self._pending_context = []
     self._inflight_merge_contexts = []
+    self._desktop_run = ()
     self._deferred_notes = []
     # Note ids whose remaining delivery obligation ended without a row-based
     # retirement: rebind drops and committed plain notes restored from disk.
@@ -1045,7 +1046,12 @@ def enqueue_or_run_prompt(
             row_meta["relay"] = dict(relay_meta)
         if author:
             row_meta[MESSAGE_AUTHOR_META_KEY] = dict(author)
-        self.append("user", prompt, "msg msg-u", meta=row_meta or None)
+        # No composer drew this row (every caller is a sender other than the person
+        # typing here), so it is surfaced live, also while a finishing stream reader
+        # is still attached; else it showed only after a reload.
+        append_and_surface(
+            state, self, "user", prompt, "msg msg-u", meta=row_meta or None, broadcast_user=True
+        )
     task = asyncio.create_task(run_chat_coro(state, self, prompt))
     self.task = task
     state._background_tasks.add(task)
@@ -1074,6 +1080,7 @@ def queue_append(
     directive_user_origin: bool = False,
     directive_channel_origin: bool = False,
     directive_owner_origin: bool = False,
+    directive_teammate_origin: tuple[str, ...] = (),
     source_channels: tuple[str, ...] = (),
 ) -> str:
     meta = _retry_meta(self, kind, meta)
@@ -1085,6 +1092,7 @@ def queue_append(
         directive_user_origin=directive_user_origin,
         directive_channel_origin=directive_channel_origin,
         directive_owner_origin=directive_owner_origin,
+        directive_teammate_origin=directive_teammate_origin,
         source_channels=source_channels,
     )
 
@@ -1105,6 +1113,7 @@ def queue_insert(
     directive_user_origin: bool = False,
     directive_channel_origin: bool = False,
     directive_owner_origin: bool = False,
+    directive_teammate_origin: tuple[str, ...] = (),
     source_channels: tuple[str, ...] = (),
 ) -> str:
     meta = _retry_meta(self, kind, meta)
@@ -1120,6 +1129,7 @@ def queue_insert(
         directive_user_origin,
         directive_channel_origin,
         directive_owner_origin,
+        directive_teammate_origin,
         source_channels,
     )
 
@@ -1160,6 +1170,7 @@ def queue_edit_by_id(
     directive_user_origin: bool = False,
     directive_channel_origin: bool = False,
     directive_owner_origin: bool = False,
+    directive_teammate_origin: tuple[str, ...] = (),
 ) -> bool:
     return self._queue_repository.queue_edit_by_id(
         self,
@@ -1168,6 +1179,7 @@ def queue_edit_by_id(
         directive_user_origin=directive_user_origin,
         directive_channel_origin=directive_channel_origin,
         directive_owner_origin=directive_owner_origin,
+        directive_teammate_origin=directive_teammate_origin,
     )
 
 

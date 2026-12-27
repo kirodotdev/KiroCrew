@@ -57,8 +57,8 @@ from kiro_crew.config.loader_document import (
     ConfigReadError,
     ConfigWriteRefused,
     _bind_content_digest,
-    _config_write_lock,
     _invalidate_config_cache,
+    _locked_target,
     _notify_live_watch,
     _raw_agent_section,
     read_config_for_update,
@@ -1126,17 +1126,10 @@ class KiroCrewConfig:
         # half-written config, and the write must not widen who can read a file
         # that may hold inline credentials. See write_config_atomically.
         #
-        # Resolve a symlinked config BEFORE locking (same logic as
-        # update_config_locked) so the sidecar sits beside the ACTUAL file the
-        # rename will replace — a lock beside the symlink would not serialize
-        # against a writer that resolved first.
-        p = config_path()
-        try:
-            if p.is_symlink():
-                p = p.resolve()
-        except OSError:
-            pass
-        with _config_write_lock(p):
+        # Locked beside the ACTUAL file the rename will replace, as
+        # update_config_locked does: a lock beside a symlink would not serialize
+        # against it.
+        with _locked_target(config_path()) as p:
             # Never publish over a file that does not parse. load() answers such a
             # file with DEFAULTS, so this snapshot would replace every setting the
             # user has with them -- silently, and with the endpoint reporting

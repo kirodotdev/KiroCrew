@@ -36,9 +36,11 @@ from typing import TYPE_CHECKING, TypeVar
 from kiro_crew.executors import path_resolve_executor
 from kiro_crew.subprocess_pool import (
     OP_LONG_NAME_SPELLINGS,
+    OP_NON_FOLDERS,
     OP_REALPATH_FILE_IN_FOLDER,
     OP_REALPATH_MANY,
     OP_REALPATH_SPELLINGS,
+    OP_SAME_FOLDER,
     SubprocessPoolTimeout,
     SubprocessPoolUnavailable,
     pack_strings,
@@ -1518,6 +1520,56 @@ def _realpaths_of_files_in_folders(paths: list[str]) -> list[str | None]:
 
     absolute = [_absolutized(path) for path in paths]
     return _child_batch(OP_REALPATH_FILE_IN_FOLDER, absolute, realpaths_of_files_in_folders)
+
+
+def _non_folders(paths: list[str]) -> list[str | None]:
+    """Each path whose name exists and leads to no folder, ``None`` otherwise, in one
+    child round trip (``_child_realpath.non_folders``)."""
+    from ._child_realpath import non_folders
+
+    return _child_batch(OP_NON_FOLDERS, paths, non_folders)
+
+
+def _same_folder_on_disk(first: str, second: str, *, candidate: bool) -> bool:
+    """Whether the volume reads *first* and *second* as one folder
+    (``_child_realpath.same_folder``), asked of the resolver child within the gate's budget,
+    so a share that does not answer costs a killed child instead of a stalled check.
+
+    No answer has a safe boolean: one caller refuses on "one folder", another drops the
+    hooks fence on it. So a stall, a child fault, a pool failure or a child that cannot
+    start raises :class:`PathResolutionStalled`, which every gate refuses.
+
+    *candidate* is the caller's role: true when *first* comes from the agent's path, whose
+    wait is clamped to the judgment's remaining budget, and false for a comparison of
+    configured folders, which keeps an anchor's full bound and is recorded as the targets'
+    stall."""
+    pair = [_absolutized(first), _absolutized(second)]
+    stage = StallStage.CANDIDATE if candidate else StallStage.TARGETS
+
+    def _ask(_expanded: str) -> bool:
+        try:
+            payload = _child_request(OP_SAME_FOLDER, pack_strings(os.fsencode(p) for p in pair))
+        except SubprocessPoolUnavailable as exc:
+            logger.debug("resolver child faulted on a folder comparison: %s", exc)
+            raise PathResolutionStalled(
+                pair[0], _stall_prefix(pair[0]), cause=StallCause.CHILD_FAULT
+            ) from None
+        if payload is None:
+            # No thread fallback: a lookup stranded on a hung share could not be reclaimed.
+            raise PathResolutionStalled(
+                pair[0], _stall_prefix(pair[0]), cause=StallCause.CHILD_FAULT
+            )
+        return payload != b"0"
+
+    try:
+        same = _run_resolution_bounded(pair[0], _ask, candidate=candidate)
+    except PathResolutionStalled as exc:
+        raise PathResolutionStalled(exc.path, exc.prefix, cause=exc.cause, stage=stage) from None
+    if same is None:
+        raise PathResolutionStalled(
+            pair[0], _stall_prefix(pair[0]), cause=StallCause.RESOLUTION_FAILED, stage=stage
+        )
+    return same
 
 
 def _child_batch(

@@ -59,6 +59,10 @@ class ChannelCarrier:
         req.pending = asyncio.get_running_loop().create_task(self._answer(state, req))
         return True
 
+    async def standing(self, state: Any, req: flow.OwnerRequest) -> Optional[flow.OwnerRequest]:
+        del state, req
+        return None
+
     async def _answer(self, state: Any, req: flow.OwnerRequest) -> None:
         from kiro_crew.messaging.link import channel_namespace_of
         from kiro_crew.messaging.spawn_approval_delivery import (
@@ -91,7 +95,11 @@ class ChannelCarrier:
             flow.settle(state, req.id, flow.outcome(flow.DECLINED, req.kind, req.id))
             return
         via = VIA_CHANNEL_PREFIX + (channel_namespace_of(req.session_key) or "unknown")
-        answer = await self._after_yes(state, req, via)
+        req.acting = True
+        try:
+            answer = await self._after_yes(state, req, via)
+        finally:
+            req.acting = False
         told = req.told
         if not flow.settle(state, req.id, answer) and not told:
             # Nobody waits any more: tell the chat that asked, as a late card press is

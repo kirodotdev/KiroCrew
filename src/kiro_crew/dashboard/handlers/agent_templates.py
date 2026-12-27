@@ -106,6 +106,7 @@ from kiro_crew.dashboard.handlers.agent_templates_unlisted import (
 )
 from kiro_crew.dashboard.side_readonly_spec import _home_relative, is_readonly_spec_description
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.event_watch.store import WatchStore
 from kiro_crew.executors import discovery_executor
 from kiro_crew.sel import sel
 from kiro_crew.validation import TEMPLATE_NAME_RE
@@ -194,11 +195,11 @@ def _webhook_agent_ids() -> list[tuple[str, str, str]]:
     A pinned token's calls are refused (``409 destination_agent_unavailable``)
     once the agent is gone, so the hook stops working rather than falling back;
     still a holder the guard must count -- a delete that breaks an integration
-    is the same silent breakage one shelf over. A connection that opens a new chat
-    names its agent in its target.
+    is the same silent breakage one shelf over. A connection and a watch that open a
+    new chat name its agent in their target.
     """
     out: list[tuple[str, str, str]] = []
-    for entry in token_store().list_entries():
+    for entry in [*token_store().list_entries(), *WatchStore().watches()]:
         target = entry.get("target") or {}
         agent = target.get("id") if target.get("kind") == TARGET_NEW else entry.get("agent")
         if isinstance(agent, str) and agent:

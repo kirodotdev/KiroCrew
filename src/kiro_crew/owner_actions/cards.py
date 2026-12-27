@@ -5,7 +5,8 @@
 owner's no. :func:`perform_card` is what the owner's press runs, through
 ``POST /api/owner-actions/perform``: it resolves the facts again and acts only on what the
 card showed (``facts_changed`` otherwise, with a fresh card in the same chat), then hands
-the outcome to the tool still waiting for it. A press after the tool stopped waiting still
+the outcome to the tool still waiting for it. A press that was refused leaves the question
+open, as its card does: the owner can press again. A press after the tool stopped waiting still
 acts, and the asking chat's next turn reads how the card ended, as for any card.
 
 :func:`teammate_refusal` is what the card hook asks before a Shared Crew teammate's press
@@ -96,6 +97,28 @@ class CardCarrier:
         req.card_id = str(rec.get("id") or "")
         return bool(req.card_id)
 
+    async def standing(self, state: Any, req: flow.OwnerRequest) -> Optional[flow.OwnerRequest]:
+        from kiro_crew.change_card_owner_action import KIND_OWNER_ACTION
+        from kiro_crew.dashboard.change_cards import card_store_for
+
+        store = card_store_for(state)
+        card = store.open_duplicate(req.slot_key, KIND_OWNER_ACTION, card_params(req))
+        if card is None:
+            return None
+        found = flow.find(state, card["params"]["request_id"])
+        if found is None:
+            # A card from before a restart: its request is known from the card alone.
+            found = _request_from_card(card)
+            found.line, found.turn_by, found.carrier = req.line, req.turn_by, self.name
+            found.expires_at = float(card["expires_at"])
+            flow.remember(state, found)
+        if found.answer is not None and _may_press_again(found.answer):
+            # Its earlier press was refused, and the card is pressed again.
+            found.answer = None
+        # The ask that raised the card names it only once the card is saved and shown.
+        found.card_id = card["id"]
+        return found
+
     async def still_open(self, state: Any, req: flow.OwnerRequest) -> Optional[dict[str, Any]]:
         from kiro_crew.dashboard.change_cards import card_store_for
 
@@ -172,8 +195,34 @@ async def perform_card(
     shown = _request_from_card(card)
     live = flow.find(state, shown.id)
     if live is not None and live.answer is not None:
-        return 409, {"code": ALREADY_ANSWERED, "error": "this question was already answered"}
+        if not _may_press_again(live.answer):
+            return 409, {"code": ALREADY_ANSWERED, "error": "this question was already answered"}
+        live.answer = None
     req = live or shown
+    req.acting = True
+    try:
+        return await _press(state, req, shown, secret, by)
+    except BaseException:
+        # The card is settled for review; the tool must not hear that nobody answered.
+        unknown = flow.outcome(
+            flow.APPROVED, req.kind, req.id, via=VIA_CARD, code=flow.OUTCOME_UNKNOWN
+        )
+        flow.settle(state, req.id, unknown)
+        raise
+    finally:
+        req.acting = False
+
+
+def _may_press_again(answer: dict[str, Any]) -> bool:
+    """Whether a press that ended with *answer* leaves the question open: it was refused, so
+    nothing was done, and no newer card asks it."""
+    return answer.get("state") == flow.REFUSED and not answer.get("retry_request_id")
+
+
+async def _press(
+    state: Any, req: flow.OwnerRequest, shown: flow.OwnerRequest, secret: str, by: Answerer
+) -> tuple[int, dict[str, Any]]:
+    """:func:`perform_card` once the card's question is known to be open."""
     spec = await spec_of(req.app, req.kind)
     if spec is None:
         return 409, {"code": flow.UNKNOWN_KIND, "error": "the app no longer declares it"}
@@ -214,6 +263,9 @@ async def perform_card(
         return 400, {"code": flow.INVALID_ARGUMENT, "error": answer.get("error")}
     if answer["state"] == flow.DONE:
         return 200, {"ok": True, "owner_action": answer}
+    if answer["state"] == flow.APPROVED:
+        # Only an end nobody knows gets here: the card is settled for the owner to check.
+        return 504, {"code": answer["code"], "error": answer["message"], "owner_action": answer}
     return 409, {"code": answer.get("code"), "error": answer.get("error"), "owner_action": answer}
 
 
@@ -241,11 +293,8 @@ async def _ask_again(
         turn_by=req.turn_by,
     )
     fresh.expires_at = time.time() + flow.REQUEST_TTL_SECS
-    flow.remember(state, fresh)
     fresh.carrier = CardCarrier.name
-    if not req.slot_key or not await CardCarrier().ask(state, fresh):
-        return None
-    return fresh
+    return await flow.ask_owner(state, CARRIER, fresh) if req.slot_key else None
 
 
 CARRIER = CardCarrier()

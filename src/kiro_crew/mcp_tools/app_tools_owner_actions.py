@@ -26,6 +26,11 @@ ENVELOPE_KEY = "owner_action"
 WAIT_MARGIN_SECS = 15.0
 #: Seconds the post may take beyond the wait it names.
 _POST_SLACK_SECS = 10.0
+#: What the tool hears when the post ended with no answer from Kiro Crew.
+NO_ANSWER = (
+    "Kiro Crew did not answer in time, so it is not known whether the owner was asked or "
+    "whether it was done; check before asking again."
+)
 
 
 def envelope_of(resp: Any) -> dict[str, Any] | None:
@@ -60,6 +65,10 @@ def relay(name: str, tool: Any, resp: Any, started: float, *, strict_key: str | 
         session_key=_verified_key(strict_key),
     )
     if not isinstance(answer, dict) or "state" not in answer:
+        if isinstance(answer, dict) and answer.get("transport_error"):
+            # The post reached no answer: the owner may have been asked, and the action done.
+            lost = {"state": "owner_no_answer", "kind": body.get("kind"), "message": NO_ANSWER}
+            return _with_outcome(tool, resp, lost)
         error = answer.get("error") if isinstance(answer, dict) else ""
         code = answer.get("code") if isinstance(answer, dict) else ""
         answer = {
@@ -68,6 +77,11 @@ def relay(name: str, tool: Any, resp: Any, started: float, *, strict_key: str | 
             "code": str(code or "owner_action_failed"),
             "error": str(error or "Kiro Crew could not ask the owner."),
         }
+    return _with_outcome(tool, resp, answer)
+
+
+def _with_outcome(tool: Any, resp: dict[str, Any], answer: dict[str, Any]) -> Any:
+    """*resp* with *answer* where its envelope was."""
     # The outcome goes first, so the tool's result cap cuts the app's own text, never it.
     rest = {k: v for k, v in resp.items() if k != ENVELOPE_KEY}
     if tool.decl.result == "text":

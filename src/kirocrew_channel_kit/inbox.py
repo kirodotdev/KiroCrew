@@ -97,9 +97,16 @@ class Inbox:
         st: dict[str, Any] = {}
         if state_file and state_file.exists():
             st = json.loads(read_state(state_file).decode("utf-8"))
-        self.acked: dict[str, int] = {b: int(c) for b, c in (st.get("acked") or {}).items()}
         self.events: list[dict[str, Any]] = list(st.get("pending") or [])
         self.fetched = int(st.get("fetched", 0))
+        # An ack saved ahead of the feed (an older build, a hand edit) is dropped: what
+        # is queued is delivered again rather than taken as seen.
+        self.acked: dict[str, int] = {
+            b: int(c) for b, c in (st.get("acked") or {}).items() if int(c) <= self.fetched
+        }
+        #: The last cursor the cap dropped unacked (``MAX_PENDING``), 0 for none, in
+        #: this process: a client whose cursor is behind it was skipped past events.
+        self.overflowed = 0
         #: The queued events this process built from a message the feed says it
         #: received itself: each event object, with its text as it was built. Kept
         #: here only and never saved, so an event read back from the state file,
@@ -124,7 +131,7 @@ class Inbox:
         self.log("inbox_start", fetched=self.fetched, pending=len(self.events))
         while True:
             ups = await self.fetch(self.fetched + 1)
-            before = (self.fetched, list(self.events), list(self._live))
+            before = (self.fetched, list(self.events), list(self._live), self.overflowed)
             added = False
             for u in ups:
                 uid = int(u["update_id"])
@@ -161,6 +168,7 @@ class Inbox:
             if len(self.events) > MAX_PENDING:
                 # A bot that never polls must not grow the queue without end.
                 dropped = len(self.events) - MAX_PENDING
+                self.overflowed = max(self.overflowed, int(self.events[dropped - 1]["cursor"]))
                 self.events = self.events[dropped:]
                 self.log("queue_overflow", dropped=dropped)
             if ups:
@@ -171,7 +179,7 @@ class Inbox:
                 except OSError as exc:
                     # Not committed: undo the page and ask for it again, so no event
                     # is shown, and the feed keeps its rows past the old cursor.
-                    self.fetched, self.events, self._live = before
+                    self.fetched, self.events, self._live, self.overflowed = before
                     self.log("inbox_save_failed", error=type(exc).__name__)
                     await anyio.sleep(1.0)
                     continue
@@ -225,8 +233,11 @@ class Inbox:
         }
 
     def ack(self, bot: str, cursor: int) -> None:
-        """*bot* has every event up to *cursor*; drop what no bot still needs."""
-        if cursor <= self.acked.get(bot, 0):
+        """*bot* has every event up to *cursor*; drop what no bot still needs.
+
+        Not a cursor past what was fetched: it names no event this inbox gave out, and
+        taking it (or the head in its place) would drop events the host never saw."""
+        if cursor > self.fetched or cursor <= self.acked.get(bot, 0):
             return
         self.acked[bot] = cursor
         floor = min(self.acked.get(b, 0) for b in self.allow) if self.allow else cursor
@@ -253,8 +264,9 @@ class Inbox:
         message, its record unchanged since."""
         return any(kept is event and _frozen(event) == text for kept, text in self._live)
 
-    def visible(self, bot: str, after: int) -> tuple[list[dict[str, Any]], int]:
-        """Events after *after* this bot may see, and the cursor of the last one looked at."""
+    def visible(self, bot: str, after: int, limit: int = PAGE) -> tuple[list[dict[str, Any]], int]:
+        """Up to *limit* events after *after* this bot may see, and the cursor of the
+        last one looked at."""
         allowed = self.allow.get(bot, frozenset())
         out: list[dict[str, Any]] = []
         last = after
@@ -265,7 +277,7 @@ class Inbox:
             if c <= after:
                 continue
             if _hears(allowed, e["data"]):
-                if len(out) == PAGE:
+                if len(out) == limit:
                     break  # the cursor must stop at the last event returned
                 out.append(e)
             else:

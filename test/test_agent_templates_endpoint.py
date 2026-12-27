@@ -39,6 +39,7 @@ from kiro_crew.dashboard.handlers.agents import (
     default_template_eligible,
 )
 from kiro_crew.dashboard.side_readonly_spec import _home_relative
+from kiro_crew.event_watch.store import WatchStore
 from kiro_crew.webhooks import token_store
 
 # An AWS key ID is an Identifier with the structured detectors on, so the
@@ -919,6 +920,25 @@ async def test_delete_counts_a_binding_that_lives_only_in_the_overlay(agents_dir
         {"kind": "crew", "id": "pr-bot", "label": "pr-bot"},
     ]
     assert (agents_dir / "reviewer.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_delete_refuses_while_a_watch_opens_chats_on_the_template(agents_dir):
+    _write(agents_dir, "reviewer.json")
+    _seed_config({"pr-bot": "kirocrew"}, default="pr-bot")
+    row = WatchStore().create(
+        label="Requests",
+        source="github",
+        params={"repo": "example/app"},
+        target={"kind": "new", "id": "reviewer", "label": "reviewer"},
+        instruction="",
+        interval=300,
+    )
+    resp = await api_agent_template_delete(_request("DELETE", "reviewer"))
+    assert resp.status == 409
+    assert (await _body(resp))["references"] == [
+        {"kind": "webhook", "id": row["id"], "label": "Requests"}
+    ]
 
 
 @pytest.mark.asyncio

@@ -30,7 +30,7 @@ PREFIX = "[Owner action]"
 
 
 def text_for(req: Any, answer: dict[str, Any], actor: Any) -> str:
-    """The one line the asking chat reads about a late yes and how it ended."""
+    """The one line the asking chat reads about a yes that ended after its tool's wait."""
     from kiro_crew.owner_actions.request_kinds import shown
 
     state = str(answer.get("state") or "")
@@ -49,14 +49,16 @@ def text_for(req: Any, answer: dict[str, Any], actor: Any) -> str:
             "The new checkout was staged and the gateway was not restarted; "
             f"restart it by hand: {restart}."
         )
-    elif state in ("done", "approved"):
+    elif state == "done":
         tail = "It was done."
+    elif state == "approved":
+        tail = "Whether it was done is not known; check it before asking again."
     else:
         code = str(answer.get("code") or "refused")
         tail = f"It was not done ({code})."
     line = req.line or req.kind
     return (
-        f"{PREFIX} {said_yes(actor)} after the tool stopped waiting "
+        f"{PREFIX} {said_yes(actor)}, and it ended after the tool stopped waiting "
         f"(request {req.id}): {line} {tail}"
     )
 

@@ -148,6 +148,15 @@ def __init__(
     # from the hoist above and a concurrent start would double it.
     self._channel_transports_started = False
     self._channel_restart_tasks = set()
+    # The webhook inbox refuses what it cannot keep from before the dashboard listens
+    # until channel start opens it (``channel_servers.webhook_inbox``, off by default).
+    if getattr(getattr(cfg, "channel_servers", None), "webhook_inbox", False) is True:
+        from kiro_crew.edition_locks import locked_off
+
+        if not locked_off():
+            from kiro_crew.dashboard.webhook_inbox import mark_starting
+
+            mark_starting()
     self._channel_restart_gen = {}
     self._session_environments_ready = False
     self._config_subs = []
@@ -297,6 +306,7 @@ def __init__(
     # and so broker shutdown can cancel an install still in flight.
     self._mcp_resolve_prefetch = None
     self._mcp_resource_subscription_task = None
+    self._mcp_event_subscription_task = None
     # The channel host (kiro_crew/channel_host/boot.py); None while it is off.
     self._channel_host_task = None
     # Bot messaging (channel_host/bot_messaging_boot.py); None while it is off.

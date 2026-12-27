@@ -91,11 +91,16 @@ def _may_be_auto(path: Path) -> bool:
             data = bounded_read(handle, _MAX_FILE_BYTES + 1)
     except OSError:
         return True
-    text = data.decode("utf-8", errors="replace")
+    if len(data) > _MAX_FILE_BYTES:
+        return True
+    text = data.decode("utf-8", errors="replace").removeprefix("\ufeff")
+    # No front matter, as `_kas_reading` tells it, so no `inclusion` to escape.
+    if not text.startswith("---") or text[3:4] == "-":
+        return False
     # KAS reads YAML and JSON escapes, so `inclusion: "\x61uto"` is `auto` with no
     # literal word. Any backslash before KAS's first closing `\n---` counts as maybe.
     front = text.split("\n---", 1)[0].casefold()
-    if len(data) > _MAX_FILE_BYTES or "\\" in front:
+    if "\\" in front:
         return True
     if "inclusion" not in front or "auto" not in front:
         return False

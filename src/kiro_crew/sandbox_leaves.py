@@ -182,9 +182,9 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # ``transfer-staging`` reason.
     "file-diff-cache",
     "file-snapshots",
-    # The staging leaf the AWS Control app's own copies stage under, with exactly the
-    # disposition above, so a host that holds files there keeps them masked. It stays
-    # until a later change confirms no host still holds data under it.
+    # The staging leaf releases 0.1.2 to 0.1.8 of the AWS Control app stage under, with
+    # exactly the disposition above. A host that adopted one keeps running it until its
+    # owner updates the app, and a file left there stays masked.
     "aws-control-staging",
     # Kiro Space store sign-ins (``apps.market_registries.MARKET_REGISTRIES_LEAF``):
     # one folder per added store holding that store's CLI config and credential file,
@@ -198,6 +198,13 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # unsandboxed gateway reads or writes it. Deliberately NOT under ``trust/``,
     # which stays read-write for the SEL log.
     "vouched-executions",
+    # The direct tailnet listener's TLS certificate and private key
+    # (``dashboard/tailnet_direct_tls``): ``tailscale cert`` writes them and the gateway
+    # loads them, outside any sandbox. The key is valid for every port of the machine's
+    # MagicDNS name, so a same-UID agent or app backend that read it could impersonate
+    # the dashboard; mode 0600 does not separate two processes of one user. A TOP-LEVEL
+    # leaf for the ``transfer-staging`` reason: a mask covers the leaf, not its ancestors.
+    "tailnet-tls",
     # Quarantine markers for Auto-Improvement app clones whose provisional rollback AND
     # retirement both failed. Each marker is the only durable record that a clone still
     # carrying a REFUSED, unscanned commit must never be reused, and the process it has to
@@ -233,6 +240,12 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # restores. Nothing in-sandbox reads them, so the directory is HIDDEN rather
     # than merely READONLY. The whole directory covers its lock and write temps.
     "mcp-resource-subscriptions",
+    # The Event service's rows (``events/events.db``) and the MCP event holders'
+    # Registers (``events/mcp-event-holders.json``): a row picks which session/server
+    # holder the unsandboxed gateway restores, and a Register carries a server's launch
+    # environment. Only the gateway reads or writes them, so the whole directory is
+    # HIDDEN, as the resource-subscription store is.
+    "events",
     # The durable task queue (``tasks/tasks.db`` + SQLite siblings). Fenced
     # from agent file tools by ``security._CREW_SECRET_LEAVES``; masked here so
     # a spawned shell's ``sqlite3`` cannot read other sessions' task prompts or

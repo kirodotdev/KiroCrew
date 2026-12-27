@@ -9,9 +9,20 @@ from __future__ import annotations
 import itertools
 import sys
 from collections import OrderedDict
+from importlib import import_module
 from typing import Any
 
 from conftest_guards import per_test_guard
+
+
+def _if_loaded(name: str) -> Any:
+    """The module *name* once it is in ``sys.modules``, else None: never the first to load it.
+
+    A pool thread the test started may be loading it just then, and ``sys.modules`` holds
+    it from the first line on. ``import_module`` waits on its import lock for the rest.
+    Bound here, so a test that still patches ``importlib`` at teardown does not reach it.
+    """
+    return import_module(name) if sys.modules.get(name) is not None else None
 
 
 @per_test_guard
@@ -65,7 +76,7 @@ def _forget_chat_turn_event_writes():
     """
 
     def clear():
-        module = sys.modules.get("kiro_crew.dashboard.crew_api_chat_turn_events")
+        module = _if_loaded("kiro_crew.dashboard.crew_api_chat_turn_events")
         if module is not None:
             module._PENDING_WRITES.clear()
             module._OPEN_TASKS.clear()
@@ -93,7 +104,7 @@ def _forget_chat_list_event_books():
     """
 
     def clear():
-        module = sys.modules.get("kiro_crew.dashboard.crew_api_chat_list_events")
+        module = _if_loaded("kiro_crew.dashboard.crew_api_chat_list_events")
         if module is not None:
             module._BOOKS.clear()
             module._WAITING.clear()
@@ -101,7 +112,7 @@ def _forget_chat_list_event_books():
             module._SOON.clear()
             module._STARTED.clear()
         # The live turn stream's records (crew_api_chat_stream), keyed by state too.
-        stream = sys.modules.get("kiro_crew.dashboard.crew_api_chat_stream")
+        stream = _if_loaded("kiro_crew.dashboard.crew_api_chat_stream")
         if stream is not None:
             stream._BOOKS.clear()
 
@@ -124,14 +135,15 @@ def _forget_chat_event_streams():
     """
 
     def clear():
-        records = sys.modules.get("kiro_crew.dashboard.crew_api_chat_event_records")
+        records = _if_loaded("kiro_crew.dashboard.crew_api_chat_event_records")
         if records is not None:
             with records._gateway_lock:
                 records._gateway = None
-        events = sys.modules.get("kiro_crew.dashboard.crew_api_chat_events")
+        events = _if_loaded("kiro_crew.dashboard.crew_api_chat_events")
         if events is not None:
             for table in (events._CHATS, events._TURNS, events._SEEN, events._TURN_CHATS):
                 table.clear()
+            events._ENDED_AWAY.clear()
 
     clear()
     try:
@@ -373,6 +385,19 @@ def _reset_crew_workers_cache():
     if mod is not None:
         mod._reset_for_tests()
     yield
+
+
+@per_test_guard
+def _forget_followed_crew_boards():
+    """Drop what ``dashboard.crew_work`` keeps of followed boards, their questions included.
+
+    Read from ``sys.modules``, so it never loads the module for a test.
+    """
+    mod = sys.modules.get("kiro_crew.dashboard.crew_work")
+    # ``getattr``: prove.py runs these tests against the base's module too.
+    for name in ("_asks", "_asks_only"):
+        if held := getattr(mod, name, None):
+            held.clear()
 
 
 @per_test_guard

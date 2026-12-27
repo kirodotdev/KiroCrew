@@ -67,6 +67,8 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         "kiro_crew.owner_actions.kinds_hosts.app_refusal",
         lambda app: ("", "") if app in granted else (routes.UNKNOWN_APP, "x"),
     )
+    monkeypatch.setattr("kiro_crew.apps.hosts_attach.app_is_gone", lambda app: app not in granted)
+    monkeypatch.setattr("kiro_crew.apps.hosts_attach.current_install", lambda app: f"one-{app}")
     monkeypatch.setattr(hosts, "grant_refusal", lambda app: "")
     limits = SimpleNamespace(
         max_live_per_app=2, lifetime_hours=4, sizes=["light"], max_attached_per_app=3
@@ -167,6 +169,48 @@ async def test_an_acknowledged_attach_records_the_host_and_its_preflight(world) 
     assert f"page={PAGE}" in resources and "acknowledged=yes user=fakeuser" in resources
     assert "builder@" not in resources and "box.example.test" in resources
     assert "port=2222" in resources
+
+
+@pytest.mark.asyncio
+async def test_the_apps_lock_is_held_from_the_look_to_the_record(world, monkeypatch) -> None:
+    """An app that another of its name replaces in between would get the machine."""
+    from kiro_crew.apps import hosts_attach
+    from kiro_crew.apps.manager import app_lifecycle_lock
+
+    held: list[bool] = []
+    create, preflight = hosts_attach.create, hosts_attach.preflight
+
+    async def made(*args: Any, **kwargs: Any) -> Any:
+        held.append(app_lifecycle_lock(APP).locked())
+        return await create(*args, **kwargs)
+
+    async def checked(job: Any) -> Any:
+        held.append(app_lifecycle_lock(APP).locked())
+        return await preflight(job)
+
+    monkeypatch.setattr(hosts_attach, "create", made)
+    monkeypatch.setattr(hosts_attach, "preflight", checked)
+    body = _attach_body(acknowledged=True)
+    status, _answer = await _call(world, "owner", "POST", routes.ATTACHED_PATH, body)
+    assert status == 201 and held == [True, False], "the slow check of the machine holds nothing"
+
+
+@pytest.mark.asyncio
+async def test_a_name_that_is_no_app_keeps_no_lock(world) -> None:
+    from kiro_crew.apps import manager_install
+
+    body = _attach_body(acknowledged=True, app="no-such-app")
+    status, answer = await _call(world, "owner", "POST", routes.ATTACHED_PATH, body)
+    assert (status, answer["code"]) == (400, routes.UNKNOWN_APP)
+    assert "no-such-app" not in manager_install._LIFECYCLE_LOCKS
+
+
+@pytest.mark.asyncio
+async def test_an_app_that_goes_before_the_record_is_unknown(world, monkeypatch) -> None:
+    monkeypatch.setattr("kiro_crew.apps.hosts_attach.app_is_gone", lambda _app: True)
+    body = _attach_body(acknowledged=True)
+    status, answer = await _call(world, "owner", "POST", routes.ATTACHED_PATH, body)
+    assert (status, answer["code"]) == (400, routes.UNKNOWN_APP)
 
 
 @pytest.mark.asyncio

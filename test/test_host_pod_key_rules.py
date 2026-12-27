@@ -415,6 +415,7 @@ class _Lane:
 
     def __init__(self) -> None:
         self.reachable = False
+        self.building = self.stuck = False
         self.verbs: list[str] = []
         self.status = {"ok": True, "phase": "up", "pod": {"status": "up"}}
 
@@ -427,6 +428,10 @@ class _Lane:
         answer = {"ok": True, "removed": True} if verb == "key_remove" else {"ok": True}
         if verb == "status":
             answer = dict(self.status)
+        if verb == "down":
+            self.building = self.stuck
+        if verb == "key_remove" and self.building:
+            answer = {"ok": False, "code": "key_busy", "detail": "a pod start holds the key"}
         return PodRunResult(0, hps.RESULT_MARK + json.dumps(answer) + "\n", "")
 
     def close_shared(self) -> None:
@@ -453,6 +458,8 @@ def removal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
         "kiro_crew.sel.sel", lambda: SimpleNamespace(log_api_access=lambda **kw: rows.append(kw))
     )
     monkeypatch.setattr(hosts, "grant_refusal", lambda _app: "")
+    monkeypatch.setattr(ha, "app_is_gone", lambda _app: False)
+    monkeypatch.setattr(ha, "current_install", lambda _app: "install-one")
     lane = _Lane()
     monkeypatch.setattr(
         st, "read_config", lambda *_: st.SshConfig("u", "h.example.test", 22, True, False)
@@ -479,7 +486,12 @@ def removal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
             destination="u@h.example.test",
             port=0,
             label="",
-            facts={"user": "u", "hostname": "h.example.test", "resolved_port": 22},
+            facts={
+                "user": "u",
+                "hostname": "h.example.test",
+                "resolved_port": 22,
+                "install": "install-one",
+            },
         )
         facts = {"key_delivered": True, "preflight": {"ok": True}, "folder_made": True}
         return await ha.update_facts(state, job.id, facts)
@@ -503,6 +515,48 @@ def test_a_failed_removal_keeps_the_host_pending_whoever_ran_it(removal) -> None
     assert fresh.attach["key_remove_error"] == error
 
 
+@pytest.mark.parametrize("ends", [True, False], ids=["its-down-ends-it", "it-goes-on"])
+def test_a_detach_during_a_build_takes_the_key_off_once_the_pods_stopped(removal, ends) -> None:
+    lane, store = removal.lane, removal.state.cloud_launch_store
+    lane.reachable = lane.building = True
+    lane.stuck = not ends
+    removal.job.app_pods = ["p1"]
+    store.save(removal.job)
+    _job, answer = _run(ha.detach(removal.state, removal.job))
+    ran = [verb for verb in lane.verbs if verb in ("key_remove", "down")]
+    assert ran == ["key_remove", "down", "key_remove"]
+    assert answer["key_left"] is (not ends)
+    assert (ha.KEY_LEFT in answer["left_behind"]) is (not ends)
+    assert hpk.may_hold_key(store.get(removal.job.id)) is (not ends)
+
+
+def test_the_bell_names_the_key_that_an_uninstalled_apps_machine_may_keep(removal) -> None:
+    notes: list[tuple] = []
+    removal.state.notify = lambda *args, **_kwargs: notes.append(args)
+    ha.ask_to_detach(removal.state.cloud_launch_store, "app1")
+    assert _run(hosts.expire_hosts(removal.state)) == [removal.job.id]
+    ((_kind, title, text),) = notes
+    assert "Kiro API key may still be on" in title and ha.KEY_LEFT in text
+
+
+def test_the_bell_rings_for_an_app_uninstalled_while_its_machine_is_detached(
+    removal, monkeypatch
+) -> None:
+    notes: list[tuple] = []
+    removal.state.notify = lambda *args, **_kwargs: notes.append(args)
+    run = removal.lane.run
+
+    def uninstalled_meanwhile(*args: Any, **kwargs: Any) -> Any:
+        ha.ask_to_detach(removal.state.cloud_launch_store, "app1")
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(removal.lane, "run", uninstalled_meanwhile)
+    _job, answer = _run(ha.detach(removal.state, removal.job))
+    assert answer["key_left"] is True
+    ((_kind, title, text),) = notes
+    assert "Kiro API key may still be on" in title and ha.KEY_LEFT in text
+
+
 def test_first_delivery_rechecks_the_choice_after_recording_the_host(removal, monkeypatch) -> None:
     from kiro_crew.cloud import pod_key_seam
 
@@ -522,6 +576,21 @@ def test_first_delivery_rechecks_the_choice_after_recording_the_host(removal, mo
         return await note(state, job_id, facts)
 
     monkeypatch.setattr(ha, "update_facts", withdraw_before_write)
+    answer = {"key_run": RUN, "key_public": seal.new_receiver()[1]}
+    _run(hpk._send(state, job.id, "p1", removal.lane, answer))
+    assert "key" not in removal.lane.verbs
+
+
+def test_no_key_is_sent_to_a_machine_that_was_asked_to_go(removal, monkeypatch) -> None:
+    from kiro_crew.cloud import pod_key_seam
+
+    state, job = removal.state, removal.job
+    job.attach.update(key_acknowledged=True, key_delivered=False)
+    state.cloud_launch_store.save(job)
+    removal.lane.reachable = True
+    monkeypatch.setattr(pod_key_seam, "has_pod_key_to_send", lambda: True)
+    monkeypatch.setattr(pod_key_seam, "pod_key_to_send", lambda: KEY)
+    ha.ask_to_detach(state.cloud_launch_store, "app1")
     answer = {"key_run": RUN, "key_public": seal.new_receiver()[1]}
     _run(hpk._send(state, job.id, "p1", removal.lane, answer))
     assert "key" not in removal.lane.verbs
@@ -616,7 +685,12 @@ def _app2_holder(removal: Any) -> Any:
             destination="u@other.example.test",
             port=0,
             label="",
-            facts={"user": "u", "hostname": "other.example.test", "resolved_port": 22},
+            facts={
+                "user": "u",
+                "hostname": "other.example.test",
+                "resolved_port": 22,
+                "install": "install-one",
+            },
         )
         return await ha.update_facts(removal.state, other.id, {"key_delivered": True})
 

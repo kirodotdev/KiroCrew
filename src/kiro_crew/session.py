@@ -660,6 +660,7 @@ class SessionManager:
     touch = _claims.touch
     enqueue = _claims.enqueue
     has_queued = _claims.has_queued
+    turn_awaited = _claims.turn_awaited
     dequeue = _claims.dequeue
     cancel_queued = _claims.cancel_queued
     is_cancelled = _claims.is_cancelled
@@ -748,6 +749,7 @@ class SessionManager:
     rotation_replay_owed = _turn_context.rotation_replay_owed
     unlanded_marker_pending = _turn_context.unlanded_marker_pending
     consume_first_turn_history_owed = _turn_context.consume_first_turn_history_owed
+    note_first_turn_history_held = _turn_context.note_first_turn_history_held
     note_session_head = _turn_context.note_session_head
     consume_replay_suppression = _turn_context.consume_replay_suppression
     _consume_persisted_replay_suppression = _turn_context._consume_persisted_replay_suppression

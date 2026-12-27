@@ -5,15 +5,15 @@
     "smoke": 42,
     "nightly": 156,
     "native-only": 11,
-    "needs-secret": 21,
+    "needs-secret": 20,
     "excluded": 23,
-    "total": 253
+    "total": 252
   },
   "priorities": {
     "P0": 10,
     "P1": 37,
     "P2": 151,
-    "P3": 55
+    "P3": 54
   },
   "per_feature": {
     "chat": {
@@ -125,7 +125,7 @@
       "smoke": 3,
       "nightly": 4,
       "native-only": 0,
-      "needs-secret": 1,
+      "needs-secret": 0,
       "excluded": 1
     },
     "task-runner": {
@@ -3481,34 +3481,6 @@
         "apps-updates-subtab-and-badge"
       ],
       "component": "website/src/pages/apps/useAppsData.ts"
-    },
-    {
-      "id": "app-aws-control-drive",
-      "feature": "apps",
-      "title": "AWS Control: view account health and browse the S3 cloud drive",
-      "user_story": "As an operator, I want to see my AWS accounts with health lights and browse my S3-backed cloud drive, so that I can manage files and backups from the dashboard.",
-      "start_url": "/aws-control",
-      "entry_path": "Enable AWS Control > Rail > AWS Control > Files rail section; Accounts & credentials at rail foot",
-      "preconditions": {
-        "seed": "apps-installed",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Needs real AWS credentials/profiles on the gateway host; bucket creation is gated behind a paid-service consent card. No target fixture provides AWS connections."
-      },
-      "runnable": "needs-secret",
-      "estimated_steps": 5,
-      "rationale": "Every meaningful surface (account health, drive listing, share links) requires live AWS credentials and an S3 bucket the user owns; the target has no network and no credentials.",
-      "source": [
-        "src/kiro_crew/apps/builtins/aws_control/app.json",
-        "website/src/apps/aws-control/AwsControlPage.tsx",
-        "website/src/apps/aws-control/DrivePage.tsx",
-        "website/src/apps/aws-control/api.ts"
-      ],
-      "priority": "P3",
-      "merged_from": [
-        "app-aws-control-drive"
-      ],
-      "component": "website/src/apps/aws-control/AwsControlPage.tsx"
     },
     {
       "id": "apps-migration",

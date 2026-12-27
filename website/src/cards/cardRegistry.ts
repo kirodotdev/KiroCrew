@@ -27,8 +27,8 @@ export interface CardKindSpec {
   decline?: () => string
   /** One line beside the primary button: what the press does and how to take it back. */
   pressNote?: (card?: Card) => string
-  /** The kind's own `code_exec` warning, when the generic one misstates when code runs. */
-  riskNote?: () => ReactNode
+  /** The kind's own `code_exec` warning, when the generic one misstates when or where code runs. */
+  riskNote?: (card?: Card) => ReactNode
   /** A page the finished card links to, where the change it made is managed. */
   resultLink?: { to: string; label: () => string }
   Body: ComponentType<KindBodyProps>
@@ -46,6 +46,15 @@ const CHECK_IN_SWITCHES: ReadonlySet<string> = new Set(['daily', 'weekly', 'mont
  * new pod signs in the way the owner set (and keeps the saved key on its machine). */
 function isLastingOwnerAction(kind: string): boolean {
   return kind === 'host.attach' || kind === 'pod_sign_in.set_mode' || kind === 'pod_sign_in.set_key'
+}
+
+/** An attach card's warning names the machine the pod runs on (`user@host`), which is
+ * not the one the owner is reading the card on. */
+function attachRiskNote(card?: Card): string {
+  const name = (card?.params.facts as { name?: unknown } | undefined)?.name
+  return card?.params.kind === 'host.attach' && typeof name === 'string' && name
+    ? i18nT('components.changeCards.risk_code_exec_on', { machine: name })
+    : i18nT('components.changeCards.risk_code_exec')
 }
 
 /**
@@ -183,6 +192,7 @@ export const CARD_REGISTRY: Record<CardKind, CardKindSpec> = {
       ? 'components.changeCards.primary_owner_action_lasting'
       : 'components.changeCards.primary_owner_action'),
     decline: () => i18nT('components.changeCards.decline_owner_action'),
+    riskNote: attachRiskNote,
     // The attach sentence in the owner's language, by its id (`facts.notice_id`).
     Body: OwnerActionNoticeBody,
   },

@@ -149,6 +149,17 @@ _REFUSED_BUNDLES: frozenset[str] = frozenset(
     {"terminal", "iterm", "iterm2", "xterm", "alacritty", "kitty", "wezterm", "warp", "hyper"}
 )
 
+
+def is_terminal(name: str, bundle_id: str = "") -> bool:
+    """Whether the app called *name* is a terminal no session starts.
+
+    *bundle_id*, for an app that runs: macOS gives such an app the name the person's language
+    has for it, while the last part of its id keeps the bundle's own.
+    """
+    own = bundle_id.rpartition(".")[2]
+    return not _REFUSED_BUNDLES.isdisjoint((name.strip().casefold(), own.casefold()))
+
+
 _ERR_WRITABLE_ROOT = (
     "'{name}' is installed in a directory ({path}) this user can write, so it was not "
     "launched: a bundle anyone can drop there is indistinguishable from one the operator "
@@ -486,7 +497,7 @@ def resolve_target(query: str) -> "tuple[str, str]":
     wanted = (query or "").strip().casefold()
     if not wanted:
         raise NoSuchLaunchTarget()
-    if wanted in _REFUSED_BUNDLES:
+    if is_terminal(wanted):
         raise ComputerUseError(_ERR_SHELL_TARGET.format(name=query))
     catalog = installed_apps()
     matched = [app for app in catalog if app.name.casefold() == wanted]
@@ -500,7 +511,7 @@ def resolve_target(query: str) -> "tuple[str, str]":
         near = sorted({app.name for app in catalog if wanted in app.name.casefold()})
         raise NoSuchLaunchTarget(", ".join(near[:MAX_LAUNCH_SUGGESTIONS]))
     app = matched[0]
-    if app.name.casefold() in _REFUSED_BUNDLES:
+    if is_terminal(app.name):
         raise ComputerUseError(_ERR_SHELL_TARGET.format(name=app.name))
     # Nothing on the path to the code that will RUN may be writable by this user, which
     # is what the ABC contract means by "verify what the catalog returned". Three

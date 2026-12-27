@@ -673,7 +673,8 @@ def _audit_fire_time_decision(job_id: str, scope: str, outcome: str, reason: str
 
 
 def _vet_app_owner_enabled(job: CronJob) -> str | None:
-    """Refuse the fire of an app-installed cron unless its app is enabled.
+    """Refuse the fire of an app-installed cron unless its app is enabled and the
+    host's policy lets it run (the governance ``apps`` scope and the admission policy).
 
     An app's jobs are COPIES: the installer writes them into the global cron
     store, where they then live on their own. Disabling the app removes them
@@ -698,6 +699,7 @@ def _vet_app_owner_enabled(job: CronJob) -> str | None:
     """
     # Imported here, not at module scope: kiro_crew.apps imports back through
     # kiro_crew.security into this module's own import graph.
+    from kiro_crew.apps.backend_runtime.restart import boot_refusal
     from kiro_crew.apps.cron_sdk import app_owner_name
     from kiro_crew.apps.manager import _check_path_safety, app_enabled_state
 
@@ -708,11 +710,14 @@ def _vet_app_owner_enabled(job: CronJob) -> str | None:
     # load, so the name is refused rather than joined onto a filesystem path.
     safe = _check_path_safety(app)
     state = app_enabled_state(app) if safe else None
-    if state is True:
+    excluded = boot_refusal(app) if state is True else ""
+    if state is True and not excluded:
         _audit_fire_time_decision(job.id, "app_owner_enabled", "allowed")
         return None
     # Gate-side LOG text goes through the companion-aware pass, not the baseline.
     verdict = "is disabled" if state is False else "is not readable as an enabled app"
+    if excluded:
+        verdict = f"is not let run by the host's policy: {redact_log_via_context(excluded)}"
     logger.warning(
         "Cron %r (%s) skipped: owning app %s %s",
         job.name,
