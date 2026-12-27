@@ -36,6 +36,7 @@ from kiro_crew.cron import (
 from kiro_crew.cron_script import resolve_script_path
 from kiro_crew.cron_service.removed_runs import end_removed_runs
 from kiro_crew.sel import sel
+from kiro_crew.user_json import loads_user_json
 
 logger = logging.getLogger("kiro_crew.apps.bridges")
 
@@ -701,6 +702,25 @@ def _admitted_app_cron_defs(app_name: str) -> tuple[list[dict[str, Any]], Path]:
     return load_app_cron_defs(app_name), app_root
 
 
+def _installed_manifest_cron_defs(app_name: str) -> list[dict[str, Any]] | None:
+    """The cron definitions the app's installed manifest declares, or None when
+    the manifest cannot be read or its ``crons`` is present but not a list of
+    objects (the manifest parser drops what is not, so it would read as fewer
+    crons). The shape check and the names come from one read of ``app.json``."""
+    manifest, root = _registration_source(app_name)
+    if manifest is None:
+        return None
+    try:
+        raw = loads_user_json(read_bytes_with_retry(root / "app.json").decode("utf-8"))
+        crons = raw.get("crons", []) if isinstance(raw, dict) else None
+        if not isinstance(crons, list) or not all(isinstance(c, dict) for c in crons):
+            return None
+        manifest = AppManifest.from_dict(raw)
+    except (OSError, ValueError, TypeError):
+        return None
+    return _cron_defs_from_manifest(app_name, manifest)[0]
+
+
 def _left_out_line(name: str, existing: Any, reason: str) -> str:
     """The line enable and Sync show for a cron entry registration did not apply."""
     what = "was not updated" if existing is not None else "was not scheduled"
@@ -1078,7 +1098,9 @@ async def deregister_app_crons_from_service(app_name: str, cron_service: Any) ->
         return 0
 
 
-async def retire_app_crons_for_reload(app_name: str, cron_service: Any) -> int:
+async def retire_app_crons_for_reload(
+    app_name: str, cron_service: Any, *, dropped_only: bool = False
+) -> int:
     """Remove the app's jobs that a code reload must not carry over, keep the rest.
 
     A reload swaps an enabled app's code in place (a Sync, or an out-of-process
@@ -1099,17 +1121,33 @@ async def retire_app_crons_for_reload(app_name: str, cron_service: Any) -> int:
     changed, so it is recreated as well. A runtime job carries no stamp, so one
     sharing a declared job's name is removed rather than kept.
 
+    ``dropped_only`` is for an app update, which re-runs no ``on_startup`` and
+    recreates no job: it removes only the stamped manifest jobs the installed
+    manifest does not declare, and keeps every declared job and every job the
+    app made at runtime. It reads the declared names from the manifest itself,
+    never from ``app-crons.json``, whose read failure means "no crons", and
+    removes nothing when the manifest cannot be read or its ``crons`` is not a
+    list of objects.
+
     Same failure contract as :func:`deregister_app_crons_reporting_failures`:
     ``CronStoreBusy`` and ``CronStoreUnreadable`` propagate. Returns the number
     of jobs removed.
     """
     if cron_service is None:
         return 0
-    defs, _ = await asyncio.to_thread(_admitted_app_cron_defs, app_name)
+    if dropped_only:
+        manifest_defs = await asyncio.to_thread(_installed_manifest_cron_defs, app_name)
+        if manifest_defs is None:
+            return 0
+        defs = manifest_defs
+    else:
+        defs, _ = await asyncio.to_thread(_admitted_app_cron_defs, app_name)
     declared = {str(d.get("name")): d for d in defs if d.get("name")}
 
     def keep(job: Any) -> bool:
         cron_def = declared.get(job.name)
+        if dropped_only:
+            return cron_def is not None or not job.app_manifest_digest
         if cron_def is None:
             return False
         changed = _changed_manifest_keys(job, _stamp_digests(cron_def))

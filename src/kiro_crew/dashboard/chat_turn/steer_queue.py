@@ -38,9 +38,14 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     SUBAGENT_HEALTH_META,
     SUBAGENT_HEALTH_PROMPT_KIND,
     TEXT_INJECTED_META_KEY,
+    WEBHOOK_MESSAGE_KIND,
     WIRE_AUTOMATION_META_KEY,
 )
-from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY, another_persons
+from kiro_crew.dashboard.deny_override import (
+    OUTSIDE_TEXT_META_KEY,
+    another_persons,
+    is_teammate_session,
+)
 from kiro_crew.dashboard.session_deliver import WAKE_GENERATION
 from kiro_crew.dashboard.slot_queue_repository import (
     LIVE_SENDER_KEY,
@@ -51,6 +56,7 @@ from kiro_crew.dashboard.slot_queue_repository import (
     stamp_live_sender,
 )
 from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
+from kiro_crew.shared_crew.turn_sender import merge as merge_senders
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
@@ -149,6 +155,7 @@ def _steer_records(slot: "_ChatSlot") -> dict[str, dict]:
         "user": slot._steer_user_origin,
         "channel": slot._steer_channel_origin,
         "owner": slot._steer_owner_origin,
+        "teammate": slot._steer_teammate_origin,
         "wire": turn_state(slot).steers,
         "entry": turn_state(slot).steer_entries,
     }
@@ -540,13 +547,18 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
         # requeued steer's turn may read a peer crew's sessions only if the
         # owner sent it. Absent means not the owner.
         _owner = bool(getattr(slot, "_steer_owner_origin", {}).pop(steer_msg, False))
+        # A teammate's mark too, as who sent it: the requeued turn holds the owner's
+        # turn rights in a session while they are admitted. Absent means not a teammate.
+        _teammate = merge_senders(getattr(slot, "_steer_teammate_origin", {}).pop(steer_msg, ()))
         if _channel:
             # A channel steer that re-enters the queue runs as its own turn, so it
             # takes the mark the hand-off's queued entry carries: the text is the
             # sender's words, never a dashboard command to run on drain.
             _meta[COMMANDS_OFF_META_KEY] = True
-        if another_persons(_origin, _owner, _channel) or (
-            not _owner and getattr(slot, "_turn_foreign_steered", False) is True
+        # A teammate's words in a session are the owner's (``is_teammate_session``).
+        _rights = _owner or (bool(_teammate) and is_teammate_session(slot))
+        if another_persons(_origin, _owner, _channel, _rights) or (
+            not _rights and getattr(slot, "_turn_foreign_steered", False) is True
         ):
             # Another person's words take no chat mode as their own turn either: a dashboard
             # user's, or, in a turn such words reached, any text that is not the owner's.
@@ -583,6 +595,7 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
             directive_user_origin=_requeue_user_origin,
             directive_channel_origin=_channel,
             directive_owner_origin=_owner and _requeue_user_origin,
+            directive_teammate_origin=_teammate if _requeue_user_origin else (),
             **_channels,
         )
         stamp_live_sender(slot, qid, _live_sender)
@@ -724,6 +737,8 @@ _QUEUE_KIND_ACTORS: dict[str, str] = {
     SUBAGENT_COMPLETION_KIND: "subagent",
     MCP_APP_MESSAGE_KIND: "app",
     RESOURCE_WAKE_KIND: "resource",
+    # Work an outside program started, as a resource wake is.
+    WEBHOOK_MESSAGE_KIND: "resource",
     # A re-routed automation or person-only refusal is the runtime talking, so
     # the turn it rides is attributed to the autonudge actor, never the person.
     AUTOMATION_NOTICE_KIND: "autonudge",
@@ -965,13 +980,8 @@ def _drop_stale_resource_wakes(state: DashboardState, slot: _ChatSlot) -> None:
     """
     if not slot._queue:
         return
-    import sys
+    from kiro_crew.dashboard.resource_wake_held import subscription_held
 
-    module = sys.modules.get("kiro_crew.mcp_gateway.resource_subscriptions")
-    try:
-        service = module.active_service() if module is not None else None
-    except Exception:
-        service = None
     session_key = effective_session_key(slot)
     doomed: list[dict] = []
     for entry in slot._queue:
@@ -979,17 +989,8 @@ def _drop_stale_resource_wakes(state: DashboardState, slot: _ChatSlot) -> None:
             continue
         meta = entry.get("meta")
         subscription_id = meta.get("resourceSubscription") if isinstance(meta, dict) else None
-        current = None
-        if service is not None and isinstance(subscription_id, str) and subscription_id:
-            try:
-                current = service.find_subscription(session_key, subscription_id)
-                if current is not None:
-                    record, uri = current
-                    if service.paused(session_key, record.server, uri):
-                        current = None
-            except Exception:
-                current = None
-        if current is None:
+        # Only a subscription known to be held keeps its wake here.
+        if subscription_held(session_key, subscription_id, need_loaded=False) is not True:
             doomed.append(entry)
     for entry in doomed:
         slot.queue_remove_by_id(entry["id"])

@@ -269,6 +269,23 @@ def _annotate_quarantine(rows: list[dict[str, Any]], servers: list[McpServerInfo
         if state and state.get("launch") == launches.get(name):
             row["probeFailures"] = state["fails"]
             row["probeFailing"] = state["failing"]
+            # Only a probe round records its verdicts. A chat's sign-in check and an app's
+            # probe answer into the probe cache alone, so that is read first. Its
+            # `needs_auth` or `error` is the latest verdict and needs no time check: each
+            # probe replaces the one before, and `probed_at_wall` is then the last good
+            # tool list's. A `declared` ok is no answer.
+            probed = probe_metadata(name)
+            if probed and probed.identity != launches[name]:
+                probed = None
+            if probed and probed.status in ("needs_auth", "error"):
+                row["answeredSinceFailure"] = probed.status == "needs_auth"
+            else:
+                row["answeredSinceFailure"] = state["answered"] or bool(
+                    probed
+                    and probed.status == "ok"
+                    and probed.probe_mode == "handshake"
+                    and probed.probed_at_wall > state["lastFailedAt"]
+                )
             if state["lastError"]:
                 # The store keeps the probe's text as written; the list's own `error`
                 # goes through `redact` before it leaves, so this copy does too.
@@ -320,11 +337,24 @@ def _record_probe_verdicts(rows: list[dict[str, Any]], servers: list[McpServerIn
 
     *servers* are the probed objects the rows were built from; their launch is
     what lets a changed command leave the quarantine (``mcp_quarantine``).
+
+    A round is recorded once its slowest server is done, so a check outside it can
+    have reached a server after the round's own probe of it failed. Such a cached
+    handshake is newer than the server's ``probed_at`` and marks its failure answered.
     """
     from kiro_crew.mcp_discovery import _probe_identity
 
     launches = {s.name: _probe_identity(s) for s in servers}
-    mcp_quarantine.record_verdicts(_quarantine_verdicts(rows), launches)
+    answered = {
+        s.name
+        for s in servers
+        if (probed := probe_metadata(s.name))
+        and probed.identity == launches[s.name]
+        and probed.status == "ok"
+        and probed.probe_mode == "handshake"
+        and probed.probed_at_wall > s.probed_at
+    }
+    mcp_quarantine.record_verdicts(_quarantine_verdicts(rows), launches, answered)
 
 
 def _kirocrew_mcp_servers() -> dict[str, Any]:
@@ -1264,6 +1294,7 @@ async def api_mcp_quarantine_clear(request: web.Request) -> web.Response:
                 for key in (
                     "probeFailing",
                     "probeFailures",
+                    "answeredSinceFailure",
                     "lastError",
                     "lastErrorHint",
                     "lastFailedAt",

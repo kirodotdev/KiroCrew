@@ -198,6 +198,31 @@ def _direct_block() -> str:
     )
 
 
+_WRITE_LIMIT_LINE = (
+    "- File writes: on Windows, Kiro Crew prepares the session's project folder, its session "
+    "scratch folder, this harness's state folders and its temp folder for writes. The user's "
+    "approval cannot make a protected folder, such as the user's home folder, writable: the "
+    "write fails with `Access is denied`. Do not try it another way: write the file in "
+    "the project folder, then tell the user about this limit and that they can move the file "
+    "themselves or pick another project folder for the chat.\n"
+)
+
+
+def windows_write_limit(backend: str | None) -> bool:
+    """Whether *backend*'s sessions on this host run behind the Windows harness mask.
+
+    A harness on the mask's table starts on native Windows behind the mask or not at
+    all (``tool_gate.sandbox_floor_refusal``), so for a session that runs, the table
+    answers without the blocking host probe.
+    """
+    # Function-local by the context_assembly owners' contract (memory-skills-hooks spec,
+    # Context Builder): at module scope an owner imports only its sibling owners.
+    from kiro_crew import platform_compat
+    from kiro_crew.agent_sdk.tool_gate import WINDOWS_MASK_STATE_FOLDERS
+
+    return platform_compat.IS_WINDOWS and backend in WINDOWS_MASK_STATE_FOLDERS
+
+
 def tool_names_block(
     provider_type: str | None,
     agent: str | None = None,
@@ -206,6 +231,9 @@ def tool_names_block(
     spawns_forbidden: bool = False,
 ) -> str:
     """The tool-calling guidance for the selected provider, otherwise ``\"\"``.
+
+    A harness behind the Windows harness mask also reads which folders are prepared
+    for its writes.
 
     On KAS it also follows *agent* (``None`` is the default agent), because KAS
     keeps an MCP tool direct per agent and the block names ``memory_recall``. A
@@ -243,7 +271,10 @@ def tool_names_block(
     }
     backend = backend_of_provider_label(provider_type)
     build = builders.get(backend) if backend is not None else None
-    return build() if build is not None else ""
+    block = build() if build is not None else ""
+    if block and windows_write_limit(backend):
+        block = block.removesuffix(_CLOSING) + _WRITE_LIMIT_LINE + _CLOSING
+    return block
 
 
 #: The loader IDs the KAS block spells out, as ``<server>::<tool>``. A small model that

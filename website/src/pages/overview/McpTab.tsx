@@ -494,6 +494,20 @@ function mcpStatusVariant(status: string, auth: McpAuthState): 'ok' | 'err' | 'w
 }
 
 /**
+ * The status the badge, the chip and the Status sort show for a row.
+ *
+ * Every pass skips a quarantined server and returns it `outdated` (`unknown`
+ * right after a gateway start) with no error, so its latest verdict is the
+ * failure on record, not that status. A server that answered since
+ * (`answeredSinceFailure`), as with a sign-in request, keeps its status.
+ */
+function shownStatus(s: McpServer): string {
+  const skipped = s.status === 'outdated' || s.status === 'unknown'
+  const failed = s.probeFailing && !!s.lastError && !s.error && !s.answeredSinceFailure
+  return skipped && failed ? 'error' : s.status
+}
+
+/**
  * Hover text explaining an unverifiable status, or `undefined` for every status
  * whose label already says everything.
  *
@@ -898,7 +912,7 @@ function McpTabBody({ onManagedProviderClick, linkedServer }: McpTabProps & { li
   const { highlighted, rowRef: highlightedRow } = useMcpRowHighlight(servers, serversLoaded && !serversFetching, filtered, setMcpFilter)
   const mcpComparators = useMemo(() => ({
     name: (a: McpServer, b: McpServer) => compareText(a.name, b.name),
-    status: (a: McpServer, b: McpServer) => compareText(a.status || '', b.status || ''),
+    status: (a: McpServer, b: McpServer) => compareText(shownStatus(a) || '', shownStatus(b) || ''),
     tools: (a: McpServer, b: McpServer) => (a.tools?.length || 0) - (b.tools?.length || 0),
   }), [])
   const { sorted: sortedServers, sort: mcpSort, toggle: toggleMcpSort } = useSortableTable(filtered, 'mcp-overview', mcpComparators, { key: 'name', dir: 'asc' })
@@ -999,7 +1013,7 @@ function McpTabBody({ onManagedProviderClick, linkedServer }: McpTabProps & { li
             ask for an action this panel does not offer. One disabled by an INVALID
             value is the exception: that is a config error to repair, so it wears the
             error tone rather than the off-switch grey (see disabledByInvalidValue). */}
-        {filtered.map(s => <Badge key={s.name} variant={disabledInConfigVariant(s) ?? mcpStatusVariant(s.status, mcpAuthState(s))}><Plug className="lucide-inline" /> {s.name}</Badge>)}
+        {filtered.map(s => <Badge key={s.name} variant={disabledInConfigVariant(s) ?? mcpStatusVariant(shownStatus(s), mcpAuthState(s))}><Plug className="lucide-inline" /> {s.name}</Badge>)}
       </div>
       {isLoading ? <ContentSkeleton rows={6} /> : (
         /* The scroller's width, for an open tool list to size itself to
@@ -1274,7 +1288,7 @@ function McpTabBody({ onManagedProviderClick, linkedServer }: McpTabProps & { li
                            config offers no action here. A row off because of an INVALID
                            value is the exception -- a config error to repair, so it wears
                            the error tone rather than the off-switch grey. */
-                        variant={disabledInConfigVariant(s) ?? mcpStatusVariant(s.status, mcpAuthState(s))}
+                        variant={disabledInConfigVariant(s) ?? mcpStatusVariant(shownStatus(s), mcpAuthState(s))}
                       >
                         {/* The label tells the two off states apart in words: a
                             deliberate disable reads "Disabled", a non-boolean value
@@ -1290,7 +1304,7 @@ function McpTabBody({ onManagedProviderClick, linkedServer }: McpTabProps & { li
                             ? i18nT('pages.overview.mcpTab.not_probed')
                             : signInUnsupported && mcpAuthState(s) !== 'unknown'
                               ? i18nT('pages.overview.mcpTab.sign_in_unavailable')
-                              : mcpStatusLabel(s.status, mcpAuthState(s))}
+                              : mcpStatusLabel(shownStatus(s), mcpAuthState(s))}
                       </Badge>
                       {(() => {
                         // The signed-in tip names Kiro CLI's sign-in, which a Crew-held row does not use.

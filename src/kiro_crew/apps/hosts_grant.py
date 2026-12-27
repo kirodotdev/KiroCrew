@@ -48,8 +48,16 @@ def card_hosts_consent(card_permissions: Any, sent: object) -> list[str]:
 
 def row_hosts_consent(row: Any, sent: object) -> list[str]:
     """:func:`card_hosts_consent` for registry *row*, whose ``manifest.permissions`` its
-    trust card renders."""
+    trust card renders. Blocking.
+
+    An external index row carries no manifest: its card showed the ``app.json`` the
+    listing fetched and cached for it, so that is what is read here.
+    """
     manifest = row.get("manifest") if isinstance(row, Mapping) else None
+    if manifest is None and isinstance(row, Mapping) and not row.get("_catalog"):
+        from kiro_crew.apps.registry_pipeline.catalog import _stale_manifest_row  # noqa: PLC0415
+
+        manifest = _stale_manifest_row(dict(row)).get("manifest")
     permissions = manifest.get("permissions") if isinstance(manifest, Mapping) else None
     return card_hosts_consent(permissions, sent)
 

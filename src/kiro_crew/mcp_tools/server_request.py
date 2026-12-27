@@ -30,6 +30,19 @@ REQUEST_SERVER_PATH = "/api/cards/agent/request-server"
 REQUEST_HOOK_PATH = "/api/cards/agent/request-hook"
 
 
+def _lost_reply(result: dict[str, Any]) -> str:
+    """A reply lost after the request may have reached the gateway: the card can be shown.
+
+    A plain error, or "No card was shown", would make the agent ask again and give
+    the user a second card for the same ask.
+    """
+    return (
+        f"Error: {result.get('error')}. The outcome is unknown: the card may be in this "
+        "chat. Look at this chat for the card before you ask again; if it is there, do "
+        "not propose it again."
+    )
+
+
 def request_server(name: str, args: dict[str, Any]) -> str:
     session, refusal = mcp_core.require_strict_session_key(
         "Error: request_server needs an identified session"
@@ -50,6 +63,8 @@ def request_server(name: str, args: dict[str, Any]) -> str:
     result = mcp_core._post(REQUEST_SERVER_PATH, body, session_key=session)
     if not isinstance(result, dict):
         return "Error: unexpected gateway answer"
+    if result.get("transport_error"):
+        return _lost_reply(result)
     if result.get("error"):
         code = result.get("code")
         return f"Error: {result['error']}" + (f" ({code})" if code else "")
@@ -72,6 +87,8 @@ def propose_hook(name: str, args: dict[str, Any]) -> str:
     result = mcp_core._post(REQUEST_HOOK_PATH, body, session_key=session)
     if not isinstance(result, dict):
         return "Error: unexpected gateway answer"
+    if result.get("transport_error"):
+        return _lost_reply(result)
     if result.get("error"):
         code = result.get("code")
         return f"Error: {result['error']}" + (f" ({code})" if code else "") + "\nNo card was shown."

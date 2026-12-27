@@ -34,6 +34,7 @@ from kiro_crew.config import live
 from kiro_crew.llm_helpers import (
     ToolApprovalPolicy,
     acp_error_is_transient,
+    background_session_model,
     stream_and_collect,
 )
 from kiro_crew.member_memory_auth import private_memory_store_for_session
@@ -984,7 +985,10 @@ class WorkflowService:
             try:
                 await memory_scope.prepare(self._context_builder, key)
                 provider, author_is_new, _resumed = await self._sessions.get_or_create(
-                    key, agent="kirocrew-lite", start_priority=start_priority
+                    key,
+                    agent="kirocrew-lite",
+                    model=await asyncio.to_thread(background_session_model),
+                    start_priority=start_priority,
                 )
             except Exception as exc:
                 try:

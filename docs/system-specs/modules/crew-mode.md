@@ -1100,7 +1100,17 @@ abilities or a slow or unreachable drive (`load_error_timed_out`); any other
 `capabilities_unavailable` points at the gateway log (`load_error_details`);
 any other refusal reads as the sentence Add abilities shows for the same code
 (`workerKitErrors.ts`), so a Bot file that no longer parses (`invalid_spec`)
-says to fix or restore that file. The
+says to fix or restore that file. When one field has the wrong type, the refusal's
+`detail` names it (`mcpServers.tickets.autoApprove`, `tools`), and the sentence
+says to fix that field (`error_invalid_spec_field`). A bad field in a follower's parent template is another file, so it stays a plain `invalid_spec` with no field named (`agent_capabilities._parent_rows`). For a Bot the refusal's `file`
+also says where its file is, as `~/` and the path under the home folder (the file
+name alone outside it), and the sentence names it (`error_invalid_spec_field_file`;
+`agent_capabilities_fields.shown_file`). The rows never read such a
+field into another shape: an `autoApprove` that is text, an object, a number,
+`true` or `null` is refused, not split into letters or keys, so a save of another
+server cannot turn it into approvals (`agent_capabilities_fields`). Add abilities (`mate_worker_kit`) runs the same check on the file as written before it cleans or merges anything, and on the file it would write, so its preview and its save refuse such a field with the same `409 invalid_spec` and leave the file as it was. A field of the wrong type in the added agent's server is refused as `409 template_unreadable`, naming the field and no Bot file. Its view still reads such a file. A top-level
+`skills` that is not a list is not a row, and a save copies it through as written.
+The
 notice carries **Try again**, which reads the capabilities again, and **Ask the
 agent**, which runs through the editor's leave guard (`leaveGate`): over unsaved
 panes it raises the editor's discard confirm and hands off only once the user
@@ -1360,7 +1370,7 @@ preserves the exact original bytes. Complete sensitive
 `NAME=VALUE` argument assignments are recognized on both sides of `--`; that
 terminator stops option inference, not assignment scanning. Retention preserves
 the entire original argument, including additional equals signs in its value. The
-`agent_capabilities.py` response boundary is registered in the security posture
+`agent_capabilities_masking.py` response boundary is registered in the security posture
 redaction inventory, so the omission gate checks it with the other outputs. A
 Bot that owns its file takes the in-place path (`mate_capabilities`), and its
 GET, preview and PUT responses pass the same `safe_view`; its MCP `set` applies the
@@ -1382,6 +1392,13 @@ carry constant `editable` or redundant `locked_reason` fields: managed transport
 fields stay read-only while Source and Enabled remain available. Runtime status
 is one of pending, unverified, applied or failed; the separate Saved configuration
 badge describes persisted configuration, not provider application.
+
+Both saves of a Bot's file (the page's PUT and Add abilities, previews included)
+write back only what the request changes (`agent_capabilities_write_back`). Every
+other key keeps its value and its place, and a list keeps its entries. Adding to a
+field that is not a list (`null`, text, an object) answers `409 invalid_spec`
+naming it, and leaves the file as it is. A key written twice reads as its last
+value, so only that one is kept.
 
 Owned Parents retain the existing dynamic command, hooks and data-home refresh.
 That pass cannot add omitted servers or tools and preserves local prompt/model
@@ -2049,7 +2066,23 @@ the same hold (`goal_setup`), `mate_welcome.dispatch_hidden_turn` starts nothing
 app's wake answers `QUEUED`, and Resume of a Bot root schedules its flush. What
 asks `wake_held` waits while that Resume runs too (`crew_pause.resume_running`), so the stopped turn is
 continued before them, and the flush is scheduled when the route ends, also when it was
-cancelled or failed. Its
+cancelled or failed. A Heartbeat or goal check-in that fires during that Resume waits for
+it and for the turn it continues, then runs (`goal_reminder.fire`); a Heartbeat's page
+refresh scripts, which need no model turn, run at once and only once. The wait is a
+sleep in the check-in's own run: it holds no lock and no other schedule. Each look reads
+the switch, the Bot and the pause again, so a check-in turned off, a Bot deleted or
+paused again and a stopping gateway end it with that skip. After 25 minutes it records
+`skipped: the Bot is busy`, since a schedule's run may take 30. Once its prompt is
+ready, a check-in that waited passes the fire-time governance gate again
+(`cron_fire._check_in_stops`), so a `capabilities.cron` ceiling tightened meanwhile
+denies it as it does one that fires. Every check-in then reads the switch, the Bot and the
+pause again, as the last read before its turn: the gate may queue, and a check-in turned
+off meanwhile must not run. A ceiling tightened during that last read applies from the
+next check-in. A Resume that runs once the chat is loaded, or, with
+nothing awaited after it, right before the turn, makes the check-in start over, before a
+busy or paused Bot would make it skip.
+The stale-wake job leaves the Bot for its next
+tick, also when the Resume began during that job's own reads. While the Bot is paused, its
 Heartbeat and goal check-ins record `skipped: the Bot is paused`
 (`goal_reminder.fire`), and a schedule that runs as this Bot alone skips too,
 leaving its last outcome and failure count as they were (`learn-cron-dashboard`);
@@ -2064,8 +2097,13 @@ Bot's thread saves the drop of the Bot's own stopped turn from what Resume conti
 conversation; its stopped workers are still continued. A drop that cannot be saved
 refuses the Fresh start with nothing cleared (`pause_file_unsaved`), and a clear that
 stays queued puts the turn back (`crew_pause.rehold`). A restart keeps the
-record, the queued messages and the owed turns, and drops the worker reports, app
-wakes and notes that waited in memory, as after a Stop.
+record, the queued messages, the owed turns and the waiting worker reports the
+`worker-reports` member record holds, which Resume delivers. A report kept over a
+restart also waits while the thread shows a turn that the stop cut
+(`is_turn_interrupted`): the restart's resume, or the person, continues that turn
+first, and its end delivers the report. A new report or wake starts a turn there as
+it does without a kept one, and brings the kept one along. The restart drops the app
+wakes and notes that waited in memory, and a report the record had no room for.
 
 **Several Bots at once** (decision 2026-12-03). The Bots page count line carries one
 quiet menu trigger at its right end, the Pause icon and the text "Pause or resume
@@ -3721,7 +3759,7 @@ view: a stage opened for another of its sessions closes the older one.
   milestone; the count at the header's right), and
   **Reports** (with none yet, "No reports yet. Turn on Weekly report or Monthly
   review in Schedules.", **Schedules** a link that switches the card to that
-  tab).
+  tab; while either of those two is on, only "No report yet").
   The **Heartbeat** and the goal **check-ins** are NOT on this tab: they are
   the Schedules tab's Proactive section (see the Schedules tab above, decided
   2026-12-02), because each wakes the Bot on its own, which is what Schedules
@@ -4272,9 +4310,9 @@ view: a stage opened for another of its sessions closes the older one.
   be built (no transcript, or a binding that resolves to no Bot) skips,
   logging `skipped: the mate's thread could not be loaded`. A check-in
   that fires with a turn running in the thread (or a send's admission
-  reservation) does nothing that time;
-  the weekly and monthly ones check again after reading the work ledger, so a
-  turn that started meanwhile never carries the review mark. With no turn
+  reservation) does nothing that time, unless a Resume of the Bot runs (see "Pause");
+  every check-in checks again right before its turn, so a
+  turn that started during its reads never carries the review mark. With no turn
   running, a queued message that will send on its own (a drain held for child
   work or memory preparation) makes the check-in skip with
   `skipped: the Bot's queued messages wait to run`. A card restored after a
@@ -4369,7 +4407,8 @@ view: a stage opened for another of its sessions closes the older one.
   fire under another. `ledger_wake.worker_looping` still counts the held loop,
   because the work ledger's stale check, the crew row and session activity read
   that answer. The stale-fields wake (`dashboard/stale_wake.py`) reads the same
-  `_monitor_loop_drives`, so it skips and runs by the same rule. While a
+  `_monitor_loop_drives`, so it skips and runs by the same rule. Both ask it with
+  nothing awaited before the turn starts. While a
   `crewmate.key_results` card the Bot proposed is pending or applying in the
   thread (`goal_reminder.milestones_card_waiting`;
   an unreadable card store counts as no card), the prompt drops new milestones
@@ -4488,7 +4527,8 @@ change start with no goal and every check-in off.
 
 The record is held to `member_goals._RECORD_MAX_BYTES` (64 KiB) at write time,
 measured on the exact UTF-8 payload written, which is also the read cap: the
-oldest readings are dropped until it fits, and a write that still does not fit
+oldest readings are dropped until it fits, a key result's last one, which dates its
+current value, only when no key result has two. A write that still does not fit
 is refused `record_too_large`, so a record is never too large to read. `goal_read`
 answers the record's view unindented, as the record is stored, so the same cap keeps
 that answer under the 100,000-character tool-result cut (`MAX_RESPONSE_LEN`), with
@@ -5101,7 +5141,7 @@ A member-mode slot's transcript is the Bot's whole working record: the
 `[Subagent completion event]` envelopes, every tool call, and the say-nothing
 reply a quiet Heartbeat, `[Worker report]` or work-ledger patrol turn ends on: a
 patrol wake with no news for the user says nothing, and a finished task is
-reported in full (the Bot's own patrol rule in `conductor.patrol`). The Members page's chat pane shows **only what
+reported with its evidence (the Bot's own patrol rule in `conductor.patrol`). The Members page's chat pane shows **only what
 the Bot says to the user** and the user's own messages. Everything else stays in the slot's history and is filtered at render time by `filterCrewmateChat`
 (`website/src/components/chat/crewmateBubbles.ts`), which `ChatPane` applies
 when its host passes `crewmate`. Ordinary chats never pass it and are drawn
@@ -5737,7 +5777,8 @@ parts:
   workspace with no crew alias, as a hand-off opens it. An app's turn for one of its own Bots
   (`ctx.members.run`, [app-kit-platform](app-kit-platform.md) §54) runs on the
   worker the same way (`cron_worker_execution`, the app named on the record, in the
-  Bot's workspace folder), on a
+  Bot's workspace folder), starting on the model and effort a hand-off to that worker
+  takes (`worker_session_defaults`; a model the harness refuses runs on the default), on a
   session of the app's own keyed under the Bot's thread
   (`members.member_app_turn_session_key`,
   `dashboard:member-<id>.memory-<store>.app-<app>`). That key is not the thread:
@@ -6254,7 +6295,9 @@ things here and leaves every other git step to the worker's prompt
    by hand is deregistered and made again. A name segment the cleaning changed (or
    one over 40 characters) keeps a digest of the whole and is a legal git ref
    component. The prefix is `agent.member_branch_prefix`, `crew/` unless set
-   (`crewmate_worktree.coerce_branch_prefix`, at config load): one trailing
+   (`crewmate_branch.coerce_branch_prefix`, at config load; a small leaf that
+   `crewmate_worktree` re-exports, so config load does not import the worktree
+   module): one trailing
    `/` is optional, and every `/`-separated part must be one the cleaning keeps
    as it is, else the default is used with a warning, so the branch is always a
    legal name and the slug and repository stay its last two parts. It is read
@@ -6814,8 +6857,89 @@ stands in for it; with the crew log off or its tree not yet loaded the
 fallback answers no, and that worker's report is not delivered.
 Transcript metadata alone wakes nothing. A busy thread keeps one
 pending report per worker (`_mate_wakes`, counting turns) and its flush waits on
-the thread's own turn task, so a report is delivered once, never twice; pending
-reports live in memory. The same flush delivers the refs an installed app sent
+the thread's own turn task, so a report is delivered once, never twice. The
+pending reports are also kept on disk (`dashboard/mate_pending_reports.py`, the
+`worker-reports` member record). One writer task per dashboard state owns every
+read and replacement of `pending.json`; callers only change `_mate_wakes`, bump
+the shared generation and wake that writer. The writer's first step reads the
+existing record, merges it into memory with the newer in-memory report winning
+while stored turn counts are added, and schedules every pending thread. The full
+dashboard starts it after slot restoration, and the API-only/Slack-only server
+starts it after binding. A later start call schedules every still-pending key,
+so a report loaded before its slot existed is flushed once boot publishes that
+slot.
+
+The writer snapshots the durable-tagged entries in the pending map, strips the
+private tag and writes that snapshot off the event loop. The tag is decided when
+a report is recorded: the report is durable only when the durable pending
+entries, every durable batch currently in delivery and the new report fit
+together. A loaded entry is durable. A new report that does not fit stays in
+memory and logs one warning. A larger replacement that does not fit carries its
+last durable form as its disk representation; that form leaves the file only
+when the pending entry is popped for delivery or a later replacement fits.
+Generation waiters learn whether the snapshot containing their change landed;
+cancelling a waiter never cancels the writer. A failed write wakes waiters with
+failure and arms one retry after `PENDING_WRITE_RETRY_SECS`. A shutdown drain
+that sees that cached failure requests one immediate attempt and waits for it
+under the drain's existing overall deadline. A record that cannot be read is
+never replaced.
+Invalid content is moved aside as `pending.json.damaged-<UTC time>` and reads as
+none. Every successful replacement syncs the record's directory and its parent.
+A blocked or timed-out replacement leaves the previous atomic record intact.
+Graceful shutdown, the in-place exec restart and the Slack `/kirocrew restart`
+exit each drain under one bounded deadline after turns stop. The drain synchronously closes delivery removals as
+its first operation, then keeps following new generations until no report is in
+delivery and the generation stays unchanged. Removals stay closed for the rest
+of that process, while ordinary saves and the repair write for a declined batch
+remain available.
+
+Delivery asks the writer to move a thread's reports into the in-delivery view,
+bump the generation and wake the removal write, then waits for that removal to
+land before it dispatches. The move and the drain's close are synchronous on the
+event loop: whichever runs first is complete before the other observes state.
+A move after drain starts is refused without changing the pending map.
+Pending-report checks,
+slot rehydration, scheduling and the startup merge consult that view, so a report
+cannot disappear while its removal write runs. Startup does not remove a report
+until the saved record has merged; that merge schedules every key. Delivery then
+re-checks the thread, slot, holds, waiting card or notice and higher-priority
+turns. There is no await between those final checks and
+`dispatch_hidden_turn`. If the write failed, dispatch was declined, the flush
+was cancelled, or the slot changed, the batch leaves delivery and is merged
+back in one synchronous step (`return_from_delivery`) without overwriting a
+newer report, and the writer is woken. The fit check of a merged entry runs
+after the batch has left delivery and after every returned report is back in
+pending, so it counts each returned report once. A
+newer report keeps its own admitted disk form (the declined report's form only
+when the newer one was never on disk) until the merged entry, with the added
+turns, passes the same fit check; that check runs for every merged entry. The
+batch's reserved room means an unchanged durable batch always fits when put
+back. The next ordinary thread event schedules another flush, and the first
+successful write after a failure schedules every pending thread. The durable
+removal is the at-most-once boundary: between it and dispatch may lose that
+batch, but a restart can never give it twice. A cron result schedules its flush
+before waiting for its own generation's write attempt and returns reported even
+when that attempt failed, leaving the report held for the writer retry.
+
+The file holds at most 8 MiB. A report admitted as durable is never evicted to
+make room for another report. A report that does not fit stays in memory, so a
+restart before it is delivered can lose it, as it did before persistence.
+Deleting a Bot does not remove its kept reports. They are keyed by the thread key,
+which carries the private memory store every create allocates afresh, so a Bot
+re-made under a deleted Bot's slug has another thread and is never given them; they
+stay in the file under its size cap. A re-create that adopts the deleted Bot's kept
+store (`adopt_memory_store`) takes its thread, and so its kept reports, with it.
+A flush whose thread's reports were dropped while it read the thread's page starts
+no wake.
+At start the writer merges the kept reports back before its first write. For the same worker, the newer in-memory reply, cut flag and unusable-server
+metadata stay, while its turn count includes the stored turns. Each thread's
+delivery is scheduled: a busy thread waits for its turn, a paused Bot for Resume,
+and a person's Stop, which is held in memory, does not outlast the
+restart. A kept report whose thread had no slot at read-back is scheduled when
+`rehydrate_slot_from_history_async` publishes that slot, whether the user opens
+it, a check-in loads it, or the deferred-slot retry builds it. A restored parked
+send that is still held does not hold the reports back, so they can be delivered
+before it. A missing or closed slot leaves the report pending. The same flush delivers the refs an installed app sent
 the Bot (`app_wakes`, written by `dashboard/app_bot_wake.py`, see
 [app-kit-platform](app-kit-platform.md) §32c) as one turn with crew-log actor
 `app`, after an owed upgrade notice and after the reports. The refs of the machine
@@ -7192,7 +7316,7 @@ records those entries under the Crew-only `_crewShellUnjudgedDenies` key
 the session handle stamps them on its own agent's requests
 (`AcpEvent.spec_unjudged_denies`), and the gate's `spec-unjudged-denies` row,
 placed with the deny rows, refuses every shell call of that agent that is not
-read-only (`gate_tiers._command_is_read_only`). A grouped alternation such as
+read-only (`gate_spec_tiers._command_is_read_only`). A grouped alternation such as
 `(a|b) .*` or a repeated group `(a|b)+` reads alike in Rust and in Crew's reader,
 so the gate judges it per command and against the whole line (`spec-denies`);
 because that judge reads only pieces that end at a word and the line whole, the row
@@ -7270,8 +7394,10 @@ way; when the refresh does not publish that server's stub, it answers
 `gateway_restart_required: true`.
 Other refusals: `not_a_mate_file`,
 `template_unreadable`, `template_required`, `revision_required`,
-`invalid_spec`, and `503 capabilities_unavailable` for a GET whose read did
-not finish in time. Each code reads as a localized sentence
+`invalid_spec`, `413 spec_too_large` when the file would grow past what the
+agent file reader opens (`hooks.MAX_FILE_BYTES`, counted on the bytes the save writes, where a newline is two bytes on Windows; `detail` names the largest
+field, a server by name, `file` says where the Bot's file is, and nothing is written), and `503 capabilities_unavailable`
+for a GET whose read did not finish in time. Each code reads as a localized sentence
 (`components/crew/workerKitErrors.ts`), never as the code. A
 `template_restrictions_uncarried` whose `detail` is only the write tool's
 `fallbackAction` (any write spelling) offers **Add without auto-run writes**: a preview and
@@ -7799,7 +7925,7 @@ because declaring a server is not mounting it);
 editor's own catalog) loaded here that the worker lacks (`gateway_lacks`; a server
 declared but not selected is one it lacks, so a card can switch it on); and,
 for a `query`, `registry` -- `mcp_discover.search_registry`, the search behind
-`/api/mcp/discover`, with every provider field redacted. It never returns a
+`/api/mcp/discover`, with every provider field redacted. Each row's descriptive strings then lose C0/C1 controls (tab and newline stay) and the bidi override and isolate controls, RTL letters kept, and are redacted again when that changed them (`_registry_text`); a row with a control or bidi override/isolate in its lookup `id` is omitted rather than renamed. An answer with rows carries `registry_note`, one sentence naming them third-party text to read as data. It never returns a
 transport. The conductor then calls `request_capabilities` with a draft naming
 `additions`: `{server, source: "gateway"}` copies this gateway's own entry
 (`_find_server_spec_anywhere`, minus `autoApprove`, `disabled`,
@@ -7907,7 +8033,12 @@ or `autoApprove` row its file copied from the base) is recorded in
 approval back out of the merged worker. The editor lists a revoked approval
 switched off (`present: false`, `mate_capabilities._approval_rows`), so it can be
 turned back on, which drops the record. Revocations are written before the file
-and re-grants only after it.
+and re-grants only after it, so a save that stops halfway can only ask more,
+never less. A save the reader could not open again (`413 spec_too_large`) is
+refused before either is written. When the file write itself fails, the
+revocations this save added are taken back out, since the old file still holds
+those approvals; if that also fails, the record keeps them and the worker asks
+more.
 
 **Other guards.** A create names its starting template, and the only one it
 accepts is the built-in worker, `kirocrew` (`DEFAULT_CREWMATE_TEMPLATE`).

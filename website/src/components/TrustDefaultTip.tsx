@@ -32,7 +32,7 @@ interface TrustDefaultTipProps {
  * keeps switching chats to Trust by hand: Trust can be the new-chat default.
  * It only opens Settings > Chat > Sessions at Default Approval Mode, where
  * the default is set; it changes no setting. Shown only to a
- * viewer the gateway confirms is the owner (a teammate cannot change the row),
+ * viewer the gateway confirms is the owner (a one-time nudge for the owner alone),
  * and only while the default is not Trust and the policy offers Trust.
  */
 export default function TrustDefaultTip({ anchorRef, slotKey, remote, busy, onOpen }: TrustDefaultTipProps) {

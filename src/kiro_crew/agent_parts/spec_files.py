@@ -16,6 +16,7 @@ import json
 import os
 import stat
 import tempfile
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterator
 
@@ -382,6 +383,11 @@ def one_spec_lock_wait() -> Iterator[None]:
         _SPEC_LOCK_REFUSALS.reset(token)
 
 
+#: The agent-spec lock files this thread holds, so a nested take of the same lock (a
+#: governed write inside an installer's critical section) does not wait on itself.
+_HELD_SPEC_LOCKS = threading.local()
+
+
 @contextlib.contextmanager
 def agents_spec_lock(agents_dir: Path) -> Iterator[None]:
     """Cross-process advisory lock serializing the template-spec writes that take it.
@@ -404,6 +410,10 @@ def agents_spec_lock(agents_dir: Path) -> Iterator[None]:
     is attempted; ``platform_compat.file_lock`` bounds the acquire itself.
     """
     lock_path = agents_dir / ".kirocrew-agents.lock"
+    held = _HELD_SPEC_LOCKS.__dict__.setdefault("paths", set())
+    if str(lock_path) in held:
+        yield  # this thread already holds it
+        return
     refusals = _SPEC_LOCK_REFUSALS.get()
     if refusals:
         # Already waited out once in this scope (see one_spec_lock_wait); the
@@ -445,7 +455,11 @@ def agents_spec_lock(agents_dir: Path) -> Iterator[None]:
                     if refusals is not None:
                         refusals.append(exc)
                 raise
-            yield
+            held.add(str(lock_path))
+            try:
+                yield
+            finally:
+                held.discard(str(lock_path))
     finally:
         os.close(fd)
 

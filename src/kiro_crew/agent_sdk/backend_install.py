@@ -44,9 +44,10 @@ import os
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, Dict, List, Tuple
 
+from kiro_crew import env
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CLAUDE,
@@ -172,13 +173,14 @@ class BackendInstallState:
 
     ``restart_required`` is the honest answer to a divergence this probe cannot
     fix: the harness is installed on disk NOW, but the running gateway already
-    resolved its absence and cached that, so a session started right now would
-    still fail. See :func:`_probe_claude`.
+    resolved its absence and cached that, or does not search its folder yet
+    (:func:`probe_backend`), so a session started right now would still fail. See
+    :func:`_probe_claude`.
 
     ``found_version`` is non-empty only on a ``MISSING`` verdict whose binary DOES
     resolve but runs a release other than the one Crew verified (Copilot CLI's
     pin, OpenCode's major line): what is missing is that release, so the row names the release it found,
-    and ``install_command`` installs the verified one.
+    and ``install_command`` installs the verified one (empty for a too-old pi).
 
     ``install_instructions`` is prose for an install no one-line command performs
     (Antigravity's archive download): the panel shows it as text, never in the
@@ -452,6 +454,15 @@ def _probe_pi() -> BackendInstallState:
         missing.append(COMPONENT_PI_CLI)
 
     policy_id = _policy_id(ACP_BACKEND_PI)
+    if pi_present and env.checking_rescanned_node_dirs():
+        # A restart would not make this pi usable. No command: npm would act on the
+        # terminal's Node, and refuses the new package beside pi's old name.
+        found, floor = acp_driver.pi_too_old()
+        if found:
+            missing.append(f"{COMPONENT_PI_CLI} {floor}")
+            return BackendInstallState(
+                ACP_BACKEND_PI, policy_id, MISSING, tuple(missing), found_version=found
+            )
     if not missing:
         return BackendInstallState(
             ACP_BACKEND_PI,
@@ -650,6 +661,23 @@ def _cached(backend: str) -> BackendInstallState | None:
     return state
 
 
+def _run_probe(backend: str) -> BackendInstallState:
+    """One uncached run of *backend*'s probe; a failed one reads ``UNKNOWN``."""
+    probe = _PROBES.get(backend)
+    if probe is None:
+        logger.debug("no install probe for agent backend %r; reporting unknown", backend)
+        return BackendInstallState(backend, _policy_id(backend), UNKNOWN)
+    try:
+        return probe()
+    except Exception:
+        # Broad on purpose: every failure mode of a resolver that spawns a
+        # subprocess and walks the filesystem is a failed CHECK, and the
+        # three-state contract requires those to read UNKNOWN rather than
+        # collapse into MISSING.
+        logger.warning("agent backend install probe failed for %r", backend, exc_info=True)
+        return BackendInstallState(backend, _policy_id(backend), UNKNOWN)
+
+
 def probe_backend(backend: str) -> BackendInstallState:
     """This machine's readiness for *backend*, cached for ``CACHE_TTL_SECONDS``.
 
@@ -671,20 +699,14 @@ def probe_backend(backend: str) -> BackendInstallState:
     with _cache_lock:
         epoch = _epoch_locked(backend)
 
-    probe = _PROBES.get(backend)
-    if probe is None:
-        logger.debug("no install probe for agent backend %r; reporting unknown", backend)
-        state = BackendInstallState(backend, _policy_id(backend), UNKNOWN)
-    else:
-        try:
-            state = probe()
-        except Exception:
-            # Broad on purpose: every failure mode of a resolver that spawns a
-            # subprocess and walks the filesystem is a failed CHECK, and the
-            # three-state contract requires those to read UNKNOWN rather than
-            # collapse into MISSING.
-            logger.warning("agent backend install probe failed for %r", backend, exc_info=True)
-            state = BackendInstallState(backend, _policy_id(backend), UNKNOWN)
+    state = _run_probe(backend)
+    if state.installed == MISSING:
+        # With folders only "Check again" has seen, the row says what it would after a
+        # restart (a wrong release, the part still missing); a complete install needs one.
+        with env.searching_rescanned_node_dirs() as any_rescanned:
+            found = _run_probe(backend) if any_rescanned else state
+        if found.installed != UNKNOWN:
+            state = replace(found, restart_required=found.installed == INSTALLED)
 
     with _cache_lock:
         # Store only under the generation this call started in. A caller that

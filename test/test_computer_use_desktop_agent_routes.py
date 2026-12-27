@@ -24,6 +24,7 @@ from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from teammate_caller import enable_teammates, publish_teammate
 
 from kiro_crew.computer_use import desktop_agent, policy
+from kiro_crew.computer_use.desktop_agent import ask
 from kiro_crew.computer_use.desktop_agent import hold as hold_mod
 from kiro_crew.computer_use.desktop_agent import identity
 from kiro_crew.computer_use.types import AppRef
@@ -35,10 +36,8 @@ from kiro_crew.dashboard.handlers import computer_use_desktop_agent as mod
 from kiro_crew.dashboard.handlers import computer_use_settings_window as settings_window
 from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
 from kiro_crew.dashboard.state_parts.slot_directory import SlotOrigin, request_slot_origin
-from kiro_crew.shared_crew.teammate_access import (
-    COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES,
-    is_owner_only_for_teammates,
-)
+from kiro_crew.shared_crew.teammate_access import is_owner_only_for_teammates
+from kiro_crew.start_priority import StartPriority
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
 from kiro_crew.testing.wait import await_until
 
@@ -63,6 +62,8 @@ STATE_KEYS = {
     "screenshots",
     "speak_replies",
     "preview",
+    "duplex_voice",
+    "voice_input",
     "slot",
     "session_key",
     "run",
@@ -284,7 +285,6 @@ async def test_a_teammate_is_refused(held, facts, monkeypatch, method: str, path
 
 @pytest.mark.asyncio
 async def test_the_teammate_row_covers_every_route() -> None:
-    assert COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES == (BASE,)
     for method, path in ROUTES:
         assert is_owner_only_for_teammates(make_mocked_request(method, path))
 
@@ -364,6 +364,30 @@ async def test_an_ask_opens_the_desktop_chat_and_seats_the_request(panel: _Panel
     assert panel.state.frames[-1]["type"] == mod.STATE_EVENT
     assert panel.state.frames[-1]["data"]["run"]["state"] == "running"
     assert panel.state.frames[-1]["data"]["slot"] == body["slot"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "send_id"),
+    [
+        ({"send_id": "7f3c-1"}, "7f3c-1"),
+        ({}, None),
+        ({"send_id": ""}, None),
+        ({"send_id": 7}, None),
+        ({"send_id": "a b\n"}, None),
+        ({"send_id": "x" * 500}, None),
+    ],
+)
+async def test_an_ask_is_left_only_for_the_message_it_names(
+    panel: _Panel, body: "dict[str, Any]", send_id: "str | None"
+) -> None:
+    """Without the id of the message to come no fast run can start, not even for an ask
+    left before; the ask itself is answered as ever."""
+    ask.leave(ask.Ask(hold_mod.RunState(), 0.0, "earlier"))
+    status, _body = await panel.call("POST", f"{BASE}/ask", body)
+    assert status == 200
+    left = ask._newest
+    assert (left.send_id if left is not None else None) == send_id
 
 
 @pytest.mark.asyncio
@@ -510,6 +534,137 @@ async def test_a_slot_the_registry_refuses_is_busy(panel: _Panel, monkeypatch) -
     assert panel.agent.hold.snapshot().state == hold_mod.RUN_IDLE
 
 
+# ── the session a summon starts ahead ──
+
+
+class _Sessions:
+    """The session manager as the start ahead reads it: live keys and saved ones."""
+
+    def __init__(self) -> None:
+        self._session_map = self
+        self.live: set[str] = set()
+        self.saved: set[str] = set()
+
+    def has_session(self, key: str) -> bool:
+        return key in self.live
+
+    def may_resume(self, key: str) -> bool:
+        return key in self.saved
+
+    def get_native_fork(self, _key: str) -> None:
+        return None
+
+
+@pytest.fixture
+def starts(panel: _Panel, monkeypatch) -> list[tuple[str, dict[str, Any]]]:
+    """The starts ahead a summon asks for, as (chat, keywords), Computer Use on."""
+    seen: list[tuple[str, dict[str, Any]]] = []
+    panel.state.sessions = _Sessions()  # type: ignore[attr-defined]
+    monkeypatch.setattr(mod, "_computer_use_on", lambda: True)
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.chat_runner.schedule_eager_spawn",
+        lambda _state, slot, **kw: seen.append((slot.key, kw)),
+    )
+    return seen
+
+
+@pytest.mark.parametrize("saved", [True, False])
+@pytest.mark.asyncio
+async def test_a_summon_starts_the_session_of_the_chat_in_use(
+    panel: _Panel, starts, saved: bool
+) -> None:
+    await panel.call("POST", f"{BASE}/ask")
+    _s, asked = await panel.call("POST", f"{BASE}/ask", {"new": True})
+    panel.agent.hold.turn_ended(asked["session_key"])
+    slot = panel.state._slots[asked["slot"]]
+    if saved:
+        panel.state.sessions.saved.add(asked["session_key"])
+    seated = list(slot._pending_context)
+    assert (await panel.call("POST", f"{BASE}/summon"))[0] == 200
+    [(key, kw)] = starts
+    assert key == asked["slot"]
+    assert (kw["allow_resume"], kw["debounce"]) == (saved, 0.0)
+    assert kw["start_priority"] is StartPriority.FOREGROUND
+    assert (slot._pending_context, slot.messages) == (seated, [])
+    assert len(panel.state._slots) == 2
+    assert panel.agent.hold.snapshot().state == hold_mod.RUN_IDLE
+
+
+@pytest.mark.parametrize("why", ["no chat", "off", "preview off", "live", "starting", "turn"])
+@pytest.mark.asyncio
+async def test_a_summon_starts_nothing(panel: _Panel, starts, monkeypatch, why: str) -> None:
+    asked = None
+    if why != "no chat":
+        _s, asked = await panel.call("POST", f"{BASE}/ask")
+    slot = panel.state._slots[asked["slot"]] if asked else None
+    pending: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    if why == "off":
+        monkeypatch.setattr(mod, "_computer_use_on", lambda: False)
+    elif why == "preview off":
+
+        def goes_off_during_the_read() -> bool:
+            monkeypatch.setattr(mod, "preview_on", lambda: False)
+            return True
+
+        monkeypatch.setattr(mod, "_computer_use_on", goes_off_during_the_read)
+    elif why == "live":
+        panel.state.sessions.live.add(asked["session_key"])
+    elif why == "starting":
+        slot._eager_spawn_task = pending
+    elif why == "turn":
+        slot._task = pending
+    before = list(panel.state._slots)
+    try:
+        assert (await panel.call("POST", f"{BASE}/summon"))[0] == 200
+        assert starts == []
+        assert list(panel.state._slots) == before
+    finally:
+        pending.cancel()
+
+
+@pytest.mark.asyncio
+async def test_a_summon_with_new_chosen_starts_nothing(panel: _Panel, starts) -> None:
+    await panel.call("POST", f"{BASE}/ask")
+    assert (await panel.call("POST", f"{BASE}/summon", {"new": True}))[0] == 200
+    assert (starts, len(panel.state._slots)) == ([], 1)
+
+
+@pytest.mark.asyncio
+async def test_a_summon_answers_before_its_start_ahead_ends(
+    panel: _Panel, starts, monkeypatch
+) -> None:
+    held = asyncio.Event()
+
+    async def never_ending(*_args: Any) -> None:
+        await held.wait()
+
+    monkeypatch.setattr(mod, "_start_ahead", never_ending)
+    resp = await panel.client.post(f"{BASE}/summon")
+    assert resp.status == 200
+    held.set()
+    await panel.drain()
+
+
+@pytest.mark.asyncio
+async def test_a_refused_summon_keeps_the_last_app(panel: _Panel, monkeypatch) -> None:
+    async def read() -> mod.FrontApp:
+        return NOTES_FRONT
+
+    monkeypatch.setattr(mod, "_read_front_app", read)
+    await panel.call("POST", f"{BASE}/summon")
+    status, body = await panel.call("POST", f"{BASE}/summon", {"new": 1})
+    assert (status, body) == (400, {"error": "invalid_new", "code": "invalid_new"})
+    assert panel.agent.front == NOTES_FRONT
+
+
+@pytest.mark.asyncio
+async def test_a_summon_a_newer_one_replaced_starts_nothing(panel: _Panel, starts) -> None:
+    await panel.call("POST", f"{BASE}/ask")
+    request = SimpleNamespace()
+    await mod._start_ahead(panel.agent, request, panel.agent.summons - 1)
+    assert starts == []
+
+
 # ── summon and the request entry ──
 
 
@@ -528,6 +683,31 @@ async def test_summon_keeps_the_front_app_for_the_next_ask(panel: _Panel, monkey
     assert "Front app: Notes" in content
     assert "Front window: Groceries" in content
     assert f"Screen: {mod.SCREEN_TEXT_ONLY}" in content
+
+
+@pytest.mark.asyncio
+async def test_summon_does_not_wait_for_the_decision_model(panel: _Panel, monkeypatch) -> None:
+    from kiro_crew.dashboard import desktop_run
+
+    started, let_go = asyncio.Event(), asyncio.Event()
+
+    async def warm(_session_key: str) -> None:
+        started.set()
+        await let_go.wait()
+
+    async def read() -> None:
+        return None
+
+    monkeypatch.setattr(desktop_run, "warm", warm)
+    monkeypatch.setattr(mod, "_read_front_app", read)
+    try:
+        async with asyncio.timeout(30):
+            answered = await panel.client.post(f"{BASE}/summon")
+            await started.wait()
+        assert answered.status == 200
+    finally:
+        let_go.set()
+    await panel.drain()
 
 
 @pytest.mark.asyncio
@@ -660,8 +840,8 @@ def test_the_request_entry_names_the_app_window_and_screen_mode() -> None:
     assert window.startswith("a b ") and len(window) == mod.TITLE_MAX_CHARS
     assert window.endswith("…")
     assert lines[4] == f"Screen: {mod.SCREEN_SCREENSHOTS_ON}"
-    assert lines[5] == mod.DESKTOP_AGENT_SESSIONS_ROUTING
-    assert len(lines) == 6
+    assert lines[5:] == [mod.DESKTOP_AGENT_SESSIONS_ROUTING, mod.DESKTOP_AGENT_DRAWING]
+    assert "when the person asks" in lines[6] and "for no other answer" in lines[6]
 
 
 def test_the_request_entry_with_no_app_says_unknown() -> None:

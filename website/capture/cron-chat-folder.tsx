@@ -13,6 +13,7 @@
  *   ?scene=filed        — an existing job that is already filed in a folder
  *   ?scene=hidden       — a filed job with "Hide in chat" on: picker disabled, says why
  *   ?scene=stateless    — a job on a fresh session per run: picker disabled, says why
+ *   ?scene=per-run      — a job that starts each run in a new chat: Fresh session locked on
  *   ?scene=unavailable  — the folder list failed to load: notice plus a retry
  *   ?scene=empty        — no folders exist yet: says where one is created
  *   ?scene=deleted      — the job's saved folder was deleted since the save
@@ -64,6 +65,7 @@ const JOB_FOR_SCENE: Record<string, CronJob | undefined> = {
   filed: FILED_JOB,
   hidden: { ...FILED_JOB, hide_in_chat: true } as CronJob,
   stateless: { ...FILED_JOB, chat_folder_id: '', persistent_session: false } as CronJob,
+  'per-run': { ...FILED_JOB, persistent_session: false, new_chat_per_run: true } as CronJob,
   // Names a folder the endpoint no longer returns, which is exactly what a
   // deletion leaves behind on the job record.
   deleted: { ...FILED_JOB, chat_folder_id: 'archived-2025' } as CronJob,

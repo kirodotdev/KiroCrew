@@ -1,9 +1,10 @@
 "use strict";
 
 // The desktop agent's face on the menu bar item: a second channel beside the
-// panel, for an ending the person may not have seen once the panel is out of
-// sight. A live run needs none: the panel stays on screen while it runs, with
-// the run's ring. Each badged face is the crew mark the item already shows,
+// panel, which is a small icon with no words until the person attends to it. It
+// says what must not be missed: a card that waits, a microphone that is on, and
+// an ending the person may not have seen. A live run needs none: the panel's
+// icon shows the run's ring. Each badged face is the crew mark the item already shows,
 // with one small badge in place of its top-right head, and every badge has
 // its own outline, so the faces differ by shape:
 //
@@ -12,6 +13,8 @@
 // - `done`: a check, while a done ending is unread.
 // - `notdone`: a triangle with `!` cut out, while a not done ending is
 //   unread. Nothing else shows it: a voice failure shows on the panel alone.
+// - `needs`: a bell, while an approval or a question waits on the person.
+// - `mic`: a microphone, while the panel listens.
 //
 // The page rules which face shows (orbRuling.ts `trayFace`) and reports it
 // with its state (ipc.js `desktop-agent:state`); the owner keeps the last one
@@ -32,7 +35,7 @@
 // in plain Node and reaches neither Electron nor the disk itself.
 
 /** The faces, a closed list: anything else reads as `rest`. */
-const TRAY_FACES = Object.freeze(["rest", "done", "notdone"]);
+const TRAY_FACES = Object.freeze(["rest", "done", "notdone", "needs", "mic"]);
 
 /** What each face's tooltip says after the app's name; `rest` says the name alone.
  *  Main-process copy, so English only (website/docs/i18n-catalog.md, "Scope"). */
@@ -40,6 +43,8 @@ const TOOLTIP_WORDS = Object.freeze({
   rest: "",
   done: "Done",
   notdone: "Not done",
+  needs: "Needs you",
+  mic: "Microphone on",
 });
 
 /** Whether *value* is one of the faces. */

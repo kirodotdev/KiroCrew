@@ -1229,7 +1229,8 @@ function createGatewaySupervisor({
   // userStop: true only for a Quit the user chose; restart: the app relaunches next.
   function stopGatewayOnQuit({ userStop = false, restart = false } = {}) {
     tunnelKeeper.stop();
-    stopGatewayGracefully({ userStop, restart })
+    // Returned so the quit can wait for it (quit-hold.js); it never rejects.
+    return stopGatewayGracefully({ userStop, restart })
       .catch((error) => console.error("Gateway stop failed:", error?.message));
   }
 

@@ -67,9 +67,20 @@ PROXY_PRINCIPAL_HEADER = "X-KiroCrew-Principal"
 PRINCIPAL_OWNER_SESSION = "owner-session"
 PRINCIPAL_APP_TOKEN = "app-token"
 PRINCIPAL_AGENT_TOOL = "agent-tool"
+#: Core itself, calling an app's declared owner action route because the owner said yes
+#: (``apps.owner_action_calls``). The gateway signs it on every such call, whether or
+#: not the app opted in to ``backend.signedPrincipal``; nothing a request carries can
+#: make the gateway sign it for a proxied call.
+PRINCIPAL_OWNER_ACTION = "owner-action"
 PRINCIPAL_NONE = "none"
 _PRINCIPAL_KINDS = frozenset(
-    {PRINCIPAL_OWNER_SESSION, PRINCIPAL_APP_TOKEN, PRINCIPAL_AGENT_TOOL, PRINCIPAL_NONE}
+    {
+        PRINCIPAL_OWNER_SESSION,
+        PRINCIPAL_APP_TOKEN,
+        PRINCIPAL_AGENT_TOOL,
+        PRINCIPAL_OWNER_ACTION,
+        PRINCIPAL_NONE,
+    }
 )
 _PRINCIPAL_KEYS = frozenset({"version", "kind", "ownerId", "issuedAt", "requestId"})
 _PRINCIPAL_SIGNATURE_DOMAIN = "kirocrew-proxy-principal-v1"
@@ -221,6 +232,27 @@ def sign_proxy_request_v2(
     ts_str = str(ts)
     signature = _proxy_v2_signature(secret, ts_str, nonce, method=method, target=target, body=body)
     return f"{ts_str}:{signature}"
+
+
+def signed_proxy_headers(
+    *, secret: str, method: str, target: str, body: bytes, now: float | None = None
+) -> dict[str, str]:
+    """The v1 header and the v2 nonce and signature for one request the gateway sends.
+
+    *target* is the request-target the backend receives (path and query, as sent).
+    """
+    ts = int(time.time() if now is None else now)
+    body_hash = hashlib.sha256(body or b"").hexdigest()
+    msg = f"{ts}:{method}:{target}:{body_hash}"
+    v1 = hmac.new(secret.encode(), msg.encode(), hashlib.sha256).hexdigest()
+    nonce = new_proxy_nonce()
+    return {
+        "X-KiroCrew-Proxy": f"{ts}:{v1}",
+        PROXY_NONCE_HEADER: nonce,
+        PROXY_V2_HEADER: sign_proxy_request_v2(
+            secret=secret, ts=ts, nonce=nonce, method=method, target=target, body=body or b""
+        ),
+    }
 
 
 def verify_proxy_request_v2(

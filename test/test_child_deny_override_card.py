@@ -330,6 +330,7 @@ async def test_turning_yolo_on_reads_a_card_by_the_rule_that_drew_it(
         request_id=7,
         event=SimpleNamespace(title="curl", tool_input='{"command": "curl https://example.com"}'),
     )
+    ask.shown = ask.event
     task = asyncio.get_running_loop().create_task(
         child_deny_override._ask_owner(
             state, state.get_slot(SLOT), ask, keys[drawn_by], "denied", None, "trust"
@@ -414,6 +415,7 @@ def _setup(
         deny_commit=None,
         deny_limits=(),
     )
+    ask.shown = ask.event
     return fake, slot, ask
 
 
@@ -619,6 +621,10 @@ class _Runs:
         self._agents = {"r1": info}
         self.steered: list = []
 
+    def get(self, agent_id):
+        """The manager's live-run lookup, which a steer reads before noting a teammate."""
+        return self._agents.get(agent_id)
+
     async def steer_run(self, agent_id, message):
         self.steered.append((agent_id, self._agents[agent_id]._deny_follows_chat_mode))
         return True, "steered"
@@ -635,7 +641,7 @@ async def test_a_steer_from_anyone_but_the_owner_ends_the_runs_following(monkeyp
         "kiro_crew.dashboard.handlers.source_providers.is_host_owner_dashboard_request",
         lambda _request: owner,
     )
-    runs = _Runs(SimpleNamespace(_deny_follows_chat_mode=True))
+    runs = _Runs(SimpleNamespace(_deny_follows_chat_mode=True, done=False))
     app = web.Application(middlewares=[_as(BOB)])
     app["state"] = SimpleNamespace(subagents=runs)
     app.router.add_post("/api/spawn/{agent_id}/steer", api_spawn_steer)

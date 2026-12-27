@@ -838,13 +838,13 @@ class TestDecliningOneBodyDoesNotCostTheCatalog:
         loader.search_skills("warmup")  # build the index once
 
         read: list[str] = []
-        original = loader.load_skill
+        original = loader.load_selected_skill
 
         def counting(key, *args, **kwargs):
             read.append(str(key))
             return original(key, *args, **kwargs)
 
-        monkeypatch.setattr(loader, "load_skill", counting)
+        monkeypatch.setattr(loader, "load_selected_skill", counting)
         assert [h["key"] for h in loader.search_skills("tailneedle")] == ["huge"]
         assert read == ["huge"]
 

@@ -667,7 +667,7 @@ def injected_chars(skills_loader: Any, key: str, project_dir: str | Path | None)
     is about.
     """
     try:
-        content = skills_loader.load_skill(key, project_dir)
+        content = skills_loader.load_visible_skill(key, project_dir)
         if not content:
             return 0
         return len(skills_loader.strip_frontmatter(content))

@@ -473,9 +473,14 @@ mechanism, the Windows harness mask:
   Windows integrity label that refuses reads from below Medium integrity. Your
   own programs run at Medium or higher and read them as before. No access list
   on a credential file is edited.
-- The harness can write only its project folder, its own state folder
-  (`%USERPROFILE%\.codex`, `.copilot`, OpenCode's four folders, `.strands`), its session
-  scratch and its temp folder. Those folders get a Low label.
+- Kiro Crew prepares these folders for the harness to write: its project folder, its
+  own state folder (`%USERPROFILE%\.codex`, `.copilot`, OpenCode's four folders,
+  `.strands`), its session scratch and its temp folder. Those folders get a Low label,
+  which is not per chat: another chat's harness can write them too. Your approval
+  cannot make a protected folder, such as your user folder, writable. The agent
+  is told this when its session starts, and the chat says it once, before the first
+  approval card for a call that can write. To put a file elsewhere, move it there
+  yourself or pick another project folder.
 
 What to know before you rely on it:
 
@@ -511,6 +516,11 @@ What to know before you rely on it:
   and a project folder that is, or sits in, its `agents`, `hooks` or `settings`
   folder. Kiro runs what it loads from there outside the mask. Use another folder;
   its `skills` folder opened on its own works.
+- A project folder that holds the hooks folder `agent.kiro_hooks_dir` names starts.
+  The harness can read the hooks in it but not write them, in that project or any
+  other. It can still rename or
+  replace that folder from the project around it, as it can a default `.kiro/hooks`
+  folder in a project, so keep the setting pointed outside your projects.
 - Kiro Crew's own tools that call the gateway (schedules, messages to other
   sessions) are refused inside these sessions: the channel that carries their
   credential into a masked child exists on Linux and macOS only. The harness's own
@@ -595,7 +605,7 @@ on native Windows.
 
 | Feature | Status on Windows |
 |---------|-------------------|
-| OpenAI Codex, OpenCode, GitHub Copilot CLI and Strands harnesses | work behind the Windows harness mask: Low integrity, credential files unreadable, writes limited to the project, state, scratch and temp folders (see [above](#codex-opencode-copilot-cli-and-strands-the-harness-mask)). Refused with `agent.sandbox` `"off"`. Kiro Crew tools that call the gateway are refused inside these sessions. Every other enforced harness is refused on native Windows |
+| OpenAI Codex, OpenCode, GitHub Copilot CLI and Strands harnesses | work behind the Windows harness mask: Low integrity, credential files unreadable, project, state, scratch and temp folders prepared for writes (see [above](#codex-opencode-copilot-cli-and-strands-the-harness-mask)). Refused with `agent.sandbox` `"off"`. Kiro Crew tools that call the gateway are refused inside these sessions. Every other enforced harness is refused on native Windows |
 | Core gateway / chat / dashboard | works without `sandbox_allow_unsandboxed_exec`. The default KAS harness runs unconfined under this platform's default (declare `sandbox_allow_unsandboxed_exec=false` to refuse it); a saved Kiro CLI pick runs on KAS too, unconfined or refused like any KAS chat, and no chat is confined by Kiro CLI's sandbox (see [above](#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)). An unconfined agent can also obtain an owner dashboard credential; the same section lists the opt-ins that narrow it. The parent scrubs sensitive environment variables either way. A source install with a built `website/dist` is linked into `src/kiro_crew/static/dist` at gateway start via a **directory junction** (`platform_compat.symlink_or_junction`), which needs no privilege; a symlink there would need `SeCreateSymbolicLinkPrivilege` and would leave a non-elevated install serving the "not built" page |
 | Project skills (`<project>/.kiro/skills`) | not yet — Python on Windows does not expose handle-relative directory traversal that can reject every reparse point before resolving it. Catalog, consent and loading fail closed before canonicalizing the project path, preventing a raced junction to a UNC share from initiating SMB authentication. Global and installed skills continue to work. |
 | Theme-pack install, detail, assets, overlays, topbars, and removal | works — opened pack files are contained with `GetFinalPathNameByHandleW`; descriptor resolution fails closed instead of trusting a pathname-only check |

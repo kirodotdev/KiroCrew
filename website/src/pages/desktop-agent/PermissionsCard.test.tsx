@@ -443,7 +443,7 @@ describe('PermissionsCard: where it shows', () => {
 })
 
 describe('where the card is not offered, the setup status keeps its own step', () => {
-  const MAC = { platform: 'macos' as const, session: { kind: 'aqua' as const }, driver: { kind: 'native' as const, version: '' } }
+  const MAC = { platform: 'macos' as const, session: { kind: 'aqua' as const }, driver: { kind: 'native' as const } }
   const AT_CHECK = setupDoc('not_configured', { ...MAC, steps: [{ id: 'verify', status: 'current' }, { id: 'ready', status: 'pending' }] })
 
   beforeEach(() => {

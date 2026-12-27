@@ -879,6 +879,29 @@ def validate_exec_path(raw: str, expected_uid: int | None = None) -> tuple[Path 
     if not resolved.is_file():
         return (None, f"{resolved} is not a regular file")
     text = str(resolved)
+    try:
+        # The profile is a UTF-8 file, so it names the path by its UTF-8 bytes:
+        # those must be the real name's. A raw byte that is not UTF-8 decodes to a
+        # lone surrogate (the write would raise) or, under a non-UTF-8 filesystem
+        # encoding, to another character whose UTF-8 bytes name a different file.
+        utf8_ok = text.encode("utf-8") == os.fsencode(text)
+    except UnicodeEncodeError:
+        utf8_ok = False
+    if not utf8_ok:
+        name_bytes = os.fsencode(text)
+        try:
+            name_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            why = (
+                "it is not valid UTF-8. Rename the file or move it to a path that is "
+                "valid UTF-8."
+            )
+        else:
+            why = (
+                f"this process reads file names as {sys.getfilesystemencoding()}, not "
+                "UTF-8. Run it with PYTHONUTF8=1."
+            )
+        return (None, f"{name_bytes!r} cannot be named in an AppArmor profile: {why}")
     for bad in _UNSAFE_EXEC_PARENTS:
         if text.startswith(bad):
             return (

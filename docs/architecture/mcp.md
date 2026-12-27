@@ -77,6 +77,11 @@ exists and `clean=False`, so any server the user already customized survives
 kirocrew`), except an entry Kiro Crew copied from the Kiro global or the
 `~/.kiro/crew/mcp.json` store, which leaves with its source (*A server renamed or
 removed in the Kiro global* below; deleting its `x-kirocrew-copied` key keeps it).
+A stdio entry that only this file declares stays when its program is not found:
+the pass writes it with `disabled: true` and the record `x-kirocrew-missing`
+(`mcp_rebuild_mutes.py`), keeping its `args`, `env` and
+`disabledTools`, and the first pass that finds the program lifts that mute. An
+entry the user switched off there is kept as it is and stays off.
 Onto that base:
 
 1. **App-contributed servers** (`_collect_app_mcp_servers()`), keyed
@@ -344,7 +349,12 @@ running interpreter's bin) and is not portable to another machine.
 **Which Node a bare `npx` reaches.** `env.augmented_path` lists every
 per-version manager dir (nvm, mise, asdf, fnm), newest first, and does not
 check that any of them loads. fnm's is looked for under `XDG_DATA_HOME` when that
-is one absolute dir, then under `~/.local/share` and fnm's other defaults. On
+is one absolute dir, then under `~/.local/share` and fnm's other defaults. mise's
+data dir is `MISE_DATA_DIR` when that is set, else `$XDG_DATA_HOME/mise` when
+`XDG_DATA_HOME` is one absolute dir (a relative value is ignored, as the XDG spec
+requires), else its own default (`~/.local/share/mise`; on Windows the `mise` folder
+under `%LOCALAPPDATA%`, then `~/.local/share/mise`). An explicit or XDG choice is the
+only mise dir searched. On
 Amazon Linux 2 the official Node 18+ builds need a newer glibc than the host
 has, so nvm's newest `node` fails, and an `npx` server, whose
 `#!/usr/bin/env node` resolves against the same PATH, never starts.
@@ -1410,6 +1420,11 @@ one (`test/test_mcp_probe_stale_error.py`).
   is gated on `needs_auth`, so looking it up on an `error` row would run a stat —
   and let `grant_observed` write a critical SEL event — for an observation nothing
   reads.
+- A remote server that refuses the connection reads "Nothing answers at
+  `<host:port>`. Check the address and that the server is running, then test again.",
+  not the HTTP library's own text. So does a name with several addresses that failed in
+  different ways when one of them refused, such as `localhost` in a container without
+  IPv6. Any other failed connection keeps the library's text.
 - A probed stdio child that ignores a closed stdin costs
   `_PROBE_TEARDOWN_WAIT_SECS` twice (graceful wait, then again after SIGKILL)
   before the process-group reap, which is why that budget is a named constant
@@ -1743,7 +1758,10 @@ with every server that pass left out because its declared command was not found
 is not a drop: it is not recorded and gets no log WARNING, and its `tools` refs
 are kept like any other server whose command did not resolve. Switched back on,
 the next rebuild records it. A dropped raw key is
-not recorded when its canonical alias survives in the final spec. The record is
+not recorded when its canonical alias survives in the final spec, unless that
+entry carries only the rebuild's missing-program mute (`x-kirocrew-missing`,
+*Merge order* above): it is still a drop, so the row keeps its note, a session
+names it as not found, and the program's return reruns the rebuild. The record is
 written immediately after the spec under the same agent-spec lock, so concurrent
 rebuilds cannot reorder their reports relative to their spec writes. The log WARNING
 for each drop is unchanged. Each response refreshes `agentDropped: {command, reason}`
@@ -2924,7 +2942,10 @@ leaving it running with no parent. Windows does not end a child when its parent
 exits, so the launcher also waits on the process that started it (the engine,
 one hop above a venv's `python.exe` redirector) from a daemon thread and ends itself, and so its job, once that process is
 gone; a parent already gone when the launcher looks ends the launcher before
-any server starts. A server may still detach a process by
+any server starts, and so does one whose pid Windows has already given to a
+process created after the launcher or its redirector
+(`windows_parent_identity.started_this_process`, which the channel servers'
+host watch shares). A server may still detach a process by
 asking for `CREATE_BREAKAWAY_FROM_JOB`, and a host that cannot make the job
 starts the server without it. Each launcher then exits with its server's
 status read as signed 32-bit (`kas_env_shim._child_exit_status`): Windows reads
@@ -3641,6 +3662,105 @@ result at `_POLICY_DETAIL_MAX_CHARS`. The bound comes AFTER the scrubbers: a cut
 made first can land inside a token, and the fragment left behind fails the
 length-floored credential patterns and would be echoed. With no `reason` in the
 body -- an older gateway -- the refusal is byte-identical to what it was.
+
+## `kirocrew-watch`: pull requests and workflow runs as MCP events
+
+`src/kirocrew_watch/` is an MCP server (`python -m kirocrew_watch`, stdio) that
+offers the structured monitors' provider reads
+([monitor-architecture](../system-specs/modules/monitor-architecture.md), layer 2) as SEP-3415 events, for the Event service of
+[#59689](https://github.com/kirodotdev/KiroCrew/issues/59689) and any other MCP
+events client. Nothing in Kiro Crew starts it yet, and the structured monitors do not
+use it. Issues: [#59842](https://github.com/kirodotdev/KiroCrew/issues/59842),
+[#59931](https://github.com/kirodotdev/KiroCrew/issues/59931) (the SEP-3415 rules).
+
+It advertises `io.modelcontextprotocol/events` in `server/discover` and serves
+`events/list` and `events/poll` (poll delivery only). It has no tools.
+
+| Event | Arguments | One occurrence when |
+|---|---|---|
+| `pull_request.changed` | `url`, `also_wake_on` (at most 3 GitHub pull requests, as `normalize_also_wake_on` allows), `interval_secs` | the pull request's fingerprint changes; an extra is merged or closed (once each) |
+| `pull_request.ended` | `url`, `interval_secs` | the pull request is merged or closed |
+| `workflow_run.completed` | `url`, `interval_secs` | the GitHub Actions run's status is `completed` |
+
+A first poll (`cursor: null`) replays nothing. When the pull request, an extra or
+the run has already ended, it answers JSON-RPC `-32001` with `data: {reason:
+"already_ended", subject, state, endedAt?}` (and `conclusion` for a run) instead of
+an empty page, so a subscriber learns at once that nothing will come. A reset (below)
+is not a first poll: an end found then is passed over and the page says
+`truncated`, so a subscriber already watching can go on.
+
+What holds:
+
+- **The reads are today's providers.** `kirocrew_watch.providers.ProviderProbe` builds
+  the four pull-request providers and `GitHubWorkflowRunProvider`, and reads at most
+  `MAX_MONITOR_PROVIDER_CONCURRENCY` at a time on its own thread pool of that size
+  (a cancelled poll keeps its worker until the read ends), as the controller
+  bounds them. Targets are parsed by `monitoring.targets` (GitLab hosts from
+  `dashboard.gitlab_hosts`, read per poll off the event loop). `also_wake_on` is
+  counted as sent, before repeats are dropped. A kind an edition contributes is
+  registered in the gateway, never in this process, so it answers `Unsupported`.
+- **Owner credentials follow the agent-armed monitor's rule**
+  (`controller._channel_owner_credentials`): GitHub and GitLab run the user's `gh`
+  or `glab`; Azure DevOps is refused as `authorization`; Bitbucket reads without
+  the saved credentials. A workflow run follows the GitHub pull request's rule. The
+  dashboard's per-watch grant is keyed on a monitor loop, so it never applies.
+- **`timestamp` is when it happened upstream.** A merge or close carries the
+  provider's time (`PullRequestProbeResult.ended_at`: GitHub `mergedAt`/`closedAt`
+  and REST `merged_at`/`closed_at`, GitLab `merged_at`/`closed_at`, Azure DevOps
+  `closedDate`; Bitbucket gives none), a completed run its `updatedAt`
+  (`GitHubWorkflowRunProbeResult.completed_at`), fractions kept. Both are kept out of
+  `canonical`, so no monitor's fingerprint moves. On `pull_request.changed`, the facts
+  change that is the merge or close itself (the cursor last saw the pull request
+  open) has that time too; any other facts change, and an end with no provider
+  time, carry the time they were seen.
+- **The cursor is the last value seen**, and the server stores nothing. It holds the
+  subscription's key (name, kind, target, extras; not the interval), the count of
+  facts changes sent, the pull request's last facts fingerprint and each extra's
+  last state. The facts fingerprint hashes the provider's fingerprint with every
+  public fact, because the provider's alone names only the blockers while a check
+  fails. The cursor also keeps the pull request's last lifecycle and the time of its
+  last read (format version 2; a version 1 cursor has neither and resets). A merge, close or completion has an `eventId` built from the upstream
+  event alone (kind, subject with GitHub's case folded, state, provider time, and a
+  run's conclusion), so it is the same on every subscription it matches: a
+  `pull_request.ended` subscription, an `also_wake_on` extra of another one, and the
+  facts change that is the merge itself. A facts change can come back to an earlier
+  value, so its id hashes the subscription's key, its count of facts changes and the
+  new fingerprint. Either way a poll with an older cursor (a client that restarted
+  before it saved the newer one) returns the same occurrences with the same ids. A
+  cursor from another subscription, or one this server made in another format
+  version, starts again from now with `truncated: true`; text no version of this
+  server could have made, the empty string included, is `InvalidParams`. `maxAgeMs`
+  passes over an occurrence older than the limit: it is not sent, the cursor moves
+  past it and `truncated` is true; `truncated` is also set when the floor passed the
+  cursor's last read. It does not apply to a null cursor. `maxEvents` and `maxAgeMs`
+  take any JSON integer, `60000.0` included. `maxEvents` pages with `hasMore`.
+- **A failed read is never "no change".** Any subject the provider could not read,
+  a rate limit and the shared GitHub cooldown included, fails the whole poll with
+  JSON-RPC code `-32000` and `data: {kind, reason, subject}` (plus `retryAfterMs`
+  while the GitHub cooldown runs), and the cursor does not move. An `authorization`
+  failure is `Forbidden` (`-32024`) with the same data instead, the SEP-3415 signal
+  that ends a poll subscription whose access is gone; so is a GitLab host not in
+  `dashboard.gitlab_hosts` (`reason: host_not_allowlisted`). On
+  `pull_request.changed`, a failed checks or review read under a readable lifecycle
+  (`supplemental_provider_error`) fails it too, as `supplemental_<kind>`; an extra
+  and `pull_request.ended` read only the lifecycle, so it does not. The GitHub
+  cooldown is the task coordinator's, registered in the gateway process only, so in
+  this process it reads as none until it is shared. An extra whose end was sent is
+  not read again. An open extra that cannot be read fails the poll; today's watch retires such an extra as
+  `unreadable` after the watch's provider-error budget, which belongs to the
+  subscriber here.
+- **It decides nothing about a wake.** Every new fingerprint is an occurrence. The
+  provider's `status` and `reason_code` ride along as data; the judge is the Event
+  service's.
+- `nextPollMs` is `interval_secs` (default `DEFAULT_MONITOR_CADENCE_SECS`, from
+  `MIN_MONITOR_CADENCE_SECS` to `MAX_MONITOR_CADENCE_SECS`). An ended pull request or
+  a completed run answers later polls with no events and no read.
+- Data is bounded: the pull request's public facts
+  (`_public_pull_request_observation`), with checks as counts (the
+  `checks:incomplete` cut marker of an incomplete rollup not counted) and at most 20 failed check names.
+- `test/test_kirocrew_watch_schema.py` checks real stdio answers against a pinned
+  copy of the official Events schema (`test/fixtures/mcp_events_schema/`, with its
+  source commit and Apache-2.0 licence).
 
 ## The MCP-first rule
 
@@ -4556,6 +4676,102 @@ answers `tools/list` from):
   Behind `mcp_gateway.resource_subscriptions.enabled`, refusing as `disabled`
   when it is off. Contract:
   [rfc-mcp-resource-subscriptions](../request-for-change/rfc-mcp-resource-subscriptions.md) §4.9.3)
+- **Resource wakes through the Event service:** with
+  `mcp_gateway.resource_subscriptions.event_service` on (default off) and
+  `channel_servers.wakes` set, `resource_subscribe` stays as it is and each of its
+  wakes is one event the Event service (`kiro_crew.events`) sends to the chat's
+  durable inbox, so an owed or waiting wake survives a restart; the 60 s fold
+  and 48 a day stay (`events/resource_source.py`). An update the store fails to
+  take (reading, making or writing its row, or the row limit) stays at the head of
+  its URI's queue (256 at most, then one "may have changed" mark, queued the same
+  way) and is retried with backoff from 1 s to 60 s while its subscription is held;
+  a stop keeps what is still queued owed. A holder pause posts its one notice also
+  for a URI with no row
+- **MCP events through the Event service** (`rfc-mcp-events` phases 1 to 3, stdio
+  servers the gateway fronts, poll or push delivery): `list(kind=sources)` pages through the
+  session's servers that offer events (50 servers, 50 names each, `after` to page;
+  with `server`, `after` goes on from that server's `events_next`; each call reads
+  `events/list` from its start, up to the 32 pages a lookup by name reads, and past
+  them the entry says `more_events_unlisted`; a server that offers no events is not
+  listed), and `list(kind=event, server, event)` gives one event's description (2,000
+  characters) and `inputSchema` (16 KiB), all marked as outside data.
+  `subscribe(server, event, arguments, text)` (MCP events only; resources keep
+  `resource_subscribe`) leaves the arguments to the server: its refusal of the first
+  poll is the call's answer (no `jsonschema` in the gateway); `list(kind=subscriptions)` shows each row's health, and `cancel(evs_...)`
+  ends one. The connection is a gateway holder per (session, server)
+  (`mcp_gateway/event_holder.py`), registered as the session's caller with the
+  Register `describe-session` gave, as the resource holder is
+  (`resource_holder.register_holder`), and kept in an owner-only
+  `events/mcp-event-holders.json` so it registers again after a restart, only while a live row of that (session, server) may need it. The row, the
+  server's cursor and the last 256 `eventId`s are the Event service's
+  (`events/mcp_source.py`, `events.db`). A page is taken in ONE transaction: each new
+  event goes into the row's outbox (table `outbox`, unique on row and event id), the
+  server's gap warning on the first of them, and the cursor is saved; only then does
+  the holder move on. One sender per row sends the outbox in order and removes an
+  entry only on the inbox's answer; it alone applies the daily limit (also after the
+  row ended), pauses the row at it and lifts the pause the next UTC day. While a row's
+  outbox holds a page, the row reads no other. An end notice is the outbox's last
+  entry. A cancel deletes the row and its outbox, so nothing more from it wakes the
+  chat. So a restart of the harness, the server or the gateway wakes the chat once
+  per event. 20 live rows per session beside 20 resource rows (an ended row counts
+  toward neither), 48 wakes per subscription key (session, server, event, arguments)
+  per UTC day, counted in table `wakes` only for an event the inbox stored and kept
+  after a cancel until the day ends; a repeated subscribe on a paused row says until
+  when. A wake is signed as
+  never following the chat's mode, so it is an untrusted turn held under YOLO and
+  Trust; the `mcp` ceiling for the server, with the chat's own agent and app, is asked
+  before discovery and before each request a holder sends for a row (reused for 30 s):
+  a deny stops the row with one notice, and no answer (a chat not loaded) sends nothing.
+  A deleted or replaced chat ends its rows. A server that refuses the first poll (an
+  invalid subscription, SEP-3415, such as kirocrew-watch's `already_ended`) is the
+  subscribe's answer, `refused_by_server`, with no row left, unless the error says it is
+  temporary (`data.retryAfterMs`, or a `data.kind` of `rate_limited` or `transient`):
+  then the row is tried again and the subscribe says so with the server's words; an absent or null cursor keeps no position, so the next poll sends null.
+  An event past what `events/list` was read to is never said to be absent. The
+  server's words pass the URL and credential redactors before a wake is signed, an
+  `eventId` past 200 characters is kept as `sha256:<hex>` of the whole id, a first or
+  changed policy answer goes to the SEL trail, and a holder registers, starts or
+  reconnects (which launches the server) only for a row ready to poll whose maker the
+  policy allows then, or for a call holding it whose own policy check says yes then; a
+  row paused for the day starts nothing until its resume asks the policy again. A
+  lookup by name asks the caller's policy again before each `events/list` page, and
+  each call's hold carries and removes its own policy check. A
+  `list(kind=sources)` page is built from one set only: servers whose policy check and
+  attachment check both said yes in that call (`sources_page` is the only writer of
+  names). A no, an error or a timeout of either check never names a server, in an
+  entry, an error, a count or `next`, and nothing on the page depends on it, so asking for a hidden server
+  answers as asking for one that does not exist. Every server's checks run at once, so
+  one slow to answer holds up no other, and a named server is checked on the same path
+  whether this gateway fronts it or not. A server's trouble reaches the chat through
+  the URL and credential redactors. The caller's binding is asked again right
+  before `events/list`; a server hidden then is left out and the next one takes its
+  place, since only written entries count toward the 50. The page ends inside the tool's deadline: a shown
+  server asked and not answered is `unreachable`, one not asked waits for the next page. The `events` directory is HIDDEN in every
+  sandbox mode (security.md). One holder per server, so a broken server marks only its own rows
+  (`retrying`, `gone`, `denied`). Listed while `mcp_gateway.event_subscriptions.enabled`
+  is on and `channel_servers.wakes` names a store. An event type whose `delivery`
+  names `push` is read by `events/stream` on the holder's one connection, one stream
+  per row side by side (`mcp_gateway/event_stream.py`; frames and the cursor rule are
+  `channel_host/stream_frames.py`, shared with the channel host): each event is stored
+  alone (one send, one wake) before its cursor is used, a heartbeat's or `active`'s
+  cursor only while nothing before it was refused; an event goes through the same
+  one-transaction take into the row's outbox as a polled page, and only once that
+  outbox owes nothing (`wait_room`, woken by the row's sender) and the policy, read
+  and recorded for that event, says yes (`may_stream`; a stream's policy reads are
+  never cached). While a wake is owed the stream stays open with its queue, and a store
+  fault is retried in place with the event held; with no event the policy is asked at
+  least every 300 s, one deadline across every wait (a no ends the stream). A stream
+  with no cursor starts from now, so every open after the subscription's first stores
+  the gap with its first `active` frame, in the same take, before any event; a failed
+  write closes it and it opens again with backoff. `terminated` ends the row with its
+  notice, three silent heartbeats or the stream's end open a new one from the stored
+  cursor, and a row's queue holds at most 64 frames (past it the stream ends and the
+  next opens from the stored cursor). The gateway daemon routes `notifications/events/*`
+  frames by `subscriptionId` to the stream's own caller and treats the request as a
+  stream, as `subscriptions/listen` (`_STREAM_METHODS`). A webhook-only type is refused
+  `unsupported_delivery`. Not yet: remote servers,
+  Bot rows from `auto_event_subscriptions`, and the per-subscription
+  approval card (RFC §4.1)
 - **AWS access:** `aws_access` (optional `profile`, a profile name the owner gave,
   the default setup when left out; optional `task`, one line the person reads.
   Strict session identity only, and the gateway
@@ -4590,6 +4806,18 @@ answers `tools/list` from):
 - **Workflows and hooks:** `workflow_author`, `workflow_run`,
   `workflow_library_list`, `workflow_status`, `workflow_result`, `workflow_list`,
   `workflow_cancel`, `workflow_rerun_subtree`, `register_hook`
+- **Webhook connections:** `webhook_connection` (`action` create, list, rotate or
+  remove; `mcp_tools/control_parts/webhook.py`). Create returns a url, a token and a
+  ready `curl` line; text a program on the same computer POSTs there arrives as a
+  message in the calling session's own chat, where `register_hook`'s callback starts a
+  separate session. No argument names a chat. Strict session identity only, and the
+  gateway requires the transport to attest the declared key; create and rotate are
+  also refused as `not_the_owners_turn` on a turn that does not follow the chat's own
+  approval mode, and a rotate of an expired connection as `expired`. The token is in the
+  create or rotate answer and nowhere else. A send that fails after it left the tool says
+  the change may have happened, because the answer that held the token is lost. Refused to a channel agent
+  (`channel_dispatch_verbs.py`) and not mounted on an app's turn
+  (`mate_worker_app_turns.py`), as `register_hook` is
 - **App-declared tools:** whatever a first-party app declares in its manifest
   `agentTools` block, and the tools of a third-party app's block that the owner
   approved, such as Design Tweak's `design_tweak_update_thread`, Issue
@@ -4839,6 +5067,34 @@ change card, and the server is written to the template's additions record
   which points at `request_capabilities`. On Codex, the Bot's own chat has
   that tool only while `kirocrew-core` is shared, so its refusal also names
   that row's Share switch on the MCP Servers page.
+- **A card that adds a server to the MCP page grants nothing either.** The
+  `mcp.server` card's add is `POST /api/mcp/custom` with `mount_only: true`,
+  which stamps each entry `x-kirocrew-mount-only`
+  (`mcp_provenance.MOUNT_ONLY_KEY`). The rebuild reads a stamped entry in any
+  scope as mount-only (`mcp_provenance.mount_only_entry_names`, joined to the
+  record's set before `mcp_sources.sync_shared_server_refs`): the server joins `tools`, the bare `@server` grant a page add gets
+  is withheld (and stripped if an earlier rebuild wrote it), and a per-tool grant
+  the user wrote stays. The stamp rides along wherever the entry goes: an edit
+  on the MCP page carries it (`_update_carried`), and the card's `kiro-cli`
+  target copies it into kiro-cli's file, so an unstamped copy there does not
+  hand the grant back. Switching the server off and on again on the MCP page
+  mounts it the same way (`mcp_agent_sync._page_withholds_grant`). A server
+  added on the MCP page itself carries no stamp and keeps its grant. The stamp
+  is bookkeeping, never launch identity: alias dedup
+  (`mcp_aliases._norm_mcp_spec`), the KAS pooled-launch comparison and a
+  crewmate file's transport (`mate_capability_catalog.transport_for_file`)
+  leave it out. When a stamped and an unstamped entry with one launch collapse
+  onto one alias, the alias stays stamped and mount-only: withholding wins.
+  Switching either row off and on reads the stamp on that mount too, so it
+  stays mount-only, and drops a whole-server grant an earlier enable wrote.
+  The switch grants a row only when it stands for exactly one server: no
+  second key of its config files shares the alias, the spec holds no
+  `<alias>-<n>` sibling, and a raw name (`ns/notes`) finds its alias free or
+  holding a copy of a config-file server. Otherwise the server is mounted and
+  granted nothing until the next rebuild
+  (`mcp_page_grant.row_maps_to_one_mount`).
+  Removing the server removes the stamp with it; to approve the whole server, remove it
+  and add it again on the MCP page.
 - **The default agent and the worker get a mount-only card.** Both normally
   take their servers from the MCP page
   (`template_mcp_additions.DEFAULT_TEMPLATES`), whose add also approves every
@@ -4967,8 +5223,10 @@ nothing at runtime notices when only one half lands:
   so an app agent's deny universe holds it before the app is installed. A domain in
   `mcp_tools.GIVEN_DOMAINS` needs none: `desktop_sessions`, whose three tools
   (`sessions_overview`, `sessions_find`, `open_in_app`) only the policy read of a desktop
-  agent chat gives (`desktop_tools`, below), is skipped on the full build, so no other
-  chat's helper loads it. The names-only build loads it and names all three.
+  agent chat gives (`desktop_tools`, below), and `desktop_screen` (`screen_draw`,
+  `screen_clear`), given the same way on a Mac only (`mcp_tools.given_domains`). Both are
+  skipped on the full build, so no other chat's helper loads them. The names-only build
+  loads them and names all five.
 - Its **handler** is an entry in that module's `HANDLERS` map, called as
   `handler(name, args)`. `dispatch()` finds it by name and
   `mcp_core._call_tool_inner` delegates to that.
@@ -4996,6 +5254,7 @@ of its responsibility:
 | `control_parts/directive.py` | `_emit_directive`, and the tools whose effect is one directive: `nothing_to_do`, `set_project`, `reset_conversation`, `chat_tag`, `chat_rename`, `section_marker`, `suggest_followup` |
 | `control_parts/monitor.py` | `monitor_start`, `monitor_watch`, `monitor_inspect`, `monitor_update`, `monitor_stop`, `autonudge_stop`, and their context and preflight refusals |
 | `control_parts/mcp_wait.py` | `mcp_server_wait` with its deferred step, and the text the model is given for each state a server can be in |
+| `control_parts/webhook.py` | `webhook_connection`, and the wording of its answers |
 | `spawn.py` | `spawn_run` with its deferred step and receipt, `spawn_continue`, `spawn_steer`, `spawn_release`, `resource_status`, `HANDLERS` |
 | `spawn_parts/schemas.py` | every spawn descriptor, the agent roster hint and the parent allowlist filter |
 | `spawn_parts/listing.py` | `spawn_list`, `spawn_status` and the queued-wait wording |
@@ -6687,6 +6946,19 @@ the agent's spec mounts on `toolSearch.neverDefer` for a spec that grants
 | `kirocrew-conductor`, `kirocrew-ledger-conductor`, `kirocrew-team-lead` | the thirteen above and `work_brief` | 9,150 |
 | a custom agent (`CUSTOM_AGENT_JOB_TOOLS`) | `spawn_run`, `spawn_sub_agents`, `spawn_status`, `mcp_server_wait` | 3,050 (`CUSTOM_AGENT_JOB_TOOL_BUDGET`) |
 
+A desktop agent chat (Ask Kiro Crew) keeps `DESKTOP_CHAT_TOOLS` loaded beside its agent's
+row: the eleven `computer_*` tools and the five session and drawing tools only that chat is
+given, of those its spec mounts (`desktop_chat_tool_ids`, budget 4,900). The handshake adds
+them for a process whose founding session is such a chat
+(`identity.is_desktop_chat_key`), with and without the loader in the spec. Nearly every
+request there starts with `computer_get_state`: in 114 recorded requests the load in
+front of it cost 1.35 s (median). On KAS the chat founds and joins no shared chat process
+(`desktop_agent_chat`, `chat_sharing_ineligible_reason`), so no other chat's list changes.
+Its own sub-agents and workflow steps on that process take the list too. The five are never
+given to them (`desktop_agent_sessions.with_desktop_tools`), so one that mounts
+`kirocrew-computer` carries the eleven, 3,137 schema tokens a request, against a process and
+a start of its own. A loaded tool gives no right: every call is judged by its caller as before.
+
 A row reaches the engine through the `initialize` request of the process the agent's
 chat starts, so a session on a process another agent founded runs on that founder's
 `neverDefer`. Two cases do. A sub-agent on another agent shares its parent's process by
@@ -6817,8 +7089,9 @@ The rules the table is held to (`test/test_job_tools.py`):
   table from becoming "defer nothing".
 - **The set is fixed per agent**, never per session, so the tool definitions an
   agent's requests open with are the same in every session of it and the cached
-  prefix stays valid. The exception is a sub-agent, whose start leaves out two of
-  them (above).
+  prefix stays valid. The exceptions are a sub-agent, whose start leaves out two of
+  them, and a desktop agent chat, whose own longer list is the same in every such chat
+  (above).
 - **An agent with no row is untouched**, except a custom agent Crew added its own
   servers to, which takes the custom-agent row above: an app's agent, a crew
   member's template and a shipped agent with no row put on the wire what they did
@@ -7609,7 +7882,10 @@ opt-in servers are `opt_in`, `_spawns_own_control_plane` asks
 which skips only the `opt_in` emission disqualifier; a closed `spec_gate` still
 yields no invocation, and therefore no token. The stub-strip in
 `backend._strip_caller_meta` removes the whole caller block, so a stub cannot
-forge a `sessionToken` either. A gateway-injected caller also marks the backend
+forge a `sessionToken` either. Right after that strip the forward applies the
+edition's call meta (`McpToolingProvider.mcp_call_meta`, see
+`platform-context.md`): keys of the form `prefix/name` the gateway alone sets
+per caller and per spawned launch, so a stub cannot forge those either. A gateway-injected caller also marks the backend
 as gateway-hosted: when its dial to the gateway is refused it reports the
 outage, whereas the attended CLI's own identity (`kirocrew chat` with no gateway
 — no injected caller AND a session key `infer_use_case` classes as `cli` — whose
@@ -7679,7 +7955,10 @@ declared (the per-row `can_stub` on the MCP Servers page says so too).
 
 `register_hook` resolves through `require_strict_session_key`. Member hooks
 capture their originating execution record before provider allocation; Global
-hooks retain their existing no-conversation behavior. Hook context and display
+hooks retain their existing no-conversation behavior, except that a caller that
+names no session is refused while the gateway holds a record of an `owner_remote`
+grant, or does not say whether it does (`remote_turn.unidentified_refusal`, for
+every tool in `LEAVES_WORK`). Hook context and display
 labels do not retarget that record. Direct and pooled member MCP use the same
 ordinary transport contract.
 
@@ -8384,7 +8663,8 @@ one, and so does every server other than `kirocrew-core`. A forwarded
 (`_PendingRequest.cancelled`). The backend answers a cancelled call with no
 response, so the entry ages forever: the hard ceiling skips it, while the
 two-condition rule still counts it, so a backend whose pings have also stopped
-is recycled as on main. An open `subscriptions/listen` is skipped by the ceilings
+is recycled as on main. An open `subscriptions/listen` or SEP-3415 `events/stream`
+(`_STREAM_METHODS`) is skipped by the ceilings
 the same way: a client of the 2026-07-28 protocol keeps that one request open for its
 whole session, so its age says nothing about stuck work, while the two-condition
 rule still counts it. Notification attribution and the last-stub recycle

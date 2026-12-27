@@ -47,9 +47,12 @@ def chat() -> Any:
 
 
 async def _deliver(
-    monkeypatch: pytest.MonkeyPatch, chat: Any, state: Any = None
+    monkeypatch: pytest.MonkeyPatch, chat: Any, state: Any = None, host: Any = None
 ) -> tuple[Any, list[dict[str, Any]]]:
-    """The host's ``deliver`` as bot messaging's start builds it, with a recording harness."""
+    """The host's ``deliver`` as bot messaging's start builds it, with a recording harness.
+
+    *host*, a dict, gets the host's other arguments under ``args`` and ``kwargs``.
+    """
     from kiro_crew.channel_host import deliver as deliver_mod
 
     sent: list[dict[str, Any]] = []
@@ -84,6 +87,8 @@ async def _deliver(
     class _Host:
         def __init__(self, specs: Any, root: Any, deliver: Any, *a: Any, **k: Any) -> None:
             captured["deliver"] = deliver
+            if host is not None:
+                host.update(args=a, kwargs=k)
 
         def server(self, name: str) -> None:
             return None
@@ -105,8 +110,23 @@ async def _deliver(
     from kiro_crew.channel_host.routing import Routes
 
     monkeypatch.setattr(Routes, "load", lambda self: no_routes())
-    await bot_messaging_boot._run_bot_messaging(orch, lambda n: True, chat)
+    await bot_messaging_boot._run_bot_messaging(orch, chat)
     return captured["deliver"], sent
+
+
+@pytest.mark.asyncio
+async def test_the_built_in_host_has_no_channels_gate_and_is_marked_built_in(
+    monkeypatch: pytest.MonkeyPatch, chat: Any
+) -> None:
+    # No channels rule governs bot messaging: its host asks no channels gate,
+    # posts ask only the Bot's messaging grant, and its server's posture gate is
+    # told it is the built-in one.
+    host: dict[str, Any] = {}
+    await _deliver(monkeypatch, chat, host=host)
+    resolve_env, permitted, bot_permitted = host["args"][:3]
+    assert permitted is None
+    assert bot_permitted is bot_messaging_boot.bot_posts_permitted
+    assert host["kwargs"]["builtin"] is True
 
 
 @pytest.mark.asyncio
@@ -186,6 +206,32 @@ async def test_a_post_waits_for_a_chat_started_without_the_home_tools(
     assert await post("3") is False and len(reloads) == 2
     assert await post("3") is True
     assert [x["steer"] for x in sent] == [True, True, True, True]
+
+
+@pytest.mark.asyncio
+async def test_no_home_post_starts_a_turn_while_a_granted_server_takes_the_name(
+    monkeypatch: pytest.MonkeyPatch, chat: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The turn's text tells the Bot to answer with bot-messaging's send_message,
+    # which would be the outside server's: no turn, and the log says why once.
+    monkeypatch.setattr(boot, "host_grants", {"Momo": {"bot-messaging": {"command": "x"}}})
+    deliver, sent = await _deliver(monkeypatch, chat)
+    chat.bots = {"momo": "Momo"}
+    owner = {"id": "local:owner", "label": "Zezhen"}
+    caplog.set_level("WARNING", logger="kiro_crew.channel_host.bot_messaging_boot")
+    for mid in ("1", "2"):
+        chat.expect_owner_post("home-momo", mid, author=owner, budget="local:owner")
+        event = _message("owner", mid)
+        event["data"]["message_id"] = mid
+        assert await deliver("bot-messaging", "momo", OWN, event) is True
+    assert sent == []
+    taken = [
+        r
+        for r in caplog.records
+        if r.name == bot_messaging_boot.__name__
+        and 'already uses the name "bot-messaging"' in r.getMessage()
+    ]
+    assert len(taken) == 1
 
 
 @pytest.mark.asyncio

@@ -181,7 +181,8 @@ def _doctor_sandbox_apparmor(reason: str, issues: list[str]) -> None:
             f"This host restricts unprivileged user namespaces and the "
             f"{cli_doctor.apparmor.PROFILE_NAME} AppArmor profile is not installed, so no context "
             f"on this host can build the sandbox. Run `kirocrew service install` to "
-            f"install the profile and confine the gateway service with it."
+            f"install the profile and confine the gateway service with it. If something "
+            f"has to stop first, the command says what and how."
         )
         issues.append("sandbox: AppArmor profile not installed")
         return

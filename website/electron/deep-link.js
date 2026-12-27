@@ -7,7 +7,7 @@
 // rather than only bring its window forward. A link carries the same target as
 // the dashboard's own browser URL (`/chat?sid=<slot key>`, `/apps/detail/<name>`,
 // `/settings/instances`, `/members?member=<name>`) and is delivered through the same `navigate` IPC the
-// Crew Companion overlay's "Open session" uses inside the process.
+// app window's "Open session" uses inside the process.
 //
 // This module owns the one decision that matters for a scheme handler: which
 // URLs are allowed to drive navigation. The string comes from the OS, which

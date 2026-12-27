@@ -343,6 +343,7 @@ from kiro_crew.dashboard.server_runtime.listener_claims import (  # noqa: F401
 from kiro_crew.dashboard.server_runtime.maintenance import (  # noqa: F401
     _kick_connections_warm_scavenge,
     _kick_display_verdicts,
+    _kick_driver_removal,
     _kick_kiro_cli_carry_over,
     _kick_knowledge_orphan_reclaim,
     _kick_local_decision_model,
@@ -464,6 +465,7 @@ from kiro_crew.dashboard.slowloris import (  # noqa: F401
 from kiro_crew.dashboard.state import (  # noqa: F401
     _DEFAULT_PORT,
     DashboardState,
+    _load_notifications,
     hold_file_to_ring,
 )
 from kiro_crew.dashboard.token_auth import (  # noqa: F401
@@ -473,7 +475,6 @@ from kiro_crew.dashboard.token_auth import (  # noqa: F401
     is_csrf_exempt,
     is_pane_relay_bypass,
     redact_capability_in_path,
-    register_app_window_paths,
     token_auth_middleware,
     token_embed_parent_port,
     warm_auth_singletons,
@@ -830,6 +831,8 @@ async def start_dashboard(
         task_runner=task_runner,
         slack_client=slack_client,
         owner_id=owner_id,
+        # Off-loop: a file no trim has reached can be far past its cap.
+        notifications=await asyncio.to_thread(_load_notifications),
     )
     state.gateway_approval_mode = gateway_approval_mode  # a model's workflow start reads it
     # Before anything can serve a request: until _restore_dashboard_sessions has
@@ -991,7 +994,7 @@ async def start_dashboard(
     # Former built-in adoption, BEFORE any route is registered: a released wheel
     # copy must not mount its routes beside the adopted one (app-kit-platform.md
     # § Former built-in adoption).
-    await _apply_builtin_adoptions(app)
+    await _apply_builtin_adoptions()
 
     # MCP tool routes (shared with start_api_server)
     _register_mcp_routes(app)
@@ -1208,6 +1211,12 @@ async def start_dashboard(
                 _direct = tailnet_direct_listener.prepare_at_start(
                     _cfg, host=_tailnet_host, trust=_tailnet_trust, local_only=local_only
                 )
+
+                async def _stop_direct_tls(_app: web.Application) -> None:
+                    if _direct is not None:
+                        await tailnet_direct_listener.stop_https_renewal(_direct)
+
+                app.on_cleanup.append(_stop_direct_tls)
             else:
                 # Headless: the same tailnet path and access set, and no direct
                 # tailnet site. Its bind is loopback whatever local_only says.
@@ -1387,6 +1396,10 @@ async def start_dashboard(
 
             lifecycle.install(app)
         _register_change_card_hook(app)
+        # Innermost: what only the Crew's owner may do (shared_crew.teammate_rules).
+        from kiro_crew.shared_crew import teammate_gate
+
+        teammate_gate.install(app)
 
         # Unix-socket cleanup hook — registered before runner.setup freezes the
         # signal lists; the path itself only becomes known after the site starts
@@ -1592,6 +1605,7 @@ async def start_dashboard(
     # history, so they start once the saved chats are back.
     _kick_owner_only_sweep(state, after=state.startup_tabs_rebuilt)
     _kick_display_verdicts(state)
+    _kick_driver_removal(state)
     _kick_kiro_cli_carry_over(state)
     # Bind the crew-log push to this loop and register it with the session emitter,
     # once the listener is serving: installing it imports and builds the publisher,
@@ -1822,6 +1836,14 @@ async def start_dashboard(
     _notice_task = asyncio.create_task(offer_upgrade_notices(state))
     state._background_tasks.add(_notice_task)
     _notice_task.add_done_callback(state._background_tasks.discard)
+
+    # The worker reports a busy, stopped or paused Bot had not been given before the
+    # last stop are delivered now, each once.
+    from kiro_crew.dashboard.mate_thread_wakes import restore_pending_reports
+
+    _reports_task = asyncio.create_task(restore_pending_reports(state))
+    state._background_tasks.add(_reports_task)
+    _reports_task.add_done_callback(state._background_tasks.discard)
 
     # Remove the hosts apps launched once their lifetime passes (``ctx.hosts``); the
     # first pass waits two minutes, off the boot path.

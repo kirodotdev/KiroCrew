@@ -511,13 +511,10 @@ supported forms below take `kirocrew` from one source only:
 ```bash
 # 1. Track a channel with uv. The channel index is a PEP 503 simple index, and
 #    uv's default index strategy (first-index) takes `kirocrew` only from the
-#    first index that lists it; PyPI serves only the dependencies. The CDN
-#    answers 403 for a package it does not host, so the index needs
-#    ignore-error-codes for uv to move on to PyPI for those.
+#    first index that lists it; PyPI serves only the dependencies.
 cat > kirocrew-uv.toml <<'EOF'
 [[index]]
 url = "https://updates.crew.kiro.dev/feed/stable/simple/"
-ignore-error-codes = [403]
 EOF
 uv tool install --config-file kirocrew-uv.toml kirocrew
 #    uv stores the index in the tool's receipt, so `uv tool upgrade kirocrew`
@@ -1201,7 +1198,9 @@ host is left as it was found rather than carrying an orphaned userns permission.
 
 The one-line installer (`cli.sh`) reads the same sysctl. When it is `1` and
 `/etc/apparmor.d/kirocrew-userns` is not there, the installer says, before its
-next steps, that agents cannot run until this command installs the profile.
+next steps, that agents cannot run until this command installs the profile. Those
+steps then name `kirocrew service install` before `kirocrew gateway`: the install
+refuses while a gateway runs, and the service starts the dashboard itself.
 
 The installer skips the profile silently, with a reason it can print, when
 AppArmor is not an active LSM, when the sysctl is not `1`, when

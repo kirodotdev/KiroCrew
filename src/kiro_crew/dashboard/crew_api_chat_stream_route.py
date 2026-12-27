@@ -61,7 +61,8 @@ def _still_listed(state: Any, record: _Turn, ctx: Any) -> bool:
     """Whether the chat of *record* is still the one the list shows under its id."""
     slot = state._slots.get(record.key)
     if slot is None:
-        return False
+        # A close took the chat out and has yet to end this stream: keep it for that.
+        return record.closing > 0
     row = state.serialize_slot(slot)
     return (
         crew_api_chat_rows.listed(row, slot, ctx.is_owner(), shared=ctx.shared)
@@ -148,13 +149,16 @@ async def _serve(
     resp = crew_api_event_sse.stream_response(request)
     clock = crew_api_event_sse.clock
     builder = _Builder(record, chat)
+    let_goes = record.let_goes
     checked_at = clock()
 
     async def still_valid() -> bool:
         nonlocal checked_at
         checked_at = clock()
-        return _still_listed(
-            state, record, ctx
+        # A reader a close let go is owed its end also once that close is over.
+        owed = record.let_goes != let_goes and record.key not in state._slots
+        return (
+            owed or _still_listed(state, record, ctx)
         ) and await crew_api_event_sse.credential_still_valid(request, ())
 
     try:
@@ -167,9 +171,10 @@ async def _serve(
             taken, used = builder.take(record.parts[sent:])
             sent += used
             events += taken
-            ended = record.result is not None and sent == len(record.parts)
+            result = "incomplete" if record.let_goes != let_goes else record.result
+            ended = result is not None and sent == len(record.parts)
             if ended:
-                events += builder.end(record.result)  # type: ignore[arg-type]
+                events += builder.end(result)  # type: ignore[arg-type]
             frames = [
                 encode(event)
                 for event in events

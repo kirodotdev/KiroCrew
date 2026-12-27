@@ -182,7 +182,7 @@
     },
     "dashboard/handlers/cron_runs.py": {
       "dynamic_status": 1,
-      "missing_code": 5
+      "missing_code": 4
     },
     "dashboard/handlers/kiro_prerequisite.py": {
       "missing_code": 1

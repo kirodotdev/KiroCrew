@@ -1318,9 +1318,30 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
         secret_path = config_dir() / ".local_secret"
         # Local: a module-level name here would be served by the ``cli_commands``
         # facade, whose name set is pinned.
+        #
+        # From an agent's sandboxed shell the gateway holds the trigger to the jobs
+        # its own session made, so the shell names that session as the cron MCP
+        # server does: the gateway-injected key and, when it has one, its signed
+        # token, over the Unix socket, where the kernel attests a key sent without a
+        # token. A host terminal names nothing, as before. Windows has no such hold
+        # and no gateway socket (``_platform_has_sandbox``), so it keeps the TCP call.
+        from kiro_crew import platform_compat
         from kiro_crew.cron_trigger import ALREADY_RUNNING_STATUS, trigger_cron_job_status
+        from kiro_crew.sandbox_launch_mark import launched_in_sandbox
 
-        ok, msg, http_status = trigger_cron_job_status(args.job_id, port, secret_path)
+        identity: dict[str, str] = {}
+        if launched_in_sandbox() and not platform_compat.IS_WINDOWS:
+            from kiro_crew.mcp_core_parts.gateway import session_identity_headers
+            from kiro_crew.mcp_core_parts.identity import require_strict_session_key
+
+            identity = session_identity_headers(require_strict_session_key("cron trigger")[0])
+        ok, msg, http_status = trigger_cron_job_status(
+            args.job_id,
+            port,
+            secret_path,
+            identity_headers=identity or None,
+            via_socket=bool(identity),
+        )
         # The success line is the command's output; a failure reason goes to
         # stderr like every other cron refusal.
         print(msg, file=sys.stdout if ok else sys.stderr)
@@ -1363,20 +1384,27 @@ def _cron_preview(args: argparse.Namespace) -> None:
     )
     from kiro_crew.sandbox import SandboxUnavailableError
 
-    # Resolve and validate script path (same validation as production cron runner:
-    # format, existence, sensitive path, containment under ~/.kiro/crew/crons/)
-    try:
-        script_path, func_name = resolve_script_path(args.script)
-    except (ValueError, FileNotFoundError, PermissionError, OSError, RuntimeError) as e:
+    def _refuse(message: str, resources: str) -> NoReturn:
         sel().log_api_access(
             caller="cli",
             operation="cron.preview",
             outcome="denied",
             source="cli",
-            resources=f"script={args.script} reason={type(e).__name__}",
+            resources=resources,
         )
-        print(f"Error: {e}", file=sys.stderr)
+        print(message, file=sys.stderr)
         sys.exit(1)
+
+    # Resolve and validate script path (same validation as production cron runner:
+    # format, existence, sensitive path, containment under ~/.kiro/crew/crons/)
+    try:
+        script_path, func_name = resolve_script_path(args.script)
+    except (ValueError, FileNotFoundError, PermissionError, OSError, RuntimeError) as e:
+        _refuse(f"Error: {e}", f"script={args.script} reason={type(e).__name__}")
+
+    # The script check every scheduled run makes, before any of the script runs.
+    if refusal := _vet_script_file(script_path):
+        _refuse(refusal, f"script={script_path}:{func_name} reason=script_check")
 
     # Set env vars before loading module so top-level code can see them
     for kv in args.env or []:

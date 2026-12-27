@@ -1339,6 +1339,9 @@ async def _wait_managed_mcp(
                         host_auth.signed_out_message(self.acp_backend, route=self.kas_spawn_route),
                         backend=self.acp_backend,
                     ) from exc
+                # The host reads them once per process. One that serves another
+                # session outlives this failed start, and the next would meet it again.
+                exc.new_start_reads_again = not (set(self._session_queues) - {handle.session_id})
                 raise
             except AcpRuntimeError as exc:
                 # Not a fault of Crew's servers when the engine refused to start

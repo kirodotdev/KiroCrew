@@ -67,11 +67,12 @@ _GATEWAY_CAP_NOTICE = (
     "Kiro Crew allows across all chats. For the next {minutes} min a job that ends does "
     "not start a turn here; ask for its result when you need it."
 )
-#: The refusal the transport's gate gives a taken-over job-end turn's ask.
-UNOPENED_REASON = "no message started this turn (a background job's end did)"
+#: The refusal the transport's gate gives a taken-over job turn's ask (its end or a
+#: check-in on it while it runs).
+UNOPENED_REASON = "no message started this turn (a background job did)"
 _DENIED_NOTICE = (
     "\n🚫 _Tool `{title}` needs an approval, but no message in this thread started this "
-    "turn (a background job's end did), so Kiro Crew denied it. Reply here to ask for "
+    "turn (a background job did), so Kiro Crew denied it. Reply here to ask for "
     "it again._"
 )
 _FAILED_REPLY = "❌ The turn a background job started could not finish. Ask again here."
