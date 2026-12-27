@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Final
 
 from kiro_crew.atomic_write import on_event_loop
 from kiro_crew.dashboard.crew_api_instance_events import GRANT_REVOKED, OWNER_STREAM, InstanceLog
-from kiro_crew.executors import crew_stream_executor
+from kiro_crew.executors import submit_crew_stream
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.local_authorization import LocalAuthorization
@@ -64,7 +64,7 @@ def later(events: InstanceLog, work: Callable[[], None]) -> Future[None] | None:
             events.change_ended()
 
     try:
-        future = crew_stream_executor().submit(run)
+        future = submit_crew_stream(run)
     except RuntimeError:
         logger.warning("Crew API instance stream work dropped: the gateway is stopping")
         return None
