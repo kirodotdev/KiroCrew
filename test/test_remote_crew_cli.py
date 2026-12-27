@@ -154,7 +154,7 @@ class TestAdd:
         assert "Box\\x0afake  row" in out
 
     def test_pasted_values_are_trimmed(self, registry, audits) -> None:
-        assert _add_ssm(ttl="8h ", run_as=" jsmith ") == 0
+        assert _add_ssm(**{"ttl": "8h ", "run_as": " jsmith "}) == 0
         [inst] = registry.list()
         assert (inst.ttl, inst.ssm_run_as) == ("8h", "jsmith")
 
