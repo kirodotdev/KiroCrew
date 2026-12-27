@@ -14102,6 +14102,7 @@
       "share_all_list_aria": "Zu teilende Server",
       "share_all_confirm": "Diese {{count}} aktivieren",
       "share_all_cancel": "Abbrechen",
+      "share_restarts_chats": "Wenn du „Teilen“ ein- oder ausschaltest, können deine offenen Chats neu starten. Ein Chat, der gerade antwortet, startet nach seiner Antwort neu, aber seine laufenden Aufrufe an geteilte Server können fehlschlagen.",
       "enable_all_review_skipped_names": "Übersprungen: {{names}}.",
       "approval_not_approvable_here": "Der Befehl dieses Servers kann nicht zum Teilen freigegeben werden, daher läuft er in jeder Sitzung weiter.",
       "approval_over_launch_cap": "Zu viele Agenten starten diesen Server mit unterschiedlichen Einstellungen (das Limit ist {{cap}}). Nimm ihn aus einigen Agenten heraus und drücke dann Entfernen: Der Server bleibt, nur das Teilen endet, und sein Schalter kommt zurück, damit du ihn wieder teilen kannst.",

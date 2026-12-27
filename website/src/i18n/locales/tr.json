@@ -14989,6 +14989,7 @@
       "share_diagram_show": "Paylaşım nasıl çalışır",
       "share_diagram_state_off": "Paylaşım kapalı",
       "share_diagram_state_on": "Paylaşım açık",
+      "share_restarts_chats": "“Paylaş” anahtarını açtığınızda veya kapattığınızda açık sohbetleriniz yeniden başlatılabilir. Yanıt veren bir sohbet, yanıtı bitince yeniden başlatılır, ancak paylaşılan sunuculara yaptığı sürmekte olan çağrılar başarısız olabilir.",
       "share_switch_label": "MCP sunucusu paylaşımını aç",
       "share_toggle": "MCP paylaşımını etkinleştir",
       "sharing_failed": "Paylaşım değiştirilemedi. Anahtar, kaydedilmiş olanı gösteriyor.",
