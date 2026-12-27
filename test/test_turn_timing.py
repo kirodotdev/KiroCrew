@@ -783,7 +783,6 @@ async def test_off_a_turn_through_the_fabric_s_points_writes_mains_line(timing_o
         turn_timing.lap("prep", "x")
         turn_timing.note_attended(True)
         assert turn_timing.prep_window_open() is None
-        assert turn_timing.stage_open() is None
         records.append(turn_timing._current.get())
         turn_timing.emit("visible")
 

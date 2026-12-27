@@ -376,9 +376,8 @@ def _warn_slow_preparation(
 
 
 # The runtime fabric's timing points. Each returns at once with timing or the switch
-# off (with *func* itself for ``pool_call``, None for ``prep_window_open`` and
-# ``stage_open``); with both on it runs the same-named function of
-# :mod:`kiro_crew.turn_timing_fabric`. ``fabric_mark`` and ``fabric_phase`` run this
+# off (with *func* itself for ``pool_call``, None for ``prep_window_open``); with
+# both on it runs the same-named function of :mod:`kiro_crew.turn_timing_fabric`. ``fabric_mark`` and ``fabric_phase`` run this
 # module's own :func:`mark` and :func:`phase` for a name main does not record, and
 # ``fabric_start_step`` runs :func:`phase` for a step of main's session start.
 
@@ -486,28 +485,6 @@ def note_first_event() -> None:
         from kiro_crew import turn_timing_fabric  # noqa: PLC0415 -- on only
 
         turn_timing_fabric.note_first_event()
-
-
-def stage_open() -> dict[str, Any] | None:
-    if ENABLED and runtime_fabric_on():
-        from kiro_crew import turn_timing_fabric  # noqa: PLC0415 -- on only
-
-        return turn_timing_fabric.stage_open()
-    return None
-
-
-def stage_mark(rec: dict[str, Any] | None, name: str) -> None:
-    if rec is not None and runtime_fabric_on():
-        from kiro_crew import turn_timing_fabric  # noqa: PLC0415 -- on only
-
-        turn_timing_fabric.stage_mark(rec, name)
-
-
-def stage_emit(rec: dict[str, Any] | None, stage: str, slot_key: str) -> None:
-    if rec is not None and runtime_fabric_on():
-        from kiro_crew import turn_timing_fabric  # noqa: PLC0415 -- on only
-
-        turn_timing_fabric.stage_emit(rec, stage, slot_key)
 
 
 def sse_first_frame(slot_key: str) -> None:

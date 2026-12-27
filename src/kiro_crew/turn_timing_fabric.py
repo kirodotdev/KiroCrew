@@ -456,35 +456,3 @@ def line_fields(rec: dict[str, Any]) -> list[str]:
         claim = (rec["t0"] + marks["claim_start"] / 1000.0, rec["t0"] + marks["claim_end"] / 1000.0)
     parts.extend(turn_timing_probe.lag_fields(rec["t0"], claim, now))
     return parts
-
-
-def stage_open() -> dict[str, Any] | None:
-    """Open a record for one request that is not a turn (a chat create), or None.
-
-    Its marks are ms since it opened; :func:`stage_emit` writes them as one
-    ``turn_timing stage=<name>`` line. With timing off every call is a no-op.
-    """
-    if not _tt.ENABLED:
-        return None
-    return {"t0": _tt.time.monotonic(), "marks": {}}
-
-
-def stage_mark(rec: dict[str, Any] | None, name: str) -> None:
-    """Record ms since *rec* opened, first occurrence wins; None is a no-op."""
-    if rec is None:
-        return
-    rec["marks"].setdefault(name, round((_tt.time.monotonic() - rec["t0"]) * 1000.0, 1))
-
-
-def stage_emit(rec: dict[str, Any] | None, stage: str, slot_key: str) -> None:
-    """Write *rec* as one line, in the order its marks were taken; None is a no-op."""
-    if rec is None:
-        return
-    marks = " ".join(f"{name}_ms={ms:.1f}" for name, ms in rec["marks"].items())
-    _tt.logger.info(
-        "turn_timing stage=%s slot=%s total_ms=%.1f %s",
-        stage,
-        slot_key,
-        (_tt.time.monotonic() - rec["t0"]) * 1000.0,
-        marks,
-    )

@@ -317,9 +317,6 @@ _TIMING_POINTS = [
     ("fabric_start_step", ("session_new.rpc", 0.0)),
     ("note_runtime", (object(),)),
     ("note_first_event", ()),
-    ("stage_open", ()),
-    ("stage_mark", ({}, "x")),
-    ("stage_emit", ({}, "stage", "chat-a")),
     ("begin", ("chat-a", "dashboard")),
     ("gate_acquired", ("cold-start", 5.0)),
 ]

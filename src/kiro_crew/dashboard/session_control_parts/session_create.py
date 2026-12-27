@@ -92,6 +92,7 @@ from kiro_crew.dashboard.state import (
     note_new_worker,
     worker_cap_refusal,
 )
+from kiro_crew.dashboard.state_parts.slot_directory import mint_scope
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.effort import EFFORT_LEVELS, is_valid_effort
 from kiro_crew.execution_context import (
@@ -1266,12 +1267,7 @@ async def create_session(
     # a slot whose birth write fails is never broadcast at all. Same pattern the
     # move path uses ("file the slot before the coalesced broadcast").
     with state.suspend_slots_push():
-        scope: contextlib.AbstractContextManager[None] = contextlib.nullcontext()
-        if runtime_fabric_on():
-            from kiro_crew.fabric_slot_directory import fresh_scope  # noqa: PLC0415 -- on only
-
-            scope = fresh_scope()
-        with scope:
+        with mint_scope():
             slot = state.get_or_create_slot(
                 None, agent=agent_name, workspace=workspace, origin=child_origin
             )

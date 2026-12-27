@@ -819,6 +819,16 @@ def _share_tree_placement(state: Any, session_key: str) -> tuple[str, bool]:
     return _history_key_for(root), verified
 
 
+def mint_scope() -> contextlib.AbstractContextManager[None]:
+    """What a new-chat or session-create path wraps its ``get_or_create_slot`` call in:
+    ``fabric_slot_directory.fresh_scope`` with the runtime fabric on, nothing off."""
+    if runtime_fabric_on():
+        from kiro_crew.fabric_slot_directory import fresh_scope  # noqa: PLC0415 -- on only
+
+        return fresh_scope()
+    return contextlib.nullcontext()
+
+
 def get_or_create_slot(
     self: DashboardState,
     name: str | None = None,

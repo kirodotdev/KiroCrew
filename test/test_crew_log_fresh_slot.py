@@ -25,6 +25,7 @@ from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.chat_runner import _slot_predecessor_store
 from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.state import _ChatSlot
+from kiro_crew.dashboard.state_parts import slot_directory
 
 #: The fresh-slot mark is the runtime fabric's: it runs only with the switch on.
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -115,6 +116,17 @@ def test_only_a_minted_key_is_marked(tmp_path):
         False,
         False,
     )
+
+
+@pytest.mark.parametrize("fabric", ["0", "1"], ids=["off", "on"])
+def test_the_mint_scope_marks_a_slot_only_with_the_switch_on(tmp_path, monkeypatch, fabric):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
+
+    with slot_directory.mint_scope():
+        asked = slot_directory_fabric.fresh_requested()
+
+    assert asked is (fabric == "1")
+    assert slot_directory_fabric.fresh_requested() is False
 
 
 def _record_creates(state) -> list[tuple[str, bool]]:

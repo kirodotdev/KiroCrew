@@ -5,7 +5,6 @@ human send asks for.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
@@ -505,15 +504,10 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             )
     if changed := _ss.changed_before_mint(request, state):
         return changed
-    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+    from kiro_crew.dashboard.state_parts.slot_directory import mint_scope
 
-    scope: contextlib.AbstractContextManager[None] = contextlib.nullcontext()
-    if runtime_fabric_on():
-        from kiro_crew.fabric_slot_directory import fresh_scope  # noqa: PLC0415 -- on only
-
-        scope = fresh_scope()
     try:
-        with scope:
+        with mint_scope():
             slot = state.get_or_create_slot(
                 slot_name,
                 app=request.get("app", ""),

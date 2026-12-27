@@ -880,9 +880,6 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.turn_timing", "prep_window_close"),
         ("kiro_crew.turn_timing", "prep_window_open"),
         ("kiro_crew.turn_timing", "segment"),
-        ("kiro_crew.turn_timing", "stage_emit"),
-        ("kiro_crew.turn_timing", "stage_mark"),
-        ("kiro_crew.turn_timing", "stage_open"),
         ("kiro_crew.turn_timing", "tool_event"),
         # L9-2, from its hand-over and its tip's switch reads (Guard 4 rows beside).
         ("kiro_crew.dashboard.slot_registry", "SlotRegistry.creator_slot_count"),
@@ -892,6 +889,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.state_parts.slot_directory", "creator_slot_cap_refusal"),
         ("kiro_crew.dashboard.state_parts.slot_directory", "live_slot_cap"),
         ("kiro_crew.dashboard.state_parts.slot_directory", "max_slots_per_creator"),
+        ("kiro_crew.dashboard.state_parts.slot_directory", "mint_scope"),
         ("kiro_crew.dashboard.state_parts.slots_diff", "send_slot_diffs"),
         ("kiro_crew.dashboard.state_parts.slots_frame", "_finish_rows"),
         ("kiro_crew.dashboard.state_parts.slots_patch", "push_slot_patch"),
