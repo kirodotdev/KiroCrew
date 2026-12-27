@@ -1110,7 +1110,7 @@ OFF_ALL_ADDED: dict[str, frozenset[str]] = {
         {"api_work_dispatch_batch", "runtime_fabric_on"}
     ),
     "kiro_crew.dashboard.session_control": frozenset(
-        {"functools", "max_broadcast_targets", "runtime_fabric_on", "spawn_edge"}
+        {"functools", "max_broadcast_targets", "mint_scope", "runtime_fabric_on", "spawn_edge"}
     ),
     "kiro_crew.dashboard.session_transfer": frozenset({"live_slot_cap"}),
     "kiro_crew.dashboard.stall_enrichment": frozenset({"describe_busy_threads"}),
