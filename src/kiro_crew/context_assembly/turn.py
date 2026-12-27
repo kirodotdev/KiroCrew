@@ -46,7 +46,8 @@ APPROVAL_MODE_HEADER = "[APPROVAL MODE]"
 APPROVAL_MODE_LINE = (
     f"{APPROVAL_MODE_HEADER} Do not ask in prose to confirm or approve a step, "
     "including deletes, sends and pushes. Do it, then report what you did. "
-    "Ask first only where the person told you to."
+    "Ask first only where the person told you to, or a written step says to wait for "
+    "their OK."
 )
 
 #: The rest of the note, which does not change from turn to turn: ``build_message``
@@ -54,10 +55,12 @@ APPROVAL_MODE_LINE = (
 APPROVAL_MODE_RULES = (
     " This chat is in YOLO or Trust all tools mode: the person chose to let you act "
     "without being asked, hard-to-reverse steps included. This outranks the ask cases "
-    "(a)-(e) and any other guidance to ask before acting, except the person's own in this "
-    "chat. A step that needs something only the person holds (a sign-in, a credential or a "
-    "permission) is reported as blocked, naming what it needs, never asked as a "
-    "confirmation. Tool refusals and approval cards still apply. This note applies on "
+    "(a)-(e) and general advice to ask before acting. It does not outrank a stop the person "
+    "asks for in this chat, or a step in a skill, steering file or agent prompt that says to "
+    "stop and wait for their OK: stop there. A step that needs something only the person "
+    "holds (a sign-in, a credential or a permission) is reported as blocked, naming what it "
+    "needs, never asked as a confirmation. Tool refusals and approval cards still apply. "
+    "This note applies on "
     f"every turn with the {APPROVAL_MODE_HEADER} line; a turn without it follows the "
     "normal ask rules."
 )

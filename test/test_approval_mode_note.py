@@ -48,14 +48,16 @@ _OPENER = "[APPROVAL MODE]"
 #: The words each such turn carries; spelled here so a reworded note is a deliberate edit.
 _SAYS = (
     "Do not ask in prose to confirm or approve a step, including deletes, sends and "
-    "pushes. Do it, then report what you did. Ask first only where the person told you to."
+    "pushes. Do it, then report what you did. Ask first only where the person told you to, or a written "
+    "step says to wait for their OK."
 )
 #: What only the whole note says.
 _ONCE = (
     "This chat is in YOLO or Trust all tools mode",
     "hard-to-reverse steps included",
-    "outranks the ask cases (a)-(e) and any other guidance to ask before acting, "
-    "except the person's own in this chat",
+    "outranks the ask cases (a)-(e) and general advice to ask before acting",
+    "does not outrank a stop the person asks for in this chat, or a step in a skill, "
+    "steering file or agent prompt that says to stop and wait for their OK: stop there",
     "only the person holds (a sign-in, a credential or a permission) is reported as blocked",
     "Tool refusals and approval cards still apply",
     "a turn without it follows the normal ask rules",
