@@ -193,6 +193,9 @@ Instruction: <the instruction the session wrote>
   unflagged wake is while the turn still runs, and is owed to the next window
   once the turn has ended; one a person discarded during the steer (a Force
   Stop, or a cancelled requeued card) is refunded and neither queued nor owed.
+  While `resource_subscriptions.event_service` holds the wakes (they reach the
+  chat through its inbox, which never steers), `resource_subscribe` refuses
+  `steer: true` with `steer_unsupported`; `steer` false or absent is unchanged.
   A steered wake ends the running turn's chat mode as
   a foreign steer does, and one the turn ends without taking is requeued as a
   `resource_wake` entry with its subscription id; its steered row is marked
