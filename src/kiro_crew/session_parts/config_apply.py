@@ -23,6 +23,7 @@ from kiro_crew.cold_start_sizing import cached_cold_start_concurrency, configure
 from kiro_crew.config import live
 from kiro_crew.config.loader import published_autocompact_pct
 from kiro_crew.session_allocation import widen_cold_start_semaphore
+from kiro_crew.session_parts.policy import BACKGROUND_AGENT, BACKGROUND_KEY, CONSOLIDATE_KEY
 
 if TYPE_CHECKING:
     from kiro_crew.config import KiroCrewConfig
@@ -126,6 +127,11 @@ async def _on_config_change(self: SessionManager, change: ConfigChange) -> None:
             await self._background_runtime.retire_for_spawn_change(
                 "agent.codex_external_sandbox changed", backend=ACP_BACKEND_CODEX
             )
+        if change.touched("agent.env", f"templates.{BACKGROUND_AGENT}.model"):
+            # So do the persistent background sessions, which also start on this
+            # pin when it is set (``background_session_model``): reset each once no
+            # turn holds it, once for both, so the next one spawns with both.
+            await self.reset_after_turns((BACKGROUND_KEY, CONSOLIDATE_KEY))
     else:
         async with self._lock:
             self._cfg = change.new
