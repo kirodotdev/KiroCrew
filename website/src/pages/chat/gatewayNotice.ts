@@ -78,8 +78,8 @@ const NOTICE_FAMILIES = {
   credentials_reloading: { role: 'error', card: 'error' },
   reasoning_mismatch_rebuilding: { role: 'error', card: 'error' },
   image_history_restarting: { role: 'error', card: 'error' },
-  context_overflow_removing_images: { role: 'error', card: 'error' },
-  context_overflow_compacting: { role: 'error', card: 'error' },
+  context_overflow_removing_images: { role: 'notice', card: 'notice', tone: 'info' },
+  context_overflow_compacting: { role: 'notice', card: 'notice', tone: 'info' },
   conversation_rejected_restarting: { role: 'error', card: 'error' },
   compaction_retrying: { role: 'error', card: 'error' },
   session_reset_continuing: { role: 'error', card: 'error' },
@@ -529,11 +529,8 @@ const LEGACY: readonly Legacy[] = [
     re: /^⟳ The backend retained an image it can no longer process — restarting the model session without binary image history and continuing…$/u,
     token: 'image_history_restarting',
   },
-  {
-    re: /^⟳ This chat got too big to send\. Removing its images, then continuing…$/u,
-    token: 'context_overflow_removing_images',
-  },
-  { re: /^⟳ This chat got too big to send\. Compacting it, then continuing…$/u, token: 'context_overflow_compacting' },
+  { re: /^ℹ\uFE0F? This chat got too big to send\. Removing its images and continuing automatically…$/u, token: 'context_overflow_removing_images' }, // emoji-ok: the gateway's oversized-chat notice
+  { re: /^ℹ\uFE0F? This chat got too big to send\. Compacting it and continuing automatically…$/u, token: 'context_overflow_compacting' }, // emoji-ok: the gateway's oversized-chat notice
   {
     re: /^⟳ The backend keeps rejecting this conversation — restarting the model session and retrying \(this chat's messages are kept; the model rebuilds its working context from them\)…$/u,
     token: 'conversation_rejected_restarting',

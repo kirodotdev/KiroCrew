@@ -259,15 +259,17 @@ async def _overflow_recovered(turn) -> bool:
 
     await _persist_partial_reply(turn, "error: context overflow")
     if sid:
-        text = "⟳ This chat got too big to send. Removing its images, then continuing…"
+        text = "ℹ️ This chat got too big to send. Removing its images and continuing automatically…"
         token = gn.GATEWAY_NOTICE_CONTEXT_OVERFLOW_REMOVING_IMAGES
     else:
-        text = "⟳ This chat got too big to send. Compacting it, then continuing…"
+        text = "ℹ️ This chat got too big to send. Compacting it and continuing automatically…"
         token = gn.GATEWAY_NOTICE_CONTEXT_OVERFLOW_COMPACTING
+    # A quiet notice, since nothing is asked of the person; the retry kind keeps
+    # it out of a failed wake's transcript the way other auto-retry rows are.
     turn.slot.append(
-        "error",
+        "notice",
         text,
-        "msg msg-err",
+        "msg msg-info",
         meta={"kind": TRANSIENT_RETRY_KIND, **gn.gateway_notice_meta(token)},
     )
     if sid:

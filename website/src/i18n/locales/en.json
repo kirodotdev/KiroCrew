@@ -4536,8 +4536,8 @@
       },
       "gatewayNotice": {
         "context_overflow_cancelled": "Making this chat smaller was cancelled. Nothing was run.",
-        "context_overflow_compacting": "⟳ This chat got too big to send. Compacting it, then continuing…",
-        "context_overflow_removing_images": "⟳ This chat got too big to send. Removing its images, then continuing…",
+        "context_overflow_compacting": "This chat got too big to send. Compacting it and continuing automatically…",
+        "context_overflow_removing_images": "This chat got too big to send. Removing its images and continuing automatically…",
         "terminal_output_not_read": "The agent can't see this command's output. Paste it into your message if the agent needs it.",
         "terminal_output_waiting": "The agent gets this command's output with your next message.",
         "turn_limit_minutes_one": "{{count}}-minute",
