@@ -1528,8 +1528,11 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
       {cronForkOffer && <CronForkHint />}
 
       {rebuildFailed && !mcpApp && (
+        // askAgent on: a transcript row holds no draft of its own, the composer
+        // draft is persisted per slot, and an in-chat hand-off opens a fresh slot.
         <ErrorNotice
           message={i18nT('pages.chat.toolCallLine.app_rebuild_failed')}
+          askAgent
           testId="mcp-app-rebuild-error"
           actions={<button type="button" onClick={askRebuild}>{i18nT('components.chatPane.retry')}</button>}
         />

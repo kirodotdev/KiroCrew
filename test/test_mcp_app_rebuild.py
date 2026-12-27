@@ -286,17 +286,16 @@ class TestTheRebuildRoute:
         self, rebuild_client, spool, monkeypatch
     ):
         """A denial with a cold log writes off the event loop thread."""
-        import asyncio
         import threading
+
+        from kiro_crew.testing.wait import async_wait_until
 
         main = threading.get_ident()
         wrote: dict = {}
-        done = threading.Event()
 
         class _Cold:
             def log_api_access(self, **kw):
                 wrote["thread"] = threading.get_ident()
-                done.set()
 
         monkeypatch.setattr(mcp_apps_handlers, "sel_is_warm", lambda: False, raising=False)
         monkeypatch.setattr(mcp_apps_handlers, "sel", lambda: _Cold(), raising=False)
@@ -307,7 +306,7 @@ class TestTheRebuildRoute:
                 "/api/mcp-apps/rebuild", headers=_OWNER, json={"spool_id": sid, "mid": "m-9"}
             )
             assert resp.status == 404
-            assert await asyncio.to_thread(done.wait, 5)
+            await async_wait_until(lambda: "thread" in wrote, describe=lambda: "no audit write")
         assert wrote["thread"] != main
 
     @pytest.mark.asyncio
