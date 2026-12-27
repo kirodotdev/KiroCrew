@@ -17,7 +17,7 @@ const Store = require("electron-store");
 const { seedRenamedStore } = require("../store-rename");
 const { STORE_FILE_MODE, tightenStoreFileMode } = require("../store-file-mode");
 const { openLocalImage } = require("../app-local-files");
-const { sessionCookieHeader, sessionPortShared } = require("../mochi-session-token");
+const { sessionCookieHeader, sessionPortShared } = require("../gateway-session-token");
 const { linkTokenIsStale } = require("../link-token-age");
 const {
   MOCHI_APP,
@@ -150,7 +150,7 @@ async function gatewayToken() {
  * (local-token.js / remote-token.js): the gateway checks its 5-minute `exp`
  * claim when it arrives as `?token=`, which is fine because gatewayToken()
  * re-resolves a link token before that window closes (../link-token-age.js).
- * A BORROWED session credential (mochi-session-token.js) is the opposite: it
+ * A BORROWED session credential (gateway-session-token.js) is the opposite: it
  * is the value already sitting in the main window's `mc_token_<port>`
  * cookie, whose `exp` claim froze at the moment that window's session was
  * ORIGINALLY exchanged — almost always minutes in the past by the time
@@ -168,7 +168,7 @@ async function gatewayToken() {
 function withGatewayAuth(url, auth) {
   if (!auth || !auth.value) return { url, headers: {} };
   if (auth.viaCookie) {
-    // The RAW port, matching mochi-session-token.js: this name has to be the one
+    // The RAW port, matching gateway-session-token.js: this name has to be the one
     // the GATEWAY chose, and on a scheme-default port that is its own listen
     // port, which this process cannot know behind a tunnel. A borrowed
     // credential only ever exists for a URL that stated its port, so resolving a
@@ -907,7 +907,7 @@ async function reconcileMochi() {
   } = require("./avatarWindow");
   const { hidePanelOnDisable, restorePanelOnEnable } = require("./panelWindow");
   const { closeSettingsWindow, setSettingsBaseUrl } = require("./settingsWindow");
-  const { unregisterMochiShortcuts, areMochiShortcutsRegistered } = require("./shortcuts");
+  const { releaseMochiShortcuts, areMochiShortcutsRegistered } = require("./shortcuts");
 
   // Keep the avatar module's gateway origin current every tick, so a user's
   // right-click > Avatars works even when the picker was never opened at
@@ -956,6 +956,9 @@ async function reconcileMochi() {
   // built-in pet may stay on screen beside it, whatever instance it shows.
   if (state === "hosted" || (state === "disabled" && hostDisabledMeansTeardown(shownInstanceId, shownStillUsable))) {
     closePetWindow();
+    // The crop window loads from the shown crew and holds a capture grant for
+    // its origin; it must not outlive the pet it was opened for.
+    require("./snipWindow").closeSnipWindow();
     // Nothing is shown now, so say so. Leaving the remote's id here would let a
     // later non-answer read as "keep the remote pet" and open one for a host
     // that has Mochi switched off.
@@ -976,7 +979,11 @@ async function reconcileMochi() {
     resetAvatarChoiceGuard();
     // Drop the global shortcuts while disabled, and forget any hideAll toggle
     // state so a later enable starts from a clean (windows-shown) baseline.
-    if (areMochiShortcutsRegistered()) unregisterMochiShortcuts();
+    // The window host takes them over for a record it serves, so what the user chose
+    // since the shell started goes to it first. A copy that failed is tried again on
+    // the next tick.
+    handedToHost = state === "hosted" && (handedToHost || handOffToHost());
+    if (areMochiShortcutsRegistered()) releaseMochiShortcuts(shortcutsOf(machineStore));
     mochiWindowsHidden = false;
     // Re-arm the first-open chat panel for the next enable.
     mochiPanelAutoOpened = false;
@@ -987,6 +994,7 @@ async function reconcileMochi() {
     return RECONCILE_IDLE;
   }
 
+  handedToHost = false;
   // Past here the pet is alive: either the host's Mochi is on, or it is off and
   // the pet is being served by a remote that is still live and still has Mochi
   // enabled. Everything below addresses the SHOWN gateway, so both cases take
@@ -1007,6 +1015,9 @@ async function reconcileMochi() {
     if (switched) {
       glog(`mochi instance: target changed — rebuilding Mochi's windows at ${target.baseUrl}`);
       closePetWindow();
+      // A crop window opened for the old crew still loads its page and holds a
+      // capture grant for its origin. Close it with the pet.
+      require("./snipWindow").closeSnipWindow();
       // Destroy, don't hide: a hidden panel is still a live window that the next
       // open would simply show() — still rendering the OLD instance's chat slot.
       // This variant remembers it was open, so it comes back on the new instance.
@@ -1461,22 +1472,13 @@ function startMochiWatcher() {
   app.on("before-quit", () => { if (timer) clearTimeout(timer); });
 }
 
-/**
- * Start the pet watcher. `backendUrl`/`fetchGatewayAuth`/`glog` are the
- * shell's own: the local gateway origin, a resolver that tries every gateway
- * credential path the shell knows (local secret, SSH remote, then the main
- * window's own already-established session — see main.js's
- * fetchMochiGatewayAuth and mochi-session-token.js) and answers
- * `{ value, viaCookie }`, and the gateway-launch logger. `hostStores` are the
- * desktop window host's gateway-choice and binding stores, seeded from Mochi's
- * own (hostHandOff.js) before main.js creates the host.
- */
-function initMochi(deps) {
-  BACKEND_URL = deps.backendUrl;
-  fetchGatewayAuth = deps.fetchGatewayAuth;
-  glog = deps.glog;
-  for (const line of pendingGlogs.splice(0)) glog(line);
-  const hostStores = deps.hostStores || {};
+/** The desktop window host's gateway-choice and binding stores; see initMochi. */
+let hostStores = {};
+/** Whether the window host serves Mochi and has the user's choices. */
+let handedToHost = false;
+
+/** Copy the crew the pet shows and the user's rebinds into the window host's stores; false when a write failed. */
+function handOffToHost() {
   try {
     const written = require("./hostHandOff").seedHostMachinePrefs({
       machineStore,
@@ -1486,9 +1488,30 @@ function initMochi(deps) {
       log: glog,
     });
     if (written.length) glog(`mochi: handed ${written.join(", ")} to the desktop window host`);
+    return true;
   } catch (error) {
     glog("mochi: host hand-off failed: " + (error && error.message));
+    return false;
   }
+}
+
+/**
+ * Start the pet watcher. `backendUrl`/`fetchGatewayAuth`/`glog` are the
+ * shell's own: the local gateway origin, a resolver that tries every gateway
+ * credential path the shell knows (local secret, SSH remote, then the main
+ * window's own already-established session — see main.js's
+ * resolveGatewayAuth and gateway-session-token.js) and answers
+ * `{ value, viaCookie }`, and the gateway-launch logger. `hostStores` are the
+ * desktop window host's gateway-choice and binding stores, seeded from Mochi's
+ * own (hostHandOff.js) before main.js creates the host.
+ */
+function initMochi(deps) {
+  BACKEND_URL = deps.backendUrl;
+  fetchGatewayAuth = deps.fetchGatewayAuth;
+  glog = deps.glog;
+  for (const line of pendingGlogs.splice(0)) glog(line);
+  hostStores = deps.hostStores || {};
+  handOffToHost();
   try {
     require("./panelWindow").setMainWindowGetter(deps.getMainWindow);
   } catch {

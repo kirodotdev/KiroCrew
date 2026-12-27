@@ -18,7 +18,7 @@ Instance fields written: ``_background_launches``, ``_between_turn_credits``,
 ``_mcp_report``,
 ``_mcp_report_frame_floor``,
 ``_mcp_spec_dropped``, ``_mcp_stub_lost``, ``_mcp_withheld``, ``_member_stub_allowlist``,
-``_mimocode_governed_stop``,
+``_mimocode_governed_stop``, ``_mimocode_repeats``,
 ``_oauth_emitted_servers``, ``_pending_oauth_requests``, ``_pi_mcp_handoff``,
 ``_pi_mcp_refused``, ``_pi_mcp_server_names``, ``_pi_switched_off_tools``,
 ``_pi_worker_stub_names``, ``_pid``,
@@ -31,7 +31,8 @@ Instance fields written: ``_background_launches``, ``_between_turn_credits``,
 ``_spawn_start_token``, ``_spawn_work_dir``, ``_spec_denied_tools``,
 ``_spec_shell_allowlist``, ``_spec_write_allowlist``, ``_spec_write_cwd``,
 ``_spec_zero_tools``, ``_stderr_lines``, ``_stderr_task``, ``_stdin_stalled``,
-``_unreaped_pids``, ``_windows_cleanup_receipt``, ``_windows_tree_cleanup_failed``.
+``_unreaped_pids``, ``_windows_cleanup_receipt``, ``_windows_tree_cleanup_failed``,
+``prompt_unanswered``.
 
 Instance fields read: ``_acp_backend``, ``_entitlement_probe_inflight``, ``_mcp_gateway_socket``,
 ``_native_skill_projection``, ``_sandbox_hidden_dirs``, ``_sandbox_mode``,
@@ -58,6 +59,7 @@ from kiro_crew.acp.client_timeouts import (
 )
 from kiro_crew.acp.liveness import LivenessOracle, _consume_future_exception
 from kiro_crew.acp.mcp_session_report import McpSessionReport
+from kiro_crew.acp.mimocode_repeated_result import RepeatedResults
 from kiro_crew.acp.runtime_process_tree import ChildRecord
 from kiro_crew.acp.runtime_tree_kill import kill_ending_session_leftovers
 from kiro_crew.acp.stale_compaction import clear_stale_compaction_state
@@ -789,6 +791,7 @@ def _reset_state(self: AcpClient) -> None:
     # The adapter carries its launch's read-back, so dropping it drops that too.
     self._process_adapter = None
     self._mimocode_governed_stop = None
+    self._mimocode_repeats = RepeatedResults()
     # Save PID state before clearing it. A root is confirmed exited only
     # when its own Process reports a reaped return code; a missing or
     # unreadable PID is not enough to reclaim its working directory.
@@ -809,6 +812,7 @@ def _reset_state(self: AcpClient) -> None:
     # replacement process, so release it with the oracle it sampled into.
     self._retire_liveness_state()
     self._session_id = None
+    self.prompt_unanswered = False
     # The next session is opened (or reloaded) on a new process, and which
     # pictures its conversation carries is not known here.
     self._forget_sent_images()

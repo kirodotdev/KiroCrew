@@ -729,7 +729,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(self, job: 'CronJob', detail: 'str', *, denied: 'bool' = False, "
             "awaiting_sign_in: 'bool' = False, "
             "exit_code: 'int | None' = None, pin: 'tuple[str, str] | None' = None, "
-            "uncounted: 'bool' = False) -> 'bool'",
+            "uncounted: 'bool' = False, changed_script: 'bool' = False) -> 'bool'",
         ),
         (
             "_alert_cron_interrupted",

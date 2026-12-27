@@ -17,8 +17,8 @@ Instance fields written: ``_compaction_failed_at``, ``_compaction_terminal_seen`
 ``kas_spec_unjudged_denies``, ``holds_engine_state``, ``last_compaction_transient``.
 
 Instance fields read: ``_bound_cwd``, ``_crew_agent``, ``_engine_fallback``, ``_listed_hooks``,
-``_prompt_starts``, ``_runtime``, ``_session_id``, ``_session_key``, ``_turn_done``,
-``kas_registered_agents``, ``last_prompt_stats``.
+``_prompt_starts``, ``_queue``, ``_runtime``, ``_session_id``, ``_session_key``,
+``_turn_done``, ``kas_registered_agents``, ``last_prompt_stats``.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import platform_compat
-from kiro_crew.acp import kas_profile, kas_wire
+from kiro_crew.acp import kas_background_jobs, kas_profile, kas_wire
 from kiro_crew.acp._dispatch import kas_crew_agent_id, redact_text
 from kiro_crew.acp.client import (
     AcpError,
@@ -37,6 +37,7 @@ from kiro_crew.acp.client import (
 )
 from kiro_crew.acp.client_transport import bounded_commands
 from kiro_crew.acp.engine_fallback import KAS_KIND_MODEL_FALLBACK, normalize_kas
+from kiro_crew.acp.session_handle_agent_turns import KasJobsFrameQueue
 from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
     ACP_BACKENDS_HOOKS_LIST,
@@ -117,6 +118,10 @@ async def discard_unanswered_prompt(self: AcpSessionHandle) -> bool:
     result = getattr(await self._wait_for_response(req_id, timeout=10.0), "result", None)
     if not (isinstance(result, dict) and result.get("success") is True):
         raise AcpError("KAS keeps the failed prompt: it refused the rewind")
+    # The job-end notices the prompt carried went with it; the one sent again carries them.
+    # Only a jobs queue's prompt carries any (``session_handle_turn.prompt``).
+    if isinstance(self._queue, KasJobsFrameQueue):
+        kas_background_jobs.note_prompt_rewound(self._session_id)
     return True
 
 

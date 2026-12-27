@@ -10,13 +10,14 @@ import { flushSync } from 'react-dom'
 import { answersOf, type DraftAnswers } from '../utils/questionAnswers'
 import { useImeGuard } from '../hooks/useImeGuard'
 import { reportUiControlClick } from '../lib/uiControlTelemetry'
+import type { QuestionOptionBrief, QuestionRecommendation } from '../types/questionBrief'
 
-export interface QuestionOption {
+export interface QuestionOption extends QuestionOptionBrief {
   label: string
   description?: string
 }
 
-export interface Question {
+export interface Question extends QuestionRecommendation {
   question: string
   header?: string
   options: QuestionOption[]

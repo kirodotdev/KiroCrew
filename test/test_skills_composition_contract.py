@@ -135,7 +135,8 @@ _LOADER_MEMBERS = {
         find_similar get_always_skills get_auto_skill_version get_context
         get_pending_skill get_triggered_skills is_auto_generated
         list_archived_auto_skills list_auto_skills list_pending_skills list_skills
-        load_skill pending_candidate_is_staged preview_pending_update prune_pending
+        load_selected_skill load_skill load_visible_skill pending_candidate_is_staged
+        preview_pending_update prune_pending
         read_auto_skill_body read_scoped_skill read_scoped_skill_page reconfigure
         resolve_dollar_skills
         resolve_ledger_aliases resolve_tool_read_keys resolve_tool_read_openings
@@ -227,7 +228,7 @@ _LOADER_SIGNATURES = {
     "_resolve_path": "(self, name: 'str', project_dir: 'str | Path | None' = None) -> 'Path | None'",
     "_resolve_path_and_root": "(self, name: 'str', project_dir: 'str | Path | None' = None) -> 'tuple[Path, str | None] | None'",
     "_resolve_snapshot_version": "(self, versions_dir: 'Path', fm_version: 'int') -> 'int'",
-    "_rewrite_update_frontmatter": "(candidate_content: 'str', *, target_name: 'str', created_at: 'str', version: 'int', pinned: 'bool' = False, pointer_only: 'bool' = False) -> 'str'",
+    "_rewrite_update_frontmatter": "(candidate_content: 'str', *, target_name: 'str', created_at: 'str', version: 'int', pinned: 'bool' = False, pointer_only: 'bool' = False, user_only: 'bool' = False) -> 'str'",
     "_run_catalog_build": "(self, project_key: 'str', generation: 'int') -> 'None'",
     "_safe_name": "(name: 'str') -> 'bool'",
     "_scoped_entries": "(self, project_dir: 'str | Path | None', only: 'list[str] | None') -> 'list[_ScopedSkillEntry]'",
@@ -270,7 +271,9 @@ _LOADER_SIGNATURES = {
     "list_auto_skills": "(self) -> 'list[dict]'",
     "list_pending_skills": "(self) -> 'list[dict]'",
     "list_skills": "(self, project_dir: 'str | Path | None' = None, *, _entries: 'list[_ScopedSkillEntry] | None' = None) -> 'list[dict]'",
+    "load_selected_skill": "(self, key: 'str', path: 'str | Path', project_root: 'str | None', mapping_root: 'str | None' = None, *, project_dir: 'str | Path | None' = None, max_bytes: 'int | None' = None, refusal_reasons: 'list[str] | None' = None) -> 'str | None'",
     "load_skill": "(self, name: 'str', project_dir: 'str | Path | None' = None, *, max_bytes: 'int | None' = None, refusal_reasons: 'list[str] | None' = None, crlf_out: 'list[bool] | None' = None) -> 'str | None'",
+    "load_visible_skill": "(self, key: 'str', project_dir: 'str | Path | None' = None, *, max_bytes: 'int | None' = None) -> 'str | None'",
     "pending_candidate_is_staged": "(self, slug: 'str') -> 'bool'",
     "preview_pending_update": "(self, slug: 'str', *, candidate: 'tuple[str, dict] | None' = None) -> 'dict | None'",
     "prune_pending": "(self, ttl_days: 'int', *, now: 'float | None' = None) -> 'int'",
@@ -345,8 +348,8 @@ _IMPORTED_KIRO_CREW_NAMES = """
 FileTooLargeError KiroCrewConfig MAX_SCRIPT_BYTES MIN_TRIGGER_OVERLAP PinnedDirectory
 SKILL_LOADER SKILL_SEARCH_INDEX_FILENAME SKILL_USAGE_FILENAME SkillSearchIndex
 SkillUsageLedger atomic_write body_fingerprint config_dir ensure_owner_rwx_dirs
-file_lock get_recorder hooks_module is_link_or_junction is_sensitive_path
-is_sensitive_resolved_path live open_access_control_source parse_frontmatter
+file_lock get_recorder hooks_module invocation_disabled is_link_or_junction
+is_sensitive_path is_sensitive_resolved_path live open_access_control_source parse_frontmatter
 pinned_directory pinned_fs pinned_parent_replace_supported project_scope_satisfied
 recall_terms redact_credentials redact_exfiltration_urls referenced_skill_names
 rmtree_force safe_read_file safe_read_file_bytes_nolink sel skill_trust trigger_score
@@ -1187,7 +1190,7 @@ class TestSeamsReachTheRuntime:
         reads: list[str] = []
         monkeypatch.setattr(
             SkillsLoader,
-            "load_skill",
+            "load_selected_skill",
             lambda self, name, *a, **kw: reads.append(name) or "zebra body",
         )
         assert [row["key"] for row in loader.search_skills("zebra")] == ["plain"]
@@ -1242,16 +1245,20 @@ class TestSeamsReachTheRuntime:
         assert loader._exact_read_while_building("alpha", ["nothing-matches"], None, 4096) is None
         assert calls[-1] == "_matches_any"
 
-    def test_the_ownership_check_anchors_at_the_package_root(self, make_loader) -> None:
+    def test_the_ownership_check_anchors_at_the_package_root(
+        self, make_loader, tmp_path, monkeypatch
+    ) -> None:
         """A builtin app's skill resolves inside ``kiro_crew/apps/builtins``, and its
         owner is the manifest name of that package directory."""
-        builtins_root = FACADE_PATH.parent / "apps" / "builtins"
-        manifest = next(
-            p for p in sorted(builtins_root.glob("*/app.json")) if (p.parent / "skills").is_dir()
-        )
-        skill = next(p for p in sorted((manifest.parent / "skills").rglob("SKILL.md")))
-        name = json.loads(manifest.read_text(encoding="utf-8"))["name"]
-        assert make_loader()._owning_app(skill.parent.name, skill) == name
+        assert sk._INSTALLED_PACKAGE_DIR == FACADE_PATH.parent
+        # No built-in app ships a skill, so the package tree is a stand-in.
+        app = tmp_path / "package" / "apps" / "builtins" / "demo_pkg"
+        skill = app / "skills" / "demo" / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("---\nname: demo\ndescription: d\n---\n", encoding="utf-8")
+        (app / "app.json").write_text('{"name": "demo-pkg"}', encoding="utf-8")
+        monkeypatch.setattr(sk, "_INSTALLED_PACKAGE_DIR", tmp_path / "package")
+        assert make_loader()._owning_app("demo", skill) == "demo-pkg"
 
 
 # ── Characterization of the loader's delta contracts ──────────────────────────

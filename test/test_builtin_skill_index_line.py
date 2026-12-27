@@ -54,10 +54,7 @@ OTHER_ROOTS = {"deploy": PKG / "deploy" / "skills"} | {
 # Shrink-only: packaged descriptions longer than the index cut on main today,
 # with the length each one may not grow past. Trimming one under the cut means
 # deleting its row.
-OVER_THE_CUT_BASELINE = {
-    "apps/auto_improvement/ai-discover": 364,
-    "apps/auto_improvement/metric-design": 386,
-}
+OVER_THE_CUT_BASELINE: dict[str, int] = {}
 
 _SHIPPED_DESC_TARGET = 200
 
@@ -67,8 +64,6 @@ _SHIPPED_DESC_TARGET = 200
 # ``kirocrew-dev/kirocrew-worktree-dev`` route security and safety work, so their
 # lines keep what an agent must know before it acts rather than fit the target.
 OVER_THE_TARGET_BASELINE = {
-    "apps/auto_improvement/ai-discover": 364,
-    "apps/auto_improvement/metric-design": 386,
     "blocked-by-policy": 299,
     "browser-auth": 293,
     "computer-use": 295,
@@ -175,7 +170,6 @@ def _packaged_descriptions() -> dict[str, str]:
 def test_every_packaged_skill_root_is_read() -> None:
     names = _packaged_descriptions()
     assert "deploy/deploy-web" in names and "deploy/artifact-deploy" in names
-    assert "apps/auto_improvement/metric-design" in names
     assert "kirocrew-dev/kirocrew-prepare-pr" in names
 
 

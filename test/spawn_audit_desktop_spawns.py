@@ -36,7 +36,8 @@ BENIGN_DESKTOP_SPAWNS: frozenset[str] = frozenset(
         "stt/preflight.py::_run_probe_child",
         # Cursor Motion overlay renderer: `<this interpreter> -m
         # kiro_crew.computer_use.overlay_proc` on macOS, or `-m
-        # kiro_crew.computer_use.overlay_win_proc` on Windows (with no console), a
+        # kiro_crew.computer_use.overlay_win_proc` on Windows (with no console), or `-m
+        # kiro_crew.computer_use.annotation_proc` for the desktop agent's drawings, a
         # fixed argv built from sys.executable plus a module constant: no shell, no
         # PATH lookup, and nothing agent-supplied (pinned structurally by
         # test_computer_use_unsupported.py::test_overlay_spawn_is_a_fixed_module_launch).
@@ -82,11 +83,6 @@ BENIGN_DESKTOP_SPAWNS: frozenset[str] = frozenset(
         # computer-use.md § Known limitations), not a new plane.
         "computer_use/launch_windows.py::spawn_detached",
         "computer_use/launch_macos.py::spawn_detached",
-        # The upstream desktop driver child: argv is the installed, hash-verified
-        # pinned binary plus the fixed ``mcp`` verb; env is the allowlist fence in
-        # ``driver_runtime/env.py``; cwd its private home. Tool calls travel on its
-        # pipes as data, never as argv, and only a closed allowlist of tool names.
-        "computer_use/driver_runtime/supervisor.py::_default_spawn",
         # Linux app launch: the argv is the Exec line of a root-owned desktop entry
         # in a root-owned system directory, resolved to a root-owned program, with
         # every field code removed; the caller supplies only the NAME that selects
@@ -145,6 +141,10 @@ BENIGN_DESKTOP_SPAWNS: frozenset[str] = frozenset(
         "transcribe_ffmpeg.py::_macos_developer_id_authentic",
         # NOT a subprocess spawn: ``asyncio.run`` drives a coroutine; no process is spawned.
         "speech_providers.py::_run",
+        # NOT a subprocess spawn: ``asyncio.run`` drives the shared kill helper from a thread
+        # with no event loop, to end the drawing child. That child is spawned by
+        # ``CursorOverlay._spawn`` above, with a fixed argv.
+        "computer_use/annotation.py::kill",
         # `_pcm_via_ffmpeg` decodes a container the stdlib cannot read (a Slack
         # voice memo's ogg/Opus, an uploaded m4a) down to the 16 kHz mono PCM the
         # recogniser takes. Fixed argv, ffmpeg only; the sole variable part is a

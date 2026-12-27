@@ -165,6 +165,7 @@ class TestWidenedPermissions:
             "pods",
             "pullRequests",
             "hosts",
+            "webhookConnections",
         ],
     )
     def test_a_trust_prompt_switch_turned_on_is_a_widening(self, grant):
@@ -691,8 +692,11 @@ class _State:
         self.crons = None
         self.notes: list[tuple[str, str, dict]] = []
 
-    def notify(self, kind, title, body, *, meta=None, url=None, actions=None, channel=None):
+    def notify(
+        self, kind, title, body, *, meta=None, url=None, actions=None, channel=None, waits_on_person
+    ):
         extra = {"body": body, "meta": meta, "url": url, "actions": actions}
+        extra["waits"] = waits_on_person
         self.notes.append((title, channel, extra))
 
 
@@ -742,6 +746,7 @@ class TestUpdateOne:
         assert calls[0]["caller"] == "app_auto_update"
         assert [(t, c) for t, c, _ in state.notes] == [("my-app updated to 1.1.0", "system.apps")]
         assert state.notes[0][2]["url"] == "/apps/detail/my-app"
+        assert state.notes[0][2]["waits"] is False
         assert auto_update.read_ledger()["my-app"] == {"version": "1.1.0", "outcome": "updated"}
 
     @pytest.mark.asyncio
@@ -783,7 +788,7 @@ class TestUpdateOne:
         assert extra["actions"] == [
             {"id": "review", "label": "Review update", "url": "/apps/detail/my-app"}
         ]
-        assert extra["meta"]["needsConsent"] is True
+        assert extra["meta"]["needsConsent"] is True and extra["waits"] is True
         assert auto_update.already_settled(auto_update.read_ledger(), _CAND)
 
     def test_a_consent_note_leads_with_the_permissions_it_adds(self):
@@ -819,6 +824,24 @@ class TestUpdateOne:
         assert await auto_update.update_one(state, _CAND) == auto_update.OUTCOME_FAILED
         assert [t for t, _, _ in state.notes] == ["my-app 1.1.0 could not be installed"]
         assert not auto_update.already_settled(auto_update.read_ledger(), _CAND)
+
+    @pytest.mark.asyncio
+    async def test_a_version_that_landed_and_then_failed_is_noted_as_installed(
+        self, ledger_home, apply
+    ):
+        from kiro_crew.testing.synthetic_credentials import github_classic
+
+        _, answers = apply
+        secret = github_classic()
+        error = f"no space left {secret}"
+        answers.append((400, {"ok": False, "error": error, "version_landed": True}))
+        state = _State()
+        assert await auto_update.update_one(state, _CAND) == auto_update.OUTCOME_UPDATED
+        ((title, _channel, note),) = state.notes
+        assert title == "my-app updated to 1.1.0, but its setup did not finish"
+        assert note["body"].startswith("Updated automatically from 1.0.0. Error: no space left")
+        assert secret not in note["body"]
+        assert auto_update.read_ledger()["my-app"] == {"version": "1.1.0", "outcome": "updated"}
 
     @pytest.mark.asyncio
     async def test_a_failure_note_is_redacted(self, ledger_home, apply):

@@ -38,7 +38,7 @@ import { filterMessages, isUnsafeKey, safeKey } from './chat/wire'
 import { ensureMsgId, finalizeTrailingStreaming, floorForGen, isRedeliveredMessage, mintMsgId, reconcileOptimisticEcho } from './chat/transcript'
 import { OLDER_PAGE_DEADLINE_MS, OLDER_PAGE_LIMIT, OLDER_WALK_PAGE_LIMIT, abortActiveOlderFetch, claimOlderFetchAbort, isSupersededPagingRejection, releaseOlderFetchAbort } from './chat/paging'
 import { reinsertThinkingOrphans } from './chat/thinking'
-import { isPendingCoordinatorApproval } from './chat/coordinatorApprovals'
+import { cardOutlivesTurn } from './chat/coordinatorApprovals'
 import { pruneDeliveredAttempts } from './chat/sendAttempts'
 import { rowSendIds } from '../utils/rowSendIds'
 import {
@@ -327,7 +327,7 @@ function applyNonActiveFrame(
     try {
       const parsed = JSON.parse(cls)
       if (parsed.request_id) {
-        effectiveMeta = { ...meta, approval_id: parsed.request_id, tool_input: parsed.tool_input ?? '', is_read_only: parsed.is_read_only ?? '', ...(parsed.tool_call_id ? { tool_call_id: parsed.tool_call_id } : {}), ...(parsed.resolved ? { resolved: parsed.resolved } : {}) }
+        effectiveMeta = { ...meta, approval_id: parsed.request_id, tool_input: parsed.tool_input ?? '', is_read_only: parsed.is_read_only ?? '', ...(parsed.outlives_turn ? { outlives_turn: '1' } : {}), ...(parsed.tool_call_id ? { tool_call_id: parsed.tool_call_id } : {}), ...(parsed.resolved ? { resolved: parsed.resolved } : {}) }
       }
     } catch { /* not JSON cls, ignore */ }
   }
@@ -392,9 +392,9 @@ function applyNonActiveFrame(
       bumpRunEpoch(state, slot)
       if (run.state === 'idle') run.lastChunkSeq = undefined
       sa.toolLog = []
-      // A coordinator card is not this turn's: it waits on the registry.
+      // A card that outlives its turn stays: only the server settles it.
       for (const m of msgs) {
-        if (m.role === 'permission' && !m.meta?.resolved && !isPendingCoordinatorApproval(m)) { if (m.meta) m.meta.resolved = 'rejected'; else m.meta = { resolved: 'rejected' } }
+        if (m.role === 'permission' && !m.meta?.resolved && !cardOutlivesTurn(m)) { if (m.meta) m.meta.resolved = 'rejected'; else m.meta = { resolved: 'rejected' } }
       }
     }
     // Reconcile the optimistic user bubble (appendSlotMessage) rather than
@@ -549,7 +549,7 @@ function applyActiveFrame(state: ChatState, p: ChatFrame): void {
     try {
       const parsed = JSON.parse(cls)
       if (parsed.request_id) {
-        effectiveMeta = { ...meta, approval_id: parsed.request_id, tool_input: parsed.tool_input ?? '', is_read_only: parsed.is_read_only ?? '', ...(parsed.tool_call_id ? { tool_call_id: parsed.tool_call_id } : {}), ...(parsed.resolved ? { resolved: parsed.resolved } : {}) }
+        effectiveMeta = { ...meta, approval_id: parsed.request_id, tool_input: parsed.tool_input ?? '', is_read_only: parsed.is_read_only ?? '', ...(parsed.outlives_turn ? { outlives_turn: '1' } : {}), ...(parsed.tool_call_id ? { tool_call_id: parsed.tool_call_id } : {}), ...(parsed.resolved ? { resolved: parsed.resolved } : {}) }
       }
     } catch { /* not JSON cls, ignore */ }
   }
@@ -635,9 +635,9 @@ function applyActiveFrame(state: ChatState, p: ChatFrame): void {
       if (state.slotState === 'idle') state.lastChunkSeq = undefined
       state.toolLog = []
       // Auto-resolve any stale permissions from previous turn so they don't block the new turn.
-      // A coordinator card is not this turn's: it waits on the registry.
+      // A card that outlives its turn stays: only the server settles it.
       for (const m of state.messages) {
-        if (m.role === 'permission' && !m.meta?.resolved && !isPendingCoordinatorApproval(m)) {
+        if (m.role === 'permission' && !m.meta?.resolved && !cardOutlivesTurn(m)) {
           if (m.meta) m.meta.resolved = 'rejected'
           else m.meta = { resolved: 'rejected' }
         }

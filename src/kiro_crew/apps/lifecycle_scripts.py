@@ -22,6 +22,7 @@ prevent.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 from typing import Any
@@ -36,6 +37,7 @@ from kiro_crew.apps.registry import (
     minimal_env,
 )
 from kiro_crew.apps.registry_pipeline.checkout import _kill_process_group
+from kiro_crew.apps.registry_pipeline.subprocess_env import isolated_user_config
 from kiro_crew.sandbox import (
     app_backend_secret_mask_targets,
     cgroup_scope_argv,
@@ -60,9 +62,12 @@ async def run_lifecycle_script(
     timeout: int = 30,
     extra_env: dict[str, str] | None = None,
     action: str = "lifecycle_script",
+    writes_app: bool = True,
 ) -> dict[str, Any]:
     """Run a lifecycle script (onEnable/onDisable/onUninstall) in the app directory.
 
+    ``writes_app=False`` (a client app's launch hook) keeps the app folder sealed and
+    the user's own config, so the hook finds and uses what the user installed.
     Returns dict with ``output`` (str) and ``failed`` (bool).
     """
     app_root = apps_dir() / app_name
@@ -78,8 +83,15 @@ async def run_lifecycle_script(
         logger.warning("Refusing app %s lifecycle action %s: %s", app_name, action, denied)
         return {"output": denied, "failed": True, "denied": True}
 
-    if not await asyncio.to_thread(app_root.is_dir):
+    # Both checks in one worker call: a stalled app filesystem must not stall the loop.
+    is_dir, is_link = await asyncio.to_thread(
+        lambda: (app_root.is_dir(), platform_compat.is_link_or_junction(app_root))
+    )
+    if not is_dir:
         return {"output": f"app directory not found: {app_root}", "failed": True}
+    # A linked app folder would hand this script the write carve-out for its target.
+    if is_link:
+        return {"output": f"app directory is a link: {app_root}", "failed": True}
 
     # Native-Windows policy: these lifecycle hooks are a POSIX-only capability.
     # ``run_lifecycle_script`` runs ``onEnable`` / ``onDisable`` / ``onUninstall``
@@ -115,11 +127,24 @@ async def run_lifecycle_script(
         mode="standard",
         _prepare=wrap_argv,
         extra_hidden_dirs=await asyncio.to_thread(app_backend_secret_mask_targets),
+        # The one app folder this script writes (``node_modules``, ``.venv``); every
+        # app's folder is read-only to a sandboxed spawn (``sandbox_app_seal``).
+        extra_writable_dirs=(str(app_root),) if writes_app else (),
     )
     sandboxed_cmd = cgroup_scope_argv(sandboxed_cmd)  # cgroup DoS ceiling
     env = minimal_env(NONINTERACTIVE="1")
     if extra_env:
         env.update(extra_env)
+    # The script writes its app folder: it reads no user config a sandboxed shell wrote.
+    # Made and removed off the loop: the script can fill the fresh caches.
+    try:
+        user_cfg, cfg_env = await asyncio.to_thread(_enter_user_config, str(app_root), writes_app)
+    except OSError as exc:
+        # Same contract as a failed spawn below: callers roll back on ``failed``.
+        _unlink_quietly(cleanup)
+        logger.warning("App %s lifecycle action %s could not start", app_name, action)
+        return {"output": f"script could not be started: {exc}", "failed": True}
+    env.update(cfg_env)
     try:
         # Process-group isolation for timeout tree-kill. Pass both flags explicitly
         # (NOT **dict unpack — breaks mypy's Popen overload resolution on the build
@@ -160,11 +185,31 @@ async def run_lifecycle_script(
                 await platform_compat.kill_and_reap(proc)
             raise
     finally:
-        if cleanup:
-            try:
-                os.unlink(cleanup)
-            except OSError:
-                pass
+        # A cancel here still lets the worker thread finish the removal.
+        await asyncio.to_thread(user_cfg.close)
+        _unlink_quietly(cleanup)
 
     failed = bool(proc.returncode and proc.returncode != 0)
     return {"output": output, "failed": failed}
+
+
+def _enter_user_config(
+    app_root: str, writes_app: bool = True
+) -> tuple[contextlib.ExitStack, dict[str, str]]:
+    """Enter :func:`isolated_user_config` and return the stack that removes it."""
+    stack = contextlib.ExitStack()
+    if not writes_app:
+        return stack, {}
+    try:
+        return stack, stack.enter_context(isolated_user_config(app_root))
+    except BaseException:
+        stack.close()
+        raise
+
+
+def _unlink_quietly(path: str | None) -> None:
+    if path:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass

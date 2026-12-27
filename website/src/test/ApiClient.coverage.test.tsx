@@ -249,6 +249,14 @@ describe('client transport', () => {
     expect(call(2).headers['X-Session-Key']).toBe('dashboard:chat-4')
   })
 
+  it('a steering update sends the read\'s hash as its edit base, and no base without one', async () => {
+    const base = 'f'.repeat(64)
+    await api.updateSteering('user/a.md', '# v2', undefined, undefined, undefined, base)
+    expect(call().body).toEqual({ content: '# v2', base_hash: base })
+    await api.updateSteering('user/a.md', '# v2')
+    expect(call(1).body).toEqual({ content: '# v2' })
+  })
+
   it('a workspace write states which project the caller was listed', async () => {
     // The session key names a chat slot and that slot's project can be
     // re-pointed, so the slot alone cannot say which project the user believed

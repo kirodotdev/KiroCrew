@@ -120,6 +120,10 @@ cross-home flake three tests later.
      drained first so none lands after the home is gone.
    * ``config.live`` snapshot and subscriptions -- the process-global config
      watcher every point-of-use reader prefers over its own config.
+   * ``config.bots_missing`` state -- the Bots the config watcher last saw in the
+     home, and an open loss of them. With the old ones kept, the next boot does not
+     begin with its own home's, and whether it replaces ``_seen`` depends on
+     whether a config load runs before the boot ends.
    * ``autonudge._INSTANCE`` -- the process-global service reference the
      gateway publishes; stopped and cleared if ``_shutdown()`` left it.
    * ``platform.context`` active :class:`PlatformContext` and
@@ -246,6 +250,11 @@ cross-home flake three tests later.
      timing; a fresh process has none. Cleared in place through ``forget_graphs()``, which
      also ends a build still running. The rootdir conftest resets it per test;
      this resets it per boot.
+   * ``history_listing_memo._memo`` -- the last whole listing of the home's
+     session folder. The Crew Mode start pass lists the sessions about two
+     seconds into a boot, so whether a boot leaves one depends on how long it
+     ran; a fresh process has none. The rootdir conftest resets it per test;
+     this resets it per boot.
 
 2. **Snapshot and restore** around the boot by ``booted_gateway``, on every
    exit: the SIGINT/SIGTERM/SIGHUP handlers ``run()`` installs; the event loop's
@@ -267,6 +276,10 @@ cross-home flake three tests later.
    the reset clears what it publishes. The memory repair loop's graph build pass
    runs on a pooled ``mc-membg`` thread the same way, so teardown refuses new
    passes and waits out a running one before the reset forgets the graphs.
+   Every other ``asyncio.to_thread`` call outlives the reap's cancel too, and the
+   Crew Mode start pass lists the home's sessions in one. Each boot therefore
+   gets its own default executor, as ``run_gateway()`` gives the real one, and
+   teardown joins it before the reset.
 
 4. **Reaped** by ``_teardown_boot``: every asyncio task the boot created that
    ``_shutdown()`` did not end. Production never needs to -- ``os._exit``
@@ -342,6 +355,7 @@ from kiro_crew import (
     embeddings,
     executors,
     github_runner,
+    history_listing_memo,
     memory_graph_service,
     memory_startup,
     onboarding_sources,
@@ -363,11 +377,13 @@ from kiro_crew.apps import (
     routes_proxy,
 )
 from kiro_crew.apps.builtin_adoption_pins import HARNESS_PINS_ENV, load_adoption_pins
+from kiro_crew.config import bots_missing
 from kiro_crew.config import live as config_live
 from kiro_crew.config import loader as config_loader
 from kiro_crew.config.loader import CREDENTIAL_KEYS
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.dashboard import (
+    app_token_denials,
     loop_watchdog,
     revocation_gen,
     status_counts,
@@ -377,6 +393,7 @@ from kiro_crew.dashboard import (
 from kiro_crew.dashboard.handlers import kiro_usage_api
 from kiro_crew.dashboard.handlers import updates as dashboard_updates
 from kiro_crew.diag import threads as diag_threads
+from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 from kiro_crew.kas_workflows import chat as kas_chat
 from kiro_crew.mcp_gateway import overlay_refresh
 from kiro_crew.metrics import inventory_gauges
@@ -870,10 +887,20 @@ def _reset_home_bound_globals() -> None:
     token_auth._app_perms_cache.clear()
     token_auth._app_perms_denied.clear()
     revocation_gen._gen = None
+    # The first boot's shutdown closed the refusal table, and a new process starts
+    # with it open and empty, so the next boot's first refusal is a row again.
+    app_token_denials._reset()
     crash_guard._CRASH_LOG = None
     # The machine token fence's config.json read, keyed on the home's file.
     kas_machine._fence_config = None
     config_live.reset_for_tests()
+    with bots_missing._lock:
+        bots_missing._known = bots_missing._seen = None
+        bots_missing._kept = bots_missing._early = None
+        bots_missing._loss = bots_missing._unwritten = None
+        bots_missing._accepted = bots_missing._undo = None
+        bots_missing._over = False
+        bots_missing._saves = 0
     # The once-per-process boot ``.env`` record: a fresh boot in a different
     # home must not keep the prior home's credential map as its diff baseline,
     # so the harness forgets it between boots. ``config_live.reset_for_tests``
@@ -999,6 +1026,8 @@ def _reset_home_bound_globals() -> None:
     shared_crew_admission.install_service(None)
     shared_crew_admission._last_config_at = 0.0
     shared_crew_admission._SERVICE_LOCK = shared_crew_admission.LoopBoundLock()
+    with history_listing_memo._lock:
+        history_listing_memo._memo.clear()
     # Cleared in place, never rebound: the second-boot witness compares the
     # dict's identity. Last, so a build child that fails to end skips no other reset.
     memory_graph_service.forget_graphs()
@@ -1041,6 +1070,7 @@ def home_bound_globals_are_clear() -> bool:
         and agent_mod._main_spec_skip_generation is None
         and not agent_mod._main_spec_warned
         and not memory_graph_service._GRAPHS
+        and not history_listing_memo._memo
     )
 
 
@@ -1195,6 +1225,35 @@ async def _drain_mcp_probes() -> None:
         )
 
 
+#: The running boot's own default executor, so teardown can join its threads.
+_boot_default_pool: EnqueueOnlyThreadPoolExecutor | None = None
+
+
+def _install_default_pool() -> EnqueueOnlyThreadPoolExecutor:
+    """Give the running loop a fresh default executor, the kind the gateway runs on."""
+    pool = EnqueueOnlyThreadPoolExecutor(max_workers=None, thread_name_prefix="mc-default")
+    asyncio.get_running_loop().set_default_executor(pool)
+    return pool
+
+
+async def _drain_default_pool() -> None:
+    """Join the boot's ``asyncio.to_thread`` calls (docstring, item 3).
+
+    The reap cancels the tasks awaiting them, not the threads. The loop gets a fresh
+    executor first: the join runs on it, and so does whatever the test does next.
+    A call still running at the deadline fails the teardown by name.
+    """
+    global _boot_default_pool
+    pool, _boot_default_pool = _boot_default_pool, None
+    if pool is None:
+        return
+    _install_default_pool()
+    await finished(
+        asyncio.to_thread(pool.shutdown, wait=True, cancel_futures=True),
+        "the boot's default executor threads",
+    )
+
+
 def _live_tasks() -> set["asyncio.Task[Any]"]:
     return {t for t in asyncio.all_tasks() if not t.done()}
 
@@ -1300,6 +1359,10 @@ async def _teardown_boot(
         await _drain_graph_build_passes()
     except BaseException as exc:  # noqa: BLE001 -- re-raised below, after the reset
         failure = failure or exc
+    try:
+        await _drain_default_pool()
+    except BaseException as exc:  # noqa: BLE001 -- re-raised below, after the reset
+        failure = failure or exc
     hidden_sessions.refresh_hiding_apps = _real_refresh_hiding_apps
     _reset_home_bound_globals()
     if failure is not None:
@@ -1324,6 +1387,8 @@ async def _boot(home: Path, *, boot_secs: float) -> IntegrationGateway:
     _reset_home_bound_globals()
     hidden_sessions.refresh_hiding_apps = _counted_hiding_refresh
     _open_graph_build_passes()
+    global _boot_default_pool
+    _boot_default_pool = _install_default_pool()
     tasks_before = frozenset(_live_tasks())
 
     cfg = KiroCrewConfig.load()

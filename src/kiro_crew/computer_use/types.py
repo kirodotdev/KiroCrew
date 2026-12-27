@@ -278,14 +278,6 @@ GOVERNED_VALUE_PLACEHOLDER = "<redacted:policy>"
 # this reason). See ``enable_state`` for the full rationale.
 STATE_FILE_NAME = "computer_use.json"
 STATE_KEY_ENABLED = "enabled"
-#: Which desktop driver runs: ``auto`` (the per-platform default), ``native``
-#: (Kiro Crew's own macOS/Windows driver) or ``upstream`` (the pinned open-source
-#: driver). Owner-only, like the enable.
-STATE_KEY_DRIVER = "driver"
-DRIVER_AUTO = "auto"
-DRIVER_NATIVE = "native"
-DRIVER_UPSTREAM = "upstream"
-DRIVER_CHOICES: tuple[str, ...] = (DRIVER_AUTO, DRIVER_NATIVE, DRIVER_UPSTREAM)
 STATE_KEY_ALLOWED_APPS = "allowed_apps"
 STATE_KEY_EXTRA_DENIED_APPS = "extra_denied_apps"
 #: Keep the screen awake while Computer Use acts. Owner-only and default off,
@@ -604,8 +596,7 @@ REFUSAL_DISABLED = (
 REFUSAL_DENIED_APP = "'{app}' is a blocked target for computer use ({reason})."
 
 # ── App identity anchors: the two kinds this module builds; the rest are in ``app_identity`` ──
-#: The platform did not anchor this ref: macOS and Linux refs, and refs a downloaded
-#: driver builds from its own name fields.
+#: The platform did not anchor this ref: macOS and Linux refs.
 ANCHOR_UNSET = ""
 #: A launch target before its process exists, named by the catalog.
 ANCHOR_LAUNCH_TARGET = "launch_target"
@@ -1046,6 +1037,19 @@ class AppRef:
 
 
 @dataclass(frozen=True)
+class LaunchScript:
+    """The script a Linux launch runs, as ``/proc`` reports only its interpreter's name."""
+
+    #: The absolute paths its command line may name it by; empty when none identifies it.
+    words: frozenset[str]
+    #: The names ``/proc/<pid>/exe`` may give the interpreter.
+    interpreters: frozenset[str]
+    #: The entry itself starts the interpreter (``Exec=python3 app.py``), so
+    #: ``LaunchIdentity.key`` is the interpreter's name and identifies no app.
+    interpreter_led: bool = False
+
+
+@dataclass(frozen=True)
 class LaunchIdentity:
     """What a launch target is called, BEFORE any process exists.
 
@@ -1062,11 +1066,13 @@ class LaunchIdentity:
     it matched), so it is carried here rather than rediscovered.
 
     ``key`` is that OS identity, empty when the platform has no second spelling.
-    :meth:`as_app_ref` is how it reaches the policy.
+    :meth:`as_app_ref` is how it reaches the policy. ``script`` only finds the
+    launched app's window; the policy never reads it.
     """
 
     display: str
     key: str = ""
+    script: "LaunchScript | None" = None
 
     def as_app_ref(self) -> "AppRef":
         """The :class:`AppRef` ``policy.check_app`` should be asked about.
@@ -1096,6 +1102,11 @@ class LaunchIdentity:
             window_title=self.display,
             anchor=ANCHOR_LAUNCH_TARGET,
         )
+
+
+#: The elements that a press turns on or off.
+TOGGLE_ROLES: frozenset[str] = frozenset({"AXCheckBox", "AXRadioButton"})
+TOGGLE_SUBROLES: frozenset[str] = frozenset({"AXSwitch", "AXToggle"})
 
 
 @dataclass(frozen=True)
@@ -1134,6 +1145,9 @@ class ElementRec:
     #: True when this record is the app's focused element (``AXFocusedUIElement``).
     #: At most one record per snapshot carries it.
     focused: bool = False
+    #: macOS: whether a switch (:attr:`toggles`) is on. ``None`` for every other element, and
+    #: for a switch that did not say or is in between. No tool's text shows it.
+    on: "bool | None" = None
     #: Windows: where the breadth-first walk reached this element, wrappers counted.
     #: The element lookup walks to it. -1 for a record no Windows walk made.
     walk_position: int = -1
@@ -1145,6 +1159,11 @@ class ElementRec:
         """Compact role for rendering: ``AXButton`` -> ``button``."""
         role = self.role[2:] if self.role.startswith("AX") else self.role
         return role.lower() if role else "?"
+
+    @property
+    def toggles(self) -> bool:
+        """A press turns it on or off, so what a press does depends on how it is now."""
+        return self.role in TOGGLE_ROLES or self.subrole in TOGGLE_SUBROLES
 
 
 @dataclass(frozen=True)
@@ -1205,6 +1224,8 @@ class Snapshot:
     #: for dense apps). ``None`` for a snapshot a backend built directly, in which
     #: case the caller's own request is used.
     walk_budget: "SnapshotRequest | None" = None
+    #: ``elements`` are fewer than the walk read: the reply had no room for the rest.
+    narrowed: bool = False
 
     @property
     def key(self) -> str:

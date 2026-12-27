@@ -8,7 +8,6 @@ import asyncio
 import contextlib
 import json
 from collections.abc import Awaitable, Callable
-from itertools import islice
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
@@ -57,7 +56,6 @@ if TYPE_CHECKING:
         close_in_flight,
         close_metadata_under_lock,
         default_row_cls,
-        durable_row_count,
         effective_session_key,
         logger,
         members_mod,
@@ -393,6 +391,7 @@ def _hydrate_slot_from_history(
     metadata field set resume has always applied and never the remote binding
     (RFC 7.1b); see the parameter docs on the public function.
     """
+    from kiro_crew.dashboard import restored_rows
     from kiro_crew.dashboard.slot_persistence import metadata_codec, write_guards
 
     # Every field a resume reads from the line goes through the one field table
@@ -421,7 +420,6 @@ def _hydrate_slot_from_history(
             first_row_at=first_row_at,
         ),
     )
-    disk_total = len(all_messages)
     # ``window_limit`` is a fact about the data, not a caller switch: how many of
     # the newest rows to surface as the live window, given that any rows before
     # it are ALREADY DURABLE somewhere the next save will not rewrite. Resume's
@@ -431,18 +429,13 @@ def _hydrate_slot_from_history(
     # ``_disk_older_count`` counts exactly the rows that write put on disk. A
     # caller passing a cap without that write would claim a frozen prefix of
     # rows that were never written.
-    if window_limit is None or disk_total <= window_limit:
-        messages = all_messages
-    else:
-        messages = all_messages[-window_limit:]
-    # Stable count of messages older than what we loaded into memory
-    slot._disk_older_count = max(0, disk_total - len(messages))
+    older = 0 if window_limit is None else restored_rows.window_start(all_messages, window_limit)
+    messages = all_messages[older:] if older else all_messages
     slot._disk_older_generation = write_guards.rotation_generation(meta)
-    # Durable-only view of the same prefix, recomputed from the on-disk rows —
-    # the base absolute message positions are built over. ``islice`` avoids
-    # copying the whole prefix on the event loop. See ``init_transcript_fields`` in
+    # The rows older than what we loaded into memory, and the base absolute message
+    # positions are built over. See ``init_transcript_fields`` in
     # dashboard/state_parts/slot_transcript.py.
-    slot._disk_older_durable_count = durable_row_count(islice(all_messages, slot._disk_older_count))
+    restored_rows.set_frozen_prefix(slot, all_messages, older)
     # Synchronous construction: rows arrive already content-redacted from the
     # caller's pre-construction pass (resume redacts its window, import redacts
     # its bundle before any slot exists), so this loop does only append,
@@ -579,6 +572,7 @@ async def api_chat_slot_resume(request: web.Request) -> web.Response:
         total,
         recent,
         window_may_predate_rotation=False,
+        generation=outcome.generation,
     )
     next_before, total = next_before + archived, total + archived
     from kiro_crew.dashboard.responsive_chat import written_queue_ids
@@ -1088,11 +1082,11 @@ async def _resume_slot_from_history_noted(
                 )
             )
 
+    from kiro_crew.dashboard import restored_rows
+
     # Read the transcript BEFORE publishing the slot: this await would otherwise
     # expose an empty slot by name, and a concurrent append would land ahead of it.
-    all_messages = await asyncio.to_thread(
-        state.conversation_log.read_messages_chained, history_key
-    )
+    all_messages = await asyncio.to_thread(restored_rows.read, state.conversation_log, history_key)
 
     # Every remaining await in this handler runs BEFORE the slot is published: one
     # after it would expose an empty slot, and a concurrent append there is ordered
@@ -1488,7 +1482,12 @@ async def _resume_slot_from_history_noted(
     # redacted on disk and only counted, never rewritten, so redacting it would
     # put transcript-sized GIL regex on the loop for bytes that never change.
     # Bounded by the window, so a long transcript costs the same as a short one.
-    all_messages = _redact_history_rows(all_messages, window_limit=500)
+    all_messages = restored_rows.RestoredRows(
+        _redact_history_rows(all_messages, window_limit=500),
+        all_messages.archived,
+        all_messages.contiguous,
+        all_messages.files,
+    )
     if name in getattr(state, "_slots_under_construction", ()):
         # Another resume of this key is between hydration and publish with the
         # slot retracted (the containment hook's window; the import path's tail
@@ -1615,17 +1614,14 @@ async def _resume_slot_from_history_noted(
             relinked = True
         # A job's tab (its own ``cron:`` link) and a task's review tab (its own
         # ``taskrunner:`` link, line names no app) are never a channel's, whatever the line says.
-        from kiro_crew.dashboard.slot_persistence.restore_inputs import (
-            is_cron_link,
-            is_task_review_link,
-        )
+        from kiro_crew.dashboard.slot_persistence import restore_inputs as restore
 
         own_link = getattr(slot, "linked_session_key", "") or ""
         # An app's review tab keeps the mark. This reopen takes the slot's app from the
         # request, not from the line, so the mark is what keeps that chat off the chat list.
-        review_tab = is_task_review_link(own_link) and not post_read_meta.get("app")
-        unattended_tab = is_cron_link(own_link) or review_tab
-        if not unattended_tab and (fresh_link or post_read_meta.get("channel_origin")):
+        review_tab = restore.is_task_review_link(own_link) and not post_read_meta.get("app")
+        unattended_tab = restore.is_cron_link(own_link) or review_tab
+        if not unattended_tab and restore.marks_channel(post_read_meta, slot.key, fresh_link):
             slot.channel_origin = True
     except BaseException:
         state.end_slot_construction(slot.key)
@@ -1635,7 +1631,8 @@ async def _resume_slot_from_history_noted(
     # Hydrated length, not the raw disk count: materialisation may append one
     # unsaved interruption row, and the wrapper's paging cursor has to account
     # for it or the next older page repeats a row.
-    total = slot._disk_older_count + len(slot.messages)
+    total = restored_rows.chained_older(slot) + len(slot.messages)
+    generation = slot._disk_older_generation
     if reserved:
         # Retract while the tail awaits, keep the construction mark: a lookup
         # finds nothing, the payload shows nothing, and a create on this key is
@@ -1997,4 +1994,4 @@ async def _resume_slot_from_history_noted(
         from kiro_crew.coder.retention import schedule_reopened
 
         schedule_reopened((history_key, effective_session_key(slot)))
-    return ResumeOutcome(slot=slot, total=total)
+    return ResumeOutcome(slot=slot, total=total, generation=generation)

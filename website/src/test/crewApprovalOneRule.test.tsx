@@ -86,4 +86,17 @@ describe('the one rule: a worker approval is decided only on the conductor card'
     expect(screen.queryByRole('button', { name: 'Reject' })).toBeNull()
     expect(screen.getByRole('link', { name: /Open the approval card/ })).toHaveAttribute('href', '/chat?sid=root')
   })
+
+  it('a host row that already shows the heading and session gets the sentence and the link only', () => {
+    const store = createTestStore({ dashboard: { slots: crew() } } as never)
+    const item = buildCommandCenter(sources({})).attention.find(a => a.slot === 'w1')!
+    render(<QueryClientProvider client={new QueryClient()}><Provider store={store}><MemoryRouter>
+      <AttentionCard item={item} title="Flag A" bare />
+    </MemoryRouter></Provider></QueryClientProvider>)
+    const notice = screen.getByTestId('crew-approval-notice')
+    expect(notice.querySelector('h3')).toBeNull()
+    expect(notice).not.toHaveTextContent('Flag A')
+    expect(notice).toHaveTextContent('Decide it on the approval card in Paper Flags.')
+    expect(screen.getByRole('link', { name: /Open the approval card/ })).toHaveAttribute('href', '/chat?sid=root')
+  })
 })

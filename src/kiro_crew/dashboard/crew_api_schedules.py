@@ -622,7 +622,7 @@ async def _count_and_add(
 async def _set_active(
     crons: Any, job_id: str, active: bool, owner: str, edits: dict[str, Any]
 ) -> bool:
-    from kiro_crew.cron import CronOwnershipError
+    from kiro_crew.cron import CronOwnershipError, CronTurnOnRefused
 
     try:
         return bool(
@@ -630,6 +630,9 @@ async def _set_active(
         )
     except CronOwnershipError:
         # The job changed hands under the store's lock: not this caller's now.
+        return False
+    except CronTurnOnRefused:
+        # A Dashboard refresh job today's policy would not run is not turned on.
         return False
 
 

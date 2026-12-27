@@ -1596,7 +1596,21 @@ refresh, the hook repair) still run, so a moved ceiling still re-filters the for
 conductor specs, and a fork refresh that cannot finish still records the failure the fork gate
 refuses on. Only a missing file (`FileNotFoundError`) or a read that returns invalid UTF-8 or
 JSON (`ValueError`) rebuilds from defaults, and a clean rebuild is the explicit reset that
-writes over an unreadable file. The skip returns `wrote=False`, reports a hold and sets
+writes over an unreadable file. A file that was read but is not used as it stands is copied
+to `kirocrew.json.damaged` (owner-only, `_set_aside_damaged_main_spec`) before anything is
+written over it: one that does not parse or is not a JSON object, and one whose refresh
+raises (a wrongly typed `model` or `mcpServers`). When no copy can be made (a spec that is
+not a plain file in the agents directory, one the hardened reader refuses, or a copy that
+cannot be written) the read raises
+`_AgentSpecUnreadable` and the cycle ends as for an unreadable file; `kirocrew setup --clean`
+is the reset then. For a refresh that
+raises, each top-level field the file has whose type differs from the one
+`build_agent_config` gives it (for `tools` and `allowedTools`, a list whatever the default holds, with items that are not names dropped; for `tools` also the scalar `"*"`, kept as `["*"]`) takes the default, every other field is kept and a field the
+file leaves out stays out; only when that still cannot be refreshed (a malformed always-on
+Kiro Crew server entry, which `managed_mcp` leaves to this fallback on purpose) is the spec
+rebuilt from defaults. When the file changes between that copy and the write (a save
+or a fix that finished meanwhile), `_carry_concurrent_spec_edits` raises
+`_AgentSpecUnreadable` and the rebuild holds rather than writing over it. The skip returns `wrote=False`, reports a hold and sets
 `_conductor_spec_held`, so the memo stays pending, the boot baseline stays unseeded, the hourly
 maintenance wake retries, the default-model applier reports the change as not landed, and
 `kirocrew setup` says the config was left unchanged. It warns once per path and errno, since
@@ -1759,7 +1773,7 @@ app, which counts no `app` bind, so the projection answers for the gate only whe
 `owning_app` is the app the gate judges the session's calls under: a caller that hands its
 gate an app names the same app at allocation. A dashboard app slot passes it as `app_name`; a
 subagent spawn and an in-process app runner that hands its gate its own app (an app's
-`AgentTurnSDK.run`, which every app's agent turn through `ctx.turns` is, and the auto-improvement
+`AgentTurnSDK.run`, which every app's agent turn through `ctx.turns` is, and the Auto-Improvement app's
 `MemberSessionRunner`) pass it as `owning_app`.
 Any other session on that process (a subagent on its parent's runtime, a session a pooled
 process starts after its claim) and every session of a runtime no provider built (the
@@ -2025,8 +2039,10 @@ They are listed as **concrete names, not a `KIROCREW_POLICY_` prefix**, because 
 list has consumers with different matching rules: the spawn scrubs use `startswith`,
 and `cron_script._clean_cron_env` drops the exact `_CRON_ENV_DENY` names plus any name
 that starts with a trailing-underscore entry (`JIRA_TOKEN_`, the per-host Jira tokens),
-but the other readers of `_CRON_ENV_DENY` test exact membership and `mcp_cron` builds
-`\b`-anchored regexes from it — so a prefix entry silently matches nothing there. A
+but the other readers of `_CRON_ENV_DENY` test exact membership (the script cron's MCP
+spec `env` overlay in any case on Windows, through `platform_compat.env_key_allowed`)
+and `mcp_cron` builds `\b`-anchored regexes from it — so a prefix entry silently
+matches nothing there. A
 test pins the list against `POLICY_DISTRIBUTION_ENV_VARS` (which owns the set) and
 separately drives `_clean_cron_env` to prove the cron scrub really drops them.
 
@@ -2456,7 +2472,14 @@ disposition:
   audits BOTH the allowed and the denied decision and **fails closed**: it passes
   `governance_permits(fail_closed=True)`, and its outer error branch also denies
   (`return False` + `audit_governance_degraded(failed_closed=True)`), so a
-  transport connects ONLY on a positive permit. This deliberately DIVERGES from
+  transport connects ONLY on a positive permit. One exception: Kiro bot messaging,
+  the gateway's built-in chat server for Bots, is a feature rather than a
+  transport, so it never asks this gate or any other `channels` rule; its Feature
+  Preview turns it on or off, each Bot's posting asks `capabilities.messaging`,
+  and a `channels` policy that would have held it, or has an entry matching
+  `bot-messaging`, only logs a warning at start ([channel-host](channel-host.md), decision
+  [2026-12-26](../../decisions/2026-12-26-bot-messaging-is-a-feature-not-a-channel.md)).
+  This deliberately DIVERGES from
   app-activation and `mcp_core._vet_channel_governance` (both fail open) because a
   transport is an externally-reachable network surface — deny-by-default on any
   error is the safer posture there, and a transport that fails to start leaks
@@ -2902,7 +2925,11 @@ read-your-writes should add it deliberately, with its own tests.
   not reach the store left them firing. Only a definite `enabled: true`
   authorizes: app metadata that cannot be READ is no licence to run an app's
   code either, the same closed reading `apps.backend` takes before it spawns
-  one, and the gate persists nothing so the next fire re-asks.
+  one, and the gate persists nothing so the next fire re-asks. The same check
+  asks whether the governance `apps` scope and the admission policy let that app
+  run (`backend_runtime.restart.boot_refusal`): a job of an app that the policy
+  excludes is refused and kept. A one-shot job that comes due then is switched off,
+  as one of a disabled app is.
 
   The ceiling and the composition scan are DISTINCT decisions and both are
   re-run: the ceiling authorizes who may run the command, while the scan judges
@@ -3018,7 +3045,8 @@ read-your-writes should add it deliberately, with its own tests.
   decision row per hook and reads an answer that cannot be had as a refusal in
   every edition; inbound
   webhook sources in `webhook_sources.source_refusal` (the `webhooks` scope,
-  members `agent` for `POST /api/hooks/agent` and, through
+  members `agent` for `POST /api/hooks/agent`, `POST /api/hooks/send` and
+  the making of a webhook connection by an agent or an app, and, through
   `webhook_sources.app_source_refusal`, the name of each app whose manifest
   declares `permissions.webhookSource` for that app's own route
   (`app-kit-platform.md` section 42); policy layer only, asked before the token or
@@ -3173,6 +3201,8 @@ path on a drive letter, so the scope permits (deny mode) or refuses (allow mode)
 the local path it names, while a remote-workspace target still meets it ("Path
 matcher" above). A drive, a `//` or `\\` share prefix, a `~` or `$VAR`
 that expands to a drive, and an unrooted glob stay silent, and matching is unchanged.
+The loader also warns about a `path` entry, in the list the mode reads, that holds a one-character `[...]` class such as `[1]`. Such a class equals its one character, so it almost always stands for a folder spelled with brackets: `<w>/app[1]/**` matches `app1`, not the folder `app[1]`, so the scope permits (deny mode) or refuses (allow mode) the path the operator named. The check (`archetypes._names_bracket_folder`) reads the pattern alone and never the file system, as profile loading runs on the event loop; the escapes `[[]`, `[]]`, `[*]`, `[?]` and a negated class are left out, and a class of two or more characters (`app[0-9]`, `build[dev]`) stays silent. The warning names the scope and position, never the pattern, and gives the escape: `[[]` for a literal `[` (`app[[]1]`). Matching is unchanged.
+A `host` deny judges two readings of the extracted host: as written, and without its trailing root dots (`_match_denied_host`, served through `_DENY_MATCHERS`). `example.test.` is the fully qualified spelling of `example.test` and a fetch to either reaches the same server, so `deny: [example.test]` refuses `https://example.test./x`, and the same holds for `external_access.registry_hosts`. An allow still compares the host as written, so an allow entry spelled with the dot keeps admitting that spelling. `_url_host` stays the only source of the item, so a URL with no network host (`file:`, `mailto:`) still yields no egress pair.
 
 `on_tool_call(..., tool_kind=, raw_params=)` carries these from the ACP event
 (`AcpEvent.tool_kind` / `.raw_tool_params`); the call sites thread them
@@ -3483,6 +3513,23 @@ denials leave the same forensic trail.
   the way they can an unpinned one, so an operator copying the example should
   expect its deny rows to be effectively permanent for anyone bound by that
   policy, not something end users can narrow per-rule.
+- **`filesystem.read` / `filesystem.write` govern the file tools, not the
+  shell.** A `read` tool-kind call is classified to `filesystem.read` by path
+  and an `edit` call to `filesystem.write`; a call with no kind (or a kind the
+  gate does not know) that carries a path and no `command` is asked in both.
+  A shell command (`cat`, `type` or `Get-Content` inside a Bash tool) arrives
+  as `tool_kind == "execute"` and is governed by the **`commands`** scope (the
+  command body), not `filesystem.*`: the paths its text names are never read
+  as `filesystem.*` items, so a `filesystem.read` deny refuses a read-tool
+  call whose path matches one of its patterns and is not asked about a shell
+  command that names the same path. This is the plane split of the egress
+  bullet above (a shell command is a `commands` item, never re-parsed into
+  its sub-effects). A policy that wants to bound what a shell reads or writes
+  denies the relevant `commands` patterns, as defense-in-depth and not a
+  bounded guarantee: a `commands` deny list is a finite set of known
+  patterns, not an allow-shaped ceiling. What a shell process can reach at
+  runtime rests on the OS sandbox, where one applies, and the sandbox reads
+  no `filesystem.*` rule.
 - **Per-app profile binding via MCP chokepoints is best-effort.** The managed
   `kirocrew-core` MCP server is spawned by kiro-cli, not by an app backend, so
   `KIROCREW_APP_NAME` is absent there — `learn_add`/`send_message` resolve the
@@ -4297,7 +4344,7 @@ Three keys from the RFC [crew-lts-edition](../../request-for-change/rfc-crew-lts
 | `app_versions` (ruleset, `identifier`) | Which third-party app versions may be installed and loaded | `<app>@<version>` from the manifest, or the registration's own version when no manifest is sent, or, for an activation (boot, enable, restart) whose manifest names no version, the installed record's version (an install or update never falls back); with no readable (semver) version, such as none or a JSON `null`, any policy that governs the key refuses. The registry install's pre-clone admission skips the version (its manifest can be a stale local checkout); the clone-time admission asks it on the fetched manifest before the build or `onInstall` | `apps/admission.py::app_admission_denied`, run at install, update, boot, restart and enable; builtins stay exempt as for every admission rule |
 | `capabilities.app_dev_mode` | App developer mode: the toggle and every dev-mode read | the gate | `apps/dev_mode.py` (`set_dev_mode`, `is_dev_mode`, `is_dev_mode_cached`, `_load_dev_apps`) through `extension_governance.developer_mode_permitted`, which any other developer-mode switch reads too |
 
-The seam runs each check on `governance_executor`, off the event loop, because the profile store stats the profiles directory. The async registry install paths (`registry_pipeline/install.py`, `install_clone.py`) run `app_admission_denied` in a thread for the same reason; the self-managed registration, which stays on the loop, asks `admission.app_version_refusal` and the `apps` activation check (`_app_activation_denied`) off the loop first and passes `version_checked=True` and that verdict as `activation_permitted` to `register_external_app`. `is_dev_mode_cached` (the UI hot path) reads only the in-memory set: `_load_dev_apps` and the off-loop cache writers filter it by the key, and the watcher re-reads it on the tick after the key's answer changes. A denial and a governed permit are audited; a permit nothing governs is not. In an LTS build with no ceiling and no profile, where `governance_permits` answers "ungoverned" (left to the LTS gate, see above), `extension_governance` asks `resolve` instead, so these three keys answer the baseline and stay off; other scopes are unchanged.
+The seam runs each check on `governance_executor`, off the event loop, because the profile store stats the profiles directory. The async registry install paths (`registry_pipeline/install.py`, `install_clone.py`) run `app_admission_denied` in a thread for the same reason; the self-managed registration, which runs in a worker, asks `admission.app_version_refusal` and the `apps` activation check (`_app_activation_denied`) first and passes `version_checked=True` and that verdict as `activation_permitted` to `register_external_app`. `is_dev_mode_cached` (the UI hot path) reads only the in-memory set: `_load_dev_apps` and the off-loop cache writers filter it by the key, and the watcher re-reads it on the tick after the key's answer changes. A denial and a governed permit are audited; a permit nothing governs is not. In an LTS build with no ceiling and no profile, where `governance_permits` answers "ungoverned" (left to the LTS gate, see above), `extension_governance` asks `resolve` instead, so these three keys answer the baseline and stay off; other scopes are unchanged.
 
 Plugin sync asks `extensions:plugin:<package>` for each package `plugins_out_of_sync` reports, and refuses the whole sync if any is denied. A package that drifts between that read and the sync is not asked (a known gap). A refused dev-mode toggle answers `locked_by_policy` (409 over HTTP), audited as a denied `app_dev_mode` SEL row.
 
@@ -4548,7 +4595,14 @@ one scope here whose answer is materialised instead of resolved at each decision
 `agent_backend_governance.narrow_selectable_backends()` iterates the BASELINE
 (`registered_backends()`), asks the scope about every non-floor member (and,
 outside LTS, whether the floor is explicitly denied), and
-assigns `baseline - denied` whole via `apply_selectable_denials`. One call site,
+assigns `baseline - denied` whole via `apply_selectable_denials`. An error that
+stops the whole recompute leaves only the floor selectable when the ceiling or a
+loaded profile constrains `agent_backend` (`_scope_governed`, which counts an
+unreadable ceiling as governed, and so does any allow list, even `["*"]`), and
+leaves the registry as it was when none does (an explicitly denied floor stays
+denied, so its spawn still refuses, and each removal is audited under rule
+`recompute-error`),
+so an install with no such policy keeps every harness. One call site,
 **outside** `KiroCrewConfig.load()`:
 
 | Call site | When | Why it is needed |

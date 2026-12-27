@@ -65,6 +65,8 @@ _LOCAL_TURN_PROMPT_META_KEYS = (
     "channelOrigin",
     "turnActor",
     "appLabel",
+    "webhookLabel",
+    "outOfMemory",
     "author",
 )
 

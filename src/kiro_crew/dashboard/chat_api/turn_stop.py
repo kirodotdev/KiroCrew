@@ -45,7 +45,9 @@ if TYPE_CHECKING:
     )
 
 
-def _reject_pending_approvals(slot: _ChatSlot) -> None:
+def _reject_pending_approvals(
+    slot: _ChatSlot, *, open_cards_only: bool = False, keep_open_cards: bool = False
+) -> None:
     """Reject all pending approval futures so the chat runner unblocks.
 
     When a stop/interrupt is triggered while the agent is waiting for tool
@@ -58,9 +60,20 @@ def _reject_pending_approvals(slot: _ChatSlot) -> None:
     Otherwise the future is gone while the message still reads pending, so the
     bar survives a history reload and every button on it answers
     ``404 no pending approval`` — an approval card the user cannot action.
+
+    *open_cards_only* is for a Stop with no turn of the slot's own to end: it rejects just
+    the cards an earlier turn went on from (``deferred_approvals``).
+
+    *keep_open_cards* is for a session that is replaced while the conversation goes on: it
+    rejects what a turn waits on, and leaves those cards and the late answers alone.
     """
+    from kiro_crew.dashboard.deferred_approvals import drop_late_answers, is_deferred
+
+    if not keep_open_cards:
+        drop_late_answers(slot)
     for aid, fut in list(slot._approval_futures.items()):
-        if not fut.done():
+        skipped = keep_open_cards if is_deferred(slot, aid, fut) else open_cards_only
+        if not fut.done() and not skipped:
             # Mark BEFORE resolving. Resolving can wake the runner immediately,
             # and the runner reads this set where it records who decided; marking
             # after would race its own reader. The provenance is already known
@@ -606,6 +619,16 @@ async def stop_slot_turn(
         # when it was pressed, and a later send stays queued for the next turn.
         discarded = list(slot._queue)
         slot._queue.clear()
+        # The webhook messages that wait on disk for this chat go with it: none that came
+        # in by now is delivered from here on, and the cutoff is written once the turn is
+        # stopped (``channel_servers.webhook_inbox``; a no-op while it is off).
+        from datetime import datetime as _clock
+        from sys import modules as _loaded
+
+        _webhook_inbox = _loaded.get("kiro_crew.dashboard.webhook_inbox")
+        _webhook_cutoff = _clock.now().timestamp()
+        if _webhook_inbox is not None:
+            _webhook_inbox.note_hard_stop(slot.key, _webhook_cutoff)
         # A drop reported while the settle below suspends must find no take-back,
         # or Queue instead would queue text this kill already discarded.
         from kiro_crew.dashboard import steer_retract
@@ -691,6 +714,7 @@ async def stop_slot_turn(
             slot._steer_user_origin.pop(_discarded, None)
             slot._steer_channel_origin.pop(_discarded, None)
             slot._steer_owner_origin.pop(_discarded, None)
+            slot._steer_teammate_origin.pop(_discarded, None)
             slot._steer_admissions.pop(_discarded, None)
             slot._steer_attachment_meta.pop(_discarded, None)
             slot._steer_act_now.discard(_discarded)
@@ -748,6 +772,15 @@ async def stop_slot_turn(
             # the backend actually performed (always a hard kill here).
             metadata={"slot": name, "via": source, "force": force, "escalated": True},
         )
+        if _webhook_inbox is not None and not await _webhook_inbox.on_hard_stop(
+            slot.key, _webhook_cutoff
+        ):
+            return {
+                "ok": True,
+                "warning": "the turn stopped, but its waiting webhook messages could not be "
+                "cleared: they may run after a restart",
+                "code": "webhook_messages_not_cleared",
+            }
         return {"ok": True}
 
     # A turn another path runs on this slot's linked session (the Slack thread a
@@ -773,6 +806,7 @@ async def stop_slot_turn(
                 "retryable": False,
             }
         if cron_cancelled:
+            _reject_pending_approvals(slot, open_cards_only=True)
             logger.info("Stop: cancelled the cron run on slot %s", name)
             sel().log_tool_invocation(
                 session_key=_history_key_for(name),
@@ -809,6 +843,8 @@ async def stop_slot_turn(
             name,
         )
         outcome = await state.sessions.stop_turn(cancel_key, force=hard, preserve_queue=True)
+        if outcome != "compacting":
+            _reject_pending_approvals(slot, open_cards_only=True)
         if hard:
             slot._stop_declined_at = 0.0
         elif outcome == "compacting" and escalate:
@@ -835,6 +871,9 @@ async def stop_slot_turn(
     if slot._stop_state != "idle" or not slot.running:
         if not slot.running:
             logger.info("Stop: slot %s not running, ignoring", name)
+            # The turn may have ended while the press was on its way: its open cards still
+            # belong to the work the person stops.
+            _reject_pending_approvals(slot, open_cards_only=True)
             _info = "not running"
         else:
             _info = "stop already in progress"

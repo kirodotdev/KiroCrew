@@ -197,7 +197,7 @@ class TestIdle:
             patch("kiro_crew.dashboard.chat_runner.spawn_guarded_turn", return_value=MagicMock()),
         ):
             assert await sd.deliver(state, slot, CRON_TEXT, sd.cron("nightly")) == (
-                sd.DELIVERED_TURN
+                sd.DELIVERED_QUEUED
             )
 
         assert run_chat.call_args.args[2] == "parked earlier"
@@ -435,6 +435,8 @@ class TestRunning:
         assert entry["meta"] == {
             "resourceServer": "srv",
             "resourceSubscription": RESOURCE_ID,
+            # Server-written text: its drained turn runs no slash command.
+            "commands_off": True,
             **admission,
         }
 
@@ -671,6 +673,48 @@ class TestPeer:
         rows = [m for m in slot.messages if m.get("content") == "peer text"]
         assert [r["role"] for r in rows] == ["user"]
         assert HUMAN_TURN_META_KEY not in (rows[0].get("meta") or {})
+
+    @pytest.mark.asyncio
+    async def test_an_idle_peer_send_row_is_pushed_live(self, state):
+        """No composer drew the row a peer's text starts, so it is pushed to the open chat."""
+        slot = state.get_or_create_slot("idle")
+        pushed: list[dict] = []
+        slot._on_message = lambda key, msg: pushed.append(msg)
+        slot._has_reader = False
+
+        async def _fake_run_chat(_state, _slot, prompt, **_kwargs):
+            return None
+
+        with patch("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat):
+            out = await sd.deliver(state, slot, "peer text", sd.peer(steer=False))
+            await slot.task
+        assert out == sd.DELIVERED_TURN
+        rows = [m for m in pushed if m.get("role") == "user"]
+        assert [r["content"] for r in rows] == ["peer text"]
+        stored = next(m for m in slot.messages if m.get("content") == "peer text")
+        assert rows[0]["meta"]["mid"] == stored["meta"]["mid"]
+
+    @pytest.mark.asyncio
+    async def test_an_idle_peer_send_row_reaches_the_chat_while_a_reader_is_attached(self, state):
+        """A finishing stream reader still attached: the row goes out as one identified frame."""
+        slot = state.get_or_create_slot("idle")
+        slot._on_message = MagicMock()
+        slot._has_reader = True
+        frames: list[tuple[str, dict]] = []
+        state.broadcast_ws = lambda kind, payload: frames.append((kind, payload))
+
+        async def _fake_run_chat(_state, _slot, prompt, **_kwargs):
+            return None
+
+        with patch("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat):
+            out = await sd.deliver(state, slot, "peer text", sd.peer(steer=False))
+            await slot.task
+        assert out == sd.DELIVERED_TURN
+        slot._on_message.assert_not_called()
+        stored = next(m for m in slot.messages if m.get("content") == "peer text")
+        sent = [p for kind, p in frames if kind == "chat_message" and p.get("role") == "user"]
+        assert [p.get("content") for p in sent] == ["peer text"]
+        assert sent[0]["meta"]["mid"] == stored["meta"]["mid"]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("owner", [False, True])

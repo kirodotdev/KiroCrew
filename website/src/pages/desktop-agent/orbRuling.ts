@@ -9,7 +9,8 @@
  * - The slot is column B of every face: the outcome glyph (`OrbSlot`), where
  *   no stop stands. The stops are `faceRuling`'s.
  * - The menu bar face (`TrayFace`) shows an ending the person has not seen
- *   yet, a done one as a check and a not done one as a triangle. A live run,
+ *   yet, a done one as a check and a not done one as a triangle. One that left
+ *   a step to the person has no art of its own there, and its face stays. A live run,
  *   a card, a voice failure, listening and reading aloud have none: the panel
  *   stays on screen for each, and macOS's own microphone indicator shows the
  *   listening.
@@ -36,6 +37,7 @@ export type OrbRing =
 export type OrbSlot =
   | 'none'
   | 'done'
+  | 'needs-you'
   | 'notdone'
   | 'stopped'
   | 'voice-failed'
@@ -76,8 +78,8 @@ export interface OrbState {
   listeningStopped: boolean
 }
 
-const ENDING_RING: Readonly<Record<IslandEnding, OrbRing>> = { done: 'done', stopped: 'stopped', 'not-done': 'notdone' }
-const ENDING_SLOT: Readonly<Record<IslandEnding, OrbSlot>> = { done: 'done', stopped: 'stopped', 'not-done': 'notdone' }
+const ENDING_RING: Readonly<Record<IslandEnding, OrbRing>> = { done: 'done', stopped: 'stopped', 'needs-you': 'attention', 'not-done': 'notdone' }
+const ENDING_SLOT: Readonly<Record<IslandEnding, OrbSlot>> = { done: 'done', stopped: 'stopped', 'needs-you': 'needs-you', 'not-done': 'notdone' }
 
 /** The ring for *s*: a waiting card first, then a live run, an ending, a
  *  voice failure, and the listening. */

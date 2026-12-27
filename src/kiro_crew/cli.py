@@ -34,7 +34,6 @@ import argparse
 import asyncio
 import functools
 import importlib
-import importlib.machinery
 import logging
 import os
 import shutil
@@ -49,9 +48,14 @@ from typing import TYPE_CHECKING
 # (other names on it may still be read here). The facade keeps binding them, so
 # ``kiro_crew.cli.<name>`` stays the object callers import, type checkers see and patches
 # replace (the mirror at the end of this file sends such a patch to every owner holding it).
-from kiro_crew import _facade_mirror, cli_help, platform_compat, sandbox_launch_mark, version_line
-from kiro_crew.apps import builtins as _builtins_pkg
-from kiro_crew.apps.builtins import BUILTIN_NAMES as _BUILTIN_NAMES
+from kiro_crew import (
+    _facade_mirror,
+    cli_help,
+    console_ascii,
+    platform_compat,
+    sandbox_launch_mark,
+    version_line,
+)
 from kiro_crew.cli_log_files import (  # noqa: F401 -- re-exported for existing callers
     BOOT_LOG_GENERATIONS,
     BOOT_LOG_GENERATIONS_MAX_BYTES,
@@ -70,6 +74,7 @@ from kiro_crew.config.loader import (  # noqa: F401
 )
 from kiro_crew.config.paths import _default_home, _legacy_home  # noqa: F401
 from kiro_crew.config.superseded_defaults import hold_auto_adoption
+from kiro_crew.console_streams import move_console_off_loop, restore_console
 from kiro_crew.constants import (  # noqa: F401
     BANNER,
     MIN_NODE_VERSION,
@@ -307,25 +312,6 @@ def _detect_project_dir() -> str | None:
     2. Read saved path from config_dir()/project_dir (respects KIROCREW_HOME)
     """
     return detect_project_dir(_project_dir_file)
-
-
-def _builtin_mcp_server_available(name: str) -> bool:
-    """True when ``kiro_crew.apps.builtins.<name>.mcp_server`` resolves.
-
-    Every builtin gets HTTP routes, but only one that ships an ``mcp_server``
-    module gets an ``mcp-<name>`` verb, so no verb dies with a raw
-    ``ModuleNotFoundError``.
-
-    Uses ``PathFinder``, not ``importlib.util.find_spec``: ``find_spec`` IMPORTS
-    the parent package, and every builtin's ``__init__`` pulls in its whole
-    ``backend.routes`` chain. ``PathFinder`` executes nothing; the cost is one
-    directory listing per builtin package.
-    """
-    finder = importlib.machinery.PathFinder
-    pkg_spec = finder.find_spec(name, list(_builtins_pkg.__path__))
-    if pkg_spec is None or not pkg_spec.submodule_search_locations:
-        return False
-    return finder.find_spec("mcp_server", list(pkg_spec.submodule_search_locations)) is not None
 
 
 def _exit_on_pending_save(entry: Callable[[], None]) -> Callable[[], None]:
@@ -572,6 +558,7 @@ def main() -> None:
     cli_parser_agent.register_chat_parser(sub, _jail_opts)
     cli_parser_gateway.register_doctor_parser(sub)
     cli_parser_gateway.register_ledger_sweep_parser(sub)
+    cli_parser_gateway.register_slack_posts_parser(sub)
     cli_parser_gateway.register_tmp_parser(sub)
 
     # gateway
@@ -670,15 +657,6 @@ def main() -> None:
     # with a Custom secret whose value never reaches the model).
     sub.add_parser("mcp-secrets")
 
-    # Builtin app MCP servers (spawned by the agent backend, not user-facing);
-    # see _builtin_mcp_server_available. The probe runs only when argv names an
-    # ``mcp-*`` command: the verbs are hidden from help otherwise, so every other
-    # command, the gateway boot included, pays nothing for it.
-    _probe_mcp_verbs = any(_a.startswith("mcp-") for _a in sys.argv[1:])
-    for _bname in _BUILTIN_NAMES:
-        if not _probe_mcp_verbs or _builtin_mcp_server_available(_bname):
-            sub.add_parser(f"mcp-{_bname}")
-
     cli_parser_agent.register_computer_parser(sub)
     cli_parser_agent.register_trace_parser(sub)
     cli_parser_agent.register_learn_parser(sub)
@@ -697,6 +675,10 @@ def main() -> None:
     cli_help.hide_internal_commands(sub)
 
     args = parser.parse_args()
+    # A PowerShell capture decodes with the OEM code page, so off a Windows terminal
+    # the symbols are spelled in ASCII instead (no-op on POSIX and on a console).
+    # After parsing, so an abbreviated ``--js`` counts as the ``--json`` it resolves to.
+    console_ascii.use_ascii_symbols_off_windows_terminal(args, sys.argv[1:])
 
     # Before anything can write into the data home, project detection included
     # (its saved-path lookup creates the home): a root run aimed at a person's
@@ -917,16 +899,17 @@ def main() -> None:
     # A member store written before member identities existed cannot be resolved
     # until its identity is published, and no command can do it later: the
     # resolvers refuse the store outright. So every CLI command runs it here, in
-    # the sync prologue, BEFORE it resolves a member. Four commands are exempt:
+    # the sync prologue, BEFORE it resolves a member. Five commands are exempt:
     # `gateway`, whose boot path admits no new work (the dashboard socket must
     # accept requests first) and which runs the same repair in its post-readiness
     # memory worker instead; `doctor`, the read-only triage command, which
-    # reports the same stores; `security report`, which writes only its own
+    # reports the same stores; `slack-posts`, which only lists the Slack post
+    # record and resolves no member; `security report`, which writes only its own
     # evidence file and so must not rewrite the config first; and the mcp-*
     # stdio servers, children of a gateway that already ran it. A no-op scan of
     # the loaded config when there is nothing to repair; never raises.
     is_security_report = args.command == "security" and args.sec_action == "report"
-    if args.command not in ("gateway", "doctor") and not (
+    if args.command not in ("gateway", "doctor", "slack-posts") and not (
         args.command.startswith("mcp-") or is_security_report
     ):
         from kiro_crew.memory_stores import repair_legacy_member_stores
@@ -1093,12 +1076,17 @@ def main() -> None:
             _start_gateway_log_after_lock()
             if live_target_exec:
                 logger.info("live target in use; handed over by exec")
+            # From here a print() that waits on a paused terminal would stall the loop.
+            move_console_off_loop()
             # Windows: every spawn on this loop builds its child off-loop.
             asyncio.run(_gateway(**gw_kwargs), loop_factory=gateway_loop_factory())
         except SignInRefused as refused:
             sign_in_refused = refused
         finally:
-            _gw_lock.release()
+            try:
+                _gw_lock.release()
+            finally:
+                restore_console()
         # Once the lock is released: the sign-in screen takes its own.
         _sign_in_after_refusal(args, sign_in_refused)
     elif args.command == "setup":
@@ -1130,6 +1118,10 @@ def main() -> None:
             purge=args.purge,
             older_than_days=args.older_than_days,
             purge_unreadable=args.purge_unreadable,
+        )
+    elif args.command == "slack-posts":
+        importlib.import_module("kiro_crew.slack.sent_log").run_command(
+            days=args.days, channel=args.channel, sender=args.sender, as_json=args.json
         )
     elif args.command == "tmp":
         importlib.import_module("kiro_crew.temp_reclaim").run_command(
@@ -1222,21 +1214,6 @@ def main() -> None:
         # never loads the sandboxed forwarder just to exist. It does NOT import
         # the vault -- the vault read happens host-side in the dashboard handler.
         importlib.import_module("kiro_crew.mcp_secrets").run_mcp_server()
-    elif args.command.startswith("mcp-") and args.command[4:] in _BUILTIN_NAMES:
-        # _run_app_mcp_server is the same helper `kirocrew app mcp <name>` uses:
-        # a clean stderr line + exit 1 on ImportError, never a raw traceback.
-        from kiro_crew.apps.builtin_adoption import builtin_package_released
-        from kiro_crew.cli_commands_app import _run_app_mcp_server
-
-        if builtin_package_released(args.command[4:]):
-            # The app now runs from its own repository; the wheel copy's server
-            # must not answer for it.
-            print(
-                "This app is installed from its repository; use `kirocrew app mcp <name>`.",
-                file=sys.stderr,
-            )
-            sys.exit(1)
-        _run_app_mcp_server(args.command[4:])
     elif args.command == "computer":
         # Deferred import: ``computer_use.cli`` reaches the driver seam, and the
         # macOS driver loads native frameworks on first use. Keeping it out of
@@ -1603,6 +1580,7 @@ sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
+    from kiro_crew import console_streams  # noqa: F401
     from kiro_crew.cli_jail import (  # noqa: F401
         _JAILED_ENV_MARKER,
         _already_jailed,

@@ -344,7 +344,18 @@ def create(
             version=1,
         )
         art.events_backfilled = True
-        self._write_artifact(art, content)
+        try:
+            self._write_artifact(art, content)
+        except Exception:
+            # A half-written directory still reserves the slug, so a retry would be
+            # refused. It is this call's own: the claim above found none, under the lock.
+            try:
+                self._rmtree(self._artifact_dir(slug))
+            except FileNotFoundError:  # the write failed before it made the directory
+                pass
+            except Exception:
+                logger.warning("could not clean up partial artifact %s", slug, exc_info=True)
+            raise
         _note_created(self, now)
         if self._is_live_pointer(art):
             art.content_token = None
@@ -496,6 +507,7 @@ def update(
     snapshot: bool = False,
     expected_token: str | None = None,
     snapshot_token: str | None = None,
+    expected_kind: str | None = None,
     expect_created_at: str | None = None,
     refuse_if_linked: bool = False,
 ) -> Artifact:
@@ -552,6 +564,13 @@ def update(
             )
     with self._lock:
         art = self._load_meta(slug)
+        if expected_kind is not None and art.kind != expected_kind:
+            # Under the lock that writes: the caller authorized its write against a
+            # record of this kind, and one converted since is not written.
+            raise ArtifactConflictError(
+                f"artifact {slug!r} is no longer a {expected_kind}; nothing was written",
+                current_token=art.content_token or "",
+            )
         if expect_created_at is not None and art.created_at != expect_created_at:
             raise ArtifactReplacedError(
                 f"artifact {slug} was created at {art.created_at!r}, not "

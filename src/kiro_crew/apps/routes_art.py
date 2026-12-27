@@ -660,6 +660,7 @@ async def _fetch_git_blob(
                 credential_target,
                 owner_designated=owner_designated,
                 forward_applied=forward_applied,
+                git_bin=git_bin,
             )
             # Owner-designated keeps the real HOME (credential store / .netrc);
             # an index-chosen sibling gets the empty HOME. Config is off either way.

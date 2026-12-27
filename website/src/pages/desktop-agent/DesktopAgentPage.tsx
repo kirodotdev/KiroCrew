@@ -4,6 +4,7 @@ import { Btn } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import PendingQuestionCard, { questionKeyOf, useQuestionRequest } from '../../components/PendingQuestionCard'
 import { openQuestion } from '../../components/useQuestionCard'
+import { registerQuestionDraftTarget } from '../../lib/questionDraftHandBack'
 import { useToolApproval } from '../../components/chat-input/approval'
 import { api } from '../../api/client'
 import { useReducedMotion } from '../../hooks/useReducedMotion'
@@ -21,6 +22,7 @@ import { actAs } from './desktopAgentActs'
 import { OrbButton, SurfaceGhost } from './DesktopAgentGhost'
 import { PauseControl, StopButton } from './DesktopAgentSlot'
 import { FIELD_FACE_GRANTS, FieldRow } from './DesktopAgentFieldRow'
+import { HideTipContext, HideTipLine, useHideTip } from './DesktopAgentHide'
 import { KeptRow, VoiceBar } from './DesktopAgentVoiceRow'
 import { buttonIn, faceRuling, faceState } from './faceRuling'
 import DesktopAgentSurface from './DesktopAgentSurface'
@@ -29,7 +31,7 @@ import { ApprovalCard, ApprovalNotices, approvalSaid } from './DesktopAgentAppro
 import { Reply, StepList } from './DesktopAgentStepList'
 import { stepLabel } from './desktopAgentSteps'
 import { useIslandDocument, useIslandFit, type IslandSize } from './useIslandWindow'
-import { islandEnding, useIslandView } from './useIslandView'
+import { endingStays, islandEnding, useIslandView } from './useIslandView'
 import { useDesktopAgentOpen } from './useDesktopAgentOpen'
 import { useOrbReveal } from './useOrbReveal'
 import { useFocusCarry } from './useFocusCarry'
@@ -47,13 +49,16 @@ const UNPLACED: CSSProperties = { opacity: 0, pointerEvents: 'none' }
 
 /** Marks every click and key down in this window as the panel's own, so the
  *  run's takeover check does not read it as the person taking the target app
- *  back. A mark that fails is dropped: the next input sends another. */
+ *  back. So is the press that activated the window, of which only the app has an
+ *  event. A mark that fails is dropped: the next input sends another. */
 function usePanelInputMarks() {
   useEffect(() => {
     const mark = () => { api.noteDesktopAgentPanelInput().catch(() => {}) }
     window.addEventListener('pointerdown', mark, true)
     window.addEventListener('keydown', mark, true)
+    const off = desktopAgentBridge()?.onFirstClick?.(({ down }) => { if (down) mark() })
     return () => {
+      off?.()
       window.removeEventListener('pointerdown', mark, true)
       window.removeEventListener('keydown', mark, true)
     }
@@ -69,7 +74,8 @@ function usePanelInputMarks() {
  * whose window keeps its center on a new size (no `pinsPanelOrigin`), the
  * surface keeps the window's center instead, as it did.
  *
- * - At rest it is the orb (`RestOrb`); summoned, the typing face or a
+ * - At rest it is the orb (`RestOrb`), with the button that hides the panel
+ *   beside it on a hover or while the panel has the keyboard; summoned, the typing face or a
  *   listening face (`FieldRow`).
  * - A live run is a one-row face around the orb (`Mark`), with Stop first.
  *   A hover or a Tab into the working face reveals its newest step
@@ -91,6 +97,10 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   const still = useReducedMotion()
   const dispatch = useAppDispatch()
   const { live, listening, state, feed, slot } = panel
+  // A handed-back question draft (a dismissed or expired card's) goes to this panel's field, not a
+  // chat composer. Held for the page's life: the card itself unmounts when its retirement frame lands.
+  const { handBack } = panel
+  useEffect(() => (slot ? registerQuestionDraftTarget(slot, handBack) : undefined), [slot, handBack])
   const bridge = desktopAgentBridge()
   usePanelInputMarks()
   useIslandDocument()
@@ -165,7 +175,8 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   // While the microphone is on the status line says so, and the opened run
   // still shows how it ended (`ran`).
   const runKey = panelStatusKey(state, live, false, hasFeed, panel.stopping)
-  const ran = state && !live && hasFeed && !(runKey !== null && UNAVAILABLE_KEYS.has(runKey)) ? islandEnding(state.run.reason, feed.steps, failure) : null
+  const reason = feed.ending ?? state?.run.reason ?? ''
+  const ran = state && !live && hasFeed && !(runKey !== null && UNAVAILABLE_KEYS.has(runKey)) ? islandEnding(reason, feed.steps, failure) : null
   const endedAs = listening ? null : ran
   const mood = markMood(ghostMood(statusKey, live), endedAs)
   const status = endedAs
@@ -181,7 +192,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   // to the orb. A grant the person must turn on keeps it open with its card,
   // as when Open System Settings takes the keys, and so does a reply being
   // read, whose stop is on it.
-  const foldable = !panel.text && !listening && !panel.speaking && !alert && !unavailable && !panel.micBlocked && !panel.voiceOff && !grantsShow
+  const foldable = !panel.text && !listening && !panel.speaking && !alert && !panel.liveVoiceStopped && !unavailable && !panel.micBlocked && !panel.voiceOff && !grantsShow
 
   const view = useIslandView({
     live,
@@ -191,9 +202,9 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
     replyLast: feed.replyLast,
     inView,
     request: feed.request ?? '',
-    reason: state?.run.reason ?? '',
+    reason,
     failure,
-    alert,
+    alert: alert || panel.liveVoiceStopped,
     cardUp,
     cardFace: Boolean(cardFace),
     summons: panel.summons,
@@ -262,11 +273,14 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   else ghost = cardUp ? 'waiting' : markMood(mood, ran)
   // A Stop on its way: this panel's, or one the State reports for the live run.
   const stopping = live && (panel.stopping || mood === 'stopped')
-  // The working face's reveal. The frame hears it, so the pointer over the
+  // The working face's reveal, and the resting orb's. The frame hears it, so the pointer over the
   // still copy the surface shows while the face grows still counts.
-  // Only a run that runs, with nothing of its own to say, reveals.
+  // Of the runs only one that runs, with nothing of its own to say, reveals.
   const revealed = faceRuling(faceState('mark', panel, { stopping, revealed: true })).run
-  const reveal = useOrbReveal(inView && face === 'mark' && panel.run === 'running' && revealed?.line === 'step')
+  const reveal = useOrbReveal(inView && ((face === 'orb' && pinned) || (face === 'mark' && panel.run === 'running' && revealed?.line === 'step')), face === 'orb')
+  // The button that hides the panel is on this face, as each face draws it.
+  const hides = face === 'orb' ? pinned && !panel.sendsHeard : faceRuling(faceState(opened ? 'opened' : face, panel, { notDone: endingStays(view.ending) })).hide
+  const hideTip = useHideTip(inView && hides, face)
   const orb: OrbState = {
     live,
     sending: panel.sending,
@@ -339,8 +353,8 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   // on. On a one-row face they take at least the typing face's width, and
   // the face's. A notice line widens the face up to the panel's widest
   // before it wraps.
-  const below = opened ? 'w-full' : grantsShow ? 'w-75 min-w-full' : 'w-59 min-w-full'
-  const notesWidth = opened ? 'w-full' : `w-max max-w-full ${grantsShow ? 'min-w-75' : 'min-w-59'}`
+  const below = opened ? 'w-full' : grantsShow ? 'w-75 min-w-full' : 'w-68 min-w-full'
+  const notesWidth = opened ? 'w-full' : `w-max max-w-full ${grantsShow ? 'min-w-75' : 'min-w-68'}`
   const extras = (
     <>
       {cards && !cardFace && questionNotice && <div className={below}>{questionCard}</div>}
@@ -362,12 +376,17 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
         <ErrorNotice variant="inline" message={panel.chatFailure} testId="desktop-agent-chat-error" />
         <ErrorNotice variant="inline" message={panel.voiceError} testId="desktop-agent-voice-error" />
         <ErrorNotice variant="inline" message={panel.listeningEnded || null} testId="desktop-agent-listening-ended" />
+        {panel.liveVoiceStopped && (
+          <div className="text-muted" role="status" data-testid="desktop-agent-live-voice-stopped">{panel.liveVoiceStopped}</div>
+        )}
         {unconfirmed && (
           <div className="text-warn-text" role="status" data-testid="desktop-agent-unconfirmed">{unconfirmed}</div>
         )}
         {unavailable && (
           <div className="text-muted" aria-hidden="true" data-testid="desktop-agent-unavailable">{status}</div>
         )}
+        {panel.voiceRefused?.failed && <ErrorNotice variant="inline" message={panel.voiceRefused.words} testId="desktop-agent-voice-refused" />}
+        {panel.voiceRefused?.failed === false && <div className="[overflow-wrap:anywhere]" role="status" data-testid="desktop-agent-voice-refused">{panel.voiceRefused.words}</div>}
         {(panel.micBlocked || panel.voiceOff) && (
           <div className="flex items-center gap-1.5 text-text" data-testid={panel.micBlocked ? 'desktop-agent-allow-mic' : 'desktop-agent-voice-off'}>
             <MicOff size={13} className="shrink-0 text-muted" aria-hidden="true" />
@@ -404,7 +423,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
       </div>
     )
   } else if (face === 'orb') {
-    content = <RestOrb onOpen={openTyping} orbRef={orbRef} />
+    content = <RestOrb panel={panel} revealed={reveal.shown} closes={hides} onOpen={openTyping} orbRef={orbRef} />
   } else if (face === 'mark') {
     content = <Mark panel={panel} view={view} slot={slotHolds} status={status} step={stepNow} stopping={stopping} still={still} press={capsulePress} revealed={reveal.shown} alert={alert} orbRef={orbRef} />
   } else if (opened) {
@@ -443,6 +462,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
         <FieldRow panel={panel} failed={voiceFailedFace} fieldRef={carryField} orbRef={orbRef} atLeast={grantsShow ? FIELD_FACE_GRANTS : 0} />
         {kept && <KeptRow panel={panel} />}
         {extras}
+        <HideTipLine panel={panel} />
         {orbControl}
       </div>
     )
@@ -476,7 +496,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
           fading={view.fading && !panel.handsFree.open}
           onShow={view.show}
         >
-          {content}
+          <HideTipContext.Provider value={hideTip}>{content}</HideTipContext.Provider>
         </DesktopAgentSurface>
       </div>
     </div>

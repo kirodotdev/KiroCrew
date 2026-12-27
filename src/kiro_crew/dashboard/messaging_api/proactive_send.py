@@ -598,6 +598,8 @@ class _SendMessageOutcome:
     # 429; nothing was posted), or "unconfirmed" (an unknown outcome: the message
     # may be in the conversation).
     slack_failure: str = ""
+    # Smart notification stored the dashboard note and shows it nowhere.
+    held: bool = False
     sent_channel: bool = False
     channel_code: str = ""
     channel_detail: str = ""
@@ -607,6 +609,47 @@ class _SendMessageOutcome:
     steer_caller: str = ""
     # A steer dropped because its chat's audience changed while it was sent.
     steer_dropped: bool = False
+
+
+async def _drop_foreign_caller_session(request: web.Request, body: dict) -> None:
+    """Drop an internal caller's ``caller_session`` that is not the session it is.
+
+    The body's ``caller_session`` picks the origin chat and the owner Slack DM, so it
+    must name the caller: the attested ``X-Session-Key``, else the bare header (the
+    ``unattested_session_keys`` setting rules on that one), ``cron:`` keys compared
+    by job id. ``ctx.notify`` and the ``send_message`` tool send the same key in
+    both. Any other value is dropped, so the send goes to the notification, and
+    audited; nothing is refused.
+    """
+    caller = body.get("caller_session")
+    if not caller or request.get("internal_auth") is not True or request.get("app"):
+        return
+    from kiro_crew.cron import cron_owner_matches
+
+    claimed = await asyncio.to_thread(attributable_session_key, request)
+    claimed = claimed or request.headers.get("X-Session-Key", "")
+    if isinstance(caller, str) and claimed and cron_owner_matches(caller, claimed):
+        return
+    body["caller_session"] = ""
+
+    def row() -> None:
+        _sel().log_tool_invocation(
+            session_key=claimed or "api",
+            source="api",
+            tool_name="send_message",
+            outcome="denied",
+            downstream_service="session",
+            resources="caller_session",
+            error="caller_session_not_caller",
+        )
+
+    from kiro_crew.sel import sel_is_warm
+
+    # A warm log only enqueues; a cold one starts on a worker, off the event loop.
+    if sel_is_warm():
+        row()
+    else:
+        await asyncio.to_thread(row)
 
 
 async def _read_send_message(
@@ -704,6 +747,7 @@ async def _read_send_message(
                 },
                 status=403,
             )
+    await _drop_foreign_caller_session(request, body)
     # A local grant's session reaches the owner's notification and nothing else, so
     # a send naming any other destination is refused here, before any leg below can
     # deliver it. A cron-shaped ``caller_session`` names one too: it routes a bare
@@ -781,7 +825,13 @@ async def _read_send_message(
         # on ``_STRICT_INTERNAL_API_PATHS`` today (no browser reaches it), so the
         # gate also guards a future reclassification. Absent (a direct operator
         # send naming no session) degrades to the host sentinel inside the leg.
-        addressed_caller = body.get("caller_session", "") if request.get("internal_auth") else ""
+        # A ``caller_session`` that did not name the caller was dropped above; the
+        # caller's own header then names the profile vetted, never the host's.
+        addressed_caller = (
+            (body.get("caller_session", "") or request.headers.get("X-Session-Key", ""))
+            if request.get("internal_auth")
+            else ""
+        )
         # Off the attested token or the calling session's owner, never the body,
         # so it is not gated on ``internal_auth`` like the key above.
         request_app = effective_request_app(state, request)
@@ -1047,6 +1097,7 @@ async def _deliver_send_message_fallback(
     # Function-local like ``redact`` below: the facade rebinds this function
     # onto ``handlers.messaging``'s globals, where a module-level import here
     # would not exist.
+    from kiro_crew.notifications import inbox
     from kiro_crew.security import redact
     from kiro_crew.slack.mrkdwn_markdown import mrkdwn_to_markdown
 
@@ -1102,24 +1153,10 @@ async def _deliver_send_message_fallback(
         # copy is re-scanned in its own settled form before it is stored.
         # The legs below still send the already-scanned original bytes.
         bell_text, _ = redact_for_display(bell_text, _redact_all)
-    state.notify(
-        "agent",
-        title,
-        bell_text,
-        meta=session_meta,
-        member=member,
-        publisher_session=publisher,
-        dnd_exempt=bool(options),
-    )
-    # Many sessions and crons share one owner DM, so a proactive message there
-    # says who sent it. The own-conversation leg below labels only a cron: a
-    # chat sending into its own conversation is that conversation talking.
-    source_line = _proactive_source_line(
-        state, caller_session, declared_session, is_cron_caller=is_cron_caller
-    )
     # The sender's messaging grant, asked once for whichever egress leg below
     # would run (the route lets at most one of them take a send). A refusal sends
-    # on none of them, and answers 403 like a refused channel DM.
+    # on none of them, and answers 403 like a refused channel DM. It is asked
+    # before the bell: a refused send writes no bell entry either.
     if channel_target or channel_type or (send_to_slack and state.slack_client):
         app_refusal = await _vet_sender_messaging(
             state,
@@ -1130,6 +1167,23 @@ async def _deliver_send_message_fallback(
             outcome.channel_code = "channel_not_permitted"
             outcome.channel_detail = app_refusal
             return
+    note = state.notify(
+        "agent",
+        title,
+        bell_text,
+        meta=session_meta,
+        member=member,
+        publisher_session=publisher,
+        dnd_exempt=bool(options),
+        waits_on_person=body.get("waits_on_person") is True,
+    )
+    outcome.held = inbox.is_held(note)
+    # Many sessions and crons share one owner DM, so a proactive message there
+    # says who sent it. The own-conversation leg below labels only a cron: a
+    # chat sending into its own conversation is that conversation talking.
+    source_line = _proactive_source_line(
+        state, caller_session, declared_session, is_cron_caller=is_cron_caller
+    )
     markdown = body.get("format") == "markdown"
     if channel_target:
         outcome.sent_channel, outcome.channel_code, outcome.channel_detail = (
@@ -1197,18 +1251,25 @@ async def _deliver_send_message_fallback(
     # channel session took the routing over rather than merely
     # unreachable behind another branch.
     if send_to_slack and state.slack_client:
-        await _post_send_message_to_slack(
-            state,
-            outcome,
-            blocks=blocks,
-            text=text,
-            options=options,
-            target_channel=target_channel,
-            target_user=target_user,
-            thread_ts=thread_ts,
-            reply_broadcast=reply_broadcast,
-            session_link_url=session_link_url,
-        )
+        # Function-local for the same facade reason as ``redact`` above.
+        from kiro_crew.slack import sent_log
+
+        # Each Slack post this leg makes is recorded under the session the transport
+        # attests (a script cron's notify() attests cron:<job id>), never under a
+        # key the body or an unattested header names; with none it is unknown.
+        with sent_log.posted_by(attribution_session):
+            await _post_send_message_to_slack(
+                state,
+                outcome,
+                blocks=blocks,
+                text=text,
+                options=options,
+                target_channel=target_channel,
+                target_user=target_user,
+                thread_ts=thread_ts,
+                reply_broadcast=reply_broadcast,
+                session_link_url=session_link_url,
+            )
 
 
 # Slack documents both of these as "It's possible some aspect of the operation
@@ -1624,4 +1685,6 @@ def _send_message_response(
         resp_body["ts"] = outcome.slack_ts
     if outcome.steered:
         resp_body["steered"] = True
+    if outcome.held:
+        resp_body["held"] = True
     return web.json_response(resp_body)

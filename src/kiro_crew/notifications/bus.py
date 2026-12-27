@@ -191,6 +191,9 @@ _RESERVED_NOTE_KEYS = frozenset(
         # Whether Do Not Disturb holds the note; set only by gateway producers,
         # read and dropped by the delivery sink.
         "dnd_exempt",
+        # Whether the note waits on the person (``notifications.inbox``); set only
+        # by gateway producers, read and dropped by the delivery sink.
+        "waits_on_person",
         # The dashboard copy a gateway-written note renders in the reader's
         # language. Only gateway producers set it, so an app or agent cannot
         # make its note read as one of the gateway's own.
@@ -208,6 +211,23 @@ _RESERVED_NOTE_KEYS = frozenset(
         # field, on a note from or about an Incognito or Temporary chat, so an
         # export can leave it out; meta must not forge it.
         "restricted",
+        # Whether the note waits on the person (``notifications.inbox``), stamped by
+        # the delivery sink; a forged "waiting" would make a note look like one that
+        # needs an answer, and a forged "held" would keep it from a chat app.
+        "inbox",
+        "waits",
+        # The priority a held note had (``notifications.inbox``), which decides its
+        # expiry; a forged one could make a note expire or outlive its ttl.
+        "held_priority",
+        # The reply a note mirrors (``NotificationPayload.reply_ts``); a forged one
+        # would fold a note into a live item and read it when that item is answered.
+        "reply_ts",
+        # Whether the reply offered choices (``NotificationPayload.offers_choices``);
+        # a forged one would let a newer reply read a note that waits on its own.
+        "offers_choices",
+        # The KAS ask a workflow note names (``NotificationPayload.kas_ask``): it folds
+        # the note into the chat's live wait, so only gateway producers set it.
+        "kas_ask",
     }
 )
 
@@ -312,6 +332,24 @@ class NotificationPayload:
     # an export or a snapshot leaves out; the sink adds the mark for the chats it
     # can judge itself and never clears it. Set only by gateway producers.
     restricted: bool = False
+    # True for a note that waits on the person although nothing else on it says so:
+    # something stays stopped until they act (a paused run, loop, job or chat), a
+    # request needs their decision, or a reminder they asked for. Read only by the Smart
+    # notification rule (``notifications.inbox``), never by Do Not Disturb or a
+    # mute. Set only by gateway producers; read and dropped by the delivery sink.
+    waits_on_person: bool = False
+    # The stamp (``ts``) of the chat reply this note was cut from, in the chat its
+    # ``slot`` names: the identity of the wait it mirrors, so the Smart notification
+    # inbox lists one wait once (``notifications.inbox.same_wait``). Set only by
+    # gateway producers, while Smart notification is on.
+    reply_ts: str = ""
+    # True when the reply this note was cut from ended in ``[OPTIONS:]``, read from the
+    # whole reply at publish time: the stored body may be cut to its cap or redacted,
+    # so a later decision never re-parses it. Set only by gateway producers.
+    offers_choices: bool = False
+    # The KAS workflow ask a note stands for (``inbox.mirrors_chat_wait``). Set only by
+    # gateway producers.
+    kas_ask: str = ""
 
     def validate(self) -> None:
         """Raise :class:`NotificationValidationError` on any schema violation."""
@@ -337,6 +375,14 @@ class NotificationPayload:
             raise NotificationValidationError("dnd_exempt must be a boolean")
         if not isinstance(self.restricted, bool):
             raise NotificationValidationError("restricted must be a boolean")
+        if not isinstance(self.waits_on_person, bool):
+            raise NotificationValidationError("waits_on_person must be a boolean")
+        if not isinstance(self.offers_choices, bool):
+            raise NotificationValidationError("offers_choices must be a boolean")
+        if not isinstance(self.kas_ask, str) or len(self.kas_ask) > 256:
+            raise NotificationValidationError("kas_ask must be a string of at most 256 chars")
+        if not isinstance(self.reply_ts, str) or len(self.reply_ts) > 64:
+            raise NotificationValidationError("reply_ts must be a string of at most 64 chars")
         if self.ttl is not None and (
             not isinstance(self.ttl, int)
             # bool is an int subclass: the sweeper deliberately excludes it,
@@ -466,6 +512,10 @@ def payload_from_legacy(
     publisher_session: str | None = None,
     i18n: dict[str, Any] | None = None,
     dnd_exempt: bool = False,
+    waits_on_person: bool = False,
+    reply_ts: str = "",
+    offers_choices: bool = False,
+    kas_ask: str = "",
 ) -> NotificationPayload:
     """Build a v2 payload from the legacy ``notify(kind, ...)`` call shape.
 
@@ -495,7 +545,8 @@ def payload_from_legacy(
     an invalid value raises rather than being repaired. ``i18n`` names the
     dashboard copy for the note (see :attr:`NotificationPayload.i18n`), and
     ``dnd_exempt`` keeps Do Not Disturb from holding it (see
-    :attr:`NotificationPayload.dnd_exempt`).
+    :attr:`NotificationPayload.dnd_exempt`), and ``waits_on_person`` marks it as
+    waiting on the person (see :attr:`NotificationPayload.waits_on_person`).
     """
     if channel is None:
         channel = _channel_for_kind(kind)
@@ -525,6 +576,10 @@ def payload_from_legacy(
         publisher_session=publisher_session,
         i18n=i18n,
         dnd_exempt=dnd_exempt,
+        waits_on_person=waits_on_person,
+        reply_ts=reply_ts,
+        offers_choices=offers_choices,
+        kas_ask=kas_ask,
         meta=dict(meta) if meta else {},
     )
 
@@ -657,6 +712,10 @@ class NotificationBus:
     def is_registered(self, channel: str) -> bool:
         return channel in self._channels
 
+    def default_priority(self, channel: Any) -> str | None:
+        """The priority *channel* was registered with, or ``None`` for an unknown one."""
+        return self._channels.get(channel) if isinstance(channel, str) else None
+
     def channels(self) -> dict[str, str]:
         """Snapshot of registered channels: {channel: default_priority}."""
         return dict(self._channels)
@@ -704,6 +763,14 @@ class NotificationBus:
             note["dnd_exempt"] = True
         if payload.restricted:
             note["restricted"] = True
+        if payload.waits_on_person:
+            note["waits_on_person"] = True
+        if payload.reply_ts:
+            note["reply_ts"] = payload.reply_ts
+        if payload.offers_choices:
+            note["offers_choices"] = True
+        if payload.kas_ask:
+            note["kas_ask"] = payload.kas_ask
         if payload.meta:
             # Meta keys merge flat into the note (legacy behavior — the
             # frontend reads note.job_id / note.slot / note.session_key

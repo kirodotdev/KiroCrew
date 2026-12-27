@@ -188,6 +188,8 @@ def _terminal_output_lines(*, source: str, command: str, output: Mapping[str, An
     code = output.get("exit_code")
     if output.get("closed"):
         status = crewmate_prompts.text("user_action.terminal_status_closed")
+    elif output.get("interrupted") and output.get("done") and isinstance(code, int):
+        status = crewmate_prompts.fill("user_action.terminal_status_answered_exit", code=str(code))
     elif output.get("interrupted") and output.get("done"):
         status = crewmate_prompts.text("user_action.terminal_status_answered")
     elif output.get("interrupted"):

@@ -255,6 +255,17 @@ _ERR_POINT_NOT_OWNED = (
     "front first; the same coordinates will keep being refused while another window "
     "owns them"
 )
+#: The point is inside a popup (a menu, a drop-down) the app's own window owns. Still
+#: refused, as ``hwnd_owns_point`` refuses it, but "another window is on top" would be
+#: false and send the model looking for a window that is not there. The index is offered
+#: only for a LEFT click on a listed item: UI Automation lists a native menu under the
+#: desktop, not the app's window, and another button or a drag has no element form.
+_ERR_POINT_IN_OWNED_POPUP = (
+    "the point ({x}, {y}) is inside a popup or menu that {app}'s window owns, so a "
+    "click or drag there is not accepted. To left-click an item in it, use its "
+    "element_index if computer_get_state lists that item. If it does not, or for another "
+    "button or a drag, close the popup or use points outside it before trying again"
+)
 #: A point inside the window refused as not the window's while Windows takes no input
 #: for this session: locked, disconnected or behind a secure prompt, such a point can
 #: read as not the window's, where bringing the window to the front cannot help. One
@@ -380,8 +391,8 @@ def _point_refusal(app: AppRef, x: float, y: float) -> str:
     window's frame or off the screen keeps the ownership text: points off both were
     refused as not owned in each session state measured, so the session text would have
     promised a recovery that never came. A point inside the frame but off the screen was
-    not measured. Otherwise the point belongs to another window, or to none on screen.
-    Never raises.
+    not measured. Otherwise the point is in a popup the window owns, which gets its own
+    text, or belongs to another window, or to none on screen. Never raises.
 
     A point inside the frame but under another window still gets the session text while
     locked, and the ownership text once the session takes input again: one extra turn.
@@ -394,6 +405,8 @@ def _point_refusal(app: AppRef, x: float, y: float) -> str:
         return _REFUSE_POINT_NO_INPUT.format(
             x=int(x), y=int(y), app=label, reason=windows_desktop.INPUT_DESKTOP_REASON
         )
+    if apps_windows.point_in_owned_popup(app, x, y):
+        return _ERR_POINT_IN_OWNED_POPUP.format(app=label, x=int(x), y=int(y))
     return _ERR_POINT_NOT_OWNED.format(app=label, x=int(x), y=int(y))
 
 
@@ -477,8 +490,8 @@ class WindowsBackend(ComputerUseBackend):
         """Whether UI Automation can be reached here, and why no call runs if none can.
 
         Supported whenever the client loads. A session with no desktop is a setup
-        state, as on the upstream driver, so it stays supported and ``reason`` names
-        what :meth:`session_refusal` refuses every call with.
+        state, so it stays supported and ``reason`` names what :meth:`session_refusal`
+        refuses every call with.
         """
         if self._available is None:
             self._available = windows_ffi.available()

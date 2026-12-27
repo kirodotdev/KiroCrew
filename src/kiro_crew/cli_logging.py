@@ -26,6 +26,7 @@ import time
 from logging.handlers import QueueHandler, QueueListener, RotatingFileHandler
 from pathlib import Path
 
+from kiro_crew import console_streams
 from kiro_crew.cli_log_files import (
     BOOT_LOG_GENERATIONS,
     BOOT_LOG_GENERATIONS_MAX_BYTES,
@@ -519,7 +520,7 @@ def _stop_log_queue_listener(timeout: float | None = None) -> None:
 
     The ``gateway.log`` tail drains first; the console echo gets only what is
     left of ``timeout``, so a terminal that stopped reading never costs the
-    file the records a post-mortem needs most.
+    file the records a post-mortem needs most. Queued ``print()`` text comes last.
     """
     started = time.monotonic()
     try:
@@ -527,8 +528,10 @@ def _stop_log_queue_listener(timeout: float | None = None) -> None:
     finally:
         if timeout is None:
             _stop_console_queue_listener()
+            console_streams.drain_console(_CONSOLE_DRAIN_TIMEOUT)
         else:
             _stop_console_queue_listener(max(0.0, timeout - (time.monotonic() - started)))
+            console_streams.drain_console(max(0.0, timeout - (time.monotonic() - started)))
 
 
 def _stop_file_log_listener(timeout: float | None) -> None:
@@ -600,7 +603,7 @@ def _flush_file_log_queue(timeout: float) -> bool:
 
 
 async def flush_log_queue_before_exec(timeout: float = 2.0) -> None:
-    """Write the queued ``gateway.log`` tail before an in-place exec; never raises.
+    """Write the queued log tail and ``print()`` text before an in-place exec; never raises.
 
     The exec runs no ``atexit`` handler, so the records still queued would die with
     the image. :func:`drain_log_queue_before_hard_exit` would stop the listener, and an
@@ -609,11 +612,14 @@ async def flush_log_queue_before_exec(timeout: float = 2.0) -> None:
     """
     from kiro_crew.executors import subprocess_executor
 
+    def _flush() -> None:
+        end = time.monotonic() + timeout
+        _flush_file_log_queue(timeout)
+        console_streams.drain_console(max(0.0, end - time.monotonic()))
+
     try:
         await asyncio.wait_for(
-            asyncio.get_running_loop().run_in_executor(
-                subprocess_executor(), _flush_file_log_queue, timeout
-            ),
+            asyncio.get_running_loop().run_in_executor(subprocess_executor(), _flush),
             timeout=timeout + 1.0,
         )
     except Exception:

@@ -236,26 +236,27 @@ class ToolPolicy(NamedTuple):
     #: that asked for a ``json_schema`` result (``mcp_tools.catalog.result``).
     #: ``None`` for every other session, and for a policy that was not read.
     result_tool: Mapping[str, Any] | None = None
-    #: Whether the gateway gives this session the desktop agent's session tools beside
-    #: its agent's own (``mcp_tools.catalog.desktop_sessions``): a desktop agent chat
-    #: only, and only when the answer says exactly ``true``.
+    #: Whether the gateway gives this session the desktop agent's own tools beside its
+    #: agent's (``mcp_tools.GIVEN_DOMAINS``: the sessions, and on a Mac the drawing): a
+    #: desktop agent chat only, and only when the answer says exactly ``true``.
     desktop_tools: bool = False
 
     def gives_desktop_tool(self, server: str, tool: Any) -> bool:
-        """Whether *tool* on *server* is one of the desktop agent's session tools and this
+        """Whether *tool* on *server* is one of the desktop agent's own tools and this
         session has them (``desktop_tools``): ``within_policy`` then lists it.
 
-        They read the owner's other sessions, so the agent's own spec narrows them as it
+        They read the owner's other sessions and draw on the screen, so the agent's own spec narrows them as it
         narrows any tool: an exclude withholds one, and an include list that does not name it.
         """
         if not self.desktop_tools:
             return False
         # Imported only for a session that has the tools, so no other session's policy
         # read loads the module.
-        from kiro_crew.mcp_tools.catalog.desktop_sessions import TOOL_NAMES
+        from kiro_crew.mcp_tools import GIVEN_DOMAINS, given_domains
         from kiro_crew.session_directive import CORE_MCP_SERVER
 
-        if server != CORE_MCP_SERVER or tool not in TOOL_NAMES or self.excludes(server, tool):
+        names = [name for domain in given_domains() for name in GIVEN_DOMAINS[domain]]
+        if server != CORE_MCP_SERVER or tool not in names or self.excludes(server, tool):
             return False
         included = self.include_for(server)
         return included is None or tool in included

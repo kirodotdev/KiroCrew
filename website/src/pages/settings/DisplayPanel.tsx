@@ -1,3 +1,4 @@
+import OwnerOnly from '../../components/OwnerOnly'
 import { Loader2, PanelLeft, SquareTerminal, FileCode, Palette, Monitor, Sun, Moon, FolderOpen, Clock } from 'lucide-react'
 import { useState, useMemo, useEffect, useRef, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -1158,16 +1159,18 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
               clears the draft, and text typed in the meantime would vanish
               with it. Locking the field for the round-trip makes that
               interleaving unrepresentable (same pattern as SttSettings). */}
-          <SettingsInput
-            label={i18nT('pages.settings.displayPanel.terminal_shell')}
-            hint={i18nT('pages.settings.displayPanel.terminal_shell_hint')}
-            value={shellDraft ?? shownShell}
-            onChange={setShellDraft}
-            onBlur={commitShell}
-            disabled={shellMut.isPending || !mcQ.isSuccess}
-            configKey="dashboard.terminal.shell"
-            aria-label={i18nT('pages.settings.displayPanel.terminal_shell')}
-          />
+          <OwnerOnly action="config.security">
+            <SettingsInput
+              label={i18nT('pages.settings.displayPanel.terminal_shell')}
+              hint={i18nT('pages.settings.displayPanel.terminal_shell_hint')}
+              value={shellDraft ?? shownShell}
+              onChange={setShellDraft}
+              onBlur={commitShell}
+              disabled={shellMut.isPending || !mcQ.isSuccess}
+              configKey="dashboard.terminal.shell"
+              aria-label={i18nT('pages.settings.displayPanel.terminal_shell')}
+            />
+          </OwnerOnly>
           {/* No hand-off: shellDraft (terminal shell path) is uncommitted —
               a rejected path stays in the field for the user to fix, and the
               hand-off would navigate away from it. */}

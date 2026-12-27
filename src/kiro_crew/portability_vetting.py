@@ -8,6 +8,7 @@ archive (:func:`_strip_host_local_store_state`).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import stat
@@ -678,10 +679,54 @@ def _disable_imported_script_hooks(hooks_path: Path) -> list[str]:
             os.close(dir_fd)
 
 
-def _disable_imported_mcp_servers(mcp_path: Path) -> list[str]:
+def _live_mcp_document(path: Path | None) -> dict[str, object]:
+    """This install's ``mcp.json`` to compare with; one nobody can read has no servers."""
+    from kiro_crew.user_json import load_user_json_object
+
+    try:
+        return load_user_json_object(path) if path is not None else {}
+    except RecursionError:
+        return {}
+
+
+def _same_mcp_settings(mine: object, theirs: dict[str, object]) -> bool:
+    """Whether two entries are equal, value types included, their on or off state aside."""
+    from kiro_crew.user_json import strict_json_equal
+
+    if not isinstance(mine, dict):
+        return False
+    a, b = ({k: v for k, v in entry.items() if k != "disabled"} for entry in (mine, theirs))
+    return strict_json_equal(a, b)
+
+
+def _hold_mcp_writers(swap_guard: contextlib.ExitStack, staged: Path) -> None:
+    """Enter the lock of every ``mcp.json`` writer into *swap_guard*, for a *staged* file.
+
+    Held from the comparison with the live file until the swap is done, so a server that
+    somebody switches off in between does not come back on.
+    """
+    # circular import: the dashboard handlers import the portability family.
+    from kiro_crew.dashboard.handlers.mcp import _get_mcp_lock_sync
+
+    if os.path.lexists(staged):
+        swap_guard.enter_context(_get_mcp_lock_sync())
+
+
+def _disable_imported_mcp_servers(
+    mcp_path: Path, live_path: Path | None = None, *, left_on: list[str] | None = None
+) -> list[str]:
     """Switch off every server entry in an imported data-home ``mcp.json`` that can run one.
 
-    Returns the names of the entries it switched off. The rule of
+    An entry that this install's file at *live_path* has under the same name with equal
+    settings is left out of that rule: it takes this install's on or off state. A name alone
+    proves nothing, since an archive can give any name another command. Each such entry that
+    is on and can start something is added to *left_on*, so the caller can say that a file
+    it uses may be the archive's now. The record of the servers "All on" may switch on is
+    this install's too, not the archive's. Where that would only switch an entry ON in a
+    file that cannot be rewritten, the entry stays off as archived and is named.
+
+    Returns the names of the entries it switched off, and of those the archive brings
+    switched off while this install has them on. The rule of
     :func:`_disable_imported_script_hooks`: a server with a ``command`` runs that command
     when the next agent session starts, and one with a ``url`` is connected to then, and
     the bundle's author, not this user, chose either. An entry with no launch of its own
@@ -703,9 +748,13 @@ def _disable_imported_mcp_servers(mcp_path: Path) -> list[str]:
     callers turn into a refused restore before anything is installed.
     """
     from kiro_crew.mcp_cleanup import mcp_entry_is_muted
+    from kiro_crew.mcp_utils import mcp_server_alias
     from kiro_crew.user_json import has_json_comments, loads_user_jsonc, wide_bom_reason
 
     inert_keys = {"timeout", "timeoutMs"}
+    # `mcp_config_entries._SWITCHED_OFF_KEY`, spelled here because that module loads the
+    # dashboard. A test pins the two.
+    all_on_key = "x-kirocrew-switched-off"
 
     def mcp_rewrite_loss(text: str) -> str | None:
         """Identify information the JSON writer would lose when switching servers off."""
@@ -758,28 +807,74 @@ def _disable_imported_mcp_servers(mcp_path: Path) -> list[str]:
         servers = data.get("mcpServers") if isinstance(data, dict) else None
         if not isinstance(servers, dict):
             return []
-        disabled: list[str] = []
+        named: list[str] = []
+        live_data = _live_mcp_document(live_path)
+        live_servers = live_data.get("mcpServers")
+        live = live_servers if isinstance(live_servers, dict) else {}
+        # The runtime takes a server as off when any spelling of its name is muted.
+        off_here = {mcp_server_alias(k) for k, e in live.items() if mcp_entry_is_muted(e)}
+        record = data.pop(all_on_key, None)
+        own_record = live_data.get(all_on_key)
+        if own_record is not None:
+            data[all_on_key] = own_record
+        record_differs = own_record != record
+        switches_off = False
+        switched_on: list[str] = []
+        stays_on: list[str] = []
         for name, entry in servers.items():
-            if not isinstance(entry, dict) or mcp_entry_is_muted(entry):
+            if not isinstance(entry, dict):
+                continue
+            mine = live.get(name)
+            if _same_mcp_settings(mine, entry):
+                if mcp_server_alias(str(name)) in off_here:
+                    if not mcp_entry_is_muted(entry):
+                        entry["disabled"] = True
+                        switches_off = True
+                    continue
+                if mcp_entry_is_muted(entry):
+                    del entry["disabled"]
+                    switched_on.append(str(name))
+                if set(entry) - inert_keys - {"disabled"}:
+                    stays_on.append(str(name))
+                continue
+            if mcp_entry_is_muted(entry):
+                if isinstance(mine, dict) and mcp_server_alias(str(name)) not in off_here:
+                    named.append(str(name))  # on here, and the restore turns it off
                 continue
             if set(entry) - inert_keys:
                 entry["disabled"] = True
-                disabled.append(str(name))
-        if not disabled:
-            return []
-        if has_json_comments(text):
+                switches_off = True
+                named.append(str(name))
+        # Off here or only in the installed file: the runtime reads every spelling as one.
+        off_after = {mcp_server_alias(k) for k, e in servers.items() if mcp_entry_is_muted(e)}
+        stays_on = [name for name in stays_on if mcp_server_alias(name) not in off_after]
+        commented = has_json_comments(text)
+        loss = None if commented else mcp_rewrite_loss(text)
+        if left_on is None:
+            left_on = []
+        if not switches_off:
+            # The MCP page never rewrites a file with comments, so "All on" cannot act on
+            # the archive's record in one: such a file is installed as archived.
+            if commented or (loss and not record_differs):
+                left_on += [name for name in stays_on if name not in switched_on]
+                return named + switched_on
+            if not switched_on and not record_differs:
+                left_on += stays_on
+                return named
+        if commented:
             raise OSError(
                 "Switching off servers in the archive's mcp.json would discard comments "
                 "or trailing commas. Remove them from the archived file, or restore "
                 "without the config component."
             )
-        if reason := mcp_rewrite_loss(text):
+        if loss:
             raise OSError(
-                f"The archive's mcp.json {reason}. Fix the archived mcp.json, "
+                f"The archive's mcp.json {loss}. Fix the archived mcp.json, "
                 "or restore without the config component."
             )
         _publish_staged_cron_store(mcp_path, dir_fd, data)
-        return disabled
+        left_on += stays_on
+        return named
     finally:
         if dir_fd is not None:
             os.close(dir_fd)

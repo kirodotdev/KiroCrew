@@ -230,14 +230,19 @@ def within_policy(
 def _with_desktop_tools(
     server_name: str, tools: list[dict[str, Any]], policy: ToolPolicy
 ) -> list[dict[str, Any]]:
-    """*tools* and the desktop agent's session tools (``ToolPolicy.desktop_tools``).
+    """*tools* and the desktop agent's own tools (``ToolPolicy.desktop_tools``).
 
-    As this process declares them (``mcp_tools.catalog.desktop_sessions``), in their own
-    order, as the agent's own spec narrows them (``ToolPolicy.gives_desktop_tool``).
+    As this process declares them (``mcp_tools.catalog``, the ``given_domains``), in their
+    own order, as the agent's own spec narrows them (``ToolPolicy.gives_desktop_tool``).
     """
-    from kiro_crew.mcp_tools.catalog.desktop_sessions import schemas
+    import importlib
 
-    given = [t for t in schemas() if policy.gives_desktop_tool(server_name, t["name"])]
+    from kiro_crew.mcp_tools import given_domains
+
+    given = []
+    for domain in given_domains():
+        catalog = importlib.import_module(f"kiro_crew.mcp_tools.catalog.{domain}")
+        given += [t for t in catalog.schemas() if policy.gives_desktop_tool(server_name, t["name"])]
     if not given:
         return tools
     names = {t["name"] for t in given}

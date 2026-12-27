@@ -57,6 +57,8 @@ vi.mock('react-router-dom', async () => {
 // report the vector/migration state this tab branches on.
 vi.mock('../pages/overview/EmbeddingModelCard', () => ({ default: () => <div data-testid="embed-card" /> }))
 vi.mock('../pages/overview/memoryPage/MemoryList', () => ({ default: () => <div data-testid="memory-list" /> }))
+// Its own config read and notices are covered in LessonSweepNoticeToggle.test.tsx.
+vi.mock('../pages/overview/LessonSweepNoticeToggle', () => ({ default: () => null }))
 vi.mock('../pages/overview/MemoryFailuresCard', () => ({
   default: ({ onLessonSaved }: { onLessonSaved?: () => unknown }) => <button type="button" aria-label="save a failure lesson" data-testid="failures-card" onClick={() => void onLessonSaved?.()} />,
 }))

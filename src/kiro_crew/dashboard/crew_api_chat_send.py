@@ -65,6 +65,7 @@ from typing import Any, Final, cast
 
 from aiohttp import web
 
+from kiro_crew import history_archive_tail
 from kiro_crew.dashboard import crew_api_chat_stream, crew_api_idempotency
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_chat_names import MESSAGES_PATH
@@ -209,12 +210,14 @@ def _settled_without_a_turn(slot: Any, message_id: str) -> bool:
 
 
 def _in_file(state: Any, history_key: str, message_id: str) -> bool:
-    """Whether the chat's file holds the message, as a row or as a waiting entry. Reads the
-    disk, so never on the event loop."""
+    """Whether the saved chat holds the message, as a row, archived ones included, or as a
+    waiting entry. Reads the disk, so never on the event loop."""
     log = state.conversation_log
     waiting = log.get_metadata(history_key).get("queued_prompts") or ()
-    return any(_names(entry, message_id) for entry in waiting) or log.read_newest_first(
-        history_key, lambda rows: any(_names(row, message_id) for row in rows), chained=True
+    return any(
+        _names(entry, message_id) for entry in waiting
+    ) or history_archive_tail.read_newest_first(
+        log, history_key, lambda rows: any(_names(row, message_id) for row in rows), chained=True
     )
 
 

@@ -168,6 +168,15 @@ QUARANTINE_TTL_SECONDS = 14 * 24 * 3600.0
 #: is what the expiry reads, and stripping it gives back the original name.
 _QUARANTINE_STAMP = "%Y%m%dT%H%M%SZ"
 _QUARANTINED_NAME = re.compile(r"(\d{8}T\d{6}Z)-(.+)")
+#: The longest a young quarantined tree whose top folder is unchanged goes
+#: without a full strip walk (:func:`_strip_unless_unchanged`).
+_STRIP_RECHECK_SECONDS = 24 * 3600.0
+#: A top folder changed this recently is not marked: a second change in the
+#: same timestamp tick would leave its times as they were.
+_STRIP_MARK_SETTLE_SECONDS = 2.0
+#: Each young quarantined tree whose last strip was complete: its top folder's
+#: (device, inode, mtime_ns, ctime_ns) read before that walk, and the walk's sweep time.
+_STRIPPED_TREES: dict[str, tuple[tuple[int, int, int, int], float]] = {}
 #: A name :func:`allocate_scratch` gives (eight hex characters) or gave in older
 #: releases (``<label>-<8 hex>``). Only such an ownerless tree is the sweep's to move.
 #: In the older form the token must hold a letter, so a dated folder
@@ -1439,7 +1448,7 @@ def _is_regular_file(path: Path) -> bool:
         return False
 
 
-def _strip_regenerable(tree: Path) -> None:
+def _strip_regenerable(tree: Path) -> bool:
     """Delete the regenerable subtrees of the quarantined *tree*, in place.
 
     The quarantine keeps a tree for the repositories in it; package installs,
@@ -1454,8 +1463,11 @@ def _strip_regenerable(tree: Path) -> None:
     link or junction is neither removed nor followed, whatever its name: it
     holds no bytes of its own. Each entry fails open: one that cannot be read or removed is
     logged and skipped, and the next sweep tries again.
+
+    Returns True when every folder was listed, every entry was read, and nothing was removed.
     """
     stripped = 0
+    unread = False
     failed: list[str] = []
     stack = [tree]
     while stack:
@@ -1466,6 +1478,7 @@ def _strip_regenerable(tree: Path) -> None:
             names = [entry.name for entry in os.scandir(current)]
         except (OSError, ValueError):  # ValueError: a Windows path over 32,767 characters
             logger.debug("agent-scratch: could not list %s", current, exc_info=True)
+            unread = True
             continue
         top_level = current == tree
         for name in names:
@@ -1475,6 +1488,7 @@ def _strip_regenerable(tree: Path) -> None:
             try:
                 info = os.lstat(path)
             except (OSError, ValueError):
+                unread = True
                 continue
             # A link (a junction too) holds no bytes of its own: kept, never followed.
             if not stat.S_ISDIR(info.st_mode) or platform_compat.lstat_is_name_surrogate(info):
@@ -1493,9 +1507,42 @@ def _strip_regenerable(tree: Path) -> None:
         logger.warning(
             "agent-scratch: could not remove %d entries under %s; will retry", len(failed), tree
         )
-    if not stripped:
+    if stripped:
+        logger.info("agent-scratch: removed %d rebuildable dir(s) from %s", stripped, tree)
+    return not (unread or failed or stripped)
+
+
+def _strip_unless_unchanged(tree: Path, now: float) -> None:
+    """Strip the quarantined *tree* unless its top folder is unchanged since a complete strip.
+
+    The invariant: a young quarantined tree is walked in full at least once per
+    :data:`_STRIP_RECHECK_SECONDS` of sweep time, and on the first sweep after
+    its top folder changes (an entry added, removed or renamed there, or its
+    times set), after a strip that removed something or could not read or remove
+    an entry, and after the gateway starts. A change below the top folder moves
+    none of the times the mark holds, so it is stripped on the next full walk, within that
+    period plus one sweep. Nothing works in the quarantine, so changes there
+    are rare and a full walk of an unchanged tree removes nothing.
+
+    The mark is read before the walk, so a change during it is seen next
+    sweep. A top folder changed within :data:`_STRIP_MARK_SETTLE_SECONDS` is
+    not marked, since a second change in the same timestamp tick would leave
+    its times as they were.
+    """
+    key = str(tree)
+    try:
+        info = os.lstat(tree)
+    except OSError:
+        _STRIPPED_TREES.pop(key, None)
         return
-    logger.info("agent-scratch: removed %d rebuildable dir(s) from %s", stripped, tree)
+    mark = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
+    held = _STRIPPED_TREES.pop(key, None)
+    if held is not None and held[0] == mark and 0 <= now - held[1] < _STRIP_RECHECK_SECONDS:
+        _STRIPPED_TREES[key] = held
+        return
+    settled = time.time() - max(info.st_mtime, info.st_ctime) >= _STRIP_MARK_SETTLE_SECONDS
+    if _strip_regenerable(tree) and settled:
+        _STRIPPED_TREES[key] = (mark, now)
 
 
 def _quarantine(child: Path, now: float, why: str) -> Path | None:
@@ -1582,8 +1629,9 @@ def _expire_quarantine(now: float, cap: int) -> int:
     stays, as before, and is not tried again in this process (:data:`_UNSAVEABLE`). A
     tree that stays is stripped of its regenerable subtrees
     (:func:`_strip_regenerable`): a tree the sweep has just moved here, and on
-    every later sweep one whose strip was cut short or that was quarantined
-    before the strip existed. This runs outside :data:`_SWEEP_LOCK`, since
+    a later sweep one whose strip was cut short, that was quarantined before
+    the strip existed, or that changed (:func:`_strip_unless_unchanged` says
+    when an unchanged tree is walked again). This runs outside :data:`_SWEEP_LOCK`, since
     deleting a large install takes a while and no spawn joins a tree here.
 
     Only a plain directory whose name this module wrote is judged, and one
@@ -1607,6 +1655,7 @@ def _expire_quarantine(now: float, cap: int) -> int:
         return 0
     expired = 0
     _UNSAVEABLE.intersection_update(entry.name for entry in entries)  # gone: forgotten
+    young: set[str] = set()
     for entry in entries:
         path = holding / entry.name  # name-composed: cannot escape the quarantine
         moved_at = _quarantined_at(entry.name)
@@ -1616,7 +1665,8 @@ def _expire_quarantine(now: float, cap: int) -> int:
             if _convert_quarantined(path, entry.name, now, cap):
                 expired += 1
                 continue
-            _strip_regenerable(path)
+            young.add(str(path))
+            _strip_unless_unchanged(path, now)
             continue
         if now - _tree_newest_mtime(path, fallback=now) < _UNOWNED_GRACE_SECONDS:
             continue
@@ -1630,6 +1680,8 @@ def _expire_quarantine(now: float, cap: int) -> int:
             continue
         logger.warning("agent-scratch: deleted %s, whose quarantine expired", path)
         expired += 1
+    for key in _STRIPPED_TREES.keys() - young:
+        _STRIPPED_TREES.pop(key, None)
     try:
         os.rmdir(holding)  # only when empty: nothing is left that needs it
     except OSError:

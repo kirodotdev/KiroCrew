@@ -238,8 +238,8 @@ such a card waits answers it with **Allow once**, unless the rule asks even in Y
 Turning Trust on leaves it for your click.
 
 A chat started by an app, a cron job or a messaging channel gets no card. Neither
-does a turn that an app, a card on a Bot's Dashboard tab, a messaging channel or a
-Shared Crew teammate started, or a call whose exact command text the harness does not
+does a turn that an app, a [webhook connection](inbound-webhooks.md) an app made, a
+card on a Bot's Dashboard tab, a messaging channel or a Shared Crew teammate started, or a call whose exact command text the harness does not
 hand to Kiro Crew. A cron run's refusal still tells you: you get a notice naming the job,
 the rule and the command, and for a rule with a card you can allow it for that
 job on the Schedule page

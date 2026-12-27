@@ -55,6 +55,9 @@ FOLLOWUP_SLOT = "followup-guidance"
 RUNTIME_SLOT = "runtime"
 #: The slot of the ``[PROJECT]`` line, which names the turn's project.
 PROJECT_SLOT = "project"
+#: The slot of a caller's standing guidance at the head of its request prefix
+#: (a Bot conversation's reply-first paragraph).
+PREFIX_GUIDANCE_SLOT = "prefix-guidance"
 #: The slot of what the ``[APPROVAL MODE]`` note says beside its first line, which
 #: goes out on every turn the mode is on.
 APPROVAL_SLOT = "approval-mode-rules"
@@ -62,7 +65,15 @@ APPROVAL_SLOT = "approval-mode-rules"
 THREAD_SLOT = "slack-thread-ids"
 #: Every send-once slot ``build_message`` binds beside a member's essentials.
 SEND_ONCE_SLOTS = frozenset(
-    {RULES_SLOT, FOLLOWUP_SLOT, RUNTIME_SLOT, PROJECT_SLOT, APPROVAL_SLOT, THREAD_SLOT}
+    {
+        RULES_SLOT,
+        FOLLOWUP_SLOT,
+        RUNTIME_SLOT,
+        PROJECT_SLOT,
+        PREFIX_GUIDANCE_SLOT,
+        APPROVAL_SLOT,
+        THREAD_SLOT,
+    }
 )
 
 #: Kept beside the receipts, never acknowledged: the files the conversation's last full
@@ -138,7 +149,8 @@ class EssentialDelivery:
 
     Each candidate sits in its own slot (:data:`ESSENTIALS_SLOT`,
     :data:`RULES_SLOT`, :data:`FOLLOWUP_SLOT`, :data:`RUNTIME_SLOT`,
-    :data:`PROJECT_SLOT`, :data:`APPROVAL_SLOT`, :data:`THREAD_SLOT`), with its own
+    :data:`PROJECT_SLOT`, :data:`PREFIX_GUIDANCE_SLOT`, :data:`APPROVAL_SLOT`,
+    :data:`THREAD_SLOT`), with its own
     acknowledgment, so a member turn can carry its essentials, the reply-format rules and
     the context lines and the conversation is sent each once. A forced bind drops only
     its own slot's acknowledgment, and :meth:`forget` only the slots it names; anything

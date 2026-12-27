@@ -1191,6 +1191,29 @@ def test_every_owner_only_read_is_refused_through_the_seam(
     assert {(r["outcome"], r["error"]) for r in rows} == {("denied", pods.CREDENTIAL_ROUTE)}
 
 
+def test_the_webhook_list_is_refused_as_a_channel_config_is_and_no_other_webhook_route(
+    granted, rows, events, checkout, minted
+) -> None:
+    """``GET /api/webhooks`` carries each webhook token's preview, so the seam refuses it
+    with the refusal a channel config gets: the same code, text and audit row, nothing
+    minted or sent. The routes under it are not that read and go on as before."""
+    refusals = {}
+    for path in ("/slack/config", "/webhooks"):
+        for read in pods.READ_METHODS:
+            with pytest.raises(pods.AppPodRefused) as caught:
+                _run(_api(checkout, read, path))
+            row = {k: str(v).replace(path, "<path>") for k, v in rows.pop().items()}
+            refusals[path, read] = (caught.value.code, str(caught.value), caught.value.args, row)
+    assert events == [] and rows == []
+    for read in pods.READ_METHODS:
+        assert refusals["/webhooks", read] == refusals["/slack/config", read]
+        assert refusals["/webhooks", read][0] == pods.CREDENTIAL_ROUTE
+    for path in ("/webhooks/tokens", "/webhooks/contexts/x", "/webhooks/x", "/webhooksx"):
+        del events[:]
+        assert _run(_api(checkout, "GET", path)).status == 200
+        assert events == ["lock", "pin", f"pod_api GET /api{path} write=False data=", "unlock"]
+
+
 def test_a_host_that_cannot_redact_hands_back_no_answer(
     granted, rows, events, checkout, monkeypatch
 ) -> None:

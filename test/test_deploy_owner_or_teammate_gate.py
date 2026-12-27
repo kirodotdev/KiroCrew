@@ -5,8 +5,9 @@ publish a site, take one down, rewrite the deploy config and profiles, back-fill
 registry, confirm or dismiss a pending deploy. The routes are walked from the
 registered table, so a write route added later is checked too: the owner and an
 admitted Shared Crew teammate pass, while any other dashboard session (an empty app
-claim, a subject that is neither) is refused 403 ``owner_only``. The GET routes are
-not changed here.
+claim, a subject that is neither) is refused 403 ``owner_only``. A deploy profile names
+the AWS credentials agents use, so its writes, the default profile's included, are the owner's alone
+(``saved_credentials.write``). The GET routes are not changed here.
 """
 
 from __future__ import annotations
@@ -182,6 +183,10 @@ def _routes() -> list[tuple[str, str, Any, dict]]:
 
 ROUTES = _routes()
 WRITES = [r for r in ROUTES if r[0] != "GET"]
+PROFILE_WRITES = [
+    r for r in WRITES if r[1].startswith("/api/deploy/profiles") or r[1] == "/api/deploy/config"
+]
+SHARED_WRITES = [r for r in WRITES if r not in PROFILE_WRITES]
 
 
 def test_the_walk_finds_every_write() -> None:
@@ -217,11 +222,21 @@ async def test_the_owner_passes(method: str, path: str, handler, match_info: dic
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("who", TEAMMATES)
-@pytest.mark.parametrize(("method", "path", "handler", "match_info"), WRITES)
+@pytest.mark.parametrize(("method", "path", "handler", "match_info"), SHARED_WRITES)
 async def test_a_teammate_passes(
     who: str, method: str, path: str, handler, match_info: dict
 ) -> None:
     assert await _admitted(handler, _request(who, method, path, match_info))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("who", TEAMMATES)
+@pytest.mark.parametrize(("method", "path", "handler", "match_info"), PROFILE_WRITES)
+async def test_a_teammate_changes_no_deploy_profile(
+    who: str, method: str, path: str, handler, match_info: dict
+) -> None:
+    request = _request(who, method, path, match_info)
+    assert _is_owner_refusal(await _answer(handler, request))
 
 
 @pytest.mark.asyncio

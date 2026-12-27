@@ -43,7 +43,7 @@ from kiro_crew.acp import (
 )
 from kiro_crew.acp._dispatch import attach_kas_custom_agents, parse_session_modes
 from kiro_crew.acp.kas_agents import hoist_servers_for_session
-from kiro_crew.acp.kas_background_jobs import auto_background_on, jobs_settings, kas_jobs_on
+from kiro_crew.acp.kas_background_jobs import jobs_settings, kas_jobs_on, moves_long_calls
 from kiro_crew.acp.kas_client_secret import client_credentials_names
 from kiro_crew.acp.kas_host_auth import sign_in_refused
 from kiro_crew.acp.kas_settings_mcp import without_excluded_stubs
@@ -658,9 +658,7 @@ async def load_session(
             # Background jobs, stated on or off on every KAS load: KAS keeps a value
             # it saved when a load states none (see create_session). The queue below
             # follows what the request stated.
-            auto = (
-                await asyncio.to_thread(auto_background_on, session_key or "") if kas_jobs else True
-            )
+            auto = moves_long_calls(session_key or "") if kas_jobs else True
             load_params = with_client_meta_settings(
                 load_params, jobs_settings(kas_jobs, auto_move=auto)
             )
@@ -1341,6 +1339,9 @@ async def _wait_managed_mcp(
                         host_auth.signed_out_message(self.acp_backend, route=self.kas_spawn_route),
                         backend=self.acp_backend,
                     ) from exc
+                # The host reads them once per process. One that serves another
+                # session outlives this failed start, and the next would meet it again.
+                exc.new_start_reads_again = not (set(self._session_queues) - {handle.session_id})
                 raise
             except AcpRuntimeError as exc:
                 # Not a fault of Crew's servers when the engine refused to start

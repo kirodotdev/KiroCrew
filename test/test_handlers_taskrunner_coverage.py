@@ -113,6 +113,36 @@ class TestStatus:
         assert data["available"] is True
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("on", [True, False])
+    async def test_a_run_the_bell_leads_to_is_listed_whatever_started_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, on: bool
+    ) -> None:
+        """A scheduled job's paused run: its note opens this page to answer the step."""
+        monkeypatch.setattr("kiro_crew.notifications.inbox.enabled", lambda: on)
+        runner = _runner(tmp_path)
+        runner.status.return_value = {
+            "runs": [{"source": "cron", "task_id": name} for name in ("asks", "reports", "quiet")]
+        }
+        state = _state(runner)
+        state._notification_coordinator = SimpleNamespace(led_runs=set())
+        state._notification_log = [
+            {"kind": "taskrunner", "task_id": "asks", "run_paused": True},
+            {"kind": "taskrunner", "task_id": "reports"},
+        ]
+        data = _body(await api_taskrunner_status(_request(state, "GET")))
+        listed = ["asks"] if on else []
+        assert [run["task_id"] for run in data["runs"]] == listed
+        # Its note is cleared while the step is open: the page keeps the run, and the
+        # answer being typed in it.
+        state._notification_log.clear()
+        data = _body(await api_taskrunner_status(_request(state, "GET")))
+        assert [run["task_id"] for run in data["runs"]] == listed
+        # The runner drops the run: its id is not kept for a run that is gone.
+        runner.status.return_value = {"runs": [{"source": "cron", "task_id": "quiet"}]}
+        assert _body(await api_taskrunner_status(_request(state, "GET")))["runs"] == []
+        assert state._notification_coordinator.led_runs == set()
+
+    @pytest.mark.asyncio
     async def test_run_and_step_text_is_redacted(self, tmp_path: Path) -> None:
         runner = _runner(tmp_path)
         runner.status.return_value = {

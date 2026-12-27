@@ -99,7 +99,12 @@ from kiro_crew.crew_log.store_segment_writes import (
     _truncate,
 )
 from kiro_crew.crew_log.store_tail_repair import _close_interrupted_tail
-from kiro_crew.crew_log.store_units import _held_for, _note_local_unit_change, _unread_listed
+from kiro_crew.crew_log.store_units import (
+    _held_for,
+    _listed_unit_lost,
+    _note_local_unit_change,
+    _unread_listed,
+)
 from kiro_crew.jsonl_util import bounded_raw_records
 
 if TYPE_CHECKING:
@@ -370,27 +375,40 @@ class CrewLog:
     def _settle_tail(cls, kind: str, unit_id: str) -> tuple[list[Path], _Tail]:
         """Choose the newest nonempty segment and settle its tail under the append lock."""
         lock = _lock_path(kind, unit_id)
+        _listed_unit_lost(kind, unit_id)  # what a held listing's read first met
         # Opening a missing unit must not create its directory or lock file.
         if lock.parent.is_dir():
-            with _open_lock(lock):
-                segments = _readable_segments(kind, unit_id)
-                if segments:
-                    path = segments[-1]
-                    tail = _scan_tail(path)
-                    if tail.torn_offset is not None:
-                        dropped = path.stat().st_size - tail.torn_offset
-                        _truncate(path, tail.torn_offset)
-                        logger.warning(
-                            "dropped %d torn trailing byte(s) from %s crew log %r",
-                            dropped,
-                            kind,
-                            unit_id,
-                        )
-                    return segments, tail
+            try:
+                with _open_lock(lock):
+                    segments = _readable_segments(kind, unit_id)
+                    if segments:
+                        path = segments[-1]
+                        tail = _scan_tail(path)
+                        if tail.torn_offset is not None:
+                            dropped = path.stat().st_size - tail.torn_offset
+                            _truncate(path, tail.torn_offset)
+                            logger.warning(
+                                "dropped %d torn trailing byte(s) from %s crew log %r",
+                                dropped,
+                                kind,
+                                unit_id,
+                            )
+                        return segments, tail
+            except FileNotFoundError as exc:
+                if not _listed_unit_lost(kind, unit_id):  # held: retention took part of it
+                    raise
+                raise _unread_listed(unit_id, "segment", exc) from None
+        if _listed_unit_lost(kind, unit_id):
+            raise _unread_listed(unit_id, "segment")
         raise CrewLogError(f"no {kind} crew log for {unit_id!r}", code=CODE_NO_LEDGER, field="id")
 
-    def repair_interrupted_turn(self, *, child_gone: "Callable[[str], bool] | None" = None) -> int:
-        """Close an open turn on this crew log. Returns how many closers landed.
+    def repair_interrupted_turn(
+        self, *, child_gone: "Callable[[str], bool] | None" = None
+    ) -> int | None:
+        """Close an open turn on this crew log.
+
+        Returns how many closers landed, or ``None`` when the repair refused to act
+        on a record it could not trust.
 
         The method form of ``open(repair=True)``, for a caller that already holds
         a handle. Two callers reach it: a RESUME, and a SUPERSEDE closing the tail
@@ -1191,14 +1209,19 @@ class CrewLog:
         lock = _lock_path(self._kind, self._id)
         if not lock.parent.is_dir():
             return [], None
-        with _open_lock(lock):
-            paths = _readable_segments(self._kind, self._id)
-            while paths:
-                try:
-                    return paths, paths[-1].stat().st_size
-                except FileNotFoundError:
-                    # Whole-unit removal holds the lease, not the append lock.
-                    paths.pop()
+        try:
+            with _open_lock(lock):
+                paths = _readable_segments(self._kind, self._id)
+                while paths:
+                    try:
+                        return paths, paths[-1].stat().st_size
+                    except FileNotFoundError:
+                        # Whole-unit removal holds the lease, not the append lock.
+                        paths.pop()
+                return [], None
+        except FileNotFoundError:
+            if not _listed_unit_lost(self._kind, self._id):
+                raise
             return [], None
 
     def _iter_segments(self) -> Iterator[Entry]:
@@ -1315,10 +1338,8 @@ class CrewLog:
         """
         expected = 0
         paths, newest_end = self._durable_segments()
-        # Under a held listing that names this unit a segment gone since the listing is
-        # the store changing under the decision: it raises rather than folding as empty.
         held = _held_for(self._kind, self._id) is not None
-        if held and not paths:
+        if held and (not paths or _listed_unit_lost(self._kind, self._id)):
             raise _unread_listed(self._id, "segments")
         from_index, from_offset = self._resume_at(paths, resume, newest_end, cuts)
         # A resume point trades away the boundary into its segment.
@@ -1347,11 +1368,14 @@ class CrewLog:
         for index, path in enumerate(paths):
             if index < from_index:
                 continue
-            if held and not path.exists():
-                raise _unread_listed(self._id, "segment")
-            _check_segment_provenance(
-                path, kind=self._kind, unit_id=self._id, version=self._header.version
-            )
+            try:
+                _check_segment_provenance(
+                    path, kind=self._kind, unit_id=self._id, version=self._header.version
+                )
+            except (CrewLogError, FileNotFoundError):
+                if held and _listed_unit_lost(self._kind, self._id):
+                    raise _unread_listed(self._id, "segment") from None
+                raise
 
             at_boundary = bool(index) and expected > 0 and contains is None
             end = newest_end if index == len(paths) - 1 else None

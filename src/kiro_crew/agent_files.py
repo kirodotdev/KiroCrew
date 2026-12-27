@@ -177,6 +177,15 @@ OWNED_KIRO_AGENT_FILES = (
 #: ones it derives from the default spec.
 OWNED_KIRO_AGENT_NAMES = frozenset(f[: -len(".json")] for f in OWNED_KIRO_AGENT_FILES)
 
+#: Kiro Crew's own agents whose spec mounts no tool: the background helper, which also
+#: writes a workflow's script, the one a channel guest talks to and the Knowledge
+#: Library's extractor. They only write text, so a prompt built for one leaves out the
+#: parts that teach a tool.
+TOOL_LESS_AGENT_NAMES = frozenset(
+    f[: -len(".json")]
+    for f in (LITE_AGENT_FILENAME, GUEST_AGENT_FILENAME, KNOWLEDGE_AGENT_FILENAME)
+)
+
 
 def is_owned_agent_name(name: object) -> bool:
     """Whether *name* is one of Kiro Crew's own agents (case-folded)."""

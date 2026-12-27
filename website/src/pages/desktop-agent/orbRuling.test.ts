@@ -41,6 +41,8 @@ const CASES: [string, Partial<OrbState>, OrbRing, OrbSlot, TrayFace][] = [
   ['done, seen', { ending: 'done' }, 'done', 'done', 'rest'],
   ['not done, unread', { ending: 'not-done', unread: 'not-done' }, 'notdone', 'notdone', 'notdone'],
   ['not done, seen', { ending: 'not-done' }, 'notdone', 'notdone', 'rest'],
+  // The menu bar has no art for it here: its face stays on screen.
+  ['needs you', { ending: 'needs-you', unread: 'needs-you' }, 'attention', 'needs-you', 'rest'],
   ['stopped', { ending: 'stopped' }, 'stopped', 'stopped', 'rest'],
   ['done, gone unread', { unread: 'done' }, 'none', 'none', 'done'],
   ['not done, gone unread', { unread: 'not-done' }, 'none', 'none', 'notdone'],

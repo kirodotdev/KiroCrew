@@ -511,13 +511,10 @@ supported forms below take `kirocrew` from one source only:
 ```bash
 # 1. Track a channel with uv. The channel index is a PEP 503 simple index, and
 #    uv's default index strategy (first-index) takes `kirocrew` only from the
-#    first index that lists it; PyPI serves only the dependencies. The CDN
-#    answers 403 for a package it does not host, so the index needs
-#    ignore-error-codes for uv to move on to PyPI for those.
+#    first index that lists it; PyPI serves only the dependencies.
 cat > kirocrew-uv.toml <<'EOF'
 [[index]]
 url = "https://updates.crew.kiro.dev/feed/stable/simple/"
-ignore-error-codes = [403]
 EOF
 uv tool install --config-file kirocrew-uv.toml kirocrew
 #    uv stores the index in the tool's receipt, so `uv tool upgrade kirocrew`
@@ -681,6 +678,11 @@ supports Linux write leases. If your XDG data directory is on NFS, FUSE, or
 another filesystem that rejects leases, Kiro Crew leaves managed files
 untouched and defers repair. Keep the AppImage at its prior path or use a desktop
 package on that host.
+
+If the AppImage stops with "No suitable fusermount binary found on the $PATH"
+although `fuse3` is installed, its `fusermount3` is not on the `PATH`. Start the
+AppImage once with `FUSERMOUNT_PROG=<full path of fusermount3>` set. The launcher
+it writes keeps that setting, so menu launches and `kirocrew://` links work too.
 
 A launcher or icon that existed before this feature, or whose contents or
 metadata you changed, remains user-owned and is not replaced. Deleting a managed

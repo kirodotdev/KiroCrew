@@ -55,11 +55,19 @@ from typing import TYPE_CHECKING, Any, Callable, Collection, Iterable
 
 from kiro_crew import platform_compat
 from kiro_crew.acp import launch as launch_mod
-from kiro_crew.acp import seed_provenance
+from kiro_crew.acp import seed_provenance  # noqa: F401  (facade surface)
+from kiro_crew.acp.claude_seed_resave import (  # noqa: F401  (facade surface)
+    _CLAUDE_CODE_SAVED_KEYS,
+    _CLAUDE_CODE_SAVED_PERMISSION_KEYS,
+    _CLAUDE_SEED_KEY_ORDER,
+    _CLAUDE_SEED_PERMISSIONS_KEY_ORDER,
+    _claude_seed_text,
+    _crew_seed_before_claude_code_resave,
+    _holds_crew_seed_claude_code_resaved,
+)
 from kiro_crew.acp.claude_settings_sources import (
     CLAUDE_SETTINGS_MAX_BYTES,
     project_file_keeps_its_mode,
-    read_claude_settings_bytes,
 )
 from kiro_crew.acp.claude_spec_prompt import (
     claude_spec_prompt,
@@ -72,10 +80,16 @@ from kiro_crew.acp.client_claude_file_asks import (  # noqa: F401  (facade surfa
     _carry_own_file_asks,
     _claude_root_pattern,
     _fit_inline_own_file_asks,
+    _log_write_asks_over_argv_budget,
     _note_own_asks_past_budget,
     _own_ask_sets,
     _own_claude_file_asks,
     _OwnAsks,
+    _refuse_settings_past_arg_limit,
+)
+from kiro_crew.acp.client_claude_project_restrictions import (  # noqa: F401  (facade surface)
+    _CLAUDE_PROJECT_UNCARRIED_GUARD_KEYS,
+    _project_settings_restrictions,
 )
 from kiro_crew.acp.client_claude_session_name import takes_crew_name
 from kiro_crew.acp.client_permissions import _scrub_observed
@@ -93,16 +107,12 @@ from kiro_crew.acp.spec_tools_allowlists import (
 )
 from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable
 from kiro_crew.acp.types import CC_PERMISSION_MODE_AUTO
-from kiro_crew.agent_sdk.claude_project_settings_gate import (
-    CARRIED_PERMISSION_KINDS,
-    permission_restrictions,
-)
+from kiro_crew.agent_sdk.claude_project_settings_gate import CARRIED_PERMISSION_KINDS
 from kiro_crew.agent_sdk.held_project_refusal import (
     ClaudeHeldProjectServersUnroutable,
     ClaudeHeldProjectSettingsUnroutable,
 )
 from kiro_crew.security import credential_rule_targets
-from kiro_crew.user_json import loads_user_json
 
 if TYPE_CHECKING:
     from kiro_crew.acp.client import ClaudeAcpClient
@@ -273,8 +283,8 @@ _CLAUDE_SIDE_READ_ONLY_ASK_RULES: tuple[str, ...] = (
 #: a memory file. Read by the CLI from its process env, where it wins over the
 #: ``autoMemoryEnabled`` setting (Claude Code 2.1.318). Sent in
 #: ``_meta.claudeCode.options.env`` and in the flag tier's ``settings.env`` for an
-#: incognito or temporary session, and for a sub-agent spawned with
-#: ``include_memory=false``.
+#: incognito or temporary session, for a sub-agent spawned with
+#: ``include_memory=false``, and for a chat that others read.
 _CLAUDE_DISABLE_AUTO_MEMORY_ENV = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
 
 #: The built-ins a sub-agent run's session leaves out (``disallowedTools``), by the kind
@@ -515,11 +525,17 @@ def _credential_asks_over_argv_budget(
     refuses to start only when it still needs an ask and the asks it needs would fit
     the budget alone: then something else in the settings, such as a project's own
     rules, is what pushes them out. Otherwise (no ask needed, or Windows' 12,000 bytes,
-    below the set itself) it starts without them, with the warning, as before.
+    below the set itself) it starts without them, with the warning, as before, unless
+    *surviving* holds every one, as an ask or a deny rule: then the folder's rules keep
+    each, and the only warning logged is for a write-protected ask that was cut.
     """
 
     def over() -> None:
         credential = set(getattr(client, "_claude_credential_asks", ()))
+        if credential <= set(surviving):
+            if set(getattr(client, "_claude_write_asks", ())) - set(surviving):
+                _log_write_asks_over_argv_budget()
+            return
         needed = credential - set(_cut_ask_sets(client, surviving)[2])
         alone = {"permissions": {"ask": sorted(needed)}}
         if not needed or not _fits_credential_ask_argv_budget(alone):
@@ -539,10 +555,12 @@ def _credential_asks_over_argv_budget(
                 "upgrade claude-agent-acp to 0.114.0 or later, which takes the settings "
                 "over stdin, or shorten the project's .claude settings files"
             )
-        raise AcpError(
+        raise AcpToolGateUnroutable(
             "this claude session's settings are too long for the command line with "
             "Crew's credential-path ask rules, which make its file tools ask before they "
-            f"touch a credential; the session was not started. To start it, {fix}"
+            f"touch a credential; the session was not started. To start it, {fix}",
+            transient=False,
+            user_worded=True,
         )
 
     return over
@@ -604,125 +622,12 @@ def _claude_adapter_honours_setting_sources(agent_version: str) -> bool:
     return _adapter_version_at_least(agent_version, CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION)
 
 
-#: Project settings keys that RESTRICT a session but cannot be carried inline:
-#: a ``PreToolUse`` hook can also return ``allow``, and ``sandbox`` carries
-#: ``autoAllowBashIfSandboxed``, so either would reopen a pre-approval channel.
-#: A project file that sets one keeps its tiers loaded and the array withheld.
-_CLAUDE_PROJECT_UNCARRIED_GUARD_KEYS: tuple[str, ...] = ("hooks", "sandbox")
-
 #: The ``permissions`` lists that ride inline when a tier is left out: the one list
 #: the gate keeps (``claude_project_settings_gate.CARRIED_PERMISSION_KINDS``).
 _CLAUDE_CARRIED_PERMISSION_KEYS: tuple[str, ...] = CARRIED_PERMISSION_KINDS
 
 #: The shared settings-read ceiling, kept under this name for its importers.
 _CLAUDE_PROJECT_SETTINGS_MAX_BYTES = CLAUDE_SETTINGS_MAX_BYTES
-
-
-def _project_settings_restrictions(path: Path) -> list[tuple[str, str]] | None:
-    """The ``(kind, rule)`` pairs a project settings file restricts with.
-
-    ``kind`` is a key of :data:`_CLAUDE_CARRIED_PERMISSION_KEYS`: a
-    ``permissions.deny`` rule refuses a call, a ``permissions.ask`` rule forces
-    a prompt even where an allow would pre-approve it.
-
-    Read only so the exclusion can carry them inline; nothing else in the file is
-    used, and the file is never written. ``[]`` for an absent file, one with no
-    such rules, or one whose content claude itself could not take rules from
-    (not JSON, not an object, a ``permissions``, ``deny`` or ``ask`` of the
-    wrong type): carrying nothing from it drops nothing the CLI would have enforced.
-    ``None`` -- the caller then withholds the array -- when the bytes cannot be
-    examined at all (a link, a non-regular or oversized file, a read error, or
-    JSON nested too deeply for this parser), or when the file sets a key in
-    :data:`_CLAUDE_PROJECT_UNCARRIED_GUARD_KEYS`, whose restriction leaving the
-    tier out would drop.
-
-    Read through :func:`~kiro_crew.acp.claude_settings_sources.read_claude_settings_bytes`:
-    the path is attacker-influenced, so links are refused and the read is bounded
-    and non-blocking. A file that changes after this read can only
-    have GAINED a rule Crew did not carry; it can never add an allow, because the
-    tier still does not load.
-    """
-    try:
-        raw = read_claude_settings_bytes(path, follow_links=False)
-    except FileNotFoundError:
-        return []
-    if raw is None:
-        return None
-    try:
-        # A hand-edited settings file may carry a leading UTF-8 byte-order mark,
-        # and its rules must still be carried.
-        data = loads_user_json(raw.decode("utf-8"))
-    except ValueError:
-        return []
-    except RecursionError:
-        # Valid JSON nested past Python's parser depth: claude's own parser may
-        # still take deny rules from it, so it cannot be read as having none.
-        return None
-    if isinstance(data, dict) and any(
-        data.get(key) for key in _CLAUDE_PROJECT_UNCARRIED_GUARD_KEYS
-    ):
-        return None
-    return permission_restrictions(data.get("permissions") if isinstance(data, dict) else None)
-
-
-#: The keys of a seed in the order :func:`_render_claude_settings_payload` writes them.
-_CLAUDE_SEED_KEY_ORDER = ("permissions", "availableModels", "model")
-_CLAUDE_SEED_PERMISSIONS_KEY_ORDER = ("defaultMode", "deny", "ask")
-#: What Claude Code adds to ``settings.local.json`` when it saves a choice there: a
-#: project MCP server choice, or a tool allowed for good. Crew carries none of them.
-_CLAUDE_CODE_SAVED_KEYS = frozenset(
-    {"disabledMcpjsonServers", "enabledMcpjsonServers", "enableAllProjectMcpServers"}
-)
-_CLAUDE_CODE_SAVED_PERMISSION_KEYS = frozenset({"allow"})
-
-
-def _claude_seed_text(data: dict[str, Any]) -> str:
-    """The bytes Crew writes for a seed holding *data*."""
-    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
-
-
-def _crew_seed_before_claude_code_resave(data: object) -> str | None:
-    """The seed text Crew wrote, rebuilt from *data*, a seed Claude Code saved again.
-
-    Claude Code adds the choices it saves and writes the keys back in its own order.
-    Dropping those choices and putting Crew's order back gives Crew's text again.
-    ``None`` when *data* holds any other key.
-    """
-    if not isinstance(data, dict):
-        return None
-    kept = {key: value for key, value in data.items() if key not in _CLAUDE_CODE_SAVED_KEYS}
-    perms = kept.get("permissions")
-    if not isinstance(perms, dict):
-        return None
-    perms = {k: v for k, v in perms.items() if k not in _CLAUDE_CODE_SAVED_PERMISSION_KEYS}
-    if not set(kept) <= set(_CLAUDE_SEED_KEY_ORDER) or not set(perms) <= set(
-        _CLAUDE_SEED_PERMISSIONS_KEY_ORDER
-    ):
-        return None
-    kept["permissions"] = {k: perms[k] for k in _CLAUDE_SEED_PERMISSIONS_KEY_ORDER if k in perms}
-    return _claude_seed_text({key: kept[key] for key in _CLAUDE_SEED_KEY_ORDER if key in kept})
-
-
-def _holds_crew_seed_claude_code_resaved(path: Path) -> bool:
-    """Whether *path* holds the seed Crew's durable record names, saved again by
-    Claude Code with only the choices it saves added (:data:`_CLAUDE_CODE_SAVED_KEYS`).
-
-    The proof is the file's own content: the rebuilt text must be the recorded bytes,
-    so any rule an owner added, removed or changed fails it.
-    """
-    recorded = seed_provenance.recorded_durable(path)
-    if recorded is None:
-        return False
-    try:
-        raw = read_claude_settings_bytes(path, follow_links=False)
-        text = None if raw is None else _crew_seed_before_claude_code_resave(json.loads(raw))
-        # A lone surrogate json.loads let through cannot encode: no Crew seed holds one.
-        return (
-            text is not None
-            and (len(text.encode("utf-8")), seed_provenance.digest(text)) == recorded
-        )
-    except (OSError, ValueError, RecursionError):
-        return False
 
 
 def _linux_arg_limit() -> int:
@@ -1450,8 +1355,9 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     of the native tools it keeps (``SessionProjection.builtin_tools``).
 
     A ``spawn_run`` sub-agent (session key ``subagent:<id>``) gets ``strictMcpConfig``
-    too, for the same reason, and so does every session on a Bot's conductor agent or a
-    conductor (a Bot's own chat, a conductor's chat), which run only Crew's servers.
+    too, for the same reason, and so does every session on a Bot's conductor agent, a
+    conductor or ``kirocrew-worker`` (a Bot's own chat, a conductor's chat, a conductor's
+    worker), which run only Crew's servers.
     A sub-agent run (``_subagent_run``) that mounts more than the read built-ins gets
     ``disallowedTools`` naming the ones it has no use for
     (:data:`_CLAUDE_SUBAGENT_WITHHELD`).
@@ -1466,8 +1372,9 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     additional directory there from reaching a sensitive path. A side session
     with no deny rules to carry raises ``AcpError`` instead of starting.
 
-    An incognito or temporary session (``memory_mode`` not ``persistent``), and a
-    sub-agent spawned with ``include_memory=false`` (``_include_memory``), gets
+    An incognito or temporary session (``memory_mode`` not ``persistent``), a
+    sub-agent spawned with ``include_memory=false`` (``_include_memory``), and a
+    group's or a guest's chat (``is_shared_session_key``) gets
     ``CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`` in ``env`` and in ``settings.env``, so
     Claude Code's auto-memory neither reads nor writes the project's memory
     files. The adapter spreads ``env`` over its own process env, so nothing it
@@ -1655,11 +1562,13 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         # including ones the spec leaves out.
         options["strictMcpConfig"] = True
     from kiro_crew.template_mcp_additions import INSTALLER_MERGED_TEMPLATES
+    from kiro_crew.worker_guidance import WORKER_AGENT
 
-    if getattr(self, "_agent", None) in (MATE_CONDUCTOR_AGENT, *INSTALLER_MERGED_TEMPLATES):
-        # A Bot's own chat and a conductor run only Crew's servers, their spec's and
-        # the ones mounted for this session, which the wire array already carries.
-        # By agent alone: a warm-pool child of a conductor starts with no session key.
+    crew_only = (MATE_CONDUCTOR_AGENT, WORKER_AGENT, *INSTALLER_MERGED_TEMPLATES)
+    if getattr(self, "_agent", None) in crew_only:
+        # A Bot's own chat, a conductor and a conductor's worker run only Crew's
+        # servers, their spec's and the ones mounted for this session, which the wire
+        # array already carries. By agent alone: a warm-pool child has no session key.
         options["strictMcpConfig"] = True
     if getattr(self, "_claude_held_mcp", False):
         # The held ``mcp__<server>`` asks name only the servers Crew sends: a
@@ -1713,7 +1622,13 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
                 "carry, so it was not started"
             )
         options["settings"] = _side_chat_settings(options.get("settings"), read_denies)
-    if self.memory_mode != "persistent" or not getattr(self, "_include_memory", True):
+    from kiro_crew.messaging.dispatch import is_shared_session_key
+
+    if (
+        self.memory_mode != "persistent"
+        or not getattr(self, "_include_memory", True)
+        or is_shared_session_key(getattr(self, "_session_key", None) or "")
+    ):
         # Claude Code's auto-memory reads the project's MEMORY.md into the
         # session and writes memory files with no permission request. The
         # adapter spreads this env over its own process env. Claude Code then
@@ -1759,6 +1674,9 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     self._claude_sent_settings_fit_argv = fit
     whole = fit and getattr(self, "_claude_whole_settings_in_flag", False)
     self._claude_sent_settings_over_stdin = stdin and not whole
+    _refuse_settings_past_arg_limit(
+        self, options, _claude_adapter_version(self), _within_settings_arg_limit
+    )
     claude_mod.name_settings_delivery(options, over_stdin=self._claude_sent_settings_over_stdin)
     # What this envelope ships, recorded as it is built: the session freezes
     # these deny and ask rules at creation, and a later re-seed (``_reseed_after_capture``)

@@ -17,7 +17,6 @@ from pathlib import PurePosixPath
 import pytest
 
 from kiro_crew import constants, platform_compat
-from kiro_crew.apps.builtins.auto_improvement.profiles.github_repo import profile
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.testing.wait import default_timeout
 
@@ -175,16 +174,6 @@ def test_a_windows_path_with_none_of_them_keeps_its_form(
 def test_posix_quoting_is_shlex_quote_for_the_same_paths(monkeypatch, path: str) -> None:
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
     assert _shell_quoted(path) == shlex.quote(path)
-
-
-@posix_shell
-def test_the_agent_test_hint_runs_from_a_worktree_with_awkward_folder_names(tmp_path) -> None:
-    worktree = tmp_path / _AWKWARD / "repo"
-    worktree.mkdir(parents=True)
-    hint = profile.PytestBugRunner().agent_test_hint(worktree)
-    command = hint.replace("<test_path>", "tests/test_x.py")
-    _assert_one_word(command, str(worktree))
-    assert sys.executable in shlex.split(command)
 
 
 @posix_shell

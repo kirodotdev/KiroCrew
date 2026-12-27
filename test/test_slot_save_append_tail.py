@@ -119,13 +119,23 @@ def _force_full_path(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _full_rewrite_keeps(state, slot, path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A full rewrite of the slot's current state leaves the file byte for byte."""
+    """A full rewrite of the slot's current state leaves the file byte for byte.
+
+    All but the ``rows_before_window`` stamp, which an append leaves as the last
+    full write set it: a trim can raise it, an append never does.
+    """
     before = path.read_bytes()
     _force_full_path(monkeypatch)
     slot._frozen_prefix_cache = None
     slot._dirty = True
     assert _save_slot_to_history(state, slot) is True
-    assert path.read_bytes() == before
+    after = path.read_bytes()
+    old_head, old_rows = before.split(b"\n", 1)
+    new_head, new_rows = after.split(b"\n", 1)
+    assert new_rows == old_rows
+    old_meta, new_meta = json.loads(old_head), json.loads(new_head)
+    assert new_meta.pop("rows_before_window") >= old_meta.pop("rows_before_window")
+    assert list(new_meta.items()) == list(old_meta.items())
 
 
 @pytest.mark.parametrize("window", SIZES)

@@ -41,7 +41,9 @@ all of these hold:
 
 The record is scoped to a lane and a head, not to a finding: it clears every
 BLOCK that lane posted on this head. Name one lane, never `all`. It binds that SHA
-alone: a new push needs a fresh record (the same permission may be quoted again).
+alone, and a new push needs a fresh record (the same permission may be quoted again)
+only when the lane blocks again: Design and First Principles keep the release until the
+goal or most of the patch changes, and GPT and Opus keep the released items settled.
 Fork lanes honour it like same-repo ones, and PR Readiness counts this lane's
 same-head BLOCKs posted before the record as adjudicated. **Report every
 override** (lane, span, SHA, reason, the permission quoted) in the Phase 4 report.

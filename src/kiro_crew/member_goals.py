@@ -724,21 +724,16 @@ def _mutate(slug: str, member: str, fn: Any) -> Any:
 def _fit(slug: str, member: str, rec: dict[str, Any]) -> bool:
     """Prune the oldest readings until *rec* fits :data:`_RECORD_MAX_BYTES`; ``True`` if any.
 
-    The read cap is this budget, so every record written is readable. With no
+    The read cap is this budget, so every record written is readable. A key result's last
+    reading dates its ``current``, so it goes only when no key result has two. With no
     reading left, or under :data:`NO_PRUNE`, the write is refused (``record_too_large``).
     """
     pruned = False
     while len(_payload(slug, member, rec).encode("utf-8")) > _RECORD_MAX_BYTES:
-        oldest = None
-        for kr in rec["key_results"]:
-            if kr.get("readings") and (
-                oldest is None or kr["readings"][0]["at"] < oldest["readings"][0]["at"]
-            ):
-                oldest = kr
-        removed = rec.get("removed_key_result")
-        if isinstance(removed, dict) and removed["kr"].get("readings"):
-            if oldest is None or removed["kr"]["readings"][0]["at"] < oldest["readings"][0]["at"]:
-                oldest = removed["kr"]
+        read = [kr for kr in _key_results_with_held(rec) if kr.get("readings")]
+        oldest = min(
+            read, key=lambda kr: (len(kr["readings"]) == 1, kr["readings"][0]["at"]), default=None
+        )
         if oldest is None or NO_PRUNE.get():
             raise GoalError("record_too_large", "the goal record is too large to save")
         oldest["readings"].pop(0)

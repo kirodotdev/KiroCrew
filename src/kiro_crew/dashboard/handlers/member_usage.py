@@ -14,6 +14,10 @@ nothing measured is ``None`` (the page reads "Not reported"), never ``0``. The s
 rows are also summed per model, keyed by the canonical id the usage series uses. Worker
 session keys are read from the fold STATE, never from its render, and neither they
 nor job ids leave this module.
+
+A shard's rows are parsed once and kept, keyed by the shard's stat, so a repeat open
+with nothing new parses no row, and after a new turn only the shard that grew is read
+again (:func:`_shard_rows`).
 """
 
 from __future__ import annotations
@@ -21,8 +25,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
 import time
+from collections.abc import Iterator
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from aiohttp import web
@@ -39,6 +46,7 @@ from kiro_crew.dashboard.handlers.usage import (
 )
 from kiro_crew.dashboard.handlers.usage_series import _add, _report_cell, _str_field
 from kiro_crew.jsonl_util import bounded_records
+from kiro_crew.usage_rows import MAX_FIELD_CHARS, MAX_ROWS
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +61,103 @@ _SUMMED = {
     "input_tokens": "input",
     "output_tokens": "output",
 }
+
+
+#: ``path -> (stat key, rows)``: each usage shard's ``tokens`` rows, reduced to what
+#: :func:`_sum_rows` reads. A shard only grows, so a changed stat reads it whole again.
+#: Bounded: only shards of the longest period are kept, at most :data:`MAX_ROWS` rows
+#: in all. A shard that does not fit, has a field longer than :data:`MAX_FIELD_CHARS`,
+#: a number past :data:`_MAX_KEPT_NUMBER` or could not be read to its end is read on
+#: each request instead, as before, and its rows are summed as they are read.
+_SHARD_ROWS: dict[str, tuple[tuple[int, int, int], tuple[tuple[Any, ...], ...]]] = {}
+_SHARD_ROWS_LOCK = threading.Lock()
+#: Largest number a kept row holds: an int has no size of its own, so a shard with a
+#: larger one is read on each request rather than kept.
+_MAX_KEPT_NUMBER = 10**18
+
+
+def _read_shard(path: Path, read: list[bool]) -> Iterator[tuple[Any, ...]]:
+    """*path*'s ``tokens`` rows as ``(slot, transcript, ts, model, provider, values)``,
+    one at a time. FILE I/O.
+
+    *values* are the :data:`_SUMMED` fields in order. A row with no parseable ``ts``
+    never counts and is left out. A read error ends the rows, as :func:`_sum_rows`
+    counted the ones before it, and sets ``read[0]`` to False.
+    """
+    try:
+        with path.open("rb") as fh:
+            for line in bounded_records(fh, path, label="usage"):
+                try:
+                    row = json.loads(line)
+                except (ValueError, RecursionError):
+                    continue
+                if not isinstance(row, dict) or row.get("_type") != "tokens":
+                    continue
+                ts = _parse_row_ts(str(row.get("ts") or ""))
+                if ts is None:
+                    continue
+                yield (
+                    members_mod._slot_part(str(row.get("slot") or "")),
+                    str(row.get("transcript") or ""),
+                    ts,
+                    _str_field(row, "model"),
+                    _str_field(row, "provider"),
+                    tuple(_usage_number(row.get(field)) for field in _SUMMED.values()),
+                )
+    except (OSError, UnicodeDecodeError):
+        read[0] = False
+
+
+def _fits(row: tuple[Any, ...]) -> bool:
+    """Whether a row is within the bounds a kept row holds."""
+    slot, transcript, _ts, _model, _provider, values = row
+    return (
+        len(slot) <= MAX_FIELD_CHARS
+        and len(transcript) <= MAX_FIELD_CHARS
+        and all(v is None or abs(v) <= _MAX_KEPT_NUMBER for v in values)
+    )
+
+
+def _shard_rows(path: Path, window: set[str]) -> Iterator[tuple[Any, ...]]:
+    """*path*'s rows (:func:`_read_shard`), from :data:`_SHARD_ROWS` when its stat is
+    unchanged, else as they are read. *window* is the paths of the longest period's
+    shards. FILE I/O.
+
+    Read rows are also gathered to be kept, until one does not fit or the gathered
+    rows pass the room left in :data:`MAX_ROWS`; from then on nothing is gathered.
+    """
+    try:
+        st = path.stat()
+    except OSError:
+        return
+    key = (st.st_ino, st.st_size, st.st_mtime_ns)
+    name = str(path)
+    with _SHARD_ROWS_LOCK:
+        held = _SHARD_ROWS.get(name)
+        room = MAX_ROWS - sum(len(e[1]) for n, e in _SHARD_ROWS.items() if n != name)
+    if held is not None and held[0] == key:
+        yield from held[1]
+        return
+    gathered: list[tuple[Any, ...]] | None = [] if name in window else None
+    seen: dict[str, str] = {}
+    read = [True]
+    for row in _read_shard(path, read):
+        yield row
+        if gathered is None:
+            continue
+        if len(gathered) >= room or not _fits(row):
+            gathered, seen = None, {}
+            continue
+        slot, transcript, *rest = row
+        gathered.append(
+            (seen.setdefault(slot, slot), seen.setdefault(transcript, transcript), *rest)
+        )
+    with _SHARD_ROWS_LOCK:
+        for old in [n for n in _SHARD_ROWS if n == name or n not in window]:
+            del _SHARD_ROWS[old]
+        kept = sum(len(entry[1]) for entry in _SHARD_ROWS.values())
+        if gathered is not None and read[0] and kept + len(gathered) <= MAX_ROWS:
+            _SHARD_ROWS[name] = (key, tuple(gathered))
 
 
 def _period_start(days: int, now: float) -> float:
@@ -98,39 +203,21 @@ def _sum_rows(
     sums = dict.fromkeys(_SUMMED, 0.0)
     by_model: dict[str, dict[str, float]] = {}
     newest: float | None = None
+    window = {str(path) for path in _shards_in_window(max(USAGE_PERIODS))}
     for path in _shards_in_window(days):
-        try:
-            with path.open("rb") as fh:
-                for line in bounded_records(fh, path, label="usage"):
-                    try:
-                        row = json.loads(line)
-                    except (ValueError, RecursionError):
-                        continue
-                    if not isinstance(row, dict) or row.get("_type") != "tokens":
-                        continue
-                    slot = members_mod._slot_part(str(row.get("slot") or ""))
-                    if not (
-                        slot in slots
-                        or ran_a_job(slot)
-                        or ran_a_job(str(row.get("transcript") or ""))
-                    ):
-                        continue
-                    ts = _parse_row_ts(str(row.get("ts") or ""))
-                    if ts is None or ts < since:
-                        continue
-                    newest = ts if newest is None else max(newest, ts)
-                    model = model_registry.canonicalize_for_provider(
-                        _str_field(row, "model"), _str_field(row, "provider")
-                    )
-                    model_sums = by_model.setdefault(model, {"credits": 0.0, "cost": 0.0})
-                    for name, field in _SUMMED.items():
-                        value = _usage_number(row.get(field))
-                        if value is not None and value > 0:
-                            sums[name] = _add(sums[name], value)
-                            if name in model_sums:
-                                model_sums[name] = _add(model_sums[name], value)
-        except (OSError, UnicodeDecodeError):
-            continue
+        for slot, transcript, ts, model, provider, values in _shard_rows(path, window):
+            if not (slot in slots or ran_a_job(slot) or ran_a_job(transcript)):
+                continue
+            if ts < since:
+                continue
+            newest = ts if newest is None else max(newest, ts)
+            model = model_registry.canonicalize_for_provider(model, provider)
+            model_sums = by_model.setdefault(model, {"credits": 0.0, "cost": 0.0})
+            for name, value in zip(_SUMMED, values):
+                if value is not None and value > 0:
+                    sums[name] = _add(sums[name], value)
+                    if name in model_sums:
+                        model_sums[name] = _add(model_sums[name], value)
     return sums, by_model, newest
 
 

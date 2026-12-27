@@ -107,7 +107,10 @@ from kiro_crew.agent_parts.shared_home import (
     _decline_shared_agent_home,
     _declined_home_warned,
     _existing_specs_are_mine,
+    _new_shared_spec_needs_owner_pin,
     _rebuild_spec_install_admitted,
+    _shared_agents_target,
+    _spec_provenance,
     _warn_declined_home_once,
     _worktree_declined_spec_hint,
 )
@@ -121,6 +124,7 @@ from kiro_crew.agent_parts.spec_build import (
     _background_agent_model,
     _background_cc_model,
     _computer_use_spec_gate,
+    _config_settings_unknown,
     _deep_merge,
     _extra_mcp_servers,
     _hook_diagnostic,
@@ -128,6 +132,7 @@ from kiro_crew.agent_parts.spec_build import (
     _json_object_or_empty,
     _load_crew_config,
     _load_json,
+    _model_kept_while_torn,
     _project_dir,
     _prompt_path,
     _sel_hook_rejected,
@@ -143,10 +148,13 @@ from kiro_crew.agent_parts.spec_build import (
     is_managed_prompt,
 )
 from kiro_crew.agent_parts.spec_files import (
+    _HELD_SPEC_LOCKS,
     _SPEC_LOCK_REFUSALS,
     KIRO_AGENTS_DIR,
     _atomic_json_write,
     _atomic_json_write_unguarded,
+    _audit_denied_shared,
+    _declined_foreign_spec_removal,
     _declined_foreign_spec_write,
     _notify_if_config_write,
     agents_spec_lock,
@@ -269,12 +277,15 @@ from kiro_crew.agent_parts.spec_unreadable import (
     _spec_hold_open,
 )
 from kiro_crew.agent_parts.spec_upgrades import (
+    _TOOL_NAME_LISTS,
     _claim_propagated_model,
     _global_agent_model,
     _hooks_sanitized_mtimes,
+    _keep_damaged_copy,
     _load_existing_config,
     _read_existing_spec,
     _relocated_skill_uri,
+    _same_shape,
     _sanitize_agent_hooks,
     clear_model_pin,
     migrate_agent_specs,
@@ -440,6 +451,7 @@ if TYPE_CHECKING:  # served by ``__getattr__`` at runtime; named here for mypy
         hook_documents_suppressed_commands,
         hook_documents_to_object_form,
         is_unc_shape,
+        kiro_hooks_dir_within_path_rules,
         normalize_spec_hooks,
         unc_probe_allowed,
         unsent_kiro_hook_rows,
@@ -967,7 +979,7 @@ _aim_skill_paths = _all_skill_paths
 _DEFAULT_KIRO_HOOKS_DIR = Path.home() / ".kiro" / "hooks"
 
 
-def resolved_kiro_hooks_dir() -> Path:
+def resolved_kiro_hooks_dir(mc_cfg: dict | None = None) -> Path:
     """The user's ``~/.kiro/hooks`` directory, honouring ``agent.kiro_hooks_dir``.
 
     Reads ``~/.kiro/crew/config.json`` and resolves the configured directory
@@ -975,11 +987,14 @@ def resolved_kiro_hooks_dir() -> Path:
     (:func:`kiro_crew.agent_materialization.kiro_hooks.resolve_kiro_hooks_dir`),
     so the standalone ``*.json`` hook-file loader and the script autoimport read
     one directory under one rule. Falls back to ``~/.kiro/hooks`` on any failure.
+    *mc_cfg* is a ``config.json`` already read, for a caller that derives more from the
+    same snapshot.
     """
-    try:
-        mc_cfg = _load_json(_mc_config_path()) or {}
-    except Exception:  # noqa: BLE001 - a missing/unreadable config falls back
-        mc_cfg = {}
+    if mc_cfg is None:
+        try:
+            mc_cfg = _load_json(_mc_config_path()) or {}
+        except Exception:  # noqa: BLE001 - a missing/unreadable config falls back
+            mc_cfg = {}
     agent_cfg = mc_cfg.get("agent") if isinstance(mc_cfg, dict) else None
     # audit=False: this runs on every KAS turn, so a rejected override must not
     # warn and SEL-audit each time -- the install path (audit default True) reports
@@ -1043,6 +1058,7 @@ _EXPORTS_BY_OWNER: dict[str, tuple[str, ...]] = {
         "hook_document_unsent_reason",
         "hook_documents_to_object_form",
         "unsent_kiro_hook_rows",
+        "kiro_hooks_dir_within_path_rules",
         "_FILENAME_EVENT_SUFFIXES",
         "_HOOK_HEADER_SCAN_LINES",
         "_HOOK_HEADER_RE",
@@ -1549,17 +1565,18 @@ class ForkGovernanceUnresolved(RuntimeError):
 
 
 class CrewConfigUnreadable(Exception):
-    """The crew's ``config.json`` is there but cannot be read, and no endorsed copy stands in.
+    """A settings file a spec is built from is there but cannot be read or parsed.
 
-    A spec built from it would be built from no settings at all: the user's
-    ``agent.kiro_hooks``, the scripts autoimported from ``agent.kiro_hooks_dir`` and the
-    operator's OAuth clients would be missing from what is written, and kiro-cli would
-    run the next session without them. Not an ``OSError``, so no handler that reads an
-    OS error as "no file" catches it on the way.
+    The crew's ``config.json`` (with no endorsed copy standing in) or the operator's
+    ``agent.json``. A spec built from it would be built from no settings at all: the
+    user's ``agent.kiro_hooks``, the scripts autoimported from ``agent.kiro_hooks_dir``,
+    the operator's OAuth clients and ``agent.json``'s overrides would be missing from
+    what is written, and kiro-cli would run the next session without them. Not an
+    ``OSError``, so no handler that reads an OS error as "no file" catches it on the way.
     """
 
-    def __init__(self, path: Path) -> None:
-        super().__init__(f"Kiro Crew cannot read {path}; restore its permissions")
+    def __init__(self, path: Path, fix: str = "restore its permissions") -> None:
+        super().__init__(f"Kiro Crew cannot read {path}; {fix}")
         self.path = str(path)
 
 

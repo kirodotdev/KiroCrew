@@ -822,6 +822,7 @@ _facade_compose(
 )
 
 
+from kiro_crew.dashboard import restored_rows as _restored_rows  # noqa: E402,F401
 from kiro_crew.dashboard import rotated_edit as _rotated_edit  # noqa: E402
 from kiro_crew.dashboard import slot_window_tail as _window_tail  # noqa: E402
 
@@ -896,6 +897,7 @@ from kiro_crew.dashboard.slot_persistence.restore_inputs import (  # noqa: E402,
     _seed_session_tree,
     is_cron_link,
     is_task_review_link,
+    marks_channel,
 )
 from kiro_crew.dashboard.slot_persistence.takeover_ordering import (  # noqa: E402,F401
     _slot_closed_before,

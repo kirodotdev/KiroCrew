@@ -1365,7 +1365,7 @@ async def _consolidate(
                 visible_keys=semantic_visible,
                 # A prefs-only pass verifies a correction quote against the
                 # chunk the model read, not the whole window.
-                messages=unconsolidated if include_history else chunk,
+                messages=_prompt_rows(unconsolidated if include_history else chunk),
                 commit_state=commit_state,
             )
             # Its own hold: an answer with no semantic or episodic row took none.

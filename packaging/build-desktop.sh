@@ -490,6 +490,32 @@ drop_precompressed_dist() {
   find "$1/assets" -type f \( -name '*.br' -o -name '*.gz' \) -delete
 }
 
+# Copy the built dashboard ($ROOT/website/dist) to $1 as plain files, then drop
+# the precompressed twins. A universal macOS build calls this once, for
+# backend-dist/dashboard-dist/: both backends serve the same bytes, and a second
+# copy costs about 42 MB of the update zip (docs/build/desktop-app.md). Every
+# other build calls it for its one backend's kiro_crew/static/dist. The signing
+# service refuses a symlink or hardlink anywhere in the .app (#21842, #22016),
+# so a link here fails the build instead of the signing.
+stage_dashboard_dist() {
+  local dest="$1" linked
+  rm -rf "$dest"
+  mkdir -p "$(dirname "$dest")"
+  cp -R "$ROOT/website/dist" "$dest"
+  # Before anything is deleted: a linked copy would point the deletion below
+  # into the source bundle. find does not follow links, so a linked $dest is
+  # itself reported.
+  linked="$(find "$dest" \( -type l -o \( -type f -links +1 \) \) -print -quit)"
+  if [ -n "$linked" ]; then
+    echo "ERROR: the staged dashboard dist holds a link the signing service refuses: $linked" >&2
+    exit 1
+  fi
+  [ -f "$dest/index.html" ] || {
+    echo "ERROR: dashboard dist not staged" >&2; exit 1
+  }
+  drop_precompressed_dist "$dest"
+}
+
 # Build ONE self-contained backend tree.
 #   $1 = PBS interpreter dir   $2 = output dir   $3 = required Mach-O arch tag
 #        ("" skips the arch gate — used by the non-universal Linux path)
@@ -583,13 +609,17 @@ build_backend() {
   # Stage the dashboard dist into the package's static dir.
   sp="$out/lib/python3.12/site-packages"
   install_desktop_decoder "$out/bin/python3.12" "$sp" "$want_arch"
-  log "Staging dashboard dist into kiro_crew/static/dist…"
-  mkdir -p "$sp/kiro_crew/static"
-  ( cd "$sp/kiro_crew/static" && rm -rf dist && cp -R "$ROOT/website/dist" dist )
-  [ -f "$sp/kiro_crew/static/dist/index.html" ] || {
-    echo "ERROR: dashboard dist not staged" >&2; exit 1
-  }
-  drop_precompressed_dist "$sp/kiro_crew/static/dist"
+  # A universal build stages it ONCE, beside both backends, after they are built
+  # (stage_dashboard_dist below); the backend finds it there (kiro_crew.served_dist).
+  if [ "$UNIVERSAL" != "1" ]; then
+    log "Staging dashboard dist into kiro_crew/static/dist…"
+    stage_dashboard_dist "$sp/kiro_crew/static/dist"
+  else
+    # pip installs whatever src/kiro_crew/static/dist a prior `make build` left
+    # in the checkout (setup.py copies it), and a package-local copy would win
+    # over the shared one and ship a third copy.
+    rm -rf "$sp/kiro_crew/static/dist"
+  fi
 
   # Beacon provenance, stamped into the INSTALLED tree (not $ROOT) so a
   # universal build's two backends are each stamped and no state leaks into the
@@ -956,6 +986,8 @@ if [ "$UNIVERSAL" = "1" ]; then
 
   build_backend "$PBS_ARM64" "$ELECTRON_DIR/backend-dist/kirocrew-backend-arm64" "arm64"
   build_backend "$PBS_X64" "$ELECTRON_DIR/backend-dist/kirocrew-backend-x64" "x86_64"
+  log "Staging the dashboard dist once, into backend-dist/dashboard-dist…"
+  stage_dashboard_dist "$ELECTRON_DIR/backend-dist/dashboard-dist"
 
   resolver_gate "$ELECTRON_DIR/backend-dist/kirocrew-backend-arm64/bin/kirocrew" "arm64"
   resolver_gate "$ELECTRON_DIR/backend-dist/kirocrew-backend-x64/bin/kirocrew" "x64"

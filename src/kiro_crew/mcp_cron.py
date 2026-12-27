@@ -1548,8 +1548,12 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         own_err = _check_cron_job_ownership(svc, jid)
         if own_err:
             return own_err
+        from kiro_crew.cron import CronTurnOnRefused
+
         try:
             resumed = svc.enable_job(jid, enabled=True)
+        except CronTurnOnRefused as exc:
+            return str(exc)
         except CronStoreBusy:
             return "Error: cron store busy, please retry"
         except CronStoreUnreadable as exc:

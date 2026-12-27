@@ -1074,7 +1074,7 @@ _desktop_session_lock = threading.Lock()
 _desktop_session_cache: tuple[float, dict[str, str]] | None = None
 
 
-def _user_manager_desktop_session() -> dict[str, str]:
+def _user_manager_desktop_session(*, recheck_absent: bool = False) -> dict[str, str]:
     """The live desktop session the user's systemd manager names, or ``{}``.
 
     A desktop login (GNOME, KDE) exports its display variables to the user's
@@ -1089,7 +1089,8 @@ def _user_manager_desktop_session() -> dict[str, str]:
     a logout is seen at once. One lookup runs at a time: a caller arriving during
     one waits for it and shares its answer. Asked only off macOS and Windows; the
     callers ask it only when the gateway's own environment names no display
-    server.
+    server. *recheck_absent* asks again when the kept answer names no live session,
+    for a caller whose decision outlasts the answer.
     """
 
     global _desktop_session_cache
@@ -1097,7 +1098,11 @@ def _user_manager_desktop_session() -> dict[str, str]:
         return {}
     with _desktop_session_lock:
         cached = _desktop_session_cache
-        if cached is None or time.monotonic() >= cached[0]:
+        if (
+            cached is None
+            or time.monotonic() >= cached[0]
+            or (recheck_absent and not _live_desktop_session(cached[1]))
+        ):
             lines = _user_manager_environment()
             values = _desktop_session_from(lines) if lines is not None else {}
             cached = (time.monotonic() + _DESKTOP_SESSION_TTL_SECS, values)

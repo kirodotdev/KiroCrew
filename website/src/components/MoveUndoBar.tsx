@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import { motion } from 'framer-motion'
 import { ArrowUpDown, CornerDownRight } from 'lucide-react'
 
@@ -50,6 +50,8 @@ type Props = {
    *  not a folder move (the sidebar's "Sorted by hand" after a drop that
    *  switched the sort). Same bar, clock and ⌘Z. */
   message?: string
+  /** The glyph beside `message`; the sort's arrows by default. */
+  icon?: ReactNode
   /** Prefix for the bar's test ids; the session-move ids by default. */
   testId?: string
   onUndo: () => void
@@ -151,6 +153,7 @@ type Props = {
 export default function MoveUndoBar({
   moved,
   message,
+  icon = <ArrowUpDown size={12} className="shrink-0 text-accent" />,
   testId = 'session-move-undo',
   onUndo,
   onHoldChange,
@@ -199,7 +202,7 @@ export default function MoveUndoBar({
       {/* role=status: the whole row is the announcement, so the destination and
           the undo affordance are read together without a duplicate sr-only copy. */}
       <div className="flex items-center gap-1.5 border-t border-border bg-accent-subtle px-2.5 py-1.5" role="status" aria-live="polite">
-        {moved ? <CornerDownRight size={12} className="shrink-0 text-accent" /> : <ArrowUpDown size={12} className="shrink-0 text-accent" />}
+        {moved ? <CornerDownRight size={12} className="shrink-0 text-accent" /> : icon}
         {/* title carries the full sentence, so the compact row is still readable
             on hover when the prefix and the shortcut are dropped. */}
         <span
@@ -213,7 +216,8 @@ export default function MoveUndoBar({
               calls this "remove from folder" on its own drop zone, and "Unfiled"
               is Artifacts vocabulary this surface never shows. */}
           {!moved ? (
-            <span className="truncate font-medium text-text-strong">{message}</span>
+            // A sentence wraps where a folder name is cut: its end is what it has to say.
+            <span className="min-w-0 break-words leading-snug font-medium text-text-strong" data-testid={`${testId}-message`}>{message}</span>
           ) : moved.toFolderName === null ? (
             <span className="truncate font-medium text-text-strong">{i18nT('components.sessionMoveUndoBar.removed_from_folder')}</span>
           ) : (

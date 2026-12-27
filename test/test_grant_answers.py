@@ -25,6 +25,7 @@ from dashboard_approval_helpers import _answer_approval, _complete_event
 from dashboard_approval_helpers import _make_slot as _make_helper_slot
 from dashboard_approval_helpers import _make_state, _patch_stats, _set_stream
 
+from kiro_crew.dashboard import deferred_approvals
 from kiro_crew.dashboard.chat import _run_chat
 from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_META_KEY, DENY_OVERRIDE_ONCE
 from kiro_crew.dashboard.grant_answers import (
@@ -762,6 +763,8 @@ async def test_without_a_grant_the_card_still_waits_for_a_person(tmp_path, monke
     _no_pins(monkeypatch)
     state, client = _make_state(tmp_path, context_builder=_scripted_gate([_CHMOD_777]))
     state.approval_timeout_for = MagicMock(return_value=0.05)
+    # Only a card its turn waits out expires; one the turn goes on from stays open.
+    monkeypatch.setattr(deferred_approvals, "deferral_key", lambda *_a: "")
     slot = _make_helper_slot()
     _set_stream(client, _stream("chmod 777 ./build"))
 

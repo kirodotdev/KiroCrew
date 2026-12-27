@@ -188,6 +188,10 @@ TEAMS_WEBHOOK_PATH = "/api/messaging/teams"
 #: up exempt from one control and not the other.
 AGENT_HOOK_PATH = "/api/hooks/agent"
 
+#: Its sibling for a token bound to one chat or Bot. Same scope and same reason: both
+#: handlers start with ``admit_webhook_call``, which checks the bearer and signature.
+SEND_HOOK_PATH = "/api/hooks/send"
+
 #: Method scope shared by every self-authenticating external webhook entry: POST
 #: is the only method whose handler carries its own credential check.
 _SELF_AUTH_WEBHOOK_METHODS = frozenset({"POST"})
@@ -316,6 +320,7 @@ def is_embed_decision_request(path: str, request: "web.Request") -> bool:
 _BYPASS_EXACT_METHODS: dict[str, frozenset[str]] = {
     **EMBED_OPEN_METHODS,
     AGENT_HOOK_PATH: _SELF_AUTH_WEBHOOK_METHODS,
+    SEND_HOOK_PATH: _SELF_AUTH_WEBHOOK_METHODS,
     LOCAL_AUTH_METADATA_PATH: frozenset({"GET"}),
     LOCAL_AUTH_AUTHORIZE_PATH: frozenset({"GET"}),
     LOCAL_AUTH_TOKEN_PATH: frozenset({"POST"}),

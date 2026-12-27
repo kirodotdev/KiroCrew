@@ -1543,8 +1543,11 @@ empty value's list reset and the host-scoped keys `credential.https://<host>.hel
 (`_helper_applies`), and speaks the helper protocol itself: a user name one helper
 returns goes to the next, an expired password is dropped, `quit` stops. The secret
 is read from the helper's stdout pipe only; it is in no argv, environment or
-file. Git Credential Manager, which Git for Windows ships beside `git.exe`
-(`mingw64\bin`), is a candidate there under the same protected-install walk. A
+file. Git Credential Manager, which Git for Windows ships in its prefix's `bin`
+(`mingw64\bin`, `ucrt64\bin`), is a candidate there under the same
+protected-install walk: the folder of the trusted git (often the `cmd\git.exe`
+redirector) and the `bin` beside `git --exec-path`'s `libexec\git-core` are
+both searched. A
 lookup that times out or is cancelled kills the CLI's whole process tree (`az` is
 `az.cmd`). The relay token file gets an owner-only, inheritance-protected DACL
 (Owner Rights and the gateway user's SID), read back before the token is
@@ -1733,11 +1736,14 @@ suggest_followup paragraph, which only a turn a person sent carries, is bound in
 `FOLLOWUP_SLOT`, so an automated turn that leaves it out does not change the
 rules' digest. Every such turn, interactive or not, binds its `[RUNTIME]` line in
 `RUNTIME_SLOT` and its `[PROJECT]` line in `PROJECT_SLOT` when it carries the rules
-or its caller read the re-injection mark (`needs_reinjection` not `None`). A turn
+or its caller read the re-injection mark (`needs_reinjection` not `None`). Under the
+same condition it binds the standing guidance its request prefix starts with
+(`build_message`'s `once_prefix_context`, a Bot conversation's reply-first
+paragraph) in `PREFIX_GUIDANCE_SLOT`. A turn
 that carries the `[APPROVAL MODE]` note binds all but its first line in
 `APPROVAL_SLOT`, and a turn a person sent without the note forgets that slot. A turn
 in a Slack thread binds the block that only names the thread in `THREAD_SLOT`. These
-six are `SEND_ONCE_SLOTS`. A start binds its own `[RUNTIME]` header in
+seven are `SEND_ONCE_SLOTS`. A start binds its own `[RUNTIME]` header in
 `RUNTIME_SLOT` with `stands_for` set to the follow-up line: the receipt records
 that line's digest, so the first follow-up on the start's surface is not sent it. A
 channel's follow-up line brings the channel's diff rule, so its digest is recorded

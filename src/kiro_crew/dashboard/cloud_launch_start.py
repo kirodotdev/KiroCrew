@@ -22,10 +22,12 @@ import functools
 from collections.abc import Awaitable, Callable, Sequence
 from typing import TYPE_CHECKING, Any, Optional
 
+from kiro_crew.cloud import launch_api_key
 from kiro_crew.cloud import launch_job as lj
 from kiro_crew.cloud.login_target import KiroLoginTarget
 from kiro_crew.dashboard.cloud_launch_controls import _cancels
 from kiro_crew.platform.interfaces import BUILTIN_PROVISIONER_ID
+from kiro_crew.validation import ValidationError
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
@@ -103,6 +105,7 @@ async def _start_launch(
     expires_at: float = 0.0,
     label: str = "",
     admit: Optional[Callable[[Sequence[lj.LaunchJob]], Awaitable[None]]] = None,
+    signin_mode: str = launch_api_key.SIGNIN_DEVICE_CODE,
 ) -> lj.LaunchJob:
     """Create the launch job and start its worker, one launch at a time.
 
@@ -111,6 +114,10 @@ async def _start_launch(
     two billed machines the caller cannot undo. *admit*, when given, is awaited with the
     jobs read in the same hold and raises :class:`LaunchRefused` to refuse; the seam's limits run there
     so no other launch lands between its count and the create.
+
+    With *signin_mode* ``api_key`` (and the sign-in not skipped) the launch is refused
+    with ``no_saved_key`` when this computer's ``.env`` holds no usable ``KIRO_API_KEY``,
+    and with ``api_key_sign_in_unsupported`` when the lane's engine cannot hand a key over.
 
     Raises :class:`LaunchRefused` with nothing created.
     """
@@ -160,6 +167,8 @@ async def _start_launch(
             # 400, not 500: the id exists and the request is well formed, but the
             # deployment or the host stops this launch and the message says what to change.
             raise LaunchRefused(exc.code, str(exc), audit_error=f"{exc.code}: {exc}") from exc
+        if signin_mode == launch_api_key.SIGNIN_API_KEY and not skip_signin:
+            await _check_api_key_sign_in(engine)
         try:
             # create() does mkdir + a temp-write + os.replace; off the event loop.
             job = await hc._in_executor(
@@ -177,6 +186,7 @@ async def _start_launch(
                     launched_by=launched_by,
                     expires_at=expires_at,
                     label=label,
+                    signin_mode=signin_mode,
                 )
             )
         except KeyError as e:  # unknown size
@@ -203,6 +213,38 @@ def _no_worker(job: lj.LaunchJob) -> None:
     job.status = lj.FAILED
     job.created_nothing = True
     job.error = "could not start the launch worker; try again"
+
+
+def lane_takes_api_key(state: "DashboardState", provider_id: str) -> bool:
+    """Whether an ``api_key`` launch on *provider_id* passes the lane check. Blocking.
+
+    The same engine resolve and the same predicate :func:`start_launch` applies, so the
+    answer ``ctx.hosts.providers()`` publishes cannot disagree with the launch. A lane
+    whose engine cannot be built answers ``False``: its launch is refused earlier, with
+    its own code.
+    """
+    try:
+        engine = _hc()._engine(state, provider_id)
+    except Exception:  # noqa: BLE001 - KeyError, LaunchUnavailable: no hand-over here
+        return False
+    return launch_api_key.engine_takes_api_key(engine)
+
+
+async def _check_api_key_sign_in(engine: Any) -> None:
+    """Refuse an ``api_key`` launch this lane or this computer cannot carry out."""
+    if not launch_api_key.engine_takes_api_key(engine):
+        raise LaunchRefused(
+            launch_api_key.UNSUPPORTED,
+            launch_api_key.UNSUPPORTED_TEXT,
+            audit_error=launch_api_key.UNSUPPORTED,
+        )
+    if not await _hc()._in_executor(launch_api_key.has_saved_key):
+        raise LaunchRefused(
+            launch_api_key.NO_SAVED_KEY,
+            launch_api_key.NO_SAVED_KEY_TEXT,
+            409,
+            audit_error=launch_api_key.NO_SAVED_KEY,
+        )
 
 
 async def cancel_launch(state: "DashboardState", job: lj.LaunchJob) -> lj.LaunchJob:
@@ -253,7 +295,11 @@ def destroy_crew(
     """Delete the crew carrying *tag* on *lane*. Blocking: callers run it off the loop.
 
     *jobs* is one snapshot of the job store, read by the caller; *lane* is the lane that
-    created the crew, from that snapshot, never from a caller. On the built-in lane a
+    created the crew, from that snapshot, never from a caller. On a lane with its own
+    teardown the crew's job is found by *tag* and *lane*, and is torn down in its own
+    profile and region; an empty *profile* or *region* takes the job's, and one that differs
+    raises ``ValidationError`` with nothing deleted. The answer then names the job's
+    ``profile`` and ``region``. On the built-in lane a
     *stack_id* (an app's host, from its job) makes the lookup, the delete and the wait
     after it name that one stack, never one rebuilt under the same name.
     """
@@ -263,13 +309,33 @@ def destroy_crew(
         # what this crew is made of, and it removes the compute, the enrolment and the
         # crew's secret in one call.
         engine = hc._engine(state, lane)
-        ok = bool(engine.teardown(tag=tag, profile=profile, region=region))
+        # The job is the crew's identity: a request that leaves the place out deletes the
+        # job's own, and one that names another place deletes nothing.
+        job = next((j for j in jobs if (j.tag, j.provider_id) == (tag, lane)), None)
+        if job is not None:
+            for field, asked, own in (
+                ("profile", profile, job.profile),
+                ("region", region, job.region),
+            ):
+                if asked and asked != own:
+                    raise ValidationError(
+                        field, f"the crew {tag} was launched with {field} {own!r}, not {asked!r}"
+                    )
+        ok = bool(
+            lj._teardown_job(engine, job)
+            if job is not None
+            else engine.teardown(tag=tag, profile=profile, region=region)
+        )
         # The registry row still has to go, exactly as the built-in path's watcher does
         # it, and the id comes from the job rather than the caller.
         registered = next((j.instance_id for j in jobs if j.tag == tag and j.instance_id), "")
         if ok and registered:
             hc.connect_mod.unregister_instance(registered)
-        return {"ok": ok, "cleanup": "done" if ok else "skipped", "provisioner_id": lane}
+        out: dict = {"ok": ok, "cleanup": "done" if ok else "skipped", "provisioner_id": lane}
+        if job is not None:
+            # The place the teardown ran in, for the caller's record of the delete.
+            out.update(profile=job.profile, region=job.region)
+        return out
     # The instance id drives the registry cleanup below, and `unregister_instance`
     # matches it against EVERY registered box (by ssm_target, ssh_host or id) with no
     # cross-check against this tag. Accepting it from the caller would let a mismatched
@@ -301,7 +367,7 @@ def destroy_crew(
             "",
         )
     # Issue the delete and return; do not block on DELETE_COMPLETE (minutes).
-    out: dict = hc.ec2.destroy(tag, profile, region, wait=False, **by_id)
+    out = hc.ec2.destroy(tag, profile, region, wait=False, **by_id)
     # The registry entry and the uploaded source go only once the delete confirms: a
     # stack that later reaches DELETE_FAILED would leave a live crew whose registration
     # and source archive were already thrown away.

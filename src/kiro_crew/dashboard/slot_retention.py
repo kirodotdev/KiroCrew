@@ -365,16 +365,27 @@ def foreground_slot_keys(state: "DashboardState") -> set[str]:
     return set(slots.values()) if isinstance(slots, dict) else set()
 
 
-def has_pending_approval(state: "DashboardState", slot: "_ChatSlot") -> bool:
+def has_pending_approval(
+    state: "DashboardState", slot: "_ChatSlot", *, count_deferred: bool = False
+) -> bool:
     """Whether *slot* waits on an approval, its own or a coordinator one routed to it.
+
+    A card whose turn went on without the answer does not count: no work waits on it, and
+    it has no deadline. *count_deferred* counts it, for a caller about to close the slot
+    and the card with it.
 
     A coordinator approval (a child's gateway approval routed to its parent)
     writes no transcript row and does not make the parent ``running``, so only
     ``pending_coordinator_approvals`` shows it. Closing the slot would reject it.
     A registry that cannot answer counts as pending.
     """
+    from kiro_crew.dashboard.deferred_approvals import is_deferred  # circular: state
+
     futures = getattr(slot, "_approval_futures", None) or {}
-    if any(not fut.done() for fut in futures.values()):
+    if any(
+        not fut.done() and (count_deferred or not is_deferred(slot, rid, fut))
+        for rid, fut in futures.items()
+    ):
         return True
     pending_for = getattr(state, "pending_coordinator_approvals", None)
     if not callable(pending_for):
@@ -498,7 +509,7 @@ def select_idle_slot_keys(
             continue
         if skip_busy and (
             name in foreground_slot_keys(state)
-            or has_pending_approval(state, slot)
+            or has_pending_approval(state, slot, count_deferred=True)
             or subagents_attached_now(state, slot)
             or kas_run_held(state, slot)
         ):
@@ -561,7 +572,7 @@ def _still_idle_check(
             or slot_last_activity(slot) >= held_to
             or (folder_id is not None and _slot_folder_id(slot) != folder_id)
             or name in foreground_slot_keys(state)
-            or has_pending_approval(state, slot)
+            or has_pending_approval(state, slot, count_deferred=True)
             or subagents_attached_now(state, slot)
             or kas_run_held(state, slot)
         ):

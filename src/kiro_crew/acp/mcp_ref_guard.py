@@ -60,11 +60,9 @@ def _log_safe(text: str) -> str:
     the query reports at high severity even though the redaction is right there.
     Code scanning does not honour a per-line ``lgtm`` suppression, so the barrier
     has to be one the analysis can see, and this repository's own answer to exactly
-    this problem is to return characters the module itself owns: see ``_locus``
-    and ``_metric_slug``
-    in ``apps/builtins/auto_improvement/spine/keeper.py`` ("append the ALPHABET's
-    own character object, not the input's"), and the constant tables in
-    ``name_grant``. That severs the flow in a way the analysis can verify, where a
+    this problem is to return characters the module itself owns: append the
+    ALPHABET's own character object, not the input's, as the constant tables in
+    ``name_grant`` do. That severs the flow in a way the analysis can verify, where a
     check-then-pass-through cannot.
 
     Runs AFTER the redactors, never instead of them: a credential-shaped name can

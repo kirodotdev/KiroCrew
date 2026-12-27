@@ -39,18 +39,29 @@ from kiro_crew.agent_materialization import (
 from kiro_crew.user_json import strict_json_equal
 
 
+def _chat_model_for_spec(filename: str) -> str:
+    """``agent.model`` (else ``"auto"``) for the spec *filename*, read from the settings in force.
+
+    A ``config.json`` torn mid-save loads as defaults, so the settings come through
+    ``live.load_last_valid``, and while they are unknown the spec keeps its own model
+    (:func:`kiro_crew.agent._model_kept_while_torn`).
+    """
+    from kiro_crew.config import live
+
+    try:
+        model = live.load_last_valid(live.snapshot()).agent.model or "auto"
+    except Exception:
+        model = "auto"
+    return agent_mod._model_kept_while_torn(agent_mod.kiro_agents_dir_path() / filename, model)
+
+
 def _guest_agent_config() -> dict[str, Any]:
     """The ``kirocrew-guest`` spec as its installer and its repair build it, before the tail.
 
     Same model as the operator's chat so an admitted sender gets an ordinary answer,
     never a background worker's minimal default.
     """
-    from kiro_crew.config.loader import KiroCrewConfig
-
-    try:
-        model = KiroCrewConfig.load().agent.model or "auto"
-    except Exception:
-        model = "auto"
+    model = _chat_model_for_spec(_GUEST_AGENT_FILENAME)
     return {
         "name": "kirocrew-guest",
         "model": model,
@@ -352,7 +363,10 @@ def _lite_agent_config() -> dict[str, Any]:
     """The ``kirocrew-lite`` spec as its installer and its repair build it, before the tail."""
     return {
         "name": "kirocrew-lite",
-        "model": agent_mod._background_agent_model(),
+        "model": agent_mod._model_kept_while_torn(
+            agent_mod.kiro_agents_dir_path() / _LITE_AGENT_FILENAME,
+            agent_mod._background_agent_model(),
+        ),
         "tools": [],
         "mcpServers": {},
         "prompt": "",
@@ -374,7 +388,9 @@ def _install_lite_agent_fallback() -> None:
     # every tier); the CC seam needs a concrete model, so it falls back to the
     # cheap default when the role is unpinned. Stored in the sidecar (kiro spec
     # stays schema-clean).
-    agent_state.set_cc_model("kirocrew-lite", agent_mod._background_cc_model())
+    if not agent_mod._config_settings_unknown():
+        # Left as it is while the settings are unknown, like the spec's model.
+        agent_state.set_cc_model("kirocrew-lite", agent_mod._background_cc_model())
 
 
 def knowledge_agent_model() -> str:
@@ -385,17 +401,21 @@ def knowledge_agent_model() -> str:
     writes it into the spec, which kiro-cli reads natively, and ``LLMPool`` hands
     it to a harness that reads no spec of Crew's.
     """
-    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.config import live
 
     try:
-        cfg = KiroCrewConfig.load()
+        # The settings in force: a config.json torn mid-save loads as defaults.
+        cfg = live.load_last_valid(live.snapshot())
         model = cfg.knowledge.extraction_model.strip()
         if not model:
             # Use the user's default model (same as chat).
             model = cfg.agent.model or "auto"
     except Exception:
         model = "auto"
-    return model
+    # While the settings are unknown, the spec's own model is the saved pin.
+    return agent_mod._model_kept_while_torn(
+        agent_mod.kiro_agents_dir_path() / _KNOWLEDGE_AGENT_FILENAME, model
+    )
 
 
 def _knowledge_agent_config() -> dict[str, Any]:
@@ -917,12 +937,7 @@ def _install_dashboard_manager_agent() -> None:
     Model follows the user's chat model, like the guest agent's: a page is prose
     and markup written for a person to read, not a background extraction.
     """
-    from kiro_crew.config.loader import KiroCrewConfig
-
-    try:
-        model = KiroCrewConfig.load().agent.model or "auto"
-    except Exception:
-        model = "auto"
+    model = _chat_model_for_spec(_DASHBOARD_MANAGER_AGENT_FILENAME)
     config: dict[str, object] = {
         "name": agent_mod.DASHBOARD_MANAGER_AGENT_NAME,
         "description": (

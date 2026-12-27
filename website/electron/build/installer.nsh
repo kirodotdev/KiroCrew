@@ -55,32 +55,32 @@
 
 ; electron-builder ships these 26 installer languages by default. Keep the
 ; update-only progress contract in the same language as the native MUI chrome.
-LangString KiroUpdateProgress 1033 "This can take several minutes. ${PRODUCT_NAME} will reopen automatically."
-LangString KiroUpdateProgress 1031 "Dies kann mehrere Minuten dauern. ${PRODUCT_NAME} wird automatisch wieder geöffnet."
-LangString KiroUpdateProgress 1036 "Cela peut prendre plusieurs minutes. ${PRODUCT_NAME} se rouvrira automatiquement."
-LangString KiroUpdateProgress 3082 "Esto puede tardar varios minutos. ${PRODUCT_NAME} se volverá a abrir automáticamente."
-LangString KiroUpdateProgress 2052 "这可能需要几分钟。${PRODUCT_NAME} 将自动重新打开。"
-LangString KiroUpdateProgress 1028 "這可能需要幾分鐘。${PRODUCT_NAME} 將自動重新開啟。"
-LangString KiroUpdateProgress 1041 "数分かかる場合があります。${PRODUCT_NAME} は自動的に再び開きます。"
-LangString KiroUpdateProgress 1042 "몇 분이 걸릴 수 있습니다. ${PRODUCT_NAME}이(가) 자동으로 다시 열립니다."
-LangString KiroUpdateProgress 1040 "L'operazione può richiedere alcuni minuti. ${PRODUCT_NAME} si riaprirà automaticamente."
-LangString KiroUpdateProgress 1043 "Dit kan enkele minuten duren. ${PRODUCT_NAME} wordt automatisch opnieuw geopend."
-LangString KiroUpdateProgress 1030 "Dette kan tage flere minutter. ${PRODUCT_NAME} åbner automatisk igen."
-LangString KiroUpdateProgress 1053 "Det här kan ta flera minuter. ${PRODUCT_NAME} öppnas automatiskt igen."
-LangString KiroUpdateProgress 1044 "Dette kan ta flere minutter. ${PRODUCT_NAME} åpnes automatisk igjen."
-LangString KiroUpdateProgress 1035 "Tämä voi kestää useita minuutteja. ${PRODUCT_NAME} avautuu automaattisesti uudelleen."
-LangString KiroUpdateProgress 1049 "Это может занять несколько минут. ${PRODUCT_NAME} откроется снова автоматически."
-LangString KiroUpdateProgress 2070 "Isto pode demorar vários minutos. ${PRODUCT_NAME} será reaberto automaticamente."
-LangString KiroUpdateProgress 1046 "Isto pode demorar vários minutos. ${PRODUCT_NAME} será reaberto automaticamente."
-LangString KiroUpdateProgress 1045 "Może to potrwać kilka minut. ${PRODUCT_NAME} otworzy się ponownie automatycznie."
-LangString KiroUpdateProgress 1058 "Це може тривати кілька хвилин. ${PRODUCT_NAME} автоматично відкриється знову."
-LangString KiroUpdateProgress 1029 "Může to trvat několik minut. ${PRODUCT_NAME} se automaticky znovu otevře."
-LangString KiroUpdateProgress 1051 "Môže to trvať niekoľko minút. ${PRODUCT_NAME} sa automaticky znova otvorí."
-LangString KiroUpdateProgress 1038 "Ez több percet is igénybe vehet. A(z) ${PRODUCT_NAME} automatikusan újra megnyílik."
-LangString KiroUpdateProgress 1025 "قد يستغرق هذا عدة دقائق. سيُعاد فتح ${PRODUCT_NAME} تلقائيًا."
-LangString KiroUpdateProgress 1055 "Bu işlem birkaç dakika sürebilir. ${PRODUCT_NAME} otomatik olarak yeniden açılacaktır."
-LangString KiroUpdateProgress 1054 "อาจใช้เวลาหลายนาที ${PRODUCT_NAME} จะเปิดขึ้นอีกครั้งโดยอัตโนมัติ"
-LangString KiroUpdateProgress 1066 "Quá trình này có thể mất vài phút. ${PRODUCT_NAME} sẽ tự động mở lại."
+LangString KiroUpdateProgress 1033 "This can take several minutes."
+LangString KiroUpdateProgress 1031 "Dies kann mehrere Minuten dauern."
+LangString KiroUpdateProgress 1036 "Cela peut prendre plusieurs minutes."
+LangString KiroUpdateProgress 3082 "Esto puede tardar varios minutos."
+LangString KiroUpdateProgress 2052 "这可能需要几分钟。"
+LangString KiroUpdateProgress 1028 "這可能需要幾分鐘。"
+LangString KiroUpdateProgress 1041 "数分かかる場合があります。"
+LangString KiroUpdateProgress 1042 "몇 분이 걸릴 수 있습니다."
+LangString KiroUpdateProgress 1040 "L'operazione può richiedere alcuni minuti."
+LangString KiroUpdateProgress 1043 "Dit kan enkele minuten duren."
+LangString KiroUpdateProgress 1030 "Dette kan tage flere minutter."
+LangString KiroUpdateProgress 1053 "Det här kan ta flera minuter."
+LangString KiroUpdateProgress 1044 "Dette kan ta flere minutter."
+LangString KiroUpdateProgress 1035 "Tämä voi kestää useita minuutteja."
+LangString KiroUpdateProgress 1049 "Это может занять несколько минут."
+LangString KiroUpdateProgress 2070 "Isto pode demorar vários minutos."
+LangString KiroUpdateProgress 1046 "Isto pode demorar vários minutos."
+LangString KiroUpdateProgress 1045 "Może to potrwać kilka minut."
+LangString KiroUpdateProgress 1058 "Це може тривати кілька хвилин."
+LangString KiroUpdateProgress 1029 "Může to trvat několik minut."
+LangString KiroUpdateProgress 1051 "Môže to trvať niekoľko minút."
+LangString KiroUpdateProgress 1038 "Ez több percet is igénybe vehet."
+LangString KiroUpdateProgress 1025 "قد يستغرق هذا عدة دقائق."
+LangString KiroUpdateProgress 1055 "Bu işlem birkaç dakika sürebilir."
+LangString KiroUpdateProgress 1054 "อาจใช้เวลาหลายนาที"
+LangString KiroUpdateProgress 1066 "Quá trình này có thể mất vài phút."
 
 ; Shown when an installed file is too deep for the previous version's
 ; uninstaller to move (see KiroClearUnmovableFiles); the file's path follows.
@@ -531,7 +531,7 @@ Function KiroInstFilesShow
   Call KiroFadeInPage
   ${If} $KiroVisibleUpdate == 1
     ; The native progress page is the only surface that is guaranteed to remain
-    ; visible throughout the handoff. Put the timing/relaunch contract on that
+    ; visible throughout the handoff. Put the timing contract on that
     ; page itself instead of relying on a toast that Focus Assist may suppress.
     GetDlgItem $0 $HWNDPARENT 1038
     SendMessage $0 ${KIRO_WM_SETTEXT} 0 "STR:$(KiroUpdateProgress)"

@@ -609,11 +609,15 @@ _NO_HANDLE = object()
 
 
 def _runtime_pid(runtime: Any) -> int | None:
-    pid = getattr(runtime, "pid", None)
+    return _pid_field(runtime, "pid")
+
+
+def _pid_field(owner: Any, attr: str) -> int | None:
+    pid = getattr(owner, attr, None)
     return pid if isinstance(pid, int) and pid > 0 else None
 
 
-def _live_runtime_pid(runtime: Any) -> int | None:
+def _live_runtime_pid(runtime: Any, attr: str = "pid") -> int | None:
     """*runtime*'s pid while that number still names its process; ``None`` after.
 
     A pid number is recycled by the kernel once its process is reaped, and
@@ -629,8 +633,10 @@ def _live_runtime_pid(runtime: Any) -> int | None:
     one failed read. Neither rule is ``is_alive``, which also reads False
     for a dead transport over a process that still runs and still owns the
     number. A runtime with neither (another backend's shape) keeps its pid.
+    *attr* names the pid field: ``pid`` on a runtime, ``_pid`` on a client that
+    owns its own process.
     """
-    pid = _runtime_pid(runtime)
+    pid = _pid_field(runtime, attr)
     if pid is None:
         return None
     token = getattr(runtime, "_spawn_start_token", None)
@@ -658,6 +664,12 @@ def runtime_pids(self: SessionAllocationService) -> list[dict[str, object]]:
         if client is None:
             client = session.provider
         runtime = getattr(client, "_runtime", None)
+        # A per-session client (Claude Code, and the other backends that are not on
+        # the shared runtime) has no ``_runtime``: its own process is the session's,
+        # so the row carries that pid, judged by the same reaped-pid rules.
+        pid = (
+            _live_runtime_pid(runtime) if runtime is not None else _live_runtime_pid(client, "_pid")
+        )
         rows.append(
             {
                 "key": key,
@@ -668,7 +680,7 @@ def runtime_pids(self: SessionAllocationService) -> list[dict[str, object]]:
                 # (the bound every other store of this id applies); an
                 # oversize or empty value is carried as None, not truncated.
                 "sid": bounded_session_id(getattr(session.provider, "session_id", None)),
-                "pid": _live_runtime_pid(runtime),
+                "pid": pid,
                 "owns_runtime": bool(getattr(client, "_owns_runtime", True)),
                 "created_at": session.created_at,
                 "prompts": session.prompt_count,
