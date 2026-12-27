@@ -375,7 +375,12 @@ class TestResourceStatusTool:
         def _probe_host(*_a: Any, **_kw: Any) -> Any:
             probes.append(1)
             return SimpleNamespace(
-                posture="tight", memory_pressure_held=False, summary_lines=lambda: list(self._HOST)
+                posture="tight",
+                available_gb=3.0,
+                under_pressure=True,
+                memory_pressure_level=None,
+                memory_pressure_held=False,
+                summary_lines=lambda: list(self._HOST),
             )
 
         def _get(*_a: Any, **_kw: Any) -> Any:
