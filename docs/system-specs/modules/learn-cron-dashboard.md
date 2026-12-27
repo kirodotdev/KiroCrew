@@ -2685,8 +2685,9 @@ add who was waiting for approval) or `Reaped after Ns (exceeded Ns deadline)`
 `backendPhrases.json` as `cronTimedOutPattern` and pinned against both by
 `test_cron_timeout_status_phrase.py`. A crewmate's Schedules tab
 (`CrewScheduleList.tsx`) words that run "timed out" where it says "failed". A
-script or command job's own `timeout` (the subprocess limit) writes other
-reasons, and its run keeps **Failed**.
+command job stopped at its own `timeout` (the subprocess limit) writes the first
+form too. A script job's own `timeout` writes another reason, and its run keeps
+**Failed**.
 
 The run's history rows, in the Executions tab and the job's Logs tab, show the
 same **Partial** badge. The record keeps `status: "failure"`;
