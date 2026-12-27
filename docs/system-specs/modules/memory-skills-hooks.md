@@ -8861,7 +8861,9 @@ on this machine. An erase that stops partway (a `stopped` answer such as a 429, 
 step, a caller that does not ask again) leaves intended members whose records the
 account still holds. Nothing deletes their items: the owner's action and a later pass
 delete confirmed members only, and the next complete listing puts the intended ones
-back to `live`. Running the erase again marks them again. To report
+back to `live`. Running the erase again marks them again. A home whose instance record
+is missing beside its claim or sync state answers `stopped` (`local`), and one loaded
+from another home that has not registered yet answers `done`: it sent nothing. To report
 completion the final step must see an empty live listing; later writes are still possible.
 
 **Who may run it.** Both routes admit the machine owner's own dashboard session only

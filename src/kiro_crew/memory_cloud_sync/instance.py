@@ -151,6 +151,19 @@ def recorded(directory: Path) -> Instance | None:
     return _read(directory, None)
 
 
+def claimed(directory: Path) -> bool:
+    """Whether *directory* holds what only a minted instance leaves: its claim or a sync state.
+
+    With no instance record beside it, the home is not one that never registered.
+    """
+    try:
+        return (directory / _CLAIM_FILE).exists() or any(
+            directory.glob(f"{INSTANCE_NAMESPACE_PREFIX}*.json")
+        )
+    except OSError:
+        return True
+
+
 def _read(directory: Path, credential_pin: str | None) -> Instance | None:
     path = directory / INSTANCE_FILE
     try:

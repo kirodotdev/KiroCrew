@@ -200,7 +200,8 @@ async def erase_step(*, sleep: Sleep = asyncio.sleep) -> dict[str, Any]:
     (records this step deleted), ``remaining`` (records listed and not deleted yet)
     and ``reason`` (set when stopped: a :mod:`.control` refusal, a
     :class:`.cloud.CloudError` kind or :data:`REASON_LOCAL`). A home that never
-    finished a registration sent no memory, so its answer is :data:`DONE`.
+    finished a registration sent no memory, so its answer is :data:`DONE`; one whose
+    instance record is missing beside what an instance left is stopped.
     """
     from kiro_crew.memory_cloud_sync import service
 
@@ -213,8 +214,15 @@ async def erase_step(*, sleep: Sleep = asyncio.sleep) -> dict[str, Any]:
             return _answer(STOPPED, reason=exc.kind)
         except (ValueError, OSError):
             return _answer(STOPPED, reason=REASON_LOCAL)
-        if instance is None or instance.owner_binding is None:
-            # Items are sent only after the service confirmed the registration's owner.
+        if instance is None:
+            if await asyncio.to_thread(sync_instance_id.claimed, service._dir()):
+                # The record of an instance this home minted is missing (a partial
+                # restore): what it sent cannot be named, so nothing is called done.
+                return _answer(STOPPED, reason=REASON_LOCAL)
+            return _answer(DONE)
+        if instance.owner_binding is None or instance.source_id is not None:
+            # Items are sent only after the service confirmed the registration's
+            # owner. A home loaded from another one keeps its source until then.
             return _answer(DONE)
         deleted = 0
         namespace = records.namespace_for_instance(instance.id)

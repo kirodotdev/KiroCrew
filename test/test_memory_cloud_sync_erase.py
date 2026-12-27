@@ -372,6 +372,33 @@ def test_a_registration_the_service_never_confirmed_sent_no_memory(home, monkeyp
     assert bff.calls == []
 
 
+def test_a_missing_instance_record_beside_what_an_instance_left_is_never_called_done(
+    account,
+) -> None:
+    """A partial restore lost ``instance.json``: the records it sent are still there."""
+    account.fill(3)
+    (account.home / "memory_cloud_sync" / "instance.json").unlink()
+
+    assert account.step() == _answer(erase.STOPPED, reason=erase.REASON_LOCAL)
+    _nothing_was_sent(account)
+    assert account.left() == 3
+
+
+def test_a_home_loaded_from_another_that_has_not_registered_sent_no_memory(
+    account, home, monkeypatch
+) -> None:
+    """It holds its source's owner proof and no registration of its own yet."""
+    from kiro_crew.memory_cloud_sync import instance
+
+    directory = home / "staging" / "memory_cloud_sync"
+    instance.create_restored(directory, account.iid, account.bff.owner_binding)
+    monkeypatch.setattr(service, "_dir", lambda: directory)
+    account.fill(3)  # the source's records, which are not this home's to delete
+
+    assert account.step() == _answer(erase.DONE)
+    assert account.bff.calls == [] and account.left() == 3
+
+
 def test_an_instance_record_that_cannot_be_read_stops_it(account) -> None:
     account.fill(3)
     (account.home / "memory_cloud_sync" / "instance.json").write_text("{", encoding="utf-8")
