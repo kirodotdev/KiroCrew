@@ -9220,9 +9220,9 @@ the ask is answered wins, nothing is started, and the ask answers 409
 **The chat in use is started as the panel is summoned** (`_start_ahead`). Summon also
 starts the session of the current desktop chat, through `schedule_eager_spawn` with no
 debounce and at the owner's start priority, so the engine and its MCP servers start while
-the person speaks: the saved session is resumed, else (after a reset, say) a fresh one is
-started. That is the case of a person who stays in one chat and comes back after
-`session.timeout_secs`. It is the chat's own session under its own key, never a pooled one,
+the person speaks: the saved session is resumed, else (after a reset, or when no turn used
+the last start before it expired) a fresh one is started. That is the case of a person who
+stays in one chat and comes back after `session.timeout_secs`. It is the chat's own session under its own key, never a pooled one,
 so its first tool list holds the desktop agent's tools. It sends no prompt, seats no
 context, starts no run and opens no chat: a first ask and New open theirs at the ask, and it starts there. A summon with
 `{"new": true}`, which the panel sends while New is chosen, starts nothing. The start runs
