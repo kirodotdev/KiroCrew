@@ -23,8 +23,8 @@ from kiro_crew.acp.claude_settings_sources import claude_config_dir
 from kiro_crew.atomic_write import replace_with_retry_checked
 
 IMAGE_REMOVED_NOTE = (
-    "[this image loaded and was seen, then was removed because the conversation "
-    "grew too big to send. Read it again smaller, one at a time, if still needed]"
+    "[this image was removed because the conversation grew too big to send. "
+    "Read it again, smaller and one at a time, if its contents are needed]"
 )
 
 _IMAGE_MARK = '"image"'

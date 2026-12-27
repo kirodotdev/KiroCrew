@@ -356,7 +356,10 @@ async def _strip_session_images(sid: str) -> None:
     except (OSError, UnicodeError):
         logger.warning("Could not take the images out of session %s", sid, exc_info=True)
     else:
-        logger.info("Took %d images out of session %s", count, sid)
+        if count:
+            logger.info("Took %d images out of session %s", count, sid)
+        else:
+            logger.warning("Took no images out of session %s", sid)
 
 
 async def _consume_pending_reset(

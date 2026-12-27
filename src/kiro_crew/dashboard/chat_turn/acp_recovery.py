@@ -239,8 +239,8 @@ async def _overflow_recovered(turn) -> bool:
     Only claude. Images are what grow a request past the size limit, so they are
     taken out of the transcript first, which keeps every word; the rewrite runs
     when the turn releases its session. With no image to take out, ``/compact``
-    is tried. Each step runs once until a turn lands, so a conversation that
-    stays too big ends on the error card.
+    is tried. The automatic continuation tries neither step again until a turn
+    lands, so a conversation that stays too big ends on the error card.
     """
     client = turn.client
     if turn._prompt_depth != 0 or not capabilities_of(client).keeps_session_across_compaction:
@@ -285,6 +285,9 @@ async def _overflow_recovered(turn) -> bool:
         result = await client.wait_for_compaction(timeout=verdict_wait)
     except Exception:
         logger.warning("Overflow compaction failed for slot %s", turn.slot.key, exc_info=True)
+        # It may still finish before the next prompt, which then needs the skills
+        # context back; a second injection does no harm.
+        _restore_skills_context_after_compaction(turn)
         return False
     if result.get("type") != "completed":
         logger.warning("Overflow compaction %s for slot %s", result.get("type"), turn.slot.key)
@@ -314,7 +317,11 @@ async def _strippable_sid(turn) -> str:
     sub-agents still use the process the rewrite has to stop.
     """
     slot = turn.slot
-    if slot._overflow_images_stripped or getattr(slot, "memory_mode", "persistent") != "persistent":
+    # The flag stops only the automatic continuation from trying again, so a
+    # rewrite that failed leaves the next message a person sends its try.
+    if (slot._overflow_images_stripped and turn._synthetic_recovery_turn) or getattr(
+        slot, "memory_mode", "persistent"
+    ) != "persistent":
         return ""
     sid = turn.state.sessions.mapped_sid(turn.session_key)
     if not sid:

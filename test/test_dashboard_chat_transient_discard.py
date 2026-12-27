@@ -394,6 +394,7 @@ class TestRunChatContextOverflow:
         on_compact=None,
         on_scan=None,
         images=False,
+        compact_error=None,
     ):
         from kiro_crew.acp.client import AcpError
         from kiro_crew.agent_sdk.capabilities import capabilities_for
@@ -429,7 +430,9 @@ class TestRunChatContextOverflow:
                 on_compact(slot)
 
         client.compact = AsyncMock(side_effect=_compact)
-        client.wait_for_compaction = AsyncMock(return_value={"type": verdict, "summary": ""})
+        client.wait_for_compaction = AsyncMock(
+            return_value={"type": verdict, "summary": ""}, side_effect=compact_error
+        )
         self._wire_sessions(state, client)
         state.sessions.compact_wait_budget_secs = MagicMock(return_value=5.0)
         if images:
@@ -454,6 +457,7 @@ class TestRunChatContextOverflow:
 
             monkeypatch.setattr(chat_runner, "_has_strippable_images", _scan)
         slot._titled = True
+        self.state = state
         await _run_chat(state, slot, "look at the screenshots")
         await self._drain_bg(state)
         state.sessions.discard_conversation.assert_not_awaited()
@@ -507,6 +511,42 @@ class TestRunChatContextOverflow:
         assert any(t.startswith("Error:") for t in self._err_texts(slot))
         # The next turn may still try.
         assert slot._poisoned_reset_used is False
+
+    @pytest.mark.asyncio
+    async def test_a_failed_rewrite_leaves_the_next_message_its_try(self, tmp_path, monkeypatch):
+        from kiro_crew import claude_image_strip
+        from kiro_crew.dashboard.chat import _run_chat
+
+        def _disk_full(path):
+            raise OSError("No space left on device")
+
+        rewrite = MagicMock(side_effect=_disk_full)
+        monkeypatch.setattr(claude_image_strip, "strip_images", rewrite)
+        slot, calls, client = await self._run(tmp_path, monkeypatch, failures=99, images=True)
+
+        # The continuation does not try again: it compacts, then ends on the error.
+        assert rewrite.call_count == 1
+        client.compact.assert_awaited_once()
+        assert any(t.startswith("Error:") for t in self._err_texts(slot))
+
+        await _run_chat(self.state, slot, "try again")
+        await self._drain_bg(self.state)
+
+        assert rewrite.call_count == 2
+
+    @pytest.mark.asyncio
+    async def test_a_compaction_past_its_wait_still_restores_the_skills(
+        self, tmp_path, monkeypatch
+    ):
+        from kiro_crew.dashboard import chat_runner
+
+        restore = MagicMock()
+        monkeypatch.setattr(chat_runner, "_restore_skills_context_after_compaction", restore)
+        slot, calls, _ = await self._run(tmp_path, monkeypatch, compact_error=TimeoutError())
+
+        assert len(calls) == 1
+        assert any(t.startswith("Error:") for t in self._err_texts(slot))
+        restore.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_a_stop_during_the_image_scan_keeps_the_images(self, tmp_path, monkeypatch):

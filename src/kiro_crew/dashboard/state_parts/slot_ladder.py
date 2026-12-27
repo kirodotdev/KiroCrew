@@ -307,7 +307,7 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # outage gets at most one fresh-conversation attempt, never a
     # discard loop.
     self._poisoned_reset_used = False
-    # Images are taken out of an oversized conversation once until a turn lands.
+    # The automatic continuation takes images out once until a turn lands.
     self._overflow_images_stripped = False
     # One-shot guard for the lost-backend-session recovery: a live backend
     # answering 'Session not found' gets ONE fresh process that re-loads the

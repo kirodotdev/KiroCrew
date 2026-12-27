@@ -1255,15 +1255,18 @@ A dashboard turn refused as `context_overflow` on claude is made smaller and goe
 on (`acp_recovery._overflow_recovered`). First the images are taken out of the
 native transcript in place (`claude_image_strip`), which keeps every word: the
 session is reset, the file rewritten, and the replay resumes it. With no image to
-take out, `/compact` runs in the live session. Each step runs once until a turn
-lands; nothing is discarded, and a conversation that stays too big ends on the
-error card. A non-persistent chat or one with attached sub-agents is not rewritten.
+take out, `/compact` runs in the live session. The automatic replay tries
+neither step again until a turn lands; nothing is discarded, and a conversation
+that stays too big ends on the error card. A rewrite that failed leaves the next
+message a person sends its own try. A non-persistent chat or one with attached sub-agents is not rewritten.
 Only the history after the last `compact_boundary` row is read or changed, and
 only the blocks Claude Code sends (message images, tool-result images, the Read
 tool's image record); recorded tool arguments stay. A Stop or a newer message
 before the rewrite cancels it. On claude the `/compact` verdict is that turn's
 own end, so a refused or stopped `/compact` fails at once instead of waiting
 for a status frame. The one-shot is spent only by a compaction that completed.
+A `/compact` that ran out of wait time still marks the skills context for the
+next prompt, since it may finish before then.
 
 ### Multiplexed _bg runtime
 
