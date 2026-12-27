@@ -417,13 +417,25 @@ async def _clone_origin_url(dest: Path) -> str | None:
         _prepare=wrap_argv,
     )
     origin_cmd = cgroup_scope_argv(origin_cmd)
+    # The safe.directory exception is fenced to the gateway's own slot: only a
+    # direct child of the managed app-sources root (the checkout an install
+    # created there, possibly on a filesystem without ownership) is named.
+    # Any other existing checkout keeps git's ownership check, so a foreign
+    # checkout planted outside the managed root is never trusted by this read.
+    try:
+        managed_slot = dest.resolve().parent == _app_sources_dir().resolve()
+    except OSError:
+        managed_slot = False
+    origin_env = anonymous_git_env()
+    if managed_slot:
+        origin_env = _with_safe_directory(origin_env, dest)
     try:
         proc = await create_subprocess_limited(
             *origin_cmd,
             cwd=str(dest),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
-            env=_with_safe_directory(anonymous_git_env(), dest),
+            env=origin_env,
             start_new_session=platform_compat.IS_POSIX,
             creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
         )

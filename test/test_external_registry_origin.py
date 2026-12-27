@@ -1221,6 +1221,7 @@ class TestCheckoutSafeDirectory:
             patch("kiro_crew.apps.registry.cgroup_scope_argv", side_effect=lambda a: a),
             patch("kiro_crew.apps.registry.create_subprocess_limited", side_effect=_fake_spawn),
             patch("kiro_crew.apps.registry._trusted_git", return_value="/usr/bin/git"),
+            patch("kiro_crew.apps.registry._app_sources_dir", return_value=tmp_path),
         ):
             assert await reg._clone_origin_url(dest) == origin
 
@@ -1231,3 +1232,45 @@ class TestCheckoutSafeDirectory:
             for i in range(int(env["GIT_CONFIG_COUNT"]))
         ]
         assert ("safe.directory", dest.as_posix()) in pairs
+
+    @pytest.mark.asyncio
+    async def test_origin_read_outside_managed_root_keeps_ownership_check(self, tmp_path):
+        from kiro_crew.apps import registry as reg
+
+        dest = tmp_path / "elsewhere" / "app"
+        (dest / ".git").mkdir(parents=True)
+        origin = "https://example.com/team/app.git"
+        spawned_envs: list[dict] = []
+
+        class _OriginProc:
+            returncode = 0
+
+            async def communicate(self):
+                return (origin.encode() + b"\n", None)
+
+        async def _fake_spawn(*argv, **kwargs):
+            spawned_envs.append(kwargs["env"])
+            return _OriginProc()
+
+        with (
+            patch(
+                "kiro_crew.apps.registry.wrap_argv",
+                side_effect=lambda a, mode="standard", **_k: (a, None),
+            ),
+            patch("kiro_crew.apps.registry.cgroup_scope_argv", side_effect=lambda a: a),
+            patch("kiro_crew.apps.registry.create_subprocess_limited", side_effect=_fake_spawn),
+            patch("kiro_crew.apps.registry._trusted_git", return_value="/usr/bin/git"),
+            patch(
+                "kiro_crew.apps.registry._app_sources_dir",
+                return_value=tmp_path / "app-sources",
+            ),
+        ):
+            assert await reg._clone_origin_url(dest) == origin
+
+        assert len(spawned_envs) == 1
+        env = spawned_envs[0]
+        pairs = [
+            (env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"])
+            for i in range(int(env["GIT_CONFIG_COUNT"]))
+        ]
+        assert all(key != "safe.directory" for key, _value in pairs)

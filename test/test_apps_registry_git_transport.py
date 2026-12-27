@@ -219,9 +219,11 @@ async def test_credentialed_pull_appends_exec_neutralizers_after_inherited_confi
             # The local steps of an INSTALL carry the inherited command config
             # untouched and are NOT masked (``mask_local_git_config`` is the
             # prewarm's flag): masking would disable Git LFS for the installed tree.
+            # The four inherited pairs ride through untouched; the one pair the
+            # install itself appends is safe.directory naming this checkout.
             assert kwargs["env"] == {
                 "BASE": "1",
-                "GIT_CONFIG_COUNT": "4",
+                "GIT_CONFIG_COUNT": "5",
                 "GIT_CONFIG_KEY_0": "core.hooksPath",
                 "GIT_CONFIG_VALUE_0": "/tmp/repository-controlled-hooks",
                 "GIT_CONFIG_KEY_1": "core.fsmonitor",
@@ -230,6 +232,8 @@ async def test_credentialed_pull_appends_exec_neutralizers_after_inherited_confi
                 "GIT_CONFIG_VALUE_2": "!malicious-helper",
                 "GIT_CONFIG_KEY_3": "filter.leak.process",
                 "GIT_CONFIG_VALUE_3": "malicious-filter",
+                "GIT_CONFIG_KEY_4": "safe.directory",
+                "GIT_CONFIG_VALUE_4": dest.as_posix(),
             }
 
 
