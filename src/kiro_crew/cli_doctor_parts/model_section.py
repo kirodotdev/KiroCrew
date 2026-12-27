@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from kiro_crew.cli_doctor import (
         AGENT_FILENAME,
         KiroCrewConfig,
+        _agent,
         _agents_dir,
         _read_agent_spec,
         acp_id_correction,
@@ -275,14 +276,36 @@ def _doctor_effective_model(cfg: KiroCrewConfig, project_dir: str, issues: list[
     else:
         pinned_agent, pinned_value = bound, ""
 
+    # A worker with no pin of its own copies the default agent's model at every rebuild
+    # (``_write_worker_spec``), so once it holds that model, that agent's state and repair
+    # are the ones to show. A rebuild writes a global pick into both, so a worker that holds
+    # another model waits for a restart, and no pin needs clearing.
+    worker = _agent.worker_agent
+    stale = ""
+    if (
+        pinned_agent == worker._WORKER_AGENT
+        and pinned_value in ("", default_model)
+        and not worker._worker_model_is_user_pinned()
+    ):
+        print(f"  tracking:    the default agent's model ({render._safe_display(pinned_agent)})")
+        pinned_agent = "kirocrew"
+        global_model = normalize_agent_model(cfg.agent.model)
+        if global_model:
+            stale = pinned_value if pinned_value != global_model else ""
+            pinned_value = ""
+
     try:
         managed = agent_state.get_model_managed(pinned_agent)
     except Exception:  # noqa: BLE001 -- an unreadable sidecar is not fatal here
         managed = None
+    # A refresh of the main spec takes the operator's agent.json before the shipped default.
+    from_file = bool(managed) and pinned_agent == "kirocrew"
     if managed is None:
         tracking = "not recorded"
     elif managed:
-        tracking = "shipped default"
+        tracking = "agent.json, else shipped default" if from_file else "shipped default"
+        if pinned_agent == worker._WORKER_AGENT:
+            tracking = "the default agent's model"
     else:
         tracking = "frozen (explicit pick)"
     print(f"  tracking:    {tracking} ({render._safe_display(pinned_agent)})")
@@ -319,6 +342,10 @@ def _doctor_effective_model(cfg: KiroCrewConfig, project_dir: str, issues: list[
             print("                kiro-cli loads this one first; not read above")
             issues.append("project-local agent spec shadows the user-level one")
 
+    if stale:
+        shown = render._safe_display(cfg.agent.model)
+        print(f"  ⚠️  the worker still holds {render._safe_display(stale)}; the global is {shown}")
+        print("      Fix: restart the gateway to apply the global")
     if pinned_value:
         # pinned_agent is either the literal "kirocrew" or a configured kiro
         # agent name; the flag form is only emitted for a name that matched a
@@ -331,7 +358,24 @@ def _doctor_effective_model(cfg: KiroCrewConfig, project_dir: str, issues: list[
         )
         global_shown = render._safe_display(cfg.agent.model) if cfg.agent.model else "unset"
         print(f"  ⚠️  the spec pin decides because the global is {global_shown}")
-        print(f"      Fix: kirocrew agent reset-model{flag}   (clears the pin, tracks the default)")
+        fix = f"kirocrew agent reset-model{flag}   (clears the pin, tracks the default)"
+        path = _agent._user_overrides_path()
+        overrides = render._safe_display(str(path))
+        if from_file:
+            fix = f"set the model in {overrides}, then restart the gateway to apply"
+        elif pinned_agent == "kirocrew":
+            try:
+                in_file = _agent._load_crew_config(path).get("model")
+            except _agent.CrewConfigUnreadable:
+                in_file = ""
+            # An "auto" counts, as in the refresh: it too outranks the shipped default.
+            if isinstance(in_file, str) and in_file.strip():
+                fix = (
+                    "kirocrew agent reset-model, then restart the gateway: it then takes\n"
+                    f"           the model in {overrides}. For the shipped default, take the\n"
+                    "           model out of that file too; the conductors then lose it as well."
+                )
+        print(f"      Fix: {fix}")
 
 
 def _strict_agent_json_specs(directory: Path) -> list[Path]:

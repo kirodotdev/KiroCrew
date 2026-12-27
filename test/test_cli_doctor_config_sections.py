@@ -103,13 +103,86 @@ class TestEffectiveModelSection:
 
     def test_tracking_state_is_reported(self, capsys) -> None:
         from kiro_crew import agent_state
+        from kiro_crew.config import config_dir
 
         agent_state.set_model_managed("kirocrew", False)
         self._install_spec("claude-opus-4.8")
         issues: list[str] = []
 
         cli_doctor._doctor_effective_model(self._cfg("auto"), "", issues)
-        assert "tracking:    frozen (explicit pick)" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "tracking:    frozen (explicit pick)" in out
+        assert "Fix: kirocrew agent reset-model " in out
+        assert "out of that file" not in out
+
+        # After a reset the restart takes the file's model, which other agents read too.
+        overrides = config_dir() / "agent.json"
+        overrides.parent.mkdir(parents=True, exist_ok=True)
+        begins = "kirocrew agent reset-model, then restart the gateway: it then takes"
+        for in_file in ("claude-opus-4.8", "auto"):
+            overrides.write_text(json.dumps({"model": in_file}), encoding="utf-8")
+            cli_doctor._doctor_effective_model(self._cfg("auto"), "", issues)
+            fix = " ".join(capsys.readouterr().out.partition("Fix: ")[2].split())
+            assert fix.startswith(f"{begins} the model in {str(overrides)!r}. For the shipped")
+            assert "take the model out of that file too" in fix
+            assert "the conductors then lose it as well" in fix
+
+        # A concrete global decides, or reaches both specs at a restart: no reset is advised.
+        overrides.write_text(json.dumps({"model": "claude-sonnet-5"}), encoding="utf-8")
+        self._install_worker("claude-opus-4.8")
+        for default_agent in ("kirocrew", "kirocrew-worker"):
+            cfg = self._bind_custom_agent(self._cfg("claude-haiku-4.5"), default_agent)
+            cli_doctor._doctor_effective_model(cfg, "", issues)
+            out = capsys.readouterr().out
+            assert "tracking:    frozen (explicit pick) ('kirocrew')" in out
+            assert "reset-model" not in out and "out of that file" not in out
+
+        # A file that cannot be read names no model.
+        overrides.write_text('{"model": "claude-op', encoding="utf-8")
+        cli_doctor._doctor_effective_model(self._cfg("auto"), "", issues)
+        assert "out of that file" not in capsys.readouterr().out
+
+    def _install_worker(self, model: str) -> None:
+        (self._agents_dir() / "kirocrew-worker.json").write_text(
+            json.dumps({"name": "kirocrew-worker", "model": model}), encoding="utf-8"
+        )
+
+    @pytest.mark.parametrize("default_agent", ["kirocrew", "kirocrew-worker"])
+    def test_a_managed_main_spec_names_agent_json_as_the_fix(self, capsys, default_agent) -> None:
+        """The next restart takes the model from agent.json, so a reset would not last."""
+        from kiro_crew import agent_state
+        from kiro_crew.config import config_dir
+
+        agent_state.set_model_managed("kirocrew", True)
+        self._install_spec("claude-opus-4.8")
+        self._install_worker("claude-opus-4.8")
+        worker_row = "tracking:    the default agent's model ('kirocrew-worker')"
+
+        # With a global model no pin decides, so there is nothing to fix.
+        cfg = self._bind_custom_agent(self._cfg("claude-opus-4.8"), default_agent)
+        cli_doctor._doctor_effective_model(cfg, "", [])
+        assert "Fix:" not in capsys.readouterr().out
+
+        # A worker that still mirrors the model from before the global changed outranks it.
+        cfg = self._bind_custom_agent(self._cfg("claude-haiku-4.5"), default_agent)
+        cli_doctor._doctor_effective_model(cfg, "", [])
+        out = capsys.readouterr().out
+        stale = "the worker still holds 'claude-opus-4.8'; the global is 'claude-haiku-4.5'"
+        assert (stale in out) is (default_agent == "kirocrew-worker")
+        assert ("Fix: restart the gateway" in out) is (default_agent == "kirocrew-worker")
+
+        cfg = self._bind_custom_agent(self._cfg("auto"), default_agent)
+        cli_doctor._doctor_effective_model(cfg, "", [])
+
+        out = capsys.readouterr().out
+        assert (worker_row in out) is (default_agent == "kirocrew-worker")
+        assert "tracking:    agent.json, else shipped default ('kirocrew')" in out
+        fix = next(line for line in out.splitlines() if "Fix:" in line)
+        assert "set the model in" in fix
+        assert repr(str(config_dir() / "agent.json")) in fix
+        # A new chat reads the installed spec, which only a rebuild updates.
+        assert "then restart the gateway to apply" in fix
+        assert "reset-model" not in out
 
     def test_unrecorded_tracking_is_named(self, capsys) -> None:
         self._install_spec("claude-opus-4.8")
@@ -117,6 +190,21 @@ class TestEffectiveModelSection:
 
         cli_doctor._doctor_effective_model(self._cfg("auto"), "", issues)
         assert "tracking:    not recorded" in capsys.readouterr().out
+
+        # A worker whose file still holds another model is repaired by its own reset.
+        from kiro_crew import agent_state
+
+        self._install_worker("claude-haiku-4.5")
+        cfg = self._bind_custom_agent(self._cfg("auto"), "kirocrew-worker")
+        cli_doctor._doctor_effective_model(cfg, "", issues)
+        out = capsys.readouterr().out
+        assert "tracking:    not recorded ('kirocrew-worker')" in out
+        assert "reset-model --agent 'kirocrew-worker'" in out
+
+        agent_state.set_model_managed("kirocrew-worker", True)
+        cli_doctor._doctor_effective_model(cfg, "", issues)
+        out = capsys.readouterr().out
+        assert "tracking:    the default agent's model ('kirocrew-worker')" in out
 
     def test_unreadable_spec_is_reported_not_swallowed(self, capsys) -> None:
         from kiro_crew.agent import AGENT_FILENAME

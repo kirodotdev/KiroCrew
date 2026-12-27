@@ -22,6 +22,7 @@ from kiro_crew import crew_teams, model_registry
 from kiro_crew.agent import reset_agent_model
 from kiro_crew.agent_sdk.provider_identity import is_claude_code
 from kiro_crew.cli_commands_workspace import _CliConflict, _locked_config_write
+from kiro_crew.config import config_dir
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig, coerce_dict_section
 from kiro_crew.config.sections import normalize_agent_model
 from kiro_crew.external_text import external_text_requires_redaction
@@ -597,7 +598,6 @@ def _remove_deleted_agent_leftovers(name: str, cfg: KiroCrewConfig, bound_templa
     """
     import asyncio
 
-    from kiro_crew.config import config_dir
     from kiro_crew.cron import CronService
     from kiro_crew.dashboard.handlers.agents import _remove_member_leftovers
 
@@ -655,4 +655,11 @@ def _agent_reset_model(args: argparse.Namespace) -> None:
         print(f"✅ Cleared {name}'s pinned model ({previous!r}) in {str(spec_path)!r}")
     else:
         print(f"✅ {name} had no pinned model in {str(spec_path)!r}")
-    print("   It now tracks the shipped default; restart the gateway to apply.")
+    if name == "kirocrew":
+        # The order the rebuild of the main spec takes them in.
+        print("   Restart the gateway to apply. It then takes the first of these that is set:")
+        print("   the global agent.model (unless auto), the model in")
+        print(f"   {str(config_dir() / 'agent.json')!r}, the shipped default.")
+        return
+    print("   Restart the gateway to apply. It then runs on the default agent's model (kirocrew),")
+    print("   unless a setting or that restart gives it one of its own.")
