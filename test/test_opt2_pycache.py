@@ -8,6 +8,7 @@ package gets no cache, and the servers keep their plain launch.
 
 from __future__ import annotations
 
+import errno
 import functools
 import json
 import multiprocessing
@@ -417,6 +418,29 @@ def test_the_compile_script_end_to_end(tmp_path, monkeypatch, capsys):
     written = sorted(p.name for p in prefix.rglob("*.opt-2.pyc"))
     assert written == [f"ok.{sys.implementation.cache_tag}.opt-2.pyc"]
     assert "skipped link" in capsys.readouterr().err
+
+
+def test_fill_without_a_pool(tmp_path, monkeypatch, capsys):
+    """The pool's locks are files in ``/dev/shm``. Where none can be made, ``main``
+    compiles in its own process and says so."""
+    # Short names: the cache path holds the source's whole path again, and Windows
+    # may cap a path at 260 characters.
+    root = tmp_path / "r"
+    _module(root)
+    prefix = tmp_path / "p"
+    monkeypatch.setattr(sys, "pycache_prefix", str(prefix))
+
+    def no_locks(**_kwargs):
+        raise OSError(errno.EROFS, "Read-only file system")
+
+    monkeypatch.setattr(opt2_fill.concurrent.futures, "ProcessPoolExecutor", no_locks)
+    monkeypatch.setattr(opt2_fill.sysconfig, "get_path", lambda name: None)  # no stdlib
+    if hasattr(os, "nice"):
+        monkeypatch.setattr(opt2_fill.os, "nice", lambda inc: 0)  # leave the test's priority
+    assert opt2_fill.main([str(root)]) == 0
+    written = [p.name for p in prefix.rglob("m.*.opt-2.pyc")]
+    assert written == [f"m.{sys.implementation.cache_tag}.opt-2.pyc"]
+    assert "Read-only file system" in capsys.readouterr().err
 
 
 def test_a_source_that_breaks_the_compiler_is_skipped_not_fatal(tmp_path, monkeypatch):
