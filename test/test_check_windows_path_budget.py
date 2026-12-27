@@ -237,6 +237,20 @@ def test_the_windows_jobs_run_the_gate() -> None:
     ), "the installed tree is not measured against the path budget"
 
 
+def test_both_windows_builds_compile_kiro_crew_whole_and_prune_deep_caches() -> None:
+    # The whole package has caches deeper than the budget, so a payload that
+    # compiles it must prune them, in the release build and in its CI mirror.
+    release = BUILD_DESKTOP.read_text(encoding="utf-8")
+    start = release.index("build_backend_windows() {")
+    release = release[start : release.index("\n}\n", start)]
+    assert '--package "$sp/kiro_crew"' in release
+    workflow = BUILD_WORKFLOW.read_text(encoding="utf-8")
+    assert '--package (Join-Path $out "Lib\\site-packages\\kiro_crew")' in workflow
+    assert re.search(
+        r"check_windows_path_budget\.py --root \$out --prefix \"[^\"]+\" --prune-caches", workflow
+    ), "the CI payload compiles the whole package but does not prune its deep caches"
+
+
 def test_the_ci_payload_is_pruned_like_the_release_payload() -> None:
     """build.yml's assembly mirrors build_backend_windows's prune before precompiling.
 
