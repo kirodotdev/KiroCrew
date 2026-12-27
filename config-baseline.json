@@ -6809,7 +6809,8 @@
           "enabled": false,
           "event_service": false,
           "max_pinned_backends": 16,
-          "wake_window_secs": 60.0
+          "wake_window_secs": 60.0,
+          "wakes_per_day": 48
         },
         "event_subscriptions": {
           "enabled": false
@@ -7317,7 +7318,8 @@
         "enabled": false,
         "event_service": false,
         "max_pinned_backends": 16,
-        "wake_window_secs": 60.0
+        "wake_window_secs": 60.0,
+        "wakes_per_day": 48
       }
     },
     {
@@ -7377,6 +7379,21 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 60.0,
+      "requiresRestart": true
+    },
+    {
+      "path": "mcp_gateway.resource_subscriptions.wakes_per_day",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Wakes Per Day",
+      "help": "How many wakes one subscription may deliver per UTC day before it pauses until the next day. 0 means no daily limit. Read when the gateway starts, so a change takes effect after a restart. Default 48.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 48,
       "requiresRestart": true
     },
     {

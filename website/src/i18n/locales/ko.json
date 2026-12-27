@@ -17573,7 +17573,7 @@
         "all_allowed": "모두 허용",
         "allow_list_rules": "허용 목록 · {{rules}}",
         "block_list_rules": "차단 목록 · {{rules}}",
-        "no_policy_author_ceiling": "호스트 표면을 제한하는 정책이나 호스트 프로필이 없습니다. 앱과 작업 프로필은 자체 범위를 계속 제한할 수 있습니다. 상한을 정하려면 <policy/>와 표면별 <profiles/>를 작성하세요.",
+        "no_policy_author_ceiling": "호스트 표면을 제한하는 정책이나 호스트 프로필이 없습니다. 앱과 작업 프로필은 자체 범위를 계속 제한할 수 있습니다. 상한을 정하려면 <policy/>와 표면별 <profiles/>를 작성하세요. 정책 변경은 다음 재시작 후에 보입니다.",
         "rule_count_other": "규칙 {{count}}개",
         "built_in_rules_enforced_note": "기본 제공 규칙 {{total}}개 중 {{enabled}}개가 적용됩니다.",
         "bodyFields": {

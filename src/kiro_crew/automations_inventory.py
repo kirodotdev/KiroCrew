@@ -538,12 +538,15 @@ def _chat_link(session_key: str) -> str | None:
     return f"/chat?sid={quote(session_key.removeprefix('dashboard:'), safe='')}"
 
 
-def _resource_rows(raw: bytes, service_running: bool = True) -> list[AutomationRow]:
+def _resource_rows(
+    raw: bytes, service_running: bool = True, wakes_per_day: int | None = None
+) -> list[AutomationRow]:
     """Each held and each paused URI, in the state the subscription list itself
     shows (``resource_subscriptions._row``: a per-holder or per-URI pause, or the
     daily wake limit). *service_running*: this gateway holds a live subscription
     service; the configured switch alone is not read, since a change to it takes
-    effect only when the gateway restarts."""
+    effect only when the gateway restarts. *wakes_per_day*: the running service's
+    daily limit (0 = none); None infers no limit pause, as ``rows_for`` does."""
     from kiro_crew.dashboard.handlers.resource_subscriptions import rows_for
     from kiro_crew.mcp_gateway.resource_subscription_store import HolderRecord
 
@@ -553,7 +556,7 @@ def _resource_rows(raw: bytes, service_running: bool = True) -> list[AutomationR
         raise ValueError("not a subscription store")
     records = [r for r in (HolderRecord.from_json(entry) for entry in holders) if r is not None]
     rows = []
-    for sub in rows_for(records):
+    for sub in rows_for(records, wakes_per_day):
         if not service_running:
             state = _NOT_RUNNING.format(service="Resource subscriptions")
         elif sub["state"] == "paused":
@@ -645,6 +648,7 @@ def collect(
     autonudge_loaded: Mapping[str, Mapping[str, Any]] | None = None,
     heartbeat_running: bool = True,
     subscriptions_running: bool = True,
+    subscriptions_wakes_per_day: int | None = None,
     bot_names: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Every store's rows and state; ``total`` is the sum of the stores' row counts.
@@ -655,7 +659,9 @@ def collect(
     *cron_running*, *autonudge_running*, *heartbeat_running* and
     *subscriptions_running* say the gateway runs that service: a saved row of a
     service that is not running is listed, as not running. *autonudge_loaded* is
-    what :func:`_loop_rows` takes as *loaded*. The caller reads config and the
+    what :func:`_loop_rows` takes as *loaded*. *subscriptions_wakes_per_day* is
+    the running service's daily wake limit, as :func:`_resource_rows` takes it.
+    The caller reads config and the
     environment; this module reads only stores. *bot_names* maps each Bot's slug
     to its roster name, for a check-in's link.
     """
@@ -667,7 +673,9 @@ def collect(
         "heartbeat": lambda raw: _heartbeat_rows(raw, heartbeat_running),
         "webhook_source": lambda raw: _webhook_source_rows(raw, legacy_webhook_token),
         "register_hook": _register_hook_rows,
-        "resource_subscription": lambda raw: _resource_rows(raw, subscriptions_running),
+        "resource_subscription": lambda raw: _resource_rows(
+            raw, subscriptions_running, subscriptions_wakes_per_day
+        ),
     }
     reports = [_report(source, locators[source], build) for source, build in builders.items()]
     hooks = next(r for r in reports if r.source == "webhook_source")

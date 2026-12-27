@@ -265,6 +265,10 @@ class ResourceSource:
             # Never before the window of its last wake closes: a stop just after one wrote
             # its own time as the deadline.
             due = float(row["state"].get("due") or 0.0)
+            if row["health"] == HEALTH_PAUSED:
+                # Paused to the next UTC day under an older limit: the charge decides again
+                # under the current one, and pauses the row again if it is still reached.
+                due = 0.0
             self._arm(row["id"], max(due, self._now() + self._leading_delay(row["state"])))
         await self._flush_until_clear()
 

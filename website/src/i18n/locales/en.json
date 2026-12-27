@@ -8549,7 +8549,7 @@
         "loading_governance_policy": "Loading governance policy…",
         "loading_security_posture": "Loading security posture…",
         "no_enterprise_policy_in_effect": "No enterprise policy in effect",
-        "no_policy_author_ceiling": "No policy or host profile limits the host surface. App and task profiles can still limit their own scopes. To set a ceiling, write <policy/> and per-surface <profiles/>.",
+        "no_policy_author_ceiling": "No policy or host profile limits the host surface. App and task profiles can still limit their own scopes. To set a ceiling, write <policy/> and per-surface <profiles/>. A policy change shows up after the next restart.",
         "not_restricted": "Not restricted",
         "off": "off",
         "optional_why_shown_to_the_agent_when_this_rule_fir": "Optional: why. Shown to the agent when this rule fires",
