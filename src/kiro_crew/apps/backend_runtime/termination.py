@@ -30,8 +30,10 @@ from kiro_crew.apps.backend_runtime.tracking import (
     _advance_lifecycle_locked,
     _health_reconcile_lock,
     _lock,
+    _moving_backend,
     _processes,
     _restart_attempts,
+    _settles_backend,
 )
 from kiro_crew.sel import sel
 from kiro_crew.session_pid import group_vouching_available, signal_orphaned_spawn_group
@@ -344,6 +346,7 @@ def _wait_for_pids(pids: list[int], timeout: float = 2.0) -> None:
             time.sleep(0.1)
 
 
+@_settles_backend
 def stop_app_backend(
     app_name: str,
     *,
@@ -369,6 +372,7 @@ def stop_app_backend(
     # caller's scrub then wins), or this pop lands first and the reconcile's identity
     # check fails. Lock order matches `_set_backend_health`: reconcile lock, then `_lock`.
     with _health_reconcile_lock:
+        _moving_backend()
         with _lock:
             if _expected is not None and _processes.get(app_name) is not _expected:
                 return False

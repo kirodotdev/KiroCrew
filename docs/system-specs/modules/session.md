@@ -1251,6 +1251,23 @@ judges) replaces this recycle only when the provider swaps conversations in plac
 `_start_fresh_conversation`'s reset fallback would pop it under them, so a `_bg`
 that cannot swap in place recycles here as before.
 
+A dashboard turn refused as `context_overflow` on claude is made smaller and goes
+on (`acp_recovery._overflow_recovered`). First the images are taken out of the
+native transcript in place (`claude_image_strip`), which keeps every word: the
+session is reset, the file rewritten, and the replay resumes it. With no image to
+take out, `/compact` runs in the live session. The automatic replay tries
+neither step again until a turn lands; nothing is discarded, and a conversation
+that stays too big ends on the error card. A rewrite that failed leaves the next
+message a person sends its own try. A non-persistent chat or one with attached sub-agents is not rewritten.
+Only the history after the last `compact_boundary` row is read or changed, and
+only the blocks Claude Code sends (message images, tool-result images, the Read
+tool's image record); recorded tool arguments stay. A Stop or a newer message
+before the rewrite cancels it. On claude the `/compact` verdict is that turn's
+own end, so a refused or stopped `/compact` fails at once instead of waiting
+for a status frame. The one-shot is spent only by a compaction that completed.
+A `/compact` that ran out of wait time still marks the skills context for the
+next prompt, since it may finish before then.
+
 ### Multiplexed _bg runtime
 
 `get_bg_session()` acquires a `_bg` handle, dispatching by the background
@@ -5484,7 +5501,18 @@ retry after a failed write), the dashboard turn awaits `SessionManager.aflush()`
 before it goes out, so the marker is on disk, written off the event loop, and a
 failed write fails the turn instead of sending it. A kiro-cli session never
 carries the marker, so its turns await no flush. The marker is cleared by
-`consume_first_turn_history_owed` through `clear_sid_unlanded`. `close_all`
+`consume_first_turn_history_owed` through `clear_sid_unlanded`. On KAS it is
+also cleared as soon as the engine first answers the turn that carried the
+history (its first text or tool call, `_report_consumed` in
+`chat_turn/turn_ledgers.py` calling `note_first_turn_history_held`): KAS keeps
+a prompt it has answered whatever ends the turn, because a cancel reverts
+nothing and `discard_unanswered_prompt` refuses once the engine answered. So a
+restart that cuts a chat's first turn loads the session that holds the prompt
+and its tool calls, instead of starting a new one. Only the on-disk marker goes
+then, and it is flushed before that first answer is shown, as the marker was
+flushed before the prompt was sent. A failed write there is logged and leaves
+the marker on disk, so a restart replays the history as before and the answered
+turn goes on. The in-memory debt keeps the settle rules above. `close_all`
 rewrites the same sid at shutdown and leaves the marker alone. After a restart,
 `SessionMap.get` refuses a sid named by the marker on every backend other than
 kiro-cli. It refuses without repairing the entry, because `get` also runs while
@@ -6002,7 +6030,14 @@ session or Stop generation, or a claimed cancel ends it with no cancel, and so
 does a client whose `steer_reaches_next_step` is True (a claude steer queued as a
 `session/prompt`, `acp/claude_queued_steer.py`): the model reads that steer at its
 next step without the running tool being cut, so a cancel would only throw the
-turn's work away. The
+turn's work away. On a KAS session with background jobs and Auto background on, a shell
+command that holds the steer back is moved to the background 1.5 s after the steer, or
+1.5 to 2 s after it starts (`acp/kas_steer_move.py`, [acp-client](acp-client.md)). A command that
+started late can still be on its way out when the timer fires (the client's
+`steer_moving_command`), so
+the timer then waits another 3.0 s and asks again. The cancel is the fallback: for another tool,
+for a command whose move failed,
+and for one whose job Kiro Crew's limits would stop at once. The
 unconsumed steer stays registered, so the cancelled turn's teardown requeues it
 once through `_requeue_unconsumed_steers` as protected priority on its existing
 row; a turn that ends during the grace requeues it the same way. The turn-end

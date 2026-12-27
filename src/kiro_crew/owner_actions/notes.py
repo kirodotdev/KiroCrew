@@ -21,6 +21,7 @@ import hmac
 import json
 import logging
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +31,7 @@ PREFIX = "[Owner action]"
 
 
 def text_for(req: Any, answer: dict[str, Any], actor: Any) -> str:
-    """The one line the asking chat reads about a late yes and how it ended."""
+    """The one line the asking chat reads about a yes that ended after its tool's wait."""
     from kiro_crew.owner_actions.request_kinds import shown
 
     state = str(answer.get("state") or "")
@@ -49,14 +50,16 @@ def text_for(req: Any, answer: dict[str, Any], actor: Any) -> str:
             "The new checkout was staged and the gateway was not restarted; "
             f"restart it by hand: {restart}."
         )
-    elif state in ("done", "approved"):
+    elif state == "done":
         tail = "It was done."
+    elif state == "approved":
+        tail = "Whether it was done is not known; check it before asking again."
     else:
         code = str(answer.get("code") or "refused")
         tail = f"It was not done ({code})."
     line = req.line or req.kind
     return (
-        f"{PREFIX} {said_yes(actor)} after the tool stopped waiting "
+        f"{PREFIX} {said_yes(actor)}, and it ended after the tool stopped waiting "
         f"(request {req.id}): {line} {tail}"
     )
 
@@ -107,13 +110,67 @@ def _queue(state: Any, slot_key: str, session_key: str, text: str, *, row: bool 
     return True
 
 
+# ── a session no open tab shows ──
+
+#: The most lines kept for one session, and the most sessions with lines kept.
+_HELD_LINES = 32
+_HELD_SESSIONS = 256
+
+
+def _held(state: Any) -> dict[str, list[str]]:
+    held = getattr(state, "owner_action_held_notes", None)
+    if not isinstance(held, dict):
+        held = state.owner_action_held_notes = {}
+    return held
+
+
+def _hold(state: Any, session_key: str, text: str) -> bool:
+    """Keep *text* for the next turn of *session_key*; ``False`` for no session. Memory
+    only, as a tab's own queue is."""
+    if not session_key:
+        return False
+    held = _held(state)
+    lines = held.setdefault(session_key, [])
+    lines.append(text)
+    del lines[:-_HELD_LINES]
+    while len(held) > _HELD_SESSIONS:
+        held.pop(next(iter(held)))
+    return True
+
+
+def adopt(state: Any, slot: Any, session_key: str) -> None:
+    """Move the lines kept for *session_key* into *slot*'s queue: a tab shows it again."""
+    pending = getattr(slot, "_pending_subagent_failures", None)
+    if isinstance(pending, list):
+        pending.extend(_held(state).pop(session_key, []))
+
+
+def take_held(state: Any, keys: list[str]) -> tuple[list[str], Callable[[bool], None]] | None:
+    """The lines kept for any of *keys*, for a turn no tab shows, and the call its settle
+    makes: they are dropped once the turn landed. ``None`` when nothing is kept."""
+    held = _held(state)
+    taken = [(key, list(held[key])) for key in keys if held.get(key)]
+    if not taken:
+        return None
+
+    def _settle(landed: bool) -> None:
+        for key, lines in taken:
+            if landed and held.get(key, [])[: len(lines)] == lines:
+                del held[key][: len(lines)]
+                if not held[key]:
+                    del held[key]
+
+    return [line for _key, lines in taken for line in lines], _settle
+
+
 def leave(state: Any, req: Any, text: str) -> bool:
-    """Write *text* into the chat that asked *req*; ``False`` when no chat shows it."""
+    """Write *text* into the chat that asked *req*; with no tab showing it, keep it for the
+    asking session's next turn. ``False`` when there is neither."""
     slot_key = str(getattr(req, "slot_key", "") or "")
     session_key = str(getattr(req, "session_key", "") or "")
     if not _queue(state, slot_key, session_key, text):
-        logger.info("owner action %s: no open chat to tell of its yes", req.id)
-        return False
+        logger.info("owner action %s: no open chat; kept for its session's next turn", req.id)
+        return _hold(state, session_key, text)
     return True
 
 
@@ -245,19 +302,22 @@ def queue_kept(state: Any, rec: dict[str, Any]) -> bool:
     """
     slot_key = str(rec.get("slot_key") or "")
     session_key = str(rec.get("session_key") or "")
-    return _queue(state, slot_key, session_key, str(rec.get("text") or ""), row=False)
+    text = str(rec.get("text") or "")
+    return _queue(state, slot_key, session_key, text, row=False) or _hold(state, session_key, text)
 
 
 __all__ = [
     "ENDS_TURN",
     "KEPT_NAME",
     "PREFIX",
+    "adopt",
     "forget_kept",
     "keep",
     "leave",
     "queue_kept",
     "restart_text",
     "said_yes",
+    "take_held",
     "take_kept",
     "text_for",
 ]

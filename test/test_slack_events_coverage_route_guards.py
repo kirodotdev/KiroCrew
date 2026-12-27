@@ -13,6 +13,7 @@ Conventions follow ``test_slack_events_coverage.py``: a ``MagicMock`` stand-in f
 from __future__ import annotations
 
 import threading
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -25,6 +26,7 @@ from slack_wire_helpers import slack_wire
 from kiro_crew.channel_history import ChannelHistory
 from kiro_crew.config.loader import ACTIVATION_OFF, ACTIVATION_REVIEW, ChannelConfig, SlackConfig
 from kiro_crew.slack import events as ev
+from kiro_crew.slack.events_inbound import TrustedBotTurnLedger
 
 
 @pytest.fixture(name="_real_sel")
@@ -1074,6 +1076,95 @@ class TestRouteMessageGuards:
                 await _drain(orch)
         assert hm.await_count == 3  # bot turn 1 + human turn + bot turn after reset
         assert ev._trusted_bot_turns.count("D_RESET:300.0") == 1
+
+    @pytest.mark.asyncio
+    async def test_a_capped_thread_is_told_once_per_hit(self):
+        """The first refused trusted-bot post posts one line in the thread; later
+        refusals are silent until an allowed human resets the count."""
+        orch = _make_orch()
+        orch._cfg.slack.trusted_bot_turn_limit = 1
+        seen = ev.SeenCache()
+
+        async def bot_post(ts: str) -> None:
+            with patch("kiro_crew.slack.events.is_allowed_user", return_value=False):
+                await ev._route_message(
+                    orch,
+                    _event(user="", bot_id="B_TRUSTED", channel="D_TOLD", ts=ts, thread_ts="700.0"),
+                    seen,
+                    from_trusted_bot=True,
+                )
+                await _drain(orch)
+
+        def told() -> list[Any]:
+            return [
+                c
+                for c in orch.slack.post_message.await_args_list
+                if c.args[1]
+                == "Bot posts are paused here: 1 bot posts in a row reached the limit. "
+                "Reply here and mention me to start the count again."
+            ]
+
+        with patch("kiro_crew.slack.events.handle_message", new_callable=AsyncMock):
+            await bot_post("700.1")
+            orch.slack.post_message.side_effect = OSError("post refused")
+            await bot_post("700.2")
+            assert len(told()) == 1
+            orch.slack.post_message.side_effect = None
+            for ts in ("700.3", "700.4"):
+                await bot_post(ts)
+            assert [c.args[0::2] for c in told()] == [("D_TOLD", "700.0")] * 2
+            orch.slack.post_ephemeral.assert_not_awaited()
+            with patch("kiro_crew.slack.events.is_allowed_user", return_value=True):
+                await ev._route_message(
+                    orch,
+                    _event(user="U_OWNER", channel="D_TOLD", ts="700.5", thread_ts="700.0"),
+                    seen,
+                )
+                await _drain(orch)
+            for ts in ("700.6", "700.7", "700.8"):
+                await bot_post(ts)
+        assert len(told()) == 3
+
+    @pytest.mark.asyncio
+    async def test_capped_review_thread_gets_no_turn_limit_notice(self):
+        orch = _make_orch(channels={"C_REV": ChannelConfig(activation=ACTIVATION_REVIEW)})
+        orch._cfg.slack.trusted_bot_turn_limit = 1
+        ev._trusted_bot_turns.increment("C_REV:700.0")
+        with patch("kiro_crew.slack.events.is_allowed_user", return_value=False):
+            await ev._route_message(
+                orch,
+                _event(user="", bot_id="B_TRUSTED", channel="C_REV", thread_ts="700.0"),
+                ev.SeenCache(),
+                is_mention=True,
+                from_trusted_bot=True,
+            )
+        orch.slack.post_message.assert_not_awaited()
+        orch.slack.post_ephemeral.assert_awaited_once()
+
+    def test_a_failed_line_releases_only_its_own_reservation(self):
+        """A failed Slack line is tried again on the next refusal; the note is not."""
+        ledger = TrustedBotTurnLedger()
+        ledger.increment("thread")
+        assert ledger.first_refusal("thread", "note")
+        release = ledger.first_refusal("thread", "line")
+        assert release is not None
+        assert ledger.first_refusal("thread", "line") is None
+        release()  # the post raised
+        assert ledger.first_refusal("thread", "line") is not None
+        assert ledger.first_refusal("thread", "note") is None
+
+    def test_admitted_turn_after_limit_increase_allows_fresh_notices(self):
+        ledger = TrustedBotTurnLedger()
+        ledger.increment("thread")
+        assert ledger.first_refusal("thread", "note")
+        old_line = ledger.first_refusal("thread", "line")
+        assert old_line is not None
+        ledger.increment("thread")  # A higher limit admits the next bot turn.
+        assert ledger.count("thread") == 2
+        assert ledger.first_refusal("thread", "note")
+        assert ledger.first_refusal("thread", "line")
+        old_line()  # A late failure cannot clear the new pause's reservation.
+        assert ledger.first_refusal("thread", "line") is None
 
     @pytest.mark.asyncio
     async def test_turn_counts_are_per_thread(self):

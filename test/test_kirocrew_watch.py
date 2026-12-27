@@ -14,15 +14,18 @@ from typing import Any
 
 import pytest
 
+from kiro_crew.monitoring.github_workflow_run import GitHubWorkflowRunProbeResult
 from kiro_crew.monitoring.models import (
     MonitorObservation,
     MonitorObservationStatus,
     MonitorProbeResult,
     ProviderErrorKind,
 )
-from kiro_crew.monitoring.pull_request import provider_error_result
+from kiro_crew.monitoring.pull_request import PullRequestProbeResult, provider_error_result
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 from kirocrew_watch.watch import (
+    ALREADY_ENDED,
+    FORBIDDEN,
     INVALID_PARAMS,
     NOT_FOUND,
     PR_CHANGED,
@@ -51,6 +54,7 @@ def pr_result(
     target: str = PR,
     supplemental: ProviderErrorKind | None = None,
     checks_complete: bool = True,
+    ended_at: str = "",
 ) -> MonitorProbeResult:
     canonical: dict[str, object] = {
         "blocking_review": "none",
@@ -71,18 +75,22 @@ def pr_result(
         "target": target,
         "unresolved_review_threads": 0,
     }
-    return MonitorProbeResult(
+    return PullRequestProbeResult(
+        response=None,
         canonical=canonical,
         observation=MonitorObservation(
             fingerprint,
             MonitorObservationStatus.PENDING,
             supplemental_provider_error=supplemental,
         ),
+        ended_at=ended_at,
     )
 
 
-def run_result(status: str, conclusion: str = "") -> MonitorProbeResult:
-    return MonitorProbeResult(
+def run_result(status: str, conclusion: str = "", completed_at: str = "") -> MonitorProbeResult:
+    return GitHubWorkflowRunProbeResult(
+        response=None,
+        completed_at=completed_at,
         canonical={
             "conclusion": conclusion,
             "event": "push",
@@ -207,7 +215,8 @@ def test_a_failed_read_is_an_error_never_no_change(kind: ProviderErrorKind) -> N
     cursor = poll(watch, PR_CHANGED, {"url": PR}, None)["cursor"]
     read.now[PR] = provider_error_result(kind, "provider_x")
     error = refused(watch, PR_CHANGED, {"url": PR}, cursor)
-    assert error.code == PROVIDER_ERROR
+    # Access the reader lacks ends a poll subscription with Forbidden (SEP-3415).
+    assert error.code == (FORBIDDEN if kind is ProviderErrorKind.AUTHORIZATION else PROVIDER_ERROR)
     assert error.data == {"kind": kind.value, "reason": "provider_x", "subject": PR}
     # The client kept its cursor; once the read works, the change still comes.
     read.now[PR] = pr_result("b")
@@ -270,15 +279,117 @@ def test_an_extra_fires_once_when_it_ends_and_a_failed_extra_fails_the_poll() ->
     assert replay["events"][1]["eventId"] == sent
 
 
-def test_an_extra_already_ended_at_the_start_fires_on_the_next_poll() -> None:
+@pytest.mark.parametrize(
+    "name, args, subject",
+    [
+        (PR_ENDED, {"url": PR}, PR),
+        (PR_CHANGED, {"url": PR}, PR),
+        (PR_CHANGED, {"url": EXTRA, "also_wake_on": [PR]}, PR),
+    ],
+)
+def test_a_first_poll_on_an_ended_pull_request_is_already_ended(
+    name: str, args: dict[str, Any], subject: str
+) -> None:
+    # A null cursor replays nothing, so the end is never an event; the error tells
+    # the subscriber at once that nothing will come.
+    read = FakeRead()
+    read.now[PR] = pr_result("a", state="closed", ended_at="2026-12-26T09:02:41Z")
+    read.now[EXTRA] = pr_result("e", target=EXTRA)
+    error = refused(make(read), name, args)
+    assert error.code == ALREADY_ENDED
+    assert error.data == {
+        "reason": "already_ended",
+        "subject": subject,
+        "state": "closed",
+        "endedAt": "2026-12-26T09:02:41Z",
+    }
+
+
+def test_a_first_poll_on_a_completed_run_is_already_ended() -> None:
+    read = FakeRead()
+    read.now[RUN] = run_result("completed", "success", completed_at="2026-12-26T08:00:00Z")
+    error = refused(make(read), RUN_COMPLETED, {"url": RUN})
+    assert error.code == ALREADY_ENDED
+    assert error.data == {
+        "reason": "already_ended",
+        "subject": RUN,
+        "state": "completed",
+        "endedAt": "2026-12-26T08:00:00Z",
+        "conclusion": "success",
+    }
+
+
+def test_timestamp_is_when_it_happened_upstream() -> None:
     read = FakeRead()
     read.now[PR] = pr_result("a")
-    read.now[EXTRA] = pr_result("e", state="closed", target=EXTRA)
+    read.now[EXTRA] = pr_result("e", target=EXTRA)
+    read.now[RUN] = run_result("in_progress")
     watch = make(read)
     args = {"url": PR, "also_wake_on": [EXTRA]}
-    cursor = poll(watch, PR_CHANGED, args, None)["cursor"]
-    [event] = poll(watch, PR_CHANGED, args, cursor)["events"]
-    assert event["data"]["state"] == "closed"
+    changed = poll(watch, PR_CHANGED, args, None)["cursor"]
+    ended = poll(watch, PR_ENDED, {"url": PR}, None)["cursor"]
+    run = poll(watch, RUN_COMPLETED, {"url": RUN}, None)["cursor"]
+    seen = "2027-01-15T08:00:00Z"  # NOW
+    read.now[PR] = pr_result("b")
+    read.now[EXTRA] = pr_result("e", state="merged", target=EXTRA, ended_at="2027-01-15T07:59:00Z")
+    facts, extra = poll(watch, PR_CHANGED, args, changed)["events"]
+    assert facts["timestamp"] == seen  # no provider time for a facts change
+    assert extra["timestamp"] == "2027-01-15T07:59:00Z"
+    read.now[PR] = pr_result("c", state="merged", ended_at="2027-01-15T07:58:00Z")
+    [end] = poll(watch, PR_ENDED, {"url": PR}, ended)["events"]
+    assert end["timestamp"] == "2027-01-15T07:58:00Z"
+    read.now[RUN] = run_result("completed", "failure", completed_at="2027-01-15T07:57:00Z")
+    [done] = poll(watch, RUN_COMPLETED, {"url": RUN}, run)["events"]
+    assert done["timestamp"] == "2027-01-15T07:57:00Z"
+    # A provider with no end time (Bitbucket): the time it was seen.
+    read.now[PR] = pr_result("c", state="merged")
+    [unknown] = poll(watch, PR_ENDED, {"url": PR}, ended)["events"]
+    assert unknown["timestamp"] == seen
+
+
+def test_max_age_passes_over_an_old_event_moves_the_cursor_and_says_truncated() -> None:
+    read = FakeRead()
+    read.now[PR] = pr_result("a")
+    watch = make(read)
+    cursor = poll(watch, PR_ENDED, {"url": PR}, None)["cursor"]
+    read.now[PR] = pr_result("b", state="merged", ended_at="2027-01-15T07:00:00Z")  # 1 h ago
+    fresh = poll(watch, PR_ENDED, {"url": PR}, cursor, max_age_ms=2 * 3600 * 1000)
+    assert len(fresh["events"]) == 1 and fresh["truncated"] is False
+    old = poll(watch, PR_ENDED, {"url": PR}, cursor, max_age_ms=600_000)
+    assert old["events"] == [] and old["truncated"] is True
+    assert old["cursor"] == fresh["cursor"]
+    # maxAgeMs does not apply to a null cursor, which replays nothing anyway.
+    read.now[PR] = pr_result("a")
+    assert poll(watch, PR_ENDED, {"url": PR}, None, max_age_ms=0)["truncated"] is False
+
+
+def test_an_older_cursor_format_resets_to_now_with_truncated() -> None:
+    import base64
+    import json
+
+    read = FakeRead()
+    read.now[PR] = pr_result("a")
+    watch = make(read)
+    for version in (0, 1, 3, 99):
+        old = json.dumps({"v": version, "k": "x", "n": 0}).encode()
+        cursor = base64.urlsafe_b64encode(old).decode().rstrip("=")
+        answer = poll(watch, PR_CHANGED, {"url": PR}, cursor)
+        assert answer["events"] == [] and answer["truncated"] is True
+        assert answer["cursor"] == poll(watch, PR_CHANGED, {"url": PR}, None)["cursor"]
+
+
+def test_one_upstream_end_has_one_event_id_on_every_subscription() -> None:
+    read = FakeRead()
+    read.now[PR] = pr_result("a")
+    read.now[EXTRA] = pr_result("e", target=EXTRA)
+    watch = make(read)
+    as_extra = {"url": PR, "also_wake_on": [EXTRA]}
+    on_extra = poll(watch, PR_CHANGED, as_extra, None)["cursor"]
+    on_ended = poll(watch, PR_ENDED, {"url": EXTRA}, None)["cursor"]
+    read.now[EXTRA] = pr_result("e2", state="merged", target=EXTRA, ended_at="2027-01-15T07:00:00Z")
+    [a] = poll(watch, PR_CHANGED, as_extra, on_extra)["events"]
+    [b] = poll(watch, PR_ENDED, {"url": EXTRA}, on_ended)["events"]
+    assert a["eventId"] == b["eventId"]
 
 
 def test_max_events_pages_with_has_more() -> None:
@@ -434,8 +545,10 @@ def test_a_failed_checks_read_is_an_error_not_a_change() -> None:
     assert error.code == PROVIDER_ERROR
     assert error.data == {"kind": "transient", "reason": "supplemental_transient", "subject": PR}
     # The same partial read is enough to see an end.
+    read.now[PR] = pr_result("a")
+    start = poll(watch, PR_ENDED, {"url": PR}, None)["cursor"]
     read.now[PR] = pr_result("x", state="merged", supplemental=ProviderErrorKind.TRANSIENT)
-    ended = poll(watch, PR_ENDED, {"url": PR}, poll(watch, PR_ENDED, {"url": PR}, None)["cursor"])
+    ended = poll(watch, PR_ENDED, {"url": PR}, start)
     assert ended["events"][0]["data"]["state"] == "merged"
 
 
@@ -471,3 +584,105 @@ def test_the_cut_marker_is_not_counted_as_a_check() -> None:
     read.now[PR] = pr_result("c", failed=["checks:incomplete"])
     [failed] = poll(watch, PR_CHANGED, {"url": PR}, cursor)["events"]
     assert failed["data"]["facts"]["checks"]["failed"] == 1
+
+
+def test_a_reset_is_not_a_first_poll_and_passes_over_an_end() -> None:
+    import base64
+    import json
+
+    read = FakeRead()
+    read.now[PR] = pr_result("a")
+    read.now[EXTRA] = pr_result("e", state="merged", target=EXTRA, ended_at="2027-01-15T07:00:00Z")
+    watch = make(read)
+    args = {"url": PR, "also_wake_on": [EXTRA]}
+    old = base64.urlsafe_b64encode(json.dumps({"v": 0, "k": "x"}).encode()).decode()
+    answer = poll(watch, PR_CHANGED, args, old)
+    assert answer["events"] == [] and answer["truncated"] is True
+    # The extra's end was passed over by the reset: not sent later, not read again.
+    assert poll(watch, PR_CHANGED, args, answer["cursor"])["events"] == []
+    assert read.calls[-1] == ("github_pull_request", (PR,))
+    read.now[RUN] = run_result("completed", "success")
+    done = poll(watch, RUN_COMPLETED, {"url": RUN}, old)
+    assert done["events"] == [] and done["truncated"] is True
+
+
+def test_the_merge_seen_as_a_facts_change_is_the_same_upstream_event() -> None:
+    read = FakeRead()
+    read.now[PR] = pr_result("a")
+    watch = make(read)
+    changed = poll(watch, PR_CHANGED, {"url": PR}, None)["cursor"]
+    ended = poll(watch, PR_ENDED, {"url": PR}, None)["cursor"]
+    read.now[PR] = pr_result("m", state="merged", ended_at="2027-01-15T07:30:00Z")
+    [facts] = poll(watch, PR_CHANGED, {"url": PR}, changed)["events"]
+    [end] = poll(watch, PR_ENDED, {"url": PR}, ended)["events"]
+    assert facts["eventId"] == end["eventId"]
+    assert facts["timestamp"] == end["timestamp"] == "2027-01-15T07:30:00Z"
+    # A facts change seen after the merge is stamped when it was seen.
+    after = poll(watch, PR_CHANGED, {"url": PR}, changed)["cursor"]
+    read.now[PR] = pr_result("m2", state="merged", ended_at="2027-01-15T07:30:00Z")
+    [later] = poll(watch, PR_CHANGED, {"url": PR}, after)["events"]
+    assert later["timestamp"] == "2027-01-15T08:00:00Z"
+    assert later["eventId"] != end["eventId"]
+
+
+def test_github_spelling_does_not_change_an_upstream_event_id() -> None:
+    upper = "https://github.com/Acme/App/pull/7"
+    read = FakeRead()
+    read.now[PR] = pr_result("a")
+    read.now[upper] = pr_result("a", target=upper)
+    watch = make(read)
+    low = poll(watch, PR_ENDED, {"url": PR}, None)["cursor"]
+    up = poll(watch, PR_ENDED, {"url": upper}, None)["cursor"]
+    read.now[PR] = pr_result("m", state="merged", ended_at="2027-01-15T07:30:00Z")
+    read.now[upper] = pr_result("m", state="merged", target=upper, ended_at="2027-01-15T07:30:00Z")
+    [a] = poll(watch, PR_ENDED, {"url": PR}, low)["events"]
+    [b] = poll(watch, PR_ENDED, {"url": upper}, up)["events"]
+    assert a["eventId"] == b["eventId"]
+    assert b["data"]["subject"] == upper
+
+
+def test_max_age_keeps_fractions_takes_integer_floats_and_marks_an_old_cursor() -> None:
+    read = FakeRead()
+    read.now[PR] = pr_result("a")
+    clock = [NOW]
+    watch = Watch(read, clock=lambda: clock[0])
+    cursor = poll(watch, PR_ENDED, {"url": PR}, None)["cursor"]
+    # A merge 200 ms ago, inside a 500 ms window: its fraction is what keeps it in.
+    clock[0] = NOW + 1.1
+    read.now[PR] = pr_result("m", state="merged", ended_at="2027-01-15T08:00:00.900Z")
+    [event] = poll(watch, PR_ENDED, {"url": PR}, cursor, max_age_ms=500.0)["events"]
+    assert event["timestamp"] == "2027-01-15T08:00:00.900000Z"
+    with pytest.raises(WatchError):
+        asyncio.run(
+            asyncio.wait_for(
+                watch.poll(PR_ENDED, {"url": PR}, cursor, None, 1.5), FALLBACK_TIMEOUT_SECS
+            )
+        )
+    # No change, but the floor passed the cursor's last read: truncated.
+    read.now[PR] = pr_result("a")
+    quiet = poll(watch, PR_CHANGED, {"url": PR}, None)["cursor"]
+    clock[0] = NOW + 3600
+    answer = poll(watch, PR_CHANGED, {"url": PR}, quiet, max_age_ms=60_000)
+    assert answer["events"] == [] and answer["truncated"] is True
+    assert (
+        poll(watch, PR_CHANGED, {"url": PR}, answer["cursor"], max_age_ms=60_000)["truncated"]
+        is False
+    )
+
+
+def test_a_gitlab_host_not_allowed_is_forbidden() -> None:
+    error = refused(
+        make(FakeRead()), PR_CHANGED, {"url": "https://gitlab.example.com/a/b/-/merge_requests/1"}
+    )
+    assert error.code == FORBIDDEN
+    assert error.data is not None and error.data["reason"] == "host_not_allowlisted"
+
+
+def test_the_last_read_keeps_its_fraction() -> None:
+    read = FakeRead()
+    read.now[PR] = pr_result("a")
+    clock = [NOW + 0.9]
+    watch = Watch(read, clock=lambda: clock[0])
+    cursor = poll(watch, PR_CHANGED, {"url": PR}, None)["cursor"]
+    clock[0] = NOW + 1.1  # 200 ms later, inside a 500 ms window
+    assert poll(watch, PR_CHANGED, {"url": PR}, cursor, max_age_ms=500)["truncated"] is False

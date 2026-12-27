@@ -466,7 +466,10 @@ not even with "disable all" — which rules are pinned
 is set by the policy's `commands` scope, and composes with your settings on a
 tightest-wins basis (the categories an enterprise typically pins are listed in
 [Blocked commands](blocked-commands.md)). `kirocrew policy show` and
-`kirocrew policy explain` print the ceiling in force.
+`kirocrew policy explain` print the ceiling as it is read when you run them. A gateway
+already running keeps the one it started with until it is restarted or refreshes from
+a central source. Some controls, such as `agent_backend`, change only at a restart,
+even after a refresh.
 
 **Governance reaches computer use through two on/off keys only.** Driving native
 desktop applications is an opt-in you grant on a protected file, enforced on its

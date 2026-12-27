@@ -52,6 +52,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { SettingsLink } from '../../components/SettingsLink'
 import type { ExternalTerminalFallbackNote } from '../../lib/externalTerminal'
 import { TOGGLE_SIDE_TERMINAL_EVENT } from '../../lib/panelToggleShortcuts'
+import { usePaneOnline } from '../../lib/offlineReading'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import { lazyRetry } from '../../components/lazyRetry'
 import { fetchFileRead } from '../../utils/fileReadQuery'
@@ -702,9 +703,16 @@ export default function SidePanel({
   // rendered by the always-mounted BottomTerminalPanel root — this tab is
   // already gone by then.
   const deleteTerminalSession = useDeleteTerminalSession()
+  const paneOnline = usePaneOnline()
+  // Read when the close runs: a batch close awaits its confirm, and the link
+  // can drop before the user answers it.
+  const paneOnlineRef = useRef(paneOnline)
+  paneOnlineRef.current = paneOnline
   const handleCloseTab = useCallback((id: string) => {
     const t = tabs.find(x => x.id === id)
     if (t?.kind === 'terminal' && t.sessionId) {
+      // An embedded pane offline cannot stop the shell, so the tab stays.
+      if (!paneOnlineRef.current) return
       deleteTerminalSession.mutate(t.sessionId)
       disposeTerminalSession(t.sessionId)
     }
@@ -967,7 +975,7 @@ export default function SidePanel({
               separator={i > 0 && t.id !== activeId && dynamicTabs[i - 1].id !== activeId}
               instantLayout={resizing || slotSwitched || dimAnimating}
               onSelect={() => { void requestActive(t.id, activeId) }}
-              onClose={() => handleCloseTabs([t])}
+              onClose={() => closeTabFromChip(t)}
               onCloseDirect={() => closeTabFromChip(t)}
               closeOthersDisabled={dynamicTabs.length === 1}
               closeRightDisabled={i === dynamicTabs.length - 1}

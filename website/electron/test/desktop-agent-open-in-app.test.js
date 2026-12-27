@@ -1,7 +1,7 @@
 "use strict";
 
 // The desktop agent's open_in_app in the shell (runtime/desktop-agent/open-in-app.js)
-// and the route open it shares with the Crew Companion's "Open session"
+// and the route open it shares with an app window's "Open session"
 // (dashboard-session.js `openDashboardRoute`): a route is checked again here, and nothing
 // moves for a route or a window that cannot take it.
 
@@ -164,10 +164,9 @@ describe("the window an open goes to", () => {
     }
   });
 
-  it("is chosen by that one rule for the panel, the Crew Companion and the app windows", () => {
+  it("is chosen by that one rule for the panel and the app windows", () => {
     const main = readFileSync(path.join(__dirname, "..", "main.js"), "utf8");
     assert.match(main, /createOpenInApp\(\{\s*getWindow: \(\) => dashboardWindowFor\(windows, BACKEND_URL\),/);
-    assert.match(main, /getDashboardWindow: \(\) => dashboardWindowFor\(windows, BACKEND_URL\),/);
     assert.match(main, /openDashboardSession\(\s*dashboardWindowFor\(windows, BACKEND_URL\), BACKEND_URL,/);
   });
 });

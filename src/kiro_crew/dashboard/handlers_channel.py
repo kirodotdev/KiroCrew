@@ -679,6 +679,11 @@ async def api_channel_approve_agent(request: web.Request) -> web.Response:
             status=403,
         )
     if agent._approval_future and not agent._approval_future.done():
+        # Only a click on the waiting card answers it. A saved card with no id is an earlier one.
+        if body.get("approval_id") != agent._pending_approval_id:
+            # The words the page reads as final (``isTerminalApprovalRefusal``): the clicked
+            # card is over, and pressing it again gets the same answer.
+            return _deny_trust_grant(agent, action, "approval_superseded", "no pending approval")
         if action in ("trust_command", "trust_base"):
             # Per-command grant scoped to THIS agent, derived SERVER-SIDE
             # from the pending approval's canonical shell command (stashed by
@@ -1040,6 +1045,17 @@ async def api_channel_clear_context(request: web.Request) -> web.Response:
                 resources=ch.id,
             )
             return web.json_response({"error": "agent_id required"}, status=400)
+        if not isinstance(agent_id, str):
+            sel().log_api_access(
+                caller="dashboard",
+                operation="channel.clear_context",
+                outcome="denied",
+                source="dashboard",
+                resources=ch.id,
+            )
+            return web.json_response(
+                {"error": "agent_id must be a string", "code": "invalid_field_type"}, status=400
+            )
     # The whole clear runs under the channel's log lock: the resets below AWAIT, so a post
     # cannot reach the inbox mid-clear and one already there refuses its member.
     async with ch._log_lock:

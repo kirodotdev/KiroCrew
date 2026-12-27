@@ -6,7 +6,8 @@ key its strict gate verified, or none. The answer is one of:
 
 * :data:`OWNER_CHAT`: a dashboard chat the owner created and drives, on a turn the owner
   sent there (``deny_override.slot_is_owners`` and ``turn_is_owners``): a card is shown in it;
-* :data:`CHANNEL`: a messaging channel conversation: the channel's own owner prompt asks;
+* :data:`CHANNEL`: a messaging channel conversation, or one whose turn runs a session it
+  resumed: the channel's own owner prompt asks;
 * :data:`ABSENT`: no owner is present to ask: a sub-agent, a scheduled run, a chat's
   background turn, a session with no live chat, or a call with no verified session at
   all. Only a standing grant can cover it;
@@ -46,7 +47,7 @@ class AskingChat:
 def _classify_slot(state: Any, session_key: str) -> AskingChat:
     from kiro_crew.dashboard.deny_override import slot_is_owners, turn_is_owners
     from kiro_crew.dashboard.session_control import UNATTENDED_SLOT_PREFIXES, caller_slot_key
-    from kiro_crew.messaging.link import channel_namespace_of
+    from kiro_crew.messaging.link import channel_driver, channel_namespace_of
 
     if session_key.startswith("subagent:"):
         return AskingChat(ABSENT, session_key, why="a sub-agent")
@@ -54,6 +55,17 @@ def _classify_slot(state: Any, session_key: str) -> AskingChat:
         return AskingChat(CHANNEL, session_key, why="a channel conversation")
     slot_key = caller_slot_key(state, session_key)
     slot = state.get_slot(slot_key) if slot_key else None
+    driver = channel_driver(session_key)
+    if (
+        channel_namespace_of(driver)
+        and not getattr(slot, "turn_running", False)
+        and not getattr(slot, "_app", "")
+    ):
+        # A channel conversation resumed this session and its turn runs it now: the
+        # person is there, not in the tab.
+        return AskingChat(
+            CHANNEL, driver, slot_key if slot is not None else "", why="a channel conversation"
+        )
     if not slot_key or slot is None:
         return AskingChat(ABSENT, session_key, why="no open chat")
     if slot_key.startswith(UNATTENDED_SLOT_PREFIXES):

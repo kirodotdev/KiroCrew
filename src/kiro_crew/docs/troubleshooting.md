@@ -664,7 +664,7 @@ dropped, compacts as an ordinary KAS chat does (above). If compaction fires ofte
   transcript on screen stays whole. It does not change a Claude Code chat,
   which always compacts in place, an idle compaction, which always runs
   native, a KAS chat that follows the global threshold, where KAS summarizes on its
-  own (see above), or a KAS chat the background compaction preview covers,
+  own (see above), or a KAS chat background compaction covers,
   where Crew writes a summary in the background and switches sessions between
   turns. When the fresh session would not free enough context, or is not
   allowed (another chat type, held background work), native compaction runs
@@ -825,8 +825,8 @@ day in the future (a test fixture can set one) counts as touched when that date
 was set, not on that date, except on Windows, where it keeps the directory until
 that date. On Linux a directory is also kept while any other running process
 still uses it as its temp directory, as its working directory or through an open
-file, and the gateway log names it and that process in a WARNING line on every
-hourly sweep that keeps it:
+file. The gateway log names it and that process in a WARNING line when a sweep
+first keeps it for that process, then about once a day while it stays kept:
 `agent-scratch: keeping '<name>': its owners are dead, but live pid <pid> still uses it`.
 A Codex runtime's private database directory goes sooner: when Kiro Crew stops
 that runtime and finds none of its processes left, it deletes the directory at

@@ -20,7 +20,7 @@ import { i18nT } from '../i18n/t'
 import { applyCardUpdate, cardsQueryKey, CARD_KINDS, type Card, type CardChange } from '../api/cards'
 import { CARD_REGISTRY } from './cardRegistry'
 import { fillBody } from './runPlan'
-import ConversationCard, { readCardRef } from './ConversationCard'
+import ConversationCard, { CardRecordLine, readCardRef } from './ConversationCard'
 import { cardsRereadMs } from './useChangeCards'
 import { answerWindow, STOPPED_LINE_GRACE_MS } from './ChangeCard'
 import type { ChatMessage } from '../types'
@@ -1633,5 +1633,21 @@ describe('card re-read', () => {
     expect(cardsRereadMs([card({ status: 'applied', step_running: true })])).toBe(60_000)
     expect(cardsRereadMs([card({ status: 'applied' })])).toBe(false)
     expect(cardsRereadMs([card({ status: 'pending' })])).toBe(60_000)
+  })
+})
+
+describe('the record of a card the store no longer holds', () => {
+  it('keeps the gateway summary of an outcome nobody knows', () => {
+    const summary = 'The owner said yes, but whether it was done is not known, so check it: Restart the gateway'
+    const ref = readCardRef(row({ id: 'gone', kind: 'owner.action', title: 'Restart the gateway', status: 'partial' }, { summary }))
+    expect(ref?.summary).toBe(summary)
+    render(<CardRecordLine card={ref!} />)
+    expect(screen.getByTestId('change-card-record').textContent).toBe(summary)
+  })
+
+  it('words a partial record with no summary as before', () => {
+    const ref = readCardRef(row({ id: 'gone', kind: 'owner.action', title: 'Restart', status: 'partial' }))
+    render(<CardRecordLine card={ref!} />)
+    expect(screen.getByTestId('change-card-record').textContent).toBe('Partly done: Restart')
   })
 })

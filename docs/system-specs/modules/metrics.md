@@ -201,7 +201,7 @@ worst case is one dropped export cycle rather than a corrupt shard.
 | `beacon_enabled` | `true` | The anonymous daily heartbeat. See "Anonymous outbound telemetry" below. |
 | `beacon_endpoint` | the shipped CloudFront URL | HTTPS base URL of the heartbeat; empty sends nothing, a non-https value is cleared. |
 | `plan_alert_pcts` | `[]` | Plan-credit percentages (above 0, at most 1000) at which to send one notification per plan period, read when the credit pill refreshes (`dashboard/handlers/plan_credit_alerts.py`). A reading with Kiro usage windows carries no monthly credits, so it sends none. Empty = no alerts. |
-| `day_spike_factor` | `0` | One notification per local day when today's credits reach this many times the mean of the last 7 days that used any (at least 3 such days, at least 5 credits today), read when the credit pill refreshes. 0 = off. |
+| `day_spike_factor` | `0` | One notification per day in the configured `timezone` (else the machine's) when today's credits reach this many times the mean of the last 7 days that used any (at least 3 such days, at least 5 credits today), read when the credit pill refreshes. 0 = off. |
 
 Field validation (`TelemetryConfig.__post_init__`): `export_interval_seconds`
 below 1 is floored to 1; negative `retention_days` / `max_total_mb` are clamped
@@ -876,6 +876,7 @@ not PATCH-writable; the config view masks it).
 | `kirocrew.mcp_gateway.liveness.escalated_latency_ms` | histogram (ms) | `process` (`gatewayd`) | `mcp_gateway/manager.py`, recorded only when the escalated probe was answered (a miss has no latency), so the `_LIVENESS_ESCALATED_TIMEOUT_SECS` bound can be checked against field data |
 | `kirocrew.approval.decisions` | counter | `decision` (`allow` / `auto_approve` / `deny` — the gate's own bounded action constant), `security_deny` (bool — separates a hard security refusal from a policy-state deny) | `hook_runtime/hook_types.py::ToolHookResult._count`, called by the four result factories and nowhere else, so it fires exactly once per gate consultation. A surface that OVERRIDES the gate constructs a result directly (the chat runner downgrading an auto-approve to an interactive card, for instance) and is deliberately NOT counted: counting every construction would report one request as two decisions and keep a count for a verdict that was discarded. Counting from the factories rather than from `__post_init__` behind a flag is what removes the flag — it had no reader but the counter, so it was state carried purely to signal. Both attributes are bounded by construction — no deny reason, tool name or command reaches the recorder. |
 | `kirocrew.adaptive.decisions` | counter | `action` (`decrease` / `increase` / `pause` / `probe` / `resume`) | `adaptive/controller.py::AdaptiveController.apply`; emitted only when adaptive concurrency changes a cap or pause state, not on hold/fixed ticks. |
+| `kirocrew.shared_crew.start_now` | counter | `outcome` (`started` / `already_started` / `refused` / `failed`), `reason` (`none` / `not_queued` / `start_now_limit` / `memory_floor` / `owner_only` / `app_token` / `runtime_error`), `over` (`none` / `principal` / `crew` / `both`), `caller` (`dashboard` / `app` / `internal`) | `shared_crew/admission_start_now.py::record_attempt`, one per Start now attempt on a queued chat turn, granted or refused. No work id, slot or session key is emitted. |
 | `kirocrew.sel.prune_failed.count` | counter | — | `heartbeat.py`; one point when the daily Security Event Log retention prune raises. |
 | `kirocrew.taskq.depth` | histogram (1) | `state` (a `taskq.model` state name — the closed `model.STATES` set, terminals included: the sampler reads a bare `GROUP BY state`) | `dashboard/session_health.py::SessionHealthMonitor._sample_metrics`, one observation per state per health computation: the durable queue's depth as the sampler saw it. The aggregator's last/max reading per state is the gauge. |
 | `kirocrew.taskq.oldest_wait_secs` | histogram (s) | — | same sampler; age of the oldest row still waiting for dispatch (`TaskStore.oldest_wait_secs`). |
@@ -1397,8 +1398,12 @@ the panel, never an owner.
 Separate from the OTEL histogram sink above (`~/.kiro/crew/metrics/`, DELTA
 histograms for trends/alerting), the gateway also keeps a **per-turn row store**
 for cost and context analytics: one JSON object per model-spending turn appended
-to `<data home>/usage/tokens/YYYY-MM-DD.jsonl` (shards partitioned by the user's
-local date). It is always on (not gated by `telemetry.enabled`) and never
+to `<data home>/usage/tokens/YYYY-MM-DD.jsonl` (shards partitioned by the day in
+the configured `timezone`, else the process's own zone: `usage_rows.usage_zone`,
+which every usage reader cuts its days with, the CLI's `kirocrew usage` included).
+A shard keeps the name the zone in force gave it when it was written, so a window's
+shard choice reaches two days past each end (Wrapped's year does too), and the
+readers keep only the rows whose own time is inside it. It is always on (not gated by `telemetry.enabled`) and never
 egresses the host. Written by `dashboard/handlers/usage.py::persist_token_record`
 (sync) / `persist_token_record_async` (the chat hot path — builds the record
 on-loop, offloads the append via `asyncio.to_thread`); both are best-effort
@@ -2156,8 +2161,10 @@ carried the key keeps no title. Only an explicit metadata title counts: `list_se
 would answer with the first user message and then with the session key, which
 turns a ranking label into prompt text and leaves no way to tell a named
 conversation from an unnamed one. A row with neither source reports an absent
-title rather than its key. Both sources pass the same two scanners on the way
-out, so where a title came from cannot change what leaves the endpoint.
+title rather than its key. A titled row whose session no open chat has carries
+`closed: true`, and the page shows its title as plain text, because `?sid=` opens
+only an open chat. Both sources pass the same two scanners on the way out, so
+where a title came from cannot change what leaves the endpoint.
 
 **The growth slope is fitted per segment, never across the window.** Occupancy
 is a sawtooth: a compaction drops it back toward empty, and 7 of the 8

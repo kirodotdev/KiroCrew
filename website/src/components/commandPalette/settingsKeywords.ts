@@ -398,6 +398,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'instances.auto-connect-crews': ['connect remote crews on start', 'auto connect remote crew', 'reconnect crews'],
   'instances.crews-kept-loaded': ['warm crews', 'how many crews stay loaded', 'loaded remote crews'],
   'instances.enable-remote-crew-management': ['remote crews', 'add a remote crew', 'cloud desktop crew', 'remote crew management is disabled'],
+  'instances.phone-access': ['use this on your phone', 'open crew on my phone', 'tailscale', 'qr code'],
   'instances.remote-control': ['use from my phone', 'kiro mobile', 'reach crew from other devices', 'relay', 'turn off remote control'],
 
   // Agent Harness. fuzzyMatch is literal, so the spaced, hyphenated and joined
@@ -420,6 +421,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'notifications.play-sound-on-new-notifications': ['alert', 'audio', 'mute', 'silent', 'notification sound', 'ding', 'turn off notification sound', 'beep'],
   'notifications.play-sounds-only-during-set-hours': ['quiet hours', 'night mode for sounds', 'sound schedule'],
   'notifications.show-a-banner-while-this-window-is-open': ['in-app banner', 'toast', 'popup notification'],
+  'notifications.include-remote-crews': ['notifications from other computers', 'remote crew notifications', 'answer remote crews from the bell', 'all crews in one bell'],
   'notifications.smart-notification': ['notifications that wait on me', 'hide noisy notifications', 'only important notifications', 'quieter notifications'],
   'notifications.sound-category-agent': ['agent message sound', 'proactive message sound'],
   'notifications.sound-category-all': ['default notification sound', 'fallback sound'],
@@ -447,6 +449,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
 
   // Security
   'security.ask-me-before-running-tools-set-to-auto-approve-in-a-tool-server-s-settings': ['mcp', 'autoApprove', 'auto approve', 'honour_auto_approve', 'pre-approved tools', 'tools a server marks as safe', 'tools an MCP server pre-approves'],
+  'security.bots-missing': ['lost bots', 'bots disappeared', 'restore settings', 'undo settings change', 'put back bots'],
   'security.config-pending': ['config.json edited', 'settings changed outside', 'pending config changes', 'apply config edits'],
   'security.denied-commands': ['deny', 'denylist', 'blocklist', 'blocked commands', 'command rules', 'command blocked'],
   'security.governance-policy': ['policy', 'admin policy', 'security policy', 'governance'],

@@ -24,6 +24,7 @@ import shlex
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 import types
@@ -40,7 +41,7 @@ from kiro_crew.instances.constants import (
     DEFAULT_CHAINED_MINT_TIMEOUT_SECS,
     MINT_TIMEOUT_CEILING_SECS,
 )
-from kiro_crew.testing.wait import default_timeout
+from kiro_crew.testing.wait import default_timeout, wait_until
 
 TOKEN = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJkYXNoIn0.dGVzdC1vbmx5LXNpZ25hdHVyZQ"
 #: The token command, which prints the token without spelling it, as ``kirocrew token`` does.
@@ -170,6 +171,48 @@ def test_a_failed_token_command_hands_nothing_over(loopback) -> None:
     assert got.token == "" and result.exit_code == 3
     assert ho.result_line(result.stdout) == {"code": 3, "handed": False}
     assert TOKEN not in result.stdout and "?token=<handed-over>" in result.stdout
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="the host binds over TIME_WAIT on Linux only"
+)
+@POSIX_HOST
+@REAL_PROGRAM
+def test_a_mint_binds_a_port_an_earlier_hand_over_left_in_time_wait(loopback, monkeypatch) -> None:
+    """A hand-over that closed its connection first leaves its port in ``TIME_WAIT``.
+
+    A later mint that draws that port must still bind it, not answer ``port_busy``.
+    """
+    port = _port_in_time_wait()
+    monkeypatch.setattr(ho, "HANDOUT_PORTS", (port, port))
+    got = ho.mint("i-0abc", COMMAND)
+    assert ho.result_line(loopback["result"].stdout) == {"code": 0, "handed": True}
+    assert got.token == TOKEN and got.handed_over
+
+
+def _binds_without_reuse(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+        return True
+
+
+def _port_in_time_wait() -> int:
+    """A free port the kernel picks, left in ``TIME_WAIT`` with no listener, as a closed
+    hand-over leaves its own: the listener's side closes first."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
+        with socket.create_connection(("127.0.0.1", port)) as client:
+            conn, _ = srv.accept()
+            conn.close()
+            client.recv(1)
+    wait_until(lambda: not _binds_without_reuse(port), timeout=default_timeout())
+    return port
 
 
 def _listening_port(proc: subprocess.Popen) -> int:

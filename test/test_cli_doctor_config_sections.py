@@ -111,6 +111,10 @@ class TestEffectiveModelSection:
         cli_doctor._doctor_effective_model(self._cfg("auto"), "", issues)
         assert "tracking:    frozen (explicit pick)" in capsys.readouterr().out
 
+        agent_state.set_model_managed("kirocrew", True)
+        cli_doctor._doctor_effective_model(self._cfg("auto"), "", issues)
+        assert "tracking:    no explicit pick in its spec" in capsys.readouterr().out
+
     def test_unrecorded_tracking_is_named(self, capsys) -> None:
         self._install_spec("claude-opus-4.8")
         issues: list[str] = []

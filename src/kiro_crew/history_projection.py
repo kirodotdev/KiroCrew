@@ -313,12 +313,19 @@ class SessionMetadataProjection:
                     return False
                 # The chunk store holds data derived from this text under the
                 # same contract: drop() succeeds when no store file exists and
-                # fails when one exists and cannot be opened or erased.
+                # fails when one exists and cannot be opened or erased. A store
+                # that is only busy fails too, so the warning states no damage.
+                # Its -wal or -journal can hold chat text and outlives the file, so
+                # the warning names them, and a linked store's target, not the link.
                 vector_store = self._log._catalog_projection.vector_store
                 if existed and not vector_store.drop(identities):
                     _HISTORY_LOGGER.warning(
-                        "delete_session: could not remove the session's chunk rows, "
-                        "not deleting key=%s",
+                        "delete_session: chunk store %s could not be opened or erased, "
+                        "so a copy of this session's text may remain; not deleting "
+                        "key=%s (with the gateway stopped, and together with any -wal, "
+                        "-shm or -journal file beside it: if the store is damaged, "
+                        "remove the file to proceed)",
+                        os.path.realpath(vector_store.db_path),
                         key,
                     )
                     return False

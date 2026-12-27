@@ -122,7 +122,6 @@ agent loads only the one it needs.
 
 | Spec | Subsystem |
 |---|---|
-| [aws-control.md](aws-control.md) | The AWS account portal and S3-backed cloud drive app: accounts, Drive/Library/Backup, consent and confirmation guards, and sharing. |
 | [command-bar.md](command-bar.md) | The dashboard's quick-search launcher and its on/off setting: the request-free root, ranking, scopes, and the fold of the former Command Bar app. |
 | [mochi.md](mochi.md) | The Mochi app. |
 

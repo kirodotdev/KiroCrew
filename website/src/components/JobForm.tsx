@@ -134,8 +134,8 @@ export function unroundedInterval(secs: number): string | null {
 /** The interval fields a stored interval opens as. The unit is the largest one
  *  that divides `secs` evenly, not the largest one `secs` reaches: 5400 s is 90
  *  minutes, where hours would round it to 2. When none divides it (90 s), the
- *  nearest-magnitude unit shows it rounded, and buildBody sends the stored value
- *  back while the fields still show that rounding. */
+ *  nearest-magnitude unit shows it rounded, and buildBody leaves the stored value
+ *  out of an edit while the fields still show that rounding. */
 function intervalFields(secs: number) {
   const evenUnit = secs % 86400 === 0 ? 'days' as const
     : secs % 3600 === 0 ? 'hours' as const
@@ -193,14 +193,24 @@ function parseJobDefaults(job?: CronJob) {
 /** True when the typed cron text has the five fields the save check asks for. */
 const hasFiveCronFields = (text: string) => text.trim().split(/\s+/).length === 5
 
-/** Build the API body from form state. Returns null if validation fails (sets error). */
+type JobFormValues = ReturnType<typeof parseJobDefaults>
+/** What an edit's controls were seeded from, and the zone the job opened in. */
+type EditBaseline = JobFormValues & { tz: string | null }
+
+/** Build the API body from form state. Returns null if validation fails (sets error).
+ *  `baseline` makes it an edit, which sends a field only when it moved from the
+ *  baseline: `PATCH /api/crons/{id}` writes every key it is sent, so a value the
+ *  form opened with would undo a change made since (an agent's `cron_update`). */
 function buildBody(
-  f: ReturnType<typeof parseJobDefaults>,
+  f: JobFormValues,
   tz: string | null,
   setError: (e: string) => void,
-  isEdit = false,
+  baseline?: EditBaseline,
   prefill?: CronPrefill,
 ): Record<string, string | number | boolean> | null {
+  const isEdit = baseline !== undefined
+  // Always for a new job; for an edit, only a control that moved.
+  const sends = (key: keyof JobFormValues) => !baseline || f[key] !== baseline[key]
   const isLlmless = f.jobKind === 'script' || f.jobKind === 'command'
   // Script/command crons have no agent message — only the agent/message kind
   // requires one. For LLM-less jobs we omit message/agent/model/approval entirely
@@ -216,55 +226,61 @@ function buildBody(
   if (!isEdit || f.name !== f.savedName) body.name = f.name
   if (!isLlmless) {
     if (!isEdit || f.message !== f.savedMessage) body.message = f.message
-    body.agent = f.agent
+    if (sends('agent')) body.agent = f.agent
   }
   // A Crew API schedule's run reads none of these, nor the channel, Hide in chat
   // or folder below, and the update refuses a new value for any of them, so its
   // save sends none.
   const crewApi = f.crewApiSchedule
   if (!isLlmless && !crewApi) {
-    // Edit mode always sends model so clearing an override ("" = inherit)
+    // An edit sends a cleared override ("" = inherit) too, so clearing it
     // persists; create mode omits it when empty like other optional fields.
-    if (isEdit || f.model) body.model = f.model
-    if (isEdit || f.approvalMode) body.approval_mode = f.approvalMode
+    if (isEdit ? sends('model') : f.model) body.model = f.model
+    if (isEdit ? sends('approvalMode') : f.approvalMode) body.approval_mode = f.approvalMode
     // Only the agent kind has an injected context to trim. A script or command
     // job takes no agent turn, so sending this would store a flag that can
     // never do anything.
-    body.minimal_context = f.minimalContext
+    if (sends('minimalContext')) body.minimal_context = f.minimalContext
     // Sent as false too, so turning it off persists. Only an agent job opens a
     // chat tab, which is why a script or command job never carries it.
-    body.new_chat_per_run = f.newChatPerRun
+    if (sends('newChatPerRun')) body.new_chat_per_run = f.newChatPerRun
     // Sent only when the reader chose it: a new job already defaults to one
     // session (a fresh one per run under a new chat per run), and an edit that
     // leaves the switch alone must not re-persist the job.
     if (isEdit ? (f.freshSession || f.newChatPerRun) !== f.savedFreshSession : f.freshSession) {
       body.persistent_session = !(f.freshSession || f.newChatPerRun)
     }
-    body.on_tab_close = f.freshTab ? 'fresh' : 'resume'
+    if (sends('freshTab')) body.on_tab_close = f.freshTab ? 'fresh' : 'resume'
   }
-  if (!crewApi && (isEdit || f.channel)) body.channel = f.channel
-  // Sent only when the pick moved, so an unrelated edit never re-vets a
-  // destination (and never fails because Telegram is offline right now).
-  if (f.telegramTarget !== f.savedTelegramTarget) {
+  // The Slack channel and the Telegram pick are one choice of destination, and
+  // the PATCH refuses a job holding both. So an edit that moved either sends the
+  // whole choice, clearing the other side another writer may have stored; one
+  // that moved neither sends none, so it never re-vets a destination (and never
+  // fails because Telegram is offline right now).
+  const telegramMoved = f.telegramTarget !== f.savedTelegramTarget
+  const destinationMoved = isEdit && !crewApi && (sends('channel') || telegramMoved)
+  if (!crewApi && (isEdit ? destinationMoved : f.channel)) body.channel = f.channel
+  if (telegramMoved || destinationMoved) {
     body.channel_type = f.telegramTarget ? TELEGRAM_CHANNEL : ''
     body.target_id = f.telegramTarget
   }
-  body.silent = f.silent
-  body.strict_schedule = f.strictSchedule
+  if (sends('silent')) body.silent = f.silent
+  if (sends('strictSchedule')) body.strict_schedule = f.strictSchedule
   // Offered only where the gateway names it (an edition with a host sign-in).
   // null (the switch was never offered) reads as the default, on, so only a
   // value that differs from what is stored, or from on for a new job, is sent.
   if (f.waitForHostSignIn !== null && f.waitForHostSignIn !== (isEdit ? (f.savedWaitForHostSignIn ?? true) : true)) body.wait_for_host_sign_in = f.waitForHostSignIn
-  if (!crewApi) body.hide_in_chat = f.hideInChat
+  if (!crewApi && sends('hideInChat')) body.hide_in_chat = f.hideInChat
   // Sent only when the minutes moved. The field shows whole minutes, so a limit
   // set elsewhere in seconds (the CLI, an agent) reads rounded here, and sending
   // it back unchanged would rewrite the stored value on an unrelated edit.
   if (f.timeLimitMin !== runLimitMinutes(f.savedTimeoutSecs)) body.timeout_secs = f.timeLimitMin * 60
-  // Always sent for a job that can HAVE a tab, create and edit alike: "" is the
-  // real value for "do not file this job's runs", so omitting it when empty would
-  // make clearing the picker a no-op on the PATCH and leave the job filed into a
-  // folder the user just unset. The backend refuses an id naming no folder, which
-  // is why the picker only ever offers folders the sidebar currently has.
+  // "" is the real value for "do not file this job's runs", so an edit sends it
+  // whenever it differs from the stored folder: omitting it when empty would make
+  // clearing the picker a no-op on the PATCH and leave the job filed into a
+  // folder the user just unset. A new job always sends it. The backend refuses an
+  // id naming no folder, which is why the picker only ever offers folders the
+  // sidebar currently has.
   //
   // A script/command job sends "" because it never gets a tab for a folder to
   // point at, and storing a setting that cannot do anything is how a setting
@@ -276,7 +292,39 @@ function buildBody(
   // make the form's own hint false -- "turn off Hide in chat to use this" promises
   // that unchecking restores what was there, and a reader who checks the box,
   // saves, and unchecks it later would instead find the folder silently gone.
-  if (!crewApi) body.chat_folder_id = isLlmless ? '' : f.chatFolderId
+  //
+  // An edit that changes the session mode names the folder too: the update clears
+  // the folder when a job stops keeping its session unless the request names one.
+  const chatFolderId = isLlmless ? '' : f.chatFolderId
+  const sessionMoved = 'persistent_session' in body || 'new_chat_per_run' in body
+  if (!crewApi && (!baseline || sessionMoved || chatFolderId !== baseline.chatFolderId)) body.chat_folder_id = chatFolderId
+  // Provenance stamp, create-only: the template this job was seeded from, plus
+  // the template's prompt AS IT WAS when picked (the snapshot the Schedule page
+  // compares against the template's current prompt to detect a template change,
+  // independent of any edit the user makes to the Message field below). The
+  // PATCH endpoint does not accept either (provenance is fixed at creation), so
+  // they are never sent on edit.
+  if (!isEdit && prefill?.sourcePreset) {
+    body.source_preset = prefill.sourcePreset
+    body.source_template_prompt = prefill.sourceTemplatePrompt ?? ''
+  }
+  // An edit leaves the schedule out until its mode or its fields moved. While the
+  // interval fields still show the stored interval as it opened, it stays as
+  // stored: 90 s shows as 2 minutes, and an unrelated edit must not store 120 s.
+  // The zone of a weekly pick or a cron expression counts apart from its fields:
+  // an edit sends it only when it moved, and alone when only it moved, which the
+  // PATCH applies to the stored expression.
+  const sameDays = (a: number[], b: number[]) => [...a].sort().join() === [...b].sort().join()
+  const scheduleMoved = !baseline || f.schedMode !== baseline.schedMode || (
+    f.schedMode === 'once' ? false
+      : f.schedMode === 'interval' ? f.intVal !== baseline.intVal || f.intUnit !== baseline.intUnit
+        : f.schedMode === 'weekly' ? f.weekTime !== baseline.weekTime || !sameDays(f.weekDays, baseline.weekDays)
+          : f.cronExpr.trim() !== baseline.cronExpr.trim())
+  const sendsZone = tz !== null && (!baseline || tz !== baseline.tz)
+  if (!scheduleMoved) {
+    if ((f.schedMode === 'weekly' || f.schedMode === 'cron') && sendsZone) body.timezone = tz
+    return body
+  }
   if (f.schedMode === 'once') {
     // The PATCH keeps the stored run time and timezone when none is sent. A new
     // one-shot sends its wall clock as `at_time`, read in the job's zone.
@@ -287,32 +335,17 @@ function buildBody(
       if (tz !== null) body.timezone = tz
     }
   } else if (f.schedMode === 'interval') {
-    // While the fields still show the stored interval as it opened, it goes back
-    // as stored: 90 s shows as 2 minutes, and an unrelated edit must not store 120 s.
-    const opened = intervalFields(f.savedEverySecs)
-    body.every = f.savedEverySecs && f.intVal === opened.intVal && f.intUnit === opened.intUnit
-      ? f.savedEverySecs
-      : f.intVal * (f.intUnit === 'minutes' ? 60 : f.intUnit === 'hours' ? 3600 : 86400)
+    body.every = f.intVal * (f.intUnit === 'minutes' ? 60 : f.intUnit === 'hours' ? 3600 : 86400)
   } else if (f.schedMode === 'weekly') {
     if (f.weekDays.length === 0) { setError(i18nT('components.jobForm.select_at_least_one_day')); return null }
     const [h, m] = f.weekTime.split(':').map(Number)
     body.cron = `${m} ${h} * * ${f.weekDays.map(d => GRID_TO_CRON_DOW[d]).join(',')}`
-    if (tz !== null) body.timezone = tz
+    if (sendsZone) body.timezone = tz
   } else {
     const expr = f.cronExpr.trim()
     if (!hasFiveCronFields(expr)) { setError(i18nT('components.jobForm.enter_a_valid_5_field_cron_expression')); return null }
     body.cron = expr
-    if (tz !== null) body.timezone = tz
-  }
-  // Provenance stamp, create-only: the template this job was seeded from, plus
-  // the template's prompt AS IT WAS when picked (the snapshot the Schedule page
-  // compares against the template's current prompt to detect a template change,
-  // independent of any edit the user makes to the Message field below). The
-  // PATCH endpoint does not accept either (provenance is fixed at creation), so
-  // they are never sent on edit.
-  if (!isEdit && prefill?.sourcePreset) {
-    body.source_preset = prefill.sourcePreset
-    body.source_template_prompt = prefill.sourceTemplatePrompt ?? ''
+    if (sendsZone) body.timezone = tz
   }
   return body
 }
@@ -332,7 +365,8 @@ interface Props {
   /** The roster fetch failed — see AgentSelector's prop of the same name. */
   rosterFailure?: { reloading: boolean; onReload: () => void }
   /** Pin the job to ONE crew: the agent field renders as a fixed value instead
-   *  of a selector, and the submit body always carries this name. For hosts
+   *  of a selector, and a new job's body always carries this name (an edit,
+   *  only when the stored agent differs). For hosts
    *  that embed the form inside a single crew's own surface, where offering a
    *  crew picker would just be a way to file the job in the wrong place. */
   lockedAgent?: string
@@ -420,6 +454,9 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
   // re-fetched under an open form, and an edit sends a field only when it moved.
   const [savedName] = useState(defaults.savedName)
   const [savedMessage] = useState(defaults.savedMessage)
+  // The whole job as the form opened it, held the same way: an edit's save sends
+  // only the controls that moved from it (buildBody's `baseline`).
+  const [opened] = useState(defaults)
   const [agent, setAgent] = useState(defaults.agent)
   // "Runs as" (#18772): a job either opens a new session on a custom agent (a
   // template) or is a crewmate's own schedule. The Schedule page's roster holds
@@ -847,9 +884,10 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
   )
 
   /** The stored interval as written, beside the interval fields while they still
-   *  show it rounded, since saving then keeps the stored value. */
-  const openedEvery = intervalFields(defaults.savedEverySecs)
-  const unroundedEvery = intVal === openedEvery.intVal && intUnit === openedEvery.intUnit ? unroundedInterval(defaults.savedEverySecs) : null
+   *  show it rounded as the form opened it, since saving then leaves it as stored.
+   *  Not shown once a refresh brings another interval: the fields no longer show it. */
+  const openedEvery = intervalFields(opened.savedEverySecs)
+  const unroundedEvery = defaults.savedEverySecs === opened.savedEverySecs && intVal === openedEvery.intVal && intUnit === openedEvery.intUnit ? unroundedInterval(opened.savedEverySecs) : null
 
   const submit = async () => {
     setError(''); setSaving(true)
@@ -859,7 +897,12 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
       return
     }
     const f = { name, message: msg, savedName, savedMessage, agent: locked ?? agent, model, channel, telegramTarget, savedTelegramTarget: initialTelegramTarget, approvalMode, silent, strictSchedule, waitForHostSignIn, savedWaitForHostSignIn, hideInChat, minimalContext, freshSession, savedFreshSession: stored.freshSession, chatFolderId: submittedChatFolderId, newChatPerRun, freshTab, jobKind, crewApiSchedule, schedMode, intVal, intUnit, savedEverySecs: defaults.savedEverySecs, weekDays, weekTime, cronExpr, onceAt, savedTimeoutSecs: timeLimitBase, timeLimitMin }
-    const body = buildBody(f, tz, e => { setError(e); setIsHint(true) }, !!job, job ? undefined : prefill)
+    // The switches and the folder that follow a re-fetched `job` are compared
+    // against what they follow (`stored`), as Fresh session already is. A
+    // member's job carries its identity in `agent` here and sends its template
+    // from the member block below, so that field never moves.
+    const baseline = job && { ...opened, agent: privateMember ? f.agent : opened.agent, newChatPerRun: stored.newChatPerRun, chatFolderId: stored.chatFolderId, tz: initialTz }
+    const body = buildBody(f, tz, e => { setError(e); setIsHint(true) }, baseline, job ? undefined : prefill)
     if (!body) { setSaving(false); return }
     // Sent only when changed, so an unrelated edit never rewrites the limit
     // (and never writes an audit row for a value nobody touched).
@@ -892,9 +935,14 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
       // but the default crew is not a member — overriding its `agent` from
       // "default" to the template would break the attribution `wakesCrew` reads,
       // and its schedule would vanish from the pane that created it.
-      body.member_id = boundMember
-      body.agent = providerAgent || job?.agent || ''
+      // An edit sends either only when it moved, like the fields above.
+      const memberAgent = providerAgent || job?.agent || ''
+      if (!job || boundMember !== job.member_id) body.member_id = boundMember
+      if (!job || memberAgent !== (job.agent || '')) body.agent = memberAgent
     }
+    // An edit that moved nothing has nothing to write, and the PATCH refuses an
+    // empty body ("no fields to update"), so it ends as a save that changed nothing.
+    if (job && Object.keys(body).length === 0) { setSaving(false); onSaved(); return }
     try {
       // `confirmed` rides with the message rather than being inferred later: only
       // here is it still known what the server said. A 4xx is a DECISION about

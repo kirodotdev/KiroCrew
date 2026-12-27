@@ -52,10 +52,8 @@ from kiro_crew.apps.bridges import (
     deregister_app_crons_reporting_failures,
     register_app,
     register_app_crons_with_service,
+    retire_app_crons_for_reload,
 )
-from kiro_crew.apps.builtin_unavailable import mark_unavailable as _mark_unavailable
-from kiro_crew.apps.builtin_unavailable import unavailable_builtins as _unavailable_builtins
-from kiro_crew.apps.builtins import BUILTIN_NAMES
 from kiro_crew.apps.dependencies import clean_dependencies
 from kiro_crew.apps.dependencies import resolve_dependencies as _resolve_deps
 from kiro_crew.apps.dependency_ledger import (
@@ -480,6 +478,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _check_min_version,
         _client_install_manifest,
         _deregister_app_off_loop,
+        _deregister_app_that_may_not_run,
         _get_app_or_refuse,
         _note_on_enable_failed_after_update,
         _note_on_enable_failed_after_update_to,

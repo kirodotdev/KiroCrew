@@ -513,6 +513,11 @@ async def api_project_git_status(request: web.Request) -> web.Response:
             # panel can open them.
             "-c",
             "core.quotePath=false",
+            # Git for Windows otherwise drops a path past 260 characters from
+            # status and diff, exiting 0. Spelled inline as git_coord.py does:
+            # worktree.py's _git_long_paths cannot be bound through files.py,
+            # whose import of handlers.worktree closes an import cycle.
+            *(("-c", "core.longpaths=true") if platform_compat.IS_WINDOWS else ()),
         ]
         _env = {
             **os.environ,

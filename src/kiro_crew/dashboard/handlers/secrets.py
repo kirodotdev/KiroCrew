@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -77,25 +78,29 @@ _MANAGED_KIND_WAKATIME_OAUTH = "wakatime_oauth"
 
 
 def _connections_client_secret_owned(name: str) -> web.Response | None:
-    """Refuse a generic vault write to a Connections client secret.
+    """Refuse a generic vault write to a Connections client secret or access token.
 
     Those entries are one half of a two-store record whose other half lives in
     ``config.json``, and every change to them must also rebuild the agent spec
     and withdraw the slug's in-flight mint -- the OAuth-client routes do all of
     that under one lock. A write through this generic route would change the
     vault half alone and leave the runtime projection on the old credential, so
-    the panel lists these entries but does not edit them. Returns the 409 to
-    send, or ``None`` when the name is not one of ours.
+    the panel lists these entries but does not edit them. A card's access token
+    (``connections/access_token``) is the same: its other half is the server entry
+    that refers to it. Returns the 409 to send, or ``None`` when the name is not
+    one of ours.
     """
+    from kiro_crew.connections.access_token import managed_access_token_names
     from kiro_crew.connections.oauth_clients import managed_client_secret_names
 
-    slug = managed_client_secret_names().get(name)
+    slug, owner = managed_client_secret_names().get(name), "a Connections OAuth app"
+    if slug is None:
+        slug, owner = managed_access_token_names().get(name), "a Connections access token"
     if slug is None:
         return None
     return web.json_response(
         {
-            "error": "this secret belongs to a Connections OAuth app; change it under "
-            "Settings → Connections",
+            "error": f"this secret belongs to {owner}; change it under Settings → Connections",
             "code": "managed_by_connections",
             "slug": slug,
         },
@@ -173,19 +178,92 @@ def _channel_referenced_names() -> frozenset[str] | None:
     )
 
 
+def _server_references(text: str, names: set[str]) -> None:
+    """Add to *names* each vault name a ``channel_servers.servers`` entry's env in the
+    config text *text* references: the whole reference and, for ``NAME#FIELD``, the
+    item it names, as the resolver may read either. Raises ``ValueError`` on text
+    that is not JSON."""
+    from kiro_crew.mcp_gateway.secret_uri import SECRET_URI_PREFIX
+
+    data = json.loads(text)
+    section = data.get("channel_servers") if isinstance(data, dict) else None
+    servers = section.get("servers") if isinstance(section, dict) else None
+    for entry in servers.values() if isinstance(servers, dict) else ():
+        env = entry.get("env") if isinstance(entry, dict) else None
+        for value in env.values() if isinstance(env, dict) else ():
+            if isinstance(value, str) and value.startswith(SECRET_URI_PREFIX):
+                whole = value[len(SECRET_URI_PREFIX) :]
+                names.update((whole, items.parse_reference(whole)[0]))
+
+
+def _channel_server_referenced_names() -> frozenset[str] | None:
+    """The vault names a channel server entry references, in ``config.json`` or
+    ``config.local.json``, as each is on disk and as its gateway-endorsed copy holds
+    it (a pending edit may have taken an entry off the disk while the gateway still
+    runs it). A missing file or copy references nothing; one that exists and cannot
+    be read or parsed returns ``None``, so the caller fails closed. Blocking file IO.
+    """
+    from kiro_crew.config import loosening_provenance
+    from kiro_crew.user_json import strip_utf8_bom
+
+    names: set[str] = set()
+    home = Path(config_dir())
+    for leaf in (loosening_provenance.LEAF_CONFIG, loosening_provenance.LEAF_CONFIG_LOCAL):
+        views: list[bytes] = []
+        try:
+            # Regular files only, both views: a FIFO or a device never blocks the read.
+            views.append(loosening_provenance.read_regular_with_retry(home / leaf))
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return None
+        try:
+            endorsed = loosening_provenance.endorsed_bytes(leaf, strict=True)
+        except OSError:
+            return None
+        if endorsed is not None:
+            views.append(endorsed)
+        try:
+            for view in views:
+                # As the loader reads either: UTF-8, a leading BOM dropped.
+                _server_references(strip_utf8_bom(view.decode("utf-8")), names)
+        except (ValueError, RecursionError):
+            return None
+    return frozenset(names)
+
+
+def _channel_reserved_names() -> frozenset[str] | None:
+    """Every vault name a channel credential resolves from; ``None`` when one of
+    the files naming them cannot be read."""
+    env_names = _channel_referenced_names()
+    server_names = _channel_server_referenced_names()
+    if env_names is None or server_names is None:
+        return None
+    return env_names | server_names
+
+
 async def _remote_channel_reserved(request: web.Request) -> Callable[[str], bool]:
     """Whether *request* may not write a vault name, by the channel-credential rule.
 
     Always ``False`` for the machine running the gateway. For any other caller,
-    a name in ``VAULT_CHANNEL_CREDENTIAL_KEYS`` or one a channel key's ``.env``
-    line or environment value references; an unreadable ``.env`` reserves every
-    name. The ``.env`` is read once, so the predicate itself never blocks.
+    a name in ``VAULT_CHANNEL_CREDENTIAL_KEYS``, any name with the channel editor's
+    prefix (``bot_channels.VAULT_NAME_PREFIX``), one a channel key's ``.env`` line or
+    environment value references, or one a channel server's entry references; an
+    unreadable ``.env`` or config view reserves every name. The files are read once,
+    so the predicate itself never blocks.
     """
     if is_direct_local_request(request):
         return lambda _name: False
-    referenced = await asyncio.to_thread(_channel_referenced_names)
+    from kiro_crew.bot_channels import VAULT_NAME_PREFIX
+
+    referenced = await asyncio.to_thread(_channel_reserved_names)
+    # Every name the channel editor stores, referenced yet or not (a token staged
+    # before its entry is written, one a save rotated out): only the editor writes it.
     return lambda name: (
-        name in VAULT_CHANNEL_CREDENTIAL_KEYS or referenced is None or name in referenced
+        name in VAULT_CHANNEL_CREDENTIAL_KEYS
+        or name.startswith(VAULT_NAME_PREFIX)
+        or referenced is None
+        or name in referenced
     )
 
 
@@ -365,9 +443,12 @@ def _managed_secret_catalog(
     # existing entry with its owner (not offer an empty slot), and keep a cleanup
     # from reading it as a stray user secret. ``host`` carries the provider slug,
     # the same way the Jira rows carry their host.
+    # A card's stored access token is listed the same way, for the same reason.
+    from kiro_crew.connections.access_token import managed_access_token_names
     from kiro_crew.connections.oauth_clients import managed_client_secret_names
 
-    for name, slug in sorted(managed_client_secret_names().items()):
+    owned = {**managed_client_secret_names(), **managed_access_token_names()}
+    for name, slug in sorted(owned.items()):
         if name in name_set:
             catalog.append(
                 {"name": name, "kind": _MANAGED_KIND_CONNECTIONS_CLIENT_SECRET, "host": slug}

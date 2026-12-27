@@ -24,11 +24,10 @@ import { fmtDate } from '../i18n/format'
  *
  * `onConsentChange` exists because a grant gates data this component cannot
  * name. It invalidates its own status, while callers invalidate only the
- * service-specific surfaces they own. The AWS Control console, for example,
- * decides whether to show the ask from a cached 409 on the drive read and from
- * `costs.consentMissing`. Without a way to invalidate those too, withdrawing
- * leaves the operator with no receipt, no ask, and a stale drive row: nothing
- * on screen offers the confirm back. Callers whose surfaces do not depend on a
+ * service-specific surfaces they own. A surface may decide whether to show the
+ * ask from its own cached answer (a 409 on a gated read). Without a way to
+ * invalidate that too, withdrawing leaves the operator with no receipt, no ask,
+ * and a stale row: nothing on screen offers the confirm back. Callers whose surfaces do not depend on a
  * grant omit it.
  */
 export default function AwsConsentGate({

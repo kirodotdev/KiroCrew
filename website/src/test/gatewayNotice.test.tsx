@@ -208,7 +208,7 @@ describe('resolveGatewayNotice', () => {
     expect(resolveGatewayNotice(throttled, mixed, 0)?.text).toBe(COPY.throttle_restored)
   })
 
-  it('never settles the terminal shape', () => {
+  it('never settles the terminal shape off an answer no Continue asked for', () => {
     const list = [giveUp, msg('assistant', { content: 'a later, unrelated turn' })]
     expect(resolveGatewayNotice(giveUp, list, 0)?.text).toBe(COPY.give_up)
   })
@@ -308,6 +308,82 @@ describe('the terminal shape keeps the single-chat Continue affordance', () => {
   })
 })
 
+describe('a red row whose turn already recovered', () => {
+  const errorRow = (notice: string, args?: Record<string, unknown>) =>
+    msg('error', { content: `fallback prose for ${notice}`, meta: { notice, ...(args ? { notice_args: args } : {}) } } as Partial<ChatMessage>)
+  const resumed = msg('inject', { content: '[Continue — requested by the user]\nThe previous turn was interrupted' })
+  const answer = msg('assistant', { content: 'the answer' })
+
+  it.each([
+    ['turn_interrupted_restart', GN.turn_interrupted_restart_recovered],
+    ['turn_interrupted_close', GN.turn_interrupted_close_recovered],
+    ['connection_lost_give_up', COPY.interrupted],
+    ['transient_give_up', COPY.interrupted],
+    ['transient_throttle_give_up', COPY.throttle_restored],
+    ['session_busy_give_up', GN.session_busy_recovered],
+    ['turn_stalled_give_up', GN.turn_stalled_recovered],
+    ['tool_stalled_give_up', GN.tool_stalled_recovered],
+    ['tools_not_ready', GN.tools_not_ready_recovered],
+  ])('settles %s to a muted past-tense line once a later turn answers', (notice, text) => {
+    const row = errorRow(notice)
+    expect(resolveGatewayNotice(row, [row, resumed, answer], 0)).toEqual({ card: 'notice', text, tone: 'info' })
+    // Tool rows and a retry the Continue itself rode out stand between them.
+    const tool = msg('tool', { content: 'Tool: check the job' })
+    const retry = withNotice('transient_retrying', 'transient_retry')
+    expect(resolveGatewayNotice(row, [row, resumed, tool, retry, answer], 0)).toEqual({ card: 'notice', text, tone: 'info' })
+  })
+
+  it('settles a token-less history row by its wording too', () => {
+    const legacy = msg('error', { content: 'This turn was interrupted when the app restarted. Review the partial output above, then resume to continue.' })
+    expect(resolveGatewayNotice(legacy, [legacy, resumed, answer], 0)?.text).toBe(GN.turn_interrupted_restart_recovered)
+  })
+
+  it('keeps the red ask until a Continue below it has answered', () => {
+    const row = errorRow('turn_interrupted_restart')
+    expect(resolveGatewayNotice(row, [row], 0)).toMatchObject({ card: 'error', text: GN.turn_interrupted_restart })
+    expect(resolveGatewayNotice(row, [row, resumed], 0)).toMatchObject({ card: 'error' })
+    // The person wrote something else: the cut turn was not resumed.
+    expect(resolveGatewayNotice(row, [row, msg('user', { content: 'something else' }), answer], 0)).toMatchObject({ card: 'error' })
+    // An answer with no Continue above it (a job's end, a check-in) is another turn.
+    expect(resolveGatewayNotice(row, [row, answer], 0)).toMatchObject({ card: 'error' })
+    expect(resolveGatewayNotice(row, [row, answer, resumed, answer], 0)).toMatchObject({ card: 'error' })
+    // The Continue failed too.
+    expect(resolveGatewayNotice(row, [row, resumed, unrelated, answer], 0)).toMatchObject({ card: 'error' })
+  })
+
+  it('judges a folded run of the same give-up by what followed its newest attempt', () => {
+    const first = errorRow('connection_lost_give_up')
+    const again = errorRow('connection_lost_give_up')
+    const press = () => msg('inject', { content: '[Continue — requested by the user]\nThe previous turn was interrupted' })
+    // One card, drawn on the first row (errorRuns.ts), for both attempts.
+    expect(resolveGatewayNotice(first, [first, press(), again, press(), answer], 0)).toEqual({ card: 'notice', text: COPY.interrupted, tone: 'info' })
+    expect(resolveGatewayNotice(first, [first, press(), again], 0)).toMatchObject({ card: 'error' })
+    expect(resolveGatewayNotice(first, [first, press(), again, press()], 0)).toMatchObject({ card: 'error' })
+    // A different failure ends the run: the first attempt's Continue failed.
+    expect(resolveGatewayNotice(first, [first, press(), errorRow('turn_stalled_give_up'), press(), answer], 0)).toMatchObject({ card: 'error' })
+  })
+
+  it.each(['session_stuck'])(
+    'leaves %s red after a Continue answered',
+    notice => {
+      // session_stuck asks for a new chat, not a resume.
+      const row = errorRow(notice)
+      expect(resolveGatewayNotice(row, [row, resumed, answer], 0)).toMatchObject({ card: 'error' })
+    },
+  )
+
+  it.each([
+    ['main transcript registry', mainRegistry],
+    ['app-sdk default registry', defaultMessageRenderers],
+  ])('%s draws the recovered row as a NoticeCard, not the red card', (_name, registry) => {
+    const row = errorRow('turn_interrupted_restart')
+    renderWith(registry, row, { index: 0, messages: [row, resumed, answer] })
+    expect(screen.getByTestId('notice-card')).toHaveTextContent(GN.turn_interrupted_restart_recovered)
+    expect(screen.queryByTestId('error-card')).toBeNull()
+    cleanup()
+  })
+})
+
 describe('the other gateway status-row families', () => {
   const errorRow = (notice: string, args?: Record<string, unknown>) =>
     msg('error', { content: `fallback prose for ${notice}`, meta: { notice, ...(args ? { notice_args: args } : {}) } } as Partial<ChatMessage>)
@@ -377,6 +453,7 @@ describe('the recovery, cancelled-replay, end-of-turn and admission rows', () =>
   it('keeps a reconnect, rebuild or admission row on the red ErrorCard, localized', () => {
     expect(resolveGatewayNotice(row('error', 'session_reconnect_give_up'), [], 0)).toEqual({ card: 'error', text: GN.session_reconnect_give_up })
     expect(resolveGatewayNotice(row('error', 'compaction_retrying'), [], 0)).toEqual({ card: 'error', text: GN.compaction_retrying })
+    expect(resolveGatewayNotice(row('error', 'compaction_failed_turn_ended'), [], 0)).toEqual({ card: 'error', text: GN.compaction_failed_turn_ended })
     expect(resolveGatewayNotice(row('error', 'crew_name_undispatchable'), [], 0)).toEqual({ card: 'error', text: GN.crew_name_undispatchable })
     expect(resolveGatewayNotice(row('error', 'code_channel_worktree_not_ready'), [], 0)).toEqual({ card: 'error', text: GN.code_channel_worktree_not_ready })
   })
@@ -421,6 +498,14 @@ describe('the recovery, cancelled-replay, end-of-turn and admission rows', () =>
       card: 'notice',
       text: 'The model sent nothing back for 60 s after the message was sent.',
       tone: 'info',
+    })
+    // The background task the memory guard stopped, its size in the reader's own digits.
+    expect(
+      resolveGatewayNotice(row('notice', 'background_job_memory_stopped', { description: 'build', mb: 1024 }), [], 0),
+    ).toEqual({
+      card: 'notice',
+      text: 'Memory is critically low, so Kiro Crew is stopping the background task "build" in this chat. Of the background tasks it could measure and stop, this one used the most memory (1,024 MB).',
+      tone: 'warn',
     })
     // Where a harness behind the Windows mask can write, said before its first card.
     expect(resolveGatewayNotice(row('notice', 'harness_write_limit', { harness: 'OpenCode' }), [], 0)).toEqual({
@@ -478,6 +563,9 @@ describe('the recovery, cancelled-replay, end-of-turn and admission rows', () =>
       GN.filter_retry_cancelled_stopped,
     )
     expect(resolveGatewayNotice(legacy('error', '⟳ Compaction failed — retrying…'), [], 0)?.text).toBe(GN.compaction_retrying)
+    expect(
+      resolveGatewayNotice(legacy('error', 'Send a message to continue. Compaction failed and ended this turn.'), [], 0)?.text,
+    ).toBe(GN.compaction_failed_turn_ended)
     expect(
       resolveGatewayNotice(legacy('notice', '⟳ The last tool call was refused for lack of gateway capacity — retrying it in 9s (attempt 3).'), [], 0)?.text,
     ).toBe('The last tool call was refused because the gateway was at capacity — retrying it in 9s (attempt 3).')
@@ -685,6 +773,28 @@ describe('the status rows composed outside the dashboard', () => {
     )
     expect(resolved?.text).not.toContain('{{setting}}')
     expect(resolved?.text).toContain('agent.member_acp_backend')
+  })
+})
+
+describe('the row for a webhook message that waits', () => {
+  const WAITING = "A webhook message is waiting because the webhook settings can't be read. It runs when they can be read again."
+
+  it('is drawn from its token and from its words alone', () => {
+    const drawn = { card: 'notice', tone: 'warn', text: WAITING }
+    const tokened = msg('notice', { content: 'fallback prose', meta: { notice: 'webhook_message_waiting' } } as Partial<ChatMessage>)
+    expect(resolveGatewayNotice(tokened, [], 0)).toEqual(drawn)
+    expect(resolveGatewayNotice(msg('notice', { content: WAITING }), [], 0)).toEqual(drawn)
+  })
+})
+
+describe('the row for a queue removal that is not saved', () => {
+  const UNSAVED = 'A queued message was removed, but this is not saved yet. If it runs after a restart, stop it.'
+
+  it('is drawn from its token and from its words alone', () => {
+    const drawn = { card: 'notice', tone: 'warn', text: UNSAVED }
+    const tokened = msg('notice', { content: 'fallback prose', meta: { notice: 'queue_removal_unsaved' } } as Partial<ChatMessage>)
+    expect(resolveGatewayNotice(tokened, [], 0)).toEqual(drawn)
+    expect(resolveGatewayNotice(msg('notice', { content: UNSAVED }), [], 0)).toEqual(drawn)
   })
 })
 

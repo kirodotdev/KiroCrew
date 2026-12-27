@@ -152,6 +152,10 @@ class PendingApproval:
     #: that reads this can tell the driver WHY, so the model is told the prompt
     #: expired rather than that a human refused.
     expired: bool = False
+    #: The turn went on without the answer (:meth:`TextReplyApprovalDecider.note_went_on`).
+    #: The agent talks meanwhile and can ask something itself, so only the prompt's own
+    #: numbers answer it now: a "yes" is a message.
+    numbers_only: bool = False
     #: When the window closes, on ``platform_compat.deadline_now()``: that clock
     #: counts a host suspend, which the event loop's own timers do not, and the
     #: prompt promises its reader five minutes of real time.
@@ -357,6 +361,11 @@ def parse_approval_reply(text: str) -> str:
     return APPROVAL_WORDS.get(token, "")
 
 
+def answers_prompt(entry: PendingApproval, text: str) -> bool:
+    """Whether *text*, which reads as a verdict, answers *entry* rather than the agent."""
+    return not entry.numbers_only or text.strip().rstrip(".!") in APPROVAL_ORDINALS
+
+
 def deliver_verdict(
     session_key: str, verdict: str, conversation_id: str = "", *, sessions: Any = None
 ) -> str:
@@ -530,6 +539,15 @@ class TextReplyApprovalDecider:
     ``TurnDriver`` at deny-by-default, which is the right answer for a sender
     who may chat but not authorize.
     """
+
+    #: An answer names no prompt, so ``late_cards`` shows one at a time.
+    typed_answers = True
+
+    def note_went_on(self, event: Any) -> None:
+        """The turn goes on while *event*'s prompt stays open."""
+        entry = claim_approval(self.session_key, getattr(event, "request_id", ""))
+        if entry is not None:
+            entry.numbers_only = True
 
     def __init__(
         self,
@@ -851,6 +869,9 @@ class SessionApprovalDecider:
     """
 
     __slots__ = ("_pending", "_session_key", "last_deny_cause")
+
+    #: An answer can be typed and then names no prompt, so ``late_cards`` shows one at a time.
+    typed_answers = True
 
     def __init__(self, pending: PendingApprovals, *, session_key: str) -> None:
         self._pending = pending

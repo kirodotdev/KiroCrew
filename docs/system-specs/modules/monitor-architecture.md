@@ -849,6 +849,15 @@ Rules:
 - Every error is classified before it leaves this layer. An unclassified failure
   is `unknown` and counts as not passing.
 
+#### When a subject ended, beside the facts
+
+`PullRequestProbeResult.ended_at` and `GitHubWorkflowRunProbeResult.completed_at`
+carry the provider's own merged, closed or completed time (`provider_timestamp`
+rewrites it in UTC ISO 8601 through `agent_sdk.background_tasks.iso_time`, its
+fraction kept; "" while open or when the provider gives none, as Bitbucket does). They are not in `canonical`, so no fingerprint and no
+running monitor's comparison changes. Only `kirocrew-watch` reads them, for an
+event's `timestamp` ([mcp](../../architecture/mcp.md)).
+
 ### 3. Observation
 
 An observation is a named entry, and the kernel type is now the one this layer

@@ -57,6 +57,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import os
 import stat
@@ -473,8 +474,12 @@ def publish_app_agent_launch(app_name: str, agent: str, *, unattended: bool = Fa
                 )
             raise AppAgentLaunchError("unverifiable", claim.detail)
         if current != launch:
+            from kiro_crew.host_import_ledger import crew_written
+
             try:
-                _atomic_json_write(target, launch)
+                payload = (json.dumps(launch, indent=2) + "\n").encode("utf-8")
+                with crew_written(target, launch.get("hooks"), payload=payload, copied=True):
+                    _atomic_json_write(target, launch)
             except Exception as exc:  # noqa: BLE001 -- every write failure refuses the turn
                 raise AppAgentLaunchError(
                     "write_failed", f"could not write {target}: {exc}"

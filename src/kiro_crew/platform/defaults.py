@@ -518,7 +518,7 @@ class DefaultCapabilityManager:
 class DefaultExternalAccessPolicy:
     """Admits every external service — today's open-source behaviour.
 
-    The public build queries skills.sh and the official MCP registry and offers
+    The public build queries skills.sh and the built-in MCP sources and offers
     cloud deployment, so the default must stay permissive or an ordinary install
     would lose both browsers and the deploy page. A managed edition overrides this
     to allowlist its own registry and to withhold cloud deployment.
@@ -909,6 +909,13 @@ class DefaultAcceptanceCheckProvider:
     def run_acceptance_check(self, check: str, ref: str) -> int:
         print(f"no installed edition provides the acceptance check {check!r}", file=sys.stderr)
         return 2
+
+
+class DefaultRemoteSignInProvider:
+    """No edition sign-in: the gateway presents no bearer to a remote MCP server."""
+
+    def provider_for(self, url: str) -> None:
+        return None
 
 
 class DefaultBrowserCredentialProvider:

@@ -20,6 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import source_corpus
 from aiohttp.test_utils import make_mocked_request
 from source_corpus import untraced
 
@@ -123,6 +124,9 @@ PREDICATE_SITES = {
     # The embed page's routes: an SSM request reaches these handlers with the SSM
     # gate's mark set, so the predicate refuses it here.
     "dashboard/crew_api_embed.py": 1,
+    # Making and renewing the owner's remote credential: runs inside token auth, after
+    # the SSM gate's mark. ``test_crew_api_owner_remote.py`` sends both as an SSM guest.
+    "dashboard/crew_api_entry_grants.py": 1,
     "dashboard/crew_api_auth.py": 2,
     "dashboard/messaging_api/discord_settings.py": 2,
     "dashboard/messaging_api/feishu_settings.py": 3,
@@ -169,9 +173,11 @@ def _call_sites() -> tuple[dict[str, int], dict[str, int]]:
     # The walk only parses source text and runs no package code, so pausing the
     # coverage tracer loses no measured line.
     with untraced():
-        for path in SRC.rglob("*.py"):
-            rel = path.relative_to(SRC).as_posix()
-            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        for path, _text, tree in source_corpus.parsed_candidates(
+            require_any=("is_direct_local_request", "is_loopback"), skip_syntax_errors=False
+        ):
+            rel = path.relative_to(source_corpus.src_root()).as_posix()
+            for node in ast.walk(tree):
                 if not isinstance(node, ast.Call):
                     continue
                 func = node.func

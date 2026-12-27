@@ -46,6 +46,7 @@ from kiro_crew.apps.interpreter import app_deps_dir, path_command_is_abi_matched
 from kiro_crew.apps.manager import app_dir, get_app_manifest
 from kiro_crew.apps.manifest import file_entry_point_refusal, is_module_style_entry_point
 from kiro_crew.apps.registry import minimal_env
+from kiro_crew.apps.registry_pipeline.subprocess_env import isolated_user_config
 from kiro_crew.apps.setup_mask import app_setup_mask_targets, sel_key_locations
 from kiro_crew.config.loader import config_dir
 from kiro_crew.constants import (
@@ -1079,16 +1080,20 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
                     # Lifecycle scripts (postinstall) are third-party code: no gateway
                     # secret file and no audit signing key.
                     extra_hidden_dirs=app_setup_mask_targets(),
+                    # The one app folder this install writes; every app's folder is
+                    # read-only to a sandboxed spawn (``sandbox_app_seal``).
+                    extra_writable_dirs=(str(root),),
                 )
                 sandboxed_npm = cgroup_scope_argv(sandboxed_npm)  # cgroup DoS ceiling
                 npm_path = _npm_child_path(node_bin, install_env.get("PATH", ""))
-                npm_run = run_limited(
-                    sandboxed_npm,
-                    cwd=str(pkg_dir),
-                    env={**install_env, "NODE_ENV": "production", "PATH": npm_path},
-                    capture_output=True,
-                    timeout=120,
-                )
+                with isolated_user_config(str(root)) as user_cfg:  # no ~/.npmrc a shell wrote
+                    npm_run = run_limited(
+                        sandboxed_npm,
+                        cwd=str(pkg_dir),
+                        env={**install_env, **user_cfg, "NODE_ENV": "production", "PATH": npm_path},
+                        capture_output=True,
+                        timeout=120,
+                    )
             except Exception as exc:
                 logger.warning(
                     "Failed to install npm deps for app %s in %s: %s", app_name, pkg_dir, exc
@@ -1377,7 +1382,8 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
         # No wrap was applied, so nothing scrubs the env: spawn the backend's own argv.
         sandboxed_cmd = cmd
     # On Linux a non-null cleanup path is the namespace launcher script this process
-    # generated, whose main() forks once: the Popen root waits for the server child.
+    # generated, whose main() forks one child at a time: the Popen root waits for the server
+    # child.
     # IS_LINUX excludes the macOS seatbelt profile. A no-op wrap returns None, so an
     # app's argv can never set this flag. Compute it before cgroup_scope_argv, which
     # execs without adding a fork. A future Linux tier writing a cleanup artifact
@@ -1774,6 +1780,7 @@ if _typing.TYPE_CHECKING:
         _spawned_job_members,
         _spawned_job_roots,
         _spawned_sessions,
+        known_backend_owner,
         process_ancestry,
         recorded_backend_port,
         spawned_backend_owner,
@@ -1872,6 +1879,7 @@ if _typing.TYPE_CHECKING:
     )
     from kiro_crew.apps.backend_runtime.startup import (  # noqa: F401
         _BOOT_SPAWN_MAX_WORKERS,
+        UnreadDenial,
         _preclaim_fixed_ports,
         _rederive_stale_worker_spec,
         _start_backends_concurrently,
@@ -1906,12 +1914,17 @@ if _typing.TYPE_CHECKING:
     from kiro_crew.apps.backend_runtime.tracking import (  # noqa: F401
         _FACADE,
         _LIFECYCLE_STOP,
+        Callable,
         ContextVar,
         Iterator,
+        _in_motion,
+        _moving_backend,
         _restart_attempts,
+        _settles_backend,
         contextlib,
         dataclass,
         field,
+        functools,
         get_app_backend_port,
         get_app_process,
         health_reconcile_lock,

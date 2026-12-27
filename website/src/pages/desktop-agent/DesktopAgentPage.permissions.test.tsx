@@ -12,13 +12,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { newQueryClient } from '../../api/queryClient'
 import { createTestStore } from '../../test/helpers'
-import { endDesktopAgentPageCase, field, installBridge, mount, panel, ready, resetDesktopAgentPageCase, shortcut, state, type } from '../../test/desktopAgentPageSetup'
+import { endDesktopAgentPageCase, field, fx, installBridge, mount, panel, ready, resetDesktopAgentPageCase, shortcut, state, type } from '../../test/desktopAgentPageSetup'
 import { PANE_URL } from '../settings/computerUseSetup'
+import { i18nT } from '../../i18n/t'
 import { INPUT_MODE_STORAGE_KEY, UNSENT_WORDS_STORAGE_KEY } from './useDesktopAgentPanel'
 
 type Readings = Record<string, string>
 
-function installGrantBridge(readings: Readings | (() => Readings), answer = 'asked') {
+function installGrantBridge(readings: Readings | (() => Readings), answer: string | Promise<string> = 'asked') {
   const grant = {
     ask: vi.fn(async () => answer),
     state: vi.fn(async () => (typeof readings === 'function' ? readings() : readings)),
@@ -42,8 +43,8 @@ afterEach(() => {
 })
 
 /** The desktop app's plain quit and relaunch (`update:relaunch`), accepted. */
-function installRelaunch() {
-  const relaunch = vi.fn(async () => ({ ok: true }))
+function installRelaunch(ok = true) {
+  const relaunch = vi.fn(async () => ({ ok }))
   window.updateAPI = { relaunch } as unknown as UpdateAPI
   return relaunch
 }
@@ -62,6 +63,72 @@ describe('desktop agent panel: the Permissions card', () => {
     expect(grant.ask).not.toHaveBeenCalled()
     fireEvent.click(within(card).getByTestId('permissions-allow-accessibility'))
     await waitFor(() => expect(grant.ask).toHaveBeenCalledWith('accessibility'))
+  })
+
+  it('a missing grant is a mark on the icon, and a screen reader hears it there', async () => {
+    fx.attends = false
+    installGrantBridge({ accessibility: 'missing', screen_recording: 'granted' })
+    mount(state('idle'))
+    await ready()
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-icon-mark')).toHaveAttribute('data-mark', 'warning'))
+    expect(screen.queryByTestId('permissions-card')).toBeNull()
+    expect(screen.getByTestId('desktop-agent-note-said')).toHaveTextContent('Needs permission')
+  })
+
+  it('an Allow the app could not make keeps its way out while the panel is the icon', async () => {
+    fx.attends = false
+    installGrantBridge({ accessibility: 'missing', screen_recording: 'granted' }, 'unsupported')
+    mount(state('idle'))
+    await ready()
+    const frame = screen.getByTestId('desktop-agent-frame')
+    fireEvent.pointerEnter(frame, { pointerType: 'mouse' })
+    fireEvent.click(await screen.findByTestId('permissions-allow-accessibility'))
+    await screen.findByTestId('permissions-open-accessibility')
+    fireEvent.pointerLeave(frame, { pointerType: 'mouse' })
+    await waitFor(() => expect(screen.queryByTestId('permissions-card')).toBeNull())
+    fireEvent.pointerEnter(frame, { pointerType: 'mouse' })
+    await screen.findByTestId('permissions-card')
+    expect(screen.getByTestId('permissions-open-accessibility')).toBeInTheDocument()
+  })
+
+  it('an Allow still out stays busy once the panel was the icon', async () => {
+    fx.attends = false
+    installGrantBridge({ accessibility: 'missing', screen_recording: 'granted' }, new Promise<string>(() => {}))
+    mount(state('idle'))
+    await ready()
+    const frame = screen.getByTestId('desktop-agent-frame')
+    fireEvent.pointerEnter(frame, { pointerType: 'mouse' })
+    fireEvent.click(await screen.findByTestId('permissions-allow-accessibility'))
+    await waitFor(() => expect(screen.getByTestId('permissions-allow-accessibility')).toBeDisabled())
+    fireEvent.pointerLeave(frame, { pointerType: 'mouse' })
+    await waitFor(() => expect(screen.queryByTestId('permissions-card')).toBeNull())
+    fireEvent.pointerEnter(frame, { pointerType: 'mouse' })
+    expect(await screen.findByTestId('permissions-allow-accessibility')).toBeDisabled()
+  })
+
+  it('during a run the icon has no mark for a grant, which the run\'s row could not explain', async () => {
+    fx.attends = false
+    const grant = installGrantBridge({ accessibility: 'missing', screen_recording: 'granted' })
+    mount(state('running'))
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-ring')).toHaveAttribute('data-ring', 'working'))
+    await waitFor(() => expect(grant.state).toHaveBeenCalled())
+    await act(async () => {})
+    expect(screen.queryByTestId('desktop-agent-icon-mark')).toBeNull()
+  })
+
+  it('a restart the app refused still says so once the panel was the icon', async () => {
+    fx.attends = false
+    installRelaunch(false)
+    installGrantBridge({ accessibility: 'granted', screen_recording: 'restart' })
+    mount(state('idle'))
+    await ready()
+    const frame = screen.getByTestId('desktop-agent-frame')
+    fireEvent.pointerEnter(frame, { pointerType: 'mouse' })
+    fireEvent.click(await screen.findByTestId('permissions-restart-screen_recording'))
+    fireEvent.pointerLeave(frame, { pointerType: 'mouse' })
+    await waitFor(() => expect(screen.queryByTestId('permissions-card')).toBeNull())
+    fireEvent.pointerEnter(frame, { pointerType: 'mouse' })
+    expect(await screen.findByText(i18nT('desktopAgent.permissions.restart_failed'))).toBeInTheDocument()
   })
 
   it('shows nothing while both grants are on', async () => {

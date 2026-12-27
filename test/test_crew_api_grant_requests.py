@@ -7,7 +7,7 @@ import json
 import os
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -138,14 +138,16 @@ async def test_the_decision_row_names_the_host_owner_who_answered(client, decisi
         _decision(request_id), json={"decision": decision}, headers=AS_OWNER
     )
     assert answered.status == 200
-    client.audit.log_api_access.assert_called_once_with(
+    row = dict(
         caller=OWNER,
         operation="local_auth.decide",
-        outcome="approved" if decision == "approve" else "denied",
         source="local-authorization",
         resources=f"request={request_id}",
-        critical=True,
     )
+    assert client.audit.log_api_access.call_args_list == [
+        call(**row, outcome="requested", critical=True),
+        call(**row, outcome="approved" if decision == "approve" else "denied", critical=False),
+    ]
 
 
 @pytest.mark.asyncio
@@ -475,14 +477,16 @@ async def test_the_owner_revokes_a_grant_and_its_tokens_stop_working(client, clo
     _valid("Deleted", body)
     assert body == {"id": tokens["grant_id"], "object": "grant", "deleted": True}
     assert revoked.headers["X-Request-Id"].startswith("req_")
-    client.audit.log_api_access.assert_called_once_with(
+    row = dict(
         caller=OWNER,
         operation="local_auth.revoke",
-        outcome="revoked",
         source="local-authorization",
         resources=f"grant={tokens['grant_id']}",
-        critical=True,
     )
+    assert client.audit.log_api_access.call_args_list == [
+        call(**row, outcome="requested", critical=True),
+        call(**row, outcome="revoked", critical=False),
+    ]
     assert client.store.verify(tokens["access_token"]) is None
     with pytest.raises(la.AuthError):
         client.store.refresh(ASK["client_id"], tokens["refresh_token"], "", ISSUER)
@@ -541,7 +545,7 @@ async def test_only_the_host_owner_reads_a_request_or_revokes_a_grant(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fails", ["record", "audit"])
-async def test_a_revoke_that_cannot_be_recorded_is_503_and_revokes_nothing(
+async def test_a_revoke_that_cannot_be_recorded_is_503_and_the_grant_stays_refused(
     client, clock, monkeypatch, fails
 ):
     request_id, tokens = await _approved_tokens(client, clock)
@@ -557,7 +561,8 @@ async def test_a_revoke_that_cannot_be_recorded_is_503_and_revokes_nothing(
         "server_error",
         "instance_unavailable",
     )
-    assert client.store.verify(tokens["access_token"]) is not None
+    assert client.store._load()["grants"][tokens["grant_id"]]["status"] == la.ACTIVE
+    assert client.store.verify(tokens["access_token"]) is None
 
     monkeypatch.setattr(client.store, "_load", Mock(side_effect=OSError("disk")))
     unreadable = await client.get(_one(request_id), headers=AS_OWNER)
@@ -869,10 +874,25 @@ async def test_a_decision_exceeding_the_body_limit_is_refused(client, bots):
     padded = {"decision": "approve", "bots": ["scout"] * 1000}
     answered = await client.post(_decision(request_id), json=padded, headers=AS_OWNER)
     assert answered.status == 400
-    assert (await answered.json())["error"]["message"] == (
-        "the body is missing its length or too large"
-    )
+    assert (await answered.json())["error"]["message"] == "the body is too large"
     assert [r["status"] for r in client.store.pending()] == ["pending"]
+
+
+@pytest.mark.asyncio
+async def test_a_chunked_decision_is_read_and_capped_on_the_bytes_received(client, bots):
+    request_id = await _ask_for_bots(client)
+
+    async def chunked(body: bytes):
+        yield body
+
+    headers = {**AS_OWNER, "Content-Type": "application/json"}
+    over = json.dumps({"decision": "approve", "bots": ["scout"] * 1000}).encode()
+    answered = await client.post(_decision(request_id), data=chunked(over), headers=headers)
+    assert (await answered.json())["error"]["message"] == "the body is too large"
+    assert [r["status"] for r in client.store.pending()] == ["pending"]
+    denied = chunked(json.dumps({"decision": "deny"}).encode())
+    answered = await client.post(_decision(request_id), data=denied, headers=headers)
+    assert answered.status == 200
 
 
 @pytest.mark.asyncio

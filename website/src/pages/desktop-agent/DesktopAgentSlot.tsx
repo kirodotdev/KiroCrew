@@ -27,7 +27,7 @@
  * the panel's small window.
  */
 import type { PointerEvent as ReactPointerEvent } from 'react'
-import { AlertTriangle, Check, CircleStop, Loader2, MicOff, Pause, Play, Square, type LucideIcon } from 'lucide-react'
+import { AlertTriangle, Bell, Check, CircleStop, Loader2, MicOff, Pause, Play, Square, type LucideIcon } from 'lucide-react'
 import { Btn, IconButton } from '../../components/ui'
 import { i18nT } from '../../i18n/t'
 import type { OrbSlot } from './orbRuling'
@@ -128,6 +128,8 @@ export function PauseControl({ panel }: { panel: DesktopAgentPanel }) {
 /** Each glyph the slot shows, and its tint. */
 export const SLOT_GLYPHS: Readonly<Partial<Record<OrbSlot, { icon: LucideIcon; tone: string }>>> = Object.freeze({
   done: { icon: Check, tone: 'bg-ok-subtle text-ok-text' },
+  // What waits on the person: the ring of a card that does, and a bell.
+  'needs-you': { icon: Bell, tone: 'bg-accent-subtle text-accent' },
   // The warning triangle the menu bar's not-done face draws: a cross
   // in a disc reads as a close button.
   notdone: { icon: AlertTriangle, tone: 'bg-danger-subtle text-danger-text' },

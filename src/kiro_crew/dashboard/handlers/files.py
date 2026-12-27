@@ -111,6 +111,9 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
 from kiro_crew.dashboard.default_session_folder import (  # noqa: F401
     default_session_folder_choosable,
 )
+from kiro_crew.dashboard.deny_override import (  # noqa: F401 - owner: dashboard_config
+    teammate_access_ended,
+)
 from kiro_crew.dashboard.file_api import browse as _owner_browse
 from kiro_crew.dashboard.file_api import channel_upload as _owner_channel_upload
 from kiro_crew.dashboard.file_api import dashboard_config as _owner_dashboard_config
@@ -402,6 +405,10 @@ from kiro_crew.dashboard.state import (  # noqa: F401
     append_and_surface,
     load_window_off_loop,
 )
+from kiro_crew.dashboard.teammate_writes import (  # noqa: F401 - owner: dashboard_config
+    audit_teammate_default,
+    teammate_admission,
+)
 from kiro_crew.dashboard.upload_limits import (  # noqa: F401
     bytes_to_mb_figure,
     knowledge_ceiling_bytes,
@@ -433,6 +440,7 @@ from kiro_crew.hooks import (  # noqa: F401
     FileTooLargeError,
     is_unc_shape,
     safe_read_file_bytes,
+    safe_read_file_bytes_nolink,
     safe_read_prefix,
     unc_probe_allowed,
     unc_root_refused,
@@ -615,6 +623,13 @@ def _subagent_parent_session_key(state: DashboardState, session_key: str) -> str
         if isinstance(key, str) and key:
             return key
     return ""
+
+
+def _slack_post_sender(sender: str) -> contextlib.AbstractContextManager[None]:
+    """``slack.sent_log.posted_by``, loaded with the first Slack upload, not on the start path."""
+    from kiro_crew.slack import sent_log
+
+    return sent_log.posted_by(sender)
 
 
 def _sel():

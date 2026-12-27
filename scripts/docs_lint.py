@@ -335,7 +335,7 @@ _MAX_LINE_DIGITS = 9
 # reader is standing in -- the package (``acp/types.py``), the repo
 # (``scripts/x.py``), the website bundle (``apps/builtinRegistry.ts``, really under
 # ``website/src/``), an app's own root (``backend/routes.py``, really under
-# ``apps/builtins/aws_control/``) or a skill's
+# ``apps/builtins/workflows/``) or a skill's
 # (``scripts/reaper.sh``). Those roots cannot be enumerated, so the citation is
 # matched as a path SUFFIX against the files that actually exist here, and only a
 # path matching NOTHING is reported.

@@ -92,6 +92,8 @@ export function SubmitBar({ count, submitting, onSubmit, bleed = false, connecte
       }
     })
   }, [onSubmit, showExtraPrompt, extraPrompt, hostReportsRefusal])
+  // After the hooks: a host that keeps the bar mounted keeps the typed instruction.
+  if (count === 0) return null
   const label = (
     <span className={`text-[13px] text-text ${stacked ? 'block break-words' : 'truncate'}`}>
       {i18nT('components.artifactPanel.comments_to_send', { count })}

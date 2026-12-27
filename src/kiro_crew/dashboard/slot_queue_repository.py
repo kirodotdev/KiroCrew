@@ -14,10 +14,12 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.dashboard.channel_prompt import PROMPT_ON_CHANNEL_META_KEY
 from kiro_crew.dashboard.chat_paste_meta import PASTES_META_KEY
 from kiro_crew.history_derivation import TRANSCRIPT_HEADER_MAX_BYTES
+from kiro_crew.shared_crew.turn_sender import merge as merge_senders
 from kiro_crew.slack.sender_label import SENDER_META_KEY
 from kiro_crew.tracing import steps as trace_steps
 
 if TYPE_CHECKING:
+    from kiro_crew.shared_crew.turn_sender import Senders
     from kiro_crew.subagent import SubagentDelivery
 
 logger = logging.getLogger(__name__)
@@ -75,8 +77,8 @@ MAX_DURABLE_QUEUE_SCAN = 4 * MAX_DURABLE_QUEUE_ENTRIES
 #: process-local plumbing (retry callbacks, synthetic payloads) or is
 #: deliberately excluded — see :func:`durable_queue_entries`.
 #:
-#: ``_directive_user_origin``, ``_directive_channel_origin`` and
-#: ``_directive_owner_origin`` are NOT here, and
+#: ``_directive_user_origin``, ``_directive_channel_origin``,
+#: ``_directive_owner_origin`` and ``_directive_teammate_origin`` are NOT here, and
 #: their absence is a security property rather than an omission. They record that
 #: an entry's words arrived from an authenticated human (the owner, for the third),
 #: and the drain turns that into real authority: ``chat_runner`` reduces the consumed entries' flags into
@@ -109,7 +111,7 @@ SOURCE_CHANNELS_KEY = "_directive_source_channels"
 #: Entry key: the sender line a recovery's first attempt stamped (``_queue_recovery``).
 RECOVERY_SENDER_KEY = "_recovery_sender"
 #: Entry key: the agent a queued sub-agent completion, or a verbatim requeue of its
-#: turn, reports as (``queue_drain.reported_agent``). Gateway-written and
+#: turn, reports as (``queue_report.reported_agent``). Gateway-written and
 #: process-local: a kinded entry is not durable, and an edit removes it.
 REPORT_AGENT_KEY = "_report_agent"
 #: Entry key: the chat whose live send queued the entry, set only for the slot's verified
@@ -558,7 +560,7 @@ def sanitize_restored_queue(raw: object) -> list[dict[str, Any]]:
 
     Provenance is dropped for the same reason and matters most:
     ``_directive_user_origin``, ``_directive_channel_origin``,
-    ``_directive_owner_origin`` and the entry's ``meta`` turn actor are never
+    ``_directive_owner_origin``, ``_directive_teammate_origin`` and the entry's ``meta`` turn actor are never
     restored. The server-only sound mark is restored only when False, because
     False can add a chime while True could silence a person's words. A restored
     entry is non-directive and actor-less by construction. The drain
@@ -1065,6 +1067,7 @@ class SlotQueueRepository:
         directive_user_origin: bool = False,
         directive_channel_origin: bool = False,
         directive_owner_origin: bool = False,
+        directive_teammate_origin: Senders = (),
         source_channels: tuple[str, ...] = (),
     ) -> str:
         """Append an entry and return its process-local queue ID.
@@ -1088,6 +1091,8 @@ class SlotQueueRepository:
             item["_directive_channel_origin"] = True
         if directive_owner_origin:
             item["_directive_owner_origin"] = True
+        if directive_teammate_origin:
+            item["_directive_teammate_origin"] = merge_senders(directive_teammate_origin)
         if _named_channels(source_channels):
             item[SOURCE_CHANNELS_KEY] = _named_channels(source_channels)
         owner._queue.append(item)
@@ -1115,6 +1120,7 @@ class SlotQueueRepository:
         directive_user_origin: bool = False,
         directive_channel_origin: bool = False,
         directive_owner_origin: bool = False,
+        directive_teammate_origin: Senders = (),
         source_channels: tuple[str, ...] = (),
     ) -> str:
         """Insert one entry while preserving retry callbacks and provenance.
@@ -1143,6 +1149,8 @@ class SlotQueueRepository:
             item["_directive_channel_origin"] = True
         if directive_owner_origin:
             item["_directive_owner_origin"] = True
+        if directive_teammate_origin:
+            item["_directive_teammate_origin"] = merge_senders(directive_teammate_origin)
         if _named_channels(source_channels):
             item[SOURCE_CHANNELS_KEY] = _named_channels(source_channels)
         owner._queue.insert(index, item)
@@ -1219,6 +1227,7 @@ class SlotQueueRepository:
         directive_user_origin: bool = False,
         directive_channel_origin: bool = False,
         directive_owner_origin: bool = False,
+        directive_teammate_origin: Senders = (),
     ) -> bool:
         """Edit a user-owned entry without changing its identity or position."""
         for item in owner._queue:
@@ -1346,6 +1355,10 @@ class SlotQueueRepository:
                 item["_directive_owner_origin"] = True
             else:
                 item.pop("_directive_owner_origin", None)
+            if directive_teammate_origin:
+                item["_directive_teammate_origin"] = merge_senders(directive_teammate_origin)
+            else:
+                item.pop("_directive_teammate_origin", None)
             return True
         return False
 

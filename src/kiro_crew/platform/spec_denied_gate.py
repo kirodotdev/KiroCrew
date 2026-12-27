@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from kiro_crew.hooks import ToolCall
     from kiro_crew.platform.spec_denied_grant import SpecDeniedGrant
 
-#: kiro-cli's shell and write names, as :func:`gate_tiers._spec_builtin_names` gives them.
+#: kiro-cli's shell and write names, as :func:`gate_spec_tiers._spec_builtin_names` gives them.
 _SHELL_NAMES = frozenset({"execute_bash", "execute_pwsh"})
 _WRITE_NAMES = frozenset({"fs_write", "fs_append", "str_replace"})
 _WEB_FETCH = "web_fetch"
@@ -52,7 +52,7 @@ def _path_denied(
 ) -> bool | None:
     r"""Whether a deny in *patterns* covers the write *target*, or ``None`` (unknown).
 
-    Read wider than :func:`gate_tiers._write_target_uncovered` reads an allowlist:
+    Read wider than :func:`gate_spec_tiers._write_target_uncovered` reads an allowlist:
     the target is denied when ANY of its spellings (as written, normalized, or
     symlink-resolved) is covered, or covered by an entry whose directory part is
     resolved through a link. A relative target with no session directory, a target lookup

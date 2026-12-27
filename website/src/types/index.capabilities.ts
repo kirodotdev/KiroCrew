@@ -49,6 +49,8 @@ export interface MemoryStoreSummary {
    *  renders instead of falling through a closed union. */
   lineage: 'v1' | 'crew' | string
   exists: boolean
+  /** Why the store could not be read; absent for one that was never written. The Memory page does not print it. */
+  unavailable_reason?: string
   semantic_count: number | null
   episodic_count: number | null
   lessons_count: number | null
@@ -580,6 +582,8 @@ export interface McpServer {
    *  mounted into new sessions. Distinct from `enabled`, which is the user's own
    *  choice and is never overwritten by this. */
   probeFailing?: boolean
+  /** The server answered since, e.g. with a sign-in request, which clears no failure. */
+  answeredSinceFailure?: boolean
   /** The error and time of this server's latest failed probe, from the same
    *  record as `probeFailures`; absent once a probe passes. `lastErrorHint` is a
    *  hint key when that error has a known shape (see `mcp_error_hint`). */

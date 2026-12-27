@@ -528,6 +528,25 @@ class TestListAppsSurfacesHookHealth:
         assert "hooks" not in payload[0]
 
     @pytest.mark.asyncio
+    async def test_an_enabled_app_whose_server_has_no_record_is_listed_as_not_running(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        manifest = {"backend": {"entryPoint": "server.py"}}
+        rows = [
+            {"name": "down", "enabled": True, "manifest": manifest},
+            {"name": "off", "enabled": False, "manifest": manifest},
+            {"name": "no-server", "enabled": True, "manifest": {}},
+            {"name": "own", "enabled": True, "resources": "app", "manifest": manifest},
+        ]
+        monkeypatch.setattr(routes_mod, "list_apps", lambda: rows)
+        monkeypatch.setattr(routes_mod, "list_app_processes", lambda: [])
+
+        resp = await routes_mod.handle_list_apps(make_mocked_request("GET", "/api/apps"))
+
+        states = {row["name"]: row.get("backend_status") for row in json.loads(resp.text)}
+        assert states == {"down": {"running": False}, "off": None, "no-server": None, "own": None}
+
+    @pytest.mark.asyncio
     async def test_reported_issues_do_not_leak_the_stored_record(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -708,6 +708,26 @@ custom-rules:
           "is it up" probe) (testing-conventions § What the host lends the
           suite, a port that is bound but not listening is refused only on
           Linux).
+      30. (D11) A test that replaces an owner gate on its SOURCE module and
+          lets a request through it, when that gate is not listed in
+          `OWNER_GATE_NAMES` in `test/conftest_floor_facades.py`. A module
+          whose body first runs under the patch (a lazy handler import) copies
+          the stand-in and keeps it after the undo, so a later test on the
+          worker gets its `owner_only` 403 (`test_the_page_answer_names_the_field`,
+          `403 == 409` on the macOS shard alone, four PRs: #59087, #60014,
+          #60015, #60043; fixed in #60121). Also FLAG a change to that floor
+          that drops a gate a test still patches, replaces its source scan
+          with a hand list, or stops importing a module that binds a gate by
+          name. A patch on the module that reads the gate is fine
+          (testing-conventions § A patch on a gate's source reaches modules
+          imported under it).
+      31. (D11) A real-sandbox test whose control write (the one that must
+          succeed) is a path that `src/kiro_crew/sandbox_leaves.py` masks or
+          seals, such as `<crew>/scratch`. Seatbelt denies a sealed leaf by
+          path even while it does not exist; the Linux backend does not. So the
+          test is green on Linux and red on every macOS shard (#60459). Use a
+          name no list carries (testing-conventions § A real-sandbox control
+          path is one no backend seals).
 
       Allowed (do NOT flag):
       - a sleep inside a stub that simulates slow work while the test waits
@@ -1511,12 +1531,14 @@ custom-rules:
       - "scripts/**"
       - ".github/workflows/**"
     rule: |
-      Kiro Crew accepts no new built-in app. The set that still ships is CLOSED
-      and is being EMPTIED: every app, first-party included, lives in a
+      Kiro Crew accepts no new built-in app. The set is CLOSED
+      and almost EMPTY: every app, first-party included, lives in a
       dedicated GitHub repository listed in the official registry
       (kirodotdev/KiroCrewApps, what the App Store's Discover page lists; the
-      catalog repo holds data only, never app code). The existing built-ins
-      move out under #26967
+      catalog repo holds data only, never app code). The 20 former built-ins
+      have moved out under #26967; core still holds the workflows folder and
+      the desktop windows of Crew Companion and Mochi (website/src/apps/ and
+      website/electron/)
       (docs/decisions/2026-11-01-kiro-crew-accepts-no-new-built-in-apps.md).
       A built-in rides the wheel: it grows every user's install footprint,
       cannot be uninstalled (only disabled), and couples the app's release and
@@ -1534,9 +1556,9 @@ custom-rules:
         (website/src/apps/builtinRegistry.ts, overlayRegistry.ts,
         builtinIcons.tsx) or a new per-app asset directory under
         website/public/app-assets/.
-      - FLAG a new per-app row in a core built-in table: BUILTIN_NAMES in
-        src/kiro_crew/apps/builtins/__init__.py, or the name sets in
-        src/kiro_crew/apps/manager_builtins.py.
+      - FLAG a new per-app row in a core built-in table: the name sets in
+        src/kiro_crew/apps/manager_builtins.py, or a new list of app
+        packages in src/kiro_crew/apps/builtins/__init__.py.
       - FLAG a new line of core code (backend, frontend, Electron shell,
         scripts, CI workflows) that imports a specific app
         (kiro_crew.apps.builtins.<app>, website/src/apps/<app>/) or hard-codes
@@ -2440,6 +2462,8 @@ custom-rules:
     blocking: false
     file-patterns:
       - "test/**"
+      - "src/kiro_crew/**/*.py"
+      - "**/*.sh"
     rule: |
       `RLIMIT_FSIZE` fails a write partway only on Linux. macOS checks the
       limit against the descriptor's offset (0 for a fresh `O_APPEND`
@@ -2454,6 +2478,18 @@ custom-rules:
         `resource.setrlimit(resource.RLIMIT_FSIZE, ...)` to make a write fail
         on a path macOS reaches: no `sys.platform` branch sends macOS to a
         Python-side failure instead, and the test is not skipped on macOS.
+
+      The shell form differs too: `ulimit -f` counts 512-byte blocks in dash
+      and 1024-byte blocks in macOS `/bin/sh` (bash 3.2). A host pod's 512 MiB
+      fetch cap was passed as `limit // 512`, so it allowed 1 GiB on macOS and
+      its test failed the macOS shards on six pull requests (#60667). See
+      "Shell limits" in the same file.
+
+      - FLAG an added or changed `ulimit -f` whose value is computed from a
+        byte size with one fixed block size, in a script that runs under the
+        host's `sh` or `bash` and can run on macOS. A script that picks the
+        block size from the shell it runs in, a Linux-only script and
+        `ulimit -f unlimited` are fine.
 
       Allowed (do NOT flag): an `RLIMIT_FSIZE` branch macOS does not take, whose
       macOS branch fails the write in Python (a patched write helper raising
@@ -2513,12 +2549,17 @@ custom-rules:
         classes in `is_dangerous`.
       - FLAG a change that raises `ROUND_LIMIT`, or that lets an ordinary item
         block after it while the author is changing the item's file.
+      - FLAG a change that lets the adjudicator downgrade a finding anchored to
+        a `blocking: true` rule before review `WEIGH_RULES_FROM`, or that lets
+        a prompt decide when that is.
       - FLAG a change that moves this decision from the script into a prompt.
         A prompt asks; only the script keeps the list from growing.
       - FLAG a change that closes an open item because a comment says `fixed`,
         without the reviewer opening the code.
       - FLAG a change that caps how many items a GPT or Opus review reports. A
         later round does not look for an item that was held back.
+      - FLAG a change that makes GPT or Opus read the whole diff again because
+        the title or the description was edited.
       - FLAG a change that runs a Design or First Principles model again after
         a pass while the goal is the same and the change since the judged head
         is within `stay_limit`, or that measures that change from the last push.
@@ -2587,3 +2628,54 @@ custom-rules:
 
       Allowed (do NOT flag): a person's own record with no marker, judged as
       before; the fork and lane `all` refusals.
+  - id: one-reaper-for-an-asyncio-child
+    blocking: false
+    file-patterns:
+      - "src/kiro_crew/**/*.py"
+      - "test/**"
+    rule: |
+      The loop's child watcher reaps a child made by
+      `asyncio.create_subprocess_exec` / `_shell`. `Process.kill()`,
+      `.terminate()` and `.send_signal()` poll first, and that poll is a
+      `waitpid`. Sent just after another signal killed the child, it can take
+      the exit status from the watcher, and the caller reads returncode 255
+      instead of `-SIGKILL`. A test read `assert 255 == -9` on four macOS pull
+      requests. See "Two reapers for one asyncio child" in
+      docs/system-specs/common/testing-conventions.md.
+
+      - FLAG added or changed code that calls `.kill()`, `.terminate()` or
+        `.send_signal()` on an asyncio `Process` after a group or tree kill that
+        succeeded already ended it.
+      - FLAG `os.waitpid` on a pid that an asyncio `Process` or a `Popen` owns.
+      - FLAG a change that answers a `returncode 255` failure with a retry or a
+        wider `assert rc in (...)` and leaves the second reaper in place.
+
+      Allowed (do NOT flag): the pid-scoped `kill()` that runs only when the
+      tree kill was skipped or failed; a signal to a running child that nothing
+      else has signalled; `os.waitpid` on a child the code forked or spawned
+      itself, with no `Process` or `Popen` object that owns it.
+  - id: a-per-platform-list-runs-every-branch
+    blocking: false
+    file-patterns:
+      - "test/**"
+    rule: |
+      A test that asserts an exact list the product builds per platform must run
+      every platform branch that changes the list. The pull request CI that runs
+      on Linux takes only the Linux branch, so a stale macOS list merges green
+      and then fails the macOS shards of every open pull request.
+      `test_mcp_tools_desktop_sessions.py` expected three tools, a Mac listed
+      five, and three tests failed (fixed in #59951). See "An exact list built
+      per platform runs every branch" in
+      docs/system-specs/common/testing-conventions.md.
+
+      - FLAG a new or edited test that compares an exact list, set, tuple, dict
+        or count with what the product builds differently by platform
+        (`platform_compat.IS_MACOS` / `IS_LINUX` / `IS_WINDOWS`,
+        `sys.platform`), and reads that platform value from the host: it does
+        not set the value for each branch that gives a different result.
+
+      Allowed (do NOT flag): a test parametrized or looped over the platform
+      values (for example `IS_MACOS` set to `True` and to `False`); a
+      membership check on entries every platform has; a test whose subject needs
+      the real host and is skipped elsewhere with a stated reason, when another
+      test sets the platform value and covers that branch's list.

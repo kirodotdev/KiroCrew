@@ -39,6 +39,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import remote_turn
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.config.paths import config_dir
@@ -123,10 +124,17 @@ def running_build() -> str:
     return _running_build
 
 
-def write_last_stop(names: list[str]) -> None:
-    """Write *names* with this build, or remove an earlier record when no chat is running."""
+def write_last_stop(names: list[str], *, woken: frozenset[str] = frozenset()) -> None:
+    """Write *names* with this build, or remove an earlier record when no chat is running.
+
+    *woken*: the chats among them whose cut turn the next start gives again with its
+    interrupted jobs (``interrupted_job_turns.saved_cut_wakes``). An update's resume
+    leaves them out; ``kirocrew resume`` still names them.
+    """
     if names:
-        record = {"names": names, "build": running_build()}
+        record: dict[str, object] = {"names": names, "build": running_build()}
+        if left_to_wake := [name for name in names if name in woken]:
+            record["woken"] = left_to_wake
         atomic_write(last_stop_path(), json.dumps(record), restrict_to_owner=True)
     else:
         last_stop_path().unlink(missing_ok=True)
@@ -262,13 +270,22 @@ async def record_running_slots(state: DashboardState | None, *, stop: bool = Fal
     """
     try:
         slots = list(getattr(state, "_slots", {}).items())
+        from kiro_crew.dashboard import interrupted_job_turns  # it imports this module
+
         names = [n for n, _s in cut_slots(state)[0]]
         names += removed_install_slots(state, set(names))
         # Chats this boot took from the records and has not handed to a resume run
         # yet (held for the boot's MCP apply, or refused by a run already going).
         names += [n for n in getattr(state, "_boot_resume_held", ()) if n not in set(names)]
-        write = write_last_stop if stop else write_intent
-        await asyncio.wait_for(asyncio.to_thread(write, names), 5.0)
+        # A cut turn that names a chat's interrupted jobs is started again by the next
+        # start, from the record the stop saved before this: the automatic resume's text
+        # would name none of them. Only that resume leaves them out.
+        woken = await interrupted_job_turns.saved_cut_wakes(state)
+        if stop:
+            await asyncio.wait_for(asyncio.to_thread(write_last_stop, names, woken=woken), 5.0)
+        else:
+            resumed = [n for n in names if n not in woken]
+            await asyncio.wait_for(asyncio.to_thread(write_intent, resumed), 5.0)
     except Exception:
         logger.warning("Resume record (%s) failed", "stop" if stop else "restart", exc_info=True)
     try:
@@ -365,13 +382,17 @@ def recorded_slot_names() -> frozenset[str]:
 
     The open-tab restore builds these past its budget: a recorded chat it left in
     History would be dropped by the resume, which acts only on built tabs. Same
-    freshness rules as the takes; an unreadable record names nothing.
+    freshness rules as the takes; an unreadable record names nothing and does not
+    hide the other one's chats.
     """
     names: list[str] = []
     try:
         found = _read(intent_path())
         if found is not None and record_resumes(found[0]):
             names += _names(found[1])
+    except OSError:
+        logger.warning("Could not read the restart's record for the restore", exc_info=True)
+    try:
         stop = _stop_record()
         if stop is not None and stop[1].get("boot_seen") is not True:
             stop_build = stop[1].get("build")
@@ -382,7 +403,7 @@ def recorded_slot_names() -> frozenset[str]:
             ):
                 names += _names_of(stop[1])
     except OSError:
-        logger.warning("Could not read the restart records for the restore", exc_info=True)
+        logger.warning("Could not read the last stop's record for the restore", exc_info=True)
     return frozenset(names)
 
 
@@ -410,7 +431,9 @@ def take_stop_cut_by_update_ordered() -> list[str]:
     if found is None:
         return []
     mtime, record = found
-    names = _names_of(record)
+    # The chats the next start's wake gives their cut turn again (``write_last_stop``).
+    woken = set(_names_of({"names": record.get("woken")}))
+    names = [name for name in _names_of(record) if name not in woken]
     if record.get("boot_seen") is True or not names:
         return []
     stop_build = record.get("build")
@@ -430,13 +453,20 @@ def take_intent_ordered() -> list[str]:
     """Read and delete the record, in the order it was written. The delete comes first, so a boot tries once.
 
     A record too old to resume is still deleted; when it names chats, a warning gives how many,
-    its age and the limit.
+    its age and the limit. A record that cannot be read or deleted (Windows refuses the delete
+    while another program holds the file open) resumes nothing.
     """
     path = intent_path()
-    record = _read(path)
-    if record is None:
+    try:
+        record = _read(path)
+        if record is None:
+            return []
+        path.unlink(missing_ok=True)
+    except OSError:
+        logger.warning(
+            "Could not take the restart's record %s; resuming none of it", path, exc_info=True
+        )
         return []
-    path.unlink(missing_ok=True)
     mtime, raw = record
     names = list(dict.fromkeys(_names(raw)))
     now = time.time()
@@ -509,6 +539,9 @@ async def resume_after_restart(state: DashboardState) -> None:
         # started): the planned restart's chats, then the stop's (the desktop app's
         # overnight install stops the gateway, which writes that one).
         ordered += [name for name in cut_by_update if name not in set(ordered)]
+        # Never recorded (:func:`cut_slots`), but sandboxed code can write the record: a
+        # remote credential's turn starts by a request alone, which checks the credential.
+        ordered = [name for name in ordered if not remote_turn.is_turn(name)]
         names = frozenset(ordered)
         if not names:
             return

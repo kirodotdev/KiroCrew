@@ -502,6 +502,7 @@ class BotRelay:
             }
             data = r.data if isinstance(r.data, dict) else {"ok": False}
             if data.get("ok"):
+                _record_relayed_post(method, body, data, server)
                 break
         return web.json_response(data, headers=headers)
 
@@ -524,6 +525,28 @@ class BotRelay:
         if self._runner is not None:
             runner, self._runner = self._runner, None
             await runner.cleanup()
+
+
+#: Relayed calls that put a new message in a channel, kept in ``slack.sent_log``.
+#: Relay mode carries no ``files.*`` method (``slack.web_api.RELAY_METHODS``).
+_POST_METHODS = {"chat.postMessage": "message", "chat.startStream": "stream"}
+
+
+def _record_relayed_post(method: str, body: dict, data: dict, server: str) -> None:
+    """Record a post Slack accepted for a Bot's channel server, under ``bot:<server>``."""
+    kind = _POST_METHODS.get(method)
+    if kind is None:
+        return
+    from kiro_crew.slack import sent_log
+
+    sent_log.record_off_loop(
+        kind,
+        # The conversation Slack answered with: a user id asked for is its DM's id.
+        str(data.get("channel") or body.get("channel") or ""),
+        str(data.get("ts") or ""),
+        thread_ts=str(body.get("thread_ts") or ""),
+        sender=f"bot:{server}",
+    )
 
 
 def _relay_client() -> Any:

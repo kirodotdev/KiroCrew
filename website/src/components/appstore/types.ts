@@ -205,8 +205,8 @@ export type StagedGrantRows = {
   harnessRequirementsGrant?: { approved: string[]; staged: string[] }
   /** `permissions.githubCli` commands: approved, and held for the owner (apps/github_cli_commands.py). */
   githubCliGrant?: { approved: string[]; staged: string[] }
-  /** `permissions.crewApi` scopes: approved, and held for the owner (apps/crew_api_grant.py). */
-  crewApiGrant?: { approved: string[]; staged: string[] }
+  /** `permissions.crewApi` scopes: approved, and held for the owner (apps/crew_api_grant.py). `unknown`: the approval could not be read, so nothing is listed as waiting. `ownBots`, on the detail row and for the owner alone: the Bots the App made, null when they could not be read. */
+  crewApiGrant?: { approved: string[]; staged: string[]; unknown?: boolean; ownBots?: string[] | null }
   /** `permissions.awsCli` operations: approved, and held for the owner (apps/aws_cli_operations.py). */
   awsCliGrant?: { approved: string[]; staged: string[] }
   /** `permissions.workflows` ids: approved, and held for the owner (apps/app_workflows.py). */
@@ -258,12 +258,6 @@ export type InstalledApp = StagedGrantRows & {
   lifecycle?: string  // "gateway" | "app" | "locked"
   migratedTo?: string
   orphaned?: boolean
-  /**
-   * Set on a built-in app the gateway skipped at boot because its files could not
-   * be read; `reason` is the redacted `"<ExceptionType>: <message>"`. Absent on an
-   * app that loaded.
-   */
-  unavailable?: { reason: string }
   updateAvailable?: boolean
   /**
    * Live backend process status, present on a `GET /api/apps` row when the app
@@ -732,26 +726,24 @@ export function normalizeInstalledApp<T extends InstalledApp>(raw: T): T {
   const str = (v: unknown, fallback = '') => (typeof v === 'string' ? v : fallback)
   const strings = (v: unknown): string[] =>
     Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string') : []
-  const manifest = (raw.manifest ?? {}) as InstalledApp['manifest']
+  // A `desktop` block the list moved out of the manifest for older desktop shells
+  // (`apps/desktop_manifest.py`) goes back in: every reader here, the question that asks
+  // the person to trust the app among them, sees all the windows it declares.
+  const leftOut = (raw as { desktopLeftOut?: { desktop?: unknown } }).desktopLeftOut
+  const manifest = {
+    ...(leftOut && typeof leftOut === 'object' && leftOut.desktop ? { desktop: leftOut.desktop } : {}),
+    ...raw.manifest,
+  } as InstalledApp['manifest']
   const ui = (manifest.ui && typeof manifest.ui === 'object' ? manifest.ui : {}) as
     NonNullable<InstalledApp['manifest']['ui']>
   const name = str(raw?.name)
   const version = str(raw?.version, '0.0.0')
   const displayName = str(raw?.displayName, name)
-  // Kept only in the one shape the server sends, so a reader can trust `reason`.
-  const unavailableRaw = (raw as { unavailable?: unknown }).unavailable
-  const unavailableReason =
-    unavailableRaw && typeof unavailableRaw === 'object'
-      ? (unavailableRaw as { reason?: unknown }).reason
-      : undefined
   return {
     ...raw,
     name,
     version,
     displayName,
-    ...('unavailable' in raw
-      ? { unavailable: typeof unavailableReason === 'string' ? { reason: unavailableReason } : undefined }
-      : {}),
     manifest: {
       ...manifest,
       name: str(manifest.name, name),
