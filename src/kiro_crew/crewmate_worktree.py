@@ -115,6 +115,7 @@ class CrewmateWorktree:
     path: str  # this crewmate's worktree root
     branch: str
     cwd: str  # where the worker starts: the same subdirectory inside the worktree
+    prepared: bool = True  # False when git could not say whether its add and prepare finished
 
 
 @dataclass(frozen=True)
@@ -549,6 +550,7 @@ def ensure(
         dest = worker_path_for(workspace_dir, slug, worker, subpath)
         parents = (WORKTREES_DIR, _name(slug), WORKERS_DIR, _name(worker), *subpath[:-1])
         new_branch = worker_branch_for(slug, worker, repo, prefix)
+    prepared = True
     with _lock(dest):
         trees = wt._worktree_branches(repo)
         if trees is None:
@@ -567,7 +569,8 @@ def ensure(
             registered = new_branch
             _create(wt, repo, dest, registered, workspace_dir, parents)
         else:
-            lock = wt._lock_reason(repo, dest)
+            lock = wt._lock_reason(repo, dest, " ")  # never a reason: those come back stripped
+            prepared = lock != " "
             if lock == wt._GIT_ADD_LOCK_REASON:
                 from kiro_crew.crewmate_worktree_disposable import remove_dead_add
 
@@ -588,7 +591,11 @@ def ensure(
                 registered = new_branch
                 _create(wt, repo, dest, registered, workspace_dir, parents)
     return CrewmateWorktree(
-        repo=repo, path=dest, branch=registered, cwd=_mapped_cwd(wt, repo, dest, path)
+        repo=repo,
+        path=dest,
+        branch=registered,
+        cwd=_mapped_cwd(wt, repo, dest, path),
+        prepared=prepared,
     )
 
 
