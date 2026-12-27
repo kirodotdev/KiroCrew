@@ -56,6 +56,8 @@ export function BrowserStatusCard({
   const red = state === 'error' || state === 'install_failed'
   const yellow = state === 'waiting_allow'
   const kindTitle = kind ? i18nT(BROWSER_KIND_LABEL_KEY[kind]) : i18nT('pages.settings.browserPanel.no_browser_yet')
+  // Whose Allow prompt the waiting copy names: the attached browser's own.
+  const edge = kind === 'edge'
 
   const title = state === 'installing'
     ? i18nT('pages.settings.browserPanel.preparing_title')
@@ -84,7 +86,7 @@ export function BrowserStatusCard({
       : state === 'not_installed'
         ? i18nT('pages.settings.browserPanel.not_installed_desc')
         : state === 'waiting_allow'
-          ? i18nT('pages.settings.browserPanel.waiting_allow_desc')
+          ? (edge ? i18nT('pages.settings.browserPanel.waiting_allow_desc_edge') : i18nT('pages.settings.browserPanel.waiting_allow_desc'))
           : state === 'error'
             ? i18nT('pages.settings.browserPanel.connection_error')
             : state === 'connected' && kindShort
@@ -100,8 +102,9 @@ export function BrowserStatusCard({
   // A hint the gateway gives while disconnected (what to click, what to turn on).
   const serverHint = state === 'disconnected' || state === 'waiting_allow' ? status.detail : null
   // Why the order fell back to Kiro's Chromium (a WSL gateway skips the Windows
-  // browsers), verbatim from the gateway; not over a red state's own failure.
-  const choiceReason = !red && kind === 'kiro_chromium' ? (status.browser?.reason || null) : null
+  // browsers) or why a pinned Edge cannot start, verbatim from the gateway; not
+  // over a red state's own failure.
+  const choiceReason = red ? null : (status.browser?.reason || null)
 
   const frame = red
     ? 'border-danger bg-danger-subtle'
@@ -147,6 +150,7 @@ export function BrowserStatusCard({
         <div className="shrink-0">
           <PrimaryButton
             state={state}
+            edge={edge}
             connecting={connecting}
             disconnecting={disconnecting}
             onInstall={onInstall}
@@ -173,8 +177,9 @@ export function BrowserStatusCard({
   )
 }
 
-function PrimaryButton({ state, connecting, disconnecting, onInstall, onConnect, onDisconnect }: {
+function PrimaryButton({ state, edge, connecting, disconnecting, onInstall, onConnect, onDisconnect }: {
   state: PrimaryState
+  edge: boolean
   connecting: boolean
   disconnecting: boolean
   onInstall: () => void
@@ -202,10 +207,10 @@ function PrimaryButton({ state, connecting, disconnecting, onInstall, onConnect,
         </Btn>
       )
     case 'waiting_allow':
-      // Asking the gateway to attach again is what brings Chrome's prompt back.
+      // Asking the gateway to attach again is what brings the browser's prompt back.
       return (
         <Btn primary onClick={onConnect} disabled={connecting} aria-busy={connecting || undefined} data-testid="browser-primary-action">
-          {connecting && spin}{i18nT('pages.settings.browserPanel.go_allow')}
+          {connecting && spin}{edge ? i18nT('pages.settings.browserPanel.go_allow_edge') : i18nT('pages.settings.browserPanel.go_allow')}
         </Btn>
       )
     case 'error':

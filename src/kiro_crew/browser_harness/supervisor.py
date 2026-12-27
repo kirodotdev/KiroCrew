@@ -1159,16 +1159,16 @@ class HarnessSupervisor:
         return True
 
     async def _user_browser_ws_url(self, choice: discover.BrowserChoice) -> str:
-        name = "Chrome" if choice.kind == "user_chrome" else "Edge"
-        if choice.user_data_dir is None:
-            raise BrowserUnavailable(f"{name} has no profile directory on this machine")
+        refusal = discover.pre_attach_refusal(choice)
+        if refusal:
+            raise BrowserUnavailable(refusal)
+        name, page = discover.USER_BROWSER_PAGES[choice.kind]
         url = await _user_browser_url(choice)
         if url is None:
             self._set(DISCONNECTED, f"turn on {name}'s remote debugging")
             raise BrowserUnavailable(
-                f"{name} is not accepting debugging connections: open "
-                "chrome://inspect/#remote-debugging and turn on 'Allow remote debugging', "
-                "then try again"
+                f"{name} is not accepting debugging connections: open {page} "
+                "and turn on 'Allow remote debugging', then try again"
             )
         return url
 

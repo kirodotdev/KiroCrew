@@ -49,6 +49,7 @@ const QUALITY_LABEL_KEY: Record<(typeof LIVE_QUALITIES)[number], string> = {
 const CHOICE_LABEL_KEY: Record<PickerChoice, string> = {
   auto: 'pages.settings.browserPanel.choice_auto',
   user_chrome: 'pages.settings.browserPanel.choice_user_chrome',
+  edge: 'pages.settings.browserPanel.choice_edge',
   kiro_chromium: 'pages.settings.browserPanel.choice_kiro_chromium',
 }
 
@@ -56,6 +57,7 @@ const CHOICE_LABEL_KEY: Record<PickerChoice, string> = {
 const CHOICE_NOTE_KEY: Record<PickerChoice, string> = {
   auto: 'pages.settings.browserPanel.choice_auto_note',
   user_chrome: 'pages.settings.browserPanel.choice_user_chrome_note',
+  edge: 'pages.settings.browserPanel.choice_edge_note',
   kiro_chromium: 'pages.settings.browserPanel.choice_kiro_chromium_note',
 }
 

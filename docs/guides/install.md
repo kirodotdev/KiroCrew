@@ -842,9 +842,9 @@ shows one card for it, whose single button follows the state:
    first time the agent connects, Chrome asks **Allow remote debugging?** and
    you click Allow (the card turns yellow until you do). Your logins are used
    where they exist; the agent never types a password. On Windows without Chrome
-   the agent uses Edge the same way. Or set **Which browser** to Kiro's Chromium,
-   and under **More** turn on **Run with no window** for a server or a remote
-   gateway with no display.
+   the agent uses Edge the same way, at `edge://inspect/#remote-debugging`. Or set
+   **Which browser** to Kiro's Chromium, and under **More** turn on **Run with no
+   window** for a server or a remote gateway with no display.
 3. **Try it.** Ask the agent to open a page. The page appears in the chat as a
    live card; click it to take over (a CAPTCHA, a 2FA prompt, a login), press
    Esc to hand it back.

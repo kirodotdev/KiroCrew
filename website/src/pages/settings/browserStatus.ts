@@ -94,10 +94,10 @@ export const BROWSER_KIND_LABEL_KEY: Record<BrowserKind, string> = {
 
 /* ── `browser.choice` as two controls ──
  *
- * The config key keeps its four values (`auto`, `user_chrome`, `kiro_chromium`,
- * `headless`) and the CLI still writes any of them. The page splits it in two:
- * the "Which browser" picker offers three, and "Run with no window" under More
- * is the fourth. `headless` IS Kiro's Chromium without a window, so:
+ * The config key keeps its five values (`auto`, `user_chrome`, `edge`,
+ * `kiro_chromium`, `headless`) and the CLI still writes any of them. The page
+ * splits it in two: the "Which browser" picker offers four, and "Run with no
+ * window" under More is the fifth. `headless` IS Kiro's Chromium without a window, so:
  *
  *   - the picker reads `headless` as `kiro_chromium`;
  *   - picking `kiro_chromium` while `headless` writes nothing (it is already
@@ -106,7 +106,7 @@ export const BROWSER_KIND_LABEL_KEY: Record<BrowserKind, string> = {
  *   - the switch on writes `headless`; off writes `kiro_chromium` -- the same
  *     browser, now with a window. It never guesses the user's earlier pick.
  */
-export const PICKER_CHOICES = ['auto', 'user_chrome', 'kiro_chromium'] as const
+export const PICKER_CHOICES = ['auto', 'user_chrome', 'edge', 'kiro_chromium'] as const
 export type PickerChoice = (typeof PICKER_CHOICES)[number]
 
 /** What the picker shows for a stored `browser.choice`. Unknown values read as `auto`, the default. */

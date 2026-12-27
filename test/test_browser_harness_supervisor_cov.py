@@ -781,7 +781,7 @@ async def test_user_browser_url_names_what_the_person_must_do(
 ) -> None:
     sup = HarnessSupervisor(tmp_path, config_reader=lambda: {})
     with pytest.raises(supervisor.BrowserUnavailable, match="Edge has no profile directory"):
-        await sup._user_browser_ws_url(_choice("user_edge", None))
+        await sup._user_browser_ws_url(_choice("edge", None))
     answers: list[str | None] = [None, "ws://127.0.0.1:9/devtools/browser/a"]
 
     async def _url(profile: Path) -> str | None:
