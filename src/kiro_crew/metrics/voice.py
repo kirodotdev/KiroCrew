@@ -122,6 +122,8 @@ STT_ERROR_CODES: tuple[str, ...] = (
     "stt_no_wheel_for_platform",
     "stt_import_failed",
     "stt_model_missing",
+    "stt_model_invalid",
+    "stt_model_unchecked",
     "stt_decode_failed",
     "stt_unsupported_cpu",
     "stt_load_crashed",

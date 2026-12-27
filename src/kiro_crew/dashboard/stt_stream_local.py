@@ -175,13 +175,17 @@ async def _run_local_session(
         nonlocal acknowledged_audio_end, drain_failure
         for event in events:
             if event.kind == stt.KIND_ERROR:
+                # Circular at module scope: `handlers.core` imports `stt_stream`, which imports us.
+                from kiro_crew.dashboard.handlers.core import _stt_refusal_text
+
+                message = await _stt_refusal_text(request, cfg, event.code, event.text)
                 if fatal_outcome is None:
                     _claim_fatal("error")
-                    await _send({"type": "error", "message": event.text, "code": event.code})
+                    await _send({"type": "error", "message": message, "code": event.code})
                 elif capped and drain_failure is None:
                     # The cap's drain failed: the client must learn THAT, not
                     # read the cap frame as "nothing was lost".
-                    drain_failure = {"type": "error", "message": event.text, "code": event.code}
+                    drain_failure = {"type": "error", "message": message, "code": event.code}
                 return False
             if event.kind == stt.KIND_STATUS:
                 if not await _send(

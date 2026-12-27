@@ -243,6 +243,17 @@ describe('VoiceStatusBar', () => {
     expect(onDismissError).not.toHaveBeenCalled()
   })
 
+  it('puts the settings link of a refused model file with the message, not in the row of the kept recording', () => {
+    const kept = { retryable: true, retry: vi.fn(), save: vi.fn(), discard: vi.fn() }
+    render(<VoiceStatusBar recording={false} level={0} error="notes.bin is not usable." errorCode="stt_model_invalid" keptRecording={kept} onSelectDevice={vi.fn()} />)
+    const message = screen.getByTestId('voice-status-error').parentElement!
+    expect(within(message).getByRole('link', { name: 'Settings → Voice' })).toBeVisible()
+    const row = screen.getByTestId('voice-kept-recording')
+    expect(message).not.toContainElement(row)
+    expect(within(row).getAllByRole('button')).toHaveLength(2)
+    expect(within(row).queryByRole('link')).toBeNull()
+  })
+
   it('shows Retry disabled while the microphone is held for another capture', () => {
     const kept = { retryable: true, retryDisabled: true, retry: vi.fn(), save: vi.fn(), discard: vi.fn() }
     render(<VoiceStatusBar recording={false} level={0} error="Transcription request failed." keptRecording={kept} onSelectDevice={vi.fn()} />)

@@ -16,6 +16,7 @@ from typing import Any
 
 from aiohttp import web
 
+from kiro_crew import stt
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard.handlers._shared import _owner_denial_response
 from kiro_crew.dashboard.handlers.core_security import _sel
@@ -314,6 +315,28 @@ def _stt_custom_model_refusal(body: dict) -> web.Response | None:
                 status=400,
             )
     return None
+
+
+async def _stt_refusal_text(
+    request: web.Request, cfg: KiroCrewConfig, code: str, detail: str
+) -> str:
+    """*detail*, without the custom model's file name for a caller who may not read it.
+
+    An app may transcribe but is not served ``custom_model_path``, and these two details
+    name that file. Both outcomes are recorded, as for the settings route.
+    """
+    if code not in (stt.CODE_MODEL_INVALID, stt.CODE_MODEL_UNCHECKED):
+        return detail
+    # circular import: `source_providers` reaches back into sibling handler modules.
+    from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
+    from kiro_crew.sel import sel_is_warm
+
+    owner = is_owner_dashboard_request(request)
+    if sel_is_warm():
+        _audit_custom_model_disclosure(request, cfg, served=owner)
+    else:  # A cold audit log is read from disk first, so off the loop.
+        await asyncio.to_thread(_audit_custom_model_disclosure, request, cfg, served=owner)
+    return detail if owner else "The custom speech model was not loaded."
 
 
 def _stt_positive_int(body: dict, key: str, *, minimum: int, maximum: int) -> int | None:

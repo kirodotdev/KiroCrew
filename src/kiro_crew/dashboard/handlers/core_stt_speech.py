@@ -25,6 +25,7 @@ from kiro_crew.dashboard.handlers.core_stt_access import (
     _CODE_STT_MISSING_AUDIO,
     _CODE_STT_UNAVAILABLE,
     _deny_app_token,
+    _stt_refusal_text,
 )
 from kiro_crew.transcribe import audio_exceeds_secs, availability_detail, batch_duration_cap_secs
 
@@ -517,14 +518,21 @@ async def api_stt_transcribe(request: web.Request) -> web.Response:
                     status=422,
                 )
 
+        refusals: list = []
         try:
-            text = await _transcribe_while_connected(request, transcribe_audio(tmp, cfg.stt))
+            text = await _transcribe_while_connected(
+                request, transcribe_audio(tmp, cfg.stt, on_model_refused=refusals.append)
+            )
         except _ClientGone:
             logger.info("STT upload client disconnected; transcription cancelled")
             # Nobody reads this answer; it only ends the handler.
             return web.json_response(
                 {"error": "client disconnected", "code": _CODE_STT_FAILED}, status=400
             )
+        if refusals:
+            code = refusals[0].code
+            message = await _stt_refusal_text(request, cfg, code, refusals[0].detail)
+            return web.json_response({"error": message, "code": code}, status=503)
         if text is None:
             return web.json_response(
                 {"error": "transcription failed", "code": _CODE_STT_FAILED}, status=500

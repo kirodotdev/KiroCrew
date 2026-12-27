@@ -55,6 +55,7 @@ import logging
 import os
 import platform
 import secrets
+import signal
 import stat
 import subprocess
 import sys
@@ -121,6 +122,46 @@ _PROBE_BODY = (
     "sys.stdout.write(b.whisper_print_system_info() or '')\n"
 )
 _PROBE_SOURCE = _PROBE_PRELUDE + _PROBE_BODY
+
+#: Child exit for a decode that returned an error (also what a Windows ``abort`` exits with).
+_DECODE_FAILED_EXIT = 3
+
+#: Child body for :func:`model_loads`: load ``sys.argv[2]`` and decode a second of
+#: silence, the call that ends the process on a bad model. The binding returns a context
+#: object even when whisper.cpp refused the file, with a null pointer Python cannot see.
+#: The decode takes a numpy array, so numpy's folder (``sys.argv[3]``) joins the path that
+#: ``-I -S`` emptied. On the CPU, with a short window and no retries, to stay cheap.
+_MODEL_PROBE_SOURCE = _PROBE_PRELUDE + (
+    "import importlib.util\n"
+    "sys.path.append(sys.argv[3])\n"
+    "sys.dont_write_bytecode = True\n"
+    "import numpy\n"
+    "spec = importlib.util.spec_from_file_location('_pywhispercpp', sys.argv[1])\n"
+    "b = importlib.util.module_from_spec(spec)\n"
+    "spec.loader.exec_module(b)\n"
+    "p = b.whisper_context_default_params()\n"
+    "p.use_gpu = False\n"
+    "ctx = b.whisper_init_from_file_with_params(sys.argv[2], p)\n"
+    "f = b.whisper_full_default_params(b.whisper_sampling_strategy.WHISPER_SAMPLING_GREEDY)\n"
+    "for k, v in (('audio_ctx', 512), ('max_tokens', 8), ('temperature_inc', 0.0)):\n"
+    "    if hasattr(f, k):\n"
+    "        setattr(f, k, v)\n"
+    "pcm = numpy.zeros(16000, dtype=numpy.float32)\n"
+    "try:\n"
+    "    failed = b.whisper_full(ctx, f, pcm, pcm.size)\n"
+    "except Exception:\n"
+    "    failed = True\n"
+    f"sys.exit({_DECODE_FAILED_EXIT} if failed else 0)\n"
+)
+
+#: First bytes of every whisper.cpp model file (``GGML_FILE_MAGIC``, little-endian).
+_GGML_MAGIC = b"lmgg"
+#: Child exits that count against the file: a failed decode and a native fault (on
+#: Windows: access violation, division by zero, stack overflow, heap corruption, fail-fast).
+_BAD_MODEL_EXITS = frozenset(
+    {_DECODE_FAILED_EXIT, 0xC0000005, 0xC0000094, 0xC00000FD, 0xC0000374, 0xC0000409}
+    | {-s for n in ("ABRT", "BUS", "FPE", "SEGV") if (s := getattr(signal, f"SIG{n}", 0))}
+)
 
 #: Where the child runs. The interpreter's own prefix: a directory the agent does
 #: not write to, so a host whose ``core_pattern`` is relative cannot be steered
@@ -372,8 +413,13 @@ def missing_features(
 # ── The subprocess probe ──
 
 
-def _run_probe_child(timeout: float, extension: str) -> tuple[int | None, str, str]:
+def _run_probe_child(
+    timeout: float, extension: str, *args: str, source: str | None = None
+) -> tuple[int | None, str, str]:
     """Run the child; ``(returncode, stdout, stderr)``, ``None`` code on timeout.
+
+    *source* is the child's body (:data:`_PROBE_SOURCE` by default) and *args* follow
+    the extension path on its command line.
 
     ``-I`` (isolated: no ``''`` on ``sys.path``, no ``PYTHON*`` env, no user site)
     so nothing in whatever directory the gateway was started from can shadow the
@@ -391,7 +437,7 @@ def _run_probe_child(timeout: float, extension: str) -> tuple[int | None, str, s
     :data:`_CHILD_ENV_KEEP`, and the child zeroes its own ``RLIMIT_CORE`` before
     touching the extension.
     """
-    cmd = [sys.executable, "-I", "-S", "-c", _PROBE_SOURCE, extension]
+    cmd = [sys.executable, "-I", "-S", "-c", source or _PROBE_SOURCE, extension, *args]
     env = {k: v for k, v in os.environ.items() if k in _CHILD_ENV_KEEP}
     try:
         proc = subprocess.run(
@@ -429,6 +475,42 @@ def _classify_exit(returncode: int) -> str | None:
         return CODE_UNSUPPORTED_CPU
     if returncode >= _WIN_STATUS_ERROR_FLOOR:
         return CODE_NATIVE_PROBE_CRASHED
+    return None
+
+
+def model_loads(path: str, timeout: float) -> bool | None:
+    """Whether whisper.cpp can load and decode with the file *path*. Blocking, uncached.
+    The child is stopped after *timeout* seconds.
+
+    ``True`` only when a child did both. ``False`` on evidence against the file: it
+    lacks the ggml magic, or the child crashed or its decode failed, which catches a
+    cut-off model or another kind of ggml file. ``None`` when nothing was learned: the
+    file or the runtime could not be read, or the child could not run, timed out or was
+    killed from outside. Unlike :func:`probe_native`, the caller must not load on
+    ``None``: a bad file here ends the gateway.
+    """
+    try:
+        with open(path, "rb") as fh:
+            if fh.read(len(_GGML_MAGIC)) != _GGML_MAGIC:
+                return False
+    except OSError:
+        return None
+    ident = binary_identity()
+    numpy_spec = importlib.util.find_spec("numpy")
+    if ident is None or numpy_spec is None or not numpy_spec.origin:
+        return None
+    returncode, _out, err = _run_probe_child(
+        timeout,
+        ident.path,
+        path,
+        str(Path(numpy_spec.origin).parent.parent),
+        source=_MODEL_PROBE_SOURCE,
+    )
+    if returncode == 0:
+        return True
+    if returncode in _BAD_MODEL_EXITS:
+        return False
+    logger.warning("Speech model check inconclusive (exit %s): %s", returncode, err[-300:])
     return None
 
 

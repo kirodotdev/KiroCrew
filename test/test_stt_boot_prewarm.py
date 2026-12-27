@@ -224,12 +224,17 @@ class TestTheBootPrewarmRefrains:
         assert calls["prewarm"] == []
 
     @pytest.mark.asyncio
-    async def test_a_failed_warm_is_not_an_error(self, warm, monkeypatch: pytest.MonkeyPatch):
+    async def test_a_failed_warm_is_not_an_error(
+        self, warm, monkeypatch: pytest.MonkeyPatch, caplog
+    ):
         """Every reason a prewarm fails is a state the gateway is expected to run in."""
         cfg, calls = warm
         _patch_stt(monkeypatch, calls, present=True, ok=False)
-        await server_mod._stt_startup_prewarm()  # must not raise
+        with caplog.at_level("DEBUG"):
+            await server_mod._stt_startup_prewarm()  # must not raise
         assert calls["prewarm"] == [("base", "zh")]
+        # The detail can name the owner's model file, and an app may read the log.
+        assert "did not complete" in caplog.text and "unavailable" not in caplog.text
 
     @pytest.mark.asyncio
     async def test_a_host_that_has_not_decoded_recently_is_not_warmed(

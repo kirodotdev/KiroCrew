@@ -228,7 +228,8 @@ async def _stt_startup_prewarm() -> None:
         # Debug, not warning: a gateway whose recogniser is unavailable has nothing to
         # act on here, and the surfaces that DO need to say so (the status endpoint,
         # a real session) report it against a user who is actually asking.
-        logger.debug("Boot prewarm of the speech model did not complete: %s", result.detail)
+        # The code, not the detail: that can name the owner's own model file.
+        logger.debug("Boot prewarm of the speech model did not complete: %s", result.code)
         return
     # Off the loop: `capabilities` asks the preflight gate, which can spawn the
     # probe child if the wheel changed.

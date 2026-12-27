@@ -118,6 +118,22 @@ describe('useVoiceInput — a failed transcription keeps the recording', () => {
     expect(result.current.keptRecording?.retryable).toBe(true)
   })
 
+  it('shows why the custom model was refused, and keeps the recording for a retry', async () => {
+    const { ApiError } = await import('../api/apiError')
+    const message = 'notes.bin is not a usable whisper.cpp model.'
+    const { result } = await mount()
+    await dictate(result, new ApiError(503, message, JSON.stringify({ error: message, code: 'stt_model_invalid' })))
+    expect(result.current.error).toBe(message)
+    expect(result.current.errorCode).toBe('stt_model_invalid')
+    expect(result.current.keptRecording?.retryable).toBe(true)
+
+    // Any other coded failure keeps the page's own sentence.
+    act(() => { result.current.keptRecording?.discard() })
+    await dictate(result, new ApiError(500, 'transcription failed', '{"error":"transcription failed","code":"stt_transcription_failed"}'))
+    expect(result.current.error).toBeTruthy()
+    expect(result.current.error).not.toContain('transcription failed')
+  })
+
   it.each([
     ['a 413', 413],
     ['a 422', 422],

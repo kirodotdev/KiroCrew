@@ -790,9 +790,9 @@ class TestSttPrewarm:
 # ── STT transcribe endpoint ─────────────────────────────────────────────
 
 
-def _multipart_req(field) -> web.Request:
+def _multipart_req(field, **claims) -> web.Request:
     reader = SimpleNamespace(next=AsyncMock(return_value=field))
-    req = _req()
+    req = _req(**claims)
     req.multipart = AsyncMock(return_value=reader)
     return req
 
@@ -995,7 +995,7 @@ class TestSttTranscribe:
         recording must be gone once the request answers, whatever the outcome."""
         seen: list[str] = []
 
-        async def transcribe(path, _cfg):
+        async def transcribe(path, _cfg, **_kw):
             seen.append(path)
             assert os.path.exists(path)
             return await outcome(path, _cfg)
@@ -1044,7 +1044,7 @@ class TestSttTranscribe:
         and a zero-byte base file is left in the temp folder."""
         seen: list[str] = []
 
-        async def transcribe(path, _cfg):
+        async def transcribe(path, _cfg, **_kw):
             seen.append(path)
             return "hello"
 
@@ -1083,6 +1083,53 @@ class TestSttTranscribe:
             "error": "transcription failed",
             "code": "stt_transcription_failed",
         }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("app", "error", "outcome"),
+        [
+            ("", "notes.bin is not", "allowed"),
+            ("memos", "The custom speech model was not loaded.", "denied"),
+        ],
+    )
+    async def test_a_refused_custom_model_is_named_in_the_answer(
+        self, monkeypatch, seeded_config, fake_sel, app, error, outcome
+    ) -> None:
+        """Batch dictation shows the owner the engine's own reason; an app that may
+        transcribe is not told the file name the settings route withholds from it."""
+        _seed_stt(seeded_config, custom_model_path="notes.bin")
+
+        async def transcribe(_path, _cfg, *, on_model_refused):
+            on_model_refused(SimpleNamespace(code="stt_model_invalid", detail="notes.bin is not"))
+
+        monkeypatch.setattr("kiro_crew.transcribe.transcribe_audio", transcribe)
+        field = SimpleNamespace(
+            name="audio",
+            filename="recording.webm",
+            read_chunk=AsyncMock(side_effect=[b"x", b""]),
+        )
+
+        resp = await core_mod.api_stt_transcribe(_multipart_req(field, app_token=app))
+
+        assert resp.status == 503
+        assert json.loads(resp.body) == {"error": error, "code": "stt_model_invalid"}
+        event = fake_sel.log_api_access.call_args.kwargs
+        assert (event["operation"], event["outcome"]) == ("stt.custom_model.read", outcome)
+        assert "notes.bin" not in str(event)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("warm", [True, False])
+    async def test_a_cold_audit_log_is_not_opened_on_the_loop(
+        self, monkeypatch, fake_sel, warm
+    ) -> None:
+        monkeypatch.setattr("kiro_crew.sel.sel_is_warm", lambda: warm)
+        threads: list[int] = []
+        fake_sel.log_api_access.side_effect = lambda **_kw: threads.append(threading.get_ident())
+        cfg = SimpleNamespace(stt=SimpleNamespace(custom_model_path="notes.bin"))
+
+        await core_mod._stt_refusal_text(_req(), cfg, "stt_model_invalid", "notes.bin is not")
+
+        assert [t == threading.get_ident() for t in threads] == [warm]
 
     @pytest.mark.asyncio
     async def test_empty_transcript_remains_a_success(self, monkeypatch) -> None:
@@ -1126,7 +1173,7 @@ class TestSttTranscribe:
         """An aborted upload stops the recogniser instead of decoding to the end."""
         cancelled = asyncio.Event()
 
-        async def _decode_forever(_path, _cfg):
+        async def _decode_forever(_path, _cfg, **_kw):
             try:
                 await asyncio.Event().wait()
             except asyncio.CancelledError:

@@ -1269,6 +1269,33 @@ class TestLocalStreamingSession:
         assert session.prepared is True, "the detached transfer must still complete"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("app", ["", "memos"])
+    async def test_only_the_owner_is_told_the_refused_model_file(self, monkeypatch, app):
+        """An app may dictate, but the settings route withholds the file name from it."""
+        from kiro_crew.dashboard import stt_stream
+
+        refusal = stt.SttEvent(stt.KIND_ERROR, text="notes.bin is not", code=stt.CODE_MODEL_INVALID)
+        self._install(monkeypatch, _FakeLocalSession(prepare_events=[refusal]))
+        self._record_end_audits(monkeypatch)
+        request = MagicMock()
+        claims = {"user": "local-app", "app": app}
+        request.get = claims.get
+        request.__contains__.side_effect = claims.__contains__
+        request.__getitem__.side_effect = claims.__getitem__
+        request.app = {"state": SimpleNamespace(owner_id="")}
+        ws = _RecordingWS()
+
+        await await_until(
+            asyncio.ensure_future(
+                stt_stream._run_local_session(ws, _cfg(provider="local"), request, "test")
+            ),
+            what="the refused session ending",
+        )
+
+        assert ws.sent[-1]["code"] == "stt_model_invalid"
+        assert ("notes.bin" in ws.sent[-1]["message"]) is (app == "")
+
+    @pytest.mark.asyncio
     async def test_a_session_that_cannot_be_built_still_emits_the_end_audit(self, monkeypatch):
         """Constructing the session is the first thing that imports the recogniser.
 

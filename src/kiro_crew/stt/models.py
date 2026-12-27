@@ -63,10 +63,11 @@ import re
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
-from typing import Callable, Iterable
+from typing import Callable, Iterable, Iterator
 
 from kiro_crew import asset_downloader, platform_compat
 from kiro_crew.atomic_write import replace_with_retry
@@ -118,6 +119,9 @@ _CUSTOM_PATH_MAX_CHARS = 1024
 #: under the system temp dir can land on a different device, where the rename
 #: degrades into a copy that a reader can observe half-finished.
 _STAGING_SUFFIX = ".part"
+
+#: What a :func:`verified_copy` is named before its random part, for the stale sweep.
+_COPY_NAME = "custom-copy"
 
 #: Per-socket-operation ceiling on the model download, NOT a ceiling on the whole
 #: transfer: the connection's timeout bounds each individual read, so a 1.6 GB model on a
@@ -623,7 +627,7 @@ def _open_verified_nofollow(path: Path, sandbox: ModuleType) -> int:
         ) from exc
 
 
-def _sha256_verified_file(path: Path) -> str:
+def _sha256_verified_file(path: Path, copy_to: Callable[[bytes], object] | None = None) -> str:
     """Digest *path* and judge the very descriptor the bytes came from. Blocking.
 
     Separate from :func:`_sha256_file`, which the download paths use on a staging file
@@ -645,6 +649,10 @@ def _sha256_verified_file(path: Path) -> str:
     changes the stamp, and a stamp that moved refuses too, because the digest then
     describes bytes other than the file's. A sandboxed child cannot create the alias in
     between: the seal refuses ``link(2)`` into or out of ``models/``.
+
+    *copy_to* is given each chunk of the custom file *path*, from the same descriptor.
+    Before the first, :func:`custom_model_file` has to name the file that was opened, so
+    a folder on the way that became a link out of the models directory is refused.
     """
     # Imported here, not at module scope: this keeps the sandbox module out of the stt
     # import graph, mirroring the lazy direction sandbox itself uses for stt.
@@ -652,6 +660,10 @@ def _sha256_verified_file(path: Path) -> str:
 
     fd = _open_verified_nofollow(path, sandbox)
     try:
+        if copy_to is not None and not os.path.samestat(
+            os.lstat(custom_model_file(str(path))), os.fstat(fd)
+        ):
+            raise OSError("the file was replaced while it was opened")
         # Raises SandboxCeilingUnsealable, which is NOT a failed digest: it refuses the
         # load rather than returning a verdict the caller would answer with a download.
         sandbox.require_unaliased_model_file(str(path), fd=fd)
@@ -662,6 +674,8 @@ def _sha256_verified_file(path: Path) -> str:
             if not chunk:
                 break
             digest.update(chunk)
+            if copy_to is not None:
+                copy_to(chunk)
         if _inode_stamp(os.fstat(fd)) != before:
             raise sandbox.SandboxCeilingUnsealable(
                 f"the verified model file {sandbox.safe_terminal_line(str(path))} changed "
@@ -791,8 +805,48 @@ def remove_stale_staging(folder: Path, names: Iterable[str], suffix: str) -> Non
 
 
 def _remove_stale_model_staging() -> None:
-    """:func:`remove_stale_staging` for every catalog model, which share one folder."""
-    remove_stale_staging(models_dir(), _CATALOG_FILENAMES, _STAGING_SUFFIX)
+    """:func:`remove_stale_staging` for every catalog model and :func:`verified_copy`."""
+    remove_stale_staging(models_dir(), (*_CATALOG_FILENAMES, _COPY_NAME), _STAGING_SUFFIX)
+
+
+@contextmanager
+def verified_copy(path: Path, sha256: str, stop_at: float) -> Iterator[Path | None]:
+    """A private copy of the custom file *path*, or ``None`` if it cannot be made by the
+    monotonic time *stop_at* or its bytes are not *sha256*. Blocking.
+
+    The engine checks and loads this copy, so replacing the user's file meanwhile changes
+    nothing. It is staged beside the models, where the read-only seal covers it, and read
+    under the guards of :func:`_sha256_verified_file`.
+    """
+    # Imported here, not at module scope: as in `_sha256_verified_file`.
+    from kiro_crew.sandbox import SandboxCeilingUnsealable
+
+    copy: Path | None = None
+    try:
+        try:
+            fd, name = tempfile.mkstemp(
+                dir=models_dir(), prefix=f"{_COPY_NAME}.", suffix=_STAGING_SUFFIX
+            )
+            copy = Path(name)
+            with os.fdopen(fd, "wb") as target:
+
+                def write(chunk: bytes) -> None:
+                    if time.monotonic() >= stop_at:
+                        raise TimeoutError
+                    target.write(chunk)
+
+                verified = _sha256_verified_file(path, write) == sha256
+        except (OSError, CustomModelPathError, SandboxCeilingUnsealable) as exc:
+            # Its text can name the file, which an app that reads the log may not see.
+            logger.warning("Could not copy the custom whisper model: %s", type(exc).__name__)
+            verified = False
+        yield copy if verified else None
+    finally:
+        if copy is not None:
+            try:
+                copy.unlink(missing_ok=True)
+            except OSError:
+                logger.debug("Could not remove %s", copy, exc_info=True)
 
 
 def _download_blocking(

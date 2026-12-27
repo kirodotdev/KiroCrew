@@ -8,21 +8,29 @@
  *
  * Scene from the query string:
  *   ?scene=recording-preparing|released-preparing|released-downloading
- *          |released-expired|audio-module-failed|audio-start-failed
+ *          |released-expired|audio-module-failed|audio-start-failed|model-refused
+ *          |model-refused-kept|model-unchecked|desktop-model-refused
  *   &theme=dark|light&lang=en|zh-CN&width=<composer px, default 760>
  *
  * `released-*` is the scene the mic no longer holds: capture has ended, the
  * retained audio is waiting on the model, and the strip is the only thing on
  * screen that says so. `audio-*-failed` are the two audio start-up failures,
  * each with its own message, carrying the dismiss control the composer gives
- * every error on this strip.
+ * every error on this strip. `model-refused-kept` is batch dictation, which keeps
+ * the recording. `desktop-model-refused` is the desktop agent's failed-voice row
+ * and its error line instead of the strip: the real parts, on a stand-in panel.
  */
 import { createRoot } from 'react-dom/client'
 
+import ErrorNotice from '../src/components/ErrorNotice'
 import VoiceStatusBar from '../src/components/VoiceStatusBar'
+import type { KeptRecording } from '../src/hooks/useVoiceInput'
 import { initI18n } from '../src/i18n/all'
 import { i18nT } from '../src/i18n/t'
 import type { SttModelProgress } from '../src/lib/sttProviders'
+import { FieldRow } from '../src/pages/desktop-agent/DesktopAgentFieldRow'
+import { SurfaceGhost } from '../src/pages/desktop-agent/DesktopAgentGhost'
+import type { DesktopAgentPanel } from '../src/pages/desktop-agent/useDesktopAgentPanel'
 import '../src/index.css'
 
 const params = new URLSearchParams(location.search)
@@ -39,7 +47,16 @@ const preparing: SttModelProgress = { done: 0, total: 0, stage: 'preparing' }
 // Mid-transfer, so the percentage and both byte figures are all non-trivial.
 const downloading: SttModelProgress = { done: 612_000_000, total: 1_540_000_000, stage: 'downloading' }
 
-const scenes: Record<string, { recording: boolean; level: number; download: SttModelProgress | null; error?: string }> = {
+const noop = () => {}
+const refused = {
+  recording: false,
+  level: 0,
+  download: null,
+  error: 'not-a-model.bin is not a usable whisper.cpp model. Choose another file in Settings, Voice.',
+  errorCode: 'stt_model_invalid',
+}
+
+const scenes: Record<string, { recording: boolean; level: number; download: SttModelProgress | null; error?: string; errorCode?: string; kept?: KeptRecording }> = {
   'recording-preparing': { recording: true, level: 0.42, download: preparing },
   'released-preparing': { recording: false, level: 0, download: preparing },
   'released-downloading': { recording: false, level: 0, download: downloading },
@@ -65,10 +82,31 @@ const scenes: Record<string, { recording: boolean; level: number; download: SttM
     download: null,
     error: i18nT('hooks.useStreamingStt.audio_start_failed'),
   },
+  // The gateway refused the custom model file: its own sentence, and the link.
+  'model-refused': refused,
+  'model-refused-kept': { ...refused, kept: { retryable: true, retry: noop, save: noop, discard: noop } },
+  'model-unchecked': { ...refused, error: 'my-model.bin could not be checked. Try again.', errorCode: 'stt_model_unchecked' },
 }
 const chosen = scenes[scene] || scenes['released-preparing']
 
-createRoot(document.getElementById('root')!).render(
+// What the failed-voice row reads of the panel.
+const panel = {
+  live: false, listening: false, speaking: false, sending: false, sendsHeard: false, mode: 'voice', text: '',
+  feed: { steps: [], reply: '' }, handsFree: { holding: false, level: 0 }, fieldRef: noop, voiceNeedsSettings: true,
+  openVoiceSettings: noop, toggleMode: noop, closePanel: noop,
+} as unknown as DesktopAgentPanel
+
+createRoot(document.getElementById('root')!).render(scene === 'desktop-model-refused' ? (
+  <div className="min-h-screen bg-canvas p-4">
+    <div className="relative flex w-max max-w-[340px] flex-col overflow-clip rounded-[18px] border border-border-strong bg-bg-elevated text-text">
+      <SurfaceGhost mood="stopped" still ring="error" />
+      <FieldRow panel={panel} failed />
+      <div className="flex w-max min-w-68 max-w-full flex-col pr-3.5 pb-2.25 pl-11 text-[12px] leading-4">
+        <ErrorNotice variant="inline" message={refused.error} />
+      </div>
+    </div>
+  </div>
+) : (
   // Composer width, and a body below the strip, because the thing under review
   // is whether this line is visible and legible where it actually sits rather
   // than how it looks alone on a page.
@@ -81,6 +119,8 @@ createRoot(document.getElementById('root')!).render(
         deviceId="default"
         download={chosen.download}
         error={chosen.error}
+        errorCode={chosen.errorCode}
+        keptRecording={chosen.kept}
         onDismissError={chosen.error ? () => {} : undefined}
         onSelectDevice={() => {}}
       />
@@ -100,5 +140,5 @@ createRoot(document.getElementById('root')!).render(
           : i18nT('components.chatInput.message_placeholder', { bot: 'Kiro' })}
       </div>
     </div>
-  </div>,
-)
+  </div>
+))

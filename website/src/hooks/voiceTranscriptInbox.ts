@@ -83,6 +83,8 @@ export interface TranscriptResult {
   text?: string
   /** Already-localized failure message, surfaced as the hook's `error`. */
   error?: string
+  /** The gateway's `code` for that failure, when it sent one. */
+  code?: string
   sessionId: string | null
   /**
    * The live text a streaming dictation already left in its composer, which

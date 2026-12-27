@@ -1,7 +1,7 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from 'react'
 import { api } from '../api/client'
 import { settleInThisTest } from '../lib/moduleStateReset'
-import { ApiError } from '../api/apiError'
+import { ApiError, apiErrorCode } from '../api/apiError'
 import { downloadBlob } from '../utils/download'
 import { streamingSupported, useStreamingStt } from './useStreamingStt'
 import { acquireMicStream, activeDeviceId, humanizeMicError, createLevelMeter, createAudioSample, getPreferredMicId, setPreferredMicId } from './mic'
@@ -71,6 +71,9 @@ function retryableFailure(err: unknown): boolean {
   return !(err instanceof ApiError) || err.status >= 500
 }
 
+/** Refusals of the user's own model file: only the gateway's sentence names the file. */
+const MODEL_REFUSAL_CODES: ReadonlySet<string> = new Set(['stt_model_invalid', 'stt_model_unchecked'])
+
 /**
  * Post one batch recording to the transcriber and settle its outcome through the
  * inbox. Module scope, not a hook callback, because a retry can be pressed in a
@@ -96,7 +99,9 @@ async function transcribeCapture(blob: Blob, ext: string, sessionId: string | nu
   } catch (err) {
     // eslint-disable-next-line no-console -- surface transcription failures for debugging
     console.error('[voice] transcription failed:', err)
-    settleTranscription({ id: request.id, error: i18nT('hooks.useVoiceInput.transcription_request_failed'), sessionId, capture: { blob, ext, retryable: retryableFailure(err) } })
+    const code = apiErrorCode(err)
+    const error = err instanceof ApiError && MODEL_REFUSAL_CODES.has(code) ? err.message : i18nT('hooks.useVoiceInput.transcription_request_failed')
+    settleTranscription({ id: request.id, error, code, sessionId, capture: { blob, ext, retryable: retryableFailure(err) } })
   }
 }
 
@@ -201,7 +206,7 @@ export function useVoiceInput(
   // from `error` so a microphone failure on the next start does not cost the
   // user the recording; the returned `error` shows that failure first and this
   // notice again once it is dismissed.
-  const [kept, setKept] = useState<{ id: number; retryable: boolean; message: string } | null>(null)
+  const [kept, setKept] = useState<{ id: number; retryable: boolean; message: string; code?: string } | null>(null)
   const keptRef = useRef(kept)
   keptRef.current = kept
   const errorRef = useRef(error)
@@ -296,14 +301,14 @@ export function useVoiceInput(
   const streamEnabled = !!opts.streaming && streamingSupported
   // A stream taken over at unmount (see `handOffStream`): its outcome settles
   // through the inbox as this request, since the composer it was writing to is gone.
-  const handedOffRef = useRef<{ id: number; sessionId: string | null; span?: ShownSpan; from: number; error?: string } | null>(null)
+  const handedOffRef = useRef<{ id: number; sessionId: string | null; span?: ShownSpan; from: number; error?: string; code?: string } | null>(null)
   const settleHandedOff = useCallback((parts: TranscriptParts) => {
     const handed = handedOffRef.current
     if (!handed) return
     handedOffRef.current = null
     const text = joinTranscript([...parts.parts].slice(handed.from))
     // A decode that failed after some words still delivers them, with its error.
-    settleTranscription({ id: handed.id, text: text || undefined, error: handed.error, sessionId: handed.sessionId, replaces: handed.span ?? null })
+    settleTranscription({ id: handed.id, text: text || undefined, error: handed.error, code: handed.code, sessionId: handed.sessionId, replaces: handed.span ?? null })
   }, [])
   const handOffRef = useRef(opts.handOffStream)
   handOffRef.current = opts.handOffStream
@@ -315,7 +320,7 @@ export function useVoiceInput(
     return true
   }, [])
   const streamOnError = useCallback((msg: string, code = '') => {
-    if (handedOffRef.current) handedOffRef.current.error = msg
+    if (handedOffRef.current) Object.assign(handedOffRef.current, { error: msg, code })
     else if (heldRef.current) Object.assign(heldRef.current, { error: msg, code })
     else { setError(msg); setErrorCode(code) }
   }, [])
@@ -504,16 +509,16 @@ export function useVoiceInput(
       if (result.text) {
         if (result.replaces === undefined) onTextRef.current(result.text, result.sessionId, 'batch')
         else onTextRef.current(result.text, result.sessionId, 'batch', undefined, result.replaces)
-        if (result.error) { setError(result.error); setErrorCode('') }
+        if (result.error) { setError(result.error); setErrorCode(result.code ?? '') }
       } else if (result.error) {
         // A failure whose audio the inbox holds is shown through `kept`, which
         // lasts as long as the audio does; any other failure is a plain error.
         const capture = failedCapture(result.id)
         if (capture) {
-          const next = { id: result.id, retryable: capture.retryable, message: result.error }
+          const next = { id: result.id, retryable: capture.retryable, message: result.error, code: result.code }
           keptRef.current = next
           setKept(next)
-        } else { setError(result.error); setErrorCode('') }
+        } else { setError(result.error); setErrorCode(result.code ?? '') }
       }
     },
     // The notice was about that audio; with the audio gone it has nothing left
@@ -1022,5 +1027,5 @@ export function useVoiceInput(
   const shownError = error ?? kept?.message ?? null
   const shownKept = error ? null : keptRecording
 
-  return { recording: isRecording, muted, setMuted, transcribing: transcribing || !!streamDraining, transport: ownTransport, drainCancellable, sessionOwner, follows, streamEnabled, toggle, start, stop, cancel, cut, releaseReports, prewarm, error: shownError, errorCode: error ? errorCode : '', keptRecording: shownKept, level, deviceLabel, deviceId, clearError, partial, download, sampleRef, switchDevice, deviceSwitchIsLive }
+  return { recording: isRecording, muted, setMuted, transcribing: transcribing || !!streamDraining, transport: ownTransport, drainCancellable, sessionOwner, follows, streamEnabled, toggle, start, stop, cancel, cut, releaseReports, prewarm, error: shownError, errorCode: error ? errorCode : kept?.code ?? '', keptRecording: shownKept, level, deviceLabel, deviceId, clearError, partial, download, sampleRef, switchDevice, deviceSwitchIsLive }
 }

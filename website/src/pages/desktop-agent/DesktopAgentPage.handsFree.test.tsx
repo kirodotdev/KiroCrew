@@ -340,12 +340,12 @@ describe('desktop agent panel: the hands-free session', () => {
     expect(fx.startVoice).toHaveBeenCalledTimes(1)
   })
 
-  it('the voice failed because its provider has no sign-in: the provider\'s words are the line, and Open settings stands in Retry\'s place', async () => {
+  it.each(['stt_provider_unavailable', 'stt_model_invalid'])('the voice failed for a cause fixed in Settings (%s): the gateway\'s words are the line, and Open settings stands in Retry\'s place', async code => {
     await openSession()
     const reason = 'Not signed in to Acme. Sign in with your Acme account to use it.'
     act(() => {
       fx.voiceError = reason
-      fx.voiceErrorCode = 'stt_provider_unavailable'
+      fx.voiceErrorCode = code
       fx.setRecording?.(false)
     })
     const face = await screen.findByTestId('desktop-agent-voice-failed')
