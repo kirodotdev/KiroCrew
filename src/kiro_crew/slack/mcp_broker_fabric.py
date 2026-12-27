@@ -25,6 +25,29 @@ def serving_after_switch(started: frozenset[str], configured: frozenset[str]) ->
     return (started - control_plane) | (configured & control_plane)
 
 
+async def settle_sessions(
+    sessions: Any,
+    configured: frozenset[str],
+    serving: frozenset[str],
+    *,
+    started: frozenset[str],
+    stopped: bool,
+) -> None:
+    """After the restart, which served *started* before and serves *serving* now: what
+    starts next, and the sessions open on a server nothing serves any more.
+
+    *stopped*: a broker, or a start still retried, was stopped for it."""
+    if sessions is not None and configured and serving and configured != serving:
+        # The switch may have started the broker with this very call, and both sets
+        # give the factory an overlay, which holds the served servers only.
+        await sessions.refresh_defaults()
+    ended = started - serving
+    if ended or (stopped and not serving):
+        mark_open_chats(sessions)
+    if ended:
+        await leave_ended_stubs(sessions)
+
+
 def mark_open_chats(sessions: Any) -> None:
     """gatewayd is gone for good, or serves fewer servers. An open KAS chat may hold http
     elements its front served, which nothing answers now; re-sent at its next turn, its

@@ -1156,8 +1156,6 @@ async def _apply_mcp_gateway_enabled(self: GatewayOrchestrator, enabled: bool) -
 
             started = serving
             serving = mcp_broker_fabric.serving_after_switch(started, configured)
-            # Nothing serves what an open chat runs of these any more.
-            ended = started - serving
             stopped = self._mcp_gateway_manager is not None or self._mcp_gateway_pending is not None
         restart_required = bool(configured - serving)
         # A start still being retried counts as a broker here: left running, it
@@ -1216,17 +1214,12 @@ async def _apply_mcp_gateway_enabled(self: GatewayOrchestrator, enabled: bool) -
     # pending change taking effect early on an unrelated sharing edit. When
     # the two agree the refresh is a no-op for the overlay, so the guard only
     # ever suppresses the disagreeing case.
-    if fabric and configured and serving and configured != serving:
-        # The switch may have started the broker with this very call, and both sets
-        # give the factory an overlay, which holds the served servers only.
-        if self.sessions is not None:
-            await self.sessions.refresh_defaults()
     if self.sessions is not None and configured == serving:
         await self.sessions.refresh_defaults()
-    if fabric and (ended or (stopped and not serving)):
-        mcp_broker_fabric.mark_open_chats(self.sessions)
-    if fabric and ended:
-        await mcp_broker_fabric.leave_ended_stubs(self.sessions)
+    if fabric:
+        await mcp_broker_fabric.settle_sessions(
+            self.sessions, configured, serving, started=started, stopped=stopped
+        )
     return {
         "enabled": enabled,
         "running": running,
