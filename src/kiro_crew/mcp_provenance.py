@@ -108,10 +108,11 @@ SOURCE_KEY = "x-kirocrew-app-source"
 # A FIFTH reserved key: Kiro Crew copied this entry into the rendered agent spec
 # from a global MCP config (``~/.kiro/settings/mcp.json``). The spec is rebuilt on
 # top of itself, so without it a copy outlives the server it was copied from once
-# that file renames or removes it. The stamp only ever lets the rebuild REMOVE the
-# entry or give it the launch a global now declares for it, never grant anything,
-# so a stamp planted by hand costs that entry alone; an entry the user wrote
-# carries none and is never removed.
+# that file renames or removes it. The stamp lets the rebuild REMOVE the entry or
+# give it the launch a global now declares for it, and lets the MCP page's switch
+# grant the one row whose config key maps there (``mcp_page_grant``). Anything
+# that can plant it can already write that grant into the same spec. An entry
+# the user wrote carries none and is never removed.
 COPIED_KEY = "x-kirocrew-copied"
 
 # A SIXTH reserved key: the agent-spec rebuild wrote this entry's

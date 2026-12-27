@@ -9,20 +9,20 @@ from __future__ import annotations
 
 from typing import Any
 
-from kiro_crew.mcp_provenance import COPIED_KEY
+from kiro_crew.mcp_provenance import COPIED_KEY, SOURCE_KEY
 from kiro_crew.mcp_utils import mcp_server_alias, without_mcp_refs
 
 
 def row_maps_to_one_mount(name: str, mounts: Any, *scopes: Any) -> bool:
-    """Whether row *name* stands for exactly one server under its alias.
+    """Whether the mount under row *name*'s alias is provably that row's own server.
 
-    Each of these answers no: two keys of the row's config files (*scopes*) share the
-    alias; the agent spec's *mounts* hold a ``<alias>-<n>`` sibling, which is how the
-    rebuild mounts the second of two servers that share it; or *name* is not its own
-    alias (a raw ``ns/notes``) and the alias already holds a server no config file
-    was copied from (:data:`~kiro_crew.mcp_provenance.COPIED_KEY`), such as an app's
-    or the edition's. A row answered no is mounted without a grant, so its tools ask
-    until the next rebuild decides.
+    Yes only when exactly one key of the row's config files (*scopes*) maps to the
+    alias, no ``<n>``-suffixed sibling shares the alias family in the agent spec's
+    *mounts* (how the rebuild mounts the second of two servers that share a name),
+    and the mount is absent (the enable path copies the row's entry in) or a copy of
+    a config file's entry (:data:`~kiro_crew.mcp_provenance.COPIED_KEY`) that no app
+    stamped. An app's, the edition's, a built-in or a hand-written entry is none of
+    those. A row answered no is mounted without a grant, so its tools ask.
     """
     from kiro_crew.agent import _is_alias_family  # the materialization's facade
 
@@ -34,15 +34,18 @@ def row_maps_to_one_mount(name: str, mounts: Any, *scopes: Any) -> bool:
         for key in scope
         if isinstance(key, str) and mcp_server_alias(key) == alias
     }
-    if len(keys) > 1:
+    if len(keys) != 1:
         return False
     mounts = mounts if isinstance(mounts, dict) else {}
-    if any(key != alias and _is_alias_family(key, alias) for key in mounts):
+    family = (k for k in mounts if k != alias)
+    if any(_is_alias_family(k, alias) or _is_alias_family(alias, k) for k in family):
         return False
-    if name == alias or alias not in mounts:
+    mounted = mounts.get(alias)
+    if mounted is None:
         return True
-    mounted = mounts[alias]
-    return isinstance(mounted, dict) and mounted.get(COPIED_KEY) is True
+    return (
+        isinstance(mounted, dict) and mounted.get(COPIED_KEY) is True and SOURCE_KEY not in mounted
+    )
 
 
 def strip_whole_server_grant(cfg: dict, alias: str) -> bool:

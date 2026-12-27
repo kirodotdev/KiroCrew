@@ -24,6 +24,7 @@ from handlers_mcp_coverage_helpers import _write_global
 from kiro_crew.dashboard.handlers import _shared, agents
 from kiro_crew.dashboard.handlers import mcp as mcp_mod
 from kiro_crew.dashboard.handlers import mcp_agent_sync
+from kiro_crew.mcp_provenance import COPIED_KEY
 
 # Taken at import: the sandbox fixture replaces the sync with a recorder.
 _REAL_SYNC = mcp_agent_sync._sync_mcp_to_agent
@@ -33,7 +34,7 @@ _REAL_WRITE = mcp_agent_sync._atomic_json_write
 def _agent_spec(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exc: OSError) -> Path:
     p = tmp_path / "kirocrew.json"
     p.write_text(
-        json.dumps({"mcpServers": {"srv": {"command": "x"}}, "tools": ["@srv"]}),
+        json.dumps({"mcpServers": {"srv": {"command": "x", COPIED_KEY: True}}, "tools": ["@srv"]}),
         encoding="utf-8",
     )
     monkeypatch.setattr(agents, "_installed_agent_config", lambda: p)
