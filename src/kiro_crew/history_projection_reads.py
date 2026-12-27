@@ -485,7 +485,7 @@ class TranscriptReadProjection:
             rotated_segment_paths,
             segment_counts,
         )
-        from kiro_crew.history_files import damaged_segment_header
+        from kiro_crew.history_files import damaged_segment_header, segment_stamp
 
         # Raises when the archive DIRECTORY cannot be listed: `return []` there is
         # indistinguishable from "this session never rotated", and an unreadable
@@ -494,7 +494,7 @@ class TranscriptReadProjection:
         segs = rotated_segment_paths(self._log._dir, self._log._path(key).stem)
         if not segs:
             return []
-        sig: list[tuple[str, int, int]] = []
+        sig: list[tuple] = []
         for p in segs:
             try:
                 st = p.stat()
@@ -503,12 +503,9 @@ class TranscriptReadProjection:
                 # be silently absent from it, so a later read of a CHANGED
                 # archive would hit a stale entry and serve the wrong corpus.
                 raise OSError(f"rotated segment {p.name} could not be stat'd") from exc
-            sig.append((p.name, st.st_size, st.st_mtime_ns))
+            sig.append(segment_stamp(p, st))
         cache: (
-            _LRUCache[
-                tuple[list[tuple[str, int, int]], list[dict], list[tuple[Path, int, int]] | None]
-            ]
-            | None
+            _LRUCache[tuple[list[tuple], list[dict], list[tuple[Path, int, int]] | None]] | None
         ) = getattr(self, "_rotated_cache", None)
         if cache is None:
             # Eight keys at most, and an entry unread for the transcript caches' idle

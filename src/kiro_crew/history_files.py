@@ -365,6 +365,17 @@ def _cleanup_old_archives(retention_days: int | None = None, base: Path | None =
     return removed
 
 
+def segment_stamp(path: Path, st: os.stat_result) -> tuple:
+    """What tells one state of the archive segment *path* from another without a read.
+
+    With the change time and the inode, a segment replaced by one of the same size and
+    modification time still differs.
+    shortcut: on Windows ``st_ctime_ns`` is the creation time, so such a write in place is
+    not seen; hash the bytes where that matters (``chat_search_cache._segment_digest``).
+    """
+    return (path.name, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
+
+
 def damaged_segment_header(header: object) -> bool:
     """Whether *header*, a segment's parsed first line, is not one a writer put there.
 

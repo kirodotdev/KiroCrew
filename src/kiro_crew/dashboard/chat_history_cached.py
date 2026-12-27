@@ -16,12 +16,14 @@ is confirmed with ``needles_match_text``, the gate the paged scan applies. Steer
 hiding, dates, ``before``, pins and the caller's artifact scope are applied per
 request, never stored.
 
-The first search of a chat in this process never waits for the cache: the paged
+The first search of a chat never waits for its cache to be built: the paged
 scan answers it with ``indexing: true``, and only then does :func:`start_build`
 start the build in a worker thread, so the build does not slow that reply. A
 request that arrives while it runs is answered the same way, and no second build
 starts. A chat whose cache passed the disk cap alone starts no build and gets
-no ``indexing``. Once this process holds the chat's cache, a cache that matches
+no ``indexing``. A cache an earlier process left on disk is checked against every
+row it holds and used, within the same ``BUILD_WAIT_SECS`` as an update. Once this
+process holds the chat's cache, a cache that matches
 the transcript answers at once, off the build thread, so it never waits behind
 another chat's build; one with rows written since is caught up on the build
 thread, and a request waits at most ``BUILD_WAIT_SECS`` for it; a longer update
@@ -429,14 +431,18 @@ async def cached_search(log: Any, key: str, **search: Any) -> dict[str, Any] | N
     thread only when it is behind the transcript).
 
     None when the cache cannot answer: the log keeps no sessions directory, this
-    SQLite has no FTS5, this process has not built the chat's cache yet (the
-    caller answers from the paged scan, then calls :func:`start_build`), the
+    SQLite has no FTS5, no cache of the chat is built yet or the one on disk cannot
+    be checked (``ChatSearchCache.vouched``; the caller answers from the paged scan,
+    then calls :func:`start_build`), the
     update failed, it is still running after ``BUILD_WAIT_SECS``, or, on a
     read that lists hits, the transcript moved while the cache answered.
     """
     store = _store_of(log)
-    if store is None or not store.holds(key):
-        # A first search never waits for a build: the paged scan is faster.
+    if store is None:
+        return None
+    if not store.holds(key) and not await asyncio.to_thread(store.vouched, key):
+        # Without a cache a search never waits for a build: the paged scan is faster.
+        # One that has to be rebuilt after all costs at most BUILD_WAIT_SECS first.
         return None
     try:
         # An up-to-date cache answers without the build thread, which may be

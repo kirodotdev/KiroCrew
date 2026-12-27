@@ -25,7 +25,9 @@ tokenizer rather than a format of our own; this revision records that. The imple
 `dashboard/chat_history_cached.py` answers the search and counts routes from it. The
 window already shows the server's whole-chat counts, so phase 2 needs no separate change.
 As built, each chat's file is `<sessions>/.search-cache/<stem>.db`
-(`chat_search_cache.CACHE_DIR`); §5.6 and §8 name that path. The other main-side
+(`chat_search_cache.CACHE_DIR`); §5.6 and §8 name that path. A new process uses the file it
+finds there after checking it against the whole transcript once, instead of
+scanning the chat for its first search. The other main-side
 references in §2 were read at `867ca8eab20` and describe main before the build.
 
 **Where this belongs.** Neither existing search RFC is the right home.
