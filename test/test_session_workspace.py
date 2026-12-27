@@ -111,3 +111,35 @@ def test_dot_id_is_rejected_so_cleanup_cannot_remove_every_workspace(fake_config
     with pytest.raises(ValueError):
         cleanup(".")
     assert (fake_config_dir / "sessions" / "s1").exists()
+
+
+# #59557: a read names its folder from the request, so it must create nothing.
+@pytest.mark.parametrize("sid", ["s-read", "telegram_-100777.jsonl", "telegram_-100777.jsonl.lock"])
+def test_reads_create_no_session_folder(fake_config_dir, sid):
+    from kiro_crew.session_workspace import read_result, result_path
+
+    assert read_result(sid, "x") == ""
+    assert result_path(sid, "x") == fake_config_dir / "sessions" / sid / "agent-x.md"
+    assert not (fake_config_dir / "sessions" / sid).exists()
+
+
+def test_writers_still_create_the_owner_only_folder(fake_config_dir):
+    from kiro_crew.session_workspace import append_result, write_result
+
+    assert write_result("w1", "a", "x").read_text(encoding="utf-8") == "x"
+    assert append_result("w2", "a", "y").read_text(encoding="utf-8") == "y"
+    assert (fake_config_dir / "sessions" / "w1").is_dir()
+    assert (fake_config_dir / "sessions" / "w2").is_dir()
+
+
+def test_the_terminal_cleanup_unlink_needs_no_folder(fake_config_dir):
+    """``subagent_manager/terminal.py`` runs ``_ws_result_path(slot, id).unlink(missing_ok=True)``."""
+    from kiro_crew.session_workspace import write_result
+    from kiro_crew.subagent import _ws_result_path  # the name terminal.py imports
+
+    _ws_result_path("never-written", "a1").unlink(missing_ok=True)
+    assert not (fake_config_dir / "sessions" / "never-written").exists()
+
+    written = write_result("slot", "a2", "done")
+    _ws_result_path("slot", "a2").unlink(missing_ok=True)
+    assert not written.exists()

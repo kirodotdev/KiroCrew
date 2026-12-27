@@ -88,12 +88,20 @@ def load_history(session_id: str) -> list[dict]:
 
 
 def result_path(session_id: str, agent_id: str) -> Path:
-    """Path to a sub-agent result file."""
-    return workspace_dir(session_id) / f"agent-{_validate_id(agent_id, 'agent_id')}.md"
+    """Path to a sub-agent result file. Creates nothing.
+
+    Reads (the dashboard's result and stream routes) and the cleanup unlink go
+    through here, so it must not make the session folder: a read named by the
+    caller would otherwise leave a folder under ``sessions/`` (#59557). The two
+    writers below create the folder themselves.
+    """
+    d = config_dir() / _SESSIONS_DIR / _validate_id(session_id, "session_id")
+    return d / f"agent-{_validate_id(agent_id, 'agent_id')}.md"
 
 
 def write_result(session_id: str, agent_id: str, content: str) -> Path:
     """Write sub-agent result to agent-{id}.md. Returns path."""
+    workspace_dir(session_id)
     p = result_path(session_id, agent_id)
     write_text_owner_only(p, content)
     return p
@@ -101,6 +109,7 @@ def write_result(session_id: str, agent_id: str, content: str) -> Path:
 
 def append_result(session_id: str, agent_id: str, chunk: str) -> Path:
     """Append a chunk to a sub-agent result file (streaming). Returns path."""
+    workspace_dir(session_id)
     p = result_path(session_id, agent_id)
     with open(p, "a", encoding="utf-8", opener=owner_only_opener) as f:
         f.write(chunk)
