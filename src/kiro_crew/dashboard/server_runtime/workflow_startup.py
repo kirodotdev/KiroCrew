@@ -39,13 +39,17 @@ async def _install_kas_workflow_hooks(state: DashboardState) -> None:
     """
 
     saved: list[Any] = []
+    wakes: list[Any] = []
 
     def _import_in_thread() -> None:
         # The jobs the last gateway stop interrupted, read here; the record, which
         # the loop owns, takes them below.
-        from kiro_crew.dashboard import background_tasks
+        from kiro_crew.dashboard import background_tasks, interrupted_job_turns
 
         saved.append(background_tasks.read_interrupted())
+        # The idle chats that stop left to wake; their record stays on the disk until
+        # the loop holds them below.
+        wakes.extend(interrupted_job_turns.take_wake())
         from kiro_crew.dashboard.handlers.kas_workflows import observe_turn_starter  # noqa: F401
         from kiro_crew.dashboard.kas_workflow_triggers import (  # noqa: F401
             install_kas_workflow_triggers,
@@ -60,12 +64,15 @@ async def _install_kas_workflow_hooks(state: DashboardState) -> None:
         if state.workflow_startup_stopping:
             return
         from kiro_crew.dashboard import background_tasks as _bg_tasks
+        from kiro_crew.dashboard import interrupted_job_turns
 
         if saved and saved[0] is not None:
             _bg_tasks.load_interrupted(saved[0])
         state._interrupted_restore_pending = False
         # A list read before that load ended showed none of them: read again.
         _bg_tasks.interrupted_loaded(state)
+        if wakes:
+            interrupted_job_turns.wake_after_start(state, wakes[0], wakes[1])
         # Loaded by the thread above, so these imports only read sys.modules.
         from kiro_crew.dashboard.handlers.kas_workflows import (
             observe_turn_starter,
