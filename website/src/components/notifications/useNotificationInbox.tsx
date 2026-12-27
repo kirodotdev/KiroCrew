@@ -19,7 +19,7 @@ import { dismissedNotes, dismissIdsFor, joinInboxExtras, waitKey } from './inbox
 interface Removal { id: number; hides: ReadonlySet<string>; ids: string[]; notes: string[]; chats: boolean }
 
 /** What a removal hides *item* by: the ids of the wait it shows, so the next wait in the same
- *  chat is listed; a note by its row. */
+ *  chat is listed; a note by its row. The first is the item's own. */
 const hiddenBy = (item: InboxItem, slotByKey: ReadonlyMap<string, ChatSlot>): string[] => {
   const ids = dismissIdsFor(item, slotByKey)
   return ids.length ? ids : [item.id]
@@ -62,7 +62,7 @@ export function useNotificationInbox(drafts?: CommandCenterDrafts) {
   const slotByKey = useMemo(() => new Map(slots.map(s => [s.key, s])), [slots])
   const items = useMemo(() => {
     const removals = undoable ? [...sending, undoable] : sending
-    return removals.length ? listed.filter(item => !hiddenBy(item, slotByKey).some(id => removals.some(r => r.hides.has(id)))) : listed
+    return removals.length ? listed.filter(item => !removals.some(r => r.hides.has(hiddenBy(item, slotByKey)[0]))) : listed
   }, [listed, undoable, sending, slotByKey])
   const keys = useMemo(() => new Map(items.map(item => [item.id, waitKey(item, slotByKey)])), [items, slotByKey])
   const idsKey = [...keys.values()].join('\n')
