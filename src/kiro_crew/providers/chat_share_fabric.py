@@ -1030,6 +1030,24 @@ def carry_refusal(provider: AcpProvider, runtime: AcpRuntime) -> None:
     setattr(runtime, "_join_refusal", getattr(provider, "_join_refusal", ""))
 
 
+async def abandon_start(
+    share: Any, runtime: AcpRuntime, handle: Any, failure: BaseException
+) -> None:
+    """Undo *share*'s failed start on *runtime*, after main's line for *failure* in the
+    words of a runtime that is left, and tell the placement what failed
+    (:meth:`ChatSharePlacement.abandon`)."""
+    from kiro_crew.providers import acp_runtime_start as start
+
+    if isinstance(failure, Exception):
+        start.logger.warning(
+            "Kiro session setup failed on runtime PID %s (%s: %s); leaving the shared runtime",
+            runtime.pid,
+            type(failure).__name__,
+            sanitize_sink_text(str(failure), start._SETUP_FAILURE_LOG_CAP),
+        )
+    await share.abandon(runtime, getattr(handle, "session_id", None), failure)
+
+
 async def resolve_chat_share(
     provider: AcpProvider,
     *,

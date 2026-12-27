@@ -1248,9 +1248,7 @@ async def _start_kiro_runtime_impl(
                     background_qos=self.background_qos,
                 )
                 if runtime_fabric_on():
-                    from kiro_crew.providers.chat_share_fabric import carry_refusal
-
-                    carry_refusal(self, runtime)
+                    chat_share_fabric.carry_refusal(self, runtime)
                 if remote is not None:
                     await attach_remote_workspace(runtime)
                     remember_remote_workspace(
@@ -1481,25 +1479,12 @@ async def _start_kiro_runtime_impl(
             # The text can be backend-authored (an RPC error frame), so it is
             # redacted and folded to one printable, bounded line: a newline or
             # an escape sequence in it must not forge or recolor a log line.
-            if not runtime_fabric_on():
+            if not runtime_fabric_on() or share is None or share.lease is None:
                 logger.warning(
                     "Kiro session setup failed on runtime PID %s (%s: %s); killing the runtime",
                     runtime.pid,
                     type(setup_exc).__name__,
                     sanitize_sink_text(str(setup_exc), _SETUP_FAILURE_LOG_CAP),
-                )
-            else:
-                logger.warning(
-                    "Kiro session setup failed on runtime PID %s (%s: %s); %s",
-                    runtime.pid,
-                    type(setup_exc).__name__,
-                    sanitize_sink_text(str(setup_exc), _SETUP_FAILURE_LOG_CAP),
-                    # A shared start leaves it (``abandon``): killed only by its last lease.
-                    (
-                        "leaving the shared runtime"
-                        if share is not None and share.lease is not None
-                        else "killing the runtime"
-                    ),
                 )
         try:
             if share is not None and share.lease is not None:
@@ -1510,10 +1495,7 @@ async def _start_kiro_runtime_impl(
                 if not runtime_fabric_on():
                     await share.abandon(runtime, getattr(handle, "session_id", None))
                 else:
-                    # The fabric's placement (``chat_share_fabric``) takes the failure.
-                    await share.abandon(  # type: ignore[call-arg]
-                        runtime, getattr(handle, "session_id", None), setup_exc
-                    )
+                    await chat_share_fabric.abandon_start(share, runtime, handle, setup_exc)
                 _keep_abandoned_close(self, runtime, getattr(handle, "session_id", None), setup_exc)
             else:
                 killed = False
