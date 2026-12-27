@@ -887,6 +887,21 @@ turn ran. After a power cut, a key wakes the Bot at most once only where the dis
 key's folder was written (amendment, 2026-12-25, accepted by maintainer buluoray on 2026-12-25, as
 recorded in https://github.com/kirodotdev/KiroCrew/pull/59433#issuecomment-8084446976).
 
+On `POST /v1/crew/workflows/runs`, one key starts at most one run within its 24 hours, a gateway restart
+included: the key and the run's id are on disk before the run starts. When the first request kept no answer,
+a retry with the same key is 202 with the run it started, as that run reads then. When the gateway does not
+hold that run, the retry is 404 `idempotency_result_gone` and starts none. Whether the run did its work is
+not known then: an app's run is not kept across a restart, and the gateway may have stopped just before the
+start. The caller checks the state of its work, then sends a new key. An owner's saved task plan is on disk
+just before its start: when the gateway stopped in between, or the start failed and the plan could not be
+removed, the retry is 202 with that plan. It can read `running`, but does no work until the owner resumes it.
+A key that cannot be written is 503 `instance_unavailable`: no run started, and the same key can be sent
+again. When the gateway cannot remove the key of a start it refused or that failed, a retry with that key can
+be 404 `idempotency_result_gone` too, though no run started. After a power cut, a key starts at most one run
+only where the disk can confirm that the key's folder was written (amendment, 2026-12-27, accepted by
+maintainer buluoray on 2026-12-27, as recorded in
+https://github.com/kirodotdev/KiroCrew/pull/60728#issuecomment-8127971519).
+
 On the two `POST`s under `/v1/crew/inbound-webhooks` the answer holds a token, so the gateway keeps that
 the key's request ran and never the answer. A retry with the same key within 24 hours changes nothing and is
 404 `idempotency_result_gone`: the caller finds the webhook in the list and rotates it, with a new key. A
