@@ -515,7 +515,7 @@ class InstanceLog(EventLog):
                     )
 
 
-_gateway: InstanceLog | None = None
+_gateways: dict[Path, InstanceLog] = {}
 _gateway_lock = threading.Lock()
 
 
@@ -524,13 +524,14 @@ def gateway_instance_log() -> InstanceLog:
     reader in the process shares its markers, its file ends and its waiting requests."""
     from kiro_crew import member_records
 
-    global _gateway
     directory = member_records.records_dir(EVENTS_KIND) / DIRECTORY
     with _gateway_lock:
-        if _gateway is None or _gateway.directory != directory:
-            # A test that moves the data home gets the new home's streams.
-            _gateway = InstanceLog(directory=directory)
-        return _gateway
+        # Kept by directory: a job still running for another data home must not replace
+        # this home's object, because two objects for one home take back each other's markers.
+        log = _gateways.get(directory)
+        if log is None:
+            log = _gateways[directory] = InstanceLog(directory=directory)
+        return log
 
 
 __all__ = [
