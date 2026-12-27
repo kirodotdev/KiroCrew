@@ -2384,6 +2384,7 @@
     "mcpBrowserModal": {
       "retry": "Retry",
       "a_server_named_already_exists": "A server named “{{name}}” already exists with a different configuration.\n          Manage it from the installed servers table.",
+      "no_install_plan": "This entry does not say how to run it, so it can't be added from here.",
       "waiting_for_the_install_plan_to_load": "Waiting for the install plan to load",
       "detail_load_failed": "Couldn’t load this server’s details.",
       "search_failed": "Couldn’t search the registry. Try again."

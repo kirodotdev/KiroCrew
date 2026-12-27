@@ -134,6 +134,9 @@ class MintState(TypedDict, total=False):
     # A ``granted`` row whose sign-in the KAS engine keeps in memory only, set when
     # it made a consent URL (``mint_kas``): the card says the sign-in was not saved.
     not_saved: bool
+    # Beside reason == "mint_sign_in_rejected": the person said no on the consent page
+    # (``consent_declined``). Every other refusal shares that reason and leaves this unset.
+    declined: bool
     started: float
     token: str  # row identity; see _new_mint_token
     client: Any
@@ -615,6 +618,23 @@ async def _grant_change_proven(
     return await _validate_existing_grant(slug, mcp_url, pinned)
 
 
+#: An engine's own words for a callback that brought OAuth's one error for a person who
+#: says no (RFC 6749 4.1.2.1).
+_DECLINED = re.compile(r"OAuth authorization failed: access_denied\b")
+
+
+def consent_declined(report: Any, slug: str) -> bool:
+    """Whether *slug*'s server failed because the person said no on the consent page.
+
+    Only what the browser brought back proves that: :data:`_DECLINED`. The same code from
+    the token request, or anywhere in a vendor's own text, says nothing about the person's
+    choice. kiro-cli's own engine reports no refused callback (it asks for a token with no
+    code), so a sign-in it runs is never read as declined.
+    """
+    failure = ((report.payload() or {}).get("failures") or {}).get(mcp_server_alias(slug))
+    return isinstance(failure, str) and _DECLINED.match(failure) is not None
+
+
 async def _sign_in_refused(client: Any, slug: str) -> bool:
     """Whether the held process reports ``slug``'s server failed since its URL went out.
 
@@ -666,7 +686,7 @@ async def _mint_watcher(
     revalidation: list[float] = []
     try:
         deadline = time.monotonic() + _MINT_TTL_SECONDS
-        refused = False
+        refused = declined = False
         while time.monotonic() < deadline:
             await asyncio.sleep(_MINT_GRANT_POLL_SECONDS)
             entry = _mints.get(slug)
@@ -684,6 +704,9 @@ async def _mint_watcher(
                 )
             )
             if refused and not granted:
+                declined = client is not None and consent_declined(
+                    client.mcp_session_report(), slug
+                )
                 break
             if not granted:
                 continue
@@ -711,6 +734,8 @@ async def _mint_watcher(
                 entry["state"] = "failed" if refused else "expired"
                 if refused:
                     entry["reason"] = "mint_sign_in_rejected"
+                if declined:
+                    entry["declined"] = True
                 doomed = entry
         if doomed is not None:
             await _dispose_mint(doomed)

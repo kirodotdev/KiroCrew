@@ -5276,6 +5276,7 @@
       "set_these_in_the_server_config_before_enabling_i": "Etkinleştirmeden önce bunları sunucu yapılandırmasında ayarlayın.",
       "source": "Kaynak",
       "v": "v",
+      "no_install_plan": "Bu girdi nasıl çalıştırılacağını belirtmiyor, bu yüzden buradan eklenemez.",
       "waiting_for_the_install_plan_to_load": "Yükleme planının yüklenmesi bekleniyor"
     },
     "mcpCustomServerModal": {
