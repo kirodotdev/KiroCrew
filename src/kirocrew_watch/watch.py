@@ -298,11 +298,15 @@ class Watch:
         gitlab_hosts: Callable[[], Sequence[str]] = tuple,
         retry_at: Callable[[str, float], float | None] = lambda kind, now: None,
         clock: Callable[[], float] = time.time,
+        share_reads: bool = False,
     ) -> None:
         self._probe = probe
         self._gitlab_hosts = gitlab_hosts
         self._retry_at = retry_at
         self._clock = clock
+        #: Whether *probe* takes a third argument, the subscription's interval, and may
+        #: answer from a read younger than it (``providers.ProviderProbe``).
+        self._share_reads = share_reads
 
     @staticmethod
     def list_events() -> dict[str, Any]:
@@ -494,7 +498,12 @@ class Watch:
             # losing access to it must not stop the pull request's own changes.
             seen = state.get("x", {}) if state is not None else {}
             subjects += tuple(e for e in sub.extras if seen.get(_digest(e), "open") == "open")
-        answered = await self._probe(sub.kind, subjects)
+        if self._share_reads:
+            # Another subscription's read of the same subject, younger than this one's
+            # own interval, answers it: it would have read no sooner by itself.
+            answered = await self._probe(sub.kind, subjects, sub.interval_secs)  # type: ignore[call-arg]
+        else:
+            answered = await self._probe(sub.kind, subjects)
         results: dict[str, MonitorProbeResult] = {}
         for subject in subjects:
             result = resolve_probe_result(answered, subject)

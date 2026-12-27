@@ -213,6 +213,11 @@ async def _report_backend_exit(self: Backend, reason: str) -> None:
                 "process_exit" if self.process.returncode is not None else "transport_closed",
             ),
         )
+        # A server the gateway owns: counted for the gateway's one failure note
+        # (``owned_targets.note_death``); every other name is ignored there.
+        from kiro_crew.mcp_gateway import owned_targets
+
+        owned_targets.note_death(self.pool_key.server_name, pid=self.pid)
 
 
 async def _broadcast_backend_gone(self: Backend, reason: str) -> None:

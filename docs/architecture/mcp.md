@@ -3769,8 +3769,9 @@ body -- an older gateway -- the refusal is byte-identical to what it was.
 offers the structured monitors' provider reads
 ([monitor-architecture](../system-specs/modules/monitor-architecture.md), layer 2) as SEP-3415 events, for the Event service of
 [#59689](https://github.com/kirodotdev/KiroCrew/issues/59689) and any other MCP
-events client. Nothing in Kiro Crew starts it yet, and the structured monitors do not
-use it. Issues: [#59842](https://github.com/kirodotdev/KiroCrew/issues/59842),
+events client. The structured monitors do not use it. With
+`mcp_gateway.event_subscriptions.enabled` on, the gateway owns it (see "Started by the
+gateway" below). Issues: [#59842](https://github.com/kirodotdev/KiroCrew/issues/59842),
 [#59931](https://github.com/kirodotdev/KiroCrew/issues/59931) (the SEP-3415 rules).
 
 It advertises `io.modelcontextprotocol/events` in `server/discover` and serves
@@ -3804,6 +3805,14 @@ What holds:
   or `glab`; Azure DevOps is refused as `authorization`; Bitbucket reads without
   the saved credentials. A workflow run follows the GitHub pull request's rule. The
   dashboard's per-watch grant is keyed on a monitor loop, so it never applies.
+- **Reads are shared, and a rate limit is waited out.** A subject's read is reused by
+  any poll of the same subject, under the same credential rule, while it is younger
+  than that poll's `interval_secs`, and two polls at once wait on one read
+  (`ProviderProbe`, at most 512 kept). So two chats on one pull request cost one read
+  per interval. A failed read is not kept. A GitHub `rate_limited` read starts a
+  cooldown in this process (60 s, doubling to 900 s, reset by a read that is not rate
+  limited): no GitHub read runs while it lasts, and each poll answers `rate_limited`
+  with `retryAfterMs`, which the holder waits out.
 - **`timestamp` is when it happened upstream.** A merge or close carries the
   provider's time (`PullRequestProbeResult.ended_at`: GitHub `mergedAt`/`closedAt`
   and REST `merged_at`/`closed_at`, GitLab `merged_at`/`closed_at`, Azure DevOps
@@ -3861,6 +3870,56 @@ What holds:
 - `test/test_kirocrew_watch_schema.py` checks real stdio answers against a pinned
   copy of the official Events schema (`test/fixtures/mcp_events_schema/`, with its
   source commit and Apache-2.0 licence).
+
+### Started by the gateway
+
+`mcp_gateway/owned_targets.py` holds the one table of servers the gateway owns
+(`kirocrew-watch`, module `kirocrew_watch`). Nothing starts it at gateway start, and it
+is in no agent spec:
+
+- **The offer.** At broker start, with `mcp_gateway.event_subscriptions.enabled` on, the
+  gateway lists the table's names no agent spec, crewmate spec or `mcp.json` of the user
+  defines (`user_defined_names`, an unreadable file counts as defining every name) in
+  the daemon's `KIROCREW_MCP_OWNED_TARGETS`, and fronts them beside its stubs. The daemon
+  also drops a name a `KIROCREW_MCP_TARGET_` mapping serves. Either way the user's own
+  server of that name wins and is launched as theirs, with no `gh` path. The broker
+  runs only with a routed server, as every MCP event subscription needs today.
+- **describe-session.** For an offered name, and only to the owning gateway (kernel peer
+  pid), when no live connection of the session is registered for that name in any
+  state, the daemon answers with constants (`owned_register`, `owned_initialize`): only
+  the session key and the channel a live stub of the session carries come from outside
+  them. So the first holder (a `subscribe` or a `list(kind=sources)`) starts the backend.
+- **Register.** The daemon accepts a Register for an offered name only from the owning
+  gateway, as an events holder, poolable, with exactly the constant pool key
+  (`owned_register_refusal`); any other is `rejected`, with no fallback. One pooled
+  backend serves every chat.
+- **Launch.** `isolated_python_argv -P -m kirocrew_watch` on the daemon's interpreter, a
+  code constant, so no launch approval is asked. The env is the daemon's, scrubbed as for
+  any backend, with its Python settings kept (Kiro Crew's own code) and, for this backend
+  only, `_KIROCREW_GH_PREVALIDATED` from `github_runner.prevalidated_gh_env()` computed at
+  each spawn outside the sandbox. Without a `gh` that passes the check it is left out and
+  the server answers the provider's setup error, as today. It runs in the shared
+  backend sandbox like any pooled server.
+- **Rights.** Before discovery and before each request a holder sends,
+  `mcp_event_sink._permitted_for` asks, after the server's own `mcp` ceiling,
+  `mcp_owned_watch.owned_watch_permitted`: the chat may host a loop
+  (`autonudge_authz.loop_hosting_refusal`), its agent's spec reaches
+  `@kirocrew-core/monitor_watch` or `monitor_start` with nothing in `excludedTools` or a
+  `deny` rule that may cover it and defines no server of that name, and the governance
+  ceiling permits that tool. So only a chat that may start a pull request watch today
+  reaches the owner's `gh`; any other is refused and sees no entry in
+  `list(kind=sources)`. No credential is passed or stored: `gh` reads its own sign-in.
+- **Life.** The daemon restarts a dead backend like any pooled one (often by a
+  transparent respawn no holder sees) and each row goes on from its stored cursor. The
+  daemon counts each death of an owned backend it did not cause
+  (`backend_liveness._report_backend_exit` calls `owned_targets.note_death`, one per
+  pid) and lists the last 10 minutes of them as `owned_deaths` in its `stats` reply.
+  While a holder of an owned server is up, the gateway reads that every 60 s
+  (`mcp_owned_health.watch_owned_servers`); at 3 deaths in 10 minutes the owner gets
+  one `system.monitor` note, not repeated until 10 minutes pass with no death. The
+  backend idles out with the pool (`mcp_gateway.idle_timeout_secs`) once the last
+  holder closes.
+- With the switch off nothing is offered, and every path is as before.
 
 ## The MCP-first rule
 

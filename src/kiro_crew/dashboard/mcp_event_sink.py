@@ -68,7 +68,9 @@ def signed_event(
     )
 
 
-def _permitted_for(state: Callable[[], Any]) -> Callable[..., Any]:
+def _permitted_for(
+    state: Callable[[], Any], owned: frozenset[str] = frozenset()
+) -> Callable[..., Any]:
     async def permitted(
         session_key: str, server: str, binding: Any, *, audit: bool = False
     ) -> Optional[bool]:
@@ -86,7 +88,7 @@ def _permitted_for(state: Callable[[], Any]) -> Callable[..., Any]:
         agent, app = binding
         # *audit*: a fresh decision (a call, a restart, a changed answer) goes to the SEL
         # trail; a poll that only asks again does not repeat it.
-        return await asyncio.to_thread(
+        allowed = await asyncio.to_thread(
             functools.partial(
                 mcp_server_permitted,
                 session_key,
@@ -97,6 +99,13 @@ def _permitted_for(state: Callable[[], Any]) -> Callable[..., Any]:
                 tool_name="mcp_event_subscription",
             )
         )
+        if not allowed or server not in owned:
+            return allowed
+        # A server the gateway owns reads with the owner's ``gh``: only a chat that may
+        # start a pull request watch today may use it (``mcp_owned_watch``).
+        from kiro_crew.dashboard.mcp_owned_watch import owned_watch_permitted
+
+        return await owned_watch_permitted(state(), session_key, server, agent, app, audit=audit)
 
     return permitted
 
@@ -141,8 +150,13 @@ class McpEvents:
         self.source = source
         self.holders = holders
         self.servers = servers
+        #: Background tasks that live as long as the service (an owned server's health).
+        self.tasks: list[asyncio.Task[None]] = []
 
     async def close(self) -> None:
+        for task in self.tasks:
+            task.cancel()
+        await asyncio.gather(*self.tasks, return_exceptions=True)
         await self.source.close()
         await self.holders.close()
 
@@ -153,8 +167,13 @@ async def start_mcp_events(
     servers: Callable[[], frozenset[str]],
     *,
     home: Path,
+    owned: frozenset[str] = frozenset(),
 ) -> Optional[McpEvents]:
-    """Start the MCP source on *orch*'s chat wakes; None when they are off."""
+    """Start the MCP source on *orch*'s chat wakes; None when they are off.
+
+    *owned* are the servers the gateway owns and offers (``mcp_gateway.owned_targets``):
+    only a chat that may start a pull request watch may use them, and the owner is told
+    once when one keeps failing."""
     from kiro_crew.mcp_gateway.event_holder import EventHolders, HolderSpecStore
     from kiro_crew.scheduling.default_store import events_inbox
 
@@ -173,7 +192,7 @@ async def start_mcp_events(
     source = McpSource(
         events,
         build_event=signed_event,
-        permitted=_permitted_for(lambda: orch.dashboard_state),
+        permitted=_permitted_for(lambda: orch.dashboard_state, owned),
         gone=_gone_for(lambda: orch.dashboard_state),
         async_send=inbox,
     )
@@ -186,6 +205,16 @@ async def start_mcp_events(
     )
     source.bind(holders)
     found = McpEvents(source, holders, servers)
+    if owned:
+        from kiro_crew.dashboard.mcp_owned_health import OwnedServerHealth, watch_owned_servers
+
+        health = OwnedServerHealth(lambda: orch.dashboard_state)
+        found.tasks.append(
+            asyncio.create_task(
+                watch_owned_servers(health, socket_path, holders, owned),
+                name="mcp-owned-server-health",
+            )
+        )
     try:
         await source.start()
     except BaseException:
