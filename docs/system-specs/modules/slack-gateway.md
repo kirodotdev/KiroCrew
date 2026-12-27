@@ -998,10 +998,11 @@ take the hold in `cli.main` after argument parsing.
   and its timer as they were. Without a hold the restart is forced, like the
   dashboard Restart button's default. Refusals that need no side effect answer
   before the 200 as `409 {"ok": false, "error", "code"}`: the restart target
-  (`restart_launcher_invalid`, `restart_interpreter_missing`), a removal lease or a
+  (`restart_policy_unusable`, `restart_launcher_invalid`,
+  `restart_interpreter_missing`), a removal lease or a
   cutover the restart must not cut (`removal_in_progress`, `cutover_in_progress`, read
   after the last await with no await before the task's hold; the CLI reports these two
-  and stops nothing, see [cli](cli.md) → Restart Command) and, without a
+  and `restart_policy_unusable` and stops nothing, see [cli](cli.md) → Restart Command) and, without a
   hold, the preflight (`shutting_down`, `pause_held_elsewhere`; with a hold,
   `shutting_down` only). Accepted:
   `200 {"ok": true, "status": "restarting"}`. A restart already running (its
@@ -1312,7 +1313,8 @@ take the hold in `cli.main` after argument parsing.
   cancel (no error shown). The desktop app's own restart, which stops and
   respawns the gateway instead of calling `POST /api/restart`, asks the same
   dialog first through `confirmRestartIfWorkRunning` (`GET /api/restart`; a read
-  that fails asks nothing, as the POST restarts on an unreadable census). `applyUpdate` posts `{when: "next-start"}` and never
+  that fails asks nothing, as the POST restarts on an unreadable census, but a 409,
+  `restart_policy_unusable`, is shown and the app stops nothing). `applyUpdate` posts `{when: "next-start"}` and never
   confirms. Slack `/kirocrew restart`, `!restart` and the CLI `kirocrew restart`
   are explicit commands the person types: they stay, and they apply an armed update
   the same way (the boot after their restart).
@@ -1981,7 +1983,7 @@ task copies them, so two commands handled at once never read each other's.
 | `/<command> #channel` | `_handle_slash` | Tracking-channel prompt (Track/Ignore) to owner |
 | `/<command> sessions [all\|ended]` | `_handle_slash` | List the last `slack.sessions_limit` recent sessions as task cards; each card's Resume button (`mc_session_resume_<key>`) resumes it in the current thread |
 | `/<command> dashboard` | `_handle_slash` | Generate presigned dashboard link (DM'd to user) |
-| `/<command> restart` | `_handle_restart` | Restart the gateway (owner-only; refuses `reason=removal_in_progress` or `reason=cutover_in_progress` while a removal lease is live or a cutover holds the live target, and otherwise holds `restart_pending` through its teardown, given back only if the teardown raises; see [app-kit-platform](app-kit-platform.md) § 52). SEL-audited (approved/denied). How it ends depends on who starts the process again. **Not launched by the generated service definition** (`launched_as_managed_service()` is false): `slack/restart_in_place.py` starts the in-place restart `POST /api/restart` starts (`_start_gateway_restart`, forced), so the gateway re-execs and keeps its pid whether or not anything supervises it; a refusal, before or after that task starts, is answered in Slack, and before the dashboard state exists the command is refused with `reason=not_ready`. `INVOCATION_ID` and `KIROCREW_POD` are not read: every descendant of a unit or pod inherits them, so they do not prove that anything relaunches this process. **Launched by it:** best-effort `save_all_slots_to_history`, the cron service's stop (`stop_cron_before_restart`, see [learn-cron-dashboard](learn-cron-dashboard.md#gateway-restart)), `close_all` + `sel.flush` (the save and the flush bounded by `wait_for`, the cron stop by its own bound, `close_all` by `close_sessions_for_restart`'s 5 s owned-task wait), then `platform_compat.hard_exit(1)` (cancels any apply in flight, then `os._exit(1)`) so the supervisor respawns |
+| `/<command> restart` | `_handle_restart` | Restart the gateway (owner-only; refuses `reason=removal_in_progress` or `reason=cutover_in_progress` while a removal lease is live or a cutover holds the live target, and otherwise holds `restart_pending` through its teardown, given back only if the teardown raises; see [app-kit-platform](app-kit-platform.md) § 52). SEL-audited (approved/denied). How it ends depends on who starts the process again. **Not launched by the generated service definition** (`launched_as_managed_service()` is false): `slack/restart_in_place.py` starts the in-place restart `POST /api/restart` starts (`_start_gateway_restart`, forced), so the gateway re-execs and keeps its pid whether or not anything supervises it; a refusal, before or after that task starts, is answered in Slack, and before the dashboard state exists the command is refused with `reason=not_ready`. With an unreadable policy file both kinds are refused with `reason=restart_policy_unusable` and nothing is closed. `INVOCATION_ID` and `KIROCREW_POD` are not read: every descendant of a unit or pod inherits them, so they do not prove that anything relaunches this process. **Launched by it:** best-effort `save_all_slots_to_history`, the cron service's stop (`stop_cron_before_restart`, see [learn-cron-dashboard](learn-cron-dashboard.md#gateway-restart)), `close_all` + `sel.flush` (the save and the flush bounded by `wait_for`, the cron stop by its own bound, `close_all` by `close_sessions_for_restart`'s 5 s owned-task wait), then `platform_compat.hard_exit(1)` (cancels any apply in flight, then `os._exit(1)`) so the supervisor respawns |
 
 #### Owner-Only `!` Commands (`handler.py`)
 
