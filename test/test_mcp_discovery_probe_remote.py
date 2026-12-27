@@ -8,6 +8,7 @@ version fallback, and ``_get_probe_timeout``.
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import logging
 import os
@@ -15,6 +16,7 @@ import subprocess
 import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import aiohttp
 import pytest
 from aiohttp import web
 from mcp_discovery_helpers import (  # noqa: F401 -- the autouse fixture registers by import
@@ -695,6 +697,60 @@ class TestProbeRemote:
             result = await _probe_remote(server)
 
         assert result.status == "error"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("cause", "in_words"),
+        [
+            (ConnectionRefusedError(errno.ECONNREFUSED, "Connect call failed"), True),
+            (
+                OSError(
+                    f"Multiple exceptions: [Errno {errno.ECONNREFUSED}] refused, "
+                    f"[Errno {errno.EADDRNOTAVAIL}] no such address"
+                ),
+                True,
+            ),
+            (OSError("Multiple exceptions: [WinError 1225] refused, [WinError 1231] x"), True),
+            (OSError("Multiple exceptions: [WinError 10061] refused, [WinError 10051] x"), True),
+            (
+                OSError(
+                    f"Multiple exceptions: [Errno {errno.ENETUNREACH}] no network, "
+                    f"[Errno {errno.EHOSTUNREACH}] no route"
+                ),
+                False,
+            ),
+            (OSError("Multiple exceptions: [WinError 1231] x, [WinError 1232] y"), False),
+        ],
+        ids=[
+            "refused",
+            "one-of-two-refused",
+            "windows-overlapped",
+            "windows-winsock",
+            "none-refused",
+            "windows-none-refused",
+        ],
+    )
+    async def test_a_refused_connection_is_said_in_words(
+        self, cause: OSError, in_words: bool
+    ) -> None:
+        """A refusal names the address; any other failure keeps the HTTP library's text."""
+        server = McpServerInfo(name="remote", url="http://localhost:8811/mcp")
+        refused = aiohttp.ClientConnectorError(MagicMock(host="localhost", port=8811), cause)
+        mock_session = MagicMock()
+        mock_session.post = MagicMock(side_effect=refused)
+        mock_session.__aenter__ = AsyncMock(return_value=mock_session)
+        mock_session.__aexit__ = AsyncMock(return_value=False)
+
+        with patch("kiro_crew.mcp_discovery.aiohttp.ClientSession", return_value=mock_session):
+            result = await _probe_remote(server)
+
+        assert result.status == "error"
+        assert result.error == (
+            "Nothing answers at localhost:8811. "
+            "Check the address and that the server is running, then test again."
+            if in_words
+            else str(refused)
+        )
 
     @pytest.mark.asyncio
     async def test_probe_dispatches_to_remote(self) -> None:

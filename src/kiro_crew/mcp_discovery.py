@@ -1213,7 +1213,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         npm_sign_in_hint,
     )
     from kiro_crew.mcp_provenance import (  # noqa: F401
+        MISSING_KEY,
         WITHHELD_KEY,
+        is_missing_mute,
         is_withheld_mute,
     )
     from kiro_crew.mcp_utils import (  # noqa: F401

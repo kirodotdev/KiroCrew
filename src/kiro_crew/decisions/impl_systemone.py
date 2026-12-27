@@ -492,11 +492,17 @@ def _answer_from_wire(q: Question, raw: dict) -> Answer:
     )
     if probability is None or not 0.0 <= probability <= 1.0:
         raise ProviderProtocolError("answer has no valid chosen probability")
+    assert isinstance(probabilities, dict)
+    others = [_as_float_or_none(probabilities.get(o)) for o in q.options if o != chosen]
+    known = [p for p in others if p is not None]
+    # An option the answer leaves out can hold everything that is not accounted for.
+    left = 0.0 if len(known) == len(others) else max(0.0, 1.0 - probability - sum(known))
     return Answer(
         id=q.id,
         value=chosen,
         p=probability,
         confidence=_as_float_or_none(raw.get("confidence")),
+        next_p=max([left, *known], default=0.0),
     )
 
 

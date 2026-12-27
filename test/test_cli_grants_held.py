@@ -919,6 +919,17 @@ def test_create_remote_refuses_days_the_route_refuses(gateway, person, audit, ca
     assert _denied(audit) == [("cli_grants.create-remote", f"name={NAME}", "bad-days")]
 
 
+def test_the_row_of_a_refused_create_holds_the_longest_name_whole(gateway, person, audit) -> None:
+    from kiro_crew.dashboard import local_authorization as la
+
+    name = "n" * la.CLIENT_NAME_MAX
+    assert _run("create-remote", name, "--scope", "responses:write", "--days=0") == 1
+    assert _denied(audit) == [("cli_grants.create-remote", f"name={name}", "bad-days")]
+    # A longer one is cut there, and an id is cut at its own shorter limit.
+    assert cli_grants._audit_text(name + "n", "name") == name
+    assert cli_grants._audit_text(name, "grant") == "n" * 64
+
+
 def test_create_remote_the_gateway_refuses_is_audited(gateway, person, audit, capsys) -> None:
     person["types"] = NAME
     body = {"error": {"code": "invalid_request", "message": "no"}}

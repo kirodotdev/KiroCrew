@@ -1595,3 +1595,30 @@ class TestBlockAdjudicationExtraction:
         assert "trailing space" not in findings
         assert "[BLOCK-MERGE]" not in findings
         assert "[GPT-REVIEWED]" not in findings
+        contract = tmp_path / ".review-adjudication/prompt.md"
+        assert contract.read_text(encoding="utf-8") == "contract deadbeef\n"
+
+        # A base with the round script, and a pull request at its third review.
+        rounds = tmp_path / "review-round"
+        rounds.mkdir()
+        shutil.copy(ROOT / ".github/scripts/review_rounds.py", rounds)
+        state = {"round": 2, "reviews": 2, "head": "0" * 40}
+        plan = {"head": "deadbeef", "state": state}
+        (rounds / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+        (rounds / "memory.md").write_text("PROJECT MEMORY\n", encoding="utf-8")
+        again = subprocess.run(
+            [bash, "-c", script],
+            cwd=tmp_path,
+            env=_child_env(env),
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        assert again.returncode == 0, again.stderr
+        assert contract.read_text(encoding="utf-8").splitlines() == [
+            "contract deadbeef",
+            "",
+            "RULE FLAGS: WEIGH (review 3 of this pull request)",
+            "PROJECT MEMORY",
+        ]

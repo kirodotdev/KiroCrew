@@ -364,6 +364,7 @@ FOLLOWUP_OWNER_DATA: frozenset[tuple[str, str]] = frozenset(
         # notification writes
         ("DELETE", "/api/notifications"),
         ("POST", "/api/notifications/clear"),
+        ("POST", "/api/notifications/inbox/dismiss"),
         ("POST", "/api/notifications/ack"),
         ("POST", "/api/notifications/unack"),
         ("POST", "/api/notifications/ack-all"),
@@ -1102,6 +1103,7 @@ ELSEWHERE: dict[tuple[str, str], str] = {
     # app tokens and internal callers too.
     ("GET", "/api/tasks/{task_id}/timeline"): "stricter owner check",
     ("GET", "/api/security/config-pending"): "stricter owner check",
+    ("GET", "/api/security/bots-missing"): "stricter owner check",
     ("GET", "/api/security/safety-switches"): "stricter owner check",
     ("GET", "/api/security/mcp-body-fields"): "stricter owner check",
     ("GET", "/api/sel/events"): "stricter owner check",

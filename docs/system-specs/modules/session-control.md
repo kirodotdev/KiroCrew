@@ -1376,7 +1376,9 @@ not the `cron:<job id>` stamp a script cron's chat carries, which no verb wrote)
 non-default memory store, that is in neither registry and not read yet; a record
 carrying a member id enters the count, a record read is never read again, and an
 unreadable or absent one leaves only that slot uncounted and is read again at the
-next pass. Each pass first prunes both tables to the live keys. `fork_slot` hands its post-bind `recheck` the minted child, and
+next pass. Each pass first prunes both tables to the live keys, and a pass that makes
+a slot a teammate's session sends the slot rows once, as their `teammate_session` flag
+changed. `fork_slot` hands its post-bind `recheck` the minted child, and
 `session_tree`'s recheck leaves that key out of the count (`exclude`), so a fork one
 below the limit is not refused by its own child. Runs a session starts with
 `spawn_run` / `spawn_sub_agents` are not counted; `agent.max_subagents` (a spawn past

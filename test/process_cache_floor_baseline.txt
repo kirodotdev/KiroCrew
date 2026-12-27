@@ -139,7 +139,6 @@ computer_use/index.py::_shared_index
 computer_use/macos_ffi_bind.py::_event_source
 computer_use/macos_ffi_bind.py::_libs
 computer_use/macos_ffi_bind.py::_type_ids
-computer_use/macos_skylight.py::_spi
 computer_use/overlay.py::_bound_loop
 computer_use/overlay.py::_shared_overlay
 computer_use/service.py::_shared_service
@@ -633,8 +632,6 @@ session_scope_reap.py::_SCOPE_ERRORS_WARNED
 session_storage_parts/store_inventory.py::_cotenant_cache
 session_storage_parts/store_inventory.py::_scan_cache
 shared_crew/access.py::_tailnet_answer
-shared_crew/access_set.py::_SEED_LIMIT
-shared_crew/access_set.py::_STATE
 shared_crew/admission_gate.py::_ticker
 shared_crew/containment.py::_ACTIVE_SLICES
 shared_crew/containment.py::_HARD_MODE_REPORT

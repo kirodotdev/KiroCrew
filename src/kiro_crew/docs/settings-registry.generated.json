@@ -966,7 +966,7 @@
       "label": "Default Approval Mode",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=key%3Adashboard.default_approval_mode",
-      "hint": "New chats start on this mode. Turn on Apply to open chats to change your open chats too, even ones you set by hand. Chats that can't use Approve for me are on Normal.",
+      "hint": "New chats start on this mode. Apply to open chats changes them all, even ones you or other people set by hand. Bots' own, app, scheduled and Slack chats don't change. Chats that can't use Approve for me get Normal.",
       "configKey": "dashboard.default_approval_mode",
       "guidable": false
     },
@@ -2705,6 +2705,15 @@
       "guidable": true
     },
     {
+      "id": "notifications.include-remote-crews",
+      "label": "Include remote crews",
+      "tab": "notifications",
+      "route": "/settings/notifications/sources?highlight=key%3Adashboard.smart_notification_remote_crews",
+      "hint": "Each crew needs its own Smart notification on.",
+      "configKey": "dashboard.smart_notification_remote_crews",
+      "guidable": true
+    },
+    {
       "id": "notifications.sound-category-dictation",
       "label": "Interrupted dictation",
       "tab": "notifications",
@@ -2888,6 +2897,14 @@
       "route": "/settings/security/safety?highlight=key%3Amcp.honour_auto_approve",
       "description": "Tools you set to Always allow, on an approval card or in MCP Servers, still run without asking.",
       "configKey": "mcp.honour_auto_approve",
+      "guidable": false
+    },
+    {
+      "id": "security.bots-missing",
+      "label": "Bots are missing from your settings",
+      "tab": "security",
+      "route": "/settings/security/posture?highlight=security.bots-missing",
+      "description": "When Bots go missing from your settings, put the earlier settings back or keep the change.",
       "guidable": false
     },
     {

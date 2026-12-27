@@ -63,6 +63,7 @@ from kiro_crew.dashboard.crew_api_errors import (
 from kiro_crew.dashboard.crew_api_event_records import EventLog, Resync
 from kiro_crew.dashboard.crew_api_response_stream import writes
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
+from kiro_crew.dashboard.crew_api_stream_pool import stream_ask
 
 logger = logging.getLogger(__name__)
 
@@ -242,7 +243,7 @@ async def serve(
             # Listening before the read, as the route does for the first page.
             listening = log.listen(conversation_id)
             try:
-                next_page = await asyncio.to_thread(read, conversation_id, cursor, BATCH)
+                next_page = await stream_ask(None, read, conversation_id, cursor, BATCH)
             except Resync as resync:
                 # Like every frame after the start, only on a credential that still holds.
                 if await still_valid():

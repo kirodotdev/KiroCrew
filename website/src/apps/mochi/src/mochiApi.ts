@@ -722,30 +722,43 @@ export function onCaptureRequested(cb: () => void): () => void {
   return () => window.removeEventListener(START_CAPTURE_EVENT, handler)
 }
 
+/** `owner_only`: refused, nothing changed. `history_kept`: reset, but the chat is still there. */
+export type ResetOutcome = 'done' | 'owner_only' | 'history_kept'
+
 /**
  * Reset Mochi: forget everything and go back to the orange cat.
  *
- * Two steps, in this order and for a reason. The chat SLOT belongs to KiroCrew
- * core, so it is cleared through core's own endpoint rather than by the app
- * reaching into another subsystem's storage; the app route then clears Mochi's
- * own state and rewrites its settings to defaults.
+ * Two steps: the app route clears Mochi's own state and rewrites its settings to
+ * defaults, then core's endpoint deletes the chat, which is core's and not the app's
+ * to reach into.
  *
- * The history goes FIRST: if it fails the user still has their settings, which is
- * the recoverable half. It is a real DELETE, not a new session — archiving the
- * slot left the conversation (and its preview) in KiroCrew's session list, so a
- * reset looked like it had not happened until the next message forced a reload.
+ * The app route goes FIRST because it can refuse (a reset is the machine owner's
+ * alone), and a refusal must leave the conversation, which nothing restores. When only
+ * the chat's deletion fails, the answer says so and running the reset again finishes it.
+ * The deletion is a real DELETE, not a new session: archiving the slot left the
+ * conversation (and its preview) in Kiro Crew's session list, so a reset looked like it
+ * had not happened until the next message forced a reload.
  *
  * User-imported appearance packs are deliberately kept —
  * they are the user's own art, and upstream's dialog only ever promised history,
  * activity logs, screenshots and learned preferences.
  */
-async function resetMochi(): Promise<void> {
-  await panel.deleteHistory()
+async function resetMochi(): Promise<ResetOutcome> {
   const res = await fetch('/api/apps/mochi/reset', {
     method: 'POST',
     credentials: 'same-origin',
   })
-  if (!res.ok) throw new Error(`reset failed: ${res.status}`)
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { code?: string }
+    if (body.code === 'owner_only') return 'owner_only'
+    throw new Error(`reset failed: ${res.status}`)
+  }
+  try {
+    await panel.deleteHistory()
+  } catch {
+    return 'history_kept'
+  }
+  return 'done'
 }
 
 /**

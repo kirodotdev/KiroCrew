@@ -764,7 +764,12 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # `loginctl show-user`, `sudo -n loginctl enable-linger` and the host's
         # `kirocrew pod` verbs. Every variable part is checked against a fixed pattern by the gateway
         # (`cloud/host_pod_scripts.py`) and again by the job, and no shell is used.
-        "cloud/host_pod_job.py::run",
+        # Every command of that program goes through this one bounded runner (the same fixed
+        # argvs), with its sibling's `ps` and `/bin/rm -rf` of a path under the job's own
+        # folder for a `down`.
+        "cloud/host_pod_job_env.py::run_bounded",
+        "cloud/host_pod_job_stop.py::_ps",
+        "cloud/host_pod_job_stop.py::remove",
         # The same program starting ITSELF (`sys.executable` and its own file, with a verb
         # and arguments it checked) as a detached job on a host not booted with systemd.
         "cloud/host_pod_job.py::launch",
@@ -1127,7 +1132,7 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # fixed flags and a validated numeric port, no shell/user command.
         "platform_compat_ports.py::_macos_tcp_peer_pids",
         "platform_compat_runtime.py::find_python_interpreter",
-        # Windows opener child for os.startfile / webbrowser.open. Fixed argv:
+        # Opener child for os.startfile (Windows) / webbrowser.open. Fixed argv:
         # `sys.executable -I -c` plus a module constant (and an int for `new`); the
         # target travels over stdin, no shell, and the env is the user's own
         # os.environ. Not agent-influenced: the target is Kiro Crew's own dashboard,

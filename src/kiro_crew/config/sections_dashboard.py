@@ -179,6 +179,8 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     "crew_oauth",
     "crew_reply_status",
     "explore",
+    # Has server behavior: kiro_crew.suggestions answers GET /api/suggestions with an
+    # empty list, and asks no model, while it is on and no message was sent yet.
     "first_run_cards",
     "folder_conductor",
     # Has server behavior: edition_locks.preview_on(crew_api_grant.PREVIEW_NAME) gates an
@@ -1375,6 +1377,15 @@ class DashboardConfig:
             "shown, make no sound, banner or push and are not forwarded to a chat app; "
             "the bell lists what waits on you and you answer it there. They are still stored, so "
             "turning it off shows them again. Read at each delivery; no restart.",
+        ),
+    )
+    smart_notification_remote_crews: bool = field(
+        default=True,
+        metadata=_meta(
+            "Smart notification: remote crews",
+            "While Smart notification is on, the bell also lists what waits on you on "
+            "every connected remote crew, and you answer it there. Each crew "
+            "needs its own Smart notification on. No restart.",
         ),
     )
     show_unread_dot: bool = field(

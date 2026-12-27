@@ -1123,7 +1123,13 @@ _JOBS_RULE_HEAD = (
     "result says so. Start independent commands at once, each as its own job, and go on "
     "with work that does not need their results. A job's result reaches you by itself: "
     "between two tool calls of this turn, or in a new turn once this one has ended. So "
-    "never `sleep`, `wait`, loop `tail` or call `job_list` to see whether a job is done"
+    "never `sleep`, `wait`, loop `tail` or call `job_list` to see whether a job is done. To "
+    "act on a line a job prints while it still runs (a server is ready, an error), start the "
+    "job itself with the flag alone, no `&`, and then a second job, also with the flag, that "
+    "searches the first one's log file (its start result names it) every second, prints a "
+    "line each minute and ends when it finds that line, for at most 30 minutes. Then go on "
+    "or end your turn: the second job's end brings you the line. For the next such line, "
+    "start it again from the line after"
 )
 JOBS_RUNTIME_PROCESS_RULE = (
     f"{_JOBS_RULE_HEAD}. When you start a job, say so in one line. When nothing is left to "

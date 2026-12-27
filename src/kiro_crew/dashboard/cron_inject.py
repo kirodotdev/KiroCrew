@@ -34,6 +34,8 @@ from kiro_crew.dashboard.slot_ownership import app_holds_gateway_key, gateway_ke
 from kiro_crew.dashboard.slot_persistence.message_entries import _attach_variants
 from kiro_crew.dashboard.slot_persistence.metadata_values import (
     _mark_source_links_off_unread,
+    _rebase_rehydrated_refresh_mark,
+    _rehydrate_slot_title,
     _restore_source_links_off,
 )
 from kiro_crew.dashboard.state import (
@@ -1568,6 +1570,75 @@ def seed_minted_cron_tab(state: DashboardState, slot: Any, line: Mapping[str, An
     if line:
         seed_tab_marks(state, slot, line)
         seed_project_line(state, slot, dict(line))
+
+
+def seed_reopened_cron_chat(state: DashboardState, slot: Any, line: Mapping[str, Any]) -> None:
+    """Give a script cron's new tab of its closed chat what that chat's saved *line* holds.
+
+    Both routes a script cron reaches a closed chat through call this once the creator
+    fence has loaded and authorized *line*: the create route (``ctx.open_session``) and
+    the send route (``ctx.send_to_session``). The saved title comes back as a titled
+    name, so the automatic titler leaves it and a rename the person made stays; the
+    tab's marks and project directory come back through :func:`seed_minted_cron_tab`.
+    """
+    title = line.get("title")
+    if isinstance(title, str) and title:
+        _rehydrate_slot_title(slot, title, titled=True, metadata=line)
+        _rebase_rehydrated_refresh_mark(slot)
+    seed_minted_cron_tab(state, slot, line)
+
+
+async def stamp_cron_chat(
+    state: DashboardState, slot: Any, created_by: str, line: dict[str, Any] | None
+) -> None:
+    """Stamp a tab a script cron's send just minted as that cron's, then reopen its chat.
+
+    Awaited after the mint, before the turn; up to its one await it runs in the mint's
+    synchronous window. *line* is the saved line the creator fence authorized, empty
+    for a new chat: the tab takes its model and effort (unless a live tab on the
+    conversation holds a chosen model), title and filing. An effort outside the
+    built-in set restores as the default; its marker is then read in a worker thread,
+    shielded from a cancelled send, and set only if the tab is still the live one for its
+    key on the same binding, with neither pick generation moved and no queued effort
+    pick, so a close or any pick stands.
+
+    shortcut: a second send during the read, or anything else that changes the tab
+    during it, leaves the tab as that left it or on the default effort, as without
+    this restore; closing the first needs a slot field the pre-turn window load awaits.
+    """
+    from kiro_crew.dashboard import chat_persistence as cp
+    from kiro_crew.dashboard.slot_persistence.metadata_values import _restore_model_fields
+    from kiro_crew.dashboard.transcript_binding import live_model_outranks_disk
+
+    slot._created_by = created_by
+    if not line:
+        return
+    restored = not live_model_outranks_disk(state, slot)
+    if restored:
+        _restore_model_fields(slot, line, cfg=None)
+    seed_reopened_cron_chat(state, slot, line)
+    effort = line.get("reasoning_effort")
+    if not restored or not effort or slot.reasoning_effort:
+        return
+    binding, gens = slot._binding, (slot._model_pick_gen, slot._effort_pick_gen)
+
+    async def _set_if_marked() -> None:
+        if not await asyncio.to_thread(cp._has_validated_effort_marker, effort):
+            return
+        # The fence a queued pick's effort half yields to (apply_pending_model_pick,
+        # _rollback_pick): the same binding, and neither pick generation moved.
+        unmoved = slot._binding is binding and (slot._model_pick_gen, slot._effort_pick_gen) == gens
+        queued = getattr(slot._pending_model_pick, "reasoning_effort", None) is not None
+        if state._slots.get(slot.key) is slot and unmoved and not queued:
+            slot.reasoning_effort = cp._validate_reasoning_effort(effort, persisted_marker=True)
+
+    _PENDING_EFFORT_RESTORES.add(task := asyncio.ensure_future(_set_if_marked()))
+    task.add_done_callback(_PENDING_EFFORT_RESTORES.discard)
+    await asyncio.shield(task)
+
+
+#: Holds each shielded restore, so one a cancelled send left running is not collected.
+_PENDING_EFFORT_RESTORES: set[asyncio.Future[None]] = set()
 
 
 async def ensure_cron_slot(state: DashboardState, job: "CronJob") -> None:

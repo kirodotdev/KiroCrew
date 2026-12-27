@@ -663,6 +663,7 @@ class _FakeSkyLight:
     """
 
     capability = macos_skylight.SkyLightCapability()
+    get_front_process = None
 
     def __init__(self, fakes: _Fakes) -> None:
         self._calls = fakes.cg.calls

@@ -168,6 +168,51 @@ class TestRunChatTransientRetryStreamFailure:
 
         return _stream, prompts
 
+    @pytest.mark.parametrize(
+        ("misses", "reads_again", "stopped", "starts"),
+        [(1, True, False, 2), (9, True, False, 2), (1, False, False, 1), (1, True, True, 1)],
+        ids=["recovers", "misses-again", "shared-process", "stopped"],
+    )
+    @pytest.mark.asyncio
+    async def test_a_start_that_could_not_read_the_organizations_settings_runs_once_more(
+        self, tmp_path, monkeypatch, misses, reads_again, stopped, starts
+    ):
+        """One more start inside the same turn: no second user row, no retrying row, no
+        prompt sent twice, and the model's own retries are untouched."""
+        from kiro_crew.acp.session_handle_mcp import KasGovernanceOffError
+        from kiro_crew.dashboard import chat_runner
+        from kiro_crew.dashboard.chat import _run_chat
+
+        stream, prompts = self._answers_after({})
+        client = self._client(stream)
+        state = self._make_state(tmp_path, monkeypatch)
+        self._wire_sessions(state, client)
+        slot = state.get_or_create_slot("s1")
+        slot._titled = True
+        missed = {n: KasGovernanceOffError("settings unread") for n in range(1, misses + 1)}
+        for exc in missed.values():
+            exc.new_start_reads_again = reads_again
+        claims = self._sessions_failing_at(state, client, missed)
+        if stopped:
+            monkeypatch.setattr(chat_runner, "_stop_pressed", lambda _turn: bool(claims))
+        counts: list[int] = []
+        monkeypatch.setattr(
+            chat_runner,
+            "_pre_token_transient_step",
+            AsyncMock(side_effect=lambda *_a: counts.append(1)),
+        )
+
+        await _run_chat(state, slot, "hello")
+        await self._drain_bg(state)
+
+        recovers = starts > misses
+        assert len(claims) == starts
+        assert len(prompts) == (1 if recovers else 0)
+        told = [row["content"] for row in slot.messages if row["role"] == "error"]
+        assert len(told) == (0 if recovers else 1)
+        assert recovers or "settings unread" in told[0]
+        assert (slot._transient_5xx_retries, counts) == (0, [])
+
     @pytest.mark.asyncio
     async def test_a_message_whose_first_attempt_died_before_its_prompt_hooks_is_not_a_replay(
         self, tmp_path, monkeypatch

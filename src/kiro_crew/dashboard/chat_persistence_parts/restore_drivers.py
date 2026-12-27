@@ -308,7 +308,8 @@ def _open_slot_restore_plan(
     visible beside it, then the rest newest first. Newest is the transcript's
     mtime, which advances on every message, so the tabs the restore budget keeps
     are the ones most recently used. The second value is the set of slot keys an
-    armed auto-nudge loop drives or a restart record names (always restored),
+    armed auto-nudge loop drives, a restart record names or an interrupted job's
+    turn waits for (always restored),
     or ``None`` when the loop
     store cannot be read; the restore then applies no budget rather than leave a
     loop's tab unbuilt, which ends the loop.
@@ -337,10 +338,12 @@ def _open_slot_restore_plan(
     looped = _loop_slot_keys()
     if looped is not None:
         # A chat a restart record names is built like a looped one: the resume
-        # acts only on built tabs, so one left in History would never resume.
+        # acts only on built tabs, so one left in History would never resume. So is
+        # one the last stop left an interrupted job's turn to.
+        from kiro_crew.dashboard.interrupted_job_turns import pending_wake_names
         from kiro_crew.dashboard.restart_resume import recorded_slot_names
 
-        looped = looped | recorded_slot_names()
+        looped = looped | recorded_slot_names() | pending_wake_names()
     return sorted(keys, key=_order), looped
 
 

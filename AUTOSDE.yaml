@@ -708,6 +708,26 @@ custom-rules:
           "is it up" probe) (testing-conventions § What the host lends the
           suite, a port that is bound but not listening is refused only on
           Linux).
+      30. (D11) A test that replaces an owner gate on its SOURCE module and
+          lets a request through it, when that gate is not listed in
+          `OWNER_GATE_NAMES` in `test/conftest_floor_facades.py`. A module
+          whose body first runs under the patch (a lazy handler import) copies
+          the stand-in and keeps it after the undo, so a later test on the
+          worker gets its `owner_only` 403 (`test_the_page_answer_names_the_field`,
+          `403 == 409` on the macOS shard alone, four PRs: #59087, #60014,
+          #60015, #60043; fixed in #60121). Also FLAG a change to that floor
+          that drops a gate a test still patches, replaces its source scan
+          with a hand list, or stops importing a module that binds a gate by
+          name. A patch on the module that reads the gate is fine
+          (testing-conventions § A patch on a gate's source reaches modules
+          imported under it).
+      31. (D11) A real-sandbox test whose control write (the one that must
+          succeed) is a path that `src/kiro_crew/sandbox_leaves.py` masks or
+          seals, such as `<crew>/scratch`. Seatbelt denies a sealed leaf by
+          path even while it does not exist; the Linux backend does not. So the
+          test is green on Linux and red on every macOS shard (#60459). Use a
+          name no list carries (testing-conventions § A real-sandbox control
+          path is one no backend seals).
 
       Allowed (do NOT flag):
       - a sleep inside a stub that simulates slow work while the test waits
@@ -1536,9 +1556,9 @@ custom-rules:
         (website/src/apps/builtinRegistry.ts, overlayRegistry.ts,
         builtinIcons.tsx) or a new per-app asset directory under
         website/public/app-assets/.
-      - FLAG a new per-app row in a core built-in table: BUILTIN_NAMES in
-        src/kiro_crew/apps/builtins/__init__.py, or the name sets in
-        src/kiro_crew/apps/manager_builtins.py.
+      - FLAG a new per-app row in a core built-in table: the name sets in
+        src/kiro_crew/apps/manager_builtins.py, or a new list of app
+        packages in src/kiro_crew/apps/builtins/__init__.py.
       - FLAG a new line of core code (backend, frontend, Electron shell,
         scripts, CI workflows) that imports a specific app
         (kiro_crew.apps.builtins.<app>, website/src/apps/<app>/) or hard-codes
@@ -2515,12 +2535,17 @@ custom-rules:
         classes in `is_dangerous`.
       - FLAG a change that raises `ROUND_LIMIT`, or that lets an ordinary item
         block after it while the author is changing the item's file.
+      - FLAG a change that lets the adjudicator downgrade a finding anchored to
+        a `blocking: true` rule before review `WEIGH_RULES_FROM`, or that lets
+        a prompt decide when that is.
       - FLAG a change that moves this decision from the script into a prompt.
         A prompt asks; only the script keeps the list from growing.
       - FLAG a change that closes an open item because a comment says `fixed`,
         without the reviewer opening the code.
       - FLAG a change that caps how many items a GPT or Opus review reports. A
         later round does not look for an item that was held back.
+      - FLAG a change that makes GPT or Opus read the whole diff again because
+        the title or the description was edited.
       - FLAG a change that runs a Design or First Principles model again after
         a pass while the goal is the same and the change since the judged head
         is within `stay_limit`, or that measures that change from the last push.

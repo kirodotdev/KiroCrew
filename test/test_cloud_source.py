@@ -1250,6 +1250,47 @@ class TestUploadDelete:
         assert res["error"] == ""
         assert res["uri"] == f"s3://{_BUCKET}/kc-1/kirocrew-src.tar.gz"
 
+    def test_delete_source_of_every_version_leaves_no_copy(self, monkeypatch):
+        import json
+
+        monkeypatch.setattr(source, "bucket_name", lambda *a: _BUCKET)
+        key = "lightsail/a/kc-1/kirocrew-src.tar.gz"
+        listing = {
+            "Versions": [
+                {"Key": key, "VersionId": "v1"},
+                {"Key": key + ".other", "VersionId": "v9"},
+            ],
+            "DeleteMarkers": [{"Key": key, "VersionId": "m1"}],
+        }
+        calls: list = []
+
+        def run(args, *a, **k):
+            calls.append(list(args))
+            if args[:2] == ["s3api", "list-object-versions"]:
+                return 0, json.dumps(listing), ""
+            marker = {"DeleteMarker": True, "VersionId": "m1"}
+            return 0, json.dumps(marker) if "--version-id" not in args else "", ""
+
+        monkeypatch.setattr(aws, "run_aws", run)
+        monkeypatch.setattr(aws, "checked", lambda args, *a, **k: run(args)[1])
+        res = source.delete_source("kc-1", "dev", "us-east-1", key=key, all_versions=True)
+        assert res["removed"] is True
+        versions = [c[c.index("--version-id") + 1] for c in calls if "--version-id" in c]
+        assert versions == ["v1", "m1"], "only this key's versions, delete markers too"
+        listed = next(c for c in calls if c[:2] == ["s3api", "list-object-versions"])
+        assert listed[listed.index("--expected-bucket-owner") + 1] == _ACCT
+
+    def test_delete_source_of_an_unversioned_bucket_lists_nothing(self, monkeypatch):
+        """The listing needs a grant an earlier policy lacks, and nothing else is stored."""
+        monkeypatch.setattr(source, "bucket_name", lambda *a: _BUCKET)
+        calls: list = []
+        monkeypatch.setattr(
+            aws, "run_aws", lambda args, *a, **k: calls.append(list(args)) or (0, "", "")
+        )
+        res = source.delete_source("kc-1", "dev", "us-east-1", all_versions=True)
+        assert res["removed"] is True
+        assert [c[:2] for c in calls] == [["s3api", "delete-object"]]
+
     def test_delete_source_fails_closed_when_owner_underivable(self, monkeypatch):
         # bucket_name fell back to unknown → skip the unpinned delete, report it.
         monkeypatch.setattr(source, "bucket_name", lambda *a: "kirocrew-src-unknown-us-east-1")

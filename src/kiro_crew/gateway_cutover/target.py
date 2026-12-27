@@ -19,7 +19,9 @@ only when it verifies all three itself:
     with no link on the way.
 
 Every check fails closed: a path that cannot be opened, an owner that cannot be read,
-a git that does not answer and a listing that cannot be read are all refusals. The
+a git that does not answer and a listing that cannot be read are all refusals. A path
+that is not valid UTF-8 is refused ``invalid_path`` before any of them: the service
+definition a cutover writes holds the path as UTF-8 text. The
 answer is ``(target, code, error)``: the checkout, or ``None`` with a refusal code
 (``invalid_path``, ``unsafe_path``, ``missing_package``, ``git_failed``,
 ``unknown_path``) and its words.
@@ -56,6 +58,13 @@ def _syntax_refusal(raw: object) -> str | None:
         return "'path' must be a non-empty string"
     if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
         return "the path contains control characters"
+    try:
+        raw.encode("utf-8")
+    except UnicodeEncodeError:
+        # A lone surrogate (no name the system can open) or a name that is not UTF-8
+        # (a byte-named directory, escaped): neither can be written in the service
+        # definition a cutover writes, so it is no target, said before any open or git.
+        return "the path is not valid UTF-8"
     if not os.path.isabs(raw):
         return "the path must be absolute"
     return None

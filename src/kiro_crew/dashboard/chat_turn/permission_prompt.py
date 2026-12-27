@@ -525,6 +525,9 @@ async def _on_permission_prompt(
     # docs/system-specs/modules/app-notifications.md, "Sound events" (permission row).
     from kiro_crew.computer_use.desktop_agent import approval_declined
 
+    # Before every check below, so each reads what is true now. Await nothing from here
+    # until a kept yes is used.
+    await deferred_approvals.drop_lapsed_answer(slot, _defer_key)
     _desktop_declined = approval_declined(session_key)
     # Imported here: this body runs on the chat runner module's globals.
     from kiro_crew.dashboard import background_tasks as _bg_tasks
@@ -533,8 +536,6 @@ async def _on_permission_prompt(
     # A job's wake turn in a Bot's chat asks nobody: its card is born declined, so it
     # is not mirrored, relayed or waited on, and the decline is named below.
     _wake_unasked = _bg_tasks.wake_asks_nobody(turn, slot)
-    # Before the check below: it reads a file, and a message can join the turn meanwhile.
-    await deferred_approvals.drop_lapsed_answer(slot, _defer_key)
     if _defer_key and not deferred_approvals.outlives_wait(slot, turn, event, _defer_key):
         # Another's message joined the turn while the card was prepared: the yes kept for
         # the call stays for a turn of its opener's, and this card keeps the plain window.

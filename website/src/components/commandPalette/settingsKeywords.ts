@@ -420,6 +420,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'notifications.play-sound-on-new-notifications': ['alert', 'audio', 'mute', 'silent', 'notification sound', 'ding', 'turn off notification sound', 'beep'],
   'notifications.play-sounds-only-during-set-hours': ['quiet hours', 'night mode for sounds', 'sound schedule'],
   'notifications.show-a-banner-while-this-window-is-open': ['in-app banner', 'toast', 'popup notification'],
+  'notifications.include-remote-crews': ['notifications from other computers', 'remote crew notifications', 'answer remote crews from the bell', 'all crews in one bell'],
   'notifications.smart-notification': ['notifications that wait on me', 'hide noisy notifications', 'only important notifications', 'quieter notifications'],
   'notifications.sound-category-agent': ['agent message sound', 'proactive message sound'],
   'notifications.sound-category-all': ['default notification sound', 'fallback sound'],
@@ -447,6 +448,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
 
   // Security
   'security.ask-me-before-running-tools-set-to-auto-approve-in-a-tool-server-s-settings': ['mcp', 'autoApprove', 'auto approve', 'honour_auto_approve', 'pre-approved tools', 'tools a server marks as safe', 'tools an MCP server pre-approves'],
+  'security.bots-missing': ['lost bots', 'bots disappeared', 'restore settings', 'undo settings change', 'put back bots'],
   'security.config-pending': ['config.json edited', 'settings changed outside', 'pending config changes', 'apply config edits'],
   'security.denied-commands': ['deny', 'denylist', 'blocklist', 'blocked commands', 'command rules', 'command blocked'],
   'security.governance-policy': ['policy', 'admin policy', 'security policy', 'governance'],

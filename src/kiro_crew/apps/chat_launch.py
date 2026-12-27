@@ -20,6 +20,12 @@ agent from ``agents``, a folder only when it is named ``folder``, a memory mode 
 chat is the person's, exactly as one the dashboard creates: it records no owning app
 and runs under the person's own approval rules.
 
+An app that keeps one lasting chat adds ``"ownKey": true``, which also admits the key
+equal to its own name. It is valid only beside the ``keyPrefix`` that is that name and
+``-``, so the key is inside what the prefix rule below already keeps for the app. It is a
+part of the declaration, never implied by the prefix, so an update that adds it waits
+for the owner.
+
 A malformed declaration declares nothing (:func:`parse_chat_launch` answers ``None``),
 the direction a grant must fail in. A ``keyPrefix`` that starts like a key the core
 mints for itself (a person's ``chat-`` tab, a cron or workflow result, a Bot's thread,
@@ -74,22 +80,30 @@ class ChatLaunch:
     agents: tuple[str, ...]
     folder: str = ""
     memory_modes: tuple[str, ...] = ("persistent",)
+    own_key: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {"keyPrefix": self.key_prefix, "agents": list(self.agents)}
         if self.folder:
             d["folder"] = self.folder
         d["memoryModes"] = list(self.memory_modes)
+        if self.own_key:
+            d["ownKey"] = True
         return d
 
     def covers_key(self, key: str) -> bool:
-        """Whether *key* is this declaration's prefix followed by a key id."""
+        """Whether *key* is this declaration's prefix followed by a key id, or its own key."""
+        if self.own_key and key == self.key_prefix[:-1]:
+            return True
         if len(key) > KEY_MAX or not key.startswith(self.key_prefix):
             return False
         return _KEY_ID_RE.fullmatch(key[len(self.key_prefix) :]) is not None
 
     def overlaps(self, other: ChatLaunch) -> bool:
-        """Whether some key falls under both prefixes: one is the start of the other."""
+        """Whether some key falls under both prefixes: one is the start of the other.
+
+        An own key adds no case: a prefix that starts it also starts its ``<key>-`` prefix.
+        """
         return self.key_prefix.startswith(other.key_prefix) or other.key_prefix.startswith(
             self.key_prefix
         )
@@ -102,6 +116,7 @@ class ChatLaunch:
             and self.folder == other.folder
             and set(self.agents) <= set(other.agents)
             and set(self.memory_modes) <= set(other.memory_modes)
+            and (other.own_key or not self.own_key)
         )
 
 
@@ -142,15 +157,17 @@ def _memory_modes(value: Any) -> tuple[str, ...] | None:
     return tuple(m for m in MEMORY_MODES if m in value)
 
 
-def parse_chat_launch(value: Any) -> ChatLaunch | None:
-    """The declaration in a raw ``permissions.chatLaunch`` value, or ``None``.
+def parse_chat_launch(value: Any, app_name: str = "") -> ChatLaunch | None:
+    """The declaration in *app_name*'s raw ``permissions.chatLaunch`` value, or ``None``.
 
     Any malformed or unknown part declares nothing at all rather than a narrower
-    launch, so a typo never leaves a half-declared grant behind.
+    launch, so a typo never leaves a half-declared grant behind. ``ownKey`` is
+    malformed unless it is ``true`` beside the prefix ``<app_name>-``, so without the
+    name such a declaration reads as nothing.
     """
     if not isinstance(value, dict):
         return None
-    if set(value) - {"keyPrefix", "agents", "folder", "memoryModes"}:
+    if set(value) - {"keyPrefix", "agents", "folder", "memoryModes", "ownKey"}:
         return None
     prefix = _prefix(value.get("keyPrefix"))
     agents = _agents(value.get("agents"))
@@ -158,7 +175,12 @@ def parse_chat_launch(value: Any) -> ChatLaunch | None:
     modes = _memory_modes(value.get("memoryModes"))
     if prefix is None or agents is None or folder is None or modes is None:
         return None
-    return ChatLaunch(key_prefix=prefix, agents=agents, folder=folder, memory_modes=modes)
+    own_key = "ownKey" in value
+    if own_key and (value["ownKey"] is not True or prefix != f"{app_name}-"):
+        return None
+    return ChatLaunch(
+        key_prefix=prefix, agents=agents, folder=folder, memory_modes=modes, own_key=own_key
+    )
 
 
 def declared_chat_launch(app_name: str) -> ChatLaunch | None:
@@ -166,14 +188,18 @@ def declared_chat_launch(app_name: str) -> ChatLaunch | None:
 
     Read from the installed record's ``app.json`` on every call (a built-in's is
     rewritten from the wheel at every start), so a manifest that drops the key, or a
-    disabled app, refuses the next launch. Blocking: call it off the event loop.
+    disabled app, refuses the next launch. An ``ownKey`` is held to the name the app is
+    installed under, too. Blocking: call it off the event loop.
     """
     from kiro_crew.apps.manager import get_app_manifest, is_app_enabled
 
     if not is_app_enabled(app_name):
         return None
     manifest = get_app_manifest(app_name)
-    return manifest.permissions.chatLaunch if manifest is not None else None
+    launch = manifest.permissions.chatLaunch if manifest is not None else None
+    if launch is not None and launch.own_key and launch.key_prefix != f"{app_name}-":
+        return None
+    return launch
 
 
 def overlapping_declarers(app_name: str, launch: ChatLaunch) -> tuple[str, ...]:

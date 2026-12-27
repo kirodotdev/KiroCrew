@@ -806,6 +806,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         TRANSIENT_RETRY_KIND,
         USAGE_LIMIT_KIND,
         WEBHOOK_MESSAGE_KIND,
+        WEBHOOK_UNREAD_KEY,
         WIRE_AUTOMATION_META_KEY,
         WORKFLOW_FOLLOWUP_KIND,
         RecoveryPayload,

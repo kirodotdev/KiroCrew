@@ -97,7 +97,9 @@ def _audit_governance_deny(session_key: str, tool_name: str, scope: str, decisio
         logger.debug("governance deny audit emit failed", exc_info=True)
 
 
-def _vet_cron_capability_governance(session_key: str | None = None) -> str | None:
+def _vet_cron_capability_governance(
+    session_key: str | None = None, tool_name: str = "cron_add"
+) -> str | None:
     """Apply the ``capabilities.cron`` gate before authoring ANY cron job.
 
     Distinct from :func:`_vet_command_governance` (which gates the command
@@ -134,7 +136,7 @@ def _vet_cron_capability_governance(session_key: str | None = None) -> str | Non
         # resolution error itself and never re-raises to the outer except below.
         decision = governance_permits("capabilities.cron", "", session_key=sk, log_warning=False)
         if not getattr(decision, "permitted", True):
-            _audit_governance_deny(sk, "cron_add", "capabilities.cron", decision)
+            _audit_governance_deny(sk, tool_name, "capabilities.cron", decision)
             return "Error: cron scheduling blocked by governance policy: " + redact(
                 getattr(decision, "reason", "cron capability disabled")
             )
@@ -147,7 +149,7 @@ def _vet_cron_capability_governance(session_key: str | None = None) -> str | Non
             from kiro_crew.platform.governance_profiles import audit_governance_degraded
 
             audit_governance_degraded(
-                "cron_add", session_key=sk, scope="capabilities.cron", log_warning=False
+                tool_name, session_key=sk, scope="capabilities.cron", log_warning=False
             )
         except Exception:
             pass
