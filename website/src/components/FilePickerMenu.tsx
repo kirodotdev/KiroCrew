@@ -9,7 +9,7 @@ import ErrorNotice from './ErrorNotice'
 import { RETRYABLE_SEARCH_CAUSES, SEARCH_FAILURE_KEYS, searchErrorCause, type SearchErrorCause } from '../lib/searchErrorCause'
 import { useListKeyboardNav } from '../hooks/useListKeyboardNav'
 import { useAnchorTracking } from '../hooks/useAnchorTracking'
-import { matchSpecQuery, SPEC_DIR, splitPathToken } from './composerTokens'
+import { matchSpecQuery, rowsHaveQuery, SPEC_DIR, splitPathToken } from './composerTokens'
 import { menuGeometry, bottomUpOrder } from '../lib/pickerMenu'
 import { buildFileLabels } from '../utils/fileTokens'
 import { backslashIsSeparator, stripTrailingSeparators } from '../utils/pathBasename'
@@ -264,11 +264,20 @@ export default function FilePickerMenu({ query, anchorRef, open, onSelect, onClo
   // `data`, and dropping it swaps a list the user was about to click for a retype.
   // A retry of a key that never succeeded falls back to another query's placeholder rows.
   const staleRetry = retrying && isPlaceholderData
+  // A spaced `@` query stays open only while a listed file has it (see
+  // `matchFileToken`), so only those rows are listed, highlighted and picked:
+  // the search trims the space and may rank `my.md` or a `my docs/` folder
+  // first. Filtered on the LIVE query, so placeholder rows of a pending search
+  // are held to it too.
+  const spacedQuery = !pathMode && query.includes(' ') ? query : ''
   const { ordered: results, initialIndex } = useMemo(() => {
-    const raw = (open && ready && !staleRetry ? data?.results : []) || []
+    const all = (open && ready && !staleRetry ? data?.results : []) || []
+    const raw = spacedQuery
+      ? all.filter(f => resultKind(f) === 'file' && rowsHaveQuery([selectionFor(f, data?.root || '').relativePath], spacedQuery))
+      : all
     const above = anchorRef.current ? menuGeometry(anchorRef.current, raw.length, 48).above : false
     return bottomUpOrder(raw, above)
-  }, [data, open, ready, staleRetry, anchorRef])
+  }, [data, open, ready, staleRetry, anchorRef, spacedQuery])
 
   // Same-named rows show their shortest distinguishing tail (see
   // `disambiguatedPaths`); keyed on the ordered results so it recomputes

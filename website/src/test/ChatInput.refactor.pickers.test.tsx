@@ -77,7 +77,11 @@ beforeEach(() => {
   })
 })
 
-function Host({ engine, caretRef }: { engine: Engine; caretRef?: RefObject<{ start: number; end: number } | null> }) {
+function Host({ engine, caretRef, onFileSelect }: {
+  engine: Engine
+  caretRef?: RefObject<{ start: number; end: number } | null>
+  onFileSelect?: (path: string) => void
+}) {
   const [val, setVal] = useState('')
   const input = (
     <ChatInput
@@ -85,7 +89,7 @@ function Host({ engine, caretRef }: { engine: Engine; caretRef?: RefObject<{ sta
       onChange={setVal}
       onSend={vi.fn()}
       project={ROOT}
-      onFileSelect={vi.fn()}
+      onFileSelect={onFileSelect ?? vi.fn()}
       lexicalComposer={engine === 'lexical'}
     />
   )
@@ -173,6 +177,47 @@ describe.each<Engine>(['textarea', 'lexical'])('ChatInput trigger detection (%s 
     await within(await screen.findByRole('listbox')).findByText('my file.md')
     await typeInto(engine, 'see @my d') // only the folder has it
     await waitFor(() => expect(screen.queryByRole('listbox')).not.toBeInTheDocument())
+  })
+
+  it('lists and picks only the file rows that have a spaced query, also while its search is pending', async () => {
+    const row = (rel: string, kind: 'file' | 'dir') => ({ path: `${ROOT}/${rel}`, name: rel.split('/').pop()!, kind, size: 1, mtime: 1750000000 })
+    let settle: (v: unknown) => void = () => {}
+    mockApi.fileSearch
+      .mockResolvedValueOnce({ results: [row('my.md', 'file'), row('my docs', 'dir'), row('docs/my file.md', 'file')], root: ROOT })
+      .mockReturnValue(new Promise(r => { settle = r })) // the `my ` search never lands in this test
+    const onFileSelect = vi.fn()
+    renderWithProviders(<Host engine={engine} onFileSelect={onFileSelect} />)
+    await typeInto(engine, 'see @my')
+    await within(await screen.findByRole('listbox')).findByText('my.md')
+    await typeInto(engine, 'see @my ')
+    await waitFor(() => expect(within(screen.getByRole('listbox')).getAllByRole('option')).toHaveLength(1))
+    expect(within(screen.getByRole('listbox')).getByText('my file.md')).toBeInTheDocument()
+    fireEvent.keyDown(document, { key: 'Enter' })
+    const el = await editor(engine) as HTMLInputElement
+    await waitFor(() => expect(el.value).toBe('see @docs/my file.md '))
+    expect(onFileSelect).toHaveBeenCalledWith(`${ROOT}/docs/my file.md`, 'file', '@docs/my file.md')
+    settle({ results: [], root: ROOT })
+  })
+
+  it('stages nothing when the caret has left the end of a spaced query', async () => {
+    mockApi.fileSearch.mockResolvedValue({
+      results: [{ path: `${ROOT}/docs/my file.md`, name: 'my file.md', kind: 'file' as const, size: 1, mtime: 1750000000 }],
+      root: ROOT,
+    })
+    const onFileSelect = vi.fn()
+    renderWithProviders(<Host engine={engine} onFileSelect={onFileSelect} />)
+    await typeInto(engine, 'see @my')
+    await within(await screen.findByRole('listbox')).findByText('my file.md')
+    await typeInto(engine, 'see @my fi')
+    await within(screen.getByRole('listbox')).findByRole('option')
+    const el = await editor(engine) as HTMLInputElement
+    // Left once: the selection moves, the text (and so the query) does not.
+    if (engine === 'textarea') el.setSelectionRange(9, 9)
+    else lexicalCaret.at = 9
+    fireEvent.keyDown(document, { key: 'Enter' })
+    await waitFor(() => expect(screen.queryByRole('listbox')).not.toBeInTheDocument())
+    expect(el.value).toBe('see @my fi')
+    expect(onFileSelect).not.toHaveBeenCalled()
   })
 
   it('publishes the caret the dictation splice reads', async () => {

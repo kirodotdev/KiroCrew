@@ -54,9 +54,9 @@ export function ComposerPickerMenus({ pickers, value, onChange, composerAnchorRe
             // relativePath already carries a trailing slash for directories
             // (see selectionFor in FilePickerMenu), so the inserted token reads
             // as e.g. "@src/pages/ " and is unambiguously a folder.
-            applyPickedToken(fileTokenRe(fileQuery), `@${relativePath} `)
+            const inserted = applyPickedToken(fileTokenRe(fileQuery), `@${relativePath} `)
             setFilePickerOpen(false); setFileQuery('')
-            onFileSelect(path, kind, `@${relativePath}`)
+            if (inserted) onFileSelect(path, kind, `@${relativePath}`)
           }}
           onClose={() => { setFilePickerOpen(false); setFileQuery('') }}
         />

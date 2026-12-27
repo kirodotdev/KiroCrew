@@ -144,11 +144,16 @@ export function useComposerPickers({ source, project, onFileSelect, typedCommand
   // Shared caret-relative token insertion for the @/$ pickers: replace the
   // sigil-token ending at the caret with `token`, commit, and restore the caret
   // just after it. One copy keeps the two onSelect handlers duplication-free.
-  const applyPickedToken = useCallback((tokenRe: RegExp, token: string) => {
+  // False, and the draft untouched, when the caret no longer ends the token
+  // (a Left press after `@my fi`): the caller must not stage what it did not insert.
+  const applyPickedToken = useCallback((tokenRe: RegExp, token: string): boolean => {
     const selection = composerControl()?.getSelection()
-    const next = replaceTokenAtCaret(value, selection?.start ?? value.length, tokenRe, token)
+    const caret = selection?.start ?? value.length
+    if (!tokenRe.test(value.slice(0, caret))) return false
+    const next = replaceTokenAtCaret(value, caret, tokenRe, token)
     onChange(next.value)
     placeCaret(next.caret, next.caret, { focus: true })
+    return true
   }, [value, onChange, composerControl, placeCaret])
 
   return {

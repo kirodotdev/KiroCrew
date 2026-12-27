@@ -9,6 +9,8 @@
 // thing in the message. A bare sigil at a word boundary returns "" (open the full
 // list).
 
+import { escapeRegex } from '../utils/highlightText'
+
 /**
  * @-mention (file picker) query at the caret, or null.
  *
@@ -36,7 +38,7 @@ export function rowsHaveQuery(rows: readonly string[], query: string): boolean {
  *  the exact query when it holds a space, so the whole name is replaced. */
 export function fileTokenRe(query: string): RegExp {
   if (!query.includes(' ')) return /(^|[\s])@\S*$/
-  return new RegExp(`(^|[\\s])@${query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`)
+  return new RegExp(`(^|[\\s])@${escapeRegex(query)}$`)
 }
 
 /** The project-relative folder Kiro keeps specs in, one subfolder per spec. */
