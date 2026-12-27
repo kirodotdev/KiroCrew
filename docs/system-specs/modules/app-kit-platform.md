@@ -2246,7 +2246,8 @@ produce two identical routes, so a hit means the convention changed under us.
 
 Writer: `dashboard/server_runtime/static_assets.py::discover_app_window_entries`
 (`APP_WINDOW_URL_PREFIX = "app-windows"`);
-exclusion: `dashboard/token_auth_paths.py::register_app_window_paths`.
+exclusion: the `/app-windows/` prefix in `dashboard/token_auth_paths.py::SPA_FALLBACK_EXCLUDED_PREFIXES`,
+so a page that a build does not have is a 404 and never the dashboard.
 
 The dashboard service worker also declines every `/app-windows/` request. These are standalone top-level documents, not SPA routes, so a failed app-window navigation must never fall back to the cached dashboard shell. In Electron that fallback can put the full dashboard inside a frameless, non-focusable, full-display overlay with no close controls.
 
