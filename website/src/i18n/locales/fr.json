@@ -11666,6 +11666,8 @@
         "stopped_shutdown": "Arrêtée à l’arrêt de Kiro",
         "stopped_memory": "Arrêtée, car elle utilisait trop de mémoire",
         "stopped_trust_expired": "Arrêtée, car l’autorisation de confiance qui la permettait a expiré",
+        "stopped_time_limit": "Arrêtée, car elle a atteint la limite de 2 heures",
+        "stopped_run_deadline": "Arrêtée, car l’exécution s’est terminée ou a atteint une limite",
         "waiting_for_approval": "Attend ton approbation",
         "wake_job_end": "Tâche en arrière-plan terminée, Kiro a continué",
         "wake_check_in": "Kiro a vérifié une tâche en arrière-plan",

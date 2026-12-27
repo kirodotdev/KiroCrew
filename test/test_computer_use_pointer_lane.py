@@ -379,6 +379,8 @@ class TestMacOSGlobalGestures:
         monkeypatch.setattr(macos_ffi, "post_mouse_click", poster("post app click"))
         monkeypatch.setattr(macos_skylight, "sky_click", poster("sky click"))
         monkeypatch.setattr(apps_macos, "window_bounds", bounds)
+        elsewhere = apps_macos.other_space_macos
+        monkeypatch.setattr(elsewhere, "target_may_be_driven", lambda *_: True)
         monkeypatch.setattr(
             apps_macos, "window_above_target", lambda *_: apps_macos.PointVerdict(True)
         )

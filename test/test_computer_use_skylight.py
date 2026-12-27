@@ -277,7 +277,7 @@ class TestTheBorrowedKeyWindow:
         monkeypatch.setattr(macos_ffi, "executable_path", lambda pid: "/an/app")
         monkeypatch.setattr(sky, "_built_recipe", lambda *a, **k: nullcontext([]))
         monkeypatch.setattr(sky, "_post_recipe", lambda *a, **k: spi.sent.append("click"))
-        monkeypatch.setattr(sky.apps_macos, "window_bounds", lambda *_: (5.0, 5.0, 100.0, 100.0))
+        monkeypatch.setattr(sky.apps_macos, "window_changed", lambda *_: "")
         real = spi.post_event_record
 
         def activates(psn, record) -> int:
@@ -558,6 +558,9 @@ PRIVATE_SYMBOL_FILES: dict[str, str] = {
     "SLEventPostToPid": _SKYLIGHT_FILE,
     "SLEventSetIntegerValueField": _SKYLIGHT_FILE,
     "SLPSPostEventRecordTo": _SKYLIGHT_FILE,
+    "SLSCopySpacesForWindows": _SKYLIGHT_FILE,
+    "SLSGetActiveSpace": _SKYLIGHT_FILE,
+    "SLSMainConnectionID": _SKYLIGHT_FILE,
     "_AXUIElementGetWindow": _BIND_FILE,
     "responsibility_get_pid_responsible_for_pid": _BIND_FILE,
 }
@@ -1191,5 +1194,6 @@ class TestSkyClickIsLeftButtonOnly:
 
         from kiro_crew.computer_use import macos_driver
 
-        source = inspect.getsource(macos_driver._sky_click)
-        assert "button=req.button" in source
+        source = inspect.getsource(macos_driver.MacOSBackend.click)
+        assert "count=req.count, button=req.button" in source
+        assert "button=button" in inspect.getsource(sky.click_at)

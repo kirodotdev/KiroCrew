@@ -360,7 +360,10 @@ file to re-expose inside a directory the mask hides: a re-exposure is an edit to
 mask, and the mask is host-owned, so that table stays in `agent_sdk/tool_gate.py`
 (`ADAPTER_EXPOSED_CREDENTIAL_LEAVES`), beside `ADAPTER_EXPOSED_HOST_TRUST_LEAVES`:
 the `~/.ssh/known_hosts` every enforced harness gets back read-only, so ssh can
-verify the host. When a harness with the `.aws/config`
+verify the host. When Codex answers `initialize` or `session/new` with its declared
+`signed_out_signature` (`Authentication required`), the start raises
+`AcpAuthRequired` with its `signed_out_message`, whatever its stderr says; a
+network proxy's 407 is left as it came. When a harness with the `.aws/config`
 re-exposure fails `initialize` or `session/new` and its stderr says the AWS SDK
 could not load a credential under that mask, or a turn fails with that error in
 its own text, `providers/acp_runtime_start.py` appends

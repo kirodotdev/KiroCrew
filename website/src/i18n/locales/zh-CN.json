@@ -11152,6 +11152,8 @@
         "stopped_shutdown": "Kiro 关闭时停止",
         "stopped_memory": "因占用内存过多而停止",
         "stopped_trust_expired": "因允许它的信任授权已过期而停止",
+        "stopped_time_limit": "因达到 2 小时上限而停止",
+        "stopped_run_deadline": "因本次运行已结束或达到上限而停止",
         "waiting_for_approval": "等待你批准",
         "wake_job_end": "后台任务已结束，Kiro 继续处理",
         "wake_check_in": "Kiro 查看了一个后台任务",

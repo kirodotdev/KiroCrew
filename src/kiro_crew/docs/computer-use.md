@@ -255,9 +255,19 @@ front of that one, such as the app you are using, covers it, and it disappears
 when that window closes or leaves the screen. The same setting draws it on Windows.
 
 The agent reads and acts in one window at a time. When that window has just
-closed, is minimized or is on another Space, the call is refused and the agent
-lists the apps again, instead of reading or clicking in another window of the
-same app.
+closed or is minimized, the call is refused and the agent lists the apps again,
+instead of reading or clicking in another window of the same app.
+
+On a Mac the app can be on another desktop, or in full screen on its own. The agent
+reads it, presses, types and clicks there, while your screen, your pointer and the app
+in front of you stay as they are. Two things need the desktop you are looking at: a
+click with the real pointer, and a drawing over the app. Both are refused with that
+reason. A web page there is not redrawn until you look at it, so the agent gets no screenshot
+of it and its text comes some seconds late; the agent is told so and still types and
+clicks in it. A few apps do not hand out their window while it is on another desktop, and the
+agent then asks you to switch to it. If the app also has a window on the desktop you are
+looking at, the agent uses that one. A window there with Kiro Crew in its title is never
+read or used; the app's other windows are.
 
 A window with only a few controls in an app built on Electron (such as Slack or
 VS Code) can take about two seconds to read the first time, while computer use

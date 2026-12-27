@@ -49,6 +49,7 @@ from kiro_crew.acp.mcp_session_report import (
     servers_exposing_no_tools,
 )
 from kiro_crew.acp.no_model_provider import AcpModelListRefused
+from kiro_crew.acp.proxy_refusal import _is_proxy_refusal
 from kiro_crew.acp.runtime import AcpRuntime, AcpRuntimeError
 from kiro_crew.acp.runtime_session_create import _add_start_phase
 from kiro_crew.acp.session_handle import AcpSessionHandle
@@ -236,6 +237,21 @@ def _name_credential_mask(runtime: object, exc: BaseException, *, read_stderr: b
     named = _with_credential_mask_note(runtime, text, exc, read_stderr=read_stderr)
     if named != text:
         exc.args = (named,)
+
+
+def _raise_if_answered_signed_out(runtime: AcpRuntime, backend: str, exc: AcpRuntimeError) -> None:
+    """Raise the sign-in message when *exc* is *backend*'s own signed-out answer.
+
+    Called from the adapter-only arms, so the kiro path never reaches it (H13).
+    Reads the error frame alone, never the text of a process death, and leaves out
+    a network proxy's 407, which is worded alike and which no sign-in fixes.
+    """
+    if exc.rpc_error is None:
+        return
+    answer = str(exc.rpc_error)
+    if host_auth.reports_signed_out(backend, answer) and not _is_proxy_refusal(answer):
+        signed_out = _with_credential_mask_note(runtime, host_auth.signed_out_message(backend), exc)
+        raise AcpAuthRequired(signed_out, backend=backend) from exc
 
 
 def _launch_agent(provider: AcpProvider) -> str:
@@ -990,6 +1006,7 @@ async def _start_kiro_runtime_impl(
                     signed_out = _with_credential_mask_note(runtime, signed_out, exc)
                 raise AcpAuthRequired(signed_out, backend=self._client.backend) from exc
             if self._client.backend in ADAPTER_EXPOSED_CREDENTIAL_LEAVES:
+                _raise_if_answered_signed_out(runtime, self._client.backend, exc)
                 _name_credential_mask(runtime, exc)
             raise
 
@@ -1270,6 +1287,7 @@ async def _start_kiro_runtime_impl(
                             signed_out = _with_credential_mask_note(runtime, signed_out, exc)
                         raise AcpAuthRequired(signed_out, backend=self._client.backend) from exc
                     if self._client.backend in ADAPTER_EXPOSED_CREDENTIAL_LEAVES:
+                        _raise_if_answered_signed_out(runtime, self._client.backend, exc)
                         _name_credential_mask(runtime, exc)
                     raise
                 finally:
@@ -1339,6 +1357,7 @@ async def _start_kiro_runtime_impl(
                         signed_out = _with_credential_mask_note(runtime, signed_out, exc)
                     raise AcpAuthRequired(signed_out, backend=self._client.backend) from exc
                 if self._client.backend in ADAPTER_EXPOSED_CREDENTIAL_LEAVES:
+                    _raise_if_answered_signed_out(runtime, self._client.backend, exc)
                     _name_credential_mask(runtime, exc)
                 raise
             finally:

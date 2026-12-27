@@ -6809,6 +6809,8 @@
         "stopped_shutdown": "Stopped when Kiro shut down",
         "stopped_memory": "Stopped because it used too much memory",
         "stopped_trust_expired": "Stopped because the trust grant that allowed it expired",
+        "stopped_time_limit": "Stopped at the 2-hour limit",
+        "stopped_run_deadline": "Stopped because its run ended or reached a limit",
         "waiting_for_approval": "Waiting for your approval",
         "wake_job_end": "Background task finished, Kiro continued",
         "wake_check_in": "Kiro checked on a background task",

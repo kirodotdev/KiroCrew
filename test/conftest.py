@@ -670,6 +670,7 @@ from conftest_resets_scratch import (  # noqa: E402,F401 -- bound for pytest and
     _forget_unpersisted_scratch_refusals,
     _fresh_released_sessions_warning,
     _fresh_update_ownership,
+    _reset_kept_tree_warnings,
     _reset_stripped_quarantine_trees,
 )
 from conftest_resets_search import (  # noqa: E402,F401 -- bound for pytest and importers

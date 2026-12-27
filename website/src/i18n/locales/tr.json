@@ -12181,6 +12181,8 @@
         "stopped_shutdown": "Kiro kapanınca durduruldu",
         "stopped_memory": "Çok fazla bellek kullandığı için durduruldu",
         "stopped_trust_expired": "İzin veren güven onayının süresi dolduğu için durduruldu",
+        "stopped_time_limit": "2 saatlik sınıra ulaştığı için durduruldu",
+        "stopped_run_deadline": "Çalıştırma bittiği veya bir sınıra ulaştığı için durduruldu",
         "waiting_for_approval": "Onayını bekliyor",
         "wake_job_end": "Arka plan görevi bitti, Kiro devam etti",
         "wake_check_in": "Kiro bir arka plan görevine baktı",

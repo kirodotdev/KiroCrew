@@ -58,6 +58,7 @@ from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture i
     _stage_scroll_bar,
     _stage_window,
     fakes_fixture,
+    keys_fixture,
 )
 
 # The fake-framework harness is shared with ``test_computer_use_ffi`` rather than
@@ -757,6 +758,7 @@ class TestMacOSDriverErrorDiscipline:
         assert "probe" in result.text or result.text
 
 
+@pytest.mark.usefixtures("keys")
 class TestMacOSDriverHappyPaths:
     """Drive the driver's real bodies through the fake frameworks.
 
@@ -995,6 +997,7 @@ class TestMacOSDriverHappyPaths:
         assert probe.accessibility
 
 
+@pytest.mark.usefixtures("keys")
 class TestMacOSPointerPaths:
     """The three click paths, and which of them touches the operator's cursor.
 

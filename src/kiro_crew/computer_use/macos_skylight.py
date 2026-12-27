@@ -71,16 +71,17 @@ from ctypes import (
     c_int64,
     c_uint8,
     c_uint32,
+    c_uint64,
     c_void_p,
 )
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterator, Sequence
+from typing import Any, Callable, Iterable, Iterator, Sequence
 
 from kiro_crew import platform_compat
-from kiro_crew.computer_use import apps_macos, macos_ffi, served_call
+from kiro_crew.computer_use import apps_macos, macos_ffi, other_space_macos, served_call
 from kiro_crew.computer_use.types import ERR_SKY_CLICK_BUTTON
 from kiro_crew.computer_use.types import MOUSE_BUTTON_LEFT as _LEFT_BUTTON
-from kiro_crew.computer_use.types import ComputerUseError
+from kiro_crew.computer_use.types import AppRef, ComputerUseError
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +103,12 @@ _SYM_SET_WINDOW_LOCATION = "CGEventSetWindowLocation"
 _SYM_POST_EVENT_RECORD = "SLPSPostEventRecordTo"
 _SYM_GET_PROCESS_FOR_PID = "GetProcessForPID"
 _SYM_GET_FRONT_PROCESS = "GetFrontProcess"
+# Reads only: which Spaces a window is on, and which one the person has on the screen.
+_SYM_CONNECTION = "SLSMainConnectionID"
+_SYM_ACTIVE_SPACE = "SLSGetActiveSpace"
+_SYM_SPACES_FOR_WINDOWS = "SLSCopySpacesForWindows"
+# Every kind of Space: desktops and full-screen ones, current or not.
+_SPACES_ALL = 7
 
 # ── The activation record ──
 # A 0xF8-byte event record that tells the window server to treat one window of one
@@ -218,6 +225,17 @@ _REFUSAL_WINDOW_MOVED = (
     "sent, so the point may now be over a different control. No mouse event was sent; "
     "call computer_get_state again and aim from the new state"
 )
+_REFUSAL_WINDOW_RETITLED = (
+    "the sky_click target window shows something else now, with a title that computer use may "
+    "not drive. No mouse event was sent; ask the user to show another tab or document in it"
+)
+_REFUSALS_WINDOW_CHANGED = {
+    apps_macos.WINDOW_MOVED: _REFUSAL_WINDOW_MOVED,
+    apps_macos.WINDOW_REFUSED: _REFUSAL_WINDOW_RETITLED,
+    apps_macos.WINDOW_UNCONFIRMED: "the title of the sky_click target window could not be read, "
+    "so it is not known whether computer use may drive it now. No mouse event was sent; try "
+    "again once the app is idle",
+}
 _REFUSAL_PSN = (
     "click_method 'sky_click' could not resolve pid {pid} to a process serial "
     "number (OSStatus {status}). Use click_method 'app_post' instead"
@@ -288,6 +306,9 @@ class _SkyLightSPI:
         self.post_event_record: Any = None
         self.get_process_for_pid: Any = None
         self.get_front_process: Any = None
+        self.connection: Any = None
+        self.active_space: Any = None
+        self.spaces_for_windows: Any = None
 
         if not platform_compat.IS_MACOS:
             self.capability = SkyLightCapability(
@@ -316,6 +337,12 @@ class _SkyLightSPI:
         )
         self.post_event_record = _bind(
             sky, _SYM_POST_EVENT_RECORD, c_int32, [c_void_p, POINTER(c_uint8)], missing
+        )
+        # Without these only windows of other Spaces go unseen.
+        self.connection = _bind(sky, _SYM_CONNECTION, c_int32, [], [])
+        self.active_space = _bind(sky, _SYM_ACTIVE_SPACE, c_uint64, [c_int32], [])
+        self.spaces_for_windows = _bind(
+            sky, _SYM_SPACES_FOR_WINDOWS, c_void_p, [c_int32, c_int32, c_void_p], []
         )
         if app_services is None:
             missing.append(_SYM_GET_PROCESS_FOR_PID)
@@ -378,6 +405,51 @@ def available() -> SkyLightCapability:
     operator select a method that always refuses.
     """
     return _get_spi().capability
+
+
+def on_other_spaces(window_ids: "Iterable[int]") -> "frozenset[int]":
+    """Those of *window_ids* that are on a Space, and not on the one on the screen.
+
+    A window on no Space (an app's hidden helper, one of a background launch, a minimized
+    one on some versions) is not among them. Empty when macOS lacks one of the three reads.
+    """
+    spi = _get_spi()
+    if None in (spi.connection, spi.active_space, spi.spaces_for_windows):
+        return frozenset()
+    connection = c_int32(int(spi.connection()))
+    active = int(spi.active_space(connection))
+    if not active:
+        return frozenset()
+    found = set()
+    for window_id in window_ids:
+        spaces = _spaces_of(spi, connection, int(window_id))
+        if spaces and active not in spaces:
+            found.add(int(window_id))
+    return frozenset(found)
+
+
+def _spaces_of(spi: _SkyLightSPI, connection: c_int32, window_id: int) -> "list[int]":
+    """The ids of the Spaces *window_id* is on."""
+    libs = macos_ffi._frameworks()
+    number = c_void_p(
+        libs.cf.CFNumberCreate(None, macos_ffi.K_CF_NUMBER_SINT32, ctypes.byref(c_int32(window_id)))
+    )
+    if not number:
+        return []
+    array = result = None
+    try:
+        array = c_void_p(libs.cf.CFArrayCreate(None, (c_void_p * 1)(number), 1, None))
+        if not array:
+            return []
+        result = c_void_p(spi.spaces_for_windows(connection, _SPACES_ALL, array))
+        if not result:
+            return []
+        ids = [macos_ffi.cf_number_int(item) for item in macos_ffi.cf_array_items(result)]
+        return [space for space in ids if space]
+    finally:
+        for ref in (result, array, number):
+            if ref:
+                libs.cf.CFRelease(ref)
 
 
 def activation_record(window_id: int, *, focused: bool) -> bytes:
@@ -468,7 +540,7 @@ def click_recipe(click_count: int, button: str = _LEFT_BUTTON) -> tuple[SkyClick
 
 
 def _window_is_current(window_id: int, pid: int) -> bool:
-    """Is *window_id* still on screen AND still owned by *pid*?
+    """Is *window_id* still on the screen or on another Space, AND still owned by *pid*?
 
     Re-checked immediately before clicking rather than trusted from the snapshot.
     A window id is recycled by the window server, so a stale id can name a
@@ -482,7 +554,7 @@ def _window_is_current(window_id: int, pid: int) -> bool:
     except Exception:
         logger.debug("sky_click: window re-check failed", exc_info=True)
         return False
-    return False
+    return other_space_macos.find(window_id, pid) is not None
 
 
 def sky_click(
@@ -509,9 +581,10 @@ def sky_click(
 
     The click waits for the process's one dispatch lock, then for the synthetic focus
     to settle. So the rect is read again after both, right before the first event is
-    posted (``apps_macos.window_bounds``), and any difference from the rect the local
+    posted (``apps_macos.window_changed``), and any difference from the rect the local
     point came from refuses, with no mouse event sent and the focus released: a window
-    that moved or resized meanwhile would take the click at another place in it.
+    that moved or resized meanwhile would take the click at another place in it. So does a
+    title that may not be driven: a window keeps its id and its rect when its tab changes.
 
     Contracted to raise :class:`ComputerUseError` — never a ctypes error and never
     an ``OSError`` — so ``macos_driver``'s ``_guarded`` seam turns every failure
@@ -556,8 +629,9 @@ def sky_click(
             focused, earlier = False, apps_macos.borrowed_fronts.get(int(pid))
             try:
                 focused = _begin_synthetic_focus(spi, pid=pid, window_id=window_id)
-                if apps_macos.window_bounds(window_id, pid) != rect:
-                    raise ComputerUseError(_REFUSAL_WINDOW_MOVED)
+                changed = apps_macos.window_changed(window_id, pid, rect)
+                if changed:
+                    raise ComputerUseError(_REFUSALS_WINDOW_CHANGED[changed])
                 served_call.check()
                 _post_recipe(spi, built, pid=pid)
             finally:
@@ -574,14 +648,46 @@ def sky_click(
                     _follow(pid, _late_release(spi, pid) if late else earlier)
 
 
+def click_at(
+    app: AppRef,
+    point: "tuple[float, float]",
+    bounds: "tuple[float, float, float, float]",
+    *,
+    count: int,
+    button: str,
+) -> None:
+    """:func:`sky_click` at the screen *point* of *app*'s window, whose live rect is *bounds*.
+
+    The window server ignores the screen point on this path and routes by the window-local
+    one, so passing the screen point twice would click the wrong place, off by the window's
+    origin. Both are sent, since that is the shape it was observed to accept. *button* is
+    passed and never assumed: a right click must open the context menu, not activate the
+    control in a window the user cannot see.
+    """
+    left, top, width, height = bounds
+    sky_click(
+        pid=app.pid,
+        window_id=app.window_id,
+        screen_x=point[0],
+        screen_y=point[1],
+        window_x=point[0] - left,
+        window_y=point[1] - top,
+        window_width=width,
+        window_height=height,
+        window_origin=(left, top),
+        click_count=count,
+        button=button,
+    )
+
+
 @contextmanager
 def key_window(pid: int, window_id: int) -> "Iterator[bool]":
     """Make *window_id* the key window of background app *pid* for the block.
 
     Yields True while it is borrowed. Yields False, with nothing changed, when there is
-    nothing to borrow or no way to: the app is in front, no window id, a window that is not on the screen
-    (minimized, on another Space), or a macOS without the private symbols. The caller
-    then sends its input as it is. Raises, for nothing to be sent, when the window is gone
+    nothing to borrow or no way to: the app is in front, no window id, a window that is
+    neither on the screen nor on another Space (minimized, hidden), or a macOS without the
+    private symbols. The caller then sends its input as it is. Raises, for nothing to be sent, when the window is gone
     or another app's, since the input would go to another window of *pid*, and when macOS
     refuses the borrow or does not say which app is in front, since the app would damage
     the input.
@@ -906,9 +1012,11 @@ __all__ = [
     "SkyClickStep",
     "SkyLightCapability",
     "activation_record",
+    "click_at",
     "available",
     "click_recipe",
     "key_window",
     "key_window_records",
+    "on_other_spaces",
     "sky_click",
 ]

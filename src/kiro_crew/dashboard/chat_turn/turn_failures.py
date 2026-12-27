@@ -17,6 +17,7 @@ import json
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_capabilities import CapabilityError
+from kiro_crew.agent_sdk.host_auth import signs_in_separately
 from kiro_crew.dashboard.chat_delivery import attachment_meta
 from kiro_crew.dashboard.chat_utils import (
     ERROR_KIND_META_KEY,
@@ -192,13 +193,19 @@ async def _on_auth_required(turn: _ChatTurn, exc) -> None:
     # Stays English: ``_auth_msg`` is the harness's own exception text, carried
     # verbatim; a token would localize no fixed frame of ours.
     slot.append("error", _auth_msg, "msg msg-err", meta=_terminal_error_meta(exc))
-    _mark_kiro_signed_out(state)
-    turn.died_notice = "chat_stopped_signed_out"
+    if signs_in_separately(exc.backend):
+        # Codex, say: it says nothing about Kiro's sign-in, and the chat offers
+        # no sign-in to open, so the bell must not promise one.
+        turn.died_notice = "chat_stopped_error"
+    else:
+        _mark_kiro_signed_out(state)
+        turn.died_notice = "chat_stopped_signed_out"
     from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
 
     if runtime_fabric_on():
-        # After ``died_notice``: a bound worker whose start met the sign-out is parked by
-        # the worker recovery, or reported ``blocked`` at once with automatic resume off.
+        # After ``died_notice``: a bound worker whose start met Kiro's sign-out is parked by
+        # the worker recovery (another host's is tried again), or reported ``blocked`` at
+        # once with automatic resume off.
         from kiro_crew.dashboard.setup_failure_report import note_turn_failure  # noqa: PLC0415
 
         await note_turn_failure(turn, redact(_auth_msg))

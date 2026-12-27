@@ -123,7 +123,7 @@ on that path are a shape, not a measurement, which is what the `error` field
 says.
 
 Each `daily_history` row also carries `credits`: the plan credits billed on that
-local calendar day, summed from the per-turn usage shards with the same row
+day in the configured `timezone` (else the machine's), summed from the per-turn usage shards with the same row
 guard the Spend tab applies (a `tokens` row inside the per-row epoch cutoff with
 a finite numeric `credits`) and no slot filter, so background slots count too.
 It is the rolling 30-day local shard spend the table already covers, not a
@@ -229,7 +229,7 @@ records a dollar cost (`DOLLAR_HARNESS_BACKENDS`, Claude Code;
 `reportsDollars` in `api/acpBackend.ts`, named positively like `reportsCredits`),
 so a kiro-cli or KAS install's page is unchanged and a harness that reports no
 cost (codex, pi) shows no zeros. The Daily Token Usage chart draws the 14 calendar days ending at the
-gateway's local day (`localDay`, or the last recorded day when none is given); the history lists only
+gateway's usage day (`localDay`, the day in the configured `timezone`, or the last recorded day when none is given); the history lists only
 days that recorded a turn, so a day missing from it is drawn as an empty bar. From the keyboard the chart is
 one stop, a slider over its days: Left or Down and Right or Up step a day, Home and End jump to the first and
 last day, and Escape hides the tooltip. Under keyboard focus it draws a focus ring and shows only the selected
@@ -4501,7 +4501,10 @@ specified compatibility change.
   it never re-queues (respawning hits the same wall), appends the actionable
   "not logged in — run `kiro-cli login`" error card, mirrors that message to a
   linked Slack thread,
-  and calls `KiroPrerequisiteService.mark_signed_out()`. That latch narrows
+  and calls `KiroPrerequisiteService.mark_signed_out()`, except when the harness
+  signs in on its own (`host_auth.signs_in_separately`, Codex for one): its failure
+  says nothing about the Kiro sign-in. Threads and side turns make the same
+  exception. That latch narrows
   `authenticated`/`ready` to false without spawning anything and never touches
   `initial_setup_complete` (so a returning user is never demoted to first-run
   setup). It only ever narrows readiness. Nothing in the dashboard renders off that latch —
