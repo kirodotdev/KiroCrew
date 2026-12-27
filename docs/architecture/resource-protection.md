@@ -539,6 +539,17 @@ and an operator may cap `kirocrew.slice`; any other unwrapped spawn enters none 
 the shared slice alone is read for it. With no slice in view, or a slice
 outside the mount being walked, every level counts as before.
 
+**On macOS the advice follows the kernel's pressure level.** Available memory reads low on a
+small Mac that is not short of memory, so `resource_status_advice.advised_level` takes the
+level the dashboard's memory pill shows (`resource_status_memory_pill.memory_pill`): NORMAL
+and WARN advise nothing, CRITICAL advises the lighter path, and the posture decides only when
+the level cannot be read. The `[RESOURCES]` line, the `resource_status` tool's guidance and
+the tight, critical and recovery bell notes read it (`bell_posture` for the notes, where a
+tier whose GB line is 0 stays off), and name the level with no GB figure. At WARN the
+`[RESOURCES]` line says only that new subagents may queue. Advice only: `posture`, admission,
+the spawn floor, the memory guard's trigger and sampling cadence, the pre-warm trim and the
+conductor wake (`combined_posture`) keep the figure.
+
 The tight and critical bell notes also carry one **Reduce memory use** button while a
 sharing switch is off (`notifications/memory_sharing_hint.py`); the page it opens names
 the switch, and the body gains no line, since the banner card shows only two. MCP sharing (`mcp_gateway.enabled`) is offered first and opens
