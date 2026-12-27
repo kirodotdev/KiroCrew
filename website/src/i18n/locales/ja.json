@@ -4312,6 +4312,7 @@
       "set_these_in_the_server_config_before_enabling_i": "有効にする前にサーバー設定でこれらを設定してください。",
       "source": "ソース",
       "v": "v",
+      "no_install_plan": "このエントリには実行方法が記載されていないため、ここからは追加できません。",
       "waiting_for_the_install_plan_to_load": "インストール計画の読み込みを待機中",
       "detail_load_failed": "このサーバーの詳細を読み込めませんでした。",
       "search_failed": "レジストリを検索できませんでした。もう一度お試しください。",

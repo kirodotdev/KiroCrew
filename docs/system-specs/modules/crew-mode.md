@@ -7856,10 +7856,11 @@ that would still show a credential once masked
 (`agent_capabilities.safe_view`: a credential argument such as
 `--api-key <value>`, `--token=<value>` or `-e NAME=<value>`, or a setting value
 repeated in an argument) is refused `carries_settings` and the conductor tells
-the user to add it in advanced settings; `{server, source: "registry", registry_id}` takes the official
-registry's install plan (`mcp_discover.official_install_plan`, the spec
+the user to add it in advanced settings; `{server, source: "registry", registry_id}` takes the install
+plan of the first switched-on MCP source with that id (`mcp_discover.registry_install_plan`, the spec
 `/api/mcp/discover/install` would write, under the name that install would give
-it); `{skill}` adds a loaded skill; each server may name `auto_approve` tools.
+it, and the card names that source, `registry_name` in the origin); `{skill}` adds a loaded
+skill; each server may name `auto_approve` tools.
 `additions_to_draft` resolves them into `mcpServers` / `tools` / `allowedTools`
 / `skills` operations and an `origins` map, refusing `already_has`,
 `not_loaded` (the worker has it, but its spec withholds it from every worker
@@ -8205,8 +8206,8 @@ What still holds every capability: the card is applied only from the owner's
 browser (`/api/cards/{id}/preview` and the step routes are owner-only), with no
 approval-mode branch, so YOLO or Trust approves the tool call that raises the
 card and never the card. A registry server passes the install policy
-(`mcp_discover.official_install_plan`, `blocked_by_policy` on LTS) before the
-card exists; a gateway server must be one this gateway runs and has on, with no
+(`mcp_discover.registry_install_plan`, `blocked_by_policy` on LTS) before the
+card exists, and either kind passes `mcp_servers` (`mcp_server_policy`); a gateway server must be one this gateway runs and has on, with no
 credential in its arguments (`resolve_server`); the written file passes the
 governance ceiling (`mate_capabilities`, `sanitize_agent_config_governance`;
 `approval_withheld_by_policy` when the ceiling strips every approval). A plain

@@ -215,15 +215,19 @@ def mcp_server_permitted(
     agent: str,
     server: str,
     *,
+    entry: dict[str, Any] | None = None,
     audit: bool = False,
     app: str = "",
     tool_name: str = "auto_events_shim",
 ) -> bool:
     """Whether the governance ceiling in force for the session (POLICY ∩ PROFILE)
-    permits ``@<server>`` in the ``mcp`` scope, as the PreToolUse gate asks for each
-    of its tools, with the chat's agent and *app* (an app-owned chat's own profile).
-    Fails closed: an unreadable ceiling permits nothing. *audit* writes the decision
-    to the SEL trail (``vet_and_audit``). Blocking."""
+    permits ``@<server>`` in the ``mcp`` scope and what it runs in the ``mcp_servers``
+    scope, as the PreToolUse gate asks for each of its tools, with the chat's agent and
+    *app* (an app-owned chat's own profile). *entry* is the kit entry a shim starts: a
+    Bot's kit can hold a server no config file names. Fails closed: an unreadable ceiling
+    permits nothing. *audit* writes the decision to the SEL trail (``vet_and_audit``).
+    Blocking."""
+    from kiro_crew.mcp_server_policy import launch_refused
     from kiro_crew.platform.governance_profiles import governance_permits, vet_and_audit
 
     try:
@@ -248,10 +252,19 @@ def mcp_server_permitted(
                 log_warning=False,
                 fail_closed=True,
             )
+        if getattr(decision, "permitted", False) is not True:
+            return False
+        return not launch_refused(
+            server,
+            agent,
+            entry=entry,
+            session_key=session_key,
+            app=app,
+            audit_as=tool_name if audit else "",
+        )
     except Exception:  # noqa: BLE001 - an unreadable ceiling denies
         logger.warning("auto events: the mcp ceiling for %r cannot be read; denied", server)
         return False
-    return getattr(decision, "permitted", False) is True
 
 
 def _slot_binding(slot: Any) -> tuple[str, str, str, str]:
@@ -304,6 +317,8 @@ class AutoEvents:
         #: rebound to another agent or app, or back to an earlier one, is audited
         #: again, so the trail's latest record is always the answer acted on.
         self._permitted: dict[tuple[str, str], tuple[str, str, bool]] = {}
+        #: The kit entry the running shims of each (session, server) were started from.
+        self._entries: dict[tuple[str, str], dict[str, Any]] = {}
         #: The page in progress per checkpoint tag: a shim replaced on the same
         #: stream (a rebind that keeps the entry and dir) takes over the held page
         #: and the events already taken. Kept only while a pass still wants the tag.
@@ -348,7 +363,9 @@ class AutoEvents:
                 return False
             # Framed before the ceiling is asked, so no wait for it follows the answer.
             text = await asyncio.to_thread(mcp_event_text, server, event)
-            permitted = functools.partial(mcp_server_permitted, session_key, agent, server, app=app)
+            permitted = functools.partial(
+                mcp_server_permitted, session_key, agent, server, entry=entry, app=app
+            )
             if not await asyncio.to_thread(permitted):
                 return False
             # The session and binding the ceiling judged are the ones the turn starts
@@ -385,17 +402,29 @@ class AutoEvents:
         task = self.tasks.pop(key)
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+        if not any(k[:2] == key[:2] for k in self.tasks):
+            self._entries.pop(key[:2], None)
         logger.info("auto events: stopped the shim for %s on %s", key[0], key[1])
 
     async def _permitted_now(
-        self, session_key: str, agent: str, server: str, app: str = ""
+        self,
+        session_key: str,
+        agent: str,
+        server: str,
+        app: str = "",
+        entry: dict[str, Any] | None = None,
     ) -> bool:
-        """Whether the ``mcp`` ceiling permits *server* for the session now; on a deny,
-        its running shims are stopped at once. Audited when the answer is new or
+        """Whether the ceiling permits *server*, started from the kit's *entry*, for the
+        session now; on a deny, its running shims are stopped at once. Without *entry* the
+        one those shims hold is asked about. Audited when the answer is new or
         changes for this agent and app, not on every pass, and the audited answer is
         the one acted on: a ceiling edited between the two reads is judged by the
         record the trail keeps."""
-        ask = functools.partial(mcp_server_permitted, session_key, agent, server, app=app)
+        if entry is None:
+            entry = self._entries.get((session_key, server))
+        ask = functools.partial(
+            mcp_server_permitted, session_key, agent, server, entry=entry, app=app
+        )
         allowed = await asyncio.to_thread(ask)
         if self._permitted.get((session_key, server)) != (agent, app, allowed):
             allowed = await asyncio.to_thread(functools.partial(ask, audit=True))
@@ -453,7 +482,7 @@ class AutoEvents:
                     continue
                 # Asked on every pass, so a server the ceiling denies later loses its
                 # shim (``reconcile`` stops each shim it does not want).
-                if not await self._permitted_now(session_key, agent, server, app):
+                if not await self._permitted_now(session_key, agent, server, app, entry):
                     continue
                 # After the waits: nothing is probed for a chat that closed or whose
                 # binding changed since this pass read it (the next pass reads it anew).
@@ -525,13 +554,14 @@ class AutoEvents:
             # Asked again right before the connection opens: the pass may have waited
             # on probes since this server's check, and the chat's binding may have
             # changed since its snapshot (the next pass then wants the new one).
-            if not await self._permitted_now(key[0], agent, key[1], app):
+            if not await self._permitted_now(key[0], agent, key[1], app, entry):
                 continue
             # After the last wait: the chat must be open with the binding judged.
             if not self._bound_as(key[0], binding):
                 continue
             shim = self._shim(key[0], key[1], entry, sub, work_dir, agent, project, app, agent_kind)
             self.tasks[key] = asyncio.create_task(shim.run(), name=f"auto-events-{key[1]}")
+            self._entries[key[:2]] = entry
             logger.info("auto events: shim on for %s: server %r event %r", key[0], key[1], sub.name)
         wanted_tags = {
             _checkpoint_tag(key[0], key[1], sub, entry, work_dir)
@@ -552,6 +582,7 @@ class AutoEvents:
                 task.cancel()
             await asyncio.gather(*self.tasks.values(), return_exceptions=True)
             self.tasks.clear()
+            self._entries.clear()
 
 
 async def start_auto_events(orch: Any) -> None:

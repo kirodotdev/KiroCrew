@@ -4456,6 +4456,7 @@
       "set_these_in_the_server_config_before_enabling_i": "Définissez-les dans la configuration du serveur avant de l'activer.",
       "source": "Source",
       "v": "v",
+      "no_install_plan": "Cette entrée n’indique pas comment le lancer : impossible de l’ajouter d’ici.",
       "waiting_for_the_install_plan_to_load": "En attente du chargement du plan d’installation",
       "detail_load_failed": "Impossible de charger les détails de ce serveur.",
       "search_failed": "Impossible de rechercher dans le registre. Réessayez.",
