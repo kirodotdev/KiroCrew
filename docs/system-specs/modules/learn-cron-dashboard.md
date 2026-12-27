@@ -3847,7 +3847,10 @@ specified compatibility change.
   it never re-queues (respawning hits the same wall), appends the actionable
   "not logged in — run `kiro-cli login`" error card, mirrors that message to a
   linked Slack thread,
-  and calls `KiroPrerequisiteService.mark_signed_out()`. That latch narrows
+  and calls `KiroPrerequisiteService.mark_signed_out()`, except when the harness
+  signs in on its own (`host_auth.signs_in_separately`, Codex for one): its failure
+  says nothing about the Kiro sign-in. Threads and side turns make the same
+  exception. That latch narrows
   `authenticated`/`ready` to false without spawning anything and never touches
   `initial_setup_complete` (so a returning user is never demoted to first-run
   setup). It only ever narrows readiness. Nothing in the dashboard renders off that latch —
