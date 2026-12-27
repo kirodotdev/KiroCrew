@@ -6262,7 +6262,10 @@ written its record self-managed, even if a later step fails or the update is can
 `backend_status.running` on `/api/apps` is likewise read off the record
 (`AppProcess.is_running`) rather than asserted from the record merely existing.
 For an adopted backend, where we hold no handle to poll, "we still track it"
-is the only honest answer and `healthy` is the load-bearing signal.
+is the only honest answer and `healthy` is the load-bearing signal. An enabled,
+gateway-managed app that declares a backend and has no record answers
+`{"running": false}`: its start failed or was refused, an update has stopped it, or
+an enable has not begun its start yet.
 
 Writers: `apps/backend_runtime/supervision.py` (`_health_check_loop`,
 `_watch_backend_health`, `_supervise_backend_health`, `_start_health_supervisor`,

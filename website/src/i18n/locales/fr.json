@@ -532,6 +532,8 @@
   },
   "apps": {
     "backend": {
+      "server_down": "Serveur arrêté",
+      "server_down_retry": "Pour réessayer maintenant, désactive {{app}} puis réactive-la.",
       "restart_exhausted_title": "{{app}} n’arrive pas à redémarrer",
       "restart_exhausted_message_one": "{{app}} n’a pas réussi à redémarrer {{count}} fois de suite et continuera d’essayer toutes les quelques minutes. Pour réessayer maintenant, désactive {{app}} puis réactive-la.",
       "restart_exhausted_message_many": "{{app}} n’a pas réussi à redémarrer {{count}} fois de suite et continuera d’essayer toutes les quelques minutes. Pour réessayer maintenant, désactive {{app}} puis réactive-la.",
