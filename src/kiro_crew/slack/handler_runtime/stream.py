@@ -284,7 +284,7 @@ class _AnswerStream:
         # A line that only quotes a directive tool's marker is dropped the same way;
         # ``release_quoted_hold`` hands on the line it holds when the text breaks off.
         self.quoted_filter = QuotedDirectiveFilter()
-        self.had_redaction = False  # True when per-chunk redaction modified a streamed chunk
+        self.had_redaction = False  # True when redaction modified a streamed output
         self.delivered = False  # True once ANY real-text append is confirmed on the stream
         # Delivery debt: real answer text Slack refused for good — the append failed
         # AND its post-rotation retry failed, so those characters are on no message.
@@ -911,7 +911,7 @@ class _AnswerStream:
             self.stream_buffer = ""
 
     async def on_text(self, event: LLMEvent) -> None:
-        """Project one answer chunk: redact it, hold back what may be a trailer, and edit
+        """Project one answer chunk: hold back what may be a trailer, and edit
         the message at most once per ``_EDIT_INTERVAL``."""
         # Compared against True, as the driver reads it.
         if event.text and getattr(event, "control_notice", False) is not True:
@@ -965,11 +965,12 @@ class _AnswerStream:
             first = text[:1]
             if first and first not in ("\n", " "):
                 text = "\n\n" + text
-        text, _exfil_w = redact_exfiltration_urls(text)
-        text, _cred_w = redact_credentials(text)
-        if _exfil_w or _cred_w:
-            self.had_redaction = True
-
+        # Do NOT redact per chunk here: masking a credential's head before
+        # ``self.redactor.feed`` sees both halves lets the trailing chunk pass
+        # through unredacted onto Slack (see #60678). The live stream goes
+        # through ``self.redactor`` in ``append``/``_deliver``, and full-text
+        # paths (``_edit_posted``, ``seal``, hooks, dashboard mirror) redact
+        # ``self.accumulated`` whole.
         if text:
             self.tool_gap = False
         self.accumulated += text
