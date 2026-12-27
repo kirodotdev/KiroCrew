@@ -116,7 +116,14 @@ def _named(jobs: Iterable[tuple[Any, Any]]) -> list[Job]:
 
 
 def _kas_jobs(tasks: Iterable[bt.BackgroundTask]) -> list[Job]:
-    return _named((t.id, t.description) for t in tasks if t.backend == bt.BACKEND_KAS)
+    """The KAS jobs of *tasks* a turn names. One Kiro Crew is stopping for its own reason
+    (``background_tasks.crew_stop``) is left out: its chat was told, and a turn would run
+    it again."""
+    return _named(
+        (t.id, t.description)
+        for t in tasks
+        if t.backend == bt.BACKEND_KAS and t.stop_reason not in bt.CREW_STOP_REASONS
+    )
 
 
 def prompt(jobs: list[Job], more: int = 0) -> str:
@@ -308,9 +315,9 @@ def wake_after_crash(
     A chat with a turn in flight is left out: its own retry or Resume owns the next turn.
     One KAS started has neither, so its chat gets this turn once that one has failed.
     So is a chat whose KAS workflow run the engine drove: the workflow reconnect sends
-    that one a turn (``kas_workflow_triggers``). Kiro Crew keeps no mark of a stop a
-    person or the model asked KAS for, so a crash in the moment before such a job ends
-    costs one extra turn.
+    that one a turn (``kas_workflow_triggers``). *ended* leaves out the jobs Kiro Crew
+    itself was stopping. Kiro Crew keeps no mark of a stop a person or the model asked
+    KAS for, so a crash in the moment before such a job ends costs one extra turn.
     """
     from kiro_crew.kas_workflows import router as router_mod
 

@@ -9,6 +9,8 @@ the cap still fetches it.
 from __future__ import annotations
 
 import random
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -16,6 +18,7 @@ import pytest
 import test_host_pod_bundle_git as base_tests
 from host_pod_git_helpers import git as _git
 
+from kiro_crew import supervised_tree
 from kiro_crew.cloud import host_pod_bundle as hb
 
 unsandboxed = base_tests.unsandboxed
@@ -72,6 +75,32 @@ def test_a_fill_whose_earlier_version_is_over_the_cap_fetches_nothing_past_it(
     assert hb._git(str(shrunk["work"]), "cat-file", "-e", missing[0].oid)[0] != 0
     packs = list((shrunk["work"] / ".git" / "objects" / "pack").glob("tmp_pack_*"))
     assert all(p.stat().st_size <= _CAP for p in packs)
+
+
+def test_the_cap_is_bytes_where_sh_counts_1024_byte_blocks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """macOS's ``sh`` is bash 3.2, whose ``ulimit -f`` block is 1024 bytes, not 512.
+
+    bash run by its own name stands in for it: out of POSIX mode it counts 1024-byte
+    blocks too, as every bash before 4.0 does in it.
+    """
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("no bash to stand in for macOS's sh")
+    monkeypatch.setattr(hb.platform_compat, "trusted_system_bin", lambda name: bash)
+    out = tmp_path / "out.bin"
+    # 1 KiB writes, unbuffered: whether a kernel cuts one write short at the limit or
+    # refuses it whole, the file stops at the limit either way.
+    write = (
+        "import sys\nwith open(sys.argv[1], 'wb', buffering=0) as f:\n"
+        "    for _ in range(12):\n        f.write(bytes(1024))"
+    )
+    python = supervised_tree.running_interpreter_prefix()
+    argv = [*hb._size_limit(4096), *python, "-c", write, str(out)]
+    done = subprocess.run(argv, check=False, cwd=tmp_path)  # noqa: S603 - fixed argv
+    assert done.returncode != 0
+    assert out.stat().st_size <= 4096
 
 
 def test_a_fill_under_the_cap_still_fetches(shrunk) -> None:

@@ -920,8 +920,10 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         message = card_send.card_turn_text(message)
 
     from kiro_crew import crew_pause
-    from kiro_crew.dashboard import responsive_chat
+    from kiro_crew.dashboard import desktop_run, responsive_chat
 
+    # A request of the desktop panel never waits in the chat: it starts now, or goes back.
+    _panel_request = desktop_run.is_request(slot, {"meta": user_meta})
     # Conductor mode "Pause all" holds this session: a send is queued, not started,
     # and waits for Resume all (or the session's own Continue).
     _crew_paused = crew_pause.holds_slot(slot)
@@ -1012,23 +1014,13 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         # branches, because the answer chooses between them -- and only here, where
         # a turn IS running (this branch's own condition) and the send is the
         # session's own human, are the point's preconditions already established.
-        #
-        # Resolved before the steer `if` rather than inside it, so the steer block
-        # below keeps its exact shape: the only thing `auto` changes about it is one
-        # more conjunct on its condition and the receipt it stamps.
         _auto_strip: dict | None = None
         _auto_queues = False
         if steer_is_auto(steer) and _person_send and not _responsive_eligible:
-            # The turn the question is ABOUT, captured before the await. The
-            # decision is a provider round-trip, so the turn it describes can end
-            # while it is in flight -- and an answer about a turn that is gone is
-            # not an answer about this send: "interrupt what it is doing" names
-            # work that finished, and a successor turn is a different subject.
-            # On a change the send takes the manual steer path (this branch's own
-            # default) and carries NO receipt, because the decision that was made
-            # is not about the turn the message now reaches. The row is still in
-            # the log, where it belongs -- the receipt is what would misattribute
-            # it.
+            # The turn the question is ABOUT, captured before the await: it can end
+            # while the decision is in flight, and the answer is then not about the
+            # turn this message reaches. So on a change the send takes the manual
+            # steer path and carries NO receipt; the decision's row stays in the log.
             _turn_before = slot.task
             _auto_queues, _auto_strip = await decided_message_handling(slot, message)
             if slot.task is not _turn_before:
@@ -1138,6 +1130,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                     answered=(state, slot, _answers),
                 )
             # steer requested but unavailable -> fall through to queue below.
+        if _panel_request:
+            return desktop_run.refused(slot)
         # Queue the message - return JSON immediately (no SSE needed).
         # The existing SSE reader will pick up queued messages as _run_chat
         # processes the queue in its finally block. The message is non-empty
@@ -1280,6 +1274,10 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     # with the person's directive authority, losing every card-send restriction.
     if card_origin and (_held or _behind_parked or _teardown_hold or _edit_held or _so_held):
         return card_send.busy_refusal(request, slot)
+    if _panel_request and (
+        _held or _behind_parked or _teardown_hold or _edit_held or _signout_queued
+    ):
+        return desktop_run.refused(slot)
     if (not (steer and not _agent_origin) and (_held or _behind_parked)) or (
         _teardown_hold or _edit_held or _signout_queued
     ):
@@ -1646,6 +1644,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         if crew_pause.holds_slot(slot):
             slot._has_reader = False
             await turn_admission.abandon()
+            if _panel_request:
+                return desktop_run.refused(slot)
             from kiro_crew.bot_pause import paused_text
 
             return web.json_response(

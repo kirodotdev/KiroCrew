@@ -635,6 +635,7 @@ from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and
     _forget_hook_link_warnings,
     _forget_sandbox_exec_failure,
     _hide_host_session_bus_from_plans,
+    _no_unsealed_spawn_carried_over,
     _pin_scope_oom_policy_answer,
 )
 from conftest_resets_sandbox_git_control import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -647,6 +648,7 @@ from conftest_resets_scratch import (  # noqa: E402,F401 -- bound for pytest and
     _forget_unpersisted_scratch_refusals,
     _fresh_released_sessions_warning,
     _fresh_update_ownership,
+    _reset_kept_tree_warnings,
     _reset_stripped_quarantine_trees,
 )
 from conftest_resets_search import (  # noqa: E402,F401 -- bound for pytest and importers

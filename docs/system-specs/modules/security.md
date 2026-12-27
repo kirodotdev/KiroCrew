@@ -10102,6 +10102,7 @@ UTF-16 or UTF-32 text read as UTF-8 keeps a NUL beside every character, so no cr
 
 - Decision-request scrub (`decisions/gate.py` `scrub_reason`, run on a worker thread by `decide`): `scan_text.scan_texts` adds the wide readings (`wide_text.readings`) of each field and escape level whose bytes hold printable ASCII at a wide spacing. Hex or base64 of wide text is not read here: the redaction engine's encoded-run detector (`redaction_structured/encoded.py`) is the one place that decodes runs, and it does not yet read NUL-spaced text.
 - Foreign-agent memory and instruction import (`onboarding_scan._read_text(..., wide=True)`): a file holding a NUL is also read with its NULs removed and, when `wide_text_codec` names one, decoded as wide text; a reading that holds a key or a link `_refuses_text` refuses is what the gates read, and the file is refused. Otherwise it imports as the UTF-8 read, as before.
+- Deploy pre-publish scan (`deploy/handlers_content._scan_tree`): a file `wide_text_codec` names is also decoded as that wide text, and the credential findings of that reading are added, so the file gets the same hard credential block as its UTF-8 form; no non-credential finding is added for it. Wide text without a byte-order mark that `wide_text_codec` does not name is still scanned as UTF-8 only.
 
 #### Dashboard File Download (`GET /api/file-download`, `file_api/transfer.py`)
 

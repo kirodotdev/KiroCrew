@@ -65,21 +65,28 @@ function DesktopWindowSocket(): null {
 export function DesktopWindowPage({ target, bridge }: { target: DesktopWindowTarget; bridge: DesktopWindowBridge }) {
   useTransparentDocument()
   usePreventFileDropNavigation()
-  const { data: apps, isSuccess, isError, error } = useQuery({
+  const { data: apps, isError, error, refetch } = useQuery({
     queryKey: ['apps'],
     queryFn: () => api.listApps(),
     staleTime: Infinity,
   })
-  const app = isSuccess ? apps.find(a => a.name === target.app) : undefined
+  // No dashboard shell reads the list again here when an app is turned off or approved.
+  useEffect(() => {
+    const reread = () => void refetch()
+    window.addEventListener('mc:apps-changed', reread)
+    return () => window.removeEventListener('mc:apps-changed', reread)
+  }, [refetch])
+  const app = apps?.find(a => a.name === target.app)
   const declared = app ? declaredDesktopWindow(app.manifest, target.window) : null
   const usable = !!app && !!declared && app.enabled !== false
   useEffect(() => {
-    if (isError) {
+    // A failed read closes the window only while there is no list to go by.
+    if (isError && !apps) {
       // eslint-disable-next-line no-console -- the window is never revealed, so the log is the only trace
       console.error(`[DesktopWindow] ${target.app}/${target.window}: could not read the app list:`, error)
     }
-    if (isError || (isSuccess && !usable)) bridge.close()
-  }, [isError, error, isSuccess, usable, bridge, target.app, target.window])
+    if ((isError && !apps) || (apps && !usable)) bridge.close()
+  }, [isError, error, apps, usable, bridge, target.app, target.window])
   const onFailure = useCallback(() => bridge.close(), [bridge])
   if (!usable || !app || !declared) return null
   return (

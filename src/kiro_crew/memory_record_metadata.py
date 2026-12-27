@@ -1095,7 +1095,54 @@ def install_marker_if_empty(db: sqlite3.Connection) -> None:
         _install_marker(db)
 
 
+def _store_damaged_lessons_as_binary(db: sqlite3.Connection) -> None:
+    """Store a lesson's text that is not UTF-8 as the BLOB it is, byte for byte.
+
+    Python cannot read such a value, so one of them fails every query that meets its
+    row. As a BLOB its row is left out like any other (:func:`binary_columns`). Lessons
+    only: the reads of facts and episodes do not leave such a row out.
+
+    A damaged ``embedding`` is cleared instead: as a BLOB its bytes would be scored as a
+    vector. It is computed from the lesson's text, and the embedding backfill fills it.
+    """
+    db.create_function("is_utf8", 1, lambda raw: raw.decode("utf-8", "ignore").encode() == raw)
+    # A named store keeps its lessons in memory_items, under a view of the same name.
+    named = "SELECT 1 FROM sqlite_schema WHERE type = 'view' AND name = 'semantic_memory'"
+    table = "memory_items" if db.execute(named).fetchone() else "semantic_memory"
+    for column in [c[1] for c in db.execute("PRAGMA table_info(semantic_memory)") if c[1] != "key"]:
+        stored = "NULL" if column in _BINARY_COLUMNS else f"CAST({column} AS BLOB)"
+        changed = db.execute(
+            f"UPDATE {table} SET {column} = {stored} WHERE key LIKE 'lesson.%' "
+            f"AND typeof({column}) = 'text' AND NOT is_utf8(CAST({column} AS BLOB))"
+        ).rowcount
+        if changed and stored == "NULL":
+            logger.warning("Memory reconcile cleared %d damaged lesson vector(s)", changed)
+
+
 def reconcile(db: sqlite3.Connection, *, full: bool = False) -> int:
+    """:func:`_reconcile`, and once more over every row after a text it could not read.
+
+    The pass that failed is undone first, so the second one counts and names every row
+    it journals. Only a caller's own transaction needs a savepoint for that.
+    """
+    nested = db.in_transaction
+    if nested:
+        db.execute("SAVEPOINT reconcile_pass")
+    try:
+        return _reconcile(db, full=full)
+    except sqlite3.OperationalError as exc:
+        utf8 = db.execute("PRAGMA encoding").fetchone()[0] == "UTF-8"
+        if not utf8 or "Could not decode to UTF-8" not in str(exc):
+            raise
+    if nested:
+        db.execute("ROLLBACK TO reconcile_pass")
+    else:
+        db.rollback()
+    _store_damaged_lessons_as_binary(db)
+    return _reconcile(db, full=True)
+
+
+def _reconcile(db: sqlite3.Connection, *, full: bool = False) -> int:
     """Backfill metadata, or journal writes made by an older compatible binary.
 
     A completed full pass installs triggers that note every row whose content may

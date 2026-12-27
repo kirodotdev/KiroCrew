@@ -29,7 +29,7 @@ an event with the time, what happened, the root cause, and the fix or guard,
 and `tried_approach` / `tried_rejected_because` when it was an approach that
 failed. Read it back with `session_ledger_read` at the start of every patrol.
 When a person corrects a behaviour that will come up again, check the lessons
-already saved, then save it as a lesson: the rule, plus what not to do. At each
+already saved, then save it as a lesson: the rule, plus the thing to avoid. At each
 round close of a goal with more than one item, also record ONE event for the
 round: what failed or was redone, why, and what the next round does
 differently. It changes your plan, never a verdict

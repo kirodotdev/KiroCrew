@@ -215,6 +215,22 @@ async def test_another_backends_job_starts_none(turns):
     assert turns == []
 
 
+@pytest.mark.parametrize("reason", sorted(bt.CREW_STOP_REASONS))
+@pytest.mark.asyncio
+async def test_a_job_kiro_crew_was_stopping_wakes_no_chat_after_a_crash(turns, reason):
+    """Its chat was told of the stop; a turn would start the job again."""
+    only, mixed = _chat("chat-1"), _chat("chat-2")
+    state, runtime = _State(only, mixed), object()
+    _run_job(state, only, runtime, job="stopping-1")
+    _run_job(state, mixed, runtime, job="stopping-2")
+    _run_job(state, mixed, runtime, job="plain", description="npm test")
+    for slot, job in ((only, "stopping-1"), (mixed, "stopping-2")):
+        bt.STORE.mark_crew_stop(f"sid-{slot.key}", job, reason, "Kiro Crew is stopping it.")
+    await _die(state, runtime)
+    assert turns == [("chat-2", ijt.prompt([("plain", "npm test")]))]
+    assert len(turns.notices) == 2  # each chat's row still says its jobs ended
+
+
 def _busy(slot: Any) -> None:
     slot.task = asyncio.get_running_loop().create_future()
 
@@ -461,6 +477,15 @@ async def test_planned_restart_wakes_the_idle_chat_once(turns, stopped):
     # Off the disk before the turn: a kill -9 start after this one wakes nobody.
     await _start(_State(_chat()), turns)
     assert len(turns) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_job_kiro_crew_was_stopping_wakes_no_chat_after_a_restart(turns, stopped):
+    state, slot = stopped
+    bt.STORE.mark_crew_stop(f"sid-{slot.key}", "toolu_a", bt.STOP_TIME_LIMIT, "Stopping it.")
+    await ijt.record_stop(state, restart=True)
+    await _start(_State(_chat()), turns)
+    assert turns == []
 
 
 @pytest.mark.parametrize("build, woken", [("1.0", 0), ("2.0", 1)], ids=["same-build", "update"])

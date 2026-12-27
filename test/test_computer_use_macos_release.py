@@ -105,6 +105,10 @@ def _the_point_belongs_to_the_app(_floor_monkeypatch: pytest.MonkeyPatch):
         apps_macos, "window_above_target", lambda *_: apps_macos.PointVerdict(True)
     )
     _floor_monkeypatch.setattr(pointer_toolkit_macos, "pointer_toolkit", lambda *_: None)
+    # And the keys and the title of that window.
+    elsewhere = apps_macos.other_space_macos
+    _floor_monkeypatch.setattr(elsewhere, "target_may_be_driven", lambda *_: True)
+    _floor_monkeypatch.setattr(elsewhere, "has_keys", lambda _app: True)
 
 
 def _refuse(fakes: _Fakes, symbol: str, refused: "Callable[[int, tuple], bool]") -> None:
@@ -708,7 +712,7 @@ def _sky_click(monkeypatch: pytest.MonkeyPatch, spi: _FakeSkyLight) -> None:
     monkeypatch.setattr(macos_skylight, "_get_spi", lambda: spi)
     monkeypatch.setattr(macos_skylight, "_window_is_current", lambda window_id, pid: True)
     monkeypatch.setattr(apps_macos, "is_frontmost", lambda pid: False)
-    monkeypatch.setattr(apps_macos, "window_bounds", lambda window_id, pid: (4.0, 4.0, 10.0, 10.0))
+    monkeypatch.setattr(apps_macos, "window_changed", lambda *_: "")
     macos_skylight.sky_click(
         pid=_PID,
         window_id=77,

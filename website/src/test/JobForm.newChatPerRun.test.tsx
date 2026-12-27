@@ -124,8 +124,8 @@ describe('the new-chat-per-run switch', () => {
     await userEvent.click(screen.getByLabelText('Strict schedule'))
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce())
-    expect(vi.mocked(api.updateCron).mock.calls[0][1]).not.toHaveProperty('persistent_session')
-    expect(api.updateCron).toHaveBeenLastCalledWith('nc1', expect.objectContaining({ chat_folder_id: '' }))
+    // Both followed the stored job, so neither is sent back over it.
+    expect(api.updateCron).toHaveBeenLastCalledWith('nc1', { strict_schedule: true })
   })
 
   it('follows both switches turned off elsewhere, so neither locks the other', async () => {
@@ -140,8 +140,7 @@ describe('the new-chat-per-run switch', () => {
     await userEvent.click(screen.getByLabelText('Strict schedule'))
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce())
-    expect(vi.mocked(api.updateCron).mock.calls[0][1]).toMatchObject({ new_chat_per_run: false })
-    expect(vi.mocked(api.updateCron).mock.calls[0][1]).not.toHaveProperty('persistent_session')
+    expect(vi.mocked(api.updateCron).mock.calls[0][1]).toEqual({ strict_schedule: true })
   })
 
   it('keeps a new chat per run picked here, with its fresh session, when a refresh stores one session', async () => {
@@ -169,8 +168,7 @@ describe('the new-chat-per-run switch', () => {
     await userEvent.click(screen.getByLabelText('Strict schedule'))
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce())
-    expect(vi.mocked(api.updateCron).mock.calls[0][1]).toMatchObject({ new_chat_per_run: false })
-    expect(vi.mocked(api.updateCron).mock.calls[0][1]).not.toHaveProperty('persistent_session')
+    expect(vi.mocked(api.updateCron).mock.calls[0][1]).toEqual({ strict_schedule: true })
   })
 
   it('leaves a new chat per run saved elsewhere alone once one session picked here is undone', async () => {
@@ -184,8 +182,8 @@ describe('the new-chat-per-run switch', () => {
     expect(screen.getByLabelText(SWITCH)).toBeChecked()
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce())
-    expect(vi.mocked(api.updateCron).mock.calls[0][1]).toMatchObject({ new_chat_per_run: true })
-    expect(vi.mocked(api.updateCron).mock.calls[0][1]).not.toHaveProperty('persistent_session')
+    // Both switches are back where the stored job has them, so nothing is sent.
+    expect(api.updateCron).not.toHaveBeenCalled()
   })
 
   it('keeps a folder picked elsewhere on an unrelated save, and a folder picked here over it', async () => {
@@ -199,7 +197,7 @@ describe('the new-chat-per-run switch', () => {
     await userEvent.click(screen.getByLabelText('Strict schedule'))
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce())
-    expect(api.updateCron).toHaveBeenLastCalledWith('nc1', expect.objectContaining({ new_chat_per_run: true, chat_folder_id: 'work' }))
+    expect(api.updateCron).toHaveBeenLastCalledWith('nc1', { strict_schedule: true })
     await userEvent.click(screen.getByLabelText('Chat folder'))
     await userEvent.click(await screen.findByText('Home'))
     rerender(<JobForm layout="vertical" agents={[]} onSaved={onSaved} job={{ ...perRun, chat_folder_id: '' }} />)
@@ -236,7 +234,8 @@ describe('the new-chat-per-run switch', () => {
     await waitFor(() => expect(picker).toHaveTextContent('Work'))
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce())
-    expect(api.updateCron).toHaveBeenLastCalledWith('nc1', expect.objectContaining({ new_chat_per_run: true, chat_folder_id: 'work' }))
+    // Nothing moved, so the save sends nothing and the folder stays.
+    expect(api.updateCron).not.toHaveBeenCalled()
     // Off, the job opens no tab: the picker is refused and the save sends the clear.
     await userEvent.click(screen.getByLabelText(SWITCH))
     expect(screen.getByLabelText('Chat folder')).toBeDisabled()
@@ -281,6 +280,7 @@ describe('the new-chat-per-run switch', () => {
     expect(screen.queryByLabelText(SWITCH)).toBeNull()
     // No tip sends the reader to the switch that is not there.
     expect(screen.queryByTitle(/turn on “Fresh session each run”/)).toBeNull()
+    await userEvent.click(screen.getByLabelText('Hide in chat'))
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(api.updateCron).toHaveBeenCalledOnce())
     expect(vi.mocked(api.updateCron).mock.calls[0][1]).not.toHaveProperty('persistent_session')

@@ -23,8 +23,8 @@ notice go.
 session handle's prompt build reads what a prompt carries. Keyed by ACP session id.
 Thread-safe.
 
-It keeps as many sessions, and as many notices for one session, as the job store keeps
-sessions and jobs (``background_tasks.MAX_SESSIONS``, ``MAX_TASKS_PER_SESSION``), only
+It keeps as many sessions as the job store (``background_tasks.MAX_SESSIONS``), at most
+100 notices for one session (``MAX_TASKS_PER_SESSION``; running jobs may be more), only
 ids the job store would keep (``background_tasks.plain_id``), at most :data:`TEXT_MAX`
 characters of one notice's text and at most :data:`TEXTS_MAX` of every notice's. A
 notice past a bound is dropped, counted and logged: the sleep it would have ended runs

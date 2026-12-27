@@ -70,6 +70,11 @@ def woken(monkeypatch):
     from kiro_crew.dashboard import mate_welcome
 
     monkeypatch.setattr(mate_welcome, "app_is_stopping", lambda state: False)
+    # The Bots these tests hold reports for are on the roster, so a start keeps them.
+    monkeypatch.setattr(
+        "kiro_crew.member_roster.roster_slugs",
+        lambda: ({"alpha": ["alpha"], "beta": ["beta"]}, True),
+    )
 
     def _dispatch(state, slot, prompt, *, human_seen, sound_automation=None):
         turns.append((slot.key, prompt, store.load(store.record_path())))

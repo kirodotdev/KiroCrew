@@ -116,6 +116,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.prompts_skill_edits import _SKILL_WRITE_LOCK  # noqa: F401
     from kiro_crew.dashboard.handlers.prompts_skill_edits import _match_package_row  # noqa: F401
     from kiro_crew.dashboard.handlers.prompts_skill_edits import _skill_detail_verbs  # noqa: F401
+    from kiro_crew.dashboard.handlers.prompts_skill_edits import _skill_folder_path  # noqa: F401
     from kiro_crew.dashboard.handlers.prompts_skill_edits import _skill_not_utf8  # noqa: F401
     from kiro_crew.dashboard.handlers.prompts_skill_edits import api_skill_detail  # noqa: F401
     from kiro_crew.dashboard.handlers.prompts_skill_edits import api_skill_pin  # noqa: F401
@@ -123,6 +124,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.prompts_skill_edits import logger  # noqa: F401
     from kiro_crew.dashboard.handlers.prompts_skill_edits import (  # noqa: F401
         READONLY_SKILL_KEY_PREFIXES,
+        _skill_folder_write_error,
         _under_skill_write_lock,
         api_skill_inject_on_trigger,
         api_skill_restore_builtin,

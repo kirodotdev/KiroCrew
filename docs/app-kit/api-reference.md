@@ -42,7 +42,7 @@ import { useAppApi, useAppEvents } from '@kirocrew/app-sdk'
 
 function MyPage() {
   const api = useAppApi()        // permission-scoped GET/POST/PUT/PATCH/DELETE
-  useAppEvents('notification', (e) => console.log(e))
+  useAppEvents('my-app:changed', (data) => console.log(data))
   // ...
 }
 ```
@@ -50,6 +50,18 @@ function MyPage() {
 For type checking, the dashboard serves the declarations of both
 `@kirocrew/app-sdk` and `@kirocrew/app-sdk/ui` at `/vendor/kirocrew-app-sdk.d.ts`
 (see [getting-started.md](getting-started.md#ui-page--react-component)).
+
+`useAppEvents(event, cb)` hears two kinds of events on a page:
+
+- **What your own backend published.** `ctx.events.publish("my-app:changed", {...})` calls
+  `cb` with that payload on every open page and desktop window of
+  your app. Declare the event in `permissions.events`. No other app's page is called. The
+  gateway takes out strings that look like a known kind of credential and nothing else, so
+  never put a secret into a payload. Seam level
+  124: a page in an older host is never called, so read the state again there now and then.
+- **`slots`**: the session list changed. It carries nothing; read the list again.
+
+An event is not kept for a page that is not open. Read your state once when the page mounts.
 
 `useAppApi()` returns a client whose methods (`raw`, `request`, `get`, `post`,
 `put`, `patch`, `del`) call the Gateway endpoints listed below, scoped to the
@@ -4620,7 +4632,7 @@ route all the same.
 
 - `GET /api/gateway/live-target`, declared as `=/api/gateway/live-target`, answers
   `{ok, live, staged, staged_cancel_available, previous, live_verified, pinned,
-  restore_restart_pending, service}`: the
+  restore_restart_pending, restorable, service}`: the
   checkout the Gateway runs from, the one a cutover has staged for its next start,
   whether that stage can be cancelled without a restart, the one-level undo target,
   `false` in `live_verified` when the Gateway cannot confirm the checkout it runs, and,
@@ -4628,7 +4640,13 @@ route all the same.
   From level 117, `pinned` is `true` while the pointer names any checkout, usable or not,
   and `restore_restart_pending` is `true` after a restore that could not restart the Gateway
   itself, until it restarts. An older host answers neither key: read a missing key as
-  `false`. Paths and service facts only. `service` is `{manager, active, start_id, reason,
+  `false`. From level 123, `restorable` is `true` while Restore installed build has
+  something to clear: the pointer is pinned, or the service definition a cutover staged
+  still boots a checkout (a pointer cleared by hand, a drop-in a `service uninstall`
+  left; on macOS, a launcher a checkout's own `service install` wrote counts only while a
+  saved installer record exists, since without one Restore can only refuse). Gate a
+  Restore control on it; on an older host, which does not send it, fall
+  back to `pinned`. Paths and service facts only. `service` is `{manager, active, start_id, reason,
   manual_restart_command}`:
   - `manager`: `"systemd"`, `"launchd"` or `"foreground"`, what a restart from the
     Gateway runs through while one is automatic, else `null`. A Windows Gateway,
