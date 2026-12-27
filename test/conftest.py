@@ -384,6 +384,7 @@ from conftest_resets_app_token_denials import (  # noqa: E402,F401 -- bound for 
     _forget_app_token_refusal_streaks,
 )
 from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_agent_copy_notifier,
     _forget_app_auto_update_state,
     _forget_crew_api_stops_in_memory,
     _forget_hook_load_backoff,
