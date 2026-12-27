@@ -19,7 +19,7 @@ Instance fields read: ``_acp_backend``, ``_agent``, ``_agent_capabilities``,
 ``_pool_lookup``, ``_record_keeping_sessions``, ``_record_tree_in_background``,
 ``_refuse_over_ceiling_start``,
 ``_remote_session_servers``, ``_remote_workspace_agents``, ``_sandbox_wrapped_by_crew``,
-``_session_label_elements``, ``_start_time``, ``_wire_mode_id``, ``_work_dir``,
+``_scratch_dir``, ``_session_label_elements``, ``_start_time``, ``_wire_mode_id``, ``_work_dir``,
 ``_workflow_sink``, ``_write_remote_token``,
 ``can_release``,
 ``kas_spawn_route``, ``release_session``.
@@ -51,6 +51,7 @@ from kiro_crew.acp.kas_start_agent import START_AGENT_ID, parking_load
 from kiro_crew.acp.mcp_projection_fingerprint import McpProjectionUnchanged, projection_fingerprint
 from kiro_crew.acp.mcp_prune import prune_session_servers, record_pruned
 from kiro_crew.acp.mcp_reattempt import SandboxRuleRefusal, retried_over_loopback
+from kiro_crew.acp.mcp_relay_note import record_stand_ins
 from kiro_crew.acp.mcp_session_report import (
     active_custom_agent,
     required_managed_servers,
@@ -75,11 +76,11 @@ from kiro_crew.acp.runtime_session_create import (
     _merge_start_phases,
 )
 from kiro_crew.acp.runtime_session_setup import (
+    _as_sent,
     _disable_check_scope,
     _drop_withdrawn_stubs,
     _kas_worker_stub_names,
     _pooled_session_servers_and_ref_spec,
-    _with_runtime_ipc_pickups,
     registry_record_waits,
 )
 from kiro_crew.acp.session_frame_queue import set_parked
@@ -488,10 +489,8 @@ async def load_session(
         )
     _add_start_phase(compose_steps, "session_load.compose.mcp", compose_mcp_t0)
     mirror_used = mirrored is not None
-    if mirror_used:
-        # Once, on the array as it will be sent: the member entries above replace
-        # same-name projected ones, so issuing before them left those unserved.
-        mcp_servers = _with_runtime_ipc_pickups(self, mcp_servers, stub_token)
+    if mirrored is not None:
+        mcp_servers = _as_sent(self, mcp_servers, mirrored)
     # Narrowed by the host for the same reason session/new is, and it matters
     # MORE here: session/load re-initializes the session's servers, so a
     # rejected array does not just fail to add tools -- it takes them away from
@@ -947,6 +946,8 @@ async def load_session(
             await asyncio.shield(self.terminate_session(resume_sid))
             raise
 
+    if mirror_used:
+        await record_stand_ins(report, self._scratch_dir, wire_servers, stub_token)
     # Mirrors create_session: a resumed session gets the same
     # canonical-crew watchdog snapshot, resolved off-loop.
     _crew = crew_agent if crew_agent is not None else self._crew_agent
@@ -1035,6 +1036,7 @@ async def load_session(
         )
     # Mirrors create_session: load re-declares the servers, so re-record them.
     handle.record_mcp_launches(ref_spec, wire_servers)
+    await self._harness.note_mcp_servers(handle, active_agent, ref_spec, wire_servers, kas_agents)
     self._start_mount_check(handle, wire_servers, resume_sid, session_key, request_sent_at)
 
     mode_switched = False

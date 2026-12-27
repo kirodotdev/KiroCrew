@@ -627,6 +627,7 @@ class _UnsharedClient:
     def __init__(self, clock: _Clock, *, delay: float, backend: str) -> None:
         self._acp_backend = backend
         self._registered_session = False
+        self._relay_notes_due = False
         # The injected turn clock, moved by this double's backend instead of by waiting.
         self._turn_clock = clock.monotonic
         self._turn_done = asyncio.Event()

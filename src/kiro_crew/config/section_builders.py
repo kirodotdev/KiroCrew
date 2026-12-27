@@ -44,6 +44,7 @@ from kiro_crew.config.fields import (
     _safe_float,
     _safe_int,
     _safe_list,
+    _safe_nonnegative_float,
     _safe_nonnegative_int,
     _safe_str,
     field_default,
@@ -746,6 +747,12 @@ def _build_mcp_gateway_config(mcp_gateway_data: dict, document: object = None) -
             enabled=subscriptions_data.get("enabled") is True,
             max_pinned_backends=subscriptions.read("max_pinned_backends", _safe_int, 0),
             event_service=subscriptions_data.get("event_service") is True,
+            wake_window_secs=subscriptions.read(
+                "wake_window_secs",
+                # One day: a larger value (nanoseconds typed for seconds) overflows the
+                # wake timer's deadline, so it falls back to the default like a negative.
+                lambda value, default: _safe_nonnegative_float(value, default, hi=86400.0),
+            ),
         ),
         event_subscriptions=McpEventSubscriptionsConfig(
             enabled=_section_dict(mcp_gateway_data, "event_subscriptions").get("enabled") is True,

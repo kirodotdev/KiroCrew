@@ -1000,9 +1000,11 @@ Five things read from those units are not carried, and are lost once the units a
   writes, `store.refuse_lost_listed_units`) stats each recorded path (`lstat`, so a segment that
   is a link is compared as the link it was listed as) instead of listing the folder again, the
   residue test reads the recorded segments, and the fold's existence checks, opens, walks, log
-  identity and savepoint checks, the savepoints a cold fold writes part way through, header and
+  identity and savepoint checks, the raw-record digest a unit with no cut counter is checked by,
+  the savepoints a cold fold writes part way through, header and
   opening reads of a selected unit take its segments from the record
-  (`store_units.recorded_segment_paths`). A mark read from the record is not kept in the unit
+  (`store_units.recorded_segment_paths`). A savepoint write's check that its unit still has a
+  segment stats the recorded segments, so a unit removed since the record reads as gone. A mark read from the record is not kept in the unit
   mark cache, whose stamps are of the live folder. A recorded path that will not stat at
   that last check stops the rebuild as unable to read the crew log, since nothing shows the unit
   unchanged. A
@@ -1014,16 +1016,17 @@ Five things read from those units are not carried, and are lost once the units a
   again" (`ListedUnitUnreadable`, `crew_log_incomplete`); a layout that stays the same keeps its
   own error, and a unit folder with no segment holding content is residue that holds no record and
   neither counts as unprovable nor stops the rebuild. A unit the strict listing could not prove
-  that proves by the time it refuses was published while the listing read it, and one gone by then
-  was removed while it read; both read as "rebuild again" too, and the rebuild's pre-check
-  counts a unit as unreadable only when it is still there, holds content and fails to prove on a
-  second read. Other holders record a unit when a read
+  that proves by the time it refuses was published while the listing read it, and one gone by then,
+  or whose segments (by name and inode) changed while it was checked, was being removed while it
+  read; all read as "rebuild again" too, and the rebuild's pre-check
+  counts a unit as unreadable only when it is still there, holds content, fails to prove on a
+  second read and kept the same segments through both reads. Other holders record a unit when a read
   first reaches it, so entering a held listing costs no read per unit. shortcut: a removal paused
   between two of its unlinks for the whole rebuild leaves survivors the listing recorded, and the
-  fold reads them as the unit, and a removal that takes a unit's header segment while a later
-  segment holding content stays through the pre-check's or the strict listing's two reads is
-  refused as an unreadable unit for that rebuild; close both if retention ever takes a lock the
-  rebuild can see.
+  fold reads them as the unit, and a removal that took a unit's header segment before the
+  pre-check or the strict listing reached it and then paused through their reads is refused as an
+  unreadable unit for that rebuild; close both if retention ever takes a lock the rebuild can
+  see.
 - **How many units past the limit a board's reads left out.** The project report and the work tree
   read a board's newest `projection_workstreams.WORKSTREAMS_UNIT_LIMIT` units and say how many older
   ones they left out. A carry is read over those same units, so it holds what the reads showed, but

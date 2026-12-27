@@ -1013,7 +1013,13 @@ class ProfileStore:
                 # current_context() unavailable (pre-boot / tests) — the boot floor
                 # covers boot; nothing to escalate here.
                 logger.debug("runtime unrecoverable escalation skipped", exc_info=True)
-        declared = frozenset(fallback_stems) if _declared_fallback() is not None else frozenset()
+        # With no stem substituted there is nothing to record, so skip the lookup: boot
+        # reloads before it installs the context, where the lookup logs a traceback.
+        declared = (
+            frozenset(fallback_stems)
+            if fallback_stems and _declared_fallback() is not None
+            else frozenset()
+        )
         if _note_declared_fallback(declared):
             stems = ",".join(sorted(declared))
             logger.warning(

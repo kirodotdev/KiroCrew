@@ -6823,7 +6823,8 @@
         "resource_subscriptions": {
           "enabled": false,
           "event_service": false,
-          "max_pinned_backends": 16
+          "max_pinned_backends": 16,
+          "wake_window_secs": 60.0
         },
         "event_subscriptions": {
           "enabled": false
@@ -7330,7 +7331,8 @@
       "defaultValue": {
         "enabled": false,
         "event_service": false,
-        "max_pinned_backends": 16
+        "max_pinned_backends": 16,
+        "wake_window_secs": 60.0
       }
     },
     {
@@ -7376,6 +7378,21 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 16
+    },
+    {
+      "path": "mcp_gateway.resource_subscriptions.wake_window_secs",
+      "kind": "core",
+      "type": "number",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Wake Coalescing Window",
+      "help": "Seconds a subscription's updates are folded into one wake. 0 removes the coalescing delay; text past the per-wake size limit is still folded, with a dropped-text notice. At most 86400 (one day); a larger value is ignored. Read when the gateway starts, so a change takes effect after a restart. Default 60.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 60.0,
+      "requiresRestart": true
     },
     {
       "path": "mcp_gateway.event_subscriptions",

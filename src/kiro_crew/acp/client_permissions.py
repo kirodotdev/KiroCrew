@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 from kiro_crew import acp_tool_gate, mediated_request_capability, permission_floor
 from kiro_crew import sel as sel_module
@@ -467,18 +467,13 @@ async def approve_tool(
     return True
 
 
-def _bridged_servers(client: AcpClient) -> tuple[str, ...]:
-    """The placed servers this session reaches through a Crew-owned Connection bridge."""
-    session_key = getattr(client, "_session_key", None) or ""
+def bridged_among(session_key: str, placed: Iterable[str]) -> tuple[str, ...]:
+    """Those of *placed* that *session_key* reaches through a Crew-owned Connection bridge."""
     if not session_key:
         return ()
     from kiro_crew.connections import crew_oauth_proxy
 
-    return tuple(
-        n
-        for n in client._placed_mcp_server_names()
-        if crew_oauth_proxy.is_connection_server(session_key, n)
-    )
+    return tuple(n for n in placed if crew_oauth_proxy.is_connection_server(session_key, n))
 
 
 def answered_once(backend: str | None) -> bool:
@@ -1611,7 +1606,9 @@ def _build_permission_event(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent | 
             kas_consent_meta=self.backend == ACP_BACKEND_KAS,
             harness_backend=self.backend,
             harness_mcp_servers=self._harness_mcp_server_names(),
-            bridged_mcp_servers=_bridged_servers(self),
+            bridged_mcp_servers=bridged_among(
+                getattr(self, "_session_key", None) or "", self._placed_mcp_server_names()
+            ),
             side_read_only=getattr(self, "_side_read_only", False),
             deepseek_read_only_issue=getattr(
                 self, "_deepseek_read_only_issue", "the harness composition was not read back"

@@ -51,7 +51,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -130,6 +130,8 @@ NOT_MOUNTED_REASON = "check the server's command, then start a new session"
 WITHHELD_REGISTRY = "registry"
 WITHHELD_SWITCHED_OFF = "switched_off"
 WITHHELD_FEATURE_OFF = "feature_off"
+#: The organization's policy refuses the server (``mcp_server_policy``).
+WITHHELD_POLICY = "policy"
 WITHHELD_INSECURE_URL = "insecure_url"
 WITHHELD_STUB_WITHDRAWN = "stub_withdrawn"
 #: The spec entry declares neither a ``command`` nor a ``url``.
@@ -149,6 +151,7 @@ WITHHELD_REASONS = frozenset(
         WITHHELD_REGISTRY,
         WITHHELD_SWITCHED_OFF,
         WITHHELD_FEATURE_OFF,
+        WITHHELD_POLICY,
         WITHHELD_INSECURE_URL,
         WITHHELD_STUB_WITHDRAWN,
         WITHHELD_NO_TRANSPORT,
@@ -1428,6 +1431,11 @@ class McpSessionReport:
         if clean in self._failed and clean not in self.crew_left_out:
             self.crew_left_out = (*self.crew_left_out, clean)
         return changed
+
+    def record_pruned_late(self, reasons: Mapping[str, str]) -> None:
+        """:meth:`record_pruned` for servers learned of after the start, announced once."""
+        if any([self.record_pruned(name, reason) for name, reason in reasons.items()]):
+            self._announce()
 
     def has_reported(self, name: Any) -> bool:
         """True when the report holds a settled state for *name* (see :meth:`unreported`)."""

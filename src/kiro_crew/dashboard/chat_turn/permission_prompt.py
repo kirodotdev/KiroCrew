@@ -994,6 +994,22 @@ async def _on_permission_prompt(
                 crew_log_session=_crew_log_sid,
                 turn=_crew_log_turn_no,
             )
+            # A turn a Slack channel message started tells its thread (one plain call).
+            from kiro_crew.channel_host import card_notice
+
+            # The tool's name, or the harness's own tool id (``claude#Edit``): never
+            # the title or input, which carry the call's arguments.
+            from kiro_crew.dashboard.state import row_mid
+
+            # Keyed by this card's own row: a second override card for the same call
+            # shares the request id and is a card of its own.
+            card_notice.note_card(
+                slot.key,
+                f"{event.request_id}:{row_mid(permission_row) or ''}",
+                card_notice.TOOL_APPROVAL,
+                event.tool_name
+                or str(getattr(event, "harness_tool_id", "") or "").rpartition("#")[2],
+            )
             # The chat's own Crew API stream: ``approval.requested`` once the request
             # has its ``apr_`` id, and ``approval.decided`` once the index stored its
             # end. Only a prompt that waits is announced: one declined or answered

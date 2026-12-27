@@ -37,7 +37,7 @@ from urllib.request import url2pathname
 from kiro_crew import acp_tool_gate, agent_scratch, agent_sdk, platform_compat
 from kiro_crew.acp import launch as launch_mod
 from kiro_crew.acp.harness import pi as pi_mod
-from kiro_crew.acp.harness._common import MembershipHarness
+from kiro_crew.acp.harness._common import MembershipHarness, array_server_names
 from kiro_crew.acp.harness.base import (
     NotificationAliases,
     ProcessAdapter,
@@ -1057,13 +1057,15 @@ class _DeepseekSession:
     session, so one session's ask can never vouch for another session's call under
     the same id. Approval is recorded rather than refusal, so every way a request
     ends without a yes (any refusal path, a cancel, no answer yet) counts as no.
+    *placed* is the server names of the session's array, in its order.
     """
 
-    __slots__ = ("approved", "asked", "tripped")
+    __slots__ = ("approved", "asked", "placed", "tripped")
 
     def __init__(self) -> None:
         self.asked: set[str] = set()
         self.approved: set[str] = set()
+        self.placed: tuple[str, ...] = ()
         #: ``(tool_call_id, outcome)`` of the call that tripped, for the audit row.
         self.tripped: tuple[str, str] | None = None
 
@@ -1300,6 +1302,28 @@ class DeepseekHarness(MembershipHarness):
                 "which a shared process cannot give it; it runs on a process of its own."
             )
         return _DeepseekSession()
+
+    def session_meta(
+        self,
+        state: Any,
+        mcp_servers: list[dict[str, Any]],
+        *,
+        zero_tools: bool = False,
+        builtin_tools: tuple[str, ...] | None = None,
+        stub_token: str = "",
+    ) -> dict[str, Any] | None:
+        """No envelope; record the servers this request places on the session.
+
+        dsh names a Connection's call by its title alone, which is split against them
+        (``permission_requests.bridged_title_identity``).
+        """
+        if isinstance(state, _DeepseekSession):
+            state.placed = array_server_names(mcp_servers)
+        return None
+
+    def placed_mcp_servers(self, state: Any) -> tuple[str, ...]:
+        """What :meth:`session_meta` recorded for this session."""
+        return state.placed if isinstance(state, _DeepseekSession) else ()
 
     def permission_refusal(
         self, state: Any, event: Any, *, unclassified: bool

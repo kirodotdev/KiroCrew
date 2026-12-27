@@ -1518,6 +1518,10 @@ class ClaudeHarness(MembershipHarness):
             state._claude_config_dir or self._child_config_dir,
         )
 
+    def placed_mcp_servers(self, state: Any) -> tuple[str, ...]:
+        """Read live off the session's own client state, so an MCP re-send is seen."""
+        return tuple(state._harness_mcp_server_names()) if state is not None else ()
+
     def bind_session_handle(self, state: Any, handle: Any) -> None:
         """Stamp the spec's ``toolsSettings`` shell and write allowlists on the handle,
         and record the agent prompt the envelope carried as a native document, with what

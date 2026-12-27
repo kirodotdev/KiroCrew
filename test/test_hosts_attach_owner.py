@@ -26,8 +26,9 @@ from test_hosts_attach import APP, DEST, INSTALL, OTHER, _attach, _run, world  #
 
 from kiro_crew.apps import hosts_attach as ha
 from kiro_crew.cloud import attach_engine as ae
+from kiro_crew.cloud import host_pod_scripts as hps
 from kiro_crew.cloud import host_pod_transport as tr
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.testing.wait import async_wait_until, default_timeout
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the attach lane is POSIX")
 
@@ -172,6 +173,42 @@ def test_a_check_claiming_while_a_clean_deletes_keeps_its_new_folder(
     monkeypatch.setenv("PATH", f"{shims}:{os.environ['PATH']}")
     _updated, info = _run(ha.detach(world.state, first, clean=True))
     assert info["cleaned"] is True
+    assert _owner(world) == second.id
+
+
+@pytest.mark.parametrize("resumed", [False, True])
+def test_a_clean_that_hangs_leaves_the_folder_the_next_attachment_claimed(
+    world, monkeypatch, tmp_path, resumed  # noqa: F811
+) -> None:
+    """The gateway gave the clean's answer up and released the folder while the script hung
+    in its unit files: it asks whose the folder is again before it takes it. *resumed*: a
+    clean that finds no folder at first, and another attachment's after."""
+    first = _claimed(world, _attach(world))
+    second = _attach(world, app=OTHER, dest="someone@alias.example.test")
+    if resumed:
+        shutil.rmtree(_folder(world))
+        first = _run(ha.update_facts(world.state, first.id, {"clean_started": True}))
+    (world.host.home / ".config" / "systemd" / "user").mkdir(parents=True)
+    shims = tmp_path / "shims"
+    shims.mkdir()
+    check = tmp_path / "second-check.sh"
+    check.write_text(ae.owner_check(second.id, claim="any") + "true\n", encoding="utf-8")
+    real = shutil.which("rm")
+    (shims / "rm").write_text(
+        "#!/bin/sh\n"
+        'case "$*" in *kchp-pod@.service)\n'
+        f'  {real} -f -- "$HOME/kirocrew-host-pods/{ae.OWNER_FILE}"; sh {shlex.quote(str(check))};;\n'
+        "esac\n"
+        f'exec {real} "$@"\n',
+        encoding="utf-8",
+    )
+    (shims / "rm").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shims}:{os.environ['PATH']}")
+    transport = ae.engine_for_job(first).pod_transport(
+        instance_id="", tag="", profile=first.profile, region=""
+    )
+    answer = tr.parse_result(transport.run(hps.CLEAN_SCRIPT, timeout_secs=default_timeout()).stdout)
+    assert answer == {"ok": False, "code": "clean_refused"}
     assert _owner(world) == second.id
 
 

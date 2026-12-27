@@ -907,7 +907,9 @@ the channel's token; the multi-agent channels under `/api/channels` hold none, a
 reading a channel and sending through it stay open. Deleting one deletes its transcript
 (`session.delete`). `saved_credentials.write` picks which stored secret or AWS profile the
 agents and sign-ins use: a project's AWS profile, an MCP server's client secret, an OAuth
-client, a deploy profile and the default one (`PUT /api/deploy/config`). A cron job's secret grant hands a
+client, an access token a connection signs in with, an MCP store source and its key, a
+deploy profile and the default one (`PUT /api/deploy/config`). A teammate still connects
+with what is saved, searches every source and adds servers from them. A cron job's secret grant hands a
 vault value to a job. Start now (`POST /api/chat/slots/{slot}/start-now`, §4 Start now)
 trades another person's wait for the caller's. A backup holds the raw config and an import replaces it. Turning
 Remote Control off shuts every person out until someone is at the host (the handler
@@ -1942,6 +1944,28 @@ person's cancel, admission turned off and restart reconcile may also end any of 
 Leaving the queue frees its place at once, so repeated cancels cannot fill
 `principal_queue`. A card cancelled through the work API, or whose sender was removed,
 does not run.
+
+The startup drain (`drain_restored_parked_sends`) starts the parked cards that the saved
+queue holds, and the periodic save of a chat runs every 5 seconds, so a crash before it can
+bring back a removed card. The card's Cancel, a hard stop, a rewind that discards it and the
+drain's dropped-authorization sweep therefore save the chat at once
+(`dashboard/queue_removal.save_removal`, which moves `flush_slot_now` forward in a thread).
+
+- Only a removed card that names parked work asks for this save. No restart starts any
+  other card by itself, so it is left to the periodic save.
+- Removals made before a save reads the queue share it, and two of these saves of one chat
+  start at least 1 second apart. Each starts after the save that accepting a message began
+  (`start_queue_persist`), which can still hold the removed card. A refused save is tried again for up to 3 seconds; after
+  that it is owed to the periodic save.
+- The first three wait up to 3 seconds for the save before they answer; it goes on after
+  that. The sweep takes the card off at once and announces the drop (`queue_pop`, the
+  notices, the audit row) when the save is known or those 3 seconds pass; with no save to
+  wait for it announces the drop at once.
+- A removal never fails because the chat cannot be saved. Cancel, hard stop and rewind
+  answer `ok` with a `warning` and the code `queue_cancel_not_durable` (a hard stop that
+  also could not clear webhook messages keeps `webhook_messages_not_cleared`, and its
+  `warning` says both), and all four add a notice row to the chat. Until the save lands a
+  crash can still start the message.
 
 Capacity lives in memory (the scheduler and the live table); the store is the
 durable record. When any admission write fails (promotion, the pre-start
