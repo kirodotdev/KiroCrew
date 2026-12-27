@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import source_corpus
 
 from kiro_crew import dbus_client, gh_keyring_handoff, platform_compat
 
@@ -250,10 +251,11 @@ def test_only_the_two_gateway_gh_spawns_ask_for_the_token() -> None:
 
     root = Path(gh_keyring_handoff.__file__).resolve().parent
     callers: set[str] = set()
-    for path in root.rglob("*.py"):
+    for path, _text, tree in source_corpus.parsed_candidates(
+        require_any=("gh_keyring_token_env",), skip_syntax_errors=False
+    ):
         if path.name == "gh_keyring_handoff.py":
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             name = node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", None)
             if name == "gh_keyring_token_env":
