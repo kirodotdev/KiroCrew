@@ -396,7 +396,7 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
   const queryKey = [...dashboardQueryKey(target), locale, staged ? 'preview' : 'live']
   const { data, dataUpdatedAt, isLoading, isError, isFetching, error, refetch } = useQuery({
     queryKey,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       // A live load only; a staged/preview read is a person action, not the
       // every-open path #20952 is about, so it is not timed.
       const timer = staged ? null : startDashboardLoadTiming(timingLabel)
@@ -406,7 +406,7 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
       timingRef.current = timer
       const read = () => (target.kind === 'member'
         ? (staged ? api.memberDashboard(target.slug, target.member, locale, true) : api.memberDashboard(target.slug, target.member, locale))
-        : api.sessionDashboard(target.slot, locale, staged))
+        : api.sessionDashboard(target.slot, locale, staged, signal))
       // Until a read lands a Bot's dashboard shows only its skeleton, so that read is
       // one a person waits on: it goes to the front of the read line (api/readGate),
       // ahead of the thirty or so reads the Bot page queues on open. A root session's

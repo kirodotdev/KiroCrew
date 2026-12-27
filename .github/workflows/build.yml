@@ -314,6 +314,9 @@ jobs:
           & $python -s packaging/precompile_windows.py --root $out --module kiro_crew.cli_server --module kiro_crew.mcp_gateway.stub
           if ($LASTEXITCODE -ne 0) { throw "precompiling the gateway import closure failed." }
           Remove-Item Env:PYTHONDONTWRITEBYTECODE
+          # The gateway's boot image, from one offline start of this payload.
+          & $python -s -P packaging/build_boot_image.py
+          if ($LASTEXITCODE -ne 0) { throw "the boot image was not built." }
           # Fail here, before the installer is built, when a payload file is too
           # deep for an update to move it out of the way (the script states the
           # budget's arithmetic). -B: measuring must not write bytecode into it.
@@ -354,7 +357,6 @@ jobs:
             website/electron/runtime-evidence/gateway-stdout.log
             website/electron/runtime-evidence/gateway-stderr.log
             website/electron/runtime-evidence/native-install-mode.png
-            website/electron/runtime-evidence/update-refused-path-too-long.png
           if-no-files-found: warn
 
   # Resolve which desktop platforms a PR builds. Linux (both arches) ALWAYS
@@ -455,6 +457,7 @@ jobs:
               - 'packaging/desktop-bytecode.sh'
               - 'packaging/relocate_posix_scripts.py'
               - 'packaging/precompile_windows.py'
+              - 'packaging/build_boot_image.py'
               - 'packaging/python_notices.py'
               - 'packaging/python-licenses/**'
               - 'packaging/kas_notices.py'
@@ -467,10 +470,11 @@ jobs:
             # What build-windows-installer consumes: the wheel's packaging
             # metadata, the Electron/NSIS config, the payload assembly
             # (build-desktop.sh's build_backend_windows twin, precompile, the
-            # installer assets), the installer test, and the gateway leg's two
-            # entry modules plus the fake ACP backend it boots against. Broad on
-            # purpose: a missed path skips a gate. The rest of src/ is left out
-            # (it would match nearly every PR); see the job's own comment.
+            # installer assets), the installer test, what a gateway start and the
+            # boot image the build makes for it go through first, plus the fake ACP
+            # backend the gateway leg boots against. Broad on purpose: a missed path
+            # skips a gate. The rest of src/ is left out (it would match nearly every
+            # PR); see the job's own comment.
             windows_installer:
               - 'website/electron/**'
               - 'website/package.json'
@@ -484,6 +488,14 @@ jobs:
               - 'setup.py'
               - 'MANIFEST.in'
               - 'src/kiro_crew/__main__.py'
+              - 'src/kiro_crew/_bootstrap.py'
+              - 'src/kiro_crew/boot_image*.py'
+              - 'src/kiro_crew/boot_prefetch.py'
+              - 'src/kiro_crew/docstring_drop.py'
+              - 'src/kiro_crew/gateway_early_start.py'
+              - 'src/kiro_crew/gateway_entry.py'
+              - 'src/kiro_crew/gateway_imports.py'
+              - 'src/kiro_crew/staged_start.py'
               - 'src/kiro_crew/cli_server.py'
               - 'src/kiro_crew/cli_server_*.py'
               - 'src/kiro_crew/testing/**'

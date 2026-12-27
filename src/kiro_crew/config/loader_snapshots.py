@@ -219,6 +219,7 @@ def _scan_materialized_index(agents_dir: Path) -> tuple[frozenset[str], dict[str
     # the edge must resolve lazily. A failure here propagates to
     # refresh_materialized_agents, which logs and leaves the snapshot untouched —
     # fail-closed, rather than falling back to an unguarded read.
+    from kiro_crew.gate_walk import one_walk
     from kiro_crew.hooks import safe_read_file
 
     _SCAN_STATE.complete = True
@@ -240,49 +241,50 @@ def _scan_materialized_index(agents_dir: Path) -> tuple[frozenset[str], dict[str
         _SCAN_STATE.complete = False
         _SCAN_STATE.skipped = None
         return frozenset(), {}
-    for af in candidates:
-        try:
-            # Through the sensitive-path gate, not a bare read: this directory is
-            # user-writable, so a symlink planted there (`evil.json` ->
-            # `~/.aws/credentials`) would otherwise be read verbatim by a boot
-            # refresh. safe_read_file re-checks the RESOLVED target and raises
-            # PermissionError for a refused path — an OSError subclass, so a
-            # refused entry is skipped by the same handler as an unreadable one.
-            # The canonical gate judges each resolved path inline: this scan
-            # runs off the loop and reads every spec, and the bounded gate would
-            # send each one to the resolver pool again.
-            data = parse_agent_spec_text(safe_read_file(str(af), canonical_gate=True), af)
-        except (ValueError, RecursionError, OSError) as exc:
-            # Its agent may be one this scan now leaves out; the scan is partial.
-            _SCAN_STATE.complete = False
-            skipped.append(af.stem)
-            if isinstance(exc, OSError):
-                _SCAN_STATE.read_failed = True
-            continue
-        # Skip stray non-object JSON a user may have dropped in the dir. The
-        # filename stem is only trusted AFTER the file parses as an agent config:
-        # naming an unparseable file dispatchable would hand kiro-cli a name it
-        # cannot load, and it would fall back to its own default silently, an
-        # invisible mismatch.
-        if not isinstance(data, dict):
-            continue
-        # Trust the config's DECLARED `name`, not the filename. `kiro-cli agent
-        # list` enumerates agents by their declared name — an app agent written to
-        # `mochi--mochi.json` with `"name": "mochi"` is listed as `mochi`, and
-        # `mochi--mochi` is not listed at all. Treating the stem as dispatchable
-        # would hand kiro-cli a name it does not know, which falls back to its own
-        # default silently, an invisible mismatch. The
-        # stem is used ONLY when the config declares no name, where it is the only
-        # identifier available.
-        declared = data.get("name")
-        if isinstance(declared, str) and declared:
-            names.add(declared)
-            if declared != af.stem:
-                if af.stem in stems and stems[af.stem] != declared:
-                    ambiguous.add(af.stem)
-                stems[af.stem] = declared
-        else:
-            names.add(af.stem)
+    with one_walk():
+        for af in candidates:
+            try:
+                # Through the sensitive-path gate, not a bare read: this directory is
+                # user-writable, so a symlink planted there (`evil.json` ->
+                # `~/.aws/credentials`) would otherwise be read verbatim by a boot
+                # refresh. safe_read_file re-checks the RESOLVED target and raises
+                # PermissionError for a refused path — an OSError subclass, so a
+                # refused entry is skipped by the same handler as an unreadable one.
+                # The canonical gate judges each resolved path inline: this scan
+                # runs off the loop and reads every spec, and the bounded gate would
+                # send each one to the resolver pool again.
+                data = parse_agent_spec_text(safe_read_file(str(af), canonical_gate=True), af)
+            except (ValueError, RecursionError, OSError) as exc:
+                # Its agent may be one this scan now leaves out; the scan is partial.
+                _SCAN_STATE.complete = False
+                skipped.append(af.stem)
+                if isinstance(exc, OSError):
+                    _SCAN_STATE.read_failed = True
+                continue
+            # Skip stray non-object JSON a user may have dropped in the dir. The
+            # filename stem is only trusted AFTER the file parses as an agent config:
+            # naming an unparseable file dispatchable would hand kiro-cli a name it
+            # cannot load, and it would fall back to its own default silently, an
+            # invisible mismatch.
+            if not isinstance(data, dict):
+                continue
+            # Trust the config's DECLARED `name`, not the filename. `kiro-cli agent
+            # list` enumerates agents by their declared name — an app agent written to
+            # `mochi--mochi.json` with `"name": "mochi"` is listed as `mochi`, and
+            # `mochi--mochi` is not listed at all. Treating the stem as dispatchable
+            # would hand kiro-cli a name it does not know, which falls back to its own
+            # default silently, an invisible mismatch. The
+            # stem is used ONLY when the config declares no name, where it is the only
+            # identifier available.
+            declared = data.get("name")
+            if isinstance(declared, str) and declared:
+                names.add(declared)
+                if declared != af.stem:
+                    if af.stem in stems and stems[af.stem] != declared:
+                        ambiguous.add(af.stem)
+                    stems[af.stem] = declared
+            else:
+                names.add(af.stem)
     # A stem that is itself some agent's declared name already dispatches that
     # agent; one two configs share is no evidence of which was meant. The map is
     # kept for the process, so it is bounded here, where it is built: an
@@ -874,7 +876,7 @@ def _log_default_agent_reset(alias: str, template: str) -> None:
         logger.debug("SEL default-agent-reset event failed", exc_info=True)
 
 
-def publish_materialized_agents(names: Iterable[str]) -> None:
+def publish_materialized_agents(names: Iterable[str], *, written: bool = True) -> None:
     """Add *names* to the snapshot immediately, with no filesystem access.
 
     A pure set union — safe to call from anywhere, including the event loop.
@@ -889,12 +891,18 @@ def publish_materialized_agents(names: Iterable[str]) -> None:
     scheduled rescan fills in everything else moments later, and in a synchronous
     context the scheduler rescans inline, so the union is immediately superseded
     by a complete snapshot.
+
+    *written* False says the agents' files were already what the caller derived. Names
+    the snapshot holds then add nothing to it, and a scan taken before this call saw the
+    same files, so it stays the current one.
     """
     global _MATERIALIZED_AGENTS, _MATERIALIZED_AGENTS_READY, _MATERIALIZED_AGENTS_GENERATION
     fresh = {n for n in names if isinstance(n, str) and n}
     if not fresh:
         return
     with _MATERIALIZED_AGENTS_LOCK:
+        if not written and _MATERIALIZED_AGENTS_READY and fresh <= _MATERIALIZED_AGENTS:
+            return
         _MATERIALIZED_AGENTS = frozenset(_MATERIALIZED_AGENTS | fresh)
         _remember_seen(fresh)
         _MATERIALIZED_AGENTS_READY = True

@@ -209,8 +209,8 @@ the stored art, as it keeps the render cache.
 in the shell's own userData directory and refuses any other type, an empty body
 or one over 512 KB, which clears the stored art. `splashQuery` passes the file as
 `?splash=` on every splash paint, cold boot and reconnect alike. The art takes the
-place of the ghosts and of the closing wordmark, over the theme accent the splash
-already follows; with no art, or art that fails to load, the stock ghosts play.
+place of the ghosts, over the theme accent the splash already follows; with no
+art, or art that fails to load, the stock ghosts play.
 Under `prefers-reduced-motion: reduce` the art's `<img>` stays hidden and only
 decodes it, and one frame is painted onto a canvas, as the dashboard's
 `PackLoaderImage` does, so an animated SVG holds still.

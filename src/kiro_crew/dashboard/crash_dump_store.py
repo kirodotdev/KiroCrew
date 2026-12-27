@@ -1377,9 +1377,11 @@ def _read_healthy_marker(dumps_dir: Path | None = None) -> tuple[str, float]:
 
 
 def record_healthy_boot(dumps_dir: Path | None = None) -> None:
-    """Record that THIS process reached a serving state.
+    """Record that THIS process finished its start.
 
-    Written once, when the dashboard publishes ``DashboardState.ready``. The
+    Written once (``_dispatch_healthy_boot_marker``): by the API-only server at
+    ready, and by the dashboard, later than ready, when every saved chat is back,
+    the enabled apps have started and the boot MCP probe is over. The
     content is this process's own ``(pid, domain, start_id)`` — the same
     identity triple a dump header carries — so a later boot can ask whether
     the instance that wrote a given dump had ever finished starting up.
@@ -1441,7 +1443,7 @@ def dump_owner_reached_healthy(dump_path: Path, dumps_dir: Path | None = None) -
 def later_boot_reached_healthy(dump_path: Path, dumps_dir: Path | None = None) -> bool:
     """Did a gateway in the dump's PID domain finish starting up after *dump_path*'s stall?
 
-    The marker holds only the newest gateway that reached a serving state, so
+    The marker holds only the newest gateway that finished its start, so
     once a recovery boot comes up healthy it names that boot, not the dump's
     own writer. A marker written after the dump's last write (the stall) says a
     whole startup battery ran in that PID domain since. Same asymmetry as

@@ -1088,12 +1088,10 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
                 mode=mode,
                 resource=slot.key,
             )
-        from kiro_crew.dashboard import mode_scope
+        from kiro_crew.dashboard import chat_trust_restart, mode_scope
 
-        # After the policy refusal, so a denied pick keeps its own answer and audit.
-        loading = mode_scope.refuse_while_restoring(state)
-        if loading is not None:
-            return loading
+        if enabled and await mode_scope.overtaken(request, state, slot, mode):
+            return mode_scope.superseded_response()
         # A teammate's admission, apart from the pick order: asked before the pick takes
         # its place and once more at the write.
         admitted = (lambda: teammate_still_acting(request)) if subject else None
@@ -1101,6 +1099,7 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
             return teammate_access_ended()
         # Before this pick's first write: an All chats press in flight yields to it.
         undo_pick = mode_scope.begin_pick(state, slot, own=enabled)
+        await mode_scope.until_kept_is_read(state)
         keys = approve_for_me_keys(state)
         was_on = session_key in keys
         if was_on == enabled:
@@ -1109,6 +1108,10 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
             if enabled:
                 await mode_scope.after_pick(state, slot, owner_set=True, pick=undo_pick)
                 state.push_slots_update()
+            else:
+                # The one it kept over a restart can still be on its way back to it.
+                chat_trust_restart.note_mode_pick(state, slot, "normal")
+                await mode_scope.record_or_notify(state)
             return web.json_response({"ok": True, "approve_for_me": enabled})
         if _switch_target_busy(state, slot, session_key, provider):
             undo_pick()
@@ -1168,6 +1171,8 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": "a turn is in flight", "code": "turn_in_flight"}, status=409
             )
+        if not enabled:
+            chat_trust_restart.note_mode_pick(state, slot, "normal")
     try:
         sel().log_api_access(
             caller=named("dashboard:approve_for_me"),

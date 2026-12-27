@@ -19,7 +19,6 @@ from dataclasses import dataclass
 from typing import Literal
 
 from kiro_crew import shutdown_event as _gateway_shutdown_event
-from kiro_crew.apps.admission import app_admission_denied
 from kiro_crew.apps.backend_runtime import _FACADE, _facade
 from kiro_crew.apps.backend_runtime.pidfile import _forget_app_pid_if
 from kiro_crew.apps.backend_runtime.ports import _allocated_ports
@@ -38,12 +37,9 @@ from kiro_crew.apps.backend_runtime.tracking import (
     _restart_attempts,
     app_backend_lifecycle_flock,
 )
-from kiro_crew.apps.execution import (
-    app_execution_denied,
-    exempt_from_admission,
-    shipped_builtin_app_root,
-)
-from kiro_crew.apps.manager import _app_activation_denied, _read_installed, get_app_manifest
+from kiro_crew.apps.execution import app_execution_denied, shipped_builtin_app_root
+from kiro_crew.apps.manager import get_app_manifest
+from kiro_crew.apps.verdict import app_refusal
 from kiro_crew.platform.context import PlatformCompositionError
 from kiro_crew.platform.governance_profiles import GOVERNANCE_ERROR_REASON
 from kiro_crew.sel import sel
@@ -109,31 +105,17 @@ class ActivationVerdict:
 
 def _activation_denied(app_name: str, action: str) -> ActivationVerdict:
     """Re-vet restart activation; only governance-evaluator errors are transient."""
-    try:
-        denied = _app_activation_denied(app_name, fail_closed=True)
-    except PlatformCompositionError as exc:
-        return ActivationVerdict(denied=f"platform composition error: {exc}")
-    except Exception as exc:  # noqa: BLE001 — unexpected governance errors deny restart
-        return ActivationVerdict(denied=f"governance re-vet error: {exc}")
-    if denied:
-        return ActivationVerdict(
-            denied=denied,
-            transient=denied.startswith(GOVERNANCE_ERROR_REASON)
-            or denied.startswith("governance evaluation error:"),
-        )
-    installed = _read_installed(app_name)
-    if installed is None or not exempt_from_admission(app_name, installed.origin):
-        try:
-            admission_denied = app_admission_denied(
-                app_name,
-                manifest=get_app_manifest(app_name),
-                action=action,
-            )
-        except Exception as exc:  # noqa: BLE001 — admission uncertainty is a hard denial
-            return ActivationVerdict(denied=f"admission re-vet error: {exc}")
-        if admission_denied:
-            return ActivationVerdict(denied=admission_denied)
-    return ActivationVerdict()
+    refusal = app_refusal(app_name, action=action, strict=True)
+    if refusal is None:
+        return ActivationVerdict()
+    if isinstance(refusal.error, PlatformCompositionError):
+        return ActivationVerdict(denied=f"platform composition error: {refusal.error}")
+    return ActivationVerdict(
+        denied=refusal.reason,
+        transient=refusal.error is None
+        and refusal.asked == "governance"
+        and refusal.reason.startswith((GOVERNANCE_ERROR_REASON, "governance evaluation error:")),
+    )
 
 
 def boot_refusal(app_name: str) -> str:

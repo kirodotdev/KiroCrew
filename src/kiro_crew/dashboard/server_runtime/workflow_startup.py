@@ -381,6 +381,8 @@ def _kick_workflow_initialization(state: DashboardState) -> None:
     # Already loaded by the server import (chat_regenerate, chat_rewind, tool_approval).
     from kiro_crew.kas_workflows.chat import note_dashboard_wiring
 
+    # From here on, not from the task's own first step: a stop can come between the two.
+    state._interrupted_restore_pending = True
     hooks = asyncio.create_task(_install_kas_workflow_hooks(state), name="kas-workflow-hooks")
     state.kas_workflow_hooks_task = hooks
     state._background_tasks.add(hooks)
