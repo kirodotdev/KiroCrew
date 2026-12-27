@@ -930,6 +930,23 @@ whose grace default is bound at `def` time cannot be raised by a fixture; read
 the module constant at call time so its binding is the one seam.
 `test/test_update_installer_graceful_stop.py` is the example.
 
+### Shell limits: `ulimit -f` counts 1024-byte blocks on macOS
+
+macOS `/bin/sh` is bash 3.2. Outside POSIX mode every bash counts `ulimit -f`
+in 1024-byte blocks, and bash uses 512 in POSIX mode only from 4.0. dash, the
+Linux CI `sh`, counts 512. A script that converts bytes to blocks with `// 512`
+therefore gets twice the cap on macOS, and Linux CI stays green (#60667: a
+512 MiB fetch cap allowed 1 GiB).
+
+Code that sets a shell limit from bytes picks the block size from the shell it
+runs in. Its test stands bash, run by its own name, in for the trusted `sh`, so
+the 1024-byte count is also exercised on Linux, and asserts the number of bytes
+the file stops at. A test that only asserts "the write failed" passes with the
+cap doubled.
+
+A change to such a script runs the macOS shards before it merges (the
+`ci:macos` label): the on-demand gate does not pick them for it.
+
 ### Shell stand-ins run in the background: stdin is /dev/null
 
 A stand-in a `/bin/sh -c` script starts with `&` must not wait on stdin. Linux
