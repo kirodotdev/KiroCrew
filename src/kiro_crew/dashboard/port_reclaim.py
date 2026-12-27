@@ -335,9 +335,10 @@ async def reclaim_stale_gateway_port(
     listeners = await asyncio.to_thread(list_listeners, port)
     if listeners is None:
         log.warning(
-            "Cannot identify what holds port %d (lsof unavailable) — "
+            "Cannot identify what holds port %d (%s unavailable) — "
             "falling back to wait/retry.",
             port,
+            "netstat" if platform_compat.IS_WINDOWS else "lsof",
         )
         return UNAVAILABLE
     if not listeners:

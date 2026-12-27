@@ -97,3 +97,35 @@ async def test_put_offloads_atomic_write(monkeypatch) -> None:
     assert resp.status == 200
     assert write_threads
     assert all(thread_id != event_loop_thread for thread_id in write_threads)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["GET", "PUT"])
+async def test_config_load_runs_off_the_event_loop(monkeypatch, method) -> None:
+    """``KiroCrewConfig.load`` reads and may rewrite the config file, so neither the
+    GET nor the PUT may call it on the gateway event loop."""
+    import kiro_crew.config.loader as loader
+
+    config_path().write_text("{}", encoding="utf-8")
+    loader.KiroCrewConfig.load()
+
+    event_loop_thread = threading.get_ident()
+    load_threads: list[int] = []
+    original_load = loader.KiroCrewConfig.load.__func__
+
+    def recording_load(cls):
+        load_threads.append(threading.get_ident())
+        return original_load(cls)
+
+    monkeypatch.setattr(loader.KiroCrewConfig, "load", classmethod(recording_load))
+
+    if method == "PUT":
+        req = _put({"language_code": "pt-BR"})
+    else:
+        req = MagicMock(spec=web.Request)
+        req.method = "GET"
+    resp = await core.api_stt_config(req)
+
+    assert resp.status == 200
+    assert load_threads
+    assert all(thread_id != event_loop_thread for thread_id in load_threads)

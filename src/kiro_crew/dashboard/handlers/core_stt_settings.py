@@ -245,7 +245,7 @@ async def api_stt_config(request: web.Request) -> web.Response:
     owner_denied = await require_owner_for_dashboard_caller(request, "stt.config")
     if owner_denied is not None:
         return owner_denied
-    cfg = KiroCrewConfig.load()
+    cfg = await asyncio.to_thread(KiroCrewConfig.load)
     if request.method == "PUT":
         try:
             body = await request.json()
@@ -433,7 +433,7 @@ async def api_stt_config(request: web.Request) -> web.Response:
                 # config instead of silently resetting it.
                 logger.warning("STT config PUT: config.json is unparseable", exc_info=True)
                 return web.json_response({"error": "failed to read config file"}, status=500)
-        cfg = KiroCrewConfig.load()
+        cfg = await asyncio.to_thread(KiroCrewConfig.load)
 
     provider = cfg.stt.provider
     # Who this response is being assembled for. The custom-model pair below is the
