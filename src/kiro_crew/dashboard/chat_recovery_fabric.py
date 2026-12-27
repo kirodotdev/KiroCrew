@@ -130,6 +130,19 @@ def report_throttle_after_output(exc: BaseException, *, slot_key: str, account: 
         logger.debug("throttle report after output failed for slot %s", slot_key, exc_info=True)
 
 
+def turn_dependency_delay(turn: Any, exc: BaseException, local_delay: float) -> float:
+    """:func:`shared_dependency_delay` under *turn*'s budget key and sign-in."""
+    return shared_dependency_delay(
+        exc, local_delay, slot_key=turn.session_key, account=turn_account(turn)
+    )
+
+
+def turn_throttled_after_output(turn: Any, exc: BaseException) -> None:
+    """:func:`report_throttle_after_output` for *turn*: most agent turns that meet a
+    throttle have already streamed something, and it teaches the agent budget too."""
+    report_throttle_after_output(exc, slot_key=turn.session_key, account=turn_account(turn))
+
+
 async def hold_retry(turn: Any, delay: float, throttled: bool) -> bool:
     """Hold the retry queued after this turn for *delay*, outside the turn: the turn ends
     now, handing back its session lease and agent-budget place

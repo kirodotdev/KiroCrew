@@ -43,6 +43,13 @@ class Tri(enum.Enum):
 #: Why a session gave up a shared engine mid-placement (``acp.engine_native_leave``).
 ENGINE_NATIVE_LEAVE: Final = "engine_native_leave"
 
+
+def leaves_shared_engine(exc: BaseException) -> bool:
+    """Whether *exc* is a chat leaving its shared engine for one of its own: nothing was
+    lost, and it cannot repeat, because the next engine is not shared."""
+    return getattr(exc, "session_lost_reason", "") == ENGINE_NATIVE_LEAVE
+
+
 #: :func:`join_refusal`'s code for an engine that starts MCP servers itself. The one refusal
 #: a session goes past, and only back to the engine that may still hold it
 #: (``providers.chat_share_fabric``), with those servers held back.

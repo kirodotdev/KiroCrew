@@ -723,12 +723,9 @@ async def _on_acp_session_not_found(turn: _ChatTurn, exc) -> None:
     _creds = acp_error_needs_fresh_credentials(exc)
     _leaves = False
     if runtime_fabric_on():
-        from kiro_crew.fabric_session_verdict import ENGINE_NATIVE_LEAVE  # noqa: PLC0415
+        from kiro_crew.fabric_session_verdict import leaves_shared_engine  # noqa: PLC0415
 
-        # A chat leaving its shared engine for one of its own
-        # (``acp.engine_native_leave``): nothing was lost, so the turn keeps its one
-        # retry. It cannot repeat, because the next engine is not shared.
-        _leaves = getattr(exc, "session_lost_reason", "") == ENGINE_NATIVE_LEAVE
+        _leaves = leaves_shared_engine(exc)  # nothing was lost: the turn keeps its one retry
     logger.warning(
         "Backend %s for slot %s — re-loading on a fresh runtime",
         "could not load its cloud credentials" if _creds else "lost the session",
@@ -1089,18 +1086,10 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
     # Local curve, floored by the dependency coordinator's shared
     # cooldown for this provider scope (one schedule per scope, RFC
     # §4.4); a typed throttle is reported to the adaptive controller.
-    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
-
     if runtime_fabric_on():
-        # The agent budget's key and the turn's sign-in (``chat_recovery_fabric``).
         from kiro_crew.dashboard import chat_recovery_fabric  # noqa: PLC0415
 
-        _delay = chat_recovery_fabric.shared_dependency_delay(
-            exc,
-            _base_delay,
-            slot_key=turn.session_key,
-            account=chat_recovery_fabric.turn_account(turn),
-        )
+        _delay = chat_recovery_fabric.turn_dependency_delay(turn, exc, _base_delay)
     else:
         _delay = _shared_dependency_delay(exc, _base_delay, slot_key=slot.key)
     logger.info(
@@ -1172,14 +1161,10 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
                     TRANSIENT_NOTICE_META_KEY: _notice,
                 },
             )
-        if runtime_fabric_on():
-            # A dispatched worker waits OUTSIDE the turn (``chat_recovery_fabric``).
-            from kiro_crew.dashboard import chat_recovery_fabric  # noqa: PLC0415
-
-            if not await chat_recovery_fabric.hold_retry(turn, _delay, _throttled):
-                with retry_wait(slot, _delay):
-                    await _recovery_delay(_delay)
-        else:
+        # A dispatched worker waits OUTSIDE the turn (``chat_recovery_fabric``, on only).
+        if not runtime_fabric_on() or not await chat_recovery_fabric.hold_retry(
+            turn, _delay, _throttled
+        ):
             with retry_wait(slot, _delay):
                 await _recovery_delay(_delay)
         # The rewind awaits a KAS answer, so it runs BEFORE the Stop
@@ -1567,16 +1552,10 @@ async def _on_acp_posttoken_transient(turn: _ChatTurn, exc, _fb_candidate: str =
     # and the drop-after-backoff arm inside the helper — neither can carry
     # this attempt's credits, so the seam is the only place that bills them.
     await _persist_partial_reply(turn, "error: transient attempt")
-    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
-
     if runtime_fabric_on():
-        # A throttle after output teaches the agent budget too: most agent turns that
-        # meet one have already streamed something.
         from kiro_crew.dashboard import chat_recovery_fabric  # noqa: PLC0415
 
-        chat_recovery_fabric.report_throttle_after_output(
-            exc, slot_key=turn.session_key, account=chat_recovery_fabric.turn_account(turn)
-        )
+        chat_recovery_fabric.turn_throttled_after_output(turn, exc)
     if _fb_candidate:
         # The partial is already on screen, so the notice reads below the text it
         # interrupts. The allowance re-arms for the candidate and is spent again only
