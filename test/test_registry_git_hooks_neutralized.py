@@ -441,9 +441,7 @@ async def test_prewarm_local_git_steps_carry_no_longpaths_off_windows(monkeypatc
     for _argv, env in seen:
         assert ("core.longpaths", "true") not in _command_config(env), env
         if not env.get("NETWORK"):
-            assert _command_config(env) == [
-                ("safe.directory", (tmp_path / "dest").as_posix())
-            ], env
+            assert _command_config(env) == [("safe.directory", (tmp_path / "dest").as_posix())], env
 
 
 def _command_config(env: dict[str, str]) -> list[tuple[str, str]]:

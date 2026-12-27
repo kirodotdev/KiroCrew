@@ -544,9 +544,7 @@ class TestFetchAppManifest:
         assert "HOME" not in env and "XDG_CONFIG_HOME" not in env
         assert env == registry._with_safe_directory(
             {
-                **registry._git_network_env(
-                    {"SENTINEL": "owner"}, "https://github.com/o/demo.git"
-                ),
+                **registry._git_network_env({"SENTINEL": "owner"}, "https://github.com/o/demo.git"),
                 "LC_ALL": registry._GIT_CLONE_LOCALE,
             },
             clone / "branch",
@@ -598,9 +596,7 @@ class TestFetchAppManifest:
         assert "kirocrew-git-xdg-" in env.pop("XDG_CONFIG_HOME")
         assert env == registry._with_safe_directory(
             {
-                **registry._git_network_env(
-                    {"SENTINEL": "anon"}, "https://github.com/o/demo.git"
-                ),
+                **registry._git_network_env({"SENTINEL": "anon"}, "https://github.com/o/demo.git"),
                 "LC_ALL": registry._GIT_CLONE_LOCALE,
             },
             clone / "branch",
