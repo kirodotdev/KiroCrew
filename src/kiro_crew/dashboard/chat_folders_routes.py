@@ -365,7 +365,7 @@ async def api_chat_folder_create(request: web.Request) -> web.Response:
 
 
 async def api_chat_folder_update(request: web.Request) -> web.Response:
-    """PATCH /api/chat/folders/{id} — rename or reorder a folder."""
+    """PATCH /api/chat/folders/{id} — set the folder fields the body names (never ``owner_app``)."""
     state: DashboardState = request.app["state"]
     if (refusal := _refuse_unattributable_caller(state, request)) is not None:
         return refusal
