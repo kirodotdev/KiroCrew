@@ -46,8 +46,8 @@ def post_mark_collected(
     outcome. It is sent once: that backend's dispatch thread answers every
     session's calls.
 
-    A written mark's transport failure leaves the outcome unknown, so it is sent
-    once more; a repeat of a mark that landed changes nothing. A definite refusal
+    A written mark's transport failure leaves the outcome unknown, and one never
+    sent (``not_sent``) did nothing, so either is sent once more; a repeat of a mark that landed changes nothing. A definite refusal
     is not retried. Never raises: a failed mark only costs the duplicate turn.
     """
     body: dict[str, Any] = {"parent_session": parent_session}
@@ -63,7 +63,7 @@ def post_mark_collected(
             data = mcp_core._post("/api/spawn/mark-collected", body, timeout=timeout)
         except Exception as exc:  # noqa: BLE001 - a failed mark must not fail the reply
             data = {"error": str(exc), "transport_error": True}
-        if not data.get("error") or not data.get("transport_error"):
+        if not data.get("error") or not (data.get("transport_error") or data.get("not_sent")):
             break
     if data.get("error"):
         logger.warning(

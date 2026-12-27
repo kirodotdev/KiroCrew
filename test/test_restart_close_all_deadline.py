@@ -170,6 +170,7 @@ async def test_the_dashboard_restart_logs_each_step_as_it_starts(
         if record.getMessage().startswith(prefix)
     ]
     assert steps == [
+        "recording background jobs",
         "saving chat history",
         "recording running chats",
         "closing sessions",

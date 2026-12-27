@@ -343,20 +343,34 @@ async def _settle_live_gateway_unit() -> str:
     return await backends._off_loop(_live_gateway_unit)
 
 
+def _is_pod_home(home: Path) -> bool:
+    """Whether *home*, this process's data home, is a pod's.
+
+    A pod's environment says so (``pod.runtime.build_pod_env``), under any
+    ``KIROCREW_POD_ROOT``. The default root's folder name counts without it.
+    """
+    return os.environ.get("KIROCREW_POD") == "1" or home.parent.name == ".kirocrew-pods"
+
+
 def _gateway_unit_name() -> str:
     """Resolve the systemd unit of the gateway THIS process belongs to.
 
-    Inside a pod (config home under ``.kirocrew-pods/<name>``) the owning unit
+    Inside a pod (:func:`_is_pod_home`) the owning unit
     is the pod template instance — restarting the live unit from a pod would
     bounce the user's LIVE gateway across planes. Outside a pod it is
-    :func:`_live_gateway_unit`.
+    :func:`_live_gateway_unit`. The name mirrors ``pod.runtime.pod_unit``.
     """
     try:
         from kiro_crew.config.loader import config_dir
 
         home = config_dir()
-        if home.parent.name == ".kirocrew-pods":
-            return f"kirocrew-pod@{home.name}.service"
+        if _is_pod_home(home):
+            # Deferred for its weight: ``pod/__init__`` loads the whole pod runtime,
+            # which a gateway outside a pod does not need to name its unit.
+            from kiro_crew.pod.config import DEFAULT_UNIT_PREFIX
+
+            prefix = os.environ.get("KIROCREW_POD_UNIT_PREFIX", DEFAULT_UNIT_PREFIX)
+            return f"{prefix}@{home.name}.service"
     except Exception:  # noqa: BLE001 — fall through to the live unit
         pass
     return _live_gateway_unit()
@@ -377,7 +391,7 @@ def _gateway_label() -> str:
         from kiro_crew.pod.launchd import LABEL_PREFIX
 
         home = config_dir()
-        if home.parent.name == ".kirocrew-pods":
+        if _is_pod_home(home):
             prefix = os.environ.get("KIROCREW_POD_UNIT_PREFIX", DEFAULT_UNIT_PREFIX)
             return f"{LABEL_PREFIX}.{prefix}.{home.name}"
     except Exception:  # noqa: BLE001 — fall through to the live agent
@@ -598,8 +612,8 @@ def _foreground_eligible(status: str) -> bool:
 
 
 def _in_pod() -> bool | None:
-    """Whether THIS process runs inside a pod (config home under
-    ``.kirocrew-pods/<name>``) — same detection as _gateway_unit_name.
+    """Whether THIS process runs inside a pod (:func:`_is_pod_home`) — same
+    detection as _gateway_unit_name.
 
     Returns ``True`` (definitely a pod), ``False`` (definitely not), or
     ``None`` when pod status cannot be resolved (config home unresolvable).
@@ -613,7 +627,7 @@ def _in_pod() -> bool | None:
     try:
         from kiro_crew.config.loader import config_dir
 
-        return config_dir().parent.name == ".kirocrew-pods"
+        return _is_pod_home(config_dir())
     except Exception:  # noqa: BLE001
         return None
 
@@ -726,6 +740,8 @@ async def _live_user_unit_status() -> str:
       ``"not_live_gateway"`` — the live service runs, but it does not run
                            this gateway (:func:`_service_runs_this_process`):
                            restarting it could cut another one and not this one;
+      ``"pod"``          — a pod's launchd agent, where the backend found fault with
+                           the LIVE agent's definition, which is not the pod's;
       ``"ok"``           — the live service is known to the manager AND runs this
                            process, so a restart actually replaces the gateway we
                            are in.
@@ -736,6 +752,15 @@ async def _live_user_unit_status() -> str:
     if svc is None:
         return "no_systemd"
     status = await svc.status()
+    # ``LaunchdBackend.status`` reads the live agent's plist and launcher, whose
+    # repair (``kirocrew service install``) would change the live service, not a pod.
+    if (
+        isinstance(svc, backends.LaunchdBackend)
+        and status != backends.STATUS_OK
+        and status not in backends.FOREGROUND_ELIGIBLE
+        and (await backends._off_loop(_in_pod)) is True
+    ):
+        status = "pod"
     # Loadedness alone is not drivability: a cutover that bounces a unit which is
     # not the running gateway "succeeds" while the old code keeps serving, and the
     # UI would run its restart handshake to a false completion.

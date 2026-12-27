@@ -735,17 +735,20 @@ def write_config_atomically(
     is_config = loosening_provenance.leaf_for(path) == loosening_provenance.LEAF_CONFIG
     owners = is_config and (allow_bot_loss or resolving_pending)
     history_required = False
+    own_save: contextlib.AbstractContextManager[None] = contextlib.nullcontext()
     if is_config:
-        from kiro_crew.config import bot_loss  # lazy: a process that only reads never loads it
+        # lazy: a process that only reads never loads them
+        from kiro_crew.config import bot_loss, bots_missing, owner_marks
 
         if owners:  # goes on, but not without a copy when it drops every Bot, or may
             history_required = prior is None or bot_loss.drops_every_bot(prior, data)
-        # A direct write has no *prior*: it reads the file here, or is refused if it cannot.
-        elif refusal := bot_loss.bot_loss_refusal(
-            prior or bot_loss.holdings(read_config_for_update(path)), data
-        ):
-            loosening_provenance.refuse_save_if_pending(loosening_provenance.LEAF_CONFIG)
-            raise ConfigWriteRefused(refusal)
+        else:  # a direct write has no *prior*: it reads the file here, or is refused if it cannot
+            prior = prior or bot_loss.holdings(read_config_for_update(path))
+            if refusal := bot_loss.bot_loss_refusal(prior, data):
+                loosening_provenance.refuse_save_if_pending(loosening_provenance.LEAF_CONFIG)
+                owner_marks.refused(every_bot=bot_loss.drops_every_bot(prior, data))
+                raise ConfigWriteRefused(refusal)
+        own_save = bots_missing.own_save(prior, data)
     # The name the caller asked for, before a symlinked config is resolved below: the
     # sandbox seals the NAME, so that is what the publication record is keyed by.
     name_as_given = path
@@ -806,12 +809,15 @@ def write_config_atomically(
     # ever endorsed. Keyed by the protected file the path RESOLVES to, so a symlinked
     # config is endorsed under its logical name. Where the sandbox seals these files a
     # copy that cannot be written aborts the write (loosening_provenance.endorsing).
-    with loosening_provenance.endorsing(
-        loosening_provenance.leaf_for(name_as_given),
-        payload,
-        resolving_pending=resolving_pending,
-        set_aside=owners,
-        history_required=history_required,
+    with (
+        own_save,
+        loosening_provenance.endorsing(
+            loosening_provenance.leaf_for(name_as_given),
+            payload,
+            resolving_pending=resolving_pending,
+            set_aside=owners,
+            history_required=history_required,
+        ),
     ):
         if platform_compat.IS_POSIX:
             # Vouch for the staged inode before it is published, so a Linux sandbox whose

@@ -237,18 +237,58 @@ class TestMcpHttpClient:
             assert client._session is not None and client._session.closed
 
 
+def _events_app(answers: list[Any], seen: list[dict[str, Any]], drained: asyncio.Event) -> Any:
+    """A channel server stand-in on the Events extension: each ``events/stream`` or
+    ``events/poll`` answers the next of *answers* (a list of SSE messages for a
+    stream, a result for a poll, or an HTTP status). Past the last one it answers 500."""
+
+    async def handle(request: web.Request) -> web.StreamResponse:
+        body = await request.json()
+        seen.append({"headers": request.headers.copy(), "body": body})
+        if "id" not in body:
+            return web.Response(status=202)
+        if body["method"] == "initialize":
+            return web.json_response(
+                {"jsonrpc": "2.0", "id": body["id"], "result": {"protocolVersion": "x"}},
+                headers={"Mcp-Session-Id": "sess-1"},
+            )
+        if not answers:
+            drained.set()
+            return web.Response(status=500)
+        answer = answers.pop(0)
+        if isinstance(answer, int):
+            return web.Response(status=answer)
+        if body["method"] == "events/poll":
+            return web.json_response({"jsonrpc": "2.0", "id": body["id"], "result": answer})
+        resp = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await resp.prepare(request)
+        for message in answer:
+            frame = {"jsonrpc": "2.0", **message}
+            await resp.write(f"data: {json.dumps(frame)}\n\n".encode())
+        await resp.write_eof()
+        return resp
+
+    app = web.Application()
+    app.router.add_post("/mcp", handle)
+    return app
+
+
+def _pushed(event: dict[str, Any]) -> dict[str, Any]:
+    return {"method": "notifications/events/event", "params": event}
+
+
 class TestShimRun:
     @pytest.mark.asyncio
-    async def test_it_polls_holds_asks_for_stops_and_retries_after_a_failure(
+    async def test_it_streams_holds_asks_for_stops_and_retries_after_a_failure(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(shim, "RETRY_FIRST_SECS", 0)
         seen: list[dict[str, Any]] = []
         drained = asyncio.Event()
-        results: list[Any] = [
-            {"result": {"structuredContent": {"events": [_event(1)], "cursor": "1"}}},
-            {"result": {"structuredContent": {"events": [_event(2)], "cursor": "2"}}},
-            {"result": {"structuredContent": {"events": [], "cursor": "1", "hasMore": False}}},
+        answers: list[Any] = [
+            [_pushed(_event(1)), {"id": 2, "result": {"resultType": "complete"}}],
+            [_pushed(_event(2))],
+            {"events": [], "cursor": "1", "hasMore": False},
         ]
         took: list[str] = []
 
@@ -256,7 +296,7 @@ class TestShimRun:
             took.append(event["eventId"])
             return event["cursor"] == "1"
 
-        async with TestServer(_mcp_app(results, seen, drained)) as srv:
+        async with TestServer(_events_app(answers, seen, drained)) as srv:
             s = shim.EventsShim(
                 "chat",
                 "momo",
@@ -264,7 +304,6 @@ class TestShimRun:
                 "k",
                 shim.CursorStore(tmp_path / "c.json"),
                 take,
-                timeout_ms=0,
             )
             task = asyncio.create_task(s.run())
             try:
@@ -274,8 +313,18 @@ class TestShimRun:
                 await asyncio.gather(task, return_exceptions=True)
         assert took == ["chat:bot-main:1", "chat:bot-main:2"]
         assert s.cursor == "1"
-        calls = [c["body"]["params"] for c in seen if c["body"].get("method") == "tools/call"]
-        assert calls[2]["arguments"]["name"] == shim.STOP_QUERY
+        asked = [
+            (c["body"]["method"], c["body"]["params"]["name"], c["body"]["params"]["cursor"])
+            for c in seen
+            if c["body"].get("method", "").startswith("events/")
+        ]
+        # Each open from the saved cursor; the held message's Stop query from it too.
+        assert asked[:3] == [
+            ("events/stream", "message.received", "0"),
+            ("events/stream", "message.received", "1"),
+            ("events/poll", shim.STOP_QUERY, "1"),
+        ]
+        assert not [c for c in seen if c["body"].get("method") == "tools/call"]
 
 
 class TestHeldWait:
@@ -284,7 +333,7 @@ class TestHeldWait:
         asked: list[str] = []
 
         class Client:
-            async def call_tool(self, name: str, args: dict[str, Any], timeout: float) -> Any:
+            async def request(self, method: str, args: dict[str, Any], timeout: float) -> Any:
                 asked.append(args["name"])
                 return {"events": [], "cursor": args["cursor"], "hasMore": False}
 
@@ -1089,6 +1138,35 @@ class TestListenerOfAnotherUser:
                 pass
         assert [c["headers"]["Authorization"] for c in seen] == ["Bearer k", "Bearer k"]
 
+    @pytest.mark.asyncio
+    async def test_a_call_as_a_bot_uses_that_bot_s_action_key(self, tmp_path: Path) -> None:
+        """``bot_call`` reaches the server with the bot's own action key, never the UI
+        key, and refuses before any request when the server or the bot is not there."""
+        seen: list[dict[str, Any]] = []
+
+        async def deliver(*_args: Any) -> bool:
+            return True
+
+        channel_host = host.ChannelHost([_spec()], tmp_path, deliver, dict)
+        server = channel_host.server("chat")
+        assert server is not None
+        bot = next(iter(server.action_keys))
+        with pytest.raises(OSError, match="not running"):
+            await channel_host.bot_call("chat", bot, "reply_in_thread", {})
+        async with TestServer(_mcp_app([_text('{"ok": true}')], seen, asyncio.Event())) as srv:
+            server.port = srv.port
+            server.ready.set()
+            with pytest.raises(OSError, match="not running"):
+                await channel_host.bot_call("chat", "nobody", "reply_in_thread", {})
+            assert seen == []
+            got = await channel_host.bot_call("chat", bot, "reply_in_thread", {"text": "hi"})
+        assert got == {"ok": True}
+        keys = {c["headers"]["Authorization"] for c in seen}
+        assert keys == {f"Bearer {server.action_keys[bot]}"}
+        assert f"Bearer {server.ui_key}" not in keys
+        call = seen[-1]["body"]
+        assert (call["method"], call["params"]["name"]) == ("tools/call", "reply_in_thread")
+
     def test_the_facade_writes_nothing_to_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from kiro_crew.channel_host.facade_bridge import ChannelBridge
 
@@ -1199,7 +1277,13 @@ class TestBootWiring:
         trusted_turns: list[bool] = []
 
         async def deliver_to_session(
-            get_state: Any, session_key: str, text: str, *, trusted: bool, hold_under_grants: bool
+            get_state: Any,
+            session_key: str,
+            text: str,
+            *,
+            trusted: bool,
+            hold_under_grants: bool,
+            row_meta: Any = None,
         ) -> bool:
             # Kiro Workflows is off here, so a chat message is held under no grant.
             assert hold_under_grants is False

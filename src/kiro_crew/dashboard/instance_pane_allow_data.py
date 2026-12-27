@@ -819,6 +819,7 @@ PANE_ALLOW_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/notifications/ack"),
         ("POST", "/api/notifications/ack-all"),
         ("POST", "/api/notifications/clear"),
+        ("POST", "/api/notifications/inbox/dismiss"),
         ("POST", "/api/notifications/own/ack"),
         ("POST", "/api/notifications/push/subscribe"),
         ("POST", "/api/notifications/push/unsubscribe"),

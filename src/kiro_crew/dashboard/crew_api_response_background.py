@@ -40,6 +40,8 @@ from kiro_crew.dashboard.crew_api_conversations import Caller
 from kiro_crew.dashboard.crew_api_grant_turn import GrantTurn
 from kiro_crew.dashboard.crew_api_response_answer import Refusal
 from kiro_crew.dashboard.crew_api_response_records import GRANT_UNVERIFIED, STOP_ASKED
+from kiro_crew.dashboard.crew_api_stream_pool import StreamBusy, stream_ask, stream_write
+from kiro_crew.executors import submit_crew_stream
 
 logger = logging.getLogger(__name__)
 
@@ -91,7 +93,7 @@ def _prepare(stream: str) -> None:
             raise Refusal(500, "internal_error", "the turn could not be recorded")
 
 
-async def prepare_stream(state: Any, caller: Caller) -> str:
+async def prepare_stream(request: web.Request, state: Any, caller: Caller) -> str:
     """Write *caller*'s stream open marker before its turn is answered ``queued``, so
     a gateway that dies mid-turn leaves a stream that reads as broken, never as whole
     without the end. Counts the turn as running on it until :func:`turn_ended`.
@@ -101,7 +103,12 @@ async def prepare_stream(state: Any, caller: Caller) -> str:
     from kiro_crew.dashboard.crew_api_bot_wake import wakes_of
 
     stream = stream_of(caller)
-    await asyncio.to_thread(_prepare, stream)
+    try:
+        await stream_ask(request, _prepare, stream)
+    except StreamBusy:
+        raise Refusal(
+            503, "instance_unavailable", "the event streams are busy; ask again"
+        ) from None
     # No await between this check and the count.
     if wakes_of(state).stopping:
         raise Refusal(503, "instance_unavailable", "the gateway is stopping")
@@ -144,7 +151,7 @@ async def lose_running_backgrounds(app: web.Application) -> None:
     if not streams:
         return
     try:
-        await asyncio.to_thread(_lose, streams)
+        await stream_write(_lose, streams)
     except Exception as exc:  # noqa: BLE001 - the other shutdown steps still run
         logger.warning("Crew API background streams not marked lost: %s", type(exc).__name__)
 
@@ -157,7 +164,7 @@ def _hold(future: "asyncio.Future[Any]") -> None:
 def _queue_write(stream: str, write: Callable[..., None], *args: Any) -> None:
     """Run *write* off the loop, counted as running on *stream* until it is done. The
     turn it ends is still counted here, so no shutdown step runs between the two."""
-    future = asyncio.get_running_loop().run_in_executor(None, write, *args)
+    future = asyncio.wrap_future(submit_crew_stream(partial(write, *args)))
     _RUNNING[stream] += 1
     _hold(future)
     future.add_done_callback(lambda _future: turn_ended(stream))

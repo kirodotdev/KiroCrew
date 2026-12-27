@@ -22,11 +22,14 @@ owner's own: the entry is an in-page guardrail, as for the live-target cutover.
     configuration resolves (``ssh -G``, no connect) and one sentence on what a pod there can
     reach (while pods sign in with the key saved for them, the sentence says a pod there
     receives it), with that sentence's ``notice_id`` and ``notice_params`` so the page can
-    show it in the owner's language. Then one preflight run (``hosts_attach.preflight``);
-    201 with the host view and the preflight, which may read ``ok: false``. The pods' key counts as
+    show it in the owner's language. A page that sends that ``remote_user`` and ``hostname``
+    back with ``acknowledged: true`` confirms that account alone: one the configuration
+    resolves otherwise by then is answered ``not_acknowledged`` again. Then one preflight
+    run (``hosts_attach.preflight``); 201 with the host view and the preflight, which may read ``ok: false``. The pods' key counts as
     acknowledged only when ``notice_id`` names that sentence (``owner_actions.kinds_hosts``).
 ``GET /api/hosts/attached``
-    Every standing attached host, for every app.
+    Every standing attached host, for every app, and the ids of launch records that cannot
+    be read (``unreadable``), any of which may be one.
 ``POST /api/hosts/attached/{job_id}/check`` ``{app, acknowledged?, notice_id?}``
     The preflight again; with ``acknowledged: true`` and the key sentence's ``notice_id``,
     the owner's acknowledgment of the pods' key for this host too.
@@ -172,10 +175,11 @@ async def api_hosts_attached_list(request: web.Request) -> web.Response:
     refused = await _owner_refusal(request, LIST_OPERATION)
     if refused is not None:
         return refused
-    standing = ha.attached_jobs(await _jobs(request))
-    views = [{**host_view(j), "app": j.launched_by} for j in standing]
-    _audit(request, LIST_OPERATION, "allowed", f"count={len(views)}")
-    return web.json_response({"ok": True, "hosts": views})
+    jobs, unreadable = await _kinds.launch_snapshot(request.app["state"])
+    views = [{**host_view(j), "app": j.launched_by} for j in ha.attached_jobs(jobs)]
+    _audit(request, LIST_OPERATION, "allowed", f"count={len(views)} unreadable={len(unreadable)}")
+    # A record that cannot be read may be an attached host: named, so none looks gone.
+    return web.json_response({"ok": True, "hosts": views, "unreadable": unreadable})
 
 
 async def _per_host(request: web.Request, op: str, kind: str) -> web.Response:

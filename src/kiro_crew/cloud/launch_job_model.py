@@ -160,6 +160,12 @@ class LaunchJob:
     # The failure's raw provider text (AWS's own words, ARNs included), whole,
     # when ``error`` is its plain sentence; the dashboard folds it under that.
     error_detail: str = ""
+    # The first denied action of a failed launch that attaching the launcher policy
+    # grants (``iam.grantable_action`` on each of ``AWSError.denials``), which may not be
+    # the one ``error`` names. Passed over: an action or resource that policy does not
+    # cover, and a refusal by a Deny statement or a limit above the user or role (an
+    # organization's policy, a boundary), which no grant lifts. "" when none is left.
+    missing_action: str = ""
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
     # Which remote-instance provisioner drives this job (the CPP
@@ -206,6 +212,10 @@ class LaunchJob:
     # the owner's own launch, and for a job file written before the field existed. The
     # app may list and remove only a job that names it.
     launched_by: str = ""
+    # Which install of ``launched_by`` launched it (``hosts_attach.current_install``), so a
+    # later install under the same name does not get the host; "" when that could not be
+    # read, for the owner's own launch and for a job file written before the field existed.
+    app_install: str = ""
     # The app's own name for the host (one line, ``hosts_sdk.MAX_LABEL_CHARS``); "" for none.
     label: str = ""
     # When an app's host is removed by the lifetime sweep, as a Unix time; 0 for none.
@@ -222,6 +232,9 @@ class LaunchJob:
     # soon as the create call returns; "" before then, on other lanes, and when the
     # lookup failed. A delete by id never reaches a stack rebuilt under the same name.
     stack_id: str = ""
+    # One sentence naming the uploaded source archive a cleanup could not delete; "" for
+    # none. The owner's Remote Crew panel shows it once.
+    source_left: str = ""
     # When the lane confirmed the app's host is gone, as a Unix time; 0 while it stands.
     removed_at: float = 0.0
     # When the app's host was first asked to go, as a Unix time; 0 when it was not. Set
@@ -250,6 +263,8 @@ class LaunchJob:
     # has had; 0 when none is waiting. While it is above 0, ``removal_retry_at`` is when
     # the next check is due (``hosts_sdk.confirm_check_delay``).
     removal_checks: int = 0
+    # When the lane accepted the removal now being checked, as a Unix time; 0 when none is.
+    removal_accepted_at: float = 0.0
     #: The commits the gateway shipped to this host for ``ctx.hosts.pod``, newest last
     #: (``apps/host_pods_sdk.py``). A hint only: each is checked on the host before an
     #: ``up`` leaves it out of a bundle.
@@ -320,6 +335,7 @@ class LaunchJob:
             "signin_detected": self.signin_detected,
             "error": self.error,
             "error_detail": self.error_detail,
+            "missing_action": self.missing_action,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "login_target": self.login_target.to_dict(),
@@ -333,9 +349,11 @@ class LaunchJob:
             "cancel_requested": self.cancel_requested,
             "skip_requested": self.skip_requested,
             "launched_by": self.launched_by,
+            "app_install": self.app_install,
             "created_nothing": self.created_nothing,
             "tag_unchecked": self.tag_unchecked,
             "stack_id": self.stack_id,
+            "source_left": self.source_left,
             "label": self.label,
             "expires_at": self.expires_at,
             "removed_at": self.removed_at,
@@ -348,6 +366,7 @@ class LaunchJob:
             "removal_error": self.removal_error,
             "removal_error_detail": self.removal_error_detail,
             "removal_checks": self.removal_checks,
+            "removal_accepted_at": self.removal_accepted_at,
             "app_pod_tips": list(self.app_pod_tips),
             "attach": dict(self.attach),
             "lane_state": dict(self.lane_state),
@@ -390,6 +409,7 @@ class LaunchJob:
             signin_detected=bool(d.get("signin_detected", False)),
             error=error,
             error_detail=str(d.get("error_detail") or ""),
+            missing_action=str(d.get("missing_action") or ""),
             created_at=float(d.get("created_at", time.time())),
             updated_at=float(d.get("updated_at", time.time())),
             provider_id=str(d.get("provider_id") or BUILTIN_PROVISIONER_ID),
@@ -404,9 +424,11 @@ class LaunchJob:
             cancel_requested=bool(d.get("cancel_requested", False)),
             skip_requested=bool(d.get("skip_requested", False)),
             launched_by=str(d.get("launched_by") or ""),
+            app_install=str(d.get("app_install") or ""),
             created_nothing=d.get("created_nothing") is True,
             tag_unchecked=d.get("tag_unchecked") is True,
             stack_id=str(d.get("stack_id") or ""),
+            source_left=str(d.get("source_left") or ""),
             label=str(d.get("label") or ""),
             expires_at=_time_field(d.get("expires_at")),
             removed_at=_time_field(d.get("removed_at")),
@@ -419,8 +441,9 @@ class LaunchJob:
             removal_error=str(d.get("removal_error") or ""),
             removal_error_detail=str(d.get("removal_error_detail") or ""),
             removal_checks=_count_field(d.get("removal_checks")),
+            removal_accepted_at=_time_field(d.get("removal_accepted_at")),
             app_pod_tips=_commits_field(d.get("app_pod_tips")),
-            attach=dict(d["attach"]) if isinstance(d.get("attach"), dict) else {},
+            attach=_attach_field(d),
             lane_state=_scalars_field(d.get("lane_state")),
         )
 
@@ -428,6 +451,19 @@ class LaunchJob:
 #: The lane state key whose sentence the provision step shows below the machine's id once
 #: provisioning is done (``LaneState.note``).
 LANE_NOTE = "note"
+
+
+def _attach_field(d: Mapping[str, Any]) -> dict:
+    """A stored ``attach``; an attached host's record without one is unreadable (ValueError):
+    its ownership facts are gone, so it must not count as a host that has none."""
+    value = d.get("attach")
+    if isinstance(value, dict):
+        return dict(value)
+    from kiro_crew.cloud.attach_engine import ATTACH_PROVISIONER_ID
+
+    if d.get("provider_id") == ATTACH_PROVISIONER_ID:
+        raise ValueError("an attached host's record has no attach facts")
+    return {}
 
 
 def _scalars_field(value: object) -> dict:

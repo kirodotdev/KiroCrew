@@ -209,6 +209,7 @@ GET /api/projects
 GET /api/projects/{id}
 GET /api/ready
 GET /api/resource-subscriptions
+GET /api/security/bots-missing
 GET /api/security/config-pending
 GET /api/sel/events
 GET /api/sel/verify
@@ -291,6 +292,8 @@ GET /v1/crew/owner/cards
 GET /v1/crew/owner/grant-requests
 GET /v1/crew/owner/grant-requests/{request_id}
 GET /v1/crew/owner/grants
+GET /v1/crew/owner/questions
+GET /v1/crew/owner/questions/{question_id}
 GET /v1/crew/schedules
 GET /v1/crew/workflows/runs
 GET /v1/crew/workflows/runs/{run_id}
@@ -438,6 +441,7 @@ POST /api/desktop-agent-screen/draw
 POST /api/desktop-agent-sessions/open
 POST /api/gateway/live-target/cutover
 POST /api/gateway/live-target/removal-lease
+POST /api/gateway/live-target/restore
 POST /api/guide/agent/cancel
 POST /api/guide/agent/observe
 POST /api/guide/agent/start
@@ -524,6 +528,9 @@ POST /api/resource-subscriptions/operator
 POST /api/resource-subscriptions/remove
 POST /api/restart/when-idle
 POST /api/search/segment
+POST /api/security/bots-missing/keep
+POST /api/security/bots-missing/put-back
+POST /api/security/bots-missing/undo
 POST /api/security/config-pending/{leaf}/apply
 POST /api/security/config-pending/{leaf}/discard
 POST /api/security/tool-grants/remove
@@ -628,6 +635,7 @@ POST /v1/crew/owner/cards/{card_id}/decision
 POST /v1/crew/owner/grant-requests/{request_id}/decision
 POST /v1/crew/owner/grants/{grant_id}/renew
 POST /v1/crew/owner/grants/{grant_id}/resume
+POST /v1/crew/owner/questions/{question_id}/answer
 POST /v1/crew/schedules
 POST /v1/crew/schedules/{schedule_id}/run
 POST /v1/crew/workflows/runs

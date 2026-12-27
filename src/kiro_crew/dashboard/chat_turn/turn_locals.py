@@ -54,6 +54,7 @@ if TYPE_CHECKING:
     from kiro_crew.execution_context import ExecutionContext
     from kiro_crew.repeat_loop import RepeatLoopTracker
     from kiro_crew.security import StreamRedactor
+    from kiro_crew.shared_crew.turn_sender import Senders
     from kiro_crew.start_priority import StartPriority
 
 
@@ -120,6 +121,8 @@ class _ChatTurn:
     _directive_channel_origin: "bool"
     _directive_source_channels: "tuple[str, ...]"
     _directive_owner_origin: "bool"
+    _directive_teammate_origin: "Senders"
+    _directive_rests_on: "Senders"
     _commands_off: "bool"
     _expansions_off: "bool"
     _recovery_echo_owed: "bool"
@@ -130,6 +133,8 @@ class _ChatTurn:
     _prompt_on_channel: "bool"
     _mirror_reply_only: "bool"
     _goal_checkin: "bool"
+    # A job's wake Kiro Crew starts itself (``_run_chat``'s ``_job_wake``).
+    _job_wake: "bool"
     _slack_voice: "tuple[str, str, bool] | None"
     _turn_actor: "str"
     _sound_automation: "bool | None"
@@ -370,8 +375,10 @@ class _ChatTurn:
     # Another sender's words were put in front of this turn's prompt (a history
     # replay, a stopped turn's request, an interrupted request, queued notes or merge
     # cards) or reached it while it ran, so the turn does not report as a sub-agent
-    # run's agent (``queue_drain.turn_reported_agent``).
+    # run's agent (``queue_report.turn_reported_agent``).
     _carries_others_words: "bool"
+    # The slot's ``_desktop_run`` that this turn's prompt carries.
+    _desktop_run_told: "tuple[dict[str, Any], ...]"
     _recovery_turn_id: "str"
     _refusal_notices: "list[str]"
     _refusal_notices_settled: "int"
@@ -572,6 +579,8 @@ class _ChatTurn:
         _directive_channel_origin: "bool",
         _directive_owner_origin: "bool",
         _directive_source_channels: "tuple[str, ...]" = (),
+        _directive_teammate_origin: "Senders" = (),
+        _directive_rests_on: "Senders" = (),
         _commands_off: "bool",
         _expansions_off: "bool",
         _recovery_echo_owed: "bool",
@@ -580,6 +589,7 @@ class _ChatTurn:
         _prompt_on_channel: "bool" = False,
         _mirror_reply_only: "bool" = False,
         _goal_checkin: "bool" = False,
+        _job_wake: "bool" = False,
         _slack_voice: "tuple[str, str, bool] | None" = None,
         _turn_actor: "str",
         _sound_automation: "bool | None",
@@ -629,6 +639,8 @@ class _ChatTurn:
         self._directive_channel_origin = _directive_channel_origin
         self._directive_source_channels = tuple(_directive_source_channels)
         self._directive_owner_origin = _directive_owner_origin
+        self._directive_teammate_origin = _directive_teammate_origin
+        self._directive_rests_on = _directive_rests_on
         self._commands_off = _commands_off
         self._expansions_off = _expansions_off
         self._recovery_echo_owed = _recovery_echo_owed
@@ -638,6 +650,7 @@ class _ChatTurn:
         self._prompt_on_channel = _prompt_on_channel
         self._mirror_reply_only = _mirror_reply_only
         self._goal_checkin = _goal_checkin
+        self._job_wake = _job_wake
         self._slack_voice = _slack_voice
         self._turn_actor = _turn_actor
         self._sound_automation = _sound_automation
@@ -676,6 +689,7 @@ class _ChatTurn:
         self._refused_segment = None
         self._queued_entries = _queued_entries
         self._carries_others_words = False
+        self._desktop_run_told = ()
         self._router_marker = _router_marker
         self._message_is_typed = _message_is_typed
         self._approval_deferred = False

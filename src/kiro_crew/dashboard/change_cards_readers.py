@@ -1815,7 +1815,12 @@ async def build(
     context = await read_context(
         kind, params, before, state=state, app=app, session_key=session_key, agents=agents
     )
-    preview = catalog.build_preview(kind, params, before, context)
+    if kind == catalog.KIND_OWNER_ACTION:
+        # Its line reads an app kind's manifest: off the loop, where a read waits out a
+        # Windows sharing violation (``read_bytes_with_retry``).
+        preview = await asyncio.to_thread(catalog.build_preview, kind, params, before, context)
+    else:
+        preview = catalog.build_preview(kind, params, before, context)
     check_preview_text(preview)
     return preview, before, context
 

@@ -231,7 +231,8 @@ def test_a_source_changed_during_an_immutable_copy_is_discarded(homes, monkeypat
     def staging_after_a_write(*args, **kwargs):
         # The reader lock is held by now; a checkpoint into the main file moves
         # its mtime, which the snapshot code's check after the copy must catch.
-        stamp = source.stat().st_mtime_ns + 1_000_000_000
+        # Two seconds, so the stamp also moves on a volume that stores two-second stamps.
+        stamp = source.stat().st_mtime_ns + 2_000_000_000
         os.utime(source, ns=(stamp, stamp))
         return real_staging(*args, **kwargs)
 

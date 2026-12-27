@@ -138,6 +138,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _show_removal_in_saving_chat,
         _take_contradiction_notices,
         _unique_key_object,
+        _verdict_words,
     )
     from kiro_crew.dashboard.handlers.cron_lessons import (  # noqa: F401
         _LESSON_EMBED_DEADLINE_SECS,
@@ -403,4 +404,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         normalize_lesson_category,
         validate_string_field,
         validate_tool_args,
+    )
+    from kiro_crew.vector_memory_constants import (  # noqa: F401
+        _DEFAULT_IGNORABLE_RE as _INVISIBLE_RE,
     )

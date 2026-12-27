@@ -57,9 +57,9 @@ FOLLOWUP = "(The suggest_followup tool"
 ESSENTIALS = "[V2 ESSENTIAL CONTEXT"
 SESSION = "dashboard:chat-format"
 
-# A tight host prepends a live ``[RESOURCES]`` line; pin the probe so two builds
-# of one turn compare equal.
-pytestmark = pytest.mark.usefixtures("ample_host_resources")
+# A tight host prepends a live ``[RESOURCES]`` line and every build carries a
+# ``[CURRENT DATE]`` minute; pin both so two builds of one turn compare equal.
+pytestmark = pytest.mark.usefixtures("ample_host_resources", "frozen_prompt_clock")
 
 GOOD = (
     AcpEvent(kind=EVENT_TEXT_CHUNK, text="Done"),

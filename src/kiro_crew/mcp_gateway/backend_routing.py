@@ -52,7 +52,11 @@ from kiro_crew.mcp_gateway.backend_leases import (
     _RESOURCES_UPDATED_NOTIFICATION,
     _is_success_response,
 )
-from kiro_crew.mcp_gateway.backend_liveness import _LISTEN_METHOD, _is_heartbeat_id
+from kiro_crew.mcp_gateway.backend_liveness import (
+    _EVENTS_STREAM_METHOD,
+    _LISTEN_METHOD,
+    _is_heartbeat_id,
+)
 from kiro_crew.mcp_gateway.backend_log import logger
 from kiro_crew.mcp_gateway.backend_mcp_apps import _APPS_STUB_SENTINEL
 from kiro_crew.mcp_gateway.backend_wire import (
@@ -153,6 +157,9 @@ _GLOBAL_BROADCAST_NOTIFICATIONS: frozenset[str] = frozenset(
 # gateway's forward id, so the tag names one stub's listen, and that stub's
 # client matches it against its own request id.
 _SUBSCRIPTION_ID_META_KEY = "io.modelcontextprotocol/subscriptionId"
+#: An ``events/stream`` subscription's frames share this prefix (SEP-3415).
+_EVENTS_NOTIFICATION_PREFIX = "notifications/events/"
+_EVENTS_LIST_CHANGED = "notifications/events/list_changed"
 
 
 async def run_stdout_pump(self: Backend) -> None:
@@ -833,6 +840,14 @@ async def _route_backend_message(
                     )
                     self._record_hazard(hazards.HAZARD_UNATTRIBUTABLE_NOTIFICATION)
             return
+        # A push subscription's frame (SEP-3415) goes by its subscription tag
+        # alone, ahead of the generic attribution below, which would hand it
+        # on under the gateway's forward id. A tag naming no pending stream
+        # drops it (deny-by-default).
+        if _is_push_frame(msg):
+            if (push_frame := _listen_stream_frame(self._pending_requests, msg)) is not None:
+                await self._deliver_to_stub(*push_frame)
+            return
         # Attribute request-scoped notifications (progress, or a log tied
         # to an in-flight call) to their owning stub so they are not leaked
         # to co-pooled tenants sharing this backend.
@@ -1058,13 +1073,25 @@ def _progress_frame(
     return None
 
 
+def _is_push_frame(msg: dict[str, Any]) -> bool:
+    """Whether *msg* is an ``events/stream`` subscription's own notification."""
+    method = msg.get("method")
+    return (
+        isinstance(method, str)
+        and method.startswith(_EVENTS_NOTIFICATION_PREFIX)
+        and method != _EVENTS_LIST_CHANGED
+    )
+
+
 def _listen_stream_frame(
     pending_requests: dict[str, _PendingRequest], msg: dict[str, Any]
 ) -> Optional[tuple[str, dict[str, Any]]]:
-    """The stub a ``subscriptions/listen`` stream frame belongs to, and the frame
-    tagged with that stub's own listen id. None when the tag names no pending
-    listen, or a resource update's URI is not one that listen named, so the
-    caller's deny-by-default drop still applies."""
+    """The stub a stream frame belongs to, and the frame tagged with that stub's own
+    request id: a ``subscriptions/listen`` frame, or an ``events/stream`` push
+    subscription's ``notifications/events/*`` frame. None when the tag names no
+    pending stream, an events frame names a listen or another frame names an
+    ``events/stream``, or a resource update's URI is not one that listen named, so
+    the caller's deny-by-default drop still applies."""
     params = msg.get("params")
     if not isinstance(params, dict):
         return None
@@ -1073,7 +1100,21 @@ def _listen_stream_frame(
         return None
     tag = meta.get(_SUBSCRIPTION_ID_META_KEY)
     pending = pending_requests.get(str(tag)) if tag is not None else None
-    if pending is None or pending.method != _LISTEN_METHOD:
+    if pending is None:
+        return None
+    if pending.method == _EVENTS_STREAM_METHOD:
+        # A push subscription's own frames only (SEP-3415): ``list_changed`` is a
+        # listen stream's, never a subscription's.
+        method = msg.get("method")
+        if not (
+            isinstance(method, str)
+            and method.startswith(_EVENTS_NOTIFICATION_PREFIX)
+            and method != _EVENTS_LIST_CHANGED
+        ):
+            return None
+    elif pending.method != _LISTEN_METHOD or _is_push_frame(msg):
+        # A push frame is an ``events/stream``'s alone: tagged with a listen, it goes
+        # nowhere rather than to a caller that never subscribed to it.
         return None
     # The tag is the server's word; the URI must also be one the listen named.
     uri = params.get("uri")

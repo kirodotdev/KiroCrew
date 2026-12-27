@@ -82,7 +82,7 @@ def boot_env(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
         calls["dereg_mcp"].append(name)
         return 1
 
-    def _dereg_agents(name: str) -> int:
+    def _dereg_agents(name: str, *, copy_edits: bool = False) -> int:
         calls["dereg_agents"].append(name)
         return 1
 

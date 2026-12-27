@@ -472,6 +472,36 @@ async def test_a_card_its_turn_went_on_without_is_listed_until_it_is_answered(st
 
 
 @pytest.mark.asyncio
+async def test_a_wait_the_owner_dismissed_is_not_listed(state, smart):
+    _choice(state, "chat-choice")
+    async with _serve(state) as client:
+        (item,) = (await _inbox(client))["items"]
+        await client.post(f"{PATH}/dismiss", params=_q(), json={"ids": [item["id"]]})
+        assert (await _inbox(client))["items"] == []
+
+
+@pytest.mark.asyncio
+async def test_every_item_but_a_note_says_the_id_that_takes_it_off_the_list(state, smart):
+    """A window that draws another crew's list has only the item to go by, and a wait
+    that names just its chat is dismissed by another id than its own."""
+    future = _native(state, "chat-native", "req-1")
+    _question(state, "ask-1", "chat-q", 3.0)
+    _choice(state, "chat-choice")
+    _note(state)
+    try:
+        async with _serve(state) as client:
+            items = (await _inbox(client))["items"]
+            assert [i["kind"] for i in items if "dismiss_id" not in i] == ["note"]
+            ids = [i["dismiss_id"] for i in items if "dismiss_id" in i]
+            assert len(ids) == 3
+            answer = await client.post(f"{PATH}/dismiss", params=_q(), json={"ids": ids})
+            assert answer.status == 200
+            assert [i["kind"] for i in (await _inbox(client))["items"]] == ["note"]
+    finally:
+        future.cancel()
+
+
+@pytest.mark.asyncio
 async def test_the_list_is_oldest_first_and_an_acked_note_is_absent(state, smart):
     _question(state, "ask-new", "chat-a", 2_000_000_000.0)
     _question(state, "ask-old", "chat-b", 1_000_000_000.0)

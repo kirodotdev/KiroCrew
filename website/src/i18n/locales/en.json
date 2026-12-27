@@ -266,6 +266,7 @@
       "deleteHistory": {
         "confirm": "Delete",
         "desc": "This permanently deletes all conversation history and starts a new session. Cannot be undone.",
+        "failed": "Could not delete the chat history. Try again.",
         "title": "Delete chat history?"
       },
       "editor": {
@@ -437,6 +438,9 @@
         "cancel": "Cancel",
         "confirm": "Reset",
         "desc": "Full reset: clears conversation, activity log, screenshots, and all learned preferences. “{{name}}” starts completely fresh.",
+        "failed": "Could not reset “{{name}}”. The chat was not deleted. Try again.",
+        "history_kept": "Everything else was cleared, but the chat was not deleted. Press “Reset” to delete the chat too.",
+        "owner_only": "Only the owner of this Crew can reset “{{name}}”.",
         "title": "Reset “{{name}}”?"
       },
       "settingsPanel": {
@@ -942,6 +946,7 @@
       "enable": "Enable",
       "mode_disabled_by_policy": "Disabled by your organization's security policy",
       "trust_default_tip_body": "New chats you start from the dashboard can open in Trust, so you don't have to switch each one.",
+      "access_check_failed": "Couldn't check whether you can change approval modes here.",
       "trust_default_tip_check_failed": "Couldn't check whether to show a tip about making Trust the default.",
       "trust_default_tip_open": "Change default mode",
       "trust_default_tip_title": "Make Trust the default?"
@@ -1212,8 +1217,7 @@
       "split_right": "Split right",
       "split_right_d": "Split right ({{shortcut}})",
       "type_to_filter": "Type to filter…",
-      "preparing_catch_up": "Preparing your catch-up…",
-      "read_only_kept_answer": "Unsent draft in {{name}}'s chat"
+      "preparing_catch_up": "Preparing your catch-up…"
     },
     "cliPanel": {
       "copy_selection": "Copy selection"
@@ -1943,6 +1947,11 @@
         "retry": "Retry"
       },
       "notificationInbox": {
+        "crew_and_bot": "{{crew}} · {{bot}}",
+        "crew_off": "Smart notification is off on {{crew}}, so what waits on you there isn't listed here.",
+        "crew_old": "{{crew}} needs an update before what waits on you there can be listed here.",
+        "crew_failed": "Couldn't read what waits on you on {{crew}}. Open that crew to check.",
+        "remote_answer_failed": "Couldn't confirm that {{crew}} got your answer. Check that it's connected, then try again.",
         "title": "Waiting on you",
         "empty": "Nothing is waiting on you",
         "open_chat": "Open chat",
@@ -1955,6 +1964,14 @@
         "done_unknown": "Couldn't check whether you can take this off the list. The button shows once that check works.",
         "chat_only": "This can only be answered in its chat.",
         "chat_only_options": "Some options can only be answered in the chat.",
+        "remove_item": "Take off this list",
+        "clear_list": "Remove all from list",
+        "clear_list_note": "Removing an item answers nothing. Its chat still waits.",
+        "removed": "Removed.",
+        "removed_waits": "Removed. Still waiting in the chat.",
+        "clear_items_one": "Remove {{count}}? The chat still waits",
+        "clear_items_other": "Remove {{count}}? Chats still wait",
+        "show_read_count": "Show read ({{count}})",
         "waiting_title": "Waiting for your reply",
         "row_meta": "{{chat}} · {{time}}",
         "bell_count_one": "{{count}} item waiting on you",
@@ -1969,6 +1986,7 @@
         "approve_leads_to": "Approve once: this one call runs now. The next call that needs approval asks again.",
         "approve_request_leads_to": "Approve: the request above runs now. A later request that needs approval asks again.",
         "approve_session_leads_to": "{{button}}: the request above runs now. Later requests of the same kind run without asking until this session ends.",
+        "clear_full": "Some items are still here: at most 500 waiting items can be off this list. Answer a few of them, then try again.",
         "reject_leads_to": "Reject once: this call does not run, and the agent is told. It can ask again or try another way.",
         "reject_request_leads_to": "Reject: the request does not run, and what asked for it is told it was refused."
       }
@@ -3539,19 +3557,7 @@
       "system_created": "{{by}} created #{{channel}}",
       "system_added": "{{by}} added {{member}} to #{{channel}}",
       "system_removed": "{{by}} removed {{member}} from #{{channel}}",
-      "add_reaction": "React",
-      "working_transcript": "Working transcript",
-      "back_to_messages": "Back to messages",
-      "unread_count_one": "{{count}} unread message",
-      "unread_count_other": "{{count}} unread messages",
-      "retry": "Retry",
-      "needs_answer": "Answer {{name}}",
-      "home_open_failed": "Couldn't open {{name}}'s messages. Showing its working transcript instead.",
-      "stop": "Stop",
-      "unanswered_here": "{{name}} hasn't replied here.",
-      "unanswered_transcript": "See the working transcript.",
-      "home_ready": "{{name}}'s messages are ready.",
-      "open_home": "Open"
+      "add_reaction": "React"
     },
     "agentsPage": {
       "failed": "Failed"
@@ -4562,6 +4568,12 @@
         "crew_turn_no_permit": "This crew's turn never started: it waited for a free background-turn slot and gave up. Nothing ran and nothing was rolled back. The crew gets another turn on its next signal or idle cycle; raise `dashboard.max_background_turns` if the fleet is queueing at the cap.",
         "turn_interrupted_restart": "This turn was interrupted when the app restarted. Review the partial output above, then resume to continue.",
         "turn_interrupted_close": "This turn was interrupted when its chat was closed. Review the partial output above, then resume to continue.",
+        "turn_interrupted_restart_recovered": "This turn was interrupted when the app restarted.",
+        "turn_interrupted_close_recovered": "This turn was interrupted when its chat was closed.",
+        "session_busy_recovered": "The session was busy.",
+        "turn_stalled_recovered": "The turn stalled.",
+        "tool_stalled_recovered": "A tool appeared stalled.",
+        "tools_not_ready_recovered": "The agent could not start because its built-in tools were not ready in time.",
         "capability_tool_limits_unsupported": "{{setting}} can’t apply this bot’s tool limits. In this bot’s settings, pick another agent harness, then send your message again.",
         "capability_tool_limits_unsupported_named": "{{setting}} can’t apply this bot’s tool limits. In this bot’s settings, pick {{harnesses}}, then send your message again.",
         "capability_tool_limits_unsupported_picked": "{{setting}} can’t apply this bot’s tool limits. Pick another agent harness, then start a new chat.",
@@ -4597,6 +4609,7 @@
         "image_history_restarting": "The model service kept an image it can no longer process — restarting the model session without image history and continuing…",
         "conversation_rejected_restarting": "The model service keeps rejecting this conversation — restarting the model session and retrying (this chat's messages are kept; the model rebuilds its working context from them)…",
         "compaction_retrying": "Compaction failed — retrying…",
+        "compaction_failed_turn_ended": "Send a message to continue. Compaction failed and ended this turn.",
         "session_reset_continuing": "Session reset — running the next message with this chat's history",
         "auto_continue_cancelled_superseded": "Auto-continue cancelled — your message takes over.",
         "auto_continue_cancelled_rebound": "Auto-continue cancelled — this chat moved to another session, nothing was run.",
@@ -4676,7 +4689,9 @@
         "resource_wake_budget_paused": "Resource subscription {{subscription}} on {{server}} reached its {{limit}} wakes for {{day}} (UTC) and is paused until the next UTC day. Updates meanwhile are folded into one wake after the pause.",
         "terminal_output_not_queued_full": "Paste the command's output into your message if the agent needs it.",
         "terminal_output_not_queued_secret": "Paste the output yourself if the agent needs it. It looked like a password or key.",
-        "program_wake_failed": "This bot failed your program's request (ref: {{ref}}) and won't retry. Check what it already did, then have your program send it again."
+        "program_wake_failed": "This bot failed your program's request (ref: {{ref}}) and won't retry. Check what it already did, then have your program send it again.",
+        "background_job_memory_stopped": "Memory is critically low, so {{productName}} is stopping the background task \"{{description}}\" in this chat. Of the background tasks it could measure and stop, this one used the most memory ({{mb}} MB).",
+        "webhook_message_waiting": "A webhook message is waiting because the webhook settings can't be read. It runs when they can be read again."
       },
       "userMessage": {
         "cancel": "Cancel",
@@ -8390,6 +8405,8 @@
         "category_all_smart_note": "Smart notification is on, so only Interrupted dictation plays this sound. Silent here also silences Knock.",
         "smart_notification_hint": "The bell lists only what waits on you from every chat, such as approvals, questions and choices. You can answer most of them there. What a scheduled job itself sends to a chat app still arrives.",
         "smart_notification_hides": "Hides and silences everything that needs nothing from you, including failed scheduled jobs and failed tasks. Failures still show on the Schedule and Task Runner pages, and turning this off shows the hidden notifications again.",
+        "smart_notification_remote": "Include remote crews",
+        "smart_notification_remote_hint": "Each crew needs its own Smart notification on.",
         "smart_notification_save_failed": "Couldn't change Smart notification. Try again.",
         "app": "app",
         "channel_member": "Bot messages",
@@ -9070,6 +9087,7 @@
         "launch_cancelled_same_settings": "Cancelled. To start a crew with the same settings, choose Launch another crew.",
         "launch_done": "Done — your new crew is ready and now appears in My Crews.",
         "launch_done_unsigned": "The crew is ready and appears in My Crews, but Kiro is not signed in on it yet. Finish the sign-in above.",
+        "launch_denied_policy": "An AWS administrator can also attach the whole launcher policy, not only the denied action, to the user, role or IAM Identity Center permission set behind this launch's AWS profile ({{profile}}).",
         "launch_failed_title": "Launch failed",
         "launch_failed_check_crews": "The launch did not finish. Check My Crews before launching again.",
         "launch_failed_crew_listed": "The launch did not finish. Its crew is listed in My Crews, where you can fix or delete it.",
@@ -9233,7 +9251,8 @@
       },
       "webhooksPanel": {
         "inbound_webhooks": "Inbound webhooks",
-        "could_not_read_webhook_status": "Could not read webhook status — check that the gateway is running"
+        "could_not_read_webhook_status": "Could not read webhook status — check that the gateway is running",
+        "still_needed": "Still needed: {{name}}"
       },
       "watchesSection": {
         "new_watch": "New watch",
@@ -9246,15 +9265,19 @@
         "last_check_failed": "The last check failed",
         "paused_needs_access": "It needs your sign-in or permission",
         "paused_target_gone": "Its chat, Bot or agent is gone",
-        "paused_kept_failing": "Its checks kept failing",
+        "paused_by_hand": "Paused by hand",
+        "paused_after_failures": "Paused after failures",
+        "failed_not_found": "What it checks was not found",
+        "failed_invalid": "Its settings do not work",
+        "failed_rate_limited": "The service asked to slow down",
         "delete": "Delete",
         "delete_confirm": "Delete “{{name}}”?",
         "could_not_read": "Could not read your watches. Check that the gateway is running",
         "could_not_create": "Could not create the watch",
         "test_failed": "The test failed",
-        "already_there": "Already there, will not wake the agent: {{total}}",
-        "there_now": "Found now: {{total}}",
-        "new_since": "New since the last check: {{total}}",
+        "already_there": "Already there: {{total}}",
+        "new_items": "New: {{total}}",
+        "partial": "Some older open requests are not tracked. The first change to one of them will not wake the agent.",
         "what": "What to watch",
         "wake": "Wake",
         "to": "Wakes {{name}}",

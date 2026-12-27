@@ -97,6 +97,28 @@ async def test_off_and_no_running_turn_are_said(setup: Any) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("op", "args", "said"),
+    [
+        ("list", {}, handler._OFF),
+        ("schedule", {"text": "x", "in_seconds": 60}, handler._OFF),
+        ("cancel", {"id": "abc"}, handler._OFF),
+        ("list", {"kind": "subscriptions"}, handler._EVENTS_OFF),
+        ("list", {"kind": "sources"}, handler._EVENTS_OFF),
+        ("list", {"kind": "event", "server": "s", "event": "e"}, handler._EVENTS_OFF),
+        ("subscribe", {"server": "s", "event": "e", "text": "t"}, handler._EVENTS_OFF),
+        ("cancel", {"id": "evs_1"}, handler._EVENTS_OFF),
+    ],
+)
+async def test_with_no_chat_inbox_each_call_says_which_is_off(
+    setup: Any, op: str, args: dict[str, Any], said: str
+) -> None:
+    """No chat inbox started (``default_store.inbox`` said no): a schedule call says
+    schedules are off, and an MCP event call says MCP event subscriptions are off."""
+    assert (await _call(_state(None), {"op": op, "args": args}))[1]["text"] == said
+
+
+@pytest.mark.asyncio
 async def test_a_schedule_is_set_from_the_checked_copy(setup: Any) -> None:
     wakes = Wakes()
     args = {"text": "check", "cron": "0 9 * * *", "timezone": "Asia/Tokyo"}

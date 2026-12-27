@@ -28,7 +28,7 @@ async def test_only_a_default_mode_save_syncs_the_file_then_its_resolved_directo
     # and reads fsync_dir from the file API facade: each is patched where it is read.
     # `cfg_file` already points `loader.config_path` at the temp file; patching it
     # again here would outlive the fixture's own patch on teardown.
-    monkeypatch.setattr(yolo_migration, "cancel", lambda: True)
+    monkeypatch.setattr(yolo_migration, "cancel", lambda *_a, **_k: True)
     write = MagicMock(wraps=loader.update_config_locked)
     monkeypatch.setattr(loader, "update_config_locked", write)
     # A resolved config can live outside its nominal directory (a symlink).
@@ -69,7 +69,7 @@ async def test_a_refused_directory_sync_reports_the_default_saved_but_unconfirme
     from kiro_crew.dashboard import mode_scope, yolo_migration
     from kiro_crew.dashboard.handlers import files as files_facade
 
-    monkeypatch.setattr(yolo_migration, "cancel", lambda: True)
+    monkeypatch.setattr(yolo_migration, "cancel", lambda *_a, **_k: True)
     sync = MagicMock(side_effect=OSError("sync refused"))
     monkeypatch.setattr(files_facade, "fsync_dir", sync)
     apply = AsyncMock()

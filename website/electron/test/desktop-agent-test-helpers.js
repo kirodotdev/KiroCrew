@@ -132,6 +132,7 @@ function fakeBrowserWindowClass() {
     }
     getBounds() { return { ...this.bounds }; }
     invalidateShadow() { this.record("invalidateShadow"); }
+    setIgnoreMouseEvents(...args) { this.record("setIgnoreMouseEvents", ...args); }
     // As Electron does, a window that shows emits `show`.
     showInactive() {
       this.record("showInactive");

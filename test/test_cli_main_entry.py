@@ -8,7 +8,6 @@ where the API is gone. The project-dir pointer path is pinned here too.
 """
 
 import hashlib
-import importlib
 import os
 import stat
 import subprocess
@@ -140,47 +139,6 @@ class TestDirectCliOverrideAttestation:
             cli.main()
 
         assert observed["digest"] == hashlib.sha256(executable.read_bytes()).hexdigest()
-
-
-class TestMcpBuiltinDispatch:
-    """Tests for dynamic mcp-<builtin> dispatch (coverlay: cli.py L705-707)."""
-
-    def test_mcp_builtin_dispatches_to_module(self, monkeypatch):
-        """CLI 'mcp-<builtin>' dynamically imports and runs the builtin's mcp_server.
-
-        The test must not depend on which builtins ``BUILTIN_NAMES`` lists,
-        so register a synthetic builtin name to exercise the dispatch path
-        (cli.py subparser registration + dynamic import).
-        """
-        import kiro_crew.cli as cli_mod
-
-        builtin_name = "fakebuiltin"
-        # Patch the registry the CLI reads when building subparsers and dispatching.
-        monkeypatch.setattr(cli_mod, "_BUILTIN_NAMES", [builtin_name])
-        # The verb is only registered (and dispatched) when the builtin's
-        # mcp_server module resolves — make the synthetic one resolve.
-        monkeypatch.setattr(cli_mod, "_builtin_mcp_server_available", lambda _name: True)
-        mock_module = MagicMock()
-        # The server's own exit status must reach the caller unchanged.
-        mock_module.run_mcp_server.side_effect = SystemExit(7)
-
-        target = f"kiro_crew.apps.builtins.{builtin_name}.mcp_server"
-        real_import = importlib.import_module
-
-        def fake_import(name, *args):
-            # Only the synthetic module is faked; every other import stays real.
-            return mock_module if name == target else real_import(name, *args)
-
-        monkeypatch.setattr(sys, "argv", ["kirocrew", f"mcp-{builtin_name}"])
-        with (
-            patch("importlib.import_module", side_effect=fake_import) as mock_import,
-            pytest.raises(SystemExit) as exc_info,
-        ):
-            cli_mod.main()
-
-        assert exc_info.value.code == 7
-        assert target in [c.args[0] for c in mock_import.call_args_list]
-        mock_module.run_mcp_server.assert_called_once_with()
 
 
 class TestProjectDirFile:

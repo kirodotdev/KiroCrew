@@ -448,9 +448,15 @@ be a single compound:
   ignored by the check.
 
 An `@media` block is recursed into with its wrapper preserved and its inner rules
-filtered the same way; every other at-rule is dropped. A kept rule's declaration
+filtered the same way; every other at-rule is dropped. A kept rule that nests rules
+(CSS Nesting) keeps its own declarations, and each inner rule is checked as the
+selector the browser resolves it to: `&` is the parent, and an inner selector
+without `&` is a descendant of the parent, which the no-combinator rule refuses.
+So `.topbar { &:hover { … } }` is kept and `.topbar { .other { … } }` is dropped.
+A kept rule's declaration
 body is then denylisted (`@import`, `expression()`, `javascript:`, `-moz-binding`,
-an external `url()`), both raw and after CSS escape-decoding, so an escaped token
+an external `url()`, an `image-set()` with an http(s) or protocol-relative string),
+both raw and after CSS escape-decoding, so an escaped token
 cannot hide from the scoper.
 
 **Install-time forbidden selectors.** The backend has its own, independent check.
@@ -459,9 +465,13 @@ pack outright if its `overrides.css` contains any of `iframe`, `script`,
 `[data-auth]`, `.token`, `.credential`, `#app-root`, matched case-insensitively
 against both the raw text and a comment-stripped, escape-decoded copy. The same
 module also rejects rules that could hijack the viewport or block interaction
-(`z-index` above 9999, `display:none`, `pointer-events:none`, a
-viewport-covering `position:fixed`), with an exemption for purely decorative
-`body::before` / `body::after`.
+(`z-index` above 9999 or set through `var()` or another function,
+`display:none`, `pointer-events:none`, a viewport-covering `position:fixed`: all
+four sides pinned at 0 through physical or logical insets, or a width or height of
+50 or more in a viewport unit or `%`), with an exemption for purely decorative
+`body::before` / `body::after`. It reads names and values after CSS
+escape-decoding, and reads a nesting rule's own declarations as well as its inner
+rules.
 
 The two layers are deliberately different models: install-time is a denylist that
 refuses the pack with an explainable error, and the runtime scoper is the positive

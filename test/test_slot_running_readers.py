@@ -163,6 +163,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # A cron run opens no stream record in a tab running a turn of its
                 # own, reserved included.
                 ("crew_api_chat_stream.py", "open_run"),
+                # A summon starts the panel's chat ahead only while no send has
+                # reserved it: that send starts the session itself.
+                ("handlers/computer_use_desktop_agent.py", "_start_ahead"),
                 ("chat_folders.py", "_switch_slot_mode"),
                 ("chat_api/slot_guards.py", "_switch_target_busy"),
                 ("chat_turn/session_reset.py", "_arm_pending_reset_retry"),
@@ -182,6 +185,10 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("app_chat_launch_resume.py", "_newborn_taken_reason"),
                 ("handlers/members_thread_turns.py", "_turn_busy"),
                 ("handlers/members_thread_turns.py", "_turn_ends_within"),
+                # A webhook message to a busy chat is kept on disk first, and a new chat
+                # that cannot start its turn is released only while nothing runs on it.
+                ("handlers/webhook_connections.py", "_deliver_kept"),
+                ("handlers/webhook_connections.py", "_refuse_new_chat"),
                 # The agent route's transaction; the in-turn /agent command shares it.
                 ("chat_api/agent_switch.py", "switch_slot_agent"),
                 ("chat_api/turn_stop.py", "api_chat_slot_interrupt"),

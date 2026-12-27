@@ -816,7 +816,7 @@ async def after_own_calls(
 
         loop = asyncio.get_running_loop()
         deadline = loop.time() + DRAIN_DEADLINE_SECS
-        from kiro_crew.mcp_gateway.backend_liveness import _LISTEN_METHOD
+        from kiro_crew.mcp_gateway.backend_liveness import _STREAM_METHODS
 
         while self.is_alive and loop.time() < deadline:
             # A cancelled call gets no answer and an open listen never ends:
@@ -824,7 +824,7 @@ async def after_own_calls(
             own = {
                 p.original_id
                 for p in self._pending_requests.values()
-                if p.stub_uuid == stub_uuid and not p.cancelled and p.method != _LISTEN_METHOD
+                if p.stub_uuid == stub_uuid and not p.cancelled and p.method not in _STREAM_METHODS
             }
             if not own and not holds_answer():
                 break

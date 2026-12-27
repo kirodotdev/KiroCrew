@@ -204,7 +204,7 @@ def _rung(manager: Any, session_key: str, arrival: Arrival) -> str:
         session_key,
         lineage_root(manager, session_key, run_id),
         owner_grants=not arrival.withheld,
-        follows=arrival.launch.follows,
+        follows=arrival.launch.follows_now,
         job_answers=lambda: arrival.launch.answer().with_no_chat,
     )
 
