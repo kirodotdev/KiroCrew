@@ -719,9 +719,11 @@ async def test_a_kept_one_shot_whose_run_ends_on_its_own_is_parked(
     assert listed is not None and (listed.user_paused, listed.enabled) == (True, False)
 
 
-def test_restart_does_not_promise_a_consumed_one_shot_runs_again(capsys) -> None:
-    """A ``delete_after_run`` one-shot the stop cuts is consumed, so the line tells the
-    operator to add it again rather than promising its next scheduled time."""
+def test_restart_sends_the_operator_to_schedule_before_rescheduling_a_one_shot(capsys) -> None:
+    """A ``delete_after_run`` one-shot with a running marker may be removed or kept,
+    depending on how far its run got, which the marker alone does not tell. The line
+    promises neither a next scheduled time nor that the job is gone: it sends the
+    operator to Schedule and the run history first."""
     svc = CronService(base_dir=config_dir())
     job = svc.add_job("launch-reminder", "hi", at_ts=_SLOT, delete_after_run=True)
     cron_inflight.write_marker(config_dir(), job.id, job.name, started_at=1_700_000_000.0, run="r1")
@@ -730,7 +732,11 @@ def test_restart_does_not_promise_a_consumed_one_shot_runs_again(capsys) -> None
 
     assert "launch-reminder (since 22:13 UTC)" in before
     assert "next scheduled time" not in before
-    assert "does not run again" in before
+    assert "does not run again" not in before
+    assert (
+        "launch-reminder may be removed or kept, depending on how far its run got; check "
+        "Schedule and its run history before scheduling it again."
+    ) in before
 
 
 def test_restart_says_a_kept_one_shot_runs_again_at_once(capsys) -> None:
@@ -748,9 +754,9 @@ def test_restart_says_a_kept_one_shot_runs_again_at_once(capsys) -> None:
 
 
 def test_restart_keeps_the_next_run_line_for_a_recurring_job_beside_a_one_shot(capsys) -> None:
-    """With a recurring run and a consumed one-shot run both in flight, the recurring
-    job keeps its next-run line and the one-shot is named as one that does not run
-    again."""
+    """With a recurring run and a ``delete_after_run`` one-shot run both in flight, the
+    recurring job keeps its next-run line and the one-shot gets the line that sends the
+    operator to Schedule and the run history before scheduling it again."""
     svc = CronService(base_dir=config_dir())
     daily = svc.add_job("daily-report", "hi", cron_expr="0 3 * * *")
     once = svc.add_job("launch-reminder", "hi", at_ts=_SLOT, delete_after_run=True)
@@ -765,7 +771,7 @@ def test_restart_keeps_the_next_run_line_for_a_recurring_job_beside_a_one_shot(c
     assert "launch-reminder (since 22:13 UTC)" in before
     assert "runs again at its next scheduled time" in before
     assert "each job runs again" not in before
-    assert "does not run again" in before
+    assert "check Schedule and its run history before scheduling it again" in before
 
 
 @pytest.mark.parametrize("store", ["no-row", "unreadable", "paused"])
