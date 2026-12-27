@@ -330,9 +330,14 @@ async def test_a_wake_waits_while_the_holders_are_still_loading(tmp_path: Path) 
 
 
 @pytest.mark.asyncio
-async def test_a_flood_of_updates_is_bounded_and_says_some_were_lost(tmp_path: Path) -> None:
+async def test_a_flood_of_updates_is_bounded_and_says_some_were_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from kiro_crew.events import resource_source
 
+    # A small bound proves the same rule. At 256, each update is stored while the fake
+    # clock's sleep spins the loop, so the test ran 37 s to past 120 s on a busy host.
+    monkeypatch.setattr(resource_source, "INTAKE_MAX", 8)
     rig = Rig(tmp_path)
     rig.holders.hold("chat-1", "files", "file:///a", "rs1")
     for n in range(resource_source.INTAKE_MAX + 10):
@@ -341,6 +346,9 @@ async def test_a_flood_of_updates_is_bounded_and_says_some_were_lost(tmp_path: P
     await rig.settle()
     texts = [e["data"]["text"] for e in rig.drain()]
     assert texts and texts[-1].startswith("rs1 file:///a may ")
+    # Only the updates within the bound are sent; the 10 past it are not.
+    sent = "|".join(t.split(" ", 3)[3] for t in texts).split("|")
+    assert sent == [f"t{n}" for n in range(resource_source.INTAKE_MAX)]
     await rig.source.close()
 
 

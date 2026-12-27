@@ -4676,7 +4676,12 @@ answers `tools/list` from):
   `channel_servers.wakes` set, `resource_subscribe` stays as it is and each of its
   wakes is one event the Event service (`kiro_crew.events`) sends to the chat's
   durable inbox, so an owed or waiting wake survives a restart; the 60 s fold
-  and 48 a day stay (`events/resource_source.py`)
+  and 48 a day stay (`events/resource_source.py`). An update the store fails to
+  take (reading, making or writing its row, or the row limit) stays at the head of
+  its URI's queue (256 at most, then one "may have changed" mark, queued the same
+  way) and is retried with backoff from 1 s to 60 s while its subscription is held;
+  a stop keeps what is still queued owed. A holder pause posts its one notice also
+  for a URI with no row
 - **MCP events through the Event service** (`rfc-mcp-events` phases 1 to 3, stdio
   servers the gateway fronts, poll delivery): `list(kind=event, server, event)` gives
   one event's description (2,000 characters) and `inputSchema` (16 KiB) of a server
