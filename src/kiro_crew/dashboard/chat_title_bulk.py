@@ -12,6 +12,7 @@ from aiohttp import web
 from kiro_crew.dashboard.chat_title import (
     _TITLE_ORIGIN_USER,
     _TITLE_PROMPT_ROLES,
+    CancelledAfterSave,
     _is_member_thread,
     _model_manual_title,
     save_regenerated_title,
@@ -258,7 +259,7 @@ async def _retitle_one(
                 may_write=_may_write,
                 may_overwrite=None if include_renamed else _may_overwrite,
             )
-        except asyncio.CancelledError:
+        except CancelledAfterSave:
             _push_binding(state, slot, title)
             raise
         except Exception:

@@ -381,6 +381,7 @@ class TestRun:
         await run_bulk_titles(state, [slot], include_renamed=False)
 
         assert recorder.applied == {}
+        assert recorder.peak == 0
 
     @pytest.mark.asyncio
     async def test_a_session_renamed_while_queued_is_skipped(self, recorder):
@@ -806,7 +807,7 @@ class TestProgress:
         assert mid["run"]["finished"] is False
 
     @pytest.mark.asyncio
-    async def test_a_second_run_waits_for_the_first(self, monkeypatch, recorder):
+    async def test_a_second_run_is_refused_while_the_first_runs(self, monkeypatch, recorder):
         release = asyncio.Event()
 
         async def held(state, slot):
@@ -816,15 +817,23 @@ class TestProgress:
         monkeypatch.setattr(chat_title_bulk, "_model_manual_title", held)
         state = _state(_slot("a"))
         async with TestClient(TestServer(_app(state))) as client:
-            await client.post("/api/chat/generate-titles", json={})
+            first = await (await client.post("/api/chat/generate-titles", json={})).json()
+            late = _slot("b")
+            state._slots[late.key] = late
+            tasks = set(state._background_tasks)
             second = await client.post("/api/chat/generate-titles", json={})
             second_body = await second.json()
+            refused_tasks = set(state._background_tasks)
             preview = await client.post("/api/chat/generate-titles", json={"dry_run": True})
             release.set()
             await _drain(state)
 
         assert second.status == 409
         assert second_body["code"] == "bulk_titles_in_progress"
+        assert second_body["run"]["id"] == first["run_id"]
+        assert second_body["run"]["finished"] is False
+        assert refused_tasks == tasks
+        assert has_create_budget(GENERATE_TITLE, "b")
         assert preview.status == 200
 
     @pytest.mark.asyncio
@@ -859,29 +868,6 @@ class TestProgress:
 
         assert status["run"]["failed"] == 1
         assert status["run"]["retitled"] == 0
-
-    @pytest.mark.asyncio
-    async def test_a_title_that_does_not_save_is_never_shown(self, monkeypatch):
-        async def generate(state, slot):
-            return "Unsaved title"
-
-        async def unsaved(state, slot, title, *, still_current=None):
-            return False
-
-        monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
-        monkeypatch.setattr(chat_title_bulk, "save_regenerated_title", _saving(unsaved))
-        slot = _slot("s")
-        slot.title = "Old title"
-        state = _state(slot)
-        pushed: list[tuple[str, str]] = []
-        state.push_slot_title = lambda key, title, **kw: pushed.append((key, title))
-        async with TestClient(TestServer(_app(state))) as client:
-            await client.post("/api/chat/generate-titles", json={})
-            await _drain(state)
-
-        assert slot.title == "Old title"
-        assert slot._title_origin == "auto"
-        assert pushed == []
 
     @pytest.mark.asyncio
     async def test_an_unsaved_title_overtaken_by_a_rename_is_left_alone(self, monkeypatch):
@@ -949,6 +935,7 @@ class TestProgress:
         slot = _slot("s", origin="user")
         slot.title = "Old title"
         slot._titled = True
+        slot._dirty = False
         state = _state(slot)
         pushed: list[tuple[str, str]] = []
         state.push_slot_title = lambda key, title, **kw: pushed.append((key, title))
@@ -958,6 +945,8 @@ class TestProgress:
 
         assert (slot.title, slot._title_origin) == ("Old title", "user")
         assert pushed == []
+        assert slot._title_staged is None
+        assert slot._dirty is True
         assert run.failed == 1
 
     @pytest.mark.asyncio
@@ -1128,6 +1117,7 @@ class TestProgress:
         slot = _slot("s", origin="user")
         slot.title = "Old title"
         slot._titled = True
+        slot._dirty = False
         slot.session_title_notice = dict(_NOTICE)
         state = _state(slot)
         state.push_slot_title = lambda key, title, **kw: pushed.append(title)
@@ -1137,6 +1127,7 @@ class TestProgress:
 
         assert (slot.title, slot._title_origin, slot._titled) == ("Old title", "user", True)
         assert pushed == []
+        assert slot._title_staged is None
         assert slot.session_title_notice == _NOTICE
         assert slot._dirty is True
         assert (run.retitled, run.unchanged, run.failed) == (0, 0, 1)
@@ -1405,7 +1396,51 @@ class TestProgress:
         assert slot._dirty is True
 
     @pytest.mark.asyncio
-    async def test_an_unassigned_save_of_the_same_title_marks_the_slot_dirty(self, monkeypatch):
+    @pytest.mark.parametrize("raises", [False, True])
+    async def test_a_cancel_during_a_save_that_fails_pushes_nothing(self, monkeypatch, raises):
+        writing = asyncio.Event()
+        release = asyncio.Event()
+
+        async def generate(state, slot):
+            return "Same title"
+
+        async def held_then_unsaved(
+            state, slot, *, still_current=None, require_write=False, may_overwrite=None, stage=None
+        ):
+            writing.set()
+            await release.wait()
+            if raises:
+                raise OSError("disk full")
+            return False
+
+        monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
+        monkeypatch.setattr(chat_title, "_persist_title", held_then_unsaved)
+        slot = _slot("s", origin="user")
+        slot.title = "Same title"
+        slot._titled = True
+        slot._dirty = False
+        state = _state(slot)
+        pushed: list[str] = []
+        state.push_slot_title = lambda key, title, **kw: pushed.append(title)
+        run = chat_title_bulk._BulkTitleRun(id=1, total=1)
+        task = asyncio.ensure_future(run_bulk_titles(state, [slot], include_renamed=True, run=run))
+        await await_until(writing, what="the title write to start")
+
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await await_until(task, what="the cancelled run to settle")
+
+        assert (slot.title, slot._title_origin) == ("Same title", "user")
+        assert slot._title_staged is None
+        assert slot._dirty is True
+        assert pushed == []
+        assert run.failed == 1
+
+    @pytest.mark.asyncio
+    async def test_an_unassigned_save_of_the_same_title_marks_the_slot_dirty_and_pushes_nothing(
+        self, monkeypatch
+    ):
         async def generate(state, slot):
             return "Same title"
 
@@ -1421,12 +1456,15 @@ class TestProgress:
         slot._titled = True
         slot._dirty = False
         state = _state(slot)
+        pushed: list[str] = []
+        state.push_slot_title = lambda key, title, **kw: pushed.append(title)
         run = chat_title_bulk._BulkTitleRun(id=1, total=1)
 
         await run_bulk_titles(state, [slot], include_renamed=True, run=run)
 
         assert (slot.title, slot._title_origin) == ("Same title", "user")
         assert slot._dirty is True
+        assert pushed == []
 
     @pytest.mark.asyncio
     async def test_a_save_that_raises_after_a_rename_keeps_the_rename(self, monkeypatch):
@@ -1446,6 +1484,7 @@ class TestProgress:
         monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
         monkeypatch.setattr(chat_title, "_persist_title", renamed_then_broken)
         slot = _slot("s")
+        slot._dirty = False
         state = _state(slot)
         state.push_slot_title = lambda key, title, **kw: pushed.append(title)
         run = chat_title_bulk._BulkTitleRun(id=1, total=1)
@@ -1454,6 +1493,7 @@ class TestProgress:
 
         assert (slot.title, slot._title_origin) == ("Renamed", "user")
         assert pushed == []
+        assert slot._dirty is False
         assert (run.retitled, run.unchanged, run.failed) == (0, 1, 0)
 
     @pytest.mark.asyncio
@@ -1498,7 +1538,7 @@ class TestProgress:
 
 class TestCancellation:
     @pytest.mark.asyncio
-    async def test_a_run_cancelled_before_it_starts_still_finishes(self, recorder):
+    async def test_a_run_cancelled_before_any_session_starts_still_finishes(self, recorder):
         slots = [_slot("a"), _slot("b"), _slot("c")]
         state = _state(*slots)
         run = chat_title_bulk._BulkTitleRun(id=1, total=3)
@@ -1506,9 +1546,11 @@ class TestCancellation:
         await asyncio.sleep(0)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await task
+            await await_until(task, what="the cancelled run to settle")
 
         assert run.finished
+        assert (run.retitled, run.unchanged, run.failed) == (0, 0, 3)
+        assert recorder.peak == 0
         assert recorder.applied == {}
 
     @pytest.mark.asyncio
@@ -1526,13 +1568,19 @@ class TestCancellation:
             await await_until(started, what="a title generating")
             for task in list(state._background_tasks):
                 task.cancel()
-            await asyncio.gather(*list(state._background_tasks), return_exceptions=True)
+            await await_until(
+                asyncio.gather(*list(state._background_tasks), return_exceptions=True),
+                what="the cancelled run to settle",
+            )
             status = await (await client.get("/api/chat/generate-titles")).json()
             create_rate_limit.reset_for_tests()
             again = await client.post("/api/chat/generate-titles", json={"dry_run": False})
             for task in list(state._background_tasks):
                 task.cancel()
-            await asyncio.gather(*list(state._background_tasks), return_exceptions=True)
+            await await_until(
+                asyncio.gather(*list(state._background_tasks), return_exceptions=True),
+                what="the cancelled run to settle",
+            )
 
         assert status["run"]["finished"] is True
         assert status["run"]["failed"] == 3

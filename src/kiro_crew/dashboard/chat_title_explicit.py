@@ -30,6 +30,7 @@ if TYPE_CHECKING:
         _TITLE_ORIGIN_USER,
         FORK_TITLE_MARKER,
         NEW_SESSION_TITLE,
+        CancelledAfterSave,
         DashboardState,
         _ChatSlot,
         _conversation_rows,
@@ -251,7 +252,7 @@ async def save_regenerated_title(
             if slot._title_epoch == epoch and not saved and not write_refused:
                 slot._dirty = True
     if cancelled:
-        raise asyncio.CancelledError
+        raise CancelledAfterSave if saved else asyncio.CancelledError
     return saved, applied
 
 

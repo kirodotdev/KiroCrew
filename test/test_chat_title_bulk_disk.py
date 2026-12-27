@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from unittest.mock import MagicMock
 
 import pytest
 from test_chat_title_bulk import _NOTICE, _slot, _state
@@ -553,16 +552,12 @@ class TestStagedPersist:
         log = ConversationLog(base_dir=tmp_path)
         log.append("dashboard:t", "user", "seed")
         monkeypatch.setattr(chat_title, "slot_history_key", lambda _slot: "dashboard:t")
-        state = MagicMock()
-        state.conversation_log = log
-        slot = MagicMock()
-        slot.key = "t"
+        slot = _slot("t", origin="user")
         slot.title = "Old title"
-        slot._title_origin = "user"
-        slot._title_refresh_mark = 0
         slot._title_low_signal = True
         slot._title_epoch = 3
-        slot.memory_mode = "persistent"
+        state = _state(slot)
+        state.conversation_log = log
         slot._title_staged = (
             3,
             {"title": "New title", "title_origin": "auto", "title_low_signal": False},
@@ -589,7 +584,6 @@ class TestStagedPersist:
 
     def test_another_write_carries_a_stage_after_it_lands(self, tmp_path, monkeypatch):
         _log, state, slot = self._log_and_slot(tmp_path, monkeypatch)
-        slot._title_staged_landed = None
         stage = slot._title_staged
 
         assert asyncio.run(chat_title._persist_title(state, slot, stage=stage))
@@ -602,16 +596,17 @@ class TestStagedPersist:
 
     def test_a_disk_title_equal_to_the_stage_does_not_land_it(self, tmp_path, monkeypatch):
         log, state, slot = self._log_and_slot(tmp_path, monkeypatch)
-        slot._title_staged_landed = None
         log.update_metadata("dashboard:t", {"title": "New title", "title_origin": "auto"})
 
         assert asyncio.run(chat_title._persist_title(state, slot))
 
         persisted = ConversationLog(base_dir=tmp_path).get_metadata("dashboard:t")
         assert (persisted["title"], persisted["title_origin"]) == ("Old title", "user")
+        assert slot._title_staged_landed is None
 
     def test_a_rename_during_the_write_replaces_the_staged_title(self, tmp_path, monkeypatch):
         log, state, slot = self._log_and_slot(tmp_path, monkeypatch)
+        stage = slot._title_staged
         real_update = log.update_metadata_if
 
         def _rename_first(*args, **kwargs):
@@ -622,13 +617,14 @@ class TestStagedPersist:
 
         log.update_metadata_if = _rename_first
 
-        assert asyncio.run(chat_title._persist_title(state, slot))
+        assert asyncio.run(chat_title._persist_title(state, slot, stage=stage))
 
         persisted = ConversationLog(base_dir=tmp_path).get_metadata("dashboard:t")
         assert (persisted["title"], persisted["title_origin"]) == ("Renamed", "user")
 
     def test_a_stage_cleared_before_the_lock_is_not_written(self, tmp_path, monkeypatch):
         log, state, slot = self._log_and_slot(tmp_path, monkeypatch)
+        stage = slot._title_staged
         real_update = log.update_metadata_if
 
         def _clear_first(*args, **kwargs):
@@ -637,13 +633,14 @@ class TestStagedPersist:
 
         log.update_metadata_if = _clear_first
 
-        assert asyncio.run(chat_title._persist_title(state, slot))
+        assert asyncio.run(chat_title._persist_title(state, slot, stage=stage))
 
         persisted = ConversationLog(base_dir=tmp_path).get_metadata("dashboard:t")
         assert (persisted["title"], persisted["title_origin"]) == ("Old title", "user")
 
     def test_a_rename_during_the_write_keeps_the_notice(self, tmp_path, monkeypatch):
         log, state, slot = self._log_and_slot(tmp_path, monkeypatch)
+        stage = slot._title_staged
         log.update_metadata("dashboard:t", {"session_title_notice": dict(_NOTICE)})
         slot._title_staged[1]["session_title_notice"] = None
         real_update = log.update_metadata_if
@@ -655,7 +652,7 @@ class TestStagedPersist:
 
         log.update_metadata_if = _rename_first
 
-        assert asyncio.run(chat_title._persist_title(state, slot))
+        assert asyncio.run(chat_title._persist_title(state, slot, stage=stage))
 
         persisted = ConversationLog(base_dir=tmp_path).get_metadata("dashboard:t")
         assert (persisted["title"], persisted["session_title_notice"]) == ("Renamed", _NOTICE)

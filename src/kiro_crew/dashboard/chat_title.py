@@ -826,6 +826,10 @@ async def _generate_refreshed_title(
     return title
 
 
+class CancelledAfterSave(asyncio.CancelledError):
+    pass
+
+
 async def _persist_title(
     state: DashboardState,
     slot: _ChatSlot,
