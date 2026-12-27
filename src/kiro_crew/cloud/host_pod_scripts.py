@@ -128,10 +128,11 @@ CLEAN_SCRIPT = (
     "  command -v systemctl >/dev/null 2>&1 && systemctl --user daemon-reload >/dev/null 2>&1\n"
     "fi\n"
     # Moved aside in one step first: a check that claims the folder while this deletes it
-    # makes a new one (``attach_engine.owner_check``), which stays.
+    # makes a new one (``attach_engine.owner_check``), which stays. Every folder moved aside
+    # goes, one an earlier clean was cut short over included.
     'G="$D.gone-$$"\n'
     f'[ ! -e "$D" ] || mv -- "$D" "$G" || {_CLEAN_FAILED}\n'
-    f'rm -rf -- "$G" || {_CLEAN_FAILED}\n'
+    f'rm -rf -- "$D".gone-* || {_CLEAN_FAILED}\n'
     "echo 'KCHP-RESULT {\"ok\": true}'\n"
 )
 

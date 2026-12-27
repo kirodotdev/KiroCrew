@@ -175,6 +175,17 @@ def test_a_check_claiming_while_a_clean_deletes_keeps_its_new_folder(
     assert _owner(world) == second.id
 
 
+def test_a_clean_takes_the_folder_an_earlier_one_was_cut_short_over(
+    world,  # noqa: F811
+) -> None:
+    job = _claimed(world, _attach(world))
+    left = _folder(world).with_name(_folder(world).name + ".gone-4242")
+    left.mkdir()
+    (left / "clone").write_text("x", encoding="utf-8")
+    _updated, info = _run(ha.detach(world.state, job, clean=True))
+    assert info["cleaned"] is True and not left.exists()
+
+
 def test_a_check_is_refused_once_a_detach_is_asked(world) -> None:  # noqa: F811
     job = _attach(world)
     world.state.cloud_launch_store.keep_removal_request(job.id, 1.0)

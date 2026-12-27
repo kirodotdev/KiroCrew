@@ -867,7 +867,7 @@ def test_a_launch_credential_is_not_stored_when_it_cannot_be_named(tmp_path: Pat
         tmp_path, probe_backend_available=False, extra_env={"KIRO_API_KEY": value}
     )
 
-    assert result.returncode == 0, result.stderr
+    assert result.returncode != 0
     env_file = home_dir / ".env"
     assert not env_file.exists() or "KIRO_API_KEY" not in env_file.read_text(encoding="utf-8")
-    assert f"KIRO_API_KEY={value}" in (tmp_path / "captured-env").read_text(encoding="utf-8")
+    assert not (tmp_path / "captured-env").exists(), "nothing may start with the credential"

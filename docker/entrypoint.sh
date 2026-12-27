@@ -104,10 +104,12 @@ for KEY in $CRED_KEYS $JIRA_DYNAMIC; do
         # a start cut short never leaves a launch credential that reads as the owner's.
         if ! grep -qx "$KEY" "$ACTIVE_HOME/.env-launch-keys" 2>/dev/null \
             && ! printf '%s\n' "$KEY" >> "$ACTIVE_HOME/.env-launch-keys"; then
+            # Stops here: going on would start the gateway with the credential still in
+            # this process's environment, which the scrub below exists to empty.
             rm -f "$TMP"
-            echo "[entrypoint] WARNING: could not write $ACTIVE_HOME/.env-launch-keys;" \
-                 "leaving $ENV_FILE untouched and keeping $KEY in the environment." >&2
-            continue
+            echo "[entrypoint] ERROR: could not write $ACTIVE_HOME/.env-launch-keys;" \
+                 "$ENV_FILE was left as it was. Make the data home writable and start again." >&2
+            exit 1
         fi
         mv "$TMP" "$ENV_FILE"
         _KIROCREW_LAUNCH_CRED_KEYS="${_KIROCREW_LAUNCH_CRED_KEYS:+$_KIROCREW_LAUNCH_CRED_KEYS }$KEY"

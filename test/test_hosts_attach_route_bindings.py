@@ -111,3 +111,18 @@ async def test_an_attach_of_a_host_detached_meanwhile_is_refused(world, monkeypa
     )
     assert status == 409 and body["code"] == "unknown_host"
     assert [r["outcome"] for r in _ops(world, routes.ATTACH_OPERATION)] == ["denied"]
+
+
+@pytest.mark.asyncio
+async def test_a_check_refused_for_a_detach_leaves_the_last_preflight(world) -> None:
+    """No check ran, so its refusal is not what the detach reads the host's facts from."""
+    jid = await _attached(world)
+    before = world.state.cloud_launch_store.get(jid)
+    before.removal_requested_at = 0.0
+    world.state.cloud_launch_store.save(before)
+    kept = before.attach["preflight"]
+    world.state.cloud_launch_store.keep_removal_request(jid, time.time())
+    path = f"/api/hosts/attached/{jid}/check"
+    status, _ = await _call(world, "owner", "POST", path, {"app": APP})
+    assert status in (404, 409)
+    assert world.state.cloud_launch_store.get(jid).attach["preflight"] == kept
