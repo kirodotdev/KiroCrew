@@ -1607,15 +1607,15 @@ def _kiro_hooks_dir_path_rules(requested: Path) -> tuple[Path | None, str | None
     from kiro_crew.security.paths_resolver import PathResolutionStalled
 
     try:
-        if any(_at_or_under(root, resolved) for root in state_roots):
+        if any(_at_or_under(root, resolved, candidate=False) for root in state_roots):
             return resolved, "it is or holds a Kiro state folder"
         # A session's scratch folder is remounted writable over every seal at its root
         # when the session respawns, so a hooks folder there would lose its seal.
-        if _at_or_under(resolved, scratch_root):
+        if _at_or_under(resolved, scratch_root, candidate=False):
             return resolved, "it is or sits inside the agent scratch folder"
         # A session's scratch folder is a folder the harness writes, which a seal over it
         # would refuse to hand out.
-        if _at_or_under(scratch_root, resolved):
+        if _at_or_under(scratch_root, resolved, candidate=False):
             return resolved, "it holds the agent scratch folder"
     except PathResolutionStalled:
         return resolved, _PATH_RULES_UNCHECKED
