@@ -87,6 +87,7 @@ async def test_an_app_starts_its_own_queued_slot(tmp_path, clock, wired):
     assert body["work"]["work_id"] == work_id
     record = await svc.current_work(work_id)
     assert record.state is S.ADMITTED and record.extra["forced_by"] == sn.CALLER_APP
+    assert wired["audit"].call_count == 1
     kwargs = wired["audit"].call_args.kwargs
     assert kwargs["extra"]["caller"] == sn.CALLER_APP and kwargs["target"] == work_id
     assert kwargs["initiator"].principal == app_principal(APP)
@@ -177,7 +178,7 @@ async def test_a_turn_already_running_is_not_what_start_now_reports_started(tmp_
 
 
 @pytest.mark.asyncio
-async def test_a_cancelled_caller_still_lets_the_forced_turn_be_admitted(
+async def test_a_cancelled_caller_still_admits_and_records_the_forced_turn_once(
     tmp_path, clock, wired, monkeypatch
 ):
     svc = wired["svc"] = _service(_open(tmp_path / "t.db", clock), clock, principal_concurrency=1)
@@ -201,3 +202,11 @@ async def test_a_cancelled_caller_still_lets_the_forced_turn_be_admitted(
     release.set()
     admitted = await asyncio.wait_for(svc.wait_admitted(work_id), BOUND)
     assert admitted.state is S.ADMITTED
+    await asyncio.wait_for(svc.drain_promotions(), BOUND)
+    assert wired["audit"].call_count == 1
+    kwargs = wired["audit"].call_args.kwargs
+    assert (kwargs["target"], kwargs["extra"]["forced"], kwargs["extra"]["caller"]) == (
+        work_id,
+        True,
+        "app",
+    )
