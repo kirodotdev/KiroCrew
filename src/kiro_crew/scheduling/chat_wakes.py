@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from kiro_crew.channel_host import inbox_worker, wake_rights
 from kiro_crew.portable_events.api import Fault, Port
 from kiro_crew.portable_events.worker import Message, NotNow
+from kiro_crew.scheduling import wake_batch
 
 if TYPE_CHECKING:
     from kiro_crew.cron import CronService
@@ -223,6 +224,45 @@ class ChatWakes:
         self.cron = cron
         self._find = asyncio.create_task(self._find_waiting(), name="chat-wakes-find")
         await self.cron.start()
+        try:
+            await self.reclaim()
+        except Exception:  # noqa: BLE001 - tried again when an inbox is refused as full
+            logger.warning("chat wakes: could not reclaim the inboxes of gone chats", exc_info=True)
+
+    async def reclaim(self) -> int:
+        """Remove the inboxes of chats that are gone for good, so they stop counting toward
+        the account's inboxes: only one with nothing waiting in it, no schedule and no
+        subscription. The store refuses one in which a row waits. How many went."""
+        state = self._orch.dashboard_state
+        if state is None or self.cron is None:
+            return 0
+        source = getattr(state, "_resource_events", None)
+        kept = await source.addresses() if source is not None else set()
+        port = await asyncio.to_thread(self._open)
+        gone, after = 0, None
+        while True:
+            page = await asyncio.to_thread(port.backlog, after=after)
+            for box in page["inboxes"]:
+                chat = conversation_in(box.get("key", ""))
+                if chat is None or _holds(box) or chat.inbox in kept or self._jobs_of(chat):
+                    continue
+                if chat in self._tasks or not await asyncio.to_thread(
+                    _is_gone, state, chat, _GONE_SECS
+                ):
+                    continue
+                try:
+                    await asyncio.to_thread(port.forget, address=box["address"])
+                except Fault as exc:
+                    if exc.code != "busy":
+                        raise
+                    continue
+                gone += 1
+            after = page["next"]
+            if after is None:
+                break
+        if gone:
+            logger.info("chat wakes: removed %d inbox(es) of gone chats", gone)
+        return gone
 
     # ── When: the cron engine's fire ──
 
@@ -317,7 +357,13 @@ class ChatWakes:
 
         async with self._lock:
             port = await asyncio.to_thread(self._open)
-            address = await asyncio.to_thread(lambda: port.ensure(key=chat.inbox)["address"])
+            try:
+                address = await asyncio.to_thread(lambda: port.ensure(key=chat.inbox)["address"])
+            except Fault as exc:
+                if exc.code != "full" or not await self.reclaim():
+                    raise
+                # The inboxes of gone chats went: once more.
+                address = await asyncio.to_thread(lambda: port.ensure(key=chat.inbox)["address"])
             try:
                 await asyncio.to_thread(store, port, address)
             finally:
@@ -394,6 +440,7 @@ class ChatWakes:
             self._open,
             functools.partial(self._receive, chat, audited={}),
             idle,
+            dispatch=wake_batch.Batcher(self, chat).dispatch,
         )
 
     async def _receive(
@@ -417,11 +464,15 @@ class ChatWakes:
             "",
             audited,
             message,
-            own_text=wake_line(message, crew=crew, now=time.time()),
+            # An outside sender's event is shown by the inbox's own formatter, whole.
+            own_text=wake_line(message, crew=crew, now=time.time()) if signed is not None else None,
             signed=signed is not None,
             crew=crew,
             tab=chat.tab,
             is_for=lambda slot: conversation_of(slot) == chat,
+            admit_also=wake_batch.admits(
+                [wake_batch.Row(message.delivery_id, message.sender, message.event, signed)]
+            ),
         )
         if left is None:
             self._taken(chat, str(message.event.get("id")))
@@ -492,6 +543,7 @@ class ChatWakes:
         """Store a schedule for *chat*: ``{id, next}``. *when* holds one of ``at_ts``,
         ``every_secs`` or ``cron_expr``, with ``timezone``. Raises ``ValueError`` with words
         for the model when the schedule is not valid."""
+        from kiro_crew import milestones
         from kiro_crew.cron_service.schedule import compute_next_run_ts
         from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
@@ -508,9 +560,12 @@ class ChatWakes:
             if len(self._jobs_of(chat)) >= WAKES_MAX:
                 raise ValueError(f"This chat has {WAKES_MAX} schedules already. Cancel one first.")
             at_ts = when.get("at_ts")
-            job = await self.cron.add_job_async(
-                name=name,
-                message=safe,
+            cron = self.cron
+            # Built, signed and saved in one write, so no runnable job is ever on disk
+            # without its grant (as ``add_job_async`` saves its own fields).
+            job = cron._build_job(
+                name,
+                safe,
                 at_ts=at_ts,
                 every_secs=when.get("every_secs"),
                 cron_expr=when.get("cron_expr"),
@@ -521,10 +576,12 @@ class ChatWakes:
                 # On its minute: a wake-up names the time it is due, with no jitter.
                 strict_schedule=True,
             )
-            header = await asyncio.to_thread(
+            job.header = await asyncio.to_thread(
                 wake_rights.sign_grant, chat.inbox, name, [safe, time_rule(job)], follows=follows
             )
-            job = await self.cron.update_job_async(job.id, header=header) or job
+            await asyncio.to_thread(cron._persist_add_locked, job)
+            cron._arm_timer()
+        milestones.record("scheduled-task")  # as ``add_job_async`` records it
         return {"id": job.id, "next": compute_next_run_ts(job)}
 
     async def list(self, chat: Conversation) -> list[dict[str, Any]]:

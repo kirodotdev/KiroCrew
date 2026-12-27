@@ -80,6 +80,17 @@ def _when(body: dict[str, Any], now: float) -> dict[str, Any] | str:
     return {"at_ts": due}
 
 
+def _is_event_call(body: dict[str, Any]) -> bool:
+    """A call for MCP event rows (``dashboard.mcp_event_sink``), read without importing it
+    while MCP event subscriptions are off."""
+    op = body.get("op")
+    return (
+        op == "subscribe"
+        or (op == "list" and body.get("kind") in ("event", "subscriptions"))
+        or (op == "cancel" and str(body.get("id") or "").startswith("evs_"))
+    )
+
+
 def _line(row: dict[str, Any]) -> str:
     from kiro_crew.channel_host.deliver import _framed
     from kiro_crew.scheduling.chat_wakes import utc
@@ -131,7 +142,7 @@ async def _conversation(state: Any, slot: Any, op: object) -> Conversation | Non
     from kiro_crew.dashboard.chat_persistence import save_slot_off_loop
     from kiro_crew.scheduling.chat_wakes import conversation_of
 
-    if conversation_of(slot) is None and op == "schedule":
+    if conversation_of(slot) is None and op in ("schedule", "subscribe"):
         await save_slot_off_loop(state, slot, expected_slot_name=slot.key)
     return conversation_of(slot)
 
@@ -217,9 +228,16 @@ async def api_automation(request: web.Request) -> web.Response:
         text = _NO_CHAT
     else:
         try:
-            text = await _answer(
-                wakes, chat, follows and wake_rights.setter_follows(slot), op, args
-            )
+            # The MCP event calls read the same one copy of the arguments.
+            call = {**args, "op": op}
+            if _is_event_call(call):
+                from kiro_crew.dashboard.mcp_event_sink import answer, binding_of
+
+                text = await answer(state, session_key, chat, call, binding=binding_of(slot))
+            else:
+                text = await _answer(
+                    wakes, chat, follows and wake_rights.setter_follows(slot), op, args
+                )
         except (Fault, OSError, sqlite3.Error) as exc:
             code = exc.code if isinstance(exc, Fault) else type(exc).__name__
             logger.warning("automation: a call of %s failed: %s", slot.key, code)

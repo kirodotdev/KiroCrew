@@ -30,6 +30,10 @@ words)``, and the words after the program follow the catalog's own rule: global
 options (and the value of one that takes a value) are stepped over, a gcloud
 release track is skipped, and aliyun compares case-insensitively.
 
+A function or a variable the line itself sets is read back where the line uses it
+(:mod:`.soft_confirm_names`), so ``run() { "$@"; }; run aws s3 rb ...`` is held like
+the command it runs.
+
 Not covered, on purpose: SDK calls (boto3, Terraform, CDK), script cron bodies,
 wrappers other than the few named in :data:`_WRAPPERS`, and a harness that runs a
 shell call with no permission request. Those run as before.
@@ -46,6 +50,8 @@ import shlex
 from dataclasses import dataclass
 from importlib import resources
 from typing import Any
+
+from .soft_confirm_names import LineNames
 
 logger = logging.getLogger(__name__)
 
@@ -132,6 +138,8 @@ _WRAPPERS: dict[str, frozenset[str]] = {
     "nice": frozenset({"-n"}),
 }
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
+#: Programs that run the command in their arguments.
+_RUNNERS = frozenset({"eval", *_SHELLS, *_WRAPPERS})
 #: Words before the service that may be an unlisted global option's value.
 _MAX_LEAD = 2
 #: Reserved words that open a compound command; the next word is the program.
@@ -304,14 +312,6 @@ def _split_words(text: str) -> list[str]:
         return shlex.split(text)
     except ValueError:
         return text.split()
-
-
-def _dequote(raw: str) -> str:
-    try:
-        parts = shlex.split(raw)
-    except ValueError:
-        return raw
-    return parts[0] if len(parts) == 1 else raw
 
 
 def _program(words: list[str]) -> tuple[str, list[str]]:
@@ -511,11 +511,12 @@ def _pinnable(lone: bool, cmd: Any, cli: str, depth: int) -> bool:
     return all(_PLAIN_WORD.fullmatch(r) and not _names_input(cli, r) for r in raws)
 
 
-def _match(command: str, depth: int) -> list[Hit]:
+def _match(command: str, depth: int, names: LineNames | None = None) -> list[Hit]:
     from . import shell_commands
     from .shell_normalizer_walk import _fold_line_continuations
 
     cat = catalog()
+    names = names or LineNames(lambda cli: cli in _RUNNERS or cli in cat.service_lengths)
     rows: list[Hit] = []
     # A backslash-newline is folded where the shell folds it, and ``heredocs=True``
     # reads on past a here-document, whose body stays data.
@@ -523,20 +524,37 @@ def _match(command: str, depth: int) -> list[Hit]:
     # Counted once: a per-hit scan of the line would make a long chain quadratic.
     lone = sum(1 for c in cmds if c.argv) == 1
     for cmd in cmds:
-        words = [_dequote(word.raw) for word in cmd.argv]
-        cli, args = _program(words)
-        if cli in _SHELLS:
-            payload = _shell_payload(args)
-            if payload is not None and depth < _MAX_NESTING:
-                rows.extend(_match(payload, depth + 1))
-            continue
-        row = _row_for(cat, cli, args) if cli else None
-        if row is not None:
-            if not _pinnable(lone, cmd, cli, depth):
-                # The words read are not what runs, so they pin no exact allow.
-                row = Hit(row.row, row.root, ())
-            rows.append(row)
+        # One command that runs a row on many targets is one hit.
+        hits: dict[tuple[str, tuple[str, ...]], Hit] = {}
+        for words in names.words(cmd):
+            for hit in _hits_of(cat, words, names, depth):
+                hits.setdefault((hit.row.id, hit.root), hit)
+        found = list(hits.values())
+        if not (found and _pinnable(lone, cmd, found[0].row.cli, depth)):
+            # The words read are not what runs, so they pin no exact allow.
+            found = [Hit(hit.row, hit.root, ()) for hit in found]
+        rows.extend(found)
     return rows
+
+
+def _hits_of(cat: _Catalog, words: list[str], names: LineNames, depth: int) -> list[Hit]:
+    """The hits of one command's *words*: its own, a shell payload's, or those of the
+    line's own function it calls (:class:`LineNames`)."""
+    cli, args = _program(words)
+    if not cli:
+        return []
+    nested = depth < _MAX_NESTING
+    if cli in _SHELLS:
+        payload = _shell_payload(args)
+        inner = names.payload()
+        return _match(payload, depth + 1, inner) if payload is not None and nested else []
+    if cli == "eval":
+        return _match(" ".join(args), depth + 1, names) if nested else []
+    row = _row_for(cat, cli, args)
+    if row is not None:
+        return [row]
+    calls = names.runs(cli, args)
+    return [hit for call in calls for hit in _hits_of(cat, call, names, depth)]
 
 
 def matching_hits(command: str) -> tuple[Hit, ...]:

@@ -14,21 +14,6 @@ import pytest
 
 from kiro_crew.apps import seams
 
-#: A stand-in built-in package that ships a ``seams.py``. No shipped app does.
-_SEAMED = "seamed_stand_in"
-_SEAMED_ID = "seamed-stand-in"
-_BUILTIN_SEAMS = f"""
-from kiro_crew.apps import seams
-
-
-class _Policy:
-    async def resolve_consent_target(self):
-        return ("wheel", "r")
-
-
-seams.register(seams.SEAM_AWS_ACCOUNT_POLICY, "{_SEAMED_ID}", _Policy())
-"""
-
 
 @pytest.fixture()
 def registry(monkeypatch):
@@ -41,28 +26,17 @@ def registry(monkeypatch):
 
 @pytest.fixture()
 def unloaded_registry(monkeypatch, tmp_path):
-    """An empty registry whose next lookup imports the one built-in seams module there is:
-    the stand-in package's, planted beside the shipped ones."""
+    """An empty registry before its one-time load, with no wheel copy beside it."""
     from kiro_crew.apps import builtins
 
     seams.provider(seams.SEAM_CREW_RUNTIME)  # the real load runs before the copies are taken
     root = tmp_path / "builtins"
-    package = root / _SEAMED
-    package.mkdir(parents=True)
-    (package / "__init__.py").write_text("", encoding="utf-8")
-    (package / "seams.py").write_text(_BUILTIN_SEAMS, encoding="utf-8")
+    root.mkdir()
     monkeypatch.setattr(builtins, "__file__", str(root / "__init__.py"))
-    monkeypatch.setattr(builtins, "__path__", [str(root)])
-    monkeypatch.setattr(builtins, "BUILTIN_NAMES", [_SEAMED])
     monkeypatch.setattr(seams, "_builtins_loaded", False)
     monkeypatch.setattr(seams, "_providers", {})
     monkeypatch.setattr(seams, "_builtin_providers", {})
     monkeypatch.setattr(seams, "_worker_slot_modes", {})
-    yield
-    module = f"{builtins.__name__}.{_SEAMED}"
-    for key in [k for k in sys.modules if k == module or k.startswith(module + ".")]:
-        del sys.modules[key]  # flake-ok: only the stand-in package this fixture planted
-    vars(builtins).pop(_SEAMED, None)
 
 
 class TestTheRegistry:
@@ -105,98 +79,40 @@ class TestTheRegistry:
         assert seams.provider("probe") == 1
 
 
-_COPY_HOOKS = """
-from kiro_crew.apps import seams
+class TestReleasingAnApp:
+    """What a disable, update or uninstall of an app hands back.
 
-
-class _Policy:
-    async def resolve_consent_target(self):
-        from . import accounts
-
-        return await accounts.resolve_consent_target()
-
-
-async def on_startup(ctx):
-    seams.register(seams.SEAM_AWS_ACCOUNT_POLICY, "seamed-stand-in", _Policy())
-"""
-
-_COPY_ACCOUNTS = """
-async def resolve_consent_target():
-    return ("copy-profile", "copy-region")
-"""
-
-
-def _module_of_the_policy() -> str:
-    """The module the provider that answers the account policy seam was defined in."""
-    return type(seams.aws_account_policy()).__module__
-
-
-class TestAnInstalledCopyOfABuiltin:
-    """An adopted former built-in registers in place of the builtin's provider from ``on_startup``.
-
-    Its provider imports the copy's own modules at call time, so once a disable,
-    update or uninstall unloads them it cannot answer, while the builtin's
-    provider it stands in for answers whether or not the app is enabled.
+    A running app's provider imports the app's modules at call time, so it cannot answer
+    once they are unloaded, while the one its tree's hook registered answers whether or not
+    the app is enabled.
     """
 
-    def test_unloading_the_copy_hands_the_seam_back_to_the_builtin(
-        self, unloaded_registry, monkeypatch, tmp_path
-    ):
-        from kiro_crew.apps import module_loader
+    def test_a_provider_registered_before_the_first_lookup_keeps_the_seam(self, adopted_tree):
+        running = object()
+        seams.register("fixture_seam", "fixture-app", running)
+        assert seams.provider("fixture_seam") is running, "the one-time load replaced it"
+        seams.release_app("fixture-app")
+        assert seams.provider("fixture_seam").answer() == "from the adopted tree"
 
-        monkeypatch.setattr("kiro_crew.apps.execution.third_party_execution_allowed", lambda: True)
-        assert seams.aws_account_policy() is not None, "the stand-in registered nothing"
-        app_dir = tmp_path / _SEAMED_ID
-        (app_dir / "backend").mkdir(parents=True)
-        (app_dir / "backend" / "__init__.py").write_text("", encoding="utf-8")
-        (app_dir / "backend" / "hooks.py").write_text(_COPY_HOOKS, encoding="utf-8")
-        (app_dir / "backend" / "accounts.py").write_text(_COPY_ACCOUNTS, encoding="utf-8")
-        try:
-            on_startup = module_loader.load_app_module(
-                _SEAMED_ID, app_dir, "backend.hooks:on_startup"
-            )
-            asyncio.run(on_startup(None))
-            policy = seams.aws_account_policy()
-            assert policy is not None
-            assert asyncio.run(policy.resolve_consent_target()) == ("copy-profile", "copy-region")
-        finally:
-            module_loader.unload_app_modules(_SEAMED_ID)
+    def test_an_app_unloaded_before_the_first_lookup_hands_the_seam_back(self, adopted_tree):
+        seams.register("fixture_seam", "fixture-app", object())
+        seams.release_app("fixture-app")
+        assert seams.provider("fixture_seam").answer() == "from the adopted tree"
 
-        policy = seams.aws_account_policy()
-        assert policy is not None
-        assert asyncio.run(policy.resolve_consent_target()) == ("wheel", "r")
-
-    def test_a_copy_that_registers_before_the_first_lookup_keeps_the_seam(self, unloaded_registry):
-        copy = object()
-        seams.register(seams.SEAM_AWS_ACCOUNT_POLICY, _SEAMED_ID, copy)
-        assert seams.aws_account_policy() is copy, "the builtin load replaced the copy"
-        seams.release_app(_SEAMED_ID)
-        assert _module_of_the_policy() == f"kiro_crew.apps.builtins.{_SEAMED}.seams"
-
-    def test_a_copy_unloaded_before_the_first_lookup_hands_the_seam_back(self, unloaded_registry):
-        seams.register(seams.SEAM_AWS_ACCOUNT_POLICY, _SEAMED_ID, object())
-        seams.release_app(_SEAMED_ID)
-        assert _module_of_the_policy() == f"kiro_crew.apps.builtins.{_SEAMED}.seams"
-
-    def test_a_seam_no_builtin_provides_stays_with_its_app(self, registry):
+    def test_a_seam_no_hook_provides_stays_with_its_app(self, registry):
         marker = object()
         seams.register("probe", "app-a", marker)
         seams.release_app("app-a")
         assert seams.provider("probe") is marker
 
-    def test_the_builtins_own_provider_and_other_apps_are_untouched(self, unloaded_registry):
-        assert seams.aws_account_policy() is not None, "the stand-in registered nothing"
+    def test_the_hooks_own_provider_and_other_apps_are_untouched(self, adopted_tree):
+        assert seams.provider("fixture_seam") is not None, "the hook registered nothing"
         before = dict(seams._providers)
+        assert seams._builtin_providers == before, "the load keeps each provider it registers"
         seams.register("probe", "app-b", 1)
-        seams.release_app(_SEAMED_ID)
+        seams.release_app("fixture-app")
         assert {k: v for k, v in seams._providers.items() if k != "probe"} == before
         assert seams.provider("probe") == 1
-
-    def test_the_load_records_every_provider_it_registers(self, unloaded_registry):
-        """Each builtin's provider is kept for a hand-back."""
-        seams.provider(seams.SEAM_CREW_RUNTIME)
-        assert seams._providers, "no builtin registered a seam"
-        assert seams._builtin_providers == seams._providers
 
 
 @pytest.fixture()
@@ -366,10 +282,11 @@ def adopted_tree(unloaded_registry, monkeypatch, tmp_path):
         "admission": None,
         "asked": [],
         "rows": [],
+        "pins": {"fixture-app": None},
     }
     monkeypatch.setattr(seams, "SEAM_FIXTURE", "fixture_seam", raising=False)
     monkeypatch.setattr(
-        "kiro_crew.apps.builtin_adoption_pins.load_adoption_pins", lambda: {"fixture-app": None}
+        "kiro_crew.apps.builtin_adoption_pins.load_adoption_pins", lambda: state["pins"]
     )
 
     def _trusted(name):
@@ -399,9 +316,11 @@ def adopted_tree(unloaded_registry, monkeypatch, tmp_path):
 
     monkeypatch.setattr("kiro_crew.sel.sel", lambda: _Rows())
     monkeypatch.setattr("kiro_crew.apps.manager.app_dir", lambda name: tmp_path / name)
-    root = adopted_seams.namespace_root("fixture-app")
     yield state
-    for key in [k for k in sys.modules if k == root or k.startswith(root + ".")]:
+    roots = tuple(adopted_seams.namespace_root(name) for name in state["pins"])
+    for key in [
+        k for k in sys.modules if k in roots or k.startswith(tuple(f"{r}." for r in roots))
+    ]:
         del sys.modules[key]  # flake-ok: only the namespace this fixture's own load created
 
 
@@ -510,9 +429,13 @@ class TestAnAdoptedTreeWhoseWheelCopyIsGone:
         assert seams.provider("fixture_seam") is None
 
     def test_a_broken_tree_is_skipped(self, adopted_tree, tmp_path):
-        (tmp_path / "fixture-app" / "backend" / "seams.py").write_text("raise RuntimeError\n")
-        assert seams.provider("fixture_seam") is None
-        assert seams.aws_account_policy() is not None, "one broken tree took the others down"
+        """The load goes by name, so the broken tree is met before the healthy one."""
+        broken = tmp_path / "broken-app" / "backend"
+        broken.mkdir(parents=True)
+        (broken / "seams.py").write_text("raise RuntimeError\n", encoding="utf-8")
+        adopted_tree["pins"]["broken-app"] = None
+        assert seams.provider("fixture_seam") is not None, "one broken tree took the other down"
+        assert adopted_tree["asked"] == ["broken-app", "fixture-app"]
 
     def test_a_shipped_copy_is_never_loaded_from_its_tree(self, adopted_tree, tmp_path):
         root = tmp_path / "builtins"

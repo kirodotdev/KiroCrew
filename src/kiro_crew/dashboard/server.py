@@ -995,7 +995,7 @@ async def start_dashboard(
     # Former built-in adoption, BEFORE any route is registered: a released wheel
     # copy must not mount its routes beside the adopted one (app-kit-platform.md
     # § Former built-in adoption).
-    await _apply_builtin_adoptions(app)
+    await _apply_builtin_adoptions()
 
     # MCP tool routes (shared with start_api_server)
     _register_mcp_routes(app)

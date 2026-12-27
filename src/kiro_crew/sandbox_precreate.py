@@ -793,6 +793,8 @@ _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
     # empty directory is absent-equivalent because readers key on subscriptions.json;
     # precreation gives the hidden mask a target before an agent can plant records.
     "mcp-resource-subscriptions",
+    # The Event service's directory has the same lazy first-write shape.
+    "events",
     # The secret vault: the vault key and every stored secret. ``SecretVault`` creates
     # this directory on the owner's FIRST stored secret, so on a home with none yet the
     # ``isdir``-guarded ``sensitive_dirs`` loop skips the name, and the key and ciphertext

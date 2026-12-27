@@ -194,6 +194,55 @@ async def test_a_message_of_a_removed_connection_never_runs_after_the_restart(de
 
 
 @pytest.mark.asyncio
+async def test_a_replaced_tokens_message_never_runs_when_the_clock_stepped_back(
+    desk, life, monkeypatch
+):
+    slot, made, _ = await busy_chat(desk, life, "build-8 failed")
+    await life.die(slot)
+    earlier = life.clock.time() - 7200
+    monkeypatch.setattr(webhooks, "time", SimpleNamespace(time=lambda: earlier))
+    webhooks.token_store().rotate(made["entry"]["id"], overlap_seconds=0)
+
+    inbox = await life.start()
+
+    await async_wait_until(lambda: not waiting(inbox, slot))
+    await desk.quiet(slot)
+    assert len(desk.agent.prompts) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_message_kept_before_marks_were_stored_still_runs(desk, life, monkeypatch):
+    stored = webhook_inbox._event
+
+    def without_mark(*args):
+        event = stored(*args)
+        del event["data"]["cut"]
+        return event
+
+    monkeypatch.setattr(webhook_inbox, "_event", without_mark)
+    slot, _, _ = await busy_chat(desk, life, "build-8 failed")
+    await life.die(slot)
+
+    inbox = await life.start()
+
+    await async_wait_until(lambda: not waiting(inbox, slot))
+    await desk.quiet(slot)
+    assert "build-8 failed" in str(desk.agent.prompts[1:])
+
+
+@pytest.mark.asyncio
+async def test_a_row_stored_without_a_mark_is_compared_by_time(desk):
+    desk.open_chat()
+    made = await desk.connect()
+    store, token_id = webhooks.token_store(), made["entry"]["id"]
+    store.rotate(token_id, overlap_seconds=0)
+    cut = next(e for e in store.list_entries() if e["id"] == token_id)["cut_at"]
+
+    assert webhook_inbox._live_entry(token_id, {"due": cut - 1}) is None
+    assert webhook_inbox._live_entry(token_id, {"due": cut + 1})
+
+
+@pytest.mark.asyncio
 async def test_a_paused_connection_drops_its_waiting_messages_in_this_life_too(desk, life):
     slot, made, inbox = await busy_chat(desk, life, "build-8 failed", "build-9 failed")
     paused = await desk.client.patch(
@@ -584,9 +633,9 @@ def test_a_long_message_is_kept_compressed_and_read_back_the_same():
     quoted = '"build-8" failed\n' * 2400
     message = webhook_delivery.Admitted(slot, "CI", quoted, False, {})
 
-    event = webhook_inbox._event("whk_1", message, "tok", 1.0, {"kind": "chat", "id": "chat-1"})
+    event = webhook_inbox._event("whk_1", message, "tok", 1.0, "", {"kind": "chat", "id": "chat-1"})
 
     assert event is not None and "text_z" in event["data"]
     assert webhook_inbox._text(event["data"]) == quoted
     short = webhook_delivery.Admitted(slot, "CI", "hi", False, {})
-    assert webhook_inbox._event("whk_2", short, "tok", 1.0, {})["data"]["text"] == "hi"
+    assert webhook_inbox._event("whk_2", short, "tok", 1.0, "", {})["data"]["text"] == "hi"

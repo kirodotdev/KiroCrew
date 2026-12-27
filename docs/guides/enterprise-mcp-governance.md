@@ -361,14 +361,14 @@ a `.dev` version:
 ```toml
 [[index]]
 url = "https://updates.crew.kiro.dev/feed/stable/simple/"
-# The CDN answers 403, not 404, for a package it does not host. Without this
-# line uv stops at that answer instead of moving on to PyPI.
-ignore-error-codes = [403]
 ```
 
 Clients that cannot reach the CDN need your organisation's own index carrying
-the `kirocrew` wheel for your fleet's version: put its URL in `url`, and keep
-`ignore-error-codes` only if that index also answers 403 for a missing package.
+the `kirocrew` wheel for your fleet's version: put its URL in `url`. That index
+must answer 404 for a package it does not host and keep 403 for a client it
+refuses. Do not add `ignore-error-codes = [403]` to its entry: a client whose
+access lapses would then fetch the other project's `kirocrew` from PyPI instead
+of stopping.
 uv checks an index listed this way before public PyPI and moves on to PyPI for
 any package the index does not host, so `kirocrew`'s dependencies still
 resolve. Do not add `default = true` unless the index also proxies PyPI or hosts

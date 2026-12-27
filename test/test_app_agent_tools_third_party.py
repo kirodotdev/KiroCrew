@@ -316,11 +316,11 @@ def test_a_pin_adopted_app_row_does_not_reenter_get_app(
     get_app = apps_manager.get_app
     calls = []
 
-    def counted_get_app(name):
+    def counted_get_app(name, **options):
         calls.append(name)
         if len(calls) > 1:
             pytest.fail("app row building reentered get_app")
-        return get_app(name)
+        return get_app(name, **options)
 
     monkeypatch.setattr(apps_manager, "get_app", counted_get_app)
     row = apps_manager.get_app(_APP)
