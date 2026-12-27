@@ -577,5 +577,10 @@ def test_a_live_session_reports_the_built_ins_its_own_start_kept(pixel_worker, t
     limit()
     assert provider.worker_builtin_tools == started
     assert client._claude_session_meta()["claudeCode"]["options"]["tools"] == list(started)
+    client._side_read_only = True
+    client._claude_side_read_denies = ("Read(//secret/**)",)
+    side_tools = client._claude_session_meta()["claudeCode"]["options"]["tools"]
+    assert side_tools == [t for t in CLAUDE_READ_ONLY_BUILTINS if t != "Grep"]
+    assert provider.worker_builtin_tools == tuple(side_tools)
     client._agent = "jira-helper"
     assert provider.worker_builtin_tools is None

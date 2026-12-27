@@ -94,10 +94,7 @@ from kiro_crew.acp.client_claude_project_restrictions import (  # noqa: F401  (f
 from kiro_crew.acp.client_claude_session_name import takes_crew_name
 from kiro_crew.acp.client_permissions import _scrub_observed
 from kiro_crew.acp.harness import claude as claude_mod
-from kiro_crew.acp.harness_tool_names import (
-    CLAUDE_READ_ONLY_BUILTINS,
-    CLAUDE_TOOL_IDS_BY_KIRO_TOOL,
-)
+from kiro_crew.acp.harness_tool_names import CLAUDE_TOOL_IDS_BY_KIRO_TOOL
 from kiro_crew.acp.kas_prompt import _KAS_FALLBACK_PROMPT, _KAS_FALLBACK_PROMPT_AGENTS
 from kiro_crew.acp.raw_sdk_tasks import session_meta_filter
 from kiro_crew.acp.spec_tools_allowlists import (
@@ -108,6 +105,7 @@ from kiro_crew.acp.spec_tools_allowlists import (
 from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable
 from kiro_crew.acp.types import CC_PERMISSION_MODE_AUTO
 from kiro_crew.agent_sdk.claude_project_settings_gate import CARRIED_PERMISSION_KINDS
+from kiro_crew.agent_sdk.claude_worker_tools import claude_side_builtin_tools
 from kiro_crew.agent_sdk.held_project_refusal import (
     ClaudeHeldProjectServersUnroutable,
     ClaudeHeldProjectSettingsUnroutable,
@@ -1616,7 +1614,7 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         # its Bot excludes stays out here too. A named agent's ``tools`` list does
         # not narrow it: one naming MCP servers alone would leave no tool at all.
         kept = worker_tools if self._agent == MATE_WORKER_AGENT else None
-        options["tools"] = [t for t in CLAUDE_READ_ONLY_BUILTINS if kept is None or t in kept]
+        options["tools"] = list(claude_side_builtin_tools(kept))
         options["strictMcpConfig"] = True
         options["allowDangerouslySkipPermissions"] = False
         read_denies = getattr(self, "_claude_side_read_denies", ())

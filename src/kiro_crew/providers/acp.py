@@ -100,6 +100,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_SESSION_EVICTION,
 )
 from kiro_crew.agent_sdk.capabilities import SessionCapabilities, SubagentRun, capabilities_for
+from kiro_crew.agent_sdk.claude_worker_tools import claude_side_builtin_tools
 from kiro_crew.agent_sdk.tool_search import (  # noqa: F401
     TOOL_SEARCH_DEFAULT_MIN_PCT,
     TOOL_SEARCH_DEFAULT_MIN_TOKENS,
@@ -1261,7 +1262,9 @@ class AcpProvider(LLMProvider):
 
         if getattr(self._client, "_agent", None) != MATE_WORKER_AGENT:
             return None
-        return getattr(self._client, "_claude_worker_builtin_tools", None)
+        kept = getattr(self._client, "_claude_worker_builtin_tools", None)
+        side = getattr(self._client, "_side_read_only", False)
+        return claude_side_builtin_tools(kept) if side else kept
 
     @property
     def loads_project_memory(self) -> bool:

@@ -858,6 +858,7 @@ def test_a_claude_side_chat_reads_its_bots_built_in_limits_each_time(pixel_worke
     """Each side turn reads the parent Bot's built-in limits through the
     projection its session start reads: ``grep`` excluded after the Side Chat opened
     takes ``Grep`` out, and a limit that start would refuse refuses here too."""
+    from kiro_crew.acp.harness_tool_names import CLAUDE_READ_ONLY_BUILTINS
     from kiro_crew.agent_sdk.claude_worker_tools import side_session_builtin_tools
     from kiro_crew.session_capabilities import CapabilityStartupError
 
@@ -867,10 +868,13 @@ def test_a_claude_side_chat_reads_its_bots_built_in_limits_each_time(pixel_worke
         body = {**PIXEL, "excludedTools": excluded}
         (pixel_worker / "pixel.json").write_text(json.dumps(body), encoding="utf-8")
 
-    assert side_session_builtin_tools(MATE_WORKER_AGENT, key, None) is None
+    reads = tuple(CLAUDE_READ_ONLY_BUILTINS)
+    assert side_session_builtin_tools(MATE_WORKER_AGENT, key, None) == reads
+    limit(["fs_write"])
+    assert side_session_builtin_tools(MATE_WORKER_AGENT, key, None) == reads
     limit(["grep"])
     kept = side_session_builtin_tools(MATE_WORKER_AGENT, key, None)
-    assert kept is not None and "Grep" not in kept and "Read" in kept
+    assert kept == tuple(t for t in reads if t != "Grep")
     limit(["use_aws"])
     with pytest.raises(CapabilityStartupError):
         side_session_builtin_tools(MATE_WORKER_AGENT, key, None)

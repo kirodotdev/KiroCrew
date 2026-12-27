@@ -34,6 +34,7 @@ __all__ = [
     "claude_agent_builtin_tools",
     "claude_builtin_deny_rules",
     "claude_mcp_server_rule",
+    "claude_side_builtin_tools",
     "claude_spawn_ask_rules",
     "claude_worker_builtin_tools",
     "excluded_builtin_rows",
@@ -159,6 +160,13 @@ def claude_builtin_deny_rules(spec: object) -> tuple[str, ...]:
     )
 
 
+def claude_side_builtin_tools(kept: tuple[str, ...] | None) -> tuple[str, ...]:
+    """The read built-ins a claude Side Chat has when its agent keeps *kept* (``None``: all)."""
+    from kiro_crew.acp.harness_tool_names import CLAUDE_READ_ONLY_BUILTINS
+
+    return tuple(t for t in CLAUDE_READ_ONLY_BUILTINS if kept is None or t in kept)
+
+
 def side_session_builtin_tools(
     agent: str | None, session_key: str, work_dir: str | None
 ) -> tuple[str, ...] | None:
@@ -166,7 +174,7 @@ def side_session_builtin_tools(
 
     Read from the projection that session's start reads (a confined side turn on
     claude's mirror), so a limit the start would refuse refuses here the same way.
-    ``None`` for any agent but the worker, or a worker that excludes no built-in.
+    ``None`` for any agent but the worker.
     ``AcpProvider.worker_builtin_tools`` is what a live session did start with.
     Blocking.
     """
@@ -182,4 +190,4 @@ def side_session_builtin_tools(
         session_key=session_key,
         side_read_only=True,
     )
-    return projection.builtin_tools
+    return claude_side_builtin_tools(projection.builtin_tools)

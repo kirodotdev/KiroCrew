@@ -18,6 +18,7 @@ recorder and autouse spec-publisher stub live in ``side_helpers.py``.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -661,10 +662,6 @@ async def test_side_turn_grants_read_only_tools_on_a_member_backend(
     assert "lookups work here, but changes don't" in stream_mock.await_args.args[1]
 
 
-_WITH_GREP = ("Read", "Grep", "Glob", "ToolSearch")
-_NO_GREP = ("Read", "Glob", "ToolSearch")
-
-
 def _side_turn_fixture(tmp_path, run_id: str):
     """A state whose parent slot has an open sidecar with one pending question,
     plus the list the fake ``get_or_create`` records each call's kwargs into."""
@@ -753,28 +750,51 @@ async def test_side_turn_on_claude_runs_read_only_on_a_confined_session(
 @pytest.mark.parametrize(
     "launched, now, rebuilt",
     [
-        (_NO_GREP, _NO_GREP, False),
-        (_WITH_GREP, _WITH_GREP, False),
-        (None, None, False),
-        # A limit the Bot gained while the Side Chat was open.
-        (_WITH_GREP, _NO_GREP, True),
-        (None, _NO_GREP, True),
-        (_NO_GREP, None, True),
+        ([], [], False),
+        (["grep"], ["grep"], False),
+        # A limit on tools no Side Chat has leaves the live session's reads as they were.
+        ([], ["fs_write"], False),
+        (["fs_write"], [], False),
+        (["fs_write"], ["execute_bash", "use_subagent"], False),
+        (["grep"], ["grep", "fs_write"], False),
+        # A read tool taken out or given back while the Side Chat was open.
+        ([], ["fs_read"], True),
+        ([], ["grep"], True),
+        ([], ["glob"], True),
+        ([], ["web_fetch"], True),
+        ([], ["web_search"], True),
+        ([], ["fs_write", "grep"], True),
+        (["grep"], [], True),
+        (["grep"], ["fs_write"], True),
+        (["grep"], ["glob"], True),
+        (["read", "web"], [], True),
+        ([], ["read", "web"], True),
     ],
 )
-async def test_a_claude_side_session_is_rebuilt_when_its_bots_tool_limits_change(
+async def test_a_claude_side_session_is_rebuilt_when_its_bots_read_limits_change(
     tmp_path, monkeypatch, _published_readonly_spec, launched, now, rebuilt
 ):
-    """The next turn compares the Bot's built-ins with the ones the live session
-    started with. The first turn read ``now`` before the launch, so the third and
-    later rows are also the edit that lands between that read and the launch's own."""
+    """The next turn compares the read built-ins the Bot's ``excludedTools`` keep with
+    the ones the live session started with, and nothing else: a rebuild replays the
+    side history cut per line. The first turn read ``now`` before the launch, so a row
+    that differs is also the edit landing between that read and the launch's own."""
     from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE
+    from kiro_crew.agent_sdk.claude_worker_tools import claude_worker_builtin_tools
     from kiro_crew.dashboard.handlers import side as side_mod
     from kiro_crew.mate_worker import MATE_WORKER_AGENT
+    from kiro_crew.providers.acp import AcpProvider
+    from kiro_crew.providers.mirrors.claude_code import ClaudeCodeMirror
 
     _configure_backend(monkeypatch, ACP_BACKEND_CLAUDE)
     monkeypatch.setattr(side_mod, "claude_adapter_honours_session_options", lambda: True)
-    monkeypatch.setattr(side_mod, "side_session_builtin_tools", lambda *_args: now)
+    projection = SimpleNamespace(builtin_tools=claude_worker_builtin_tools(now))
+    monkeypatch.setattr(ClaudeCodeMirror, "session_projection", lambda *_a, **_kw: projection)
+    client = SimpleNamespace(
+        _agent=MATE_WORKER_AGENT,
+        _side_read_only=True,
+        _claude_worker_builtin_tools=claude_worker_builtin_tools(launched),
+    )
+    started = AcpProvider.worker_builtin_tools.fget(SimpleNamespace(_client=client))
     monkeypatch.setattr(side_mod, "stream_and_collect", AsyncMock(return_value=_SIDE_ANSWER))
     state, parent, _events, created = _side_turn_fixture(tmp_path, "run-limits")
     parent.agent = MATE_WORKER_AGENT
@@ -785,7 +805,7 @@ async def test_a_claude_side_session_is_rebuilt_when_its_bots_tool_limits_change
     async def _launch(key, **kwargs):
         created.append(kwargs)
         if not live:
-            live.append(MagicMock(worker_builtin_tools=launched))
+            live.append(MagicMock(worker_builtin_tools=started))
         return live[0], True, False
 
     state.sessions.get_or_create = _launch
