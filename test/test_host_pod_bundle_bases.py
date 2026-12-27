@@ -29,6 +29,10 @@ from host_pod_git_helpers import git_env
 from kiro_crew.cloud import host_pod_bundle as hb
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="app host pods need a POSIX gateway"
+)
+
 PUBLIC_URL = base_tests.PUBLIC_URL
 # The fixtures this module shares with the bundle's git tests, by name.
 bare, unsandboxed = base_tests.bare, base_tests.unsandboxed

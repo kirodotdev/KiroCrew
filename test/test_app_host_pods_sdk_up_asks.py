@@ -10,13 +10,19 @@ many times it builds.
 
 from __future__ import annotations
 
+import sys
 from typing import Any
 
+import pytest
 import test_app_host_pods_sdk as base
 from host_pod_git_helpers import git as _git
 from test_app_host_pods_sdk import POD, _host_job, _refused, _run, _sdk, _second_commit
 
 from kiro_crew.cloud import host_pod_bundle as hb
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="app host pods need a POSIX gateway"
+)
 
 # The fixtures of the module these tests share a fake host with, by name.
 _home = base._home

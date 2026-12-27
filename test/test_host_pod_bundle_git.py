@@ -362,6 +362,7 @@ def two_files(tmp_path: Path, unsandboxed: None) -> tuple[Path, Path, str, str]:
     return work, public, base, head
 
 
+@posix_only
 def test_a_probe_out_of_time_counts_no_version_it_did_not_check_as_absent(
     two_files, older_git: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -432,6 +433,7 @@ def test_a_fill_no_size_bounds_is_not_offered_again_in_the_note(
     assert bundle.pack == "whole" and "not fetched: no size was read" in bundle.note
 
 
+@posix_only
 def test_an_object_only_fill_downloads_no_configured_bundle_feed(
     bare, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -461,6 +463,7 @@ def test_an_object_only_fill_downloads_no_configured_bundle_feed(
     assert probe.returncode != 0
 
 
+@posix_only
 def test_a_fill_that_times_out_leaves_the_bundle_whole_with_a_note(
     bare, monkeypatch: pytest.MonkeyPatch
 ) -> None:

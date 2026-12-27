@@ -11,6 +11,7 @@ Uses the fake host of ``test_app_host_pods_sdk``.
 
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 import pytest
@@ -21,6 +22,10 @@ from kiro_crew.apps import host_pods_sdk as hp
 from kiro_crew.apps import hosts_sdk as hosts
 from kiro_crew.cloud import host_pod_job as job_mod
 from kiro_crew.cloud import host_pod_transport as tr
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="app host pods need a POSIX gateway"
+)
 
 # The fixtures of the module these tests share a fake host with, by name.
 _home = base._home

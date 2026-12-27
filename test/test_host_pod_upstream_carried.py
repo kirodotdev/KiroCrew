@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import hashlib
 import socket
+import sys
 import threading
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 import test_app_host_pods_sdk as base
 from host_pod_git_helpers import git as _git
 from test_app_host_pods_sdk import POD, _host_job, _parameters_text, _run, _sdk
@@ -23,6 +25,10 @@ from test_app_host_pods_sdk import POD, _host_job, _parameters_text, _run, _sdk
 from kiro_crew.cloud import host_pod_job as job_mod
 from kiro_crew.cloud import host_pod_scripts as hps
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, default_timeout, wait_until
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="app host pods need a POSIX gateway"
+)
 
 # The fixtures of the module these tests share a fake host with, by name.
 _home = base._home
