@@ -799,7 +799,7 @@ two reasons:
 
 | Reason | Actions |
 |---|---|
-| A security setting: who reaches the Crew, what an agent may do, which credentials exist, which code and account the host runs with | `people.manage`, `phone.connect`, `remote_control.write`, `slack_access.write`, `connected_computers.*`, `channels.connect`, `bot_channels.connect`, `webhooks.switch`, `config.access`, `config.security`, `security_policy.write`, `config_pending.resolve`, `bots_missing.resolve`, `credential_redaction.write`, `computer_use.write`, `data_sharing.consent`, `project_code.trust`, `app_bot_grants.write`, `owner_actions.grant` (making a standing grant; ending one is open), `owner_credentials.consent`, `saved_credentials.write`, `yolo.acknowledge`, `job_deny_rules.allow`, `soft_confirm.allow`, `workflow_apps.allow`, `cron_secrets.grant`, `start_now.use`, `crew_backup.transfer`, `api_access.manage`, `chat_questions.answer` (reading, too, a question a chat waits on, through the Crew API), `terminal.use`, `managed_environments.use`, `hosts.attach`, `gateway.cutover`, `desktop.watch`, `kiro_memory.read`, `kiro_account.write`, `pod_sign_in.write` |
+| A security setting: who reaches the Crew, what an agent may do, which credentials exist, which code and account the host runs with | `people.manage`, `phone.connect`, `remote_control.write`, `slack_access.write`, `connected_computers.*`, `channels.connect`, `bot_channels.connect`, `webhooks.switch`, `config.access`, `config.security`, `security_policy.write`, `config_pending.resolve`, `bots_missing.resolve`, `credential_redaction.write`, `computer_use.write`, `data_sharing.consent`, `project_code.trust`, `app_bot_grants.write`, `owner_actions.grant` (making a standing grant; ending one is open), `owner_credentials.consent`, `saved_credentials.write`, `yolo.acknowledge`, `job_deny_rules.allow`, `soft_confirm.allow`, `workflow_apps.allow`, `cron_secrets.grant`, `start_now.use`, `crew_backup.transfer`, `api_access.manage`, `chat_questions.answer` (reading, too, a question a chat waits on, through the Crew API), `terminal.use`, `managed_environments.use`, `hosts.attach`, `gateway.cutover`, `desktop.watch`, `kiro_memory.read`, `account_memory.manage`, `kiro_account.write`, `pod_sign_in.write` |
 | It destroys something of the owner's that nothing here can restore | `session.delete`, `sessions.clear`, `session_trash.empty`, `bot.delete`, `artifact.delete`, `artifact_folder.delete_contents`, `library.delete` (skills, prompts, steering files, agent templates, knowledge), `app_data.delete` (an uninstall with `purge_data`), `remote_crew.delete` |
 
 An action with no row is a teammate's too. The second reason covers work and history: a
@@ -878,7 +878,7 @@ segment starting `sandbox`, the keys a harness signs in with (`agent.deepseek_en
 the host's sign-in (`dashboard.feature_previews.pod_host_sign_in`), and the editable keys the settings page holds back for safety,
 sign-in, reach or sharing (`config_all_settings.READONLY_REASONS`:
 `skills.approval_required`, `browser.local_network_access`, `agent.session_control` and
-others); `data_sharing.consent` is the `telemetry` subtree. A new allow-list or sandbox key is covered by its name, and
+others); `data_sharing.consent` is the `telemetry` subtree and `memory.cloud_sync_enabled`. A new allow-list or sandbox key is covered by its name, and
 `test_every_editable_safety_key_is_the_owners` fails a new held-back key with no row.
 `dashboard.entry_port` has no rule on that route, so the route refuses the owner too,
 400 `field not editable`. A `config.json` edit made outside the dashboard can carry any of
@@ -895,7 +895,9 @@ yet. Turning Computer Use on lets every agent drive that desktop, so its setting
 setup are the owner's too (`computer_use.write`); a teammate reads them and keeps the
 relay frames. `data_sharing.consent` sends chats or memories to a service outside the
 machine (the Decision Model and its provider, the memory provider), or usage records
-(`telemetry`), and
+(`telemetry`), or the Crew's own memory to the owner's Kiro account
+(`memory.cloud_sync_enabled`; the routes that list, load, hold or delete that copy are
+`account_memory.manage`, refused in `dashboard/handlers/launch_sources.py`), and
 `project_code.trust` lets a folder's own skills, hooks and MCP servers into its chats:
 each stays in force after the teammate leaves. `/api/memory/kiro`
 reads the machine owner's own Kiro account memories. A channel connection's writes hold

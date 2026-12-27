@@ -241,6 +241,24 @@ def test_the_questions_of_a_chat_have_a_row_their_handler_holds(method: str, pat
 @pytest.mark.parametrize(
     ("method", "path"),
     [
+        ("GET", "/api/memory/cloud-restore/instances"),
+        ("GET", "/api/memory/cloud-sync/held"),
+        ("POST", "/api/memory/cloud-sync/held/apply"),
+        ("POST", "/api/memory/cloud-sync/erase"),
+        ("POST", "/api/instances/i1/memory-erase"),
+    ],
+)
+def test_the_account_memory_routes_have_a_row_their_handler_holds(method: str, path: str) -> None:
+    """The refusal itself: ``test_launch_source_routes.py``, for a teammate's session."""
+    rule = owner_rule_for(method, path)
+    assert rule is not None and rule.action == "account_memory.manage"
+    assert rule.held_in == "kiro_crew.dashboard.handlers.launch_sources"
+    assert rule.action in owner_only_actions()
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
         ("POST", "/api/connections/github/access-token"),
         ("DELETE", "/api/connections/github/access-token"),
         ("POST", "/api/mcp/sources"),
@@ -285,6 +303,8 @@ def test_a_similar_path_is_not_covered() -> None:
     ("key", "action"),
     [
         ("dashboard.shared_crew.ssm", "config.access"),
+        ("memory.cloud_sync_enabled", "data_sharing.consent"),
+        ("memory.cloud_sync_enabled_later", None),
         ("instances", "config.access"),
         ("tunnel.relay_enabled", "config.access"),
         ("slack.allowed_users", "config.access"),
