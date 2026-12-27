@@ -1399,25 +1399,6 @@ async def pod_open(sdk: "AppHostsSDK", job_id: Any, name: Any, *, request: Any) 
     return await _run_call(sdk, row, call)
 
 
-_SHARED_LINK_NAME_TEXT = (
-    "this pod is from a commit whose link name is the same on every host, and another host's "
-    "pod of that port was opened from this gateway; up a newer commit, then open it"
-)
-
-
-def _link_name_is_this_hosts(state: Any, forward: Any, link: str, jid: str) -> bool:
-    """Whether the name *forward* serves is host *jid*'s alone. A pod too old for a tagged
-    name is opened at ``kc-pod-<port>``, which a browser shares between every host's pod on
-    that port, its sign-in cookie included, so one gateway gives that name to one host."""
-    host = str(getattr(forward, "host", "") or "")
-    if not host or host == link.split("://", 1)[1]:
-        return True
-    owners = getattr(state, "app_host_pod_untagged", None)
-    if owners is None:
-        owners = state.app_host_pod_untagged = {}
-    return bool(owners.setdefault(host, jid) == jid)
-
-
 def _opening(state: Any) -> dict[tuple[str, str, str], _Opening]:
     """``(app, job_id, name)`` of each ``pod_open`` still running."""
     pending = getattr(state, "app_host_pod_opening", None)
@@ -1452,14 +1433,13 @@ async def _open(
             forward, local_port = await _on_lane(
                 tr.open_browser_forward, lane, port, link.split("://", 1)[1]
             )
+        except tr.LinkNameUnsupported as exc:
+            raise hs._refuse(row, POD_OPEN_UNSUPPORTED, str(exc)) from None
         except Exception as exc:  # noqa: BLE001 - whatever the lane raised fails the open
             raise _lane_failed(row, exc) from None
         entry = _Forward(forward, local_port)
         # Tracked from here, so an exec while the token is taken still ends it.
         _keep_open(entry)
-        if not _link_name_is_this_hosts(state, forward, link, jid):
-            await _end(entry)
-            raise hs._refuse(row, POD_OPEN_UNSUPPORTED, _SHARED_LINK_NAME_TEXT)
     try:
         token = await _take_token(lane, pod_name, row)
         if opening.stopped is not None:

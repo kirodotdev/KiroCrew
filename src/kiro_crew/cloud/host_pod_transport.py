@@ -88,6 +88,10 @@ class TransportFailed(Exception):
     """The verb did not run, or its answer could not be read."""
 
 
+class LinkNameUnsupported(TransportFailed):
+    """The pod serves no link name that is its host's alone, so no forward is opened."""
+
+
 class TransportTimedOut(TransportFailed):
     """A call into the lane did not return within core's own time for it."""
 
@@ -302,8 +306,9 @@ def open_browser_forward(
     must be free here; a link relay listens on both for the forward's life
     (:class:`BrowserForward`) and passes on only the connections whose request's ``Host``
     is *host*, so a tab still open on another host's link reaches no pod through it. A pod
-    too old to serve a tagged *host* is opened at its untagged name instead
-    (``host_pod_link_relay.admitted_name``).
+    too old to serve a tagged *host* (``host_pod_link_relay.admitted_name``) raises
+    :class:`LinkNameUnsupported` before the relay serves anything: a browser shares its
+    untagged name between every host's pod on that port, sign-in cookie included.
     """
     from kiro_crew.cloud import host_pod_link_relay as relay
 
@@ -320,7 +325,11 @@ def open_browser_forward(
             sock.close()
         raise
     try:
-        host = relay.admitted_name(upstream_port, host)
+        if relay.admitted_name(upstream_port, host) != host:
+            raise LinkNameUnsupported(
+                "this pod is from a commit whose link name is the same on every host; up a "
+                "newer commit, then open it"
+            )
         held = BrowserForward(
             forward, relay.LinkRelay(listeners, upstream_port, host), remote_port, host
         )

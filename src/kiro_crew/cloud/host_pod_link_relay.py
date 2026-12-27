@@ -50,7 +50,8 @@ _HOST_REFUSED = b"Host header not allowed"
 
 
 def admitted_name(upstream_port: int, host: str) -> str:
-    """*host*, or its untagged name when the pod behind *upstream_port* refuses the tag.
+    """*host*, or its untagged name when the pod behind *upstream_port* refuses the tag
+    (``open_browser_forward`` then opens nothing).
 
     A pod of a commit before tagged links existed serves only ``kc-pod-<port>.localhost``
     and answers a tagged ``Host`` ``403 Host header not allowed``, so its link would never

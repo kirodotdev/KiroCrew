@@ -237,23 +237,13 @@ def test_a_close_while_the_host_is_checked_stops_the_open(lane, monkeypatch) -> 
     assert hp._forwards(lane.state) == {} and hp._opening(lane.state) == {}
 
 
-def test_a_link_name_every_host_shares_is_one_hosts_alone(lane, monkeypatch) -> None:
-    """A pod too old for a tagged name opens at ``kc-pod-<port>`` on every host alike."""
+def test_a_pod_with_no_link_name_of_its_own_is_not_opened(lane, monkeypatch) -> None:
+    def shared(*_args: Any) -> tuple:
+        raise tr.LinkNameUnsupported("up a newer commit")
 
-    def untagged(_lane: Any, port: int, _host: str) -> tuple[_Fwd, int]:
-        fwd = _Fwd(port)
-        fwd.host = f"kc-pod-{port}.localhost:{port}"
-        lane.opened.append(fwd)
-        return fwd, port
-
-    monkeypatch.setattr(tr, "open_browser_forward", untagged)
-    sdk = hosts.AppHostsSDK(APP, http_app={"state": None})
-    _run(_open("one"))
-    _run(hp.close_forward(lane.state, APP, JID, "one"))
-    other = hp.pod_open(sdk, "ba9876543210", "one", request={})
-    assert _refused(other) == hp.POD_OPEN_UNSUPPORTED
-    assert lane.opened[-1].closes == 1 and hp._forwards(lane.state) == {}
-    _run(_open("one"))
+    monkeypatch.setattr(tr, "open_browser_forward", shared)
+    assert _refused(_open("one")) == hp.POD_OPEN_UNSUPPORTED
+    assert hp._forwards(lane.state) == {} and hp._opening(lane.state) == {}
 
 
 def test_turning_an_app_off_closes_its_forwards_alone(lane) -> None:

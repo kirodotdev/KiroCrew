@@ -20,6 +20,7 @@ from host_pod_port_helpers import on_a_free_port
 
 from kiro_crew.cloud import host_pod_link_relay as relay
 from kiro_crew.cloud import host_pod_transport as tr
+from kiro_crew.cloud import ssm
 from kiro_crew.testing.wait import default_timeout
 
 _REPLY = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
@@ -224,7 +225,8 @@ _REFUSED = (
 def test_a_pod_that_refuses_the_tagged_name_is_opened_at_its_untagged_one(
     reply: bytes, untagged: bool
 ) -> None:
-    """A pod of a commit before tagged links serves ``kc-pod-<port>.localhost`` alone."""
+    """A pod of a commit before tagged links serves ``kc-pod-<port>.localhost`` alone;
+    the probe says so, and no forward is opened for it."""
     pod = _Pod(reply)
     try:
         name = relay.admitted_name(pod.port, "kc-pod-6123-a1.localhost:6123")
@@ -236,3 +238,17 @@ def test_a_pod_that_refuses_the_tagged_name_is_opened_at_its_untagged_one(
     assert (
         relay.admitted_name(pod.port, "kc-pod-6123.localhost:6123") == "kc-pod-6123.localhost:6123"
     )
+
+
+def test_no_forward_listens_for_a_pod_that_serves_only_the_shared_name(monkeypatch) -> None:
+    """The name every host's pod on the port shares, cookie included, is never served."""
+    lane = _RecordingLane()
+    monkeypatch.setattr(relay, "admitted_name", lambda _p, _h: "kc-pod-1.localhost:1")
+    monkeypatch.setattr(relay, "LinkRelay", lambda *_a: pytest.fail("the relay must not start"))
+
+    def _case(port: int) -> None:
+        with pytest.raises(tr.LinkNameUnsupported):
+            tr.open_browser_forward(lane, port, _link(port, "a"))
+        assert ssm.port_is_free(port, tr.LOOPBACK)
+
+    on_a_free_port(_case)
