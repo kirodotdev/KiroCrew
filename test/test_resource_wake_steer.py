@@ -198,12 +198,12 @@ def _steer_client(on_steer: Any = None) -> MagicMock:
     return client
 
 
-async def _deliver_steered(state: Any, slot: Any) -> str:
+async def _deliver_steered(state: Any, slot: Any, *, delta: bool = False) -> str:
     return await session_deliver.deliver(
         state,
         slot,
         WAKE_TEXT,
-        session_deliver.resource(SERVER, SUB_ID, steer=True),
+        session_deliver.resource(SERVER, SUB_ID, steer=True, delta=delta),
         admission={},
     )
 
@@ -355,10 +355,20 @@ class TestSteeredWakeEndsTheChatMode:
     async def test_a_steered_resource_wake_ends_the_turns_chat_mode(self, state: Any) -> None:
         slot = self._chat_mode_turn(state)
         with patch("kiro_crew.dashboard.deny_override._crew_is_owners_alone", return_value=True):
-            assert await _deliver_steered(state, slot) == session_deliver.DELIVERED_STEERED
+            outcome = await _deliver_steered(state, slot, delta=True)
+            assert outcome == session_deliver.DELIVERED_STEERED
         assert slot._turn_foreign_steered is True
         assert slot._others_wrote is True
         assert not turn_follows_chat_mode(slot)
+
+    @pytest.mark.asyncio
+    async def test_a_uri_only_steered_wake_keeps_the_turns_chat_mode(self, state: Any) -> None:
+        """As its queued twin, which opens in the chat's mode, carries no outside text."""
+        slot = self._chat_mode_turn(state)
+        with patch("kiro_crew.dashboard.deny_override._crew_is_owners_alone", return_value=True):
+            assert await _deliver_steered(state, slot) == session_deliver.DELIVERED_STEERED
+        assert slot._turn_foreign_steered is False
+        assert turn_follows_chat_mode(slot)
 
     @pytest.mark.asyncio
     async def test_a_work_ledger_wake_keeps_the_turns_chat_mode(self, state: Any) -> None:
@@ -1047,3 +1057,67 @@ class TestAnUpdateDuringAConsumedSteer:
             await _settle(dispatcher)
         await dispatcher.close()
         assert len(delivered) == 2, "the later update gets its own wake"
+
+
+class TestASteeredDeltaWakeKeepsTheMarksOfItsQueuedTwin:
+    """A server-text wake steered into a turn carries the containment marks of a queued one."""
+
+    @pytest.mark.asyncio
+    async def test_it_does_not_cover_a_later_uri_only_update(self, state: Any) -> None:
+        slot = _running_slot(state, SLOT)
+        slot._acp_client = _steer_client()
+        assert await _deliver_steered(state, slot, delta=True) == session_deliver.DELIVERED_STEERED
+        assert rw.queued_wake(slot, SUB_ID)
+        assert not rw.queued_wake(slot, SUB_ID, covers_read=True)
+
+    @pytest.mark.asyncio
+    async def test_a_uri_only_steered_wake_still_covers_it(self, state: Any) -> None:
+        slot = _running_slot(state, SLOT)
+        slot._acp_client = _steer_client()
+        assert await _deliver_steered(state, slot) == session_deliver.DELIVERED_STEERED
+        assert rw.queued_wake(slot, SUB_ID, covers_read=True)
+
+    @pytest.mark.asyncio
+    async def test_a_requeue_keeps_the_marks(self, state: Any) -> None:
+        from kiro_crew.dashboard.chat_delivery import COMMANDS_OFF_META_KEY, EXPANSIONS_OFF_META_KEY
+        from kiro_crew.dashboard.chat_utils_injected_rows import TEXT_INJECTED_META_KEY
+        from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
+
+        slot = _running_slot(state, SLOT)
+        slot._acp_client = _steer_client()
+        assert await _deliver_steered(state, slot, delta=True) == session_deliver.DELIVERED_STEERED
+        _requeue_unconsumed_steers(state, slot)
+
+        (entry,) = slot._queue
+        for key in (
+            session_deliver.RESOURCE_DELTA_META_KEY,
+            OUTSIDE_TEXT_META_KEY,
+            EXPANSIONS_OFF_META_KEY,
+            TEXT_INJECTED_META_KEY,
+            COMMANDS_OFF_META_KEY,
+        ):
+            assert entry["meta"][key] is True, key
+
+
+@pytest.mark.asyncio
+async def test_a_steered_resource_wake_is_no_person_stepping_in(state: Any) -> None:
+    from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
+
+    slot = _running_slot(state, SLOT)
+    slot._acp_client = _steer_client()
+    assert await _deliver_steered(state, slot) == session_deliver.DELIVERED_STEERED
+    assert WAKE_TEXT in slot._pending_steers
+    assert person_pending_steers(slot) == []
+
+
+@pytest.mark.asyncio
+async def test_a_consumed_resource_steer_keeps_a_nonblocking_question_card(state: Any) -> None:
+    from kiro_crew.dashboard.chat_turn.steer_queue import _settle_consumed_steers
+
+    slot = _running_slot(state, SLOT)
+    slot._acp_client = _steer_client()
+    assert await _deliver_steered(state, slot) == session_deliver.DELIVERED_STEERED
+    state.clear_question_pending = MagicMock()
+    _settle_consumed_steers(slot, WAKE_TEXT, state)
+    assert WAKE_TEXT not in slot._pending_steers, "the echo settled the steer"
+    state.clear_question_pending.assert_not_called()

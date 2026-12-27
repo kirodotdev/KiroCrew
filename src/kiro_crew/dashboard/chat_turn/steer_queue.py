@@ -200,6 +200,8 @@ def _settle_consumed_steers(
     # ``_refusal_notices`` settle in the same event branch, and the ``/side``
     # sidecar) settles nothing on an empty echo too.
     previous = list(slot._pending_steers)
+    # Read before the settle, which may drop an entry's automation record.
+    _automation = set(getattr(slot, "_steer_automation", {}))
     from kiro_crew.dashboard import responsive_chat
 
     possibly_delivered = responsive_chat.settle_steers(
@@ -274,7 +276,8 @@ def _settle_consumed_steers(
             # own keys. When a twin stayed pending the count is 2 again and the
             # refusal stands, because then which row is which is unknowable.
             _mark_steer_row_state(state, slot, _msg, STEER_STATE_CONSUMED, remaining + [_msg])
-        if settled_count:
+        # A settled automation or resource steer is no person answering the card.
+        if settled_count and any(m not in _automation for m in previous if m not in remaining):
             # A steer row is persisted as soon as the RPC accepts it, while this
             # echo is the later authority that the running turn actually consumed
             # the user's message. The agent can post an ``ask_question`` card in

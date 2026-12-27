@@ -185,7 +185,13 @@ def build_source(
 
 
 async def hold_row(
-    state: Any, session_key: str, server: str, uri: str, sub_id: str, instruction: str
+    state: Any,
+    session_key: str,
+    server: str,
+    uri: str,
+    sub_id: str,
+    instruction: str,
+    steer: bool | None = None,
 ) -> None:
     """Make the row of a subscription the calling turn just held, with its grant.
 
@@ -211,7 +217,9 @@ async def hold_row(
         return
     provider = state.sessions.get_provider(session_key)
     # The open call must be this call, all of it: the arguments the grant signs and no other.
-    asked = {"server": server, "uri": uri, "instruction": instruction}
+    asked: dict[str, Any] = {"server": server, "uri": uri, "instruction": instruction}
+    if steer is not None:
+        asked["steer"] = steer
     follows = follows and take_open_call(provider, _CALL, asked, exact=True)
     try:
         grant = await asyncio.to_thread(

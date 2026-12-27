@@ -151,3 +151,44 @@ async def test_the_grant_asks_the_open_call_for_every_argument_it_signs(
         wake_rights.grant_follows(k["grant"], CHAT.inbox, "rs1", s) for k, s in zip(put, said)
     ]
     assert follows == [False, True]
+
+
+@pytest.mark.asyncio
+async def test_an_explicit_steer_choice_is_part_of_the_call_the_grant_asks_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from kiro_crew.agent_sdk import open_calls
+    from kiro_crew.dashboard.handlers import automation
+
+    async def conversation(*_a: Any) -> Conversation:
+        return CHAT
+
+    class Source:
+        async def put(self, *a: Any, **k: Any) -> None:
+            pass
+
+    # The open call is exactly what the model sent, ``steer: false`` included.
+    sent = {"server": "files", "uri": "file:///a", "instruction": "go", "steer": False}
+    monkeypatch.setattr(
+        open_calls,
+        "take_open_call",
+        lambda _p, _tool, args, *, exact=False: args == sent,
+    )
+    monkeypatch.setattr(automation, "_calling_slot", lambda *_a: SimpleNamespace(running=True))
+    monkeypatch.setattr(automation, "_conversation", conversation)
+    monkeypatch.setattr(wake_rights, "setter_follows", lambda _slot: True)
+    state = SimpleNamespace(
+        _resource_events=Source(), sessions=SimpleNamespace(get_provider=lambda _k: object())
+    )
+    granted: list[bool] = []
+    real_sign = wake_rights.sign_grant
+
+    def sign(*a: Any, follows: bool, **k: Any) -> Any:
+        granted.append(follows)
+        return real_sign(*a, follows=follows, **k)
+
+    monkeypatch.setattr(wake_rights, "sign_grant", sign)
+    await sink.hold_row(state, "dashboard:x", "files", "file:///a", "rs1", "go", False)
+    assert granted == [True]

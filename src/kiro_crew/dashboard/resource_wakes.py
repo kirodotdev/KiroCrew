@@ -315,6 +315,11 @@ def queued_wake(
         for message in (getattr(slot, "_pending_steers", ()) if unread_while_pending else ())
         if not notice or _says_may_have_changed(message)
     )
+    steered = (
+        s
+        for s in steered
+        if not (covers_read and isinstance(s, dict) and s.get(RESOURCE_DELTA_META_KEY))
+    )
     queued = (
         entry.get("meta") or {}
         for entry in getattr(slot, "_queue", ())

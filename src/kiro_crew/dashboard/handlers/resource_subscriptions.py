@@ -59,6 +59,7 @@ REFUSED_IDENTITY = "identity"
 REFUSED_NO_DASHBOARD_SLOT = "no_dashboard_slot"
 REFUSED_SERVER_REFUSED = "server_refused"
 REFUSED_GATEWAY_UNAVAILABLE = "gateway_unavailable"
+REFUSED_STEER_UNSUPPORTED = "steer_unsupported"
 NOT_FOUND = "not_found"
 OPERATOR_STARTING = "starting"
 #: The operator route's 403 for a caller not verified as the host owner.
@@ -335,6 +336,15 @@ async def api_resource_subscribe(request: web.Request) -> web.Response:
         )
     from kiro_crew.mcp_gateway.resource_subscriptions import SubscribeRefused
 
+    if steer and getattr(request.app["state"], "_resource_events", None) is not None:
+        # The Event service holds the wake and delivers it through the chat inbox, which
+        # never steers: refuse rather than save a choice that is never kept.
+        _audit(sk, operation, "denied", f"server={server} refused={REFUSED_STEER_UNSUPPORTED}")
+        return _refused(
+            REFUSED_STEER_UNSUPPORTED,
+            "steer is not supported while resource_subscriptions.event_service holds the "
+            "wakes; subscribe without steer",
+        )
     try:
         reply = await service.subscribe(sk, server, uri, instruction=instruction, steer=steer)
     except SubscribeRefused as exc:
@@ -356,7 +366,7 @@ async def api_resource_subscribe(request: web.Request) -> web.Response:
         from kiro_crew.dashboard.resource_event_sink import hold_row
 
         # Through the Event service: the row, with the grant of the turn that subscribed.
-        await hold_row(request.app["state"], sk, server, uri, meta.id, meta.instruction)
+        await hold_row(request.app["state"], sk, server, uri, meta.id, meta.instruction, steer)
     return web.json_response(
         {
             "ok": True,

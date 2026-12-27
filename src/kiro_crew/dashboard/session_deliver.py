@@ -559,6 +559,8 @@ async def _steer_resource_wake(
     # same record as a direct queue would (``_queue_entry``).
     if origin.instruction_rev is not None:
         identity[RESOURCE_INSTRUCTION_META_KEY] = origin.instruction_rev
+    # The same marks as the queued wake, so a requeue keeps them.
+    identity.update(_resource_marks(origin))
     outcome = await steer_into_running_turn(
         state,
         slot,
@@ -570,9 +572,9 @@ async def _steer_resource_wake(
             "loop_id": f"resource:{origin.subscription}",
             RESOURCE_STEER_IDENTITY: identity,
         },
-        # External text, as the queued wake's `resource` actor is: it ends the
-        # turn's chat mode the way a foreign steer does.
-        loop_wake=False,
+        # Server text (a delta wake) ends the turn's chat mode the way a foreign
+        # steer does; a URI-only wake carries none, as its queued twin.
+        loop_wake=False if origin.outside_text else None,
     )
     if outcome == STEER_STEERED:
         return DELIVERED_STEERED
@@ -583,6 +585,29 @@ async def _steer_resource_wake(
     if slot.running:
         return _queue_entry(state, slot, text, origin, admission, evict_oldest)
     return NOT_DELIVERED
+
+
+def _resource_marks(origin: Origin) -> dict[str, Any]:
+    """The containment marks of a resource wake's text, on its queue entry and steer identity."""
+    from kiro_crew.dashboard.chat_delivery import COMMANDS_OFF_META_KEY, EXPANSIONS_OFF_META_KEY
+    from kiro_crew.dashboard.chat_utils_injected_rows import TEXT_INJECTED_META_KEY
+    from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
+
+    # Server-written text: its drained turn never runs it as a slash command,
+    # and a server's own text takes no chat mode.
+    marks: dict[str, Any] = {COMMANDS_OFF_META_KEY: True}
+    if origin.outside_text:
+        # ``$skill`` names and local image paths in server text stay literal:
+        # expansions off, and the text is injected, not the person's.
+        marks.update(
+            {
+                OUTSIDE_TEXT_META_KEY: True,
+                RESOURCE_DELTA_META_KEY: True,
+                EXPANSIONS_OFF_META_KEY: True,
+                TEXT_INJECTED_META_KEY: True,
+            }
+        )
+    return marks
 
 
 def _queue_entry(
@@ -715,27 +740,7 @@ def _queue_entry(
         identity.pop("injectKind")
         if origin.instruction_rev is not None:
             identity[RESOURCE_INSTRUCTION_META_KEY] = origin.instruction_rev
-        from kiro_crew.dashboard.chat_delivery import (
-            COMMANDS_OFF_META_KEY,
-            EXPANSIONS_OFF_META_KEY,
-        )
-        from kiro_crew.dashboard.chat_utils_injected_rows import TEXT_INJECTED_META_KEY
-        from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
-
-        # Server-written text: its drained turn never runs it as a slash command,
-        # and a server's own text takes no chat mode.
-        marks: dict[str, Any] = {COMMANDS_OFF_META_KEY: True}
-        if origin.outside_text:
-            # ``$skill`` names and local image paths in server text stay literal:
-            # expansions off, and the text is injected, not the person's.
-            marks.update(
-                {
-                    OUTSIDE_TEXT_META_KEY: True,
-                    RESOURCE_DELTA_META_KEY: True,
-                    EXPANSIONS_OFF_META_KEY: True,
-                    TEXT_INJECTED_META_KEY: True,
-                }
-            )
+        marks = _resource_marks(origin)
         qid = slot.queue_append(
             text,
             kind=RESOURCE_WAKE_KIND,

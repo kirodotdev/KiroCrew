@@ -1670,3 +1670,18 @@ async def test_each_gateway_refusal_is_returned_with_its_reason(
             assert f"subscribe {uri} {SESSION}" in recorded(live["subscribes"])
             assert got["server_error"]["message"] == "this server refuses that resource"
         assert live["service"].records(SESSION) == []
+
+
+@pytest.mark.asyncio
+async def test_steer_is_refused_while_the_event_service_holds_the_wakes(
+    tmp_path: Path, switch: dict[str, bool], recognized: None
+) -> None:
+    service = await _offline_service(tmp_path)
+    state = _gateway_state()
+    state._resource_events = object()
+    body = {**_subscribe_body(), "steer": True}
+    got = await _call(
+        routes.api_resource_subscribe, "POST", "/api/resource-subscriptions", body=body, state=state
+    )
+    assert got["refused"] == "steer_unsupported" and "event_service" in got["reason"]
+    assert service.records(SESSION) == []
