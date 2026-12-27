@@ -388,6 +388,7 @@ from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and im
     _forget_crew_api_stops_in_memory,
     _forget_hook_load_backoff,
     _forget_host_exec_grant_cards,
+    _forget_open_tree_swap_trees,
     _forget_parsed_app_declarations,
 )
 from conftest_resets_artifacts import _forget_artifact_creation_marks  # noqa: E402,F401
