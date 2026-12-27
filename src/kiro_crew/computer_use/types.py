@@ -1148,6 +1148,9 @@ class ElementRec:
     #: macOS: whether a switch (:attr:`toggles`) is on. ``None`` for every other element, and
     #: for a switch that did not say or is in between. No tool's text shows it.
     on: "bool | None" = None
+    #: macOS: :attr:`value` is the element's description, which it has instead of a value. No
+    #: tool's text shows this.
+    described: bool = False
     #: Windows: where the breadth-first walk reached this element, wrappers counted.
     #: The element lookup walks to it. -1 for a record no Windows walk made.
     walk_position: int = -1

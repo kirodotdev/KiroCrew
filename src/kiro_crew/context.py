@@ -68,7 +68,7 @@ from kiro_crew import (  # noqa: F401
 )
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.agent import _prompt_path, _shipped_prompt, is_managed_prompt  # noqa: F401
-from kiro_crew.agent_discovery import WHOLE_CATALOG_TEMPLATES, agent_skill_globs
+from kiro_crew.agent_discovery import agent_skill_globs, is_whole_catalog_template
 from kiro_crew.agent_sdk.drivers import acp as acp_driver
 from kiro_crew.agent_sdk.provider_identity import PROVIDER_ACP, is_claude_code  # noqa: F401
 from kiro_crew.agent_spec_format import iter_agent_spec_files, parse_agent_spec_text  # noqa: F401
@@ -1626,9 +1626,10 @@ def _skills_injection_plan(
         )
     else:
         globs = []
-    # ``WHOLE_CATALOG_TEMPLATES`` holds every default agent, so it is the whole test:
-    # ``session_skill_globs`` reads the same set, and the two cannot disagree.
-    is_custom = bool(agent) and agent not in WHOLE_CATALOG_TEMPLATES
+    # ``is_whole_catalog_template`` (every default agent, and a crew's private copy of
+    # one) is the whole test: ``session_skill_globs`` asks the same predicate, and the
+    # two cannot disagree.
+    is_custom = bool(agent) and not is_whole_catalog_template(agent)
     return (bool(globs) or not is_custom), globs
 
 

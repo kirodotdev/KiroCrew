@@ -12221,7 +12221,7 @@ Writers: `apps/builtin_host_grants.py`, `apps/bridges_agents.py`,
 An app reaches the Electron desktop shell only through its manifest `desktop` block.
 The shell's window host serves that block for every app and names none: it never
 imports or runs app code in the main process. This is the seam a desktop app such as
-Mochi or Crew Companion moves onto (owner ruling, #26967, 2026-11-07, item 5; the
+Mochi moves onto and Crew Companion runs on (owner ruling, #26967, 2026-11-07, item 5; the
 spanning overlay and the background window are the 2026-11-13 ruling's item 3, comment
 6841699202: "decide directly; users' normal use must not be affected; grant what is
 needed").
@@ -12260,8 +12260,7 @@ Anything else is an install refusal (`apps/desktop_manifest.py`), the block is i
 because it must not trust a gateway of another version.
 
 **The lifecycle.** `app-window-host.js` runs a reconcile on `/api/apps` every 5 seconds with
-the dashboard window's credential chain, the same answer shape Crew Companion's loop
-reads: only an app the gateway did not skip at boot is served, and an app switched off
+the dashboard window's credential chain: only an app the gateway did not skip at boot is served, and an app switched off
 on this computer's gateway only from a crew (below). It opens each `openOnEnable`
 window, registers each shortcut, and closes and releases everything for an app that is
 disabled, gone, or whose declaration changed. A cached link token is re-resolved
@@ -12274,15 +12273,14 @@ gateway refuses twice in one tick is named in the log once.
 A probe that is refused is still re-resolved once; one that cannot be answered leaves
 every window and shortcut as it is.
 Every probe makes the gateway rebuild every app's row, so while none of the shell's
-windows has focus the host and Crew Companion's loop leave out ticks after one that could
+windows has focus the host leaves out ticks after one that could
 change nothing (`website/electron/idle-ticks.js`): 1, then 3, 7 and 11 between probes,
-one probe a minute. For the host that is a tick where the gateway and every crew it asked
+one probe a minute. That is a tick where the gateway and every crew it asked
 answered and the host serves nothing: no window, shortcut or crew target, and no window
-due to open or reopen. For Crew Companion it is an answer of off, released or no row,
-with no companion window open. Any other tick, or focus on one of the shell's windows,
+due to open or reopen. Any other tick, or focus on one of the shell's windows,
 brings back every tick, so an app turned on from the dashboard opens within one tick; one
 turned on elsewhere while no shell window has focus can take up to a minute.
-An update install suspends the host with Crew Companion and resumes it if the install
+An update install suspends the host and resumes it if the install
 does not proceed. A shortcut is never given to an app when the shell's own owners
 (the summon hotkey, Mochi) are configured for it, held right now or not: each records
 its configured chords in `website/electron/shell-shortcut-reservations.js` (Mochi's
@@ -12575,7 +12573,7 @@ under `mochi.hostHandOff` in its own store. It copies again only while the host 
 holds that recorded value (or, before any copy, holds nothing of its own), so a change
 in the built-in before adoption reaches the host and a choice the user makes through
 the host (a reset, "self", a new chord) is never overwritten
-(`mochi/hostHandOff.js`, the same rule as Crew Companion's display hand-off). It runs
+(`mochi/hostHandOff.js`). It runs
 again when the host takes Mochi over in a running shell, for a choice made since the
 start. It lives in Mochi's shell directory and leaves with it. Mochi's manifest already declares the three
 capabilities its shell code uses (the wheel copy first, so an external Mochi declaring
@@ -16501,7 +16499,7 @@ instead. This is it, for the person's chats; the chats an app owns and drives ar
 
 **Declaration.** `permissions.chatLaunch`, parsed by `apps/chat_launch.parse_chat_launch`
 into `Permissions.chatLaunch` (`manifest_sections.py`):
-`{"keyPrefix", "agents", "folder"?, "memoryModes"?}`. `keyPrefix` is lowercase kebab
+`{"keyPrefix", "agents", "folder"?, "memoryModes"?, "ownKey"?}`. `keyPrefix` is lowercase kebab
 words ending in `-`, at most 64 characters; `agents` is 1 to 16 registered agent names;
 `folder` an optional printable name of at most 80 characters; `memoryModes` a non-empty
 subset of `persistent`, `incognito`, `temporary`, `["persistent"]` when omitted. An
@@ -16509,7 +16507,13 @@ unknown key or any malformed part makes the whole value declare nothing (`None`)
 direction a grant fails in. A prefix that starts like, or is the start of, a key the
 core mints for itself (`chat-` for a person's tab, `cron-`, `workflow-`, `task-review-`,
 `member-`; `chat_launch.CORE_KEY_PREFIXES`, pinned equal to the core constants) is
-malformed, so no declaration names a core slot. `to_dict` and `signing_payload` carry it
+malformed, so no declaration names a core slot. `ownKey: true` (level 120) also admits
+the key that is the app's own name (`covers_key`), for an app that keeps one lasting
+chat. It is malformed unless it is `true` and `keyPrefix` is that name and `-`, judged
+against the manifest's name at the parse and against the installed name in
+`declared_chat_launch`; a parse that is not given the name reads such a declaration as
+nothing. It is declared and never implied by the prefix, so an approved prefix does not
+grow by a key: `within` counts it as wider. `to_dict` and `signing_payload` carry it
 only when declared, so an older signature still verifies.
 
 **The create.** `useChatLauncher().createChat({slotKey, agent, title?, folderId?,
@@ -16543,7 +16547,7 @@ before anything else is read, which admits it only when:
   app-agent owner rides along;
 - `name` is unchanged by `_normalize_slot_key`, is the declared prefix followed by 1 to
   128 of `[A-Za-z0-9._-]` within 193 characters (the length the slot registry keeps
-  unfolded), and is not a key `slot_ownership.app_reserved_key_reason` reserves;
+  unfolded) or the declared own key, and is not a key `slot_ownership.app_reserved_key_reason` reserves;
 - `agent` is a declared agent and the memory mode (`persistent` when absent) a declared
   one; a `folder_id` names a folder whose name is the declared `folder`;
 - no live slot under the key is app-owned (`_app`) or of another mode; no other live
@@ -16566,7 +16570,8 @@ runs under the person's approval rules, and a reopen of a person's chat under th
 **Not a staged grant.** An app page's code runs in the dashboard's own document, so the
 declaration adds no reach its code lacks; as with `chatSlots` (§41) it names the seam
 so "which apps open chats for me, with which agents" is answerable from the manifest. It
-is shown whole, the agents, the folder, the key prefix and every memory mode, on the
+is shown whole, the agents, the folder, the key prefix, the own key and every memory
+mode, on the
 trust prompt (`TrustAppModal`, from `trustGrants`, through
 `components/appstore/chatLaunch.ts`: `chatLaunchLine` and `chatLaunchScopeLine`, which
 reads `memoryModes` as the gateway does and shows a value with an unknown mode as
@@ -16574,14 +16579,16 @@ nothing), in the catalog's pre-install disclosure
 (`official_catalog._disclosed_permissions_manifest`, normalized), in the CLI install
 summary (`format_permissions_summary`) and on the detail page (`ChatLaunchBox`). E9
 (§33) refuses an adopted manifest whose declaration is not `within` the wheel copy's:
-the same prefix and folder, and no agent or memory mode the wheel copy lacks.
+the same prefix and folder, and no agent, memory mode or own key the wheel copy lacks.
 
 **Seam level.** 10 (an `APP_SDK_LEVEL` of 10 or more, both sides), the level of the seam batch, which
 it shares with §37's tool gate fence on an installed app's masks (driver decision of
 2026-11-13 on #26967, comment 6844003956: one level for a batch, feature-detected; level
 9, §32c's `permissions.bots`, shipped in v0.13.0-rc.2, so it is closed), so an app tests
 for `createChat` on the launcher, never the level alone; `scripts/adoption_pin.py` counts
-a declared `chatLaunch` as a level-10 use.
+a declared `chatLaunch` as a level-10 use and its `ownKey` as a level-120 one. A host
+below 120 reads a `chatLaunch` with `ownKey` as undeclared, so an app that declares it
+sets `minKiroCrewVersion`.
 An older host has no `createChat` and ignores the key.
 
 **The frozen copy.** Code Review Sage's pin row freezes `{"keyPrefix": "sage-followup-",

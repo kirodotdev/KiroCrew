@@ -65,6 +65,7 @@ def test_a_node_without_a_title_shows_its_value_then_its_description(fakes: _Fak
     snap = snapshot_macos.build_snapshot(_APP, _req())
     shown = [(rec.title, rec.value) for rec in snap.elements if rec.role != "AXWindow"]
     assert shown == [("", "Total"), ("", "Share"), ("Save", "Save")]
+    assert [rec.value for rec in snap.elements if rec.described] == ["Share"]
 
 
 def _labelled_form(fakes: _Fakes, field: dict, label: "dict | None" = None) -> tuple[int, int, int]:

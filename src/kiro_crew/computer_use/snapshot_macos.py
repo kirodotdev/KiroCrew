@@ -1175,7 +1175,7 @@ def _walk(
                 # read-then-redacted: the bytes never enter the process, so no
                 # later bug — a debug log, an exception message, a serialization —
                 # can leak what was never fetched.
-                value = "" if secure else _first_text(element)
+                value, described = ("", False) if secure else _first_text(element)
                 actions = (
                     () if secure else macos_ffi.ax_actions(element, limit=MAX_ACTIONS_PER_NODE)
                 )
@@ -1198,6 +1198,7 @@ def _walk(
                         subrole=subrole,
                         title=title,
                         value=value,
+                        described=described,
                         actions=actions,
                         depth=depth,
                         secure=secure,
@@ -1531,13 +1532,15 @@ def read_again(element: object, rec: ElementRec) -> ElementRec:
     """*rec* with what names *element* read once more, as :func:`_walk` reads it."""
     role, subrole = macos_ffi.ax_str(element, AX_ROLE), macos_ffi.ax_str(element, AX_SUBROLE)
     secure = _is_secure(role, subrole)
+    value, described = ("", False) if secure else _first_text(element)
     now = replace(
         rec,
         role=role,
         subrole=subrole,
         secure=secure,
         title=_title(element, role, secure=secure),
-        value="" if secure else _first_text(element),
+        value=value,
+        described=described,
         on=None,
     )
     if now.toggles and not secure:
@@ -1569,8 +1572,9 @@ def holds_focus(app: AppRef, element: object) -> bool:
                 macos_ffi.release_all([parent] if parent else [])
 
 
-def _first_text(element: object) -> str:
-    """First non-empty text attribute of *element* (value, then description).
+def _first_text(element: object) -> tuple[str, bool]:
+    """First non-empty text attribute of *element* (value, then description), and whether it
+    is the description.
 
     ``AXTitle`` is never read here: the walk already read it for the title, so a
     node neither reports the same string twice nor pays a second round trip for a
@@ -1581,8 +1585,8 @@ def _first_text(element: object) -> str:
     for name in _VALUE_ATTRIBUTES:
         text = macos_ffi.ax_str(element, name)
         if text:
-            return text
-    return ""
+            return text, name == AX_DESCRIPTION
+    return "", False
 
 
 def _is_elidable(

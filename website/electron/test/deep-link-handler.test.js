@@ -646,7 +646,7 @@ describe("main.js wiring", () => {
     assert.equal(main.split("deepLinks.handleArgv(process.argv)").length - 1, 1, "read exactly once");
   });
 
-  it("delivers through the Crew Companion's origin check, with no predicate of its own", () => {
+  it("delivers through the app windows' origin check, with no predicate of its own", () => {
     const start = main.indexOf("function deliverDeepLink(");
     const end = main.indexOf("\n}\n", start);
     assert.ok(start >= 0 && end > start, "deliverDeepLink is defined");

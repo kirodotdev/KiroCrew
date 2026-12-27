@@ -111,6 +111,7 @@ def test_a_src_change_brings_the_import_boundary_guard_into_the_tree_scan_tier(
     guard = "test/test_hooks_composition_contract.py"
     monkeypatch.setattr(gate, "changed_files", lambda base: ["src/kiro_crew/cron_script_mcp.py"])
     plan = gate.build_plan(_args(tree_scans=True))
+    # Prefix match: a set past ``ARGV_CHAR_LIMIT`` runs as "<label> 1/2", "<label> 2/2".
     tier = [cmd for label, cmd, _cwd in plan.commands if label.startswith("backend (tree scans)")]
     related = [cmd for label, cmd, _cwd in plan.commands if label.startswith("backend (related)")]
     assert any(guard in cmd for cmd in tier + related)
