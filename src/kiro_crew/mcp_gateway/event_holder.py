@@ -88,6 +88,33 @@ NOT_FOUND, FORBIDDEN, UNSUPPORTED = -32023, -32024, -32026
 _ENDING_CODES = frozenset({NOT_FOUND, FORBIDDEN, UNSUPPORTED})
 
 
+#: JSON-RPC "method not found": the one error that says a server offers no events.
+METHOD_NOT_FOUND = -32601
+NO_EVENTS = "does not offer MCP events"
+
+
+def events_probe(reply: Optional[dict[str, Any]], failure: str = "") -> tuple[Optional[bool], str]:
+    """What the fallback ``events/list`` probe says about a server: whether it offers
+    events (None: the probe told nothing) and, when not yes, the reason to report. The
+    one reader of the probe, so the two never disagree. *reply* None: no answer came,
+    for *failure*. An error is named by its code alone: the server's message is outside
+    text. Pure."""
+    if reply is None:
+        return None, f"failed the events/list probe ({failure})"
+    result, error = reply.get("result"), reply.get("error")
+    if error is not None:
+        code = error.get("code") if isinstance(error, dict) else None
+        if code == METHOD_NOT_FOUND:
+            return False, NO_EVENTS
+        named = f"error {code}" if type(code) is int else "an error with no code"
+        return None, f"failed the events/list probe ({named})"
+    if isinstance(result, dict):
+        if isinstance(result.get("events"), list):
+            return True, ""
+        return False, NO_EVENTS  # It answered, with no events.
+    return None, "failed the events/list probe (a malformed answer)"
+
+
 def valid_cursor(value: object) -> bool:
     """A SEP-3415 cursor as the shim keeps one (``channel_host.shim.SPEC_CURSOR``)."""
     return SPEC_CURSOR.fullmatch(value)
@@ -169,8 +196,10 @@ class EventHolder:
         #: refused initialize), so a caller waiting for live hears it at once.
         self._refused = asyncio.Event()
         #: What the server's last initialize said: whether it offers events (None: no
-        #: answer yet).
+        #: answer yet), and the reason that goes with a no. Written together only, by
+        #: :meth:`_answered`.
         self.offers_events: Optional[bool] = None
+        self.offers_reason = ""
         #: Whether the current session reached live: then the reconnect backoff restarts.
         self._went_live = False
         #: Set when a row or a call arrives, to try a start before the backoff ends.
@@ -213,10 +242,12 @@ class EventHolder:
             refused.cancel()
         if self._live.is_set():
             return
-        reason = bound_reason(self.trouble or f"no connection within {timeout:g}s")
         if self._refused.is_set() and self.offers_events is False:
-            raise NoEvents(reason)
-        raise HolderPaused(reason)
+            raise NoEvents(bound_reason(f"{self.spec.server!r} {self.offers_reason}"))
+        raise HolderPaused(bound_reason(self.trouble or f"no connection within {timeout:g}s"))
+
+    def _answered(self, offers: Optional[bool], reason: str = "") -> None:
+        self.offers_events, self.offers_reason = offers, reason
 
     async def close(self) -> None:
         self._closed = True
@@ -423,7 +454,7 @@ class EventHolder:
         return False
 
     async def _initialize(self, conn: _Connection) -> None:
-        self.offers_events = None  # Each attempt's own answer.
+        self._answered(None)  # Each attempt's own answer.
         params = self.spec.initialize.get("params")
         reply = await self._request(conn, "initialize", params if isinstance(params, dict) else {})
         if "error" in reply:
@@ -432,7 +463,7 @@ class EventHolder:
         caps = result.get("capabilities") if isinstance(result, dict) else None
         await _send_line(conn.writer, {"jsonrpc": "2.0", "method": "notifications/initialized"})
         if advertises_events(caps):
-            self.offers_events = True
+            self._answered(True)
             return
         # A server on the newest protocol names its extensions in ``server/discover``
         # (RFC §4.2).
@@ -440,22 +471,23 @@ class EventHolder:
         found_result = found.get("result")
         caps = found_result.get("capabilities") if isinstance(found_result, dict) else None
         if advertises_events(caps):
-            self.offers_events = True
+            self._answered(True)
             return
         # shortcut: the pooled backend was initialized by the session's own stub in the
         # handshake era, where a server may refuse ``server/discover`` and name no extension
         # in ``initialize``; an ``events/list`` it answers is taken as the declaration. Drop
         # this once the gateway serves the newest era to the holder.
-        listed = await self._request(conn, "events/list", {"_meta": CLIENT_META})
-        listed_result = listed.get("result")
-        if not (isinstance(listed_result, dict) and isinstance(listed_result.get("events"), list)):
-            error = listed.get("error")
-            # Only an answer without events, or "no such method", says it offers none;
-            # any other error says nothing about events.
-            if error is None or (isinstance(error, dict) and error.get("code") == -32601):
-                self.offers_events = False
-            raise HolderPaused(f"{self.spec.server!r} does not offer MCP events")
-        self.offers_events = True
+        try:
+            listed = await self._request(conn, "events/list", {"_meta": CLIENT_META})
+        except asyncio.TimeoutError:
+            self._answered(*events_probe(None, "no answer in time"))
+            raise ConnectionError(f"{self.spec.server!r} {self.offers_reason}") from None
+        except Exception:
+            self._answered(*events_probe(None, "the connection failed"))
+            raise ConnectionError(f"{self.spec.server!r} {self.offers_reason}") from None
+        self._answered(*events_probe(listed))
+        if self.offers_events is not True:
+            raise HolderPaused(f"{self.spec.server!r} {self.offers_reason}")
 
     async def _ping_loop(self, conn: _Connection) -> None:
         while True:

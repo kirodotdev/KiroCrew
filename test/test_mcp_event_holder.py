@@ -854,12 +854,14 @@ async def test_a_server_that_offers_no_events_says_so_apart_from_a_paused_one() 
     from kiro_crew.mcp_gateway.resource_holder import HolderPaused, HolderSpec
 
     holder = EventHolder(HolderSpec(SESSION, CHANNEL, "fake", {}, {}), lambda: None, None)  # type: ignore[arg-type]
-    holder.trouble = "'fake' does not offer MCP events"
-    holder.offers_events = False
+    holder.trouble = "'fake' refused initialize: an older attempt's words"
+    holder._answered(False, "does not offer MCP events")
     holder._refused.set()
-    with pytest.raises(NoEvents):
+    with pytest.raises(NoEvents) as none:
         await holder.wait_live(0.01)
-    holder.offers_events = None  # A refused initialize: no answer about events.
+    # The reason is the one written with the answer, never another attempt's trouble.
+    assert str(none.value) == "'fake' does not offer MCP events"
+    holder._answered(None)  # A refused initialize: no answer about events.
     with pytest.raises(HolderPaused) as paused:
         await holder.wait_live(0.01)
     assert not isinstance(paused.value, NoEvents)
@@ -885,39 +887,88 @@ async def test_a_name_not_fronted_is_asked_the_daemon_as_any_other(tmp_path: Pat
     assert asked == ["fronted", "nowhere"]
 
 
+class _Writer:
+    def write(self, data: bytes) -> None: ...
+
+    async def drain(self) -> None: ...
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("listed", "offers"),
+    ("probe", "offers", "raised", "said"),
     [
-        ({"result": {}}, False),  # An answer with no events.
-        ({"error": {"code": -32601, "message": "Method not found"}}, False),
-        ({"error": {"code": -32603, "message": "internal error"}}, None),  # Says nothing.
-        ({"result": {"events": []}}, True),
+        ({"result": {"events": []}}, True, None, ""),
+        (
+            {"error": {"code": -32601, "message": "Method not found"}},
+            False,
+            "paused",
+            "does not offer MCP events",
+        ),
+        ({"result": {}}, False, "paused", "does not offer MCP events"),  # Answered: no events.
+        (
+            {"error": {"code": -32603, "message": "see https://u:pw@x/"}},
+            None,
+            "paused",
+            "failed the events/list probe (error -32603)",
+        ),
+        ({"error": "boom"}, None, "paused", "failed the events/list probe (an error with no code)"),
+        (
+            {"result": ["not", "an", "object"]},
+            None,
+            "paused",
+            "failed the events/list probe (a malformed answer)",
+        ),
+        ({}, None, "paused", "failed the events/list probe (a malformed answer)"),
+        (
+            asyncio.TimeoutError(),
+            None,
+            "connection",
+            "failed the events/list probe (no answer in time)",
+        ),
+        (
+            ConnectionError("closed"),
+            None,
+            "connection",
+            "failed the events/list probe (the connection failed)",
+        ),
     ],
 )
-async def test_only_an_answer_says_a_server_offers_no_events(listed: Any, offers: Any) -> None:
+async def test_the_events_probe_says_no_events_only_when_the_server_answered_so(
+    probe: Any, offers: Any, raised: Any, said: str
+) -> None:
+    from kiro_crew.mcp_gateway.event_holder import NoEvents
     from kiro_crew.mcp_gateway.resource_holder import HolderPaused, HolderSpec
 
     holder = EventHolder(HolderSpec(SESSION, CHANNEL, "fake", {}, {}), lambda: None, None)  # type: ignore[arg-type]
-    holder.offers_events = True  # A previous attempt's answer does not carry over.
-
-    class _Writer:
-        def write(self, data: bytes) -> None: ...
-
-        async def drain(self) -> None: ...
+    holder._answered(True)  # A previous attempt's answer does not carry over.
 
     async def request(conn: Any, method: str, params: Any = None, **kw: Any) -> dict:
-        return {
-            "initialize": {"result": {"capabilities": {}}},
-            "server/discover": {"error": {"code": -32601, "message": "Method not found"}},
-            "events/list": listed,
-        }[method]
+        if method == "events/list":
+            if isinstance(probe, BaseException):
+                raise probe
+            return probe
+        if method == "initialize":
+            return {"result": {"capabilities": {}}}
+        return {"error": {"code": -32601, "message": "Method not found"}}
 
     holder._request = request  # type: ignore[method-assign]
     conn = SimpleNamespace(writer=_Writer())
-    if offers is True:
+    if raised is None:
         await holder._initialize(conn)  # type: ignore[arg-type]
     else:
-        with pytest.raises(HolderPaused):
+        kind = HolderPaused if raised == "paused" else ConnectionError
+        with pytest.raises(kind) as failed:
             await holder._initialize(conn)  # type: ignore[arg-type]
-    assert holder.offers_events is offers
+        # The text says what the answer says: no events only with offers False.
+        assert str(failed.value) == f"'fake' {said}"
+        assert ("does not offer" in str(failed.value)) is (offers is False)
+        assert "pw@" not in str(failed.value)  # The server's own words never pass.
+    assert (holder.offers_events, holder.offers_reason) == (offers, said)
+    # What a waiting caller hears follows the same answer.
+    if raised == "paused":
+        holder.trouble = str(failed.value)
+        holder._refused.set()
+        with pytest.raises(HolderPaused) as heard:
+            await holder.wait_live(0.01)
+        assert isinstance(heard.value, NoEvents) is (offers is False)
+        assert str(heard.value) == f"'fake' {said}"
