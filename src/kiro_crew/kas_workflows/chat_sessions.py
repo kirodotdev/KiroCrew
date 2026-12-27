@@ -52,10 +52,14 @@ class ChatSessions:
         return self._by_session.get(session_id)
 
     def sessions_of(self, slot_key: str) -> tuple[str, ...]:
-        """*slot_key*'s session ids, its own newest first, then its channel session's."""
+        """*slot_key*'s session ids, its own newest first, then its channel session's.
+
+        A channel id that :meth:`chat_of` gives to another chat stays with that chat.
+        """
         own = self._chats.get(slot_key, ((), ""))[0]
         channel = self._merged.get(slot_key, ((), ""))[0]
-        return tuple(dict.fromkeys((*own, *channel)))
+        mine = (sid for sid in channel if self._by_session.get(sid) == slot_key)
+        return tuple(dict.fromkeys((*own, *mine)))
 
     def folders(self) -> list[str]:
         """Every chat's folder, once each, in the map's order; channel folders after."""

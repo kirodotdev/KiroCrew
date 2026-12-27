@@ -342,12 +342,14 @@ def test_a_merged_tab_keeps_its_own_newest_session():
 
 def test_a_later_chat_that_lists_a_channel_id_keeps_it_as_on_main():
     """A dashboard chat after the tab in the map that lists the channel session's id
-    (a fork of the thread's session) keeps it; the merge never takes a mapped id."""
+    (a fork of the thread's session) keeps it; the merge never takes a mapped id, and
+    the tab does not list it, so only the chat recovery reattaches it shows the run."""
     chats = ChatSessions(
         {"tab": (("s-dash",), "/a"), "fork": (("s-fork", "s-thread"), "/a")}
     ).with_chats({"tab": (("s-thread",), "/a")})
     assert chats.chat_of("s-thread") == "fork"
-    assert chats.sessions_of("tab") == ("s-dash", "s-thread")
+    assert chats.sessions_of("tab") == ("s-dash",)
+    assert chats.sessions_of("fork") == ("s-fork", "s-thread")
 
 
 @pytest.mark.asyncio
