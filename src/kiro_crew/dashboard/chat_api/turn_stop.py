@@ -619,6 +619,9 @@ async def stop_slot_turn(
         # when it was pressed, and a later send stays queued for the next turn.
         discarded = list(slot._queue)
         slot._queue.clear()
+        from kiro_crew.dashboard.queue_removal import save_removal, unsaved_removal_warning
+
+        _removal = save_removal(state, slot, discarded)
         # The webhook messages that wait on disk for this chat go with it: none that came
         # in by now is delivered from here on, and the cutoff is written once the turn is
         # stopped (``channel_servers.webhook_inbox``; a no-op while it is off).
@@ -772,16 +775,21 @@ async def stop_slot_turn(
             # the backend actually performed (always a hard kill here).
             metadata={"slot": name, "via": source, "force": force, "escalated": True},
         )
-        if _webhook_inbox is not None and not await _webhook_inbox.on_hard_stop(
+        # The webhook cutoff is written first: waiting for the chat's save must
+        # not delay it, or a crash in that wait would run those messages later.
+        webhooks_cleared = _webhook_inbox is None or await _webhook_inbox.on_hard_stop(
             slot.key, _webhook_cutoff
-        ):
-            return {
-                "ok": True,
-                "warning": "the turn stopped, but its waiting webhook messages could not be "
-                "cleared: they may run after a restart",
-                "code": "webhook_messages_not_cleared",
-            }
-        return {"ok": True}
+        )
+        unsaved = await unsaved_removal_warning(state, slot, _removal)
+        if not webhooks_cleared:
+            warning = (
+                "the turn stopped, but its waiting webhook messages could not be "
+                "cleared: they may run after a restart"
+            )
+            if unsaved:
+                warning = f"{warning}. {unsaved['warning']}"
+            return {"ok": True, "warning": warning, "code": "webhook_messages_not_cleared"}
+        return {"ok": True, **unsaved}
 
     # A turn another path runs on this slot's linked session (the Slack thread a
     # channel-born tab is bound to) reads as running on the dashboard but owns no

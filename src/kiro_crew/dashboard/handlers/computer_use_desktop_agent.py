@@ -991,7 +991,12 @@ def read_front_app() -> "FrontApp | None":
         if svc.session_refusal() is not None:
             return None
         cfg = enable_state.load_policy_config(state)
-        listed = [ref for ref in svc.list_apps() if not _is_kiro_crew(policy, ref, cfg.bot_name)]
+        # One on another Space is not what the person has in front of them.
+        listed = [
+            ref
+            for ref in svc.list_apps()
+            if not (ref.other_space or _is_kiro_crew(policy, ref, cfg.bot_name))
+        ]
         chosen = next((ref for ref in listed if svc.frontmost(ref) is True), None)
         if chosen is None and listed:
             chosen = listed[0]
