@@ -11388,6 +11388,8 @@
         "stopped_shutdown": "Gestoppt, als Kiro beendet wurde",
         "stopped_memory": "Gestoppt, weil es zu viel Speicher belegte",
         "stopped_trust_expired": "Gestoppt, weil die Vertrauensfreigabe dafür abgelaufen ist",
+        "stopped_time_limit": "Gestoppt, weil das 2-Stunden-Limit erreicht war",
+        "stopped_run_deadline": "Gestoppt, weil die Ausführung beendet war oder ein Limit erreicht hat",
         "waiting_for_approval": "Wartet auf deine Genehmigung",
         "wake_job_end": "Hintergrundaufgabe beendet, Kiro hat weitergemacht",
         "wake_check_in": "Kiro hat eine Hintergrundaufgabe geprüft",

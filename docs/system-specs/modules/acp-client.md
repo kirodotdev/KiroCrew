@@ -5063,7 +5063,7 @@ own session, a sub-agent) leaves `on_agent_turn` unset, so its reader never star
 
 KAS is in `ACP_BACKENDS_AGENT_STARTED_TURNS` too, but only its sessions that start
 with background jobs on read such a turn. Design record:
-`docs/request-for-change/rfc-crew-background-jobs.md` (Revision 2).
+`docs/request-for-change/rfc-crew-background-jobs.md` (Revisions 2 to 4).
 
 - **The setting.** Every KAS `initialize`, `session/new` and `session/load` states
   `_meta.kiro.settings.universalBackgroundTool` on or off
@@ -5104,7 +5104,11 @@ with background jobs on read such a turn. Design record:
   and ends on that line; its end is the wake.
   A run's text adds that the run waits for every job, that a turn started while a job
   still runs ends without text, and that the full report is written once, when no job
-  runs. A sub-agent's own line on waiting says the same. The `wait` tool's
+  runs. A sub-agent's own line on waiting says the same. Both texts also state the
+  2-hour limit; that a notice's `stopReason="user"`, KAS's word for every client
+  cancel, can mean Kiro Crew stopped the job; and that a job that ended on a kill
+  signal nobody sent was probably stopped to free memory, so free memory is checked
+  before it runs again (`sections._JOBS_STOP_RULE`). The `wait` tool's
   description shows no `cmd &` recipe in any session. Every other session, a chat
   whose Auto background switch is off included, keeps the contract word for word.
 - **The queue.** Such a session gets a `KasJobsFrameQueue`
@@ -5134,9 +5138,9 @@ with background jobs on read such a turn. Design record:
   `wait` holds the turn between two model calls, so the keepalive
   route ends a sleep while such a notice is unread, one sleep per notice
   (`end_wait_reason: job_end`, [learn-cron-dashboard](learn-cron-dashboard.md), the
-  `wait` keepalive contract). The record keeps as many sessions, and as many notices for
-  one session, as the job store keeps sessions and jobs (`MAX_SESSIONS`,
-  `MAX_TASKS_PER_SESSION`), only ids `plain_id` keeps, at most `TEXT_MAX` characters
+  `wait` keepalive contract). The record keeps as many sessions as the job store
+  (`MAX_SESSIONS`), at most 100 notices for one session (`MAX_TASKS_PER_SESSION`; running
+  jobs may be more), only ids `plain_id` keeps, at most `TEXT_MAX` characters
   of one notice's text and at most `TEXTS_MAX` of all of them. A longer text is cut
   in its data only, the text between tags and each attribute value (`_kept_text`): KAS
   escapes `<` and `>` in what it writes into a notice and `"` in an attribute value, so
@@ -5220,8 +5224,12 @@ with background jobs on read such a turn. Design record:
   chat. `agent.agent_started_turns`, a pause and the wake
   caps apply, and one chat gets at most `CRASH_TURNS_MAX` (3) of these turns in an hour;
   past it only a notice row. A chat with no turn learns of the job from KAS at its next
-  message. Not covered: Kiro Crew keeps no mark of a stop a person or the model asked KAS
-  for, so a crash in the moment before that job ends costs one extra turn. A chat the
+  message. A job Kiro Crew itself was stopping (a `CREW_STOP_REASONS` stop: the 2-hour
+  limit, the memory relief, an ended grant) is named in no turn, and a chat with only such
+  jobs gets none (`_kas_jobs`; the crash path reads the stops before the engine's end
+  clears them): its chat was told, and a turn would start the job again. Not covered:
+  Kiro Crew keeps no mark of a stop a person or the model asked KAS for, so a crash in
+  the moment before that job ends costs one extra turn. A chat the
   record names is built past the open-tab budget (`pending_wake_names`), as a chat a
   restart record names is.
 - **The interrupted-jobs file.** Every stop path (the graceful shutdown, the dashboard's
@@ -5265,10 +5273,11 @@ with background jobs on read such a turn. Design record:
   started, a call an open permission request names, a call that is a job already and a tool
   that is not a shell command are never asked about, and no call is asked about twice
   by one loop. Nor is a call whose job Kiro Crew's own limits would stop as it starts
-  (`bt.STORE.stops_at_once`, answered by `dashboard/background_move_limits.py`: the job cap is
-  full, or the time-limited grant that approved the call is over): it goes on in its turn.
-  Both are read again before each move, and a move KAS has not answered, in any session,
-  counts as one more job under the cap. Each steer is noted as its frame is written, under
+  (`bt.STORE.stops_at_once`, answered by `dashboard/background_move_limits.py`: the
+  time-limited grant that approved the call is over): it goes on in its turn. That is read
+  again before each move; however many jobs run, none keeps a command in its turn, and a
+  moved command's job has the 2-hour limit of any other. Each steer is noted as its frame
+  is written, under
   the write lock (`send_request`'s `before_write`), as its turn and the hash of the text
   KAS is sent (`_steers_unread`, the newest 64), and leaves when a `steering_injected`
   carries that text, so a read of one steer, or of a held notice, leaves another unread.
@@ -5282,6 +5291,33 @@ with background jobs on read such a turn. Design record:
   no move. While a command is on its way out, or was moved less than a tick ago, the
   client's `steer_moving_command` is true, and a Bot's chat holds its cancel back
   ([session](session.md)); a command whose move failed does not count.
+- **How long a job runs, and how many.** A job runs for at most `MAX_RUN_SECS`, 2 hours
+  from its first frame, a server included, then Kiro Crew stops it with
+  `stop_reason: time_limit` (`dashboard/background_job_limits.RunTimeLimit`). One event
+  loop timer, set for the job that is due first, serves every KAS job of the gateway;
+  `dashboard/background_tasks.install` makes it. The 2 hours count on `bt.awake_now`
+  (`platform_compat.awake_now`), which a host sleep does not move; the loop's clock
+  counts one on Windows, so a timer that fires before a job is due there is set again
+  for what is left, and the logged run time is on the same clock. A stop is asked
+  once: one KAS refuses or leaves unanswered leaves the job running, and its chat is
+  told. A due job whose
+  session has no live provider, or that another Kiro Crew stop is already asking to end,
+  is looked at again each `RETRY_SECS`, 60 seconds. The number of running jobs has no
+  limit, so the record drops no running KAS job's row at `MAX_TASKS_PER_SESSION`
+  (`BackgroundTaskStore._trim`), and applies the bound again as rows end, the row that
+  just ended kept. A Claude Code task has no run-time limit: Kiro Crew cannot stop one.
+- **Whom a stop of Kiro Crew's own reaches.** `dashboard/background_tasks.crew_stop` (the
+  time limit, the memory watchdog, the end of a Trust grant) asks the provider of the
+  chat's slot, of the admitted run, or of the session bound to the job's key when it is
+  still the same session (`dashboard/background_thread_stop.bound_provider`), which is
+  how a native Slack thread is reached. The notice is a row in the chat, or a message in
+  that thread, and the job's own label in a run's panel. The message is redacted as Slack
+  displays it, with the platform policy's credential patterns (`slack.thread_jobs.slack_display`),
+  a failed stop's comes after the stop's own, and a thread the dashboard disconnected, or
+  whose channel holds a wake reply (`slack.wake_turns.hold_now`), gets neither, checked as
+  the post goes out, after the Slack reconnect wait and the egress check (the `ready` hook of
+  `dashboard/chat_compaction_notice.deliver_channel_text`): the job's record still carries
+  the reason.
 - **A wake turn takes the chat's Trust and YOLO.** A turn KAS starts when a job ends
   is answered by the chat's Trust (a Crew Mode card trust included) and a YOLO that
   reaches the chat, as any other turn of that chat is: an owner's chat, a conductor's

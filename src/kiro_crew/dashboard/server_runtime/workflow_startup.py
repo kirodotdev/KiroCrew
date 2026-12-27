@@ -93,7 +93,7 @@ async def _install_kas_workflow_hooks(state: DashboardState) -> None:
     except Exception:  # noqa: BLE001 -- the gateway runs on without them
         logger.warning("KAS workflow hooks not installed", exc_info=True)
     try:
-        # Background jobs: the idle hold, the RSS relief, the job cap and the
+        # Background jobs: the idle hold, the RSS relief, the run-time limit and the
         # engine-exit record (each one off while its Feature Preview is off).
         from kiro_crew.dashboard import background_tasks
 

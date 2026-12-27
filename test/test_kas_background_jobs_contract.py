@@ -138,6 +138,23 @@ def test_a_later_start_with_jobs_off_takes_the_text_away(setting):
     assert not _has_job_text(_render(PROVIDER_LABEL_KAS, "kirocrew", "dashboard:chat-1"))
 
 
+@pytest.mark.parametrize(
+    "rule", [sections.JOBS_RUNTIME_PROCESS_RULE, sections.JOBS_RUN_RUNTIME_PROCESS_RULE]
+)
+def test_both_job_rules_say_what_stops_a_job_and_how_its_notice_reads(rule):
+    """KAS names each stop Kiro Crew asks for ``user``, so the contract is the only place
+    the model learns whose stop it was."""
+    from kiro_crew.dashboard import background_job_limits as limits
+
+    hours = f"{limits.MAX_RUN_SECS // 3600} hours"
+    assert f"may run for at most {hours}: Kiro Crew then stops it, a server too" in rule
+    assert '`stopReason="user"` can mean Kiro Crew stopped the job' in rule
+    assert f"job: at {hours}, or before that to free memory" in rule
+    assert "never say a person did" in rule
+    assert "kill signal nobody here sent" in rule and "check free memory" in rule
+    assert hours in limits._TIME_LIMIT_NOTICE
+
+
 def test_the_job_text_says_what_still_holds():
     rule = sections.JOBS_RUNTIME_PROCESS_RULE
     # The flag is named over the shell tool's own text, which keeps it for servers, and
@@ -154,7 +171,7 @@ def test_the_job_text_says_what_still_holds():
     # A gateway restart stops cron jobs too, so nothing in Kiro Crew is offered as
     # surviving one.
     assert "`cron_add`" not in rule
-    assert "survive a gateway restart belongs outside Kiro Crew" in rule
+    assert "survive a gateway restart or run longer belongs outside Kiro Crew" in rule
     assert "`until_pid`" not in sections.JOBS_WAIT_SENTENCE
     assert "end your turn" in sections.JOBS_WAIT_SENTENCE
     # An outside system a command can check is watched by one flagged job. It prints a
