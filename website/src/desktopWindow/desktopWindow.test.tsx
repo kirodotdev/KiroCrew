@@ -15,6 +15,7 @@ import { fireEvent, render, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { renderWithProviders } from '../test/helpers'
+import { askAppConfirm } from '../lib/appConfirm'
 import {
   declaredDesktopWindow,
   desktopWindowBridge,
@@ -135,6 +136,23 @@ describe('DesktopWindowPage', () => {
     hosted.props = []
     apps.fail = null
     socket.mounts = 0
+  })
+
+  it("draws the dashboard's own dialog in a panel, so a question of the SDK is not answered no unseen", async () => {
+    apps.rows = [row({ manifest: { name: 'pets', desktop: { windows: [{ ...DESKTOP.windows[0], kind: 'panel' }] } } })]
+    const { findByTestId, findByRole } = renderWithProviders(<DesktopWindowPage target={{ app: 'pets', window: 'pet' }} bridge={bridge()} />)
+    await findByTestId('hosted-app', {}, { timeout: APP_LIST_TIMEOUT_MS })
+    const answer = askAppConfirm({ title: 'Delete it?', confirmLabel: 'Delete chat' })
+    fireEvent.click(await findByRole('button', { name: 'Delete chat' }))
+    await expect(answer).resolves.toBe(true)
+  })
+
+  it.each(['overlay', 'background'])('answers a question no in an %s window, where nobody could', async kind => {
+    apps.rows = [row({ manifest: { name: 'pets', desktop: { windows: [{ ...DESKTOP.windows[0], kind }] } } })]
+    const { findByTestId, queryByRole } = renderWithProviders(<DesktopWindowPage target={{ app: 'pets', window: 'pet' }} bridge={bridge()} />)
+    await findByTestId('hosted-app', {}, { timeout: APP_LIST_TIMEOUT_MS })
+    await expect(askAppConfirm({ title: 'Delete it?', confirmLabel: 'Delete chat' })).resolves.toBe(false)
+    expect(queryByRole('dialog')).toBeNull()
   })
 
   it("mounts the declared window's entry and reports a failure as a close", async () => {
