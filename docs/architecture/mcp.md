@@ -5043,7 +5043,10 @@ change card, and the server is written to the template's additions record
   leave it out. When a stamped and an unstamped entry with one launch collapse
   onto one alias, the alias stays stamped and mount-only: withholding wins.
   Switching either row off and on reads the stamp on that mount too, so it
-  stays mount-only.
+  stays mount-only, and drops a whole-server grant an earlier enable wrote.
+  A row whose name the alias rewrites (`ns/notes` to `ns-notes`) is granted
+  only when that mount starts what the row starts; a mount that starts another
+  server is mounted and granted nothing (`mcp_page_grant.mount_is_rows_server`).
   Removing the server removes the stamp with it; to approve the whole server, remove it
   and add it again on the MCP page.
 - **The default agent and the worker get a mount-only card.** Both normally

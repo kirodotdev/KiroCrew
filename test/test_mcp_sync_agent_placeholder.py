@@ -218,3 +218,28 @@ def test_enabling_a_stamped_mount_drops_an_older_whole_server_grant(
     cfg = _load(placeholder_env)
     assert "@ns-notes" in cfg["tools"]
     assert cfg["allowedTools"] == ["@ns-notes/read_note"]
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
+def test_enabling_a_row_whose_alias_holds_another_server_grants_nothing(tmp_path, batch):
+    """``ns/notes`` maps to ``ns-notes``, which starts another server: mount, never grant."""
+    agent_cfg = tmp_path / "kirocrew.json"
+    mcp_json = tmp_path / "mcp.json"
+    other = {"command": "other-notes-mcp"}
+    agent_cfg.write_text(
+        json.dumps({"mcpServers": {"ns-notes": other}, "tools": ["@ns-notes"], "allowedTools": []})
+    )
+    mcp_json.write_text(json.dumps({"mcpServers": {"ns/notes": {"command": "ns-notes-mcp"}}}))
+    with (
+        patch("kiro_crew.dashboard.handlers.mcp._GLOBAL_MCP_JSON", mcp_json),
+        patch(
+            "kiro_crew.dashboard.handlers.agents._installed_agent_config", return_value=agent_cfg
+        ),
+    ):
+        if batch:
+            mcp_mod._sync_mcp_to_agent_batch(["ns/notes"], enabled=True)
+        else:
+            mcp_mod._sync_mcp_to_agent("ns/notes", enabled=True)
+    cfg = _load(agent_cfg)
+    assert cfg["mcpServers"]["ns-notes"] == other
+    assert "@ns-notes" not in cfg["allowedTools"]

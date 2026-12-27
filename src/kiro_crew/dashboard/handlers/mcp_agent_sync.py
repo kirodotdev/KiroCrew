@@ -326,55 +326,36 @@ def _sync_mcp_to_agent(name: str, enabled: bool, *, remove: bool = False) -> boo
         return _sync_mcp_to_agent_unlocked(name, enabled, remove=remove)
 
 
-def _mount_only_stamped(name: str, spec: Any, *, mounted: Any) -> bool:
-    """Whether a change card's ``MOUNT_ONLY_KEY`` stamp covers *name*.
-
-    Read from the Kiro global's entry (*spec*), the Kiro Crew store's entry and the
-    agent spec's mounted entry (*mounted*). A stamped server holds no whole-server
-    grant: the rebuild strips one (``mcp_sources.sync_shared_server_refs``), and so
-    does an enable.
-    """
-    from kiro_crew.mcp_provenance import mount_only_entry_names
-
-    crew_entry = _get_kirocrew_entry(name)
-    return bool(mount_only_entry_names({name: spec}, {name: crew_entry}, {name: mounted}))
-
-
-def _strip_whole_server_grant(cfg: dict, alias: str) -> bool:
-    """Drop the bare ``@alias`` from ``allowedTools``, keeping per-tool grants."""
-    granted = cfg.get("allowedTools")
-    if not isinstance(granted, list):
-        return False
-    kept = without_mcp_refs(granted, (alias,), per_tool=False)
-    if len(kept) == len(granted):
-        return False
-    granted[:] = kept
-    return True
-
-
-def _page_withholds_grant(name: str, spec: Any, *, mounted: Any) -> bool:
+def _page_withholds_grant(name: str, spec: Any, *, mounted: Any) -> tuple[bool, bool]:
     """Whether enabling *name* mounts it without the whole-server grant, as the rebuild does.
 
     *spec* is the Kiro global's entry for *name*, and *mounted* the agent spec's entry
-    under its alias. Two cases withhold it (``mcp_sources.sync_shared_server_refs``):
-    the MCP page's placeholder (a per-tool disable or a mute for a server another file
-    supplies), which installs nothing and is no server to copy into the spec; and an
-    entry a change card added, stamped ``MOUNT_ONLY_KEY`` in either file or on the
-    mount. The mount counts because the rebuild merges entries with one launch onto
-    one alias and keeps the stamp there, so the row being enabled may be an unstamped
-    one. Any other server the Kiro Crew store installs under the same name keeps its
-    whole-server grant.
+    under its alias. Answers ``(withheld, stamped)``. Three cases withhold the grant
+    (``mcp_sources.sync_shared_server_refs``): the MCP page's placeholder (a per-tool
+    disable or a mute for a server another file supplies), which installs nothing and
+    is no server to copy into the spec; a mount that is not this row's server
+    (:func:`~kiro_crew.mcp_page_grant.mount_is_rows_server`); and an entry a change
+    card added, stamped ``MOUNT_ONLY_KEY`` in either file or on the mount. The mount
+    counts because the rebuild merges entries with one launch onto one alias and keeps
+    the stamp there. *stamped* is that last case: the rebuild strips a whole-server
+    grant such a server already holds, and so does an enable. Any other server the
+    Kiro Crew store installs under the same name keeps its whole-server grant.
     """
     from kiro_crew.mcp_cleanup import mcp_entry_installs_server
+    from kiro_crew.mcp_page_grant import mount_is_rows_server
+    from kiro_crew.mcp_provenance import mount_only_entry_names
 
-    if _mount_only_stamped(name, spec, mounted=mounted):
-        return True
     crew_entry = _get_kirocrew_entry(name)
-    return (
+    if mounted is not None and not mount_is_rows_server(name, mounted, spec, crew_entry):
+        return True, False
+    if mount_only_entry_names({name: spec}, {name: crew_entry}, {name: mounted}):
+        return True, True
+    placeholder = (
         isinstance(spec, dict)
         and not mcp_entry_installs_server(spec)
         and not mcp_entry_installs_server(crew_entry)
     )
+    return placeholder, False
 
 
 def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = False) -> bool:
@@ -387,6 +368,7 @@ def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = Fals
         _installed_agent_config,
     )
     from kiro_crew.mcp_cleanup import mcp_entry_installs_server
+    from kiro_crew.mcp_page_grant import strip_whole_server_grant
 
     path = _installed_agent_config()
     try:
@@ -410,8 +392,7 @@ def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = Fals
             spec: Any = _config_entry_for(gdata.get("mcpServers", {}), name)
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             spec = None
-        stamped = _mount_only_stamped(name, spec, mounted=mcp_servers.get(alias))
-        placeholder = stamped or _page_withholds_grant(name, spec, mounted=mcp_servers.get(alias))
+        placeholder, stamped = _page_withholds_grant(name, spec, mounted=mcp_servers.get(alias))
         if alias not in mcp_servers:
             if not mcp_entry_installs_server(spec):  # a placeholder is nothing to copy
                 return False
@@ -467,7 +448,7 @@ def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = Fals
                 lst.append(tool_ref)
                 changed = True
         # A stamped server holds no whole-server grant, so an older one goes.
-        if stamped and _strip_whole_server_grant(cfg, alias):
+        if stamped and strip_whole_server_grant(cfg, alias):
             changed = True
         if not ungoverned:
             stale = cfg.get("allowedTools")
@@ -595,6 +576,7 @@ def _sync_mcp_to_agent_batch_unlocked(names: list[str], enabled: bool) -> None:
         _installed_agent_config,
     )
     from kiro_crew.mcp_cleanup import mcp_entry_installs_server
+    from kiro_crew.mcp_page_grant import strip_whole_server_grant
 
     path = _installed_agent_config()
     try:
@@ -617,10 +599,7 @@ def _sync_mcp_to_agent_batch_unlocked(names: list[str], enabled: bool) -> None:
         for name in names:
             alias = mcp_server_alias(name)
             spec: Any = _config_entry_for(gdata.get("mcpServers", {}), name)
-            stamped = _mount_only_stamped(name, spec, mounted=mcp_servers.get(alias))
-            placeholder = stamped or _page_withholds_grant(
-                name, spec, mounted=mcp_servers.get(alias)
-            )
+            placeholder, stamped = _page_withholds_grant(name, spec, mounted=mcp_servers.get(alias))
             if alias not in mcp_servers:
                 if not mcp_entry_installs_server(spec):
                     continue
@@ -663,7 +642,7 @@ def _sync_mcp_to_agent_batch_unlocked(names: list[str], enabled: bool) -> None:
                 if tool_ref not in lst:
                     lst.append(tool_ref)
                     changed = True
-            if stamped and _strip_whole_server_grant(cfg, alias):  # see the single path
+            if stamped and strip_whole_server_grant(cfg, alias):  # see the single path
                 changed = True
             if not ungoverned:
                 stale = cfg.get("allowedTools")
