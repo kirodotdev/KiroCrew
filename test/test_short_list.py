@@ -21,7 +21,7 @@ from kiro_crew.testing.synthetic_credentials import github_classic
 
 RULES = "rules-in-force"
 NAMES = ["chat-1-a", "chat-2-b", "chat-3-c"]
-# A second more than the wait. A forced save sleeps on the clock, so its reading is no longer
+# A second more than the wait. A forced save sleeps on the clock, so its reading is not
 # exact as a float, and the wait itself can come out one rounding step short.
 DUE_S = short_list.SAVE_EVERY_S + 1
 
