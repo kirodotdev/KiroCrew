@@ -1370,6 +1370,17 @@ channel-first ladder above and keep Slack as the fallback:
   `test_a_pause_from_another_writer_outlives_the_stop_cut_of_a_kept_one_shot`.
   A record that already says disabled, from a run that started on a disabled
   job or that the running service paused, still lands the park.
+  A `delete_after_run` job the stop cut before `_execute` (in its in-flight marker
+  write) ran nothing: `close_run` marks the run's own record `run_never_started`, the
+  shared job's flag untouched, so `one_shot_consume_owed` keeps the job with its stored
+  schedule and pause state as they were, and it runs when the gateway is back only if
+  it is enabled and due (a manual run of a one-shot whose time has not come waits for
+  that time). When the process ends after the running marker reached disk and before
+  that cut run is filed, the next start finds the marker and pauses the one-shot instead
+  (`_file_cut_run`), as it does for any `delete_after_run` one-shot left with a running
+  marker; a hard exit before the marker was published leaves nothing to file, and the
+  job stays as stored. The same mark keeps an `every` or cron job the service API gave
+  `delete_after_run`. Pinned by `test/test_cron_stop_cut_undispatched_one_shot.py`.
   Both callers bound `stop()` (the gateway's `GRACEFUL_SHUTDOWN_SECS` around
   `_shutdown`, `_RESTART_STOP_SECS`), so `stop()` waits for the runs it cancelled
   under `asyncio.shield`: a cut of `stop()` must not cancel a run again inside the
