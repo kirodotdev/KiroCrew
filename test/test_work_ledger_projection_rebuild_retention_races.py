@@ -551,6 +551,45 @@ async def test_a_unit_folder_that_will_not_stat_is_not_reported_as_changing(monk
     assert "unreadable header" in str(raised.value)
 
 
+@pytest.mark.asyncio
+async def test_a_kept_segment_that_will_not_stat_at_the_last_check_is_not_passed_as_unchanged(
+    monkeypatch,
+):
+    """The check after the fold is the last word on a kept unit. A recorded segment that
+    will not stat then cannot be shown unchanged, so the rebuild stops as unable to read
+    the crew log and writes nothing, instead of acting on what it folded."""
+    import os
+
+    from kiro_crew import crew_log as lg
+    from kiro_crew.crew_log import CrewLogError, store
+
+    _real_units(monkeypatch)
+    item_id = await _board()
+    segment = lg.crew_log_dir(lg.KIND_SESSION, "u-worker") / "log.jsonl"
+    real_lstat, real_refuse = os.lstat, store.refuse_lost_listed_units
+
+    def denied_lstat(path, *args, **kwargs):
+        if str(path) == str(segment):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_lstat(path, *args, **kwargs)
+
+    def refuse_with_the_segment_denied():
+        monkeypatch.setattr(os, "lstat", denied_lstat)
+        try:
+            real_refuse()
+        finally:
+            monkeypatch.setattr(os, "lstat", real_lstat)
+
+    monkeypatch.setattr(store, "refuse_lost_listed_units", refuse_with_the_segment_denied)
+    wl.item_path(CONDUCTOR, item_id).unlink()
+
+    with eager.paused(), pytest.raises(CrewLogError) as raised:
+        wl.rebuild_from_projection(CONDUCTOR)
+
+    assert "could not read the crew log" in str(raised.value), raised.value
+    assert not wl.item_path(CONDUCTOR, item_id).exists()
+
+
 def test_a_unit_folder_that_will_not_read_is_not_a_loss(monkeypatch):
     """A permission or I/O fault on a recorded unit's folder stays the same on the next
     rebuild, so it is not read as the unit leaving; the read reports it itself."""
@@ -692,37 +731,16 @@ async def test_a_unit_removed_as_the_listing_refuses_it_asks_for_a_rebuild(monke
     _refused_as_changing(raised)
 
 
-#: The held listing's retention bookkeeping: what a folder read made under one of these
-#: is the rebuild checking for a loss, not the fold reading the unit.
-# Folder listings main makes per kept unit while the rebuild holds the board's locks: the
-# fold's own discovery, succession and replay reads. The retention check must not add to them.
-MAIN_HELD_FOLDER_READS_PER_UNIT = 10
-
-
-@pytest.mark.asyncio
-async def test_a_rebuild_lists_no_kept_unit_folder_more_often_than_main_under_the_locks(
-    monkeypatch,
-):
-    """The rebuild's retention check is asked at the open, the walk and once more after the
-    fold, for every unit the folded slots kept. Only the first ask lists the unit's folder;
-    the later ones stat what it recorded, so the folder listings made while the listing is
-    held stay at or below what main makes for the fold alone."""
+def _rebuild_counting_folder_listings(monkeypatch, item_id: str, units) -> tuple[dict, dict]:
+    """Rebuild the conductor's board and count, per unit in *units*, the listings of that
+    unit's folder made while the rebuild holds its listing (and so the board's locks)."""
     import os
     from contextlib import contextmanager
 
     from kiro_crew import crew_log as lg
-    from kiro_crew.crew_log import CrewLog, store
+    from kiro_crew.crew_log import store
 
-    _real_units(monkeypatch)
-    item_id = await _board()
-    for index in range(4):
-        handle = CrewLog.create(
-            lg.KIND_SESSION, f"u-kept-{index}", owner="raymond", agent="kirocrew", slot=WORKER
-        )
-        del handle
-    kept = store.session_units_for_slot(WORKER)
-    assert len(kept) == 5
-    folders = {str(lg.crew_log_dir(lg.KIND_SESSION, unit)): unit for unit in kept}
+    folders = {str(lg.crew_log_dir(lg.KIND_SESSION, unit)): unit for unit in units}
     reads: dict[str, int] = {}
     holding = []
     real_scandir, real_listdir, real_held = os.scandir, os.listdir, store.held_listing
@@ -742,21 +760,164 @@ async def test_a_rebuild_lists_no_kept_unit_folder_more_often_than_main_under_th
 
     @contextmanager
     def counted_listing(*args, **kwargs):
-        with real_held(*args, **kwargs) as listing:
-            holding.append(True)
-            try:
+        holding.append(True)
+        try:
+            with real_held(*args, **kwargs) as listing:
                 yield listing
-            finally:
-                holding.clear()
+        finally:
+            holding.clear()
 
     monkeypatch.setattr(store, "held_listing", counted_listing)
     monkeypatch.setattr(os, "scandir", counting_scandir)
     monkeypatch.setattr(os, "listdir", counting_listdir)
     wl.item_path(CONDUCTOR, item_id).unlink()
-
     with eager.paused():
         counts = wl.rebuild_from_projection(CONDUCTOR)
+    return counts, reads
+
+
+@pytest.mark.asyncio
+async def test_a_rebuild_lists_each_kept_unit_folder_once_under_the_locks(monkeypatch):
+    """The rebuild records every unit the folded slots kept with one read of its folder.
+    The retention checks stat what that read recorded, and the fold's discovery, opens,
+    walks, header and opening reads take the unit's segments from it, so each kept unit's
+    folder is listed once while the board's locks are held, however many units are kept."""
+    from kiro_crew import crew_log as lg
+    from kiro_crew.crew_log import CrewLog, store
+
+    _real_units(monkeypatch)
+    item_id = await _board()
+    for index in range(4):
+        handle = CrewLog.create(
+            lg.KIND_SESSION, f"u-kept-{index}", owner="raymond", agent="kirocrew", slot=WORKER
+        )
+        del handle
+    kept = (*store.session_units_for_slot(CONDUCTOR), *store.session_units_for_slot(WORKER))
+    assert len(kept) == 6
+
+    counts, reads = _rebuild_counting_folder_listings(monkeypatch, item_id, kept)
 
     assert counts["items"] == 1, counts
-    assert set(reads) == set(kept), reads
-    assert max(reads.values()) <= MAIN_HELD_FOLDER_READS_PER_UNIT, reads
+    assert reads == {unit: 1 for unit in kept}, reads
+
+
+@pytest.mark.asyncio
+async def test_a_rebuild_of_a_board_no_worker_reports_to_lists_its_own_units_once(monkeypatch):
+    """A board no worker slot reports to is folded from its own units alone (the warm
+    fold, which checks each unit's log identity and savepoint). Those checks take the
+    unit's segments from the record too, so its folders are listed once under the locks."""
+    from kiro_crew.crew_log import store
+
+    _real_units(monkeypatch)
+    status, body = await _record(CONDUCTOR, {"action": "goal", "goal": "ship it", "round": 1})
+    assert status == 200, body
+    status, body = await _record(
+        CONDUCTOR, {"action": "create", "title": "item one", "acceptance": ACCEPTANCE}
+    )
+    assert status == 200, body
+    own = store.session_units_for_slot(CONDUCTOR)
+
+    counts, reads = _rebuild_counting_folder_listings(monkeypatch, body["item"]["item_id"], own)
+
+    assert counts["items"] == 1, counts
+    assert reads == {unit: 1 for unit in own}, reads
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == "win32", reason="a symlink needs a privilege on Windows")
+async def test_a_kept_unit_whose_segment_is_a_link_is_folded_not_retried(monkeypatch, tmp_path):
+    """The retention check compares each recorded segment as it was listed, a link as the
+    link, so a segment that is a link to its file reads as unchanged and the rebuild folds
+    the unit instead of asking for a rebuild every time."""
+    import os
+
+    from kiro_crew import crew_log as lg
+    from kiro_crew.atomic_write import replace_with_retry
+
+    _real_units(monkeypatch)
+    item_id = await _board()
+    segment = lg.crew_log_dir(lg.KIND_SESSION, "u-worker") / "log.jsonl"
+    target = tmp_path / "log.jsonl"
+    replace_with_retry(segment, target)
+    os.symlink(target, segment)
+    wl.item_path(CONDUCTOR, item_id).unlink()
+
+    with eager.paused():
+        try:
+            counts = wl.rebuild_from_projection(CONDUCTOR)
+        except wl.WorkLedgerError as exc:
+            pytest.fail(f"the rebuild refused a unit whose segment is a link: {exc}")
+
+    assert counts["items"] == 1, counts
+
+
+@pytest.mark.asyncio
+async def test_savepoints_a_rebuild_writes_part_way_through_its_fold_list_no_unit_again(
+    monkeypatch,
+):
+    """A cold fold writes a savepoint every few entries, and each write first checks that
+    its unit still has a segment. That check takes the segments from the record, so the
+    savepoints a long fold writes under the locks list no unit folder again."""
+    from kiro_crew.crew_log import projection_slot_memo, store
+
+    _real_units(monkeypatch)
+    status, body = await _record(CONDUCTOR, {"action": "goal", "goal": "ship it", "round": 1})
+    assert status == 200, body
+    status, body = await _record(
+        CONDUCTOR, {"action": "create", "title": "item one", "acceptance": ACCEPTANCE}
+    )
+    assert status == 200, body
+    own = store.session_units_for_slot(CONDUCTOR)
+    monkeypatch.setattr(projection_slot_memo, "SAVE_DURING_FOLD_ENTRIES", 1)
+    saves = []
+    real_save = projection_slot_memo._save_during_fold
+
+    def counting_save_during_fold(*args, **kwargs):
+        save = real_save(*args, **kwargs)
+
+        def counted(*inner, **inner_kwargs):
+            saves.append(inner[0])
+            return save(*inner, **inner_kwargs)
+
+        return counted
+
+    monkeypatch.setattr(projection_slot_memo, "_save_during_fold", counting_save_during_fold)
+
+    counts, reads = _rebuild_counting_folder_listings(monkeypatch, body["item"]["item_id"], own)
+
+    assert counts["items"] == 1, counts
+    assert saves, "the rebuild's fold wrote no savepoint part way through"
+    assert reads == {unit: 1 for unit in own}, reads
+
+
+def test_a_mark_read_from_the_record_is_not_cached_against_a_segment_rolled_since(monkeypatch):
+    """Under a held listing a recorded unit's mark is read from the segments the record
+    holds, and a segment rolled after the record is not among them. The live folder's
+    stamps do not describe that mark, so it is not cached, and no stale mark outlives the
+    listing to stand for the unit in later warm reads."""
+    from collections import OrderedDict
+    from typing import NamedTuple
+
+    from kiro_crew import crew_log as lg
+    from kiro_crew.crew_log import CrewLog
+    from kiro_crew.crew_log import projection_unit_mark_cache as unit_marks
+    from kiro_crew.crew_log import store
+
+    class Mark(NamedTuple):
+        origin: str
+        mtime_ns: int
+
+    _real_units(monkeypatch)
+    CrewLog.create(lg.KIND_SESSION, "u-marked", owner="raymond", agent="kirocrew", slot=WORKER)
+    _turn(projection.open_session_log("u-marked"), 1)
+    monkeypatch.setattr(unit_marks, "_mark_cache", OrderedDict())
+    monkeypatch.setattr(unit_marks, "_MARK_RACY_NS", 0)
+    snapshot = Mark("origin", 1)
+
+    with store.held_listing(record_units=(WORKER,)):
+        assert store.recorded_segment_paths(lg.KIND_SESSION, "u-marked") is not None
+        (lg.crew_log_dir(lg.KIND_SESSION, "u-marked") / "log.2.jsonl").write_bytes(b"")
+        mark = unit_marks._read_and_cache_mark("home", "u-marked", lambda unit: snapshot)
+
+    assert mark == snapshot
+    assert unit_marks._held_mark("home", "u-marked") is None

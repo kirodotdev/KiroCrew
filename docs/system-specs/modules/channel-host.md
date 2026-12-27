@@ -765,10 +765,20 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   other without end, the gateway (`deliver` in `channel_host/boot.py`) counts, per
   bot and thread, the turns in a row started by bots whose id the list does not
   name; the top level of a conversation counts as one thread. At
-  `slack.trusted_bot_turn_limit` (5 by default, the built-in Slack's own loop
+  `slack.trusted_bot_turn_limit` (200 by default, the built-in Slack's own loop
   guard) the next such post is taken off the queue and starts no turn, until a
-  person's plain message there starts the count again (a reaction or a button
-  press does not). The count is kept in memory, a
+  person's message is delivered there (a reaction or a button press does not
+  reset the count). The first post dropped since the count last started again
+  tells people, once (`tell_bot_turn_limit`): a dashboard notification
+  (`bot_turn_limit_paused`) names the Bot, and on Slack the receiving bot posts one
+  line where the count is kept, the thread or the conversation's top level,
+  through its own `reply_in_thread` or `send_message` (`ChannelHost.bot_call`, the
+  bot's own action key, so the server's posting and conversation checks judge it).
+  Both notices ask a person to mention the bot where the count is kept, so
+  a mentions-only app receives the message. For a top-level pause this means
+  posting a new channel message rather than replying in a thread. A failed Slack
+  line is retried on the next drop without repeating the dashboard notification.
+  After a successful line, drops stay silent until counted turns resume. The count is kept in memory, a
   held message is counted only once its turn starts, and a bot listed by id is
   not counted, nor is an event that does not say who posted it (another chat
   app's server that marks no bot). A bot's live message, listed by id or heard through `"*"` in a
@@ -1003,7 +1013,22 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   message from another workspace (or one the server proved none for), and every
   sender while the built-in Slack is not connected or is being validated again. So
   does a proven sender the record does not name, and one whose look-up fails. The
-  role is words for the model: it changes no grant, mark or approval. Then it calls `session_deliver.deliver` with the `peer` origin to start a new turn
+  role is words for the model: it changes no grant, mark or approval. A person's
+  own post the host proved (`proven_listed`, `sender_is_bot` `false`) on a Slack
+  entry, from anyone but the owner, also stamps its row (`deliver.sender_meta`,
+  through `deliver_to_session`'s `row_meta`, on the started row or the queue
+  entry): the sender line (`sender_label.SENDER_META_KEY`) and `slack_sender` with
+  the proven workspace and the entry's `owner_id` (`sender_label.channel_server_meta`).
+  The turn then carries the built-in Slack's `[CURRENT USER]` line, rule sentence
+  and `[SLACK SENDER]` block (`sender_label.turn_sender` with the row's
+  `channel_server_door`; see `slack-gateway.md`, "Sender role line"). It reads the
+  people record only when that workspace passes `sender_label.record_workspace`
+  at the turn, the same check `role_and_name` makes, so a retry or a queued row
+  read after the built-in Slack went away reads none. A guest's block lists the
+  lines the owner saved for them; a sender the record does not name is a guest
+  with no lines. Two queued posts whose stamps differ never share a turn. The
+  owner's post, a bot's or app's post, a reaction, a button press, an unproven
+  message and another chat app's entry are not stamped and read as before. Then it calls `session_deliver.deliver` with the `peer` origin to start a new turn
   when the session is idle, and saves the slot (`flush_slot_now`) before it
   reports the message taken. `flush_slot_now` returns True only when the window
   is on disk; a save that raised, was refused, or was put off (a guarded save in
@@ -1346,10 +1371,29 @@ or another program's file, is refused untouched.
 ## Schedules a chat sets for itself (`channel_servers.wakes`)
 
 A chat's agent schedules a wake-up of its own chat: at the time, its text comes back in
-that chat as a background turn, with everything the chat knows. Off by default: with
-`channel_servers.wakes` empty the gateway imports nothing of it and the tools are not
-listed. Else it names one inbox store, `{path, account}` or `{url, token}` as an inbox entry
-does, and takes effect after a restart. Design: issue #59689; this part is #59751. Adapted
+that chat as a background turn, with everything the chat knows. On for every user (an LTS build aside): with
+`channel_servers.wakes` empty the inbox is one local file,
+`<data home>/channel-host/schedule-wakes.db` (account `crew`,
+`scheduling/default_store.py`), and nothing of it starts until a schedule exists. The file
+and the store are made at the first `schedule`; a later start finds them and starts the
+engine. Until then `list` returns nothing and `cancel` finds nothing. A set
+`channel_servers.wakes` names a remote or other inbox store instead, `{path, account}` or
+`{url, token}` as an inbox entry does, and takes effect after a restart; that one starts at
+boot; a value that is not an object, `null` too, is kept as written and refused by name (`entry_error`, one log line at the start),
+never replaced by the local file. Whether the chat inbox starts, and with which entry, is
+one answer (`scheduling/default_store.inbox`), asked by the gateway's start, both Event
+service sinks (`events_inbox`), the tool listing and, through what the start made, the
+schedule route; none of them reads the setting itself. `KIROCREW_SCHEDULES=0` (or `false`,
+`no`, `off`) stops it for every entry: the tools are not listed and nothing starts, resource
+wakes take the direct path, and an MCP event call answers that MCP event subscriptions are
+off. A gateway started with `--no-crons` holds back only the local default (the tools answer
+that schedules are off); an entry the setting names starts as before. The Event service
+sinks send through the inbox only for an entry the setting names; with the setting empty
+resource wakes go straight into the chat and MCP event subscriptions stay off. An LTS build
+has no schedules at all (`entry_error`). A home that cannot be written, or a full disk, leaves the gateway up: the
+first `schedule` makes the chat's inbox before it starts the engine, so it answers that
+nothing was set, logs one line and starts no reader. A first `schedule` during the
+gateway's exit stops what it started and sets nothing. Design: issue #59689; this part is #59751. Adapted
 from the draft #59436 (`wake_me`), whose conversation, rights, reader and closed-chat rules
 it keeps; the time lives in cron instead of the inbox store.
 
@@ -1379,6 +1423,25 @@ it keeps; the time lives in cron instead of the inbox store.
   reader still looks, as the store may have taken it. A schedule runs on its minute
   (`strict_schedule`, no jitter), and its inbox is made before it is confirmed, so a full or
   unreachable store refuses it at once.
+- **Remote turns.** A remote credential's turn cannot call `schedule`, as it cannot call
+  `cron_add`: both leave work behind (`remote_turn.LEAVES_WORK`); `list` and `cancel` start
+  nothing.
+- **Governance.** The `capabilities.cron` gate `cron_add` runs
+  (`mcp_cron._vet_cron_capability_governance`) judges each schedule for the session the chat's
+  turns run on (`chat_wakes.session_key_of`: the open tab's `effective_session_key`, so a
+  tab born in a Slack thread is judged as `slack:<ts>`; with no open tab, the channel session
+  its transcript is, by the session map or by the link the transcript keeps
+  (`own_linked_session_key`, read under both names a Slack thread is saved as, from the
+  transcript this conversation began), else `dashboard:<tab>`; while a transcript cannot be
+  read, a fire waits as one that did not start, and `schedule` sets nothing): a policy or a profile of that surface that turns
+  cron off refuses `schedule` before anything is made. A permit is audited as well, as
+  `governance_decision` `allowed`. Each fire runs it again, with the gate a cron
+  job's fire runs (`vet_job_at_fire_time`, keyed `cron:<job>`). A refused fire sends nothing
+  and is a fire-time denial (`fire_time_denied`), as for a cron job
+  (`chat_wakes.governance_refusal`): a repeating schedule is kept and its next fire under a
+  looser policy goes through; a one-shot is parked, stays in `list` and fires no more, so the
+  chat cancels it and sets it again. An event a fire sent before the policy changed still
+  comes once.
 - **Once.** The event id is `sch_<job>_<occurrence>`: the one-shot's time or the cron
   minute. Its body is a pure function of that occurrence, so a send
   again after a crash is the same delivery (a `conflict` is logged and taken as stored). The

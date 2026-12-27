@@ -1433,6 +1433,11 @@ one (`test/test_mcp_probe_stale_error.py`).
   is gated on `needs_auth`, so looking it up on an `error` row would run a stat —
   and let `grant_observed` write a critical SEL event — for an observation nothing
   reads.
+- A remote server that refuses the connection reads "Nothing answers at
+  `<host:port>`. Check the address and that the server is running, then test again.",
+  not the HTTP library's own text. So does a name with several addresses that failed in
+  different ways when one of them refused, such as `localhost` in a container without
+  IPv6. Any other failed connection keeps the library's text.
 - A probed stdio child that ignores a closed stdin costs
   `_PROBE_TEARDOWN_WAIT_SECS` twice (graceful wait, then again after SIGKILL)
   before the process-group reap, which is why that budget is a named constant
@@ -4757,7 +4762,7 @@ answers `tools/list` from):
   a stop keeps what is still queued owed. A holder pause posts its one notice also
   for a URI with no row
 - **MCP events through the Event service** (`rfc-mcp-events` phases 1 to 3, stdio
-  servers the gateway fronts, poll delivery): `list(kind=sources)` pages through the
+  servers the gateway fronts, poll or push delivery): `list(kind=sources)` pages through the
   session's servers that offer events (50 servers, 50 names each, `after` to page;
   with `server`, `after` goes on from that server's `events_next`; each call reads
   `events/list` from its start, up to the 32 pages a lookup by name reads, and past
@@ -4818,8 +4823,28 @@ answers `tools/list` from):
   server asked and not answered is `unreachable`, one not asked waits for the next page. The `events` directory is HIDDEN in every
   sandbox mode (security.md). One holder per server, so a broken server marks only its own rows
   (`retrying`, `gone`, `denied`). Listed while `mcp_gateway.event_subscriptions.enabled`
-  is on and `channel_servers.wakes` names a store. Not yet: remote servers,
-  `events/stream`, Bot rows from `auto_event_subscriptions`, and the per-subscription
+  is on and `channel_servers.wakes` names a store. An event type whose `delivery`
+  names `push` is read by `events/stream` on the holder's one connection, one stream
+  per row side by side (`mcp_gateway/event_stream.py`; frames and the cursor rule are
+  `channel_host/stream_frames.py`, shared with the channel host): each event is stored
+  alone (one send, one wake) before its cursor is used, a heartbeat's or `active`'s
+  cursor only while nothing before it was refused; an event goes through the same
+  one-transaction take into the row's outbox as a polled page, and only once that
+  outbox owes nothing (`wait_room`, woken by the row's sender) and the policy, read
+  and recorded for that event, says yes (`may_stream`; a stream's policy reads are
+  never cached). While a wake is owed the stream stays open with its queue, and a store
+  fault is retried in place with the event held; with no event the policy is asked at
+  least every 300 s, one deadline across every wait (a no ends the stream). A stream
+  with no cursor starts from now, so every open after the subscription's first stores
+  the gap with its first `active` frame, in the same take, before any event; a failed
+  write closes it and it opens again with backoff. `terminated` ends the row with its
+  notice, three silent heartbeats or the stream's end open a new one from the stored
+  cursor, and a row's queue holds at most 64 frames (past it the stream ends and the
+  next opens from the stored cursor). The gateway daemon routes `notifications/events/*`
+  frames by `subscriptionId` to the stream's own caller and treats the request as a
+  stream, as `subscriptions/listen` (`_STREAM_METHODS`). A webhook-only type is refused
+  `unsupported_delivery`. Not yet: remote servers,
+  Bot rows from `auto_event_subscriptions`, and the per-subscription
   approval card (RFC §4.1)
 - **AWS access:** `aws_access` (optional `profile`, a profile name the owner gave,
   the default setup when left out; optional `task`, one line the person reads.
@@ -6996,6 +7021,19 @@ the agent's spec mounts on `toolSearch.neverDefer` for a spec that grants
 | `kirocrew-conductor`, `kirocrew-ledger-conductor`, `kirocrew-team-lead` | the thirteen above and `work_brief` | 9,150 |
 | a custom agent (`CUSTOM_AGENT_JOB_TOOLS`) | `spawn_run`, `spawn_sub_agents`, `spawn_status`, `mcp_server_wait` | 3,050 (`CUSTOM_AGENT_JOB_TOOL_BUDGET`) |
 
+A desktop agent chat (Ask Kiro Crew) keeps `DESKTOP_CHAT_TOOLS` loaded beside its agent's
+row: the eleven `computer_*` tools and the five session and drawing tools only that chat is
+given, of those its spec mounts (`desktop_chat_tool_ids`, budget 4,900). The handshake adds
+them for a process whose founding session is such a chat
+(`identity.is_desktop_chat_key`), with and without the loader in the spec. Nearly every
+request there starts with `computer_get_state`: in 114 recorded requests the load in
+front of it cost 1.35 s (median). On KAS the chat founds and joins no shared chat process
+(`desktop_agent_chat`, `chat_sharing_ineligible_reason`), so no other chat's list changes.
+Its own sub-agents and workflow steps on that process take the list too. The five are never
+given to them (`desktop_agent_sessions.with_desktop_tools`), so one that mounts
+`kirocrew-computer` carries the eleven, 3,137 schema tokens a request, against a process and
+a start of its own. A loaded tool gives no right: every call is judged by its caller as before.
+
 A row reaches the engine through the `initialize` request of the process the agent's
 chat starts, so a session on a process another agent founded runs on that founder's
 `neverDefer`. Two cases do. A sub-agent on another agent shares its parent's process by
@@ -7126,8 +7164,9 @@ The rules the table is held to (`test/test_job_tools.py`):
   table from becoming "defer nothing".
 - **The set is fixed per agent**, never per session, so the tool definitions an
   agent's requests open with are the same in every session of it and the cached
-  prefix stays valid. The exception is a sub-agent, whose start leaves out two of
-  them (above).
+  prefix stays valid. The exceptions are a sub-agent, whose start leaves out two of
+  them, and a desktop agent chat, whose own longer list is the same in every such chat
+  (above).
 - **An agent with no row is untouched**, except a custom agent Crew added its own
   servers to, which takes the custom-agent row above: an app's agent, a crew
   member's template and a shipped agent with no row put on the wire what they did
@@ -8699,7 +8738,8 @@ one, and so does every server other than `kirocrew-core`. A forwarded
 (`_PendingRequest.cancelled`). The backend answers a cancelled call with no
 response, so the entry ages forever: the hard ceiling skips it, while the
 two-condition rule still counts it, so a backend whose pings have also stopped
-is recycled as on main. An open `subscriptions/listen` is skipped by the ceilings
+is recycled as on main. An open `subscriptions/listen` or SEP-3415 `events/stream`
+(`_STREAM_METHODS`) is skipped by the ceilings
 the same way: a client of the 2026-07-28 protocol keeps that one request open for its
 whole session, so its age says nothing about stuck work, while the two-condition
 rule still counts it. Notification attribution and the last-stub recycle

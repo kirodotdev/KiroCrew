@@ -1346,8 +1346,6 @@ __all__ = [
     "CU_CLASS_TEXT_ENTRY",
     "CU_CLASS_CONTROL",
     "computer_use_action_classes",
-    "computer_use_action_from_title",
-    "is_computer_use_title",
     "register_scope",
     "register_matcher",
     "mcp_title_to_ref",
@@ -1636,7 +1634,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.platform.governance_parts.tool_calls import (  # noqa: F401
         _CU_ACTION_CLASSES,
         _CU_ACTION_TOOL_PREFIX,
-        _CU_TITLE_PREFIX,
         _CU_UNKNOWN_ACTION_CLASSES,
         _GUEST_UNVERIFIABLE_ITEM,
         _KIND_EDIT,
@@ -1664,7 +1661,5 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         classify_tool_args,
         classify_tool_title,
         computer_use_action_classes,
-        computer_use_action_from_title,
-        is_computer_use_title,
         mcp_title_to_ref,
     )

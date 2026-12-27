@@ -20,14 +20,14 @@ import type { IslandEnding, IslandViewState } from './useIslandView'
 afterEach(cleanup)
 
 const FACES = ['orb', 'pill', 'mark', 'opened', 'card'] as const
-const RUNS = ['none', 'sending', 'sending again', 'running', 'just stepped', 'paused', 'stopping', 'stopping paused', 'done', 'stopped', 'not done'] as const
+const RUNS = ['none', 'sending', 'sending again', 'running', 'paused', 'stopping', 'stopping paused', 'done', 'stopped', 'not done'] as const
 const VOICES = ['off', 'listening', 'reading', 'reading in a session', 'failed'] as const
 const CARDS = ['none', 'approval', 'question', 'permission'] as const
 type Run = (typeof RUNS)[number]
 type Voice = (typeof VOICES)[number]
 interface Cell { face: FaceName; run: Run; voice: Voice; kept: boolean; card: (typeof CARDS)[number]; words: boolean }
 
-const LIVE: ReadonlySet<Run> = new Set(['sending', 'sending again', 'running', 'just stepped', 'paused', 'stopping', 'stopping paused'])
+const LIVE: ReadonlySet<Run> = new Set(['sending', 'sending again', 'running', 'paused', 'stopping', 'stopping paused'])
 const ENDED: ReadonlySet<Run> = new Set(['done', 'stopped', 'not done'])
 const mic = (c: Cell) => c.voice === 'listening' || c.voice === 'reading in a session'
 const reading = (c: Cell) => c.voice === 'reading' || c.voice === 'reading in a session'
@@ -59,14 +59,10 @@ const name = (c: Cell) => [c.face, c.run, c.voice, c.kept && 'kept', c.card !== 
 const stateOf = (c: Cell): FaceState => ({
   face: c.face,
   live: LIVE.has(c.run),
-  running: c.run === 'running' || c.run === 'just stepped' || c.run === 'stopping',
+  running: c.run === 'running' || c.run === 'stopping',
   paused: c.run === 'paused' || c.run === 'stopping paused',
   stopping: c.run === 'stopping' || c.run === 'stopping paused',
   sending: c.run === 'sending' || c.run === 'sending again',
-  // `useIslandView` gives no caption for a step of the run before.
-  caption: c.run === 'just stepped',
-  revealed: false,
-  still: false,
   over: ENDED.has(c.run),
   notDone: c.run === 'not done',
   sendsHeard: false,
@@ -114,7 +110,7 @@ describe('faceRuling: the button that hides the panel, face by face', () => {
 
 describe('faceRuling: every cell of the table', () => {
   it('covers every face, run, voice, card and kept words', () => {
-    expect(TABLE).toHaveLength(981)
+    expect(TABLE).toHaveLength(897)
     for (const [key, all] of [['face', FACES], ['run', RUNS], ['voice', VOICES], ['card', CARDS]] as const) {
       expect(new Set(TABLE.map(c => c[key]))).toEqual(new Set(all))
     }
@@ -148,7 +144,7 @@ describe('faceRuling: every cell of the table', () => {
     }
     // One order for the words of a run's row, on every face that has one.
     if (c.face === 'mark') {
-      const line = s.stopping ? 'stopping' : s.paused ? 'paused' : s.sending ? 'sending' : s.caption ? 'caption' : s.live ? 'none' : 'ending'
+      const line = s.stopping ? 'stopping' : s.paused ? 'paused' : s.sending ? 'sending' : s.live ? 'step' : 'ending'
       expect(run?.line).toBe(line)
     }
   })
@@ -177,7 +173,7 @@ describe('faceRuling: the faces draw what it names', () => {
     } as unknown as DesktopAgentPanel
   }
   const ENDING: Partial<Record<Run, IslandEnding>> = { done: 'done', stopped: 'stopped', 'not done': 'not-done' }
-  const viewOf = (c: Cell) => ({ caption: stateOf(c).caption ? 'Click in Notes' : '', ending: ENDING[c.run] ?? null, fading: false, inView: true, see: nothing, hold: nothing, expand: nothing, collapse: nothing }) as unknown as IslandViewState
+  const viewOf = (c: Cell) => ({ caption: '', ending: ENDING[c.run] ?? null, inView: true, expand: nothing, collapse: nothing }) as unknown as IslandViewState
 
   function draw(c: Cell) {
     const s = stateOf(c)
@@ -185,9 +181,9 @@ describe('faceRuling: the faces draw what it names', () => {
     const { run, voice, kept } = faceRuling(s)
     switch (c.face) {
       case 'mark':
-        return <Mark panel={panel} view={viewOf(c)} slot="none" status="Working" step="" stopping={s.stopping} still={false} press={{ onPointerDown: nothing }} />
+        return <Mark panel={panel} view={viewOf(c)} onOpen={nothing} slot="none" status="Working" step="" stopping={s.stopping} press={{ onPointerDown: nothing }} />
       case 'opened':
-        return <><IslandHead panel={panel} view={viewOf(c)} slot="none" status="Working" step="" stopping={s.stopping} control={<PauseControl panel={panel} />} /><FieldRow panel={panel} foot /></>
+        return <><IslandHead panel={panel} view={viewOf(c)} slot="none" status="Working" stopping={s.stopping} control={<PauseControl panel={panel} />} /><FieldRow panel={panel} foot /></>
       case 'card':
         return <>{run?.buttons.includes('stop') && <StopButton panel={panel} />}{voice && <VoiceBar panel={panel} row={voice} />}{kept && <KeptRow panel={panel} />}</>
       default:
@@ -253,9 +249,9 @@ describe('faceRuling: what main\'s panel showed in the same state', () => {
    *  place, Enter sends the words heard, and New is back once listening ends,
    *  with the empty field, or on the opened run. The orb at rest is a press from the field. */
   const LOST: Record<string, number> = {
-    'card: field': 308, 'card: new': 84, 'card: orb': 220, 'card: pause': 84, 'card: resume': 56, 'card: send': 154, 'card: switch': 132,
-    'mark: orb': 72, 'mark: resume': 28,
-    'opened: pause': 28, 'opened: resume': 28, 'opened: switch': 40,
+    'card: field': 280, 'card: new': 84, 'card: orb': 200, 'card: pause': 56, 'card: resume': 56, 'card: send': 140, 'card: switch': 120,
+    'mark: orb': 60, 'mark: resume': 28,
+    'opened: pause': 28, 'opened: resume': 28, 'opened: switch': 36,
     'orb: field': 1, 'orb: switch': 1,
     'pill: new': 72, 'pill: send': 16, 'pill: switch': 24,
   }

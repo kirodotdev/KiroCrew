@@ -336,7 +336,7 @@ async def test_a_turn_refused_for_another_reason_is_judged_by_its_folder_too(
     loop = asyncio.get_running_loop()
     continued = responses._continued
 
-    def _taken_then_full(*args: Any) -> str:
+    def _taken_then_full(*args: Any) -> Any:
         if taken:
             changed = asyncio.run_coroutine_threadsafe(_keep_folders(client, app, [b]), loop)
             assert changed.result(30) == 200

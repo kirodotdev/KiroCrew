@@ -825,6 +825,11 @@ async def _handle_restart(
                 except Exception:
                     logger.debug("Restart refusal notification failed", exc_info=True)
                 return
+        # The exit skips the gateway's _shutdown, which records these: done here, before
+        # the save below, which keeps the notice rows it writes.
+        from kiro_crew.dashboard import interrupted_job_turns
+
+        await interrupted_job_turns.record_stop(orch.dashboard_state, restart=True)
         try:
             if orch.dashboard_state and hasattr(orch.dashboard_state, "push_update_progress"):
                 # circular import: dashboard.chat imports events via orchestrator

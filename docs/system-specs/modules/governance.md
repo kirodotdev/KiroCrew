@@ -5174,8 +5174,8 @@ Two things computer use still shares with this module, neither of them a decisio
   them too so "which verbs synthesize input" has one definition, but it currently has
   no caller in the package: it is retained as the accessor an edition would use
   rather than re-deriving the classes, not as a control on the dispatch path;
-* `CU_MCP_SERVER` / `is_computer_use_title` — the server key and title prefix, used
-  by `classify_tool_title` to route a computer-use title to the ordinary `mcp` pair.
+* `CU_MCP_SERVER`: the server key the read-only auto-approve matches against the
+  call's host-stamped identity.
 
 ## Audit
 

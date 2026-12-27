@@ -30,7 +30,7 @@ from kiro_crew import (
     work_holders,
 )
 from kiro_crew.cron import stop_cron_before_restart
-from kiro_crew.dashboard import kept_wake_marks, restart_resume
+from kiro_crew.dashboard import interrupted_job_turns, kept_wake_marks, restart_resume
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.handlers.updates_check import _do_update_check
 from kiro_crew.dashboard.state import DashboardState
@@ -289,6 +289,10 @@ async def _restart_gateway(
             # Logged as each step starts, so a restart that stalls names its step.
             logger.info("Gateway restart: %s (+%.1fs)", name, loop.time() - started)
 
+        # The exec skips the gateway's _shutdown, which records these: done here, before
+        # the save, which keeps the notice rows it writes.
+        step("recording background jobs")
+        await interrupted_job_turns.record_stop(state, restart=True)
         step("saving chat history")
         try:
             # Offload the synchronous per-slot save (per-session lock + disk I/O)

@@ -3754,7 +3754,7 @@ view: a stage opened for another of its sessions closes the older one.
   milestone; the count at the header's right), and
   **Reports** (with none yet, "No reports yet. Turn on Weekly report or Monthly
   review in Schedules.", **Schedules** a link that switches the card to that
-  tab).
+  tab; while either of those two is on, only "No report yet").
   The **Heartbeat** and the goal **check-ins** are NOT on this tab: they are
   the Schedules tab's Proactive section (see the Schedules tab above, decided
   2026-12-02), because each wakes the Bot on its own, which is what Schedules
@@ -6290,7 +6290,9 @@ things here and leaves every other git step to the worker's prompt
    by hand is deregistered and made again. A name segment the cleaning changed (or
    one over 40 characters) keeps a digest of the whole and is a legal git ref
    component. The prefix is `agent.member_branch_prefix`, `crew/` unless set
-   (`crewmate_worktree.coerce_branch_prefix`, at config load): one trailing
+   (`crewmate_branch.coerce_branch_prefix`, at config load; a small leaf that
+   `crewmate_worktree` re-exports, so config load does not import the worktree
+   module): one trailing
    `/` is optional, and every `/`-separated part must be one the cleaning keeps
    as it is, else the default is used with a warning, so the branch is always a
    legal name and the slug and repository stay its last two parts. It is read

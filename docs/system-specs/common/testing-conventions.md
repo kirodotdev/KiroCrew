@@ -120,7 +120,14 @@ promise-sleep, `waitForTimeout`); a deliberate one says why with
   `started = time.monotonic()`), and a span only a helper returns
   (`elapsed = run_timed()`) goes by its name. A clock alias or import
   (`clock = time`, `from time import monotonic as now`) reaches only its own function
-  and the functions inside it, or the whole file at module level. A loop is `loop`,
+  and the functions inside it, or the whole file at module level. A second pass, which
+  only adds sites, follows a helper the same file defines (`_gate_seconds(cmd) < 2.0`,
+  `_, cost = _thread_cpu(run)`), a list the span is appended to (`elapsed[0] < 5.0`), a
+  list literal or comprehension, `min` / `max` / `sum` / `round` / `sorted` / `median` /
+  `mean` of those, and a span with a constant added. It counts such a span only against a
+  limit that is certainly a fixed amount (a literal, a constant, or a local assigned
+  nothing else), so a limit that may hold a timing reading is left alone. A helper
+  imported from another file is not followed. A loop is `loop`,
   `self._loop`, pytest-asyncio's `event_loop`, a getter's result or a name bound from
   one, not any name ending in `_loop`. It exempts a span off a clock the test drives
   (`clock.monotonic() - t0` where `clock` is a fixture, `vclock.time() - 5`), time
@@ -1162,6 +1169,28 @@ pin it. On macOS shard 2 it failed `assert False is True` at
 which test runs first on a worker changes from run to run, so the cached
 runtime result did too. Main pushes skip the macOS backend shards, so main
 never showed it.
+
+### A real-sandbox control path is one no backend seals
+
+A test that runs a child under the real sandbox needs a control: a write that
+must land, so that "every locked write failed" cannot pass for a child that
+could write nothing. Pick a name under `tmp_path` that no mask or seal list
+names. Check `src/kiro_crew/sandbox_leaves.py` before you use a name under the
+crew home.
+
+The two backends differ for a path that does not exist yet. Seatbelt (macOS)
+denies a sealed leaf by path, so the write fails with `EPERM`. The Linux
+namespace backend binds nothing over an absent name, so the same write lands. A
+sealed control is therefore green on Linux and red on every macOS run.
+
+Pull requests run the macOS shards only when the on-demand gate picks them. Add
+the `ci:macos` label to a pull request that adds or changes a
+`*_real_sandbox.py` test.
+
+MEASURED: #58983 added `test/test_app_tree_seal_real_sandbox.py` with
+`crew / "scratch" / "x"` as its control. Its macOS shards were skipped. After the
+merge, `assert 'EPERM' == 'ok'` was red on macOS shard 13 of unrelated pull
+requests (#60459, fixed in #60495).
 
 ### Transport readiness before event assertions
 

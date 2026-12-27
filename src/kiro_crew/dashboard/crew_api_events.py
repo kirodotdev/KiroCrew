@@ -112,6 +112,7 @@ from kiro_crew.dashboard.crew_api_scopes import (
     LAST_CHECK_KEY,
     Refusal,
 )
+from kiro_crew.dashboard.crew_api_stream_pool import stream_ask, stream_write
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -425,11 +426,11 @@ async def chat_stream(request: web.Request, chat: str) -> _Stream | None:
     key, is_owner, shared = await asyncio.to_thread(facts)
     if not _lists(state, chat, key, is_owner, shared):
         return None
-    await asyncio.to_thread(start)
+    await stream_ask(request, start)
     if not _lists(state, chat, key, is_owner, shared):
         # A close took the chat out while its stream started: the list compare may
         # have removed the stream before this start wrote it again.
-        await asyncio.to_thread(crew_api_chat_events.closed, chat, state)
+        await stream_write(crew_api_chat_events.closed, chat, state)
         return None
     log = gateway_chat_log()
     # Served to the machine owner alone (:func:`_chat_refusal`), who holds no scopes.
@@ -482,7 +483,7 @@ async def _page(
     # Listening before the read: an event written between the two ends the wait.
     heard = log.listen(key)
     try:
-        page = await asyncio.to_thread(stream.read, key, since, limit)
+        page = await stream_ask(request, stream.read, key, since, limit)
         found = page is not None
         if page is None:
             return missing(request), found
@@ -499,7 +500,7 @@ async def _page(
                 pass
             finally:
                 _release(counter, who)
-            page = await asyncio.to_thread(stream.read, key, cursor, limit)
+            page = await stream_ask(None, stream.read, key, cursor, limit)
             if page is None:
                 return missing(request), False
     except Resync as resync:
@@ -525,7 +526,7 @@ async def _sse(
     heard = log.listen(key)
     counted = False
     try:
-        page = await asyncio.to_thread(stream.read, key, since, LIMIT_MAX)
+        page = await stream_ask(request, stream.read, key, since, LIMIT_MAX)
         if page is None:
             return await _judged(request, stream, missing(request), False)
         if _full(counter, who):
@@ -651,7 +652,7 @@ async def close_event_waits(app: web.Application) -> None:
         logger.warning("Crew API instance stream markers kept: a chat turn line is unwritten")
         return
     # A grant still owed a resync keeps its marker, so the next gateway tells it.
-    settled = await asyncio.to_thread(lose_missed_grant_lines)
+    settled = await stream_write(lose_missed_grant_lines)
     instance.close()
     if not settled:
         logger.warning("Crew API instance stream markers kept: a grant is owed a resync")
@@ -663,13 +664,13 @@ async def close_event_waits(app: web.Application) -> None:
     # A question still waiting, or one whose end the stop dropped, keeps the marker when
     # a reader may know it.
     if crew_api_question_index.unfinished(app.get("state")):
-        await asyncio.to_thread(instance.closed_cleanly, frozenset({OWNER_STREAM}))
+        await stream_write(instance.closed_cleanly, frozenset({OWNER_STREAM}))
     else:
-        await asyncio.to_thread(instance.closed_cleanly)
+        await stream_write(instance.closed_cleanly)
     if chat_records._gateway is not None:
         # A turn still running, or one whose end the stop dropped, keeps its marker.
         keep = unfinished_chats(app.get("state"))
-        await asyncio.to_thread(chat_records._gateway.closed_cleanly, keep)
+        await stream_write(chat_records._gateway.closed_cleanly, keep)
 
 
 #: GET /v1/crew/events. An app credential is judged by the route's row; every other

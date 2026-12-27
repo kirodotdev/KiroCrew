@@ -3976,6 +3976,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "description": "Heartbeat task results"
   },
   {
+    "id": "notifications.include-remote-crews",
+    "label": "Include remote crews",
+    "labelKey": "pages.settings.notificationsPanel.smart_notification_remote",
+    "hint": "Each crew needs its own Smart notification on.",
+    "tab": "notifications",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "sources"
+    },
+    "configKey": "dashboard.smart_notification_remote_crews"
+  },
+  {
     "id": "notifications.sound-category-dictation",
     "params": {
       "sub": "percategory"

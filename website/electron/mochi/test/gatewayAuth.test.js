@@ -35,7 +35,7 @@ test("withGatewayAuth delivers a cookie-sourced credential as a Cookie header, n
     "a viaCookie credential must be sent as an mc_token_<port> Cookie header",
   );
   // sessionCookieHeader is the one builder of that header; its raw-port rule is
-  // unit-tested beside the Crew Companion credential tests.
+  // unit-tested in test/gateway-session-token.test.js.
   assert.ok(
     /const cookie = sessionCookieHeader\(url, auth\.value\)/.test(body),
     "the cookie's port must be the one the URL STATES: the gateway names "

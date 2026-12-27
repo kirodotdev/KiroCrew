@@ -17,8 +17,13 @@ four routes are in :mod:`kiro_crew.dashboard.routes.local_authorization`.
 * A grant that becomes revoked, by the owner, by the app or because a code or refresh
   token came back, is announced as ``grant.revoked`` on the instance stream
   (``crew_api_instance_events``) once the record that revokes it is written, and after
-  :data:`_LOCK` is let go: the stream's lock and this one are never held together. A
-  grant that expires is not announced.
+  :data:`_LOCK` is let go: the stream's lock and this one are never held together. The
+  revoke is in effect before that, also while a write to a stream hangs
+  (:mod:`kiro_crew.dashboard.local_authorization_streams`). A grant that expires is not
+  announced.
+* A revoke the owner asked for that could not be stored keeps the grant refused in this
+  process until the owner asks again and it is
+  (:mod:`kiro_crew.dashboard.local_authorization_revoke_asked`).
 * A grant's own instance stream goes with the grant: once a write of the record that
   revokes a grant, or drops one past its expiry, has succeeded, the grant's stream
   file and markers are removed, after :data:`_LOCK` is let go
@@ -55,7 +60,7 @@ import secrets
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -70,12 +75,13 @@ from kiro_crew.dashboard import (
     crew_api_knowledge_terms,
     crew_api_memory_terms,
 )
+from kiro_crew.dashboard import local_authorization_revoke_asked as revoke_asked
 from kiro_crew.dashboard import local_authorization_roots as roots_terms
+from kiro_crew.dashboard import local_authorization_streams as streams
 from kiro_crew.dashboard import (
     remote_credential_stops,
 )
 from kiro_crew.dashboard.crew_api_instance_events import (
-    GRANT_REVOKED,
     InstanceLog,
     gateway_instance_log,
 )
@@ -112,6 +118,7 @@ from kiro_crew.dashboard.local_authorization_errors import (
 )
 from kiro_crew.dashboard.local_authorization_errors import ScopesNotRequested as ScopesNotRequested
 from kiro_crew.dashboard.local_authorization_errors import UnknownRequest as UnknownRequest
+from kiro_crew.dashboard.local_authorization_revoke_asked import Attempt
 from kiro_crew.dashboard.token_auth_tokens import _b64url_decode, _b64url_encode, _ct_eq
 from kiro_crew.members import MEMBER_NAME_MAX_CHARS, is_dispatchable_member_name
 from kiro_crew.owner_only_files import mkdirs_owner_only
@@ -306,6 +313,11 @@ class RecordBusy(RecordNotLocked):
 
 class RecordNotSynced(OSError):
     """The record holds the change, and syncing it to disk failed."""
+
+
+class RevokeNotStored(ValueError):
+    """The owner's revoke of the grant is not stored yet, so it is refused whatever its record
+    says: it cannot be resumed or renewed. Nothing was changed."""
 
 
 @contextmanager
@@ -811,60 +823,34 @@ class LocalAuthorization:
         self._gone: list[str] = []
 
     @contextmanager
-    def _revocations(self, announce: bool = True, tidy: bool = True) -> Iterator[list[str]]:
+    def _revocations(self, announce: bool = True) -> Iterator[list[str]]:
         """Around every write of the record. Collect the grants a change revokes, and
         announce each once the change is over. Enter it before :data:`_LOCK` (``with
-        self._revocations() as revoked, _LOCK:``), so the stream is prepared before the
-        lock is taken and written after it is let go. Add a grant's id only after the
-        record that revokes it was written: a change whose write fails announces nothing.
-        *announce* is false for a change that revokes nothing: it then prepares nothing.
-        The body holds :func:`_one_writer`, let go before the announcement too.
+        self._revocations() as revoked, _LOCK:``), so the streams are told after it is let
+        go. Add a grant's id only after the record that revokes it was written: a change
+        whose write fails announces nothing. *announce* is false for a change that revokes
+        nothing. The body holds :func:`_one_writer`, let go before the announcement too.
 
-        Last, with :data:`_LOCK` let go, the instance stream of each grant the change
-        revoked or its write dropped as expired is removed (:meth:`_remove_streams`). That
-        waits for the streams' lock; with *tidy* false it is left to the startup sweep. A
-        change refused before it held :func:`_one_writer` wrote nothing and removes nothing,
-        so it answers without waiting for :data:`_LOCK`, which that writer can hold."""
-        events, held = self._instance_events, False
-        revoked: list[str] = []
+        Then the instance stream of each grant the change revoked or its write dropped as
+        expired is removed. None of it waits for a stream write that hangs
+        (``local_authorization_streams.around_change``)."""
+        events = self._instance_events
         if events is None:
             with _one_writer(self._path):
-                yield revoked
+                yield []
             return
-        try:
-            if not announce:
-                with _one_writer(self._path):
-                    held = True
-                    yield revoked
-            else:
-                with events.change():
-                    try:
-                        with _one_writer(self._path):
-                            held = True
-                            yield revoked
-                    finally:
-                        for grant_id in revoked:
-                            events.announce(GRANT_REVOKED, None, grant_id=grant_id)
-        finally:
-            if tidy and held:
-                self._remove_streams(events, revoked)
+        with streams.around_change(self, events, announce) as revoked, _one_writer(self._path):
+            yield revoked
 
-    def _remove_streams(self, events: InstanceLog, revoked: list[str]) -> None:
-        """Remove the stream of each grant in *revoked* and of each a successful write
-        dropped. Call it without :data:`_LOCK`. Never raises: a file that cannot be
-        removed stays for the startup sweep (``InstanceLog.remove_ended``), and so do the
-        dropped grants' when this runs on the event loop and the lock is held."""
-        gone: list[str] = []
-        with suppress(RecordBusy), _unwaited_on_loop(_LOCK):
+    def has_gone(self) -> bool:
+        """Whether a write dropped a grant whose stream is still to be removed. No lock."""
+        return bool(self._gone)
+
+    def take_gone(self) -> list[str]:
+        """The grants successful writes dropped, each given once. Waits for :data:`_LOCK`."""
+        with _LOCK:
             gone, self._gone = self._gone, []
-        for grant_id in dict.fromkeys([*revoked, *gone]):
-            try:
-                events.remove(grant_id)
-            except (OSError, ValueError) as exc:
-                logger.warning(
-                    "Crew API instance stream of an ended grant was not removed: %s",
-                    type(exc).__name__,
-                )
+        return gone
 
     # ── the record ────────────────────────────────────────────────────
 
@@ -942,10 +928,7 @@ class LocalAuthorization:
         _RENEWED[path] = self._renewed
         # Persist the replacement and the record directory's own entry before acknowledging.
         try:
-            fsync_dir(self._path.parent)
-            fsync_dir(self._path.parent.parent)
-        except OSError as exc:
-            raise RecordNotSynced(*exc.args) from exc
+            self._sync()
         finally:
             if written is not None:
                 written()
@@ -953,6 +936,13 @@ class LocalAuthorization:
         if self._instance_events is not None:
             self._gone.extend(self._pruned)
         self._pruned = []
+
+    def _sync(self) -> None:
+        try:
+            fsync_dir(self._path.parent)
+            fsync_dir(self._path.parent.parent)
+        except OSError as exc:
+            raise RecordNotSynced(*exc.args) from exc
 
     def _write_audited(self, serialized: str, change: Change, caller: str) -> None:
         write_audited(self, serialized, [change], caller=caller, log=sel().log_api_access)
@@ -1214,18 +1204,34 @@ class LocalAuthorization:
     def _working_grant(self, grant_id: str) -> dict[str, Any] | None:
         """Grant *grant_id*'s record when it works now (:func:`_works_now`), else ``None``."""
         now = self._clock()
+        grant = self._unless_revoke_asked(grant_id)
+        return grant if _works_now(grant, now) else None
+
+    def _unless_revoke_asked(self, grant_id: str) -> dict[str, Any] | None:
+        """Grant *grant_id*'s record, or ``None`` when the owner asked to revoke it. Asked
+        before the lock, which the write of that revoke can hold while it hangs, and again
+        after it, because the owner can ask while this waits for another change's write."""
+        if self.revoke_asked(grant_id):
+            return None
         with _LOCK:
             grant = self._load()["grants"].get(grant_id)
-        return grant if _works_now(grant, now) else None
+        return None if self.revoke_asked(grant_id) else grant
+
+    def revoke_asked(self, grant_id: str) -> bool:
+        """Whether the owner asked to revoke grant *grant_id* and no write has stored it yet
+        (``local_authorization_revoke_asked``). No file and no lock."""
+        return revoke_asked.asked(grant_id)
 
     def in_memory_stop(self, grant_id: str) -> str:
         """:data:`STOP_WRITTEN` when grant *grant_id* does not work in the last record this
         process read or wrote, :data:`STOP_PENDING` when only the record now replacing the
-        file stops it, else ``""``. No file."""
+        file or the owner's unstored revoke stops it, else ``""``. No file."""
+        # Asked first: a revoke stored between the two reads is then in the second one.
+        asked = self.revoke_asked(grant_id)
         # One read: a write that fails may take the entry away meanwhile.
         known = _WORKING.get(str(self._path))
         if known is None or grant_id in known[0]:
-            return ""
+            return STOP_PENDING if asked else ""
         return STOP_PENDING if grant_id in known[1] else STOP_WRITTEN
 
     def stopped_in_memory(self, grant_id: str, renewals: int | None = None) -> bool:
@@ -1442,17 +1448,25 @@ class LocalAuthorization:
             self._write_audited(serialized, change, caller)
             return _request_for_owner(request_id, rec)
 
-    def revoke_grant(self, grant_id: str, *, caller: str) -> bool:
+    def revoke_grant(self, grant_id: str, *, caller: str, attempt: Attempt | None = None) -> bool:
         """Revoke one grant and every token under it, audited under *caller*. ``False``
-        when there is none. A grant already revoked stays so: nothing is written or audited."""
+        when there is none. A grant already revoked stays so: nothing is written or audited.
+
+        The grant is refused from this call on, before anything is waited for, and stays so
+        when this raises (:mod:`kiro_crew.dashboard.local_authorization_revoke_asked`).
+        *attempt* is the ``ask`` of a caller that asked before it had a thread for this."""
         _require_subject(caller)
-        with self._revocations() as revoked, _LOCK:
+        asking = revoke_asked.until_stored(grant_id, self._instance_events, attempt)
+        with asking, self._revocations() as revoked, _LOCK:
             now = self._clock()
             state = self._load()
             grant = state["grants"].get(grant_id)
             if grant is None or (grant["expires_at"] <= now and not _renewable(grant)):
                 return False
             if grant["status"] == "revoked":
+                self._sync()  # the write that revoked it may have failed to
+                if self._instance_events is not None:
+                    self._gone.append(grant_id)  # and then its stream was not removed
                 return True
             if _kind(grant) == KIND_OWNER_REMOTE:
                 remote_credential_stops.note()
@@ -1590,12 +1604,10 @@ class LocalAuthorization:
     def workspace_roots(self, grant_id: str) -> tuple[str, ...]:
         """The work folders a local grant that works now gives, each still the real
         directory the owner gave; ``()`` for any other grant. Blocking."""
-        now = self._clock()
-        with _LOCK:
-            grant = self._load()["grants"].get(grant_id)
-            if not _works_now(grant, now) or grant.get("kind") == KIND_INSTALLED:
-                return ()
-            entries = [dict(e) for e in grant.get("workspace_roots") or () if isinstance(e, dict)]
+        grant = self._working_grant(grant_id)
+        if grant is None or grant.get("kind") == KIND_INSTALLED:
+            return ()
+        entries = [dict(e) for e in grant.get("workspace_roots") or () if isinstance(e, dict)]
         return roots_terms.live(entries, _kept_apart())
 
     def resume(self, grant_id: str, *, caller: str) -> dict[str, Any] | None:
@@ -1614,6 +1626,8 @@ class LocalAuthorization:
             grant = state["grants"].get(grant_id)
             if not _works_now(grant, now):
                 return None
+            if self.revoke_asked(grant_id):
+                raise RevokeNotStored(grant_id)
             if (
                 grant["status"] == PAUSED
                 and (grant.get("pause") or {}).get("by") == PAUSED_BY_APP_OFF
@@ -1628,8 +1642,8 @@ class LocalAuthorization:
                 resumed = True
         events = self._instance_events
         if resumed and events is not None and _lists_chats(grant):
-            # Without _LOCK, as every stream write here is (_remove_streams).
-            events.lost(grant_id)
+            # Without _LOCK, as every stream write here is.
+            streams.later(events, lambda: events.lost(grant_id))
         # The view reads the App's live approval, so it is built with the lock let go.
         return _grant_view(grant_id, grant)
 
@@ -1706,7 +1720,7 @@ class LocalAuthorization:
         if events is not None and _lists_chats(grant):
             # Its instance stream is open from now on: a gateway that stops without its
             # shutdown step leaves it broken, so a turn end it never wrote is a resync.
-            events.prepare_if_open((grant_id,))
+            streams.later(events, lambda: events.prepare_if_open((grant_id,)))
         return issued
 
     def refresh(
@@ -1735,6 +1749,9 @@ class LocalAuthorization:
                     self._save(state, now)
                     if grant["expires_at"] > now:
                         revoked.append(grant_id)
+                elif self.revoke_asked(grant_id):
+                    # After the replay above, which ends the grant in its record too.
+                    raise AuthError("invalid_grant", "the refresh token is revoked")
                 elif (
                     rotation == grant["refresh_n"]
                     and grant["client_id"] == client_id
@@ -1872,8 +1889,7 @@ class LocalAuthorization:
         if claims["exp"] <= now and not expired_ok:
             return None
         try:
-            with _LOCK:
-                grant = self._load()["grants"].get(str(claims.get("grant_id")))
+            grant = self._unless_revoke_asked(str(claims.get("grant_id")))
             if (
                 not _live(grant)
                 or grant["expires_at"] <= now
@@ -1929,6 +1945,8 @@ class LocalAuthorization:
         now = self._clock()
         if claims["exp"] <= now:
             return EXPIRED, grant_id
+        if self.revoke_asked(grant_id):  # no record says so yet
+            return "", ""
         try:
             with _LOCK:
                 grant = self._load()["grants"].get(grant_id)

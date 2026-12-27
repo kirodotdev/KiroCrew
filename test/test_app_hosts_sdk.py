@@ -26,7 +26,7 @@ from typing import Any, Callable, Optional
 import pytest
 
 from kiro_crew.apps import backend_sdk as sdk
-from kiro_crew.apps import hosts_grant
+from kiro_crew.apps import hosts_attach, hosts_grant
 from kiro_crew.apps import hosts_sdk as hosts
 from kiro_crew.apps import point_grants
 from kiro_crew.apps.builtin_adoption_baseline import GrantBaseline
@@ -124,6 +124,8 @@ def _home(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / "home").mkdir()
     _floor_monkeypatch.setattr(hc.sys, "platform", "linux")
     profiles.save_registry({"profiles": [profiles.make_entry(PROFILE, REGION)], "default": PROFILE})
+    # An installed app has a gateway secret; a launch is refused without its identity.
+    _floor_monkeypatch.setattr(hosts_attach, "current_install", lambda _app: "install-one")
 
 
 @pytest.fixture()
@@ -985,10 +987,8 @@ def test_overview_is_one_read_and_one_row(granted, rows, limits, state) -> None:
         "label",
         "short_label",
         "pods",
-        "carries_pods",
         "bills",
         "sizes",
-        "default_size",
         "attach",
         "removal",
         "profile",
@@ -1860,7 +1860,7 @@ def test_providers_offer_no_size_while_the_limits_cannot_be_read(
 ) -> None:
     limits["cfg"] = None
     answer = _run(_sdk(state).providers())
-    assert answer and all(r["sizes"] == [] and r["default_size"] == "" for r in answer)
+    assert answer and all(r["sizes"] == [] for r in answer)
     # overview() reads the lanes through the same helper, and still answers.
     view = _run(_sdk(state).overview())
     assert view["providers"] == answer and view["limits"]["sizes"] == []

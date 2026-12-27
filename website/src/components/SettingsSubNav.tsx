@@ -438,7 +438,7 @@ export function SettingsSubNav<K extends string>({
         * unconditional in structure ({cond && x} still occupies a child
         * position) so the pane wrapper keeps its stable index. */}
       {(twoPane || !effectiveKey) && banner}
-      <div className={twoPane ? 'flex gap-6 items-start' : 'flex flex-col pb-[env(safe-area-inset-bottom)]'}>
+      <div className={twoPane ? 'flex gap-6 items-start' : 'flex flex-col pb-[var(--safe-area-bottom)]'}>
         {(twoPane || !effectiveKey) && list}
         {!twoPane && effectiveKey && (
           // Bleed matches the MOBILE pane's px-4 pt-1 only: the narrow branch

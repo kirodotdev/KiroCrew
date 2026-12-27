@@ -332,9 +332,13 @@ def register_external_app(
     # register the app DISABLED so the user sees it on the detail page and
     # enables it deliberately.
     requested_permissions = Permissions.from_dict(
-        manifest_data["permissions"]
-        if isinstance(manifest_data, dict) and isinstance(manifest_data.get("permissions"), dict)
-        else {}
+        (
+            manifest_data["permissions"]
+            if isinstance(manifest_data, dict)
+            and isinstance(manifest_data.get("permissions"), dict)
+            else {}
+        ),
+        name,
     )
     requested_session_approval = requested_permissions.sessionApproval
     prior_manifest = get_app_manifest(name) if existing else None

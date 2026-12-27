@@ -85,6 +85,12 @@ describe('api desktop agent run controls', () => {
     expect(lastCall().url).toContain(`/api/computer-use/desktop-agent${suffix}`)
   })
 
+  it.each([[undefined, false], [true, true]])('summonDesktopAgent(%s) says whether New is chosen', async (fresh, sent) => {
+    fetchMock.mockResolvedValue(res(200, { front_app: null }))
+    await api.summonDesktopAgent(fresh)
+    expect(lastCall().body).toEqual({ new: sent })
+  })
+
   it('desktopAgentOpened posts the open id and whether the app showed it', async () => {
     fetchMock.mockResolvedValue(res(200, { ok: true }))
     await api.desktopAgentOpened('open-1', false)
