@@ -285,10 +285,8 @@ your data stays in place until you follow
 Kiro Crew sends **one anonymous heartbeat per day** so maintainers can see how
 many copies are actively running and which releases, Python minors, and install
 paths still need support. After a successful install or update from the official
-app catalog, it also sends one anonymous per-app receipt. After you have used
-the dashboard for a while, an in-app feedback survey asks the AWS Aperture
-feedback service whether it is due, and sends your answers there if you submit
-it. All three are enabled by default and use the same controls below.
+app catalog, it also sends one anonymous per-app receipt. Both signals are
+enabled by default and use the same controls below.
 
 To turn it off, flip **Settings > Privacy > Send anonymous usage heartbeat** in
 the dashboard. Or from a terminal:
@@ -296,7 +294,7 @@ the dashboard. Or from a terminal:
 ```bash
 kirocrew telemetry disable        # local metrics and the heartbeat; persists to config.json
 export KIROCREW_TELEMETRY_DISABLED=1   # heartbeat only, per-shell / per-container
-export DO_NOT_TRACK=1             # local metrics, the heartbeat, receipts and the survey; not OTLP trace export
+export DO_NOT_TRACK=1             # local metrics, the heartbeat and receipts; not OTLP trace export
 kirocrew telemetry status         # print both switches and exactly what would be sent
 ```
 
@@ -316,15 +314,14 @@ The two environment switches do not stop the same senders:
 |--------|------------------|------------------------|
 | Daily heartbeat | stopped | still sent |
 | Official-app install receipt | stopped | still sent |
-| Feedback survey | stopped | still sent |
 | Local performance metrics and their Kiro telemetry export | stopped | stopped |
 | OTLP trace export (`telemetry.traces_enabled`, off by default) | still sent | still sent |
 
-**Exactly these five fields are sent in the heartbeat, at most once per day, and nothing else:**
+**Exactly these five fields are sent, at most once per day, and nothing else:**
 
 | Field | Example | Why |
 |-------|---------|-----|
-| Random instance id | `9c75560d…` (UUID4) | Lets us count how many copies ran on a given day. Generated once on first run and derived from nothing — not your hostname, username, MAC, IP, or any account. It identifies an installed copy, never a person. The feedback survey sends this same id as its respondent id. |
+| Random instance id | `9c75560d…` (UUID4) | Lets us count how many copies ran on a given day. Generated once on first run and derived from nothing — not your hostname, username, MAC, IP, or any account. It identifies an installed copy, never a person. |
 | App version | `0.1.2` | Which releases are still in use. **Release number only** — build stamps like `-nightly.20260731t065756` are stripped before sending, because a per-build timestamp is near-unique and would help identify a specific machine. |
 | Python minor version | `3.12` | When the minimum can move up |
 | Install path | `dmg` | Which distribution format people actually use |
@@ -365,7 +362,7 @@ log delivery does not include that field, so no IP is stored at all.
 than `~/.kiro/crew` (dev instances and pods are never counted).
 
 **Enterprise administrators can pin it off entirely.** A `capabilities.telemetry`
-entry in the security policy blocks the heartbeat, receipts and the survey regardless of the local
+entry in the security policy blocks both outbound signals regardless of the local
 setting, and the dashboard toggle then says so instead of offering a change that
 would not take effect:
 

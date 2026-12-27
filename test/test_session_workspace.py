@@ -143,3 +143,39 @@ def test_the_terminal_cleanup_unlink_needs_no_folder(fake_config_dir):
     written = write_result("slot", "a2", "done")
     _ws_result_path("slot", "a2").unlink(missing_ok=True)
     assert not written.exists()
+
+
+@pytest.mark.skipif(not hasattr(__import__("os"), "mkfifo"), reason="POSIX FIFO and symlinks")
+@pytest.mark.parametrize("kind", ["file", "fifo", "link-to-file"])
+def test_a_workspace_name_that_is_not_a_folder_is_refused_before_a_response(fake_config_dir, kind):
+    """The stream route calls ``result_path`` before it answers, so it fails before a 200."""
+    import os
+
+    from kiro_crew.session_workspace import read_result, result_path
+
+    sessions = fake_config_dir / "sessions"
+    sessions.mkdir()
+    name = sessions / "telegram_-1.jsonl"
+    if kind == "file":
+        name.write_text("{}\n", encoding="utf-8")
+    elif kind == "fifo":
+        os.mkfifo(name)
+    else:
+        (sessions / "real.jsonl").write_text("{}\n", encoding="utf-8")
+        name.symlink_to(sessions / "real.jsonl")
+    with pytest.raises(NotADirectoryError):
+        result_path("telegram_-1.jsonl", "a")
+    with pytest.raises(NotADirectoryError):
+        read_result("telegram_-1.jsonl", "a")
+    assert not name.is_dir()
+
+
+@pytest.mark.skipif(not hasattr(__import__("os"), "symlink"), reason="symlinks")
+def test_a_dangling_workspace_link_still_reads_as_missing(fake_config_dir):
+    from kiro_crew.session_workspace import read_result, result_path
+
+    sessions = fake_config_dir / "sessions"
+    sessions.mkdir()
+    (sessions / "gone").symlink_to(sessions / "nowhere")
+    assert result_path("gone", "a") == sessions / "gone" / "agent-a.md"
+    assert read_result("gone", "a") == ""

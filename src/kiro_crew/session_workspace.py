@@ -96,6 +96,11 @@ def result_path(session_id: str, agent_id: str) -> Path:
     writers below create the folder themselves.
     """
     d = config_dir() / _SESSIONS_DIR / _validate_id(session_id, "session_id")
+    # A name that exists but is no folder (a transcript file, say) cannot hold a
+    # result. Refuse it here, before a caller starts a response, so the stream
+    # route fails before it answers; a missing folder stays valid.
+    if d.exists() and not d.is_dir():
+        raise NotADirectoryError(f"session workspace is not a directory: {d.name}")
     return d / f"agent-{_validate_id(agent_id, 'agent_id')}.md"
 
 
