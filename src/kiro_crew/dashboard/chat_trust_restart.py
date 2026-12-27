@@ -92,6 +92,10 @@ _ALL_SESSIONS = "*"
 _RESTORED_ATTR = "_chat_trust_restored"
 #: The report task this boot's restore started (:func:`report_task`).
 _REPORT_ATTR = "_chat_trust_report"
+#: The skipped chats that may keep an entry (:func:`note_restore_skipped`), how many were left out, the cap.
+_SKIPPED_ATTR = "_chat_trust_skipped"
+_SKIPPED_LEFT_ATTR = "_chat_trust_skipped_left"
+_SKIPPED_CAP = 256
 
 #: The turned-off chat row's ``meta["kind"]``, a wire value the dashboard keys its
 #: localized card on (``TrustResetNoticeCard.tsx``). The card's one button sends the
@@ -166,6 +170,11 @@ class _Writer:
     # A widening pick's entries, saved before the pick takes effect (:func:`propose`)
     # and held in every write until it took effect or was refused.
     proposed: dict[str, HeldMode] = field(default_factory=dict)
+    # What the restore asked to keep for the chats it skipped, in the order they are
+    # written (:func:`_skipped_entries`); each stays unresolved until a pick clears it.
+    skipped: tuple[HeldMode, ...] = ()
+    # The keys of the record this boot took. Never changed: a pick empties ``pending``.
+    armed: frozenset[str] = frozenset()
 
 
 def _held_mode(slot: Any) -> str:
@@ -254,7 +263,18 @@ def _held_or_pending(state: Any, writer: _Writer) -> frozenset[HeldMode]:
     if not writer.pending:
         return held
     keys = {h.key for h in held}
-    return held | frozenset(p for p in writer.pending if p.key not in keys)
+    held |= frozenset(p for p in writer.pending.difference(writer.skipped) if p.key not in keys)
+    if not writer.skipped:
+        return held
+    # A skipped chat's entry comes last, only while the record stays well under a boot's read.
+    room = kept_grants._MAX_RECORD_BYTES * 7 // 8 - len(json.dumps(_chats_body(held)))
+    for entry in writer.skipped:
+        if entry in writer.pending and entry.key not in keys:
+            size = len(json.dumps(_chats_body(frozenset({entry}))))
+            if size <= room:  # one that does not fit takes no room from the next
+                room -= size
+                held |= {entry}
+    return held
 
 
 def note_trust_changed() -> None:
@@ -719,8 +739,61 @@ def arm(state: Any) -> tuple[HeldMode, ...]:
                 _audit("mode_change:normal", "disabled", f"{entry.key}, cleared_by_user_stop")
     except Exception:
         logger.debug("Could not take the previous chat approval-mode record", exc_info=True)
-    setattr(state, _WRITER_ATTR, _Writer(written=frozenset(signed), pending=frozenset(signed)))
+    armed = frozenset(entry.key for entry in signed)
+    writer = _Writer(written=frozenset(signed), pending=frozenset(signed), armed=armed)
+    setattr(state, _WRITER_ATTR, writer)
     return held
+
+
+def note_restore_skipped(state: Any, key: str) -> None:
+    """Record that this boot's restore skipped chat *key*: a read of its transcript failed.
+
+    Kept: each chat the last record held an entry for (a record is no larger than a boot
+    reads, which bounds how many) and :data:`_SKIPPED_CAP` others. The rest are counted.
+    """
+    skipped = getattr(state, _SKIPPED_ATTR, None)
+    if not isinstance(skipped, set):
+        skipped = set()
+        setattr(state, _SKIPPED_ATTR, skipped)
+    writer = getattr(state, _WRITER_ATTR, None)
+    had = writer.armed if isinstance(writer, _Writer) else frozenset()
+    if key in had or key in skipped or len(skipped - had) < _SKIPPED_CAP:
+        skipped.add(key)
+    else:
+        setattr(state, _SKIPPED_LEFT_ATTR, getattr(state, _SKIPPED_LEFT_ATTR, 0) + 1)
+
+
+def _skipped_entries(state: Any, held: tuple[HeldMode, ...]) -> tuple[HeldMode, ...]:
+    """What the record is asked to keep for each kept skipped chat with no slot: a Normal
+    the owner picked, whatever it held, so no All chats move a boot makes without a press
+    reaches it. Chats that had an entry come first, then by key. Never raises."""
+    try:
+        from kiro_crew.dashboard.chat_utils_slots import session_key_for
+
+        sessions = {entry.key: entry.session for entry in held if entry.keep}
+        had = {entry.key for entry in held}
+        keys = (k for k in list(getattr(state, _SKIPPED_ATTR, ())) if state.get_slot(k) is None)
+        return tuple(
+            HeldMode(key, "normal", sessions.get(key) or session_key_for(key), True, own_pick=True)
+            for key in sorted(keys, key=lambda k: (k not in had, k))
+        )
+    except Exception:
+        logger.warning("Could not keep the chats the restore skipped on Normal", exc_info=True)
+        return ()
+
+
+def _warn_left_out(state: Any, asked: tuple[HeldMode, ...]) -> None:
+    """Say once how many skipped chats keep no entry, past the count and past the size."""
+    try:
+        left = getattr(state, _SKIPPED_LEFT_ATTR, 0)
+        writer = getattr(state, _WRITER_ATTR, None)
+        if isinstance(writer, _Writer):
+            with writer.commit:
+                left += len(set(asked) - _held_or_pending(state, writer))
+        if left:
+            logger.warning("%d skipped chat(s) keep no entry (record count or size limit)", left)
+    except Exception:
+        logger.debug("Could not count the skipped chats left out", exc_info=True)
 
 
 def note_mode_pick(state: Any, slot: Any) -> None:
@@ -1051,8 +1124,14 @@ async def restore_or_report(state: Any, held: tuple[HeldMode, ...]) -> None:
         # report leaves the next boot that chat to report again.
         # Report-only (``keep`` off): the restore already refused to give these
         # chats their mode back, so a later boot reports them and restores none.
-        _set_pending(state, frozenset(replace(entry, keep=False) for entry, _ in lost))
+        asked = _skipped_entries(state, held)
+        _set_pending(state, frozenset(replace(e, keep=False) for e, _ in lost), skipped=asked)
+        _warn_left_out(state, asked)
+        # Set with no await after ``_set_pending``, as it always was: while it is unset
+        # a pick on any chat empties the entries that call has just made unresolved.
         setattr(state, _RESTORED_ATTR, True)
+        if asked:
+            await asyncio.to_thread(_save_skipped, state, asked)
     if not lost:
         return
     try:
@@ -1069,12 +1148,45 @@ async def restore_or_report(state: Any, held: tuple[HeldMode, ...]) -> None:
         logger.warning("Could not start the restart-ended approval mode report", exc_info=True)
 
 
-def _set_pending(state: Any, entries: frozenset[HeldMode]) -> None:
-    """Make *entries* the record's unresolved kept entries, and write it. Never raises."""
+def _save_skipped(state: Any, asked: tuple[HeldMode, ...]) -> None:
+    """Put the skipped chats' Normal entries on disk before the restore returns: until
+    then a boot reads the last record, which may hold a skipped chat's old mode. A write
+    that fails removes that record (fewer modes back, never more) and names the chats:
+    each then comes back as a chat with no entry. Never raises."""
+    try:
+        writer = getattr(state, _WRITER_ATTR, None)
+        if isinstance(writer, _Writer) and not record_acknowledged(state):
+            want = {entry.key: entry for entry in asked}
+            with writer.commit:
+                # What is on disk stays only when it holds, for each skipped chat, no entry
+                # or the one asked for it (its old mode is neither): a write that landed
+                # since then is such a record. ``written`` never names less than the disk.
+                if any(e != want[e.key] for e in writer.written if e.key in want):
+                    if kept_grants.remove_record(kept_grants.CHATS_RECORD):
+                        writer.written = frozenset()
+                if not writer.written.isdisjoint(asked):
+                    return  # the entries are on disk after all
+            names = ", ".join(entry.key for entry in asked[:20])
+            logger.warning(
+                "Could not save the Normal entry of %d skipped chat(s): %s", len(asked), names
+            )
+    except Exception:
+        logger.warning("Could not save the Normal entries of the skipped chats", exc_info=True)
+
+
+def _set_pending(
+    state: Any, entries: frozenset[HeldMode], *, skipped: tuple[HeldMode, ...] | None = None
+) -> None:
+    """Make *entries* the record's unresolved kept entries, and write it. Never raises.
+    *skipped*, given once by the restore, joins them and stays until a pick clears it."""
     writer = getattr(state, _WRITER_ATTR, None)
     if not isinstance(writer, _Writer):
         return
     with writer.commit:
+        if skipped is not None:
+            writer.skipped = skipped
+        kept = frozenset(writer.skipped)
+        entries = entries | (kept if skipped is not None else writer.pending & kept)
         if writer.pending == entries:
             return
         writer.pending = entries
