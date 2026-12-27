@@ -3377,6 +3377,13 @@ tests; the classes below are what the rest was made of.
   only the caller's wait, and the startup stream sweep of one
   test's app, run late on that pool, read the next test's grant record, so a credential
   that test never stored read as revoked.
+  Pinning the home was not enough there: the late sweep, on the earlier test's home,
+  rebound the process-wide `gateway_instance_log()` away from the next test's, so that
+  test's route built a fresh log beside the one it held (#60843). So the teardown floor
+  (`_join_shared_pool_work`, right after the loop join) waits up to `_POOL_JOIN_SECS` on
+  the future of each call the test handed a shared pool (`_track_pool_calls` records them
+  from the test's setup on) while its pins still hold; a call still running then is
+  reported as before.
   The `mc-maint` pool is the gateway's own, so `_join_test_loop_executor` (which joins
   the TEST LOOP's default executor at teardown) cannot reach it; the caller-resolves rule
   is the fix there. The loop's executor is covered: a cache write-through in

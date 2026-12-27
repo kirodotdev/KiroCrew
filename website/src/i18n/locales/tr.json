@@ -21350,6 +21350,7 @@
         "unavailable_codex_voice": "Bu Codex sürümü veya hesabı sesi başlatamıyor. Codex'i güncelleyin ve ses kullanılabilirliğini denetleyin.",
         "unavailable_disabled": "Konuşmadan metne özelliği kapalı. Yukarıdan açın.",
         "unavailable_extra_missing": "Ses paketleri ağ geçidinin Python ortamında yüklü değil.",
+        "unavailable_custom_model": "Kendi konuşma modeli dosyanız kullanılamadı. Dosyayı kontrol edin veya Ayarlar → Ses bölümünde başka bir dosya seçin.",
         "unavailable_import_failed": "Konuşma tanıyıcı yüklü, ancak bu makinede başlatılamadı.",
         "unavailable_load_crashed": "Konuşma modelini yüklemeye yönelik son deneme {{productName}} uygulamasını çökertti; bu nedenle ses paketleri yeniden yüklenene kadar model bir daha yüklenmez. Ses paketlerini yeniden yükleyin veya aşağıdaki Sağlayıcı menüsünden başka bir sağlayıcıyı ya da Kapalı seçeneğini seçin.",
         "unavailable_model_missing": "Konuşma modeli henüz bu makinede değil. Aşağıdan indirin.",

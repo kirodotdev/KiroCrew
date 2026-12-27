@@ -20,6 +20,8 @@ import pathlib
 import sys
 import threading
 import time
+from concurrent.futures import Future
+from concurrent.futures import wait as futures_wait
 
 import pytest
 from conftest_floor_home import _account_home
@@ -219,6 +221,69 @@ def _pool_activity() -> dict[str, tuple[int, int]]:
         if busy > 0 or queued > 0:
             active[name] = (busy, queued)
     return active
+
+
+#: How long one teardown waits for the work its test left on the shared pools. Such work
+#: measured 20-30 ms past the test's end locally; a wedged write costs one slow teardown.
+_POOL_JOIN_SECS = 5.0
+
+#: The clock as it was at import: a test may have patched ``time.monotonic`` by teardown.
+_monotonic = time.monotonic
+
+#: Every call the shared pools took since the current test started (``_track_pool_calls``).
+_POOL_CALLS: list[Future] = []
+
+
+def _track_pool_calls() -> None:
+    """Start the test with no recorded pool call, and record each one it hands a pool.
+
+    Wraps ``EnqueueOnlyThreadPoolExecutor.submit`` once its module is loaded (the floor
+    never imports it), so the teardown waits on each call's own future: a reading of a
+    pool's threads and queue can miss a call a worker has taken and not yet entered.
+    """
+    _POOL_CALLS.clear()
+    module = sys.modules.get("kiro_crew.enqueue_only_pool")
+    pool_class = getattr(module, "EnqueueOnlyThreadPoolExecutor", None)
+    if pool_class is None or getattr(pool_class.submit, "_floor_records", False):
+        return
+    submit = pool_class.submit
+
+    def recorded(self, fn, /, *args, **kwargs):
+        future = submit(self, fn, *args, **kwargs)
+        _POOL_CALLS.append(future)
+        return future
+
+    recorded._floor_records = True  # type: ignore[attr-defined]
+    pool_class.submit = recorded
+
+
+def _join_shared_pool_work() -> None:
+    """Wait, bounded, for the calls this test handed a shared pool, while its pins hold.
+
+    The loop join before this (``_join_test_loop_executor``) cancels the test's pending
+    tasks, and a task that waited on pool work through ``asyncio.shield``
+    (``crew_api_stream_pool.stream_write``) lets go of it while its thread runs on. Left
+    alone, that work ends in the next test on the worker, on this test's data home
+    (``run_with_data_home``) and after its ``tmp_path`` was removed, and rebinds the
+    gateway singletons it builds (``crew_api_instance_events.gateway_instance_log``)
+    under the next test's. Repeats until no call is left, since a call can hand the pool
+    another (``submit_crew_stream`` builds a cold pool from a call that then submits the
+    work), all within one bound. Reads the clock bound at import and waits on the futures,
+    never through ``time``, which a test may still have patched here; a call still running
+    at the bound is reported by ``_check_pool_leftovers`` as before.
+    """
+    deadline = _monotonic() + _POOL_JOIN_SECS
+    while _POOL_CALLS:
+        pending = []
+        while _POOL_CALLS:  # ``pop`` is atomic: a call recorded meanwhile is kept
+            call = _POOL_CALLS.pop()
+            if not call.done():
+                pending.append(call)
+        left = deadline - _monotonic()
+        if left <= 0:
+            return
+        if pending:
+            futures_wait(pending, timeout=left)  # flake-ok: a teardown cap, no verdict
 
 
 def _runs_a_call(worker: threading.Thread, frames: dict) -> bool:
