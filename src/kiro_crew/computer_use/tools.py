@@ -137,7 +137,7 @@ import sys as _sys
 import time
 from contextlib import nullcontext
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Mapping
 
 from kiro_crew import _facade_mirror
 from kiro_crew.computer_use import (
@@ -152,6 +152,7 @@ from kiro_crew.computer_use import (
     policy,
     refresh_diff,
     render,
+    served_call,
     service,
     structured,
     window_change,
@@ -534,6 +535,7 @@ def _dispatch(
     #      skips the fail-open hooks gate. Reads still answer.
     caller = desktop_agent.desktop_caller(session_key, attested=attested)
     desktop = tool_name in MUTATING_TOOLS and caller.desktop
+    run = desktop_agent.run_generation() if desktop else 0
     if desktop:
         held = desktop_agent.hold_refusal(tool_name, caller)
         if held:
@@ -710,6 +712,9 @@ def _dispatch(
                 verify_anchor,
                 keep_screen_awake=keep_screen_awake,
                 desktop=desktop,
+                held=lambda: (
+                    desktop_agent.admitted_refusal(tool_name, caller, run) if desktop else None
+                ),
             )
     except ReadAgain as exc:
         # A drift found before anything acted: refused, and the window read again.
@@ -738,10 +743,12 @@ def _run(
     *,
     keep_screen_awake: bool = False,
     desktop: bool = False,
+    held: "Callable[[], str | None]" = lambda: None,
 ) -> str:
     """Execute an authorized tool. Never reached before the gate has said yes.
 
     *desktop*: step 1c held this call as a desktop agent session's and let it through.
+    *held* asks step 1c again, for a driver about to reach the app.
     """
     if tool_name == TOOL_END_TURN:
         # Scoped to the calling session: a model ending ITS turn must not drop
@@ -972,7 +979,17 @@ def _run(
     # The app's windows now, so the reply can say the action closed or opened one.
     before = window_change.read(svc, target)
     perform = functools.partial(_perform, budget=req, session_key=session_key)
-    with svc.drift_refusal(target, rec, session_key=session_key):
+    served = served_call.ServedCall(
+        refusal=held,
+        borrowed=functools.partial(
+            gate.audit_focus_borrow,
+            tool_name,
+            session_key=session_key,
+            agent=agent,
+            app_label=target.label,
+        ),
+    )
+    with served_call.serving(served), svc.drift_refusal(target, rec, session_key=session_key):
         try:
             detail = perform(tool_name, clean, svc, target, rec, text, request)
         except ComputerUseError as exc:
@@ -997,7 +1014,8 @@ def _run(
         # Nothing to walk: the cached state of that window goes, as after a failed walk.
         svc.index.invalidate(target.window_key, session_key=session_key, turn=active_turn())
         closed = window_change.WINDOW_CLOSED
-        return f"{ACTION_RESULT_HEADER.format(detail=policy.redact_result(detail))}\n{closed}"
+        head = render.fit_ahead(policy.redact_result(detail))
+        return f"{ACTION_RESULT_HEADER.format(detail=head)}\n{closed}"
     detail = window_change.with_named(detail, change, svc, target, cfg, verify_anchor)
     # The action changed the UI, so every cached index is now suspect. Re-walking
     # here (rather than invalidating and making the model call get_state again)
@@ -1073,7 +1091,7 @@ def _refreshed(
         return refresh_diff.refreshed(svc, snap, full, before, session_key=session_key)
     svc.index.invalidate(target.window_key, session_key=session_key, turn=active_turn())
     shaped = _shape_desktop_sentence(reason, session_key=session_key, agent=agent, app=app)
-    return REFRESH_UNAVAILABLE.format(reason=shaped)
+    return REFRESH_UNAVAILABLE.format(reason=render.fit_ahead(shaped))
 
 
 def _perform(
@@ -1104,7 +1122,8 @@ def _perform(
         # and accessibility paths never move the physical cursor, so animating one
         # there would show a gesture that is not happening. Off by default, non-blocking,
         # and never a permit (both pointer permits were checked upstream).
-        if request.moves_pointer and request.point is not None:
+        # A window on another Space refuses one, so none is shown over what is here.
+        if request.moves_pointer and request.point is not None and not target.other_space:
             overlay.show_pointer_motion(
                 request.point[0], request.point[1], request.count, window_id=target.window_id
             )
@@ -1114,7 +1133,7 @@ def _perform(
         # The drag's START point: the glide shows the pointer arriving where the
         # sweep begins. The sweep itself is drawn by the real cursor the driver is
         # about to move, so animating the end point too would double it.
-        if request.moves_pointer:
+        if request.moves_pointer and not target.other_space:
             overlay.show_pointer_motion(
                 request.start[0], request.start[1], window_id=target.window_id
             )
@@ -1239,13 +1258,16 @@ def _refusal(
     "call get_state again" would only be noise (nothing in a refusal carries
     pixels or a tree in the first place).
 
+    A sentence quoting a very long title is cut to ``render.AHEAD_LIMIT``, so a reply
+    with a tree under it still fits.
+
     Fail-closed on a ceiling that cannot be evaluated: ``permitted_observation_
     channels`` already returns the empty set on an error, which lands on the
     detail-dropping branch below.
     """
     _audit_refused(session_key, agent, tool_name)
     shaped = _shape_desktop_sentence(detail, session_key=session_key, agent=agent, app=app)
-    return f"{ERROR_PREFIX}{shaped}"
+    return render.fit_ahead(f"{ERROR_PREFIX}{shaped}")
 
 
 def _already_running(
@@ -1293,7 +1315,7 @@ def _refusal_with_state(
     as an action's refresh is, and cached for this session, so the model's next call can
     act on an index shown here. The tree goes through :func:`_render_snapshot` (the
     ceiling, the floors and the redaction of any tree), never through the sentence, which
-    takes :func:`_refusal`'s egress pass, then ``render.fit_ahead``. The caller ran the
+    takes :func:`_refusal`'s egress pass and length cut. The caller ran the
     target policy on *target* and audited the read. A failed walk leaves the plain refusal.
     """
     budget = exc.budget if exc.budget is not None else service.snapshot_request()
@@ -1307,7 +1329,7 @@ def _refusal_with_state(
     sentence = f"{exc.fact} {REFUSAL_READ_AGAIN}"
     refusal = _refusal(sentence, session_key=session_key, agent=agent, app=app, tool_name=tool_name)
     tree = _render_snapshot(snap, req, session_key=session_key, agent=agent, app=app)
-    return f"{REFUSAL_STATE_HEADER.format(refusal=render.fit_ahead(refusal))}\n{tree}"
+    return f"{REFUSAL_STATE_HEADER.format(refusal=refusal)}\n{tree}"
 
 
 def _declared_observations(tool_name: str) -> tuple[str, ...]:

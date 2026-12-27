@@ -138,3 +138,24 @@ def _reset_stripped_quarantine_trees():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _reset_kept_tree_warnings():
+    """Start each test with no kept tree's live user already named.
+
+    ``agent_scratch._KEPT_WARNED`` silences the keep WARNING for a day per tree
+    and pid. A test that sweeps a tree a live process holds would otherwise find
+    the line already given by an earlier test that used the same pid.
+    """
+
+    def clear():
+        held = getattr(sys.modules.get("kiro_crew.agent_scratch"), "_KEPT_WARNED", None)
+        if held is not None:
+            held.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()

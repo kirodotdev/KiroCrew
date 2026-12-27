@@ -542,7 +542,7 @@ async def open_card(
         await asyncio.shield(pending)
     reused = _unanswered_card(state, slot_key, session_key, digest, questions)
     if reused and not _expiring(state, reused):
-        return {"ok": False, "code": "needs_approval", "ask_id": reused}
+        return _join(state, reused)
     opened: asyncio.Future[None] = asyncio.get_running_loop().create_future()
     opening[key] = opened
     try:
@@ -553,10 +553,21 @@ async def open_card(
             # The reused card had too little of its window left for the user to
             # answer it. Once a fresh card is up, end that one as its deadline
             # would; if none could be put up, keep it rather than leave no card.
-            if answer.get("code") == "needs_approval":
-                state.resolve_question(reused, None, reason="expired")
+            # An answer the user gave on it while the fresh one was being put up
+            # is theirs for this call, so the fresh card goes instead, unless they
+            # already answered the fresh one too. A card its last waiter withdrew
+            # meanwhile is gone: the fresh card, or its refusal, stands.
+            old = state._agent_asks.get(reused)
+            if not isinstance(old, dict):
+                pass
+            elif answer.get("code") != "needs_approval":
+                answer = _join(state, reused)
+            elif _answer(old) and state.resolve_question(
+                answer["ask_id"], None, reason="withdrawn"
+            ):
+                answer = _join(state, reused)
             else:
-                answer = {"ok": False, "code": "needs_approval", "ask_id": reused}
+                state.resolve_question(reused, None, reason="expired")
         return answer
     finally:
         opening.pop(key, None)
@@ -613,6 +624,19 @@ def _unanswered_card(
 #: joins a card with less would show the user a card that expires before they
 #: can read and answer it.
 _REUSE_MIN_LEFT_SECS = 60.0
+
+
+def _join(state: Any, ask_id: str) -> dict[str, Any]:
+    """Hand this post the card *ask_id* another post of the same call waits on.
+
+    Counted, so a cancelled call withdraws the card only once no other one waits
+    on it (``QuestionCoordinator.withdraw_agent_ask``). A repeat whose first post
+    lost its reply counts a waiter that never polls: when the repeat is cancelled
+    the card stays until the staleness watch ends it for want of a poll.
+    """
+    ask = state._agent_asks[ask_id]
+    ask["waiters"] = ask.get("waiters", 1) + 1
+    return {"ok": False, "code": "needs_approval", "ask_id": ask_id}
 
 
 def _expiring(state: Any, ask_id: str) -> bool:

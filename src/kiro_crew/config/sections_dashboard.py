@@ -1379,6 +1379,15 @@ class DashboardConfig:
             "turning it off shows them again. Read at each delivery; no restart.",
         ),
     )
+    smart_notification_remote_crews: bool = field(
+        default=True,
+        metadata=_meta(
+            "Smart notification: remote crews",
+            "While Smart notification is on, the bell also lists what waits on you on "
+            "every connected remote crew, and you answer it there. Each crew "
+            "needs its own Smart notification on. No restart.",
+        ),
+    )
     show_unread_dot: bool = field(
         default=True,
         metadata=_meta(

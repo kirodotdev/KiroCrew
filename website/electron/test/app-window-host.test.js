@@ -463,6 +463,38 @@ test("a cookie credential loads the page bare and probes with the cookie", async
   assert.deepStrictEqual(fake.exchanges, [], "the borrowed session needs no sign-in request");
 });
 
+test("only a borrowed session's requests go over the window's network stack", async (t) => {
+  for (const viaCookie of [true, false]) {
+    const overWindow = [];
+    const { host, fake, state } = await started([appRow("pets", OVERLAY_APP)], {
+      fetchGatewayAuth: async () => ({ value: "v", viaCookie }),
+      cookieHeader: (_url, value) => `mc_token_5476=${value}`,
+      cookieFetchImpl: async (url, init) => {
+        overWindow.push(new URL(url).pathname);
+        return { status: 200, json: async () => [appRow("pets", OVERLAY_APP)], init };
+      },
+    });
+    t.after(() => host.stop());
+    fake.registered.get("CommandOrControl+Alt+P")();
+    await settle();
+    await settle();
+    const overNode = state.fetches.map((f) => new URL(f.url).pathname);
+    const [used, unused] = viaCookie ? [overWindow, overNode] : [overNode, overWindow];
+    assert.ok(used.includes("/api/apps") && used.includes("/api/telemetry/app-view"), used.join(","));
+    assert.deepStrictEqual(unused, [], `viaCookie ${viaCookie}`);
+  }
+});
+
+test("a gateway that refuses the sign-in is named in the log once", async (t) => {
+  const { host, fake, state, lines } = makeHost([appRow("pets", OVERLAY_APP)]);
+  t.after(() => host.stop());
+  state.status = 403;
+  await host.start();
+  await host.reconcileOnce();
+  assert.strictEqual(fake.created.length, 0);
+  assert.strictEqual(lines.filter((l) => /refused this app's sign-in/.test(l)).length, 1);
+});
+
 // ── The boundary ──────────────────────────────────────────────────────────────
 
 test("NEGATIVE: a page cannot open another app's window, or one its app does not declare", async (t) => {

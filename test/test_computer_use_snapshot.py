@@ -197,7 +197,7 @@ class TestSecureFieldFloor:
         # leaked.
         import inspect
 
-        for fn in (render.render_apps, render.render_tree):
+        for fn in (render.render_apps, render._redacted_tree):
             source = inspect.getsource(fn)
             assert "policy.redact_result" in source, fn.__name__
 
@@ -979,8 +979,10 @@ class TestTheCeilingRoundTripIsLossless:
             traits=("editable", "selected"),
             focused=True,
             on=True,
+            described=True,
             walk_position=7,
             containers=(3, 1),
+            identity=("key of its title", "key of its value"),
         )
         bare = ElementRec(index=0, role="")
         defaulted = [

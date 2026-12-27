@@ -14,7 +14,10 @@
  *
  * A mounted window runs the dashboard's live socket (`useWebSocket`), as an app
  * pop-out window does through the shell it mounts. The SDK's `ChatPanel` sends
- * only while that socket is connected, and its streamed replies arrive on it.
+ * only while that socket is connected, and its streamed replies arrive on it. A `panel`
+ * also draws the dashboard's own dialog, for a question the SDK asks the person there.
+ * The other kinds do not: an overlay passes clicks outside its hit regions through, and a
+ * background window is never shown, so a question there is answered no.
  *
  * The router is a `MemoryRouter`. The shell answers a page message only while
  * the document URL is still this window's own path, so an app's SDK
@@ -27,6 +30,7 @@ import { Provider } from 'react-redux'
 import { QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
 import { queryClient } from '../api/queryClient'
+import AppConfirmHost from '../components/AppConfirmHost'
 import AppHost from '../components/AppHost'
 import { usePreventFileDropNavigation } from '../hooks/usePreventFileDropNavigation'
 import { useWebSocket } from '../hooks/useWebSocket'
@@ -61,26 +65,34 @@ function DesktopWindowSocket(): null {
 export function DesktopWindowPage({ target, bridge }: { target: DesktopWindowTarget; bridge: DesktopWindowBridge }) {
   useTransparentDocument()
   usePreventFileDropNavigation()
-  const { data: apps, isSuccess, isError, error } = useQuery({
+  const { data: apps, isError, error, refetch } = useQuery({
     queryKey: ['apps'],
     queryFn: () => api.listApps(),
     staleTime: Infinity,
   })
-  const app = isSuccess ? apps.find(a => a.name === target.app) : undefined
+  // No dashboard shell reads the list again here when an app is turned off or approved.
+  useEffect(() => {
+    const reread = () => void refetch()
+    window.addEventListener('mc:apps-changed', reread)
+    return () => window.removeEventListener('mc:apps-changed', reread)
+  }, [refetch])
+  const app = apps?.find(a => a.name === target.app)
   const declared = app ? declaredDesktopWindow(app.manifest, target.window) : null
   const usable = !!app && !!declared && app.enabled !== false
   useEffect(() => {
-    if (isError) {
+    // A failed read closes the window only while there is no list to go by.
+    if (isError && !apps) {
       // eslint-disable-next-line no-console -- the window is never revealed, so the log is the only trace
       console.error(`[DesktopWindow] ${target.app}/${target.window}: could not read the app list:`, error)
     }
-    if (isError || (isSuccess && !usable)) bridge.close()
-  }, [isError, error, isSuccess, usable, bridge, target.app, target.window])
+    if ((isError && !apps) || (apps && !usable)) bridge.close()
+  }, [isError, error, apps, usable, bridge, target.app, target.window])
   const onFailure = useCallback(() => bridge.close(), [bridge])
   if (!usable || !app || !declared) return null
   return (
     <>
       <DesktopWindowSocket />
+      {declared.kind === 'panel' && <AppConfirmHost />}
       <AppHost app={app} entry={declared.entry} onFailure={onFailure} />
     </>
   )

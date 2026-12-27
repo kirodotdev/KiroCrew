@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Container, Iterator, Mapping
 
 from kiro_crew import pinned_fs, platform_compat
+from kiro_crew.apps import agent_copies
 from kiro_crew.apps.agent_mcp_policy_entry import (
     AmbientMcpUnreadable,
     agent_entry,
@@ -1097,8 +1098,15 @@ def _register_agents(
 
     Returns list of registered agent names (namespaced).
     """
+    from kiro_crew.apps.bridges_agent_copies import (  # circular import
+        _agent_copy_for,
+        _copy_decides,
+        _finish_agent_copy,
+    )
+
     registered: list[str] = []
     dispatchable: set[str] = set()
+    source = agent_copies.installed_source_note(app_name)
 
     def skipped(entry: str, reason: str) -> None:
         if left_out is not None:
@@ -1215,6 +1223,11 @@ def _register_agents(
             # agents directory, which the sandbox seals read-only like the spec.
             record_path = link_path.with_suffix(_TEMPLATE_RECORD_SUFFIX)
             prior_record = _read_agent_config(record_path)
+            source = source or (prior_record or {}).get(agent_copies.SOURCE_KEY, "")
+            copied = _agent_copy_for(app_name, link_path, source)
+            use_copy = copied is not None and _copy_decides(copied, prior_on_disk, prior_record)
+            if copied is not None and use_copy:
+                prior_on_disk, prior_record = copied.spec, copied.record
 
             # Drop a legacy SYMLINK from an older Kiro Crew (which pointed at a file
             # inside the app) so the write below lands a real file at this path.
@@ -1259,6 +1272,8 @@ def _register_agents(
                 merged = _enforce_declared_mcp_tools(merged, manifest)
                 merged = _apply_agent_prompt(merged, agent_name, policy, app_name, app_root)
                 record = _template_record(merged, prior_on_disk, prior_record)
+                if source:
+                    record[agent_copies.SOURCE_KEY] = source
                 merged = _preserve_user_agent_edits(link_name, prior_on_disk, merged, prior_record)
                 # LAST governance pass, on the map that is about to be written. By this
                 # point `autoApprove` could have come from the app's own manifest, the
@@ -1309,7 +1324,11 @@ def _register_agents(
                 with _agent.agents_spec_lock(agents_dir):
                     if _agent._declined_foreign_spec_write(link_path):
                         continue
-                    atomic_write(link_path, json.dumps(merged, indent=2) + "\n")
+                    from kiro_crew.host_import_ledger import crew_written
+
+                    payload = (json.dumps(merged, indent=2) + "\n").encode("utf-8")
+                    with crew_written(link_path, merged.get("hooks"), payload=payload, copied=True):
+                        atomic_write(link_path, payload)
                     for granted_names, switched_off_names in applied:
                         record_policy_applied(
                             app_name,
@@ -1324,6 +1343,7 @@ def _register_agents(
                         # value this write took from a changed template reads as the
                         # user's next time and is kept.
                         logger.warning("Could not write %s: %s", record_path.name, exc)
+                    _finish_agent_copy(app_name, link_path, copied, used=use_copy, source=source)
                 _audit_declared_mcp_tools(app_name, agent_name, manifest, merged)
                 registered.append(_namespace(app_name, agent_name))
                 # The DECLARED name only — kiro-cli enumerates agents by their
@@ -1380,8 +1400,12 @@ def _owned_agents_dir(agents_dir: Path, has_candidates: Callable[[], bool]) -> I
         yield not _agent._declined_foreign_spec_removal(agents_dir / AGENT_FILENAME)
 
 
-def _deregister_agents(app_name: str) -> int:
-    """Remove all agent symlinks for an app from ~/.kiro/agents/."""
+def _deregister_agents(app_name: str, *, copy_edits: bool = False) -> int:
+    """Remove all agent symlinks for an app from ~/.kiro/agents/.
+
+    ``copy_edits`` is for a removal that only a failed read asks for: each spec is copied
+    first (:mod:`kiro_crew.apps.agent_copies`).
+    """
     prefix = _safe_link_name(app_name + "/")
     removed = 0
     agents_dir = _kiro_agents_dir()
@@ -1409,7 +1433,19 @@ def _deregister_agents(app_name: str) -> int:
     with _owned_agents_dir(agents_dir, has_candidates) as owned:
         if not owned:
             return 0
-        for entry in agents_dir.iterdir():
+        entries = list(agents_dir.iterdir())
+        if copy_edits:
+            from kiro_crew.apps.bridges_agent_copies import _copy_agents  # circular import
+
+            specs = [
+                entry
+                for entry in entries
+                if entry.name.startswith(prefix) and entry.name.endswith(".json")
+            ]
+            _copy_agents(app_name, specs)
+            # One that could only be kept under another name is removed already.
+            removed += sum(not os.path.lexists(spec) for spec in specs)
+        for entry in entries:
             if entry.name.startswith(prefix) and entry.name.endswith(".json"):
                 try:
                     entry.unlink()

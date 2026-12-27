@@ -7095,9 +7095,17 @@ directory. So before the sweep reclaims a tree whose named groups are all dead,
 it reads the process table once per pass (`agent_scratch_users.scratch_users`,
 Linux `/proc`) and keeps any tree that a live process still uses: a
 `SCRATCH_ENV_KEYS` value in its exec-time environment, its working directory or
-an open descriptor names a path inside it. Each pass that keeps such a tree logs
-a WARNING naming the tree and the pid; the first pass after that process is gone
-reclaims it. The exec-time environment of the sweeping process and of each exec
+an open descriptor names a path inside it. The first pass that keeps such a tree
+for a pid logs a WARNING naming the tree and the pid, and so does the first pass
+`_KEPT_REWARN_SECONDS` (24 hours) after that WARNING, so the line comes back
+about once a day while the tree is held; the passes between log it at
+DEBUG (`agent_scratch._log_kept`). A different pid on the tree warns at once,
+and so does the same pid with another start id (`platform_compat.get_process_start_id`),
+since that is a recycled pid.
+The memo (`_KEPT_WARNED`, in memory only, one entry per tree) drops a tree when
+a pass finds no live user of it, and at the end of each full pass once the tree
+is gone or its pid has exited. The first pass after that process is gone
+reclaims the tree. The exec-time environment of the sweeping process and of each exec
 supervisor above it (`platform_compat.is_exec_supervisor_of_this_process`, such
 as the `toolbox-exec` launcher that runs the gateway as its child) is not read:
 a gateway started from an agent shell keeps that shell's exports there after it

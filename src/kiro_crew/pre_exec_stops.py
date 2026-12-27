@@ -67,6 +67,35 @@ def register_pre_exec_stop(name: str, stop: PreExecStop) -> Callable[[], None]:
     return _unregister
 
 
+#: Blocking stops for the second signal's force exit, which runs no stop above.
+_force_exit_stops: dict[str, Callable[[], object]] = {}
+
+
+def register_force_exit_stop(name: str, stop: Callable[[], object]) -> Callable[[], None]:
+    """Run blocking *stop* in the second signal's force exit, until unregistered.
+
+    That exit runs on a thread of its own while the loop may be stuck, so *stop* must be
+    bounded, safe to run off the loop and safe to repeat. *name* and the returned
+    unregister callable work as in :func:`register_pre_exec_stop`.
+    """
+    _force_exit_stops[name] = stop
+
+    def _unregister() -> None:
+        if _force_exit_stops.get(name) is stop:
+            del _force_exit_stops[name]
+
+    return _unregister
+
+
+def run_force_exit_stops() -> None:
+    """Run every force-exit stop in turn; never raises."""
+    for name, stop in list(_force_exit_stops.items()):
+        try:
+            stop()
+        except Exception:  # noqa: BLE001 - the exit must still run
+            logger.debug("%s stop before the force exit failed", name, exc_info=True)
+
+
 #: What a run's log lines call the step it comes before, and what then goes on
 #: anyway: the in-place restart, or the gateway's hard exit.
 _OCCASIONS = {"restart": "restarting", "exit": "exiting"}

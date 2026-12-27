@@ -150,7 +150,8 @@ class TestPathOnlyInstall:
         assert kiro_cli.mandatory_mcps_drop_allowed(binary) is True
 
         stat = os.stat(binary)
-        os.utime(binary, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+        # Two seconds, so the stamp also moves on a volume that stores two-second stamps.
+        os.utime(binary, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
 
         assert kiro_cli.mandatory_mcps_drop_allowed(binary) is False
         assert len(started) == 1, "the new file is read in the background, not waited for"
@@ -229,7 +230,8 @@ class TestOperatorOverride:
         assert runs == [[binary, "--version"]]
 
         stat = os.stat(binary)
-        os.utime(binary, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+        # Two seconds, so the stamp also moves on a volume that stores two-second stamps.
+        os.utime(binary, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
 
         assert kiro_cli.mandatory_mcps_drop_allowed(binary) is False
         assert kiro_cli.mandatory_mcps_drop_allowed(binary) is False

@@ -508,6 +508,28 @@ class McpResourceSubscriptionsConfig:
             "pin one more is refused with a reason. Default 16.",
         ),
     )
+    wake_window_secs: float = field(
+        default=60.0,
+        metadata=_meta(
+            "Wake Coalescing Window",
+            "Seconds a subscription's updates are folded into one wake. 0 removes "
+            "the coalescing delay; text past the per-wake size limit is still "
+            "folded, with a dropped-text notice. At most 86400 (one day); a larger "
+            "value is ignored. Read when the gateway starts, so a change takes "
+            "effect after a restart. Default 60.",
+            restart=True,
+        ),
+    )
+    wakes_per_day: int = field(
+        default=48,
+        metadata=_meta(
+            "Wakes Per Day",
+            "How many wakes one subscription may deliver per UTC day before it "
+            "pauses until the next day. 0 means no daily limit. Read when the "
+            "gateway starts, so a change takes effect after a restart. Default 48.",
+            restart=True,
+        ),
+    )
 
 
 @dataclass

@@ -1045,55 +1045,62 @@ class DiscordDispatcher:
 
         _pick_before = self._model_pref.get(scope_id)
         try:
-            outcome = await self._channel_turns(attachment_images).answer(
-                Asker(
-                    session_key,
-                    chan_id,
-                    # Durable inbound spool, for a USER message only: a wake is
-                    # generated work whose own loop re-fires after a restart.
-                    route=inbound_route,
-                    start_priority=person_priority(msg.person_origin),
-                    # The token ``!stop`` names this sender by, built as it builds it.
-                    owner=_entry_owner(
-                        _QueuedOrigin(
-                            user_id=str(user_id),
-                            channel_id=str(channel_id),
-                            thread_id=str(thread_id or ""),
-                        )
+            from kiro_crew.messaging.link import driving
+
+            # A resumed session runs under its own key; this conversation drives it.
+            native = self._session_key(user_id, thread_id) if resumed_key is not None else ""
+            with driving(session_key, native):
+                outcome = await self._channel_turns(attachment_images).answer(
+                    Asker(
+                        session_key,
+                        chan_id,
+                        # Durable inbound spool, for a USER message only: a wake is
+                        # generated work whose own loop re-fires after a restart.
+                        route=inbound_route,
+                        start_priority=person_priority(msg.person_origin),
+                        # The token ``!stop`` names this sender by, built as it builds it.
+                        owner=_entry_owner(
+                            _QueuedOrigin(
+                                user_id=str(user_id),
+                                channel_id=str(channel_id),
+                                thread_id=str(thread_id or ""),
+                            )
+                        ),
+                        audit_caller=f"discord:{user_id}",
+                        reply_to=(channel_id, scope_id, gen),
+                        resumed=resumed_key is not None,
+                        # Record the conversation's REAL send target, the one ``!link``
+                        # and ``!unlink`` also name, so unattended output about the
+                        # session can reach the user and a turn later taken from the
+                        # dashboard is mirrored back here. A resumed session's own
+                        # surface owns its output, and ``!link`` refuses there too, so
+                        # the automatic path must not do what the explicit one declines.
+                        origin=(
+                            None
+                            if resumed_key is not None
+                            else self._origin_mirror_link(channel_id)
+                        ),
+                        # ``model`` applies only when this turn COLD-STARTS the session:
+                        # the fast path returns a reused session before it consults the
+                        # argument, which is exactly what ``!model``'s reply promises.
+                        model=_pick_before or None,
+                        # A resumed session runs its own persisted agent.
+                        agent=None if resumed_key is not None else self._resolve_agent(scope_id),
                     ),
-                    audit_caller=f"discord:{user_id}",
-                    reply_to=(channel_id, scope_id, gen),
-                    resumed=resumed_key is not None,
-                    # Record the conversation's REAL send target, the one ``!link``
-                    # and ``!unlink`` also name, so unattended output about the
-                    # session can reach the user and a turn later taken from the
-                    # dashboard is mirrored back here. A resumed session's own
-                    # surface owns its output, and ``!link`` refuses there too, so
-                    # the automatic path must not do what the explicit one declines.
-                    origin=(
-                        None if resumed_key is not None else self._origin_mirror_link(channel_id)
+                    text,
+                    _renderer,
+                    decider=decider,
+                    prepare=_prepare,
+                    monitor=(
+                        MonitorWake(monitor_completion, _wake_still_current)
+                        if monitor_completion is not None
+                        else None
                     ),
-                    # ``model`` applies only when this turn COLD-STARTS the session:
-                    # the fast path returns a reused session before it consults the
-                    # argument, which is exactly what ``!model``'s reply promises.
-                    model=_pick_before or None,
-                    # A resumed session runs its own persisted agent.
-                    agent=None if resumed_key is not None else self._resolve_agent(scope_id),
-                ),
-                text,
-                _renderer,
-                decider=decider,
-                prepare=_prepare,
-                monitor=(
-                    MonitorWake(monitor_completion, _wake_still_current)
-                    if monitor_completion is not None
-                    else None
-                ),
-                skill_trigger_text=skill_trigger_text,
-                # Only an option press carries a tag; its label goes as written.
-                quick_prompts=not origin_tag,
-                honor_auto_approve=sender_is_owner,
-            )
+                    skill_trigger_text=skill_trigger_text,
+                    # Only an option press carries a tag; its label goes as written.
+                    quick_prompts=not origin_tag,
+                    honor_auto_approve=sender_is_owner,
+                )
             if resumed_key is None and outcome.stop_reason is not None:
                 # The pick is what `!model` shows and a cold start re-applies, so
                 # it follows a promotion from a prompt this call ran (a BUSY or

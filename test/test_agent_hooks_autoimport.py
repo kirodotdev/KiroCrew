@@ -1178,6 +1178,48 @@ class TestKiroHooksAutoimport:
         assert kwargs == {"field": "hooks_dir", "value": str(hooks_dir)}
         assert "cannot resolve hooks_dir" in reason.lower()
 
+    @requires_symlinks
+    def test_kiro_hooks_autoimport_skips_a_looping_hooks_dir(
+        self, tmp_path: Path, monkeypatch, caplog
+    ):
+        """A hooks folder that runs through a symlink loop is skipped with a warning, not
+        raised, on every Python: 3.12's ``resolve()`` raises ``RuntimeError`` on it, and
+        3.13+ returns it."""
+        import logging
+
+        from kiro_crew import agent as _agent_mod
+        from kiro_crew.agent import _autoimport_kiro_hooks
+
+        loop = tmp_path / "loop"
+        loop.symlink_to(loop)
+        hooks_dir = loop / "hooks"
+
+        sel_calls: list[tuple[str, str, str, dict]] = []
+
+        def _record_sel(event: str, command: str, reason: str, **kwargs: object) -> None:
+            sel_calls.append((event, command, reason, kwargs))
+
+        monkeypatch.setattr(_agent_mod, "_sel_hook_rejected", _record_sel)
+
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.agent"):
+            try:
+                result = _autoimport_kiro_hooks(hooks_dir)
+            except RuntimeError as exc:
+                pytest.fail(f"a looping hooks folder raised out of autoimport: {exc}")
+        assert result == {}
+        assert any(
+            record.levelno == logging.WARNING and "skipping" in record.getMessage()
+            for record in caplog.records
+        ), caplog.text
+        assert sel_calls == [
+            (
+                "autoimport",
+                "",
+                "cannot resolve hooks_dir",
+                {"field": "hooks_dir", "value": str(hooks_dir)},
+            )
+        ]
+
     def test_kiro_hooks_autoimport_handles_valueerror_on_entry_resolve(
         self, tmp_path: Path, monkeypatch
     ):

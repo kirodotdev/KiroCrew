@@ -825,8 +825,8 @@ day in the future (a test fixture can set one) counts as touched when that date
 was set, not on that date, except on Windows, where it keeps the directory until
 that date. On Linux a directory is also kept while any other running process
 still uses it as its temp directory, as its working directory or through an open
-file, and the gateway log names it and that process in a WARNING line on every
-hourly sweep that keeps it:
+file. The gateway log names it and that process in a WARNING line when a sweep
+first keeps it for that process, then about once a day while it stays kept:
 `agent-scratch: keeping '<name>': its owners are dead, but live pid <pid> still uses it`.
 A Codex runtime's private database directory goes sooner: when Kiro Crew stops
 that runtime and finds none of its processes left, it deletes the directory at

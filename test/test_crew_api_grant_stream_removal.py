@@ -28,6 +28,7 @@ from kiro_crew.dashboard.crew_api_instance_events import (
     InstanceLog,
 )
 from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 #: A grant id no record holds: what a grant whose record is gone left behind.
 GONE = "grt_" + "G" * 16
@@ -45,6 +46,10 @@ def clock() -> _Clock:
 
 @pytest.fixture
 def log(tmp_path, clock, monkeypatch) -> InstanceLog:
+    # Its lines are read right after a revoke: wait for them however slow the disk is.
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.local_authorization_streams.WAIT_SECS", FALLBACK_TIMEOUT_SECS
+    )
     log = InstanceLog(directory=tmp_path / "instance", clock=clock)
     monkeypatch.setattr(instance_events, "gateway_instance_log", lambda: log)
     return log

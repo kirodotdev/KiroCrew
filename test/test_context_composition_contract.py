@@ -107,7 +107,7 @@ _STABLE_TEXT = {
 }
 
 _STABLE_TEXT_SHA256 = {
-    "aws_access_note": "1a3d262a21b7d5ec1ec0f5d14a1a190079698e6b1f0d2ac9597e4c7cd40ca12d",
+    "aws_access_note": "189244be19e4725542affc8f910d5d9648c2649ca725e8cedff87f4309730039",
     "context_scope_all_withheld": "0eb372a720c3e3f1ce48bfe44174ccd3572a9d2fb8c8bbb8b11d3ed533fbf1db",
     "critical_rules": "c6526dcb29b64493744efd578ab84bc4ad8efb0e53baac28f36124d1be6fbe49",
     "critical_rules_channel": "5406caca329f90dd80acd89ef32ced375d290558adb84bd3bbc616ad44ae214c",
@@ -708,7 +708,7 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
         ],
     ),
     "hook_modify_with_quick_prompt": (
-        "8e479587f79b6d4f765f62f205a375932025ded780f94ba2bfbac1a7650f398b",
+        "8120c77fe8d8aa60911f92692f6efcde07f8420ed164e16444c00dbcc369ae2b",
         [
             ("date", 67),
             ("reply_format_rules", 1389),
@@ -851,7 +851,7 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
         ],
     ),
     "subagent_scope": (
-        "8f7c04b6e874098e2057f3a8b5ce54fb3fd34d5fd17e6ba6a8c5e1f824efbddb",
+        "c7cc411d6711c5181e4583ac18b639cb24d01e06a33f144750a13026cad55316",
         [
             ("agent_instructions", 145),
             ("session_wrapper", 297),
@@ -862,7 +862,7 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
             ("docs_pointer", 235),
             ("unclassified", 26),
             ("working_folder", 251),
-            ("aws_access", 465),
+            ("aws_access", 793),
             ("request_header", 50),
         ],
     ),
@@ -914,7 +914,7 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
         ],
     ),
     "user_range_with_prefix": (
-        "ab3b83d95da9f42b461a5817f64358e3adcd7dd1bb77c9ae0557f65758b2f394",
+        "d0c47bcb34cf41d4286af611c6a779b4b7d564e17bf75627d4780b2c2ceee840",
         [
             ("date", 67),
             ("reply_format_rules", 1389),

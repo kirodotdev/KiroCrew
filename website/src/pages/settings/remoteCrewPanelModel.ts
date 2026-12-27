@@ -74,6 +74,31 @@ export const isRegistered = (j: LaunchJob) => j.steps.some(st => st.key === 'con
  *  a sign-in retry can be waiting on a code for a machine that is being deleted. */
 export const hostIsGoing = (j: LaunchJob) => !!j.removal_requested_at || !!j.removed_at
 
+/** A host whose removal is under way: asked, not yet confirmed, and not failing. A
+ *  failing one keeps its crew row's controls, so the owner can still act on it. */
+export const hostBeingRemoved = (j: LaunchJob) => hostIsGoing(j) && !j.removed_at && !j.removal_failures
+
+/** The launches whose "source archive left in S3" notice was closed in this browser,
+ *  so each is said once. Newest last; only the last 50 are kept. */
+export const SOURCE_LEFT_SEEN_KEY = 'mc-cloud-source-left-seen'
+
+export function readSeenSourceLeft(): string[] {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(SOURCE_LEFT_SEEN_KEY) ?? '[]')
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(-50) : []
+  } catch {
+    return []
+  }
+}
+
+export function writeSeenSourceLeft(ids: string[]): void {
+  try {
+    localStorage.setItem(SOURCE_LEFT_SEEN_KEY, JSON.stringify(ids.slice(-50)))
+  } catch {
+    // Storage off or full: the notice is closed for this page only.
+  }
+}
+
 /** A launch that created a crew but whose Kiro sign-in never confirmed. Such a
  *  crew is registered (Stop / Delete work) but a chat on it fails with "not
  *  logged in", so it must not read as ready to connect. One that is going has no

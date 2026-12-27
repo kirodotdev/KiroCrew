@@ -27,10 +27,10 @@ describe('OwnerActionNoticeBody', () => {
     )
   })
 
-  it('says what a pod is and whose account it uses beside the sentence', () => {
+  it('says whose account the pod uses beside the sentence', () => {
     render(<OwnerActionNoticeBody card={card({ notice_id: 'attach_notice', user: 'builder' })} disabled={false} />)
     expect(screen.getByTestId('owner-action-pod-hint').textContent).toBe(
-      "A pod is a copy of Kiro Crew that does this app's work. builder is the account it uses on that machine."
+      "builder is the account the pod uses on that machine."
         + ' To take this back later, ask the app to detach this machine.',
     )
   })

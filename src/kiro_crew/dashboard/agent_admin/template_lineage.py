@@ -52,10 +52,15 @@ def _write_spec_file(dest: Path, data: dict) -> None:
     per ``sanitize_agent_config_governance``'s contract, every whole-config
     writer must filter immediately before persisting.
     """
+    from kiro_crew.host_import_ledger import crew_written
+
     sanitize_agent_config_governance(data)
     try:
-        with open(dest, "x", encoding="utf-8") as f:
-            f.write(json.dumps(data, indent=2) + "\n")
+        payload = (json.dumps(data, indent=2) + "\n").encode("utf-8")
+        with open(dest, "xb") as f:
+            with crew_written(dest, data.get("hooks"), payload=payload, copied=True):
+                f.write(payload)
+                f.flush()
     except FileExistsError:
         # The exclusive create lost the race: dest is a CONCURRENT CREATOR'S
         # file, never ours to remove.

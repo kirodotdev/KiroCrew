@@ -1951,7 +1951,11 @@ content hash and the model prompt have no form for bytes and no text stands for 
 faithfully, so the pass leaves that row out of the journal and does not change it. Its
 metadata stays as it was, and a repair of the row is noted and journalled like any
 edit. Each pass that meets such rows logs one WARNING per relation naming each row's
-key and columns (the first 20, then a count), never a value. Each pass that journals a `lesson.*` row
+key and columns (the first 20, then a count), never a value. A lesson's text that is not
+valid UTF-8, which Python cannot read, is stored as a BLOB of the same bytes when a pass
+meets it, so its row is one of these; in a fact or an episode it still fails the open. Such
+text in a lesson's `embedding` is cleared with a WARNING instead, since a BLOB there would be
+scored as a vector: the lesson stays and the embedding backfill computes a new one. Each pass that journals a `lesson.*` row
 with no metadata yet (`backfill`, `legacy_import`: a row stored by a path that kept no
 history, so `write_lesson`'s copy check never ran on it) logs one WARNING naming each
 live one (the first 20 keys, each cut to 120 characters and quoted, then a count), so a copy among them can be found. The other paths that
@@ -6743,7 +6747,12 @@ Because a promotion tombstones every row it folds, `promote` bounds its threshol
 before it runs (`dashboard/memory_request_bounds.py`, each change logged as a warning):
 a `min_count` below 2 runs as 2 and a `min_sim` at or below 0 runs at the 0.75
 default. Any other number, NaN included, is forwarded as sent. A non-numeric threshold
-is a 400.
+is a 400. Every "user prefers" cluster infers `pref.general` and every tool fact of a
+project one `project.<name>.tool`, so the clusters are written largest first, then by
+value, and a cluster whose key already holds another value (from this pass, an earlier
+one, the migration or a person) is skipped and keeps its episodes, warned once per store.
+A blank held value is still the store's to repair, and a write that lands between
+promotion's read of the key and its own write fails the revision check and is skipped too.
 `PUT /api/memory/semantic` clamps a numeric `confidence` to `0..1` (an integer too
 large for a float included), stores `true`/`false` as 1.0/0.0, and stores 1.0 for
 NaN or a non-number, as it does for a missing one. A `lesson.*` key whose rule or
@@ -8552,6 +8561,8 @@ introduce fragment-loading machinery solely to deduplicate prose.
 Frontmatter is parsed line-by-line (`_parse_frontmatter`): only a column-0 `key: value` line is a field. A value that is a bare block-scalar indicator (`>`, `|`, optionally chomped with `-`/`+`) is resolved from the indented lines that follow — folded (`>`) folds single breaks to spaces while preserving blank-line counts and more-indented line breaks, literal (`|`) preserves newlines — so a multi-line `description` still routes. Explicit indentation indicators (`>2`) are not supported. The other frontmatter readers stay reconciled with this resolution: the onboarding import gate treats a bare indicator as an activating `always` value (fail-closed), the auto-skill update path's `history._frontmatter_value` resolves block scalars the same way, so a live skill's block-scalar `description`/`triggers` survive the staged-candidate round-trip instead of collapsing to the indicator character, and the skill-provider preview endpoint (`dashboard/handlers/discover.py`) parses SKILL.md with the loader's own grammar, so the previewed name/description match what the installed skill will show.
 
 Supports nested directories (e.g. `skills/utils/tiny-url/SKILL.md`). The skill name is the relative path from the skills root (e.g. `utils/tiny-url`).
+
+The dashboard's skills list, skill budget view and Bot editor show a name with `-` and `_` as blanks and a capital at the start of each word, in any alphabet (`titleWords` in `website/src/utils/titleWords.ts`: `über-uns` reads "Über Uns"). This is display only: the stored name and the key stay as written. The list's filter also reads the name as shown.
 
 Cold discovery overlaps filesystem I/O through a bounded worker pool. Global
 directory probes are committed in sorted depth-first order, preserving the same

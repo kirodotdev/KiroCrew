@@ -538,14 +538,15 @@ async def test_a_request_the_agent_goes_on_with_keeps_its_entry(
 
 @pytest.mark.asyncio
 async def test_needs_you_ends_the_turn_and_never_reaches_the_agent(held, armed, runs) -> None:
-    runs.outcome = loop.Outcome(
+    ended = loop.Outcome(
         loop.NEEDS_YOU, "hard_to_undo", "Mail", left='button "Send"', done=("Pressed New",)
     )
+    runs.outcome = SimpleNamespace(**{**vars(ended), "left_label": "Send", "left_held": ""})
     record = await _turn()
     [words] = _replies(record)
     assert words == (
-        'I didn\'t press "Send" in Mail. It may be hard to undo. Press it yourself, then ask me '
-        "for the rest."
+        'I didn\'t press "Send" in Mail. It may be hard to undo. Do it yourself, then ask me for '
+        "the rest."
     )
     # The panel shows it as neither done nor failed.
     [row] = [row for row in record.window if row.get("content") == words]
@@ -700,24 +701,15 @@ async def test_the_language_of_a_fast_run_is_the_chats_from_then_on(monkeypatch)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("left", "said"),
-    [
-        ('button "Send"', 'I didn\'t press "Send" in Mail.'),
-        ('textfield "To"', 'I didn\'t type into "To" in Mail.'),
-        ("textarea", "I didn't type into textarea in Mail."),
-        ("", "I stopped in Mail because the window has a password field."),
-    ],
-)
-async def test_a_step_left_to_the_person_is_named(monkeypatch, left: str, said: str) -> None:
+async def test_a_password_field_ends_the_run_with_its_own_line(monkeypatch) -> None:
     from kiro_crew.config import live
     from kiro_crew.dashboard import desktop_replies
 
     cfg = SimpleNamespace(dashboard=SimpleNamespace(preferred_language="en"))
     monkeypatch.setattr(live, "snapshot", lambda: cfg)
     turn: Any = SimpleNamespace(slot=_ChatSlot("desk-1"), message=WORDS)
-    outcome = loop.Outcome(loop.NEEDS_YOU, app="Mail", left=left)
-    assert (await desktop_replies.words(turn, outcome)).startswith(said)
+    said = await desktop_replies.words(turn, loop.Outcome(loop.NEEDS_YOU, app="Mail"))
+    assert said.startswith("I stopped in Mail because the window has a password field.")
 
 
 def test_every_reply_language_has_every_line() -> None:

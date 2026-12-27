@@ -175,7 +175,7 @@ export interface RelayViewerAccount {
   startUrl?: string
 }
 
-export function createInstancesEndpoints({ get, post, del, patch, j, jfetch: fetch, jInstancesDisabled, jRelayViewer, jCrewPeerFolders, jInstanceChatSlots, jCrewPeerRooms, sessionKeyHeader: _sk }: ClientTransport) {
+export function createInstancesEndpoints({ get, post, del, patch, j, jfetch: fetch, jInstancesDisabled, jRelayViewer, jCrewPeerFolders, jInstanceChatSlots, jCrewPeerRooms, jCrewPeerInbox, sessionKeyHeader: _sk }: ClientTransport) {
   const registryAndTransfer = {
     // Instances (multi-instance management) — owner-only, gated by instances.enabled.
     // listInstances throws ApiError(403) when the feature is disabled; callers
@@ -420,6 +420,12 @@ export function createInstancesEndpoints({ get, post, del, patch, j, jfetch: fet
     // folder poll's two routine answers and the crew's boot-time `channels_unavailable` are not journaled.
     crewPeerRooms: (instanceId: string, path: string) =>
       get(crewPeerUrl(instanceId, path)).then(jCrewPeerRooms),
+    // The bell's poll of what waits on the person on that crew (`useRemoteInbox`).
+    // `unknown` on purpose: `remoteItems` checks each field it draws.
+    crewPeerInbox: (instanceId: string): Promise<unknown> =>
+      get(crewPeerUrl(instanceId, 'api/notifications/inbox')).then(jCrewPeerInbox),
+    crewPeerDelete: (instanceId: string, path: string, body: object) =>
+      del(crewPeerUrl(instanceId, path), body).then(j),
     crewPeerPost: (instanceId: string, path: string, body: object = {}) =>
       post(crewPeerUrl(instanceId, path), body).then(j),
   }

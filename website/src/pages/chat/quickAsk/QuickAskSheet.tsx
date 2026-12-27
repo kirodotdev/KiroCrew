@@ -171,7 +171,7 @@ export default function QuickAskSheet({ ask, sessionKey, mode, onCollapse }: {
       {/* The sheet's bottom space (and the phone's bottom inset) lives here, not in
           the sheet's padding: the scroll then ends at the sheet's edge, so the
           pinned answer row leaves no strip for the fields to show through. */}
-      <p className="mt-3 pb-[max(20px,env(safe-area-inset-bottom))] text-center text-[11px] text-muted">{i18nT('pages.chat.quickAsk.kiro_paused')}</p>
+      <p className="mt-3 pb-[max(20px,var(--safe-area-bottom))] text-center text-[11px] text-muted">{i18nT('pages.chat.quickAsk.kiro_paused')}</p>
       {edges.bottom && !rowPinned && <MoreBelowFade className="sticky bottom-0 -mt-6" />}
     </div>
   )

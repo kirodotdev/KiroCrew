@@ -21,8 +21,11 @@ from acp_session_mcp_helpers import agents_dir_fixture  # noqa: F401
 from acp_session_mcp_helpers import isolated_seed_provenance  # noqa: F401
 from acp_session_mcp_helpers import _by_name, _write_spec
 
+from kiro_crew.acp import session_mcp
 from kiro_crew.acp.client import AcpClient
 from kiro_crew.acp.types import ACP_BACKEND_OPENCODE, ACP_BACKEND_PI
+from kiro_crew.agent_materialization import mcp_sources
+from kiro_crew.mcp_provenance import SOURCE_KEY
 
 _MEMBER_KEY = "dashboard:member-kirocrew"
 
@@ -84,6 +87,28 @@ class TestPiCarriesSpecDeclaredServers:
         core = _by_name(client._session_mcp_servers())["kirocrew-core"]
         env = {p["name"]: p["value"] for p in core.get("env") or []}
         assert env.get("KIROCREW_SESSION_KEY") == _MEMBER_KEY
+
+    def test_what_runs_is_recorded_from_the_spec_built_for_this_session(
+        self, tmp_path, agents_dir, monkeypatch
+    ):
+        # Only that spec says the server is an app's: neither the agent's own file nor the
+        # array does.
+        foo = {"command": "/bin/foo", "args": ["serve"]}
+        _write_spec(agents_dir, servers={"foo": foo}, tools=["@foo"])
+        project = session_mcp.session_mcp_projection
+
+        def per_session(*args, **kwargs):
+            built = project(*args, **kwargs)
+            stamped = {"foo": {**foo, SOURCE_KEY: "notes:foo"}}
+            return built._replace(agent_spec={**(built.agent_spec or {}), "mcpServers": stamped})
+
+        monkeypatch.setattr(session_mcp, "session_mcp_projection", per_session)
+        monkeypatch.setattr(
+            mcp_sources, "_collect_app_mcp_servers", lambda audit: {"notes:foo": {}}
+        )
+        client = _member_client(tmp_path, ACP_BACKEND_PI)
+        assert "foo" in _by_name(client._session_mcp_servers())
+        assert client._started_servers.servers["foo"] == ()
 
 
 class TestSpecRestrictionsAreHonoured:

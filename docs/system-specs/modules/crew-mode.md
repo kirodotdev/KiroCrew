@@ -2097,8 +2097,13 @@ Bot's thread saves the drop of the Bot's own stopped turn from what Resume conti
 conversation; its stopped workers are still continued. A drop that cannot be saved
 refuses the Fresh start with nothing cleared (`pause_file_unsaved`), and a clear that
 stays queued puts the turn back (`crew_pause.rehold`). A restart keeps the
-record, the queued messages and the owed turns, and drops the worker reports, app
-wakes and notes that waited in memory, as after a Stop.
+record, the queued messages, the owed turns and the waiting worker reports the
+`worker-reports` member record holds, which Resume delivers. A report kept over a
+restart also waits while the thread shows a turn that the stop cut
+(`is_turn_interrupted`): the restart's resume, or the person, continues that turn
+first, and its end delivers the report. A new report or wake starts a turn there as
+it does without a kept one, and brings the kept one along. The restart drops the app
+wakes and notes that waited in memory, and a report the record had no room for.
 
 **Several Bots at once** (decision 2026-12-03). The Bots page count line carries one
 quiet menu trigger at its right end, the Pause icon and the text "Pause or resume
@@ -3620,8 +3625,8 @@ view: a stage opened for another of its sessions closes the older one.
   **Still counting** and asks one background prime; an unreadable fold hides
   the card. The Bot's own chat turns are not in the number;
 - **Usage**, the spend page's card right after **Credits used**: what the Bot used over a
-  period, **Today** (since local midnight, the day the usage shards are cut
-  by), **7 days** (the default, `usage_store.SPEND_WINDOW_DAYS`) or **30 days**,
+  period, **Today** (since midnight in the configured `timezone`, else the machine's,
+  the day the Daily History files rows under), **7 days** (the default, `usage_store.SPEND_WINDOW_DAYS`) or **30 days**,
   a choice held in the section's own state and never stored. Read by
   `GET /api/members/{slug}/usage?member=<name>&days=<1|7|30>`
   (`handlers.member_usage`), behind the goals GET's own gate
@@ -3754,7 +3759,7 @@ view: a stage opened for another of its sessions closes the older one.
   milestone; the count at the header's right), and
   **Reports** (with none yet, "No reports yet. Turn on Weekly report or Monthly
   review in Schedules.", **Schedules** a link that switches the card to that
-  tab).
+  tab; while either of those two is on, only "No report yet").
   The **Heartbeat** and the goal **check-ins** are NOT on this tab: they are
   the Schedules tab's Proactive section (see the Schedules tab above, decided
   2026-12-02), because each wakes the Bot on its own, which is what Schedules
@@ -6290,7 +6295,9 @@ things here and leaves every other git step to the worker's prompt
    by hand is deregistered and made again. A name segment the cleaning changed (or
    one over 40 characters) keeps a digest of the whole and is a legal git ref
    component. The prefix is `agent.member_branch_prefix`, `crew/` unless set
-   (`crewmate_worktree.coerce_branch_prefix`, at config load): one trailing
+   (`crewmate_branch.coerce_branch_prefix`, at config load; a small leaf that
+   `crewmate_worktree` re-exports, so config load does not import the worktree
+   module): one trailing
    `/` is optional, and every `/`-separated part must be one the cleaning keeps
    as it is, else the default is used with a warning, so the branch is always a
    legal name and the slug and repository stay its last two parts. It is read
@@ -6357,7 +6364,13 @@ things here and leaves every other git step to the worker's prompt
    repository (the same subfolder when the path named one, unless that folder
    is a link out of the worktree or holds a control character or bracket). A
    path in the worktree the worker already runs in, or in that repository's own
-   checkout, moves nothing. A project a person picked for the session
+   checkout, moves nothing. Once a lookup has found the worker in its worktree,
+   later turns run no git: that answer stands in memory until the project is
+   gone or in another checkout (a repository made inside the worktree or in its
+   place), the Bot's workspace leads to another folder, or a message names a path
+   in a git checkout. No answer is kept while the nearest `.git` is not the
+   worktree's own, such as an unfinished one, or git cannot say that the worktree
+   was prepared. A project a person picked for the session
    (`POST /api/chat/slots/{slot}/project`, the folder the slot already has
    included) is kept on every later turn and no worktree is applied over it,
    re-checked after the lookup so a pick made meanwhile stands. The pick is held
@@ -6850,8 +6863,89 @@ stands in for it; with the crew log off or its tree not yet loaded the
 fallback answers no, and that worker's report is not delivered.
 Transcript metadata alone wakes nothing. A busy thread keeps one
 pending report per worker (`_mate_wakes`, counting turns) and its flush waits on
-the thread's own turn task, so a report is delivered once, never twice; pending
-reports live in memory. The same flush delivers the refs an installed app sent
+the thread's own turn task, so a report is delivered once, never twice. The
+pending reports are also kept on disk (`dashboard/mate_pending_reports.py`, the
+`worker-reports` member record). One writer task per dashboard state owns every
+read and replacement of `pending.json`; callers only change `_mate_wakes`, bump
+the shared generation and wake that writer. The writer's first step reads the
+existing record, merges it into memory with the newer in-memory report winning
+while stored turn counts are added, and schedules every pending thread. The full
+dashboard starts it after slot restoration, and the API-only/Slack-only server
+starts it after binding. A later start call schedules every still-pending key,
+so a report loaded before its slot existed is flushed once boot publishes that
+slot.
+
+The writer snapshots the durable-tagged entries in the pending map, strips the
+private tag and writes that snapshot off the event loop. The tag is decided when
+a report is recorded: the report is durable only when the durable pending
+entries, every durable batch currently in delivery and the new report fit
+together. A loaded entry is durable. A new report that does not fit stays in
+memory and logs one warning. A larger replacement that does not fit carries its
+last durable form as its disk representation; that form leaves the file only
+when the pending entry is popped for delivery or a later replacement fits.
+Generation waiters learn whether the snapshot containing their change landed;
+cancelling a waiter never cancels the writer. A failed write wakes waiters with
+failure and arms one retry after `PENDING_WRITE_RETRY_SECS`. A shutdown drain
+that sees that cached failure requests one immediate attempt and waits for it
+under the drain's existing overall deadline. A record that cannot be read is
+never replaced.
+Invalid content is moved aside as `pending.json.damaged-<UTC time>` and reads as
+none. Every successful replacement syncs the record's directory and its parent.
+A blocked or timed-out replacement leaves the previous atomic record intact.
+Graceful shutdown, the in-place exec restart and the Slack `/kirocrew restart`
+exit each drain under one bounded deadline after turns stop. The drain synchronously closes delivery removals as
+its first operation, then keeps following new generations until no report is in
+delivery and the generation stays unchanged. Removals stay closed for the rest
+of that process, while ordinary saves and the repair write for a declined batch
+remain available.
+
+Delivery asks the writer to move a thread's reports into the in-delivery view,
+bump the generation and wake the removal write, then waits for that removal to
+land before it dispatches. The move and the drain's close are synchronous on the
+event loop: whichever runs first is complete before the other observes state.
+A move after drain starts is refused without changing the pending map.
+Pending-report checks,
+slot rehydration, scheduling and the startup merge consult that view, so a report
+cannot disappear while its removal write runs. Startup does not remove a report
+until the saved record has merged; that merge schedules every key. Delivery then
+re-checks the thread, slot, holds, waiting card or notice and higher-priority
+turns. There is no await between those final checks and
+`dispatch_hidden_turn`. If the write failed, dispatch was declined, the flush
+was cancelled, or the slot changed, the batch leaves delivery and is merged
+back in one synchronous step (`return_from_delivery`) without overwriting a
+newer report, and the writer is woken. The fit check of a merged entry runs
+after the batch has left delivery and after every returned report is back in
+pending, so it counts each returned report once. A
+newer report keeps its own admitted disk form (the declined report's form only
+when the newer one was never on disk) until the merged entry, with the added
+turns, passes the same fit check; that check runs for every merged entry. The
+batch's reserved room means an unchanged durable batch always fits when put
+back. The next ordinary thread event schedules another flush, and the first
+successful write after a failure schedules every pending thread. The durable
+removal is the at-most-once boundary: between it and dispatch may lose that
+batch, but a restart can never give it twice. A cron result schedules its flush
+before waiting for its own generation's write attempt and returns reported even
+when that attempt failed, leaving the report held for the writer retry.
+
+The file holds at most 8 MiB. A report admitted as durable is never evicted to
+make room for another report. A report that does not fit stays in memory, so a
+restart before it is delivered can lose it, as it did before persistence.
+Deleting a Bot does not remove its kept reports. They are keyed by the thread key,
+which carries the private memory store every create allocates afresh, so a Bot
+re-made under a deleted Bot's slug has another thread and is never given them; they
+stay in the file under its size cap. A re-create that adopts the deleted Bot's kept
+store (`adopt_memory_store`) takes its thread, and so its kept reports, with it.
+A flush whose thread's reports were dropped while it read the thread's page starts
+no wake.
+At start the writer merges the kept reports back before its first write. For the same worker, the newer in-memory reply, cut flag and unusable-server
+metadata stay, while its turn count includes the stored turns. Each thread's
+delivery is scheduled: a busy thread waits for its turn, a paused Bot for Resume,
+and a person's Stop, which is held in memory, does not outlast the
+restart. A kept report whose thread had no slot at read-back is scheduled when
+`rehydrate_slot_from_history_async` publishes that slot, whether the user opens
+it, a check-in loads it, or the deferred-slot retry builds it. A restored parked
+send that is still held does not hold the reports back, so they can be delivered
+before it. A missing or closed slot leaves the report pending. The same flush delivers the refs an installed app sent
 the Bot (`app_wakes`, written by `dashboard/app_bot_wake.py`, see
 [app-kit-platform](app-kit-platform.md) §32c) as one turn with crew-log actor
 `app`, after an owed upgrade notice and after the reports. The refs of the machine
@@ -7856,10 +7950,11 @@ that would still show a credential once masked
 (`agent_capabilities.safe_view`: a credential argument such as
 `--api-key <value>`, `--token=<value>` or `-e NAME=<value>`, or a setting value
 repeated in an argument) is refused `carries_settings` and the conductor tells
-the user to add it in advanced settings; `{server, source: "registry", registry_id}` takes the official
-registry's install plan (`mcp_discover.official_install_plan`, the spec
+the user to add it in advanced settings; `{server, source: "registry", registry_id}` takes the install
+plan of the first switched-on MCP source with that id (`mcp_discover.registry_install_plan`, the spec
 `/api/mcp/discover/install` would write, under the name that install would give
-it); `{skill}` adds a loaded skill; each server may name `auto_approve` tools.
+it, and the card names that source, `registry_name` in the origin); `{skill}` adds a loaded
+skill; each server may name `auto_approve` tools.
 `additions_to_draft` resolves them into `mcpServers` / `tools` / `allowedTools`
 / `skills` operations and an `origins` map, refusing `already_has`,
 `not_loaded` (the worker has it, but its spec withholds it from every worker
@@ -8205,8 +8300,8 @@ What still holds every capability: the card is applied only from the owner's
 browser (`/api/cards/{id}/preview` and the step routes are owner-only), with no
 approval-mode branch, so YOLO or Trust approves the tool call that raises the
 card and never the card. A registry server passes the install policy
-(`mcp_discover.official_install_plan`, `blocked_by_policy` on LTS) before the
-card exists; a gateway server must be one this gateway runs and has on, with no
+(`mcp_discover.registry_install_plan`, `blocked_by_policy` on LTS) before the
+card exists, and either kind passes `mcp_servers` (`mcp_server_policy`); a gateway server must be one this gateway runs and has on, with no
 credential in its arguments (`resolve_server`); the written file passes the
 governance ceiling (`mate_capabilities`, `sanitize_agent_config_governance`;
 `approval_withheld_by_policy` when the ceiling strips every approval). A plain

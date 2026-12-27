@@ -871,12 +871,14 @@ async def _start_ahead(agent: DesktopAgent, request: web.Request, summon: int) -
         from kiro_crew.dashboard.chat_runner import schedule_eager_spawn
         from kiro_crew.dashboard.request_priority import owner_start_priority
 
-        # A reset chat keeps its entry with nothing to resume: it starts fresh.
+        # A chat that was reset, or whose last start expired unused, keeps an entry with
+        # nothing to resume, and starts fresh. Read from memory: this is the event loop,
+        # and the start itself checks the saved session's files.
         saved = sessions._session_map
         schedule_eager_spawn(
             agent.state,
             slot,
-            allow_resume=saved.has_sid(key) or saved.get_native_fork(key) is not None,
+            allow_resume=saved.may_resume(key) or saved.get_native_fork(key) is not None,
             start_priority=owner_start_priority(request),
             debounce=0.0,
         )
@@ -989,7 +991,12 @@ def read_front_app() -> "FrontApp | None":
         if svc.session_refusal() is not None:
             return None
         cfg = enable_state.load_policy_config(state)
-        listed = [ref for ref in svc.list_apps() if not _is_kiro_crew(policy, ref, cfg.bot_name)]
+        # One on another Space is not what the person has in front of them.
+        listed = [
+            ref
+            for ref in svc.list_apps()
+            if not (ref.other_space or _is_kiro_crew(policy, ref, cfg.bot_name))
+        ]
         chosen = next((ref for ref in listed if svc.frontmost(ref) is True), None)
         if chosen is None and listed:
             chosen = listed[0]

@@ -295,6 +295,14 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/connections/app-manifests"): RouteAccess(
         "connections.app_manifests.read", UNSTABLE
     ),
+    # Owner dashboard only (handlers/connections_access_token.py); checks the token with
+    # the provider, then writes the vault, mcp.json and the agent spec.
+    ("POST", "/api/connections/{slug}/access-token"): RouteAccess(
+        "connections.access_token.post", UNSTABLE
+    ),
+    ("DELETE", "/api/connections/{slug}/access-token"): RouteAccess(
+        "connections.access_token.delete", UNSTABLE
+    ),
     # Owner gate (handlers_instances_gate._guard); writes nothing.
     ("GET", "/api/instances/bots"): RouteAccess("instances.bots.read", UNSTABLE),
     # Owner gate (handlers_instances_gate._guard); mints a pane-relay capability
@@ -1040,6 +1048,13 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # body only and is never echoed.
     ("POST", "/api/mcp/client-secret"): RouteAccess("mcp.client_secret.set", UNSTABLE),
     ("POST", "/api/mcp/client-secret/clear"): RouteAccess("mcp.client_secret.clear", UNSTABLE),
+    # Owner dashboard only (handlers/mcp_sources.py), the writes the owner's alone: the
+    # MCP stores and registries a search asks. A write saves that list, and a registry's
+    # key in the vault; no key is echoed.
+    ("GET", "/api/mcp/sources"): RouteAccess("mcp.sources.read", UNSTABLE),
+    ("POST", "/api/mcp/sources"): RouteAccess("mcp.sources.add", UNSTABLE),
+    ("PATCH", "/api/mcp/sources/{id}"): RouteAccess("mcp.sources.update", UNSTABLE),
+    ("DELETE", "/api/mcp/sources/{id}"): RouteAccess("mcp.sources.remove", UNSTABLE),
     # The owner or a teammate, as the Discord config read
     # (messaging_api/discord_settings.py); one read-only call to Discord, writes nothing.
     ("GET", "/api/discord/intents"): RouteAccess("discord.intents.read", UNSTABLE),

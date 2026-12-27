@@ -843,7 +843,7 @@ def rebuild_agent_config(
     from kiro_crew.mcp_cleanup import mcp_entry_is_muted
     from kiro_crew.mcp_provenance import (
         is_missing_mute,
-        is_withheld_mute,
+        is_rebuild_mute,
         mount_only_entry_names,
     )
     from kiro_crew.mcp_utils import mcp_server_alias
@@ -859,7 +859,7 @@ def rebuild_agent_config(
     _muted_aliases = {
         mcp_server_alias(srv)
         for srv, spec in (_spec_servers if isinstance(_spec_servers, dict) else {}).items()
-        if mcp_entry_is_muted(spec) and not is_withheld_mute(spec) and not is_missing_mute(spec)
+        if mcp_entry_is_muted(spec) and not is_rebuild_mute(spec)
     }
     resolved = mcp_sources.resolve_mcp_servers(config, sources, _resolve_command)
     # After resolution, so both entries carry the resolved command they are compared on.
@@ -924,16 +924,19 @@ def rebuild_agent_config(
                 base_raw_out[0] if base_raw_out else None,
                 set_aside=bool(set_aside_out),
             )
-            default_spec_commit.write_default_spec(
-                path,
-                config,
-                clean=clean,
-                gated_off=gated_off,
-                sources=sources,
-                resolved=resolved,
-                app_owned_at_start=_app_owned_at_start,
-                mounted=mounted,
-            )
+            from kiro_crew import host_import_ledger
+
+            with host_import_ledger.spec_imports(path, config):
+                default_spec_commit.write_default_spec(
+                    path,
+                    config,
+                    clean=clean,
+                    gated_off=gated_off,
+                    sources=sources,
+                    resolved=resolved,
+                    app_owned_at_start=_app_owned_at_start,
+                    mounted=mounted,
+                )
             from kiro_crew import mcp_dropped_servers
 
             # Keep the report ordered with spec writes; aliases can still be mounted.

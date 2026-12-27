@@ -85,6 +85,7 @@ RECORD_KINDS: tuple[str, ...] = (
     "crew-api-files",
     "app-work-folders",
     "session-import-keys",
+    "worker-reports",
     "app-update-trees",
 )
 
