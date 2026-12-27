@@ -979,6 +979,7 @@ class TestTheCeilingRoundTripIsLossless:
             traits=("editable", "selected"),
             focused=True,
             on=True,
+            described=True,
             walk_position=7,
             containers=(3, 1),
         )

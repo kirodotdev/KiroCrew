@@ -76,6 +76,11 @@ class Row:
     subrole: str = ""
     #: The role, label, content and state, credential-free, as one line.
     words: str = ""
+    #: What a line to the person calls it, credential-free: its title, or for a control that is no
+    #: field its value, as an icon has nothing else.
+    label: str = ""
+    #: What it holds, credential-free. ``""`` when its value is only its description.
+    held: str = ""
     #: What names the element (:func:`name_of`), for checks made in this process. Never sent,
     #: logged or shown. ``""`` past :data:`FIELD_CHARS`: a text that long names no control.
     name: str = ""
@@ -431,6 +436,8 @@ def _row(rec: ElementRec, shown: ElementRec) -> Row:
         role=rec.short_role,
         subrole=rec.subrole,
         words=words,
+        label=shown.title or ("" if rec.short_role in FIELD_ROLES else shown.value),
+        held="" if rec.described else shown.value,
         name=name if len(name) <= FIELD_CHARS else "",
         actions=rec.actions,
         enabled=rec.enabled,
