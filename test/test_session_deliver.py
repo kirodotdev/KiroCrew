@@ -675,7 +675,7 @@ class TestPeer:
         assert HUMAN_TURN_META_KEY not in (rows[0].get("meta") or {})
 
     @pytest.mark.asyncio
-    async def test_an_idle_peer_send_row_is_pushed_live_with_its_banner(self, state):
+    async def test_an_idle_peer_send_row_is_pushed_live(self, state):
         """No composer drew the row a peer's text starts, so it is pushed to the open chat."""
         slot = state.get_or_create_slot("idle")
         pushed: list[dict] = []
@@ -686,46 +686,35 @@ class TestPeer:
             return None
 
         with patch("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat):
-            out = await sd.deliver(
-                state, slot, "full text", sd.peer(steer=False, untrusted=True, banner="Short")
-            )
+            out = await sd.deliver(state, slot, "peer text", sd.peer(steer=False))
             await slot.task
         assert out == sd.DELIVERED_TURN
         rows = [m for m in pushed if m.get("role") == "user"]
-        assert [r["content"] for r in rows] == ["full text"]
-        assert rows[0]["meta"]["banner"] == "Short"
-        assert rows[0]["meta"]["mid"]
-        stored = [m for m in slot.messages if m.get("content") == "full text"]
-        assert stored[0]["meta"]["banner"] == "Short"
+        assert [r["content"] for r in rows] == ["peer text"]
+        stored = next(m for m in slot.messages if m.get("content") == "peer text")
+        assert rows[0]["meta"]["mid"] == stored["meta"]["mid"]
 
     @pytest.mark.asyncio
-    async def test_a_peer_banner_rides_the_steer_and_the_queued_entry(self, state):
-        slot = _running_slot(state)
-        steer = AsyncMock(return_value="steered")
-        with patch("kiro_crew.dashboard.chat_delivery.steer_into_running_turn", steer):
-            out = await sd.deliver(state, slot, "now", sd.peer(steer=True, banner="Short"))
-        assert out == sd.DELIVERED_STEERED
-        assert steer.await_args.kwargs["banner"] == "Short"
-        out = await sd.deliver(state, slot, "later", sd.peer(steer=False, banner="Short"))
-        assert out == sd.DELIVERED_QUEUED
-        assert slot._queue[-1]["meta"]["banner"] == "Short"
-
-    @pytest.mark.asyncio
-    async def test_a_peer_send_without_a_banner_is_pushed_live_and_adds_none(self, state):
+    async def test_an_idle_peer_send_row_reaches_the_chat_while_a_reader_is_attached(self, state):
+        """A finishing stream reader still attached: the row goes out as one identified frame."""
         slot = state.get_or_create_slot("idle")
-        pushed: list[dict] = []
-        slot._on_message = lambda key, msg: pushed.append(msg)
-        slot._has_reader = False
+        slot._on_message = MagicMock()
+        slot._has_reader = True
+        frames: list[tuple[str, dict]] = []
+        state.broadcast_ws = lambda kind, payload: frames.append((kind, payload))
 
         async def _fake_run_chat(_state, _slot, prompt, **_kwargs):
             return None
 
         with patch("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat):
-            await sd.deliver(state, slot, "peer text", sd.peer(steer=False))
+            out = await sd.deliver(state, slot, "peer text", sd.peer(steer=False))
             await slot.task
-        assert [m["content"] for m in pushed if m.get("role") == "user"] == ["peer text"]
-        row = next(m for m in slot.messages if m.get("content") == "peer text")
-        assert "banner" not in (row.get("meta") or {})
+        assert out == sd.DELIVERED_TURN
+        slot._on_message.assert_not_called()
+        stored = next(m for m in slot.messages if m.get("content") == "peer text")
+        sent = [p for kind, p in frames if kind == "chat_message" and p.get("role") == "user"]
+        assert [p.get("content") for p in sent] == ["peer text"]
+        assert sent[0]["meta"]["mid"] == stored["meta"]["mid"]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("owner", [False, True])
