@@ -154,6 +154,14 @@ LESSON_APPLIES_INSTRUCTION = (
     "treated as a standing rule."
 )
 
+#: What every prompt that asks a model for a lesson's ``negative`` says. The
+#: Memory page puts "Don't:" and the session context puts "NOT:" in front of the
+#: value, so a value that opens with its own prohibition reads as the opposite.
+LESSON_NEGATIVE_INSTRUCTION = (
+    "The thing to avoid, without a leading 'do not' or 'never', because it is "
+    "shown after 'Don't:'. Example: 'releasing from main on Fridays'."
+)
+
 #: Why a JSONL lesson write was refused when the store is full rather than
 #: because of the value's content. The JSONL store answers both cases with the
 #: bare ``refused`` outcome it shares with :class:`LessonWriteOutcome`, so a route
