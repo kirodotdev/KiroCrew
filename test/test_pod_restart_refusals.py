@@ -1,4 +1,4 @@
-"""A refused ``pod restart`` stops nothing and records nothing (#57446).
+"""A refused ``pod restart`` stops nothing and records nothing.
 
 ``--memory`` / ``--cpu`` reach the env file only after every refusal has passed and the
 pod is stopped, and a pinned checkout with no runnable venv entry point is refused

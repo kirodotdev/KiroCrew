@@ -1,5 +1,5 @@
 """The lend's by-consent check reads a host-owned boot record, and the boot's pod config
-write holds the config write lock (#57207).
+write holds the config write lock.
 
 1. With the preview off the lend answers only a pod whose running gateway booted in
    ``host_login``. That answer comes from ``run/pod-sign-in-<name>`` in the host's data

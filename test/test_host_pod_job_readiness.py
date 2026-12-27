@@ -10,7 +10,7 @@ What is pinned:
   became ready on the last read is answered as it is;
 * a phase is aged on the monotonic clock, a deadline's stop is recorded as a timeout, and
   a ``starting`` is judged only with the pod's name held;
-* a pod of the name that no longer exists reads as stopped, a restart reports its last
+* a pod of the name that does not exist reads as stopped, a restart reports its last
   read, and a ``kirocrew`` that cannot run is not called an old one.
 
 Split from ``test_cloud_host_pod_job.py``, whose fixtures and helpers it uses.

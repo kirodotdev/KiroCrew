@@ -1,4 +1,4 @@
-"""A Python child started in another directory keeps a relative PYTHONPATH (#57446).
+"""A Python child started in another directory keeps a relative PYTHONPATH.
 
 A source checkout run as ``PYTHONPATH=src`` with no installed copy starts children that
 must import ``kiro_crew`` too. A child whose working directory is elsewhere (the

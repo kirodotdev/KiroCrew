@@ -1,4 +1,4 @@
-"""A process table that cannot be listed is not an unused pod HOME (#57446).
+"""A process table that cannot be listed is not an unused pod HOME.
 
 ``home_liveness.proc_links`` answered ``[]`` when listing ``/proc`` failed, so every
 caller that deletes a HOME on "nothing uses it" would delete one it never looked at.

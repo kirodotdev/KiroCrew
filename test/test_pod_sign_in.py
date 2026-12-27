@@ -444,7 +444,7 @@ class TestBoot:
         self, tmp_path, monkeypatch
     ) -> None:
         """The record the lend reads: in the host's data home, bound to this process,
-        which the boot replaces with the gateway (#57207)."""
+        which the boot replaces with the gateway."""
         home = _host_home(tmp_path, mode="host")
         self._boot(tmp_path, monkeypatch, {"HOST_HOME": str(home)})
         assert pod_sign_in.booted_mode(home, "x", os.getpid()) == "host"
