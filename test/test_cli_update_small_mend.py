@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,7 +14,8 @@ import pytest
 from kiro_crew import cli_server
 from kiro_crew.frontend import FrontendBuildResult
 from kiro_crew.git_divergence import UNREADABLE_UNPARSEABLE, DivergenceUnreadable
-from kiro_crew.platform import update_pending
+from kiro_crew.node_modules_txn import BACKUP_SUFFIX
+from kiro_crew.platform import update_pending, update_stale_dashboard
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _IDENTITY = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
@@ -191,6 +193,104 @@ def test_a_build_stopped_before_it_recorded_a_tree_is_finished(crew):
 
     assert (crew.steps.builds, crew.steps.installs) == (1, 1)
     assert not _marker(crew.proj).exists()
+
+
+def _pending_checkout(crew: SimpleNamespace) -> Path:
+    """*crew* on origin's commit with an update recorded as unfinished; its record."""
+    _git(crew.proj, "pull", "-q", "--ff-only")
+    marker = _marker(crew.proj)
+    update_pending.write(marker, _git(crew.proj, "rev-parse", "HEAD"))
+    return marker
+
+
+def _counts(crew: SimpleNamespace) -> tuple[int, int, int]:
+    return (crew.steps.builds, crew.steps.installs, crew.steps.snapshots)
+
+
+@pytest.mark.parametrize("excluded", [False, True])
+def test_a_finish_refuses_a_build_input_git_does_not_track(crew, capsys, excluded):
+    marker = _pending_checkout(crew)
+    (crew.proj / "website" / "vite.config.js").write_text("export default {}\n", encoding="utf-8")
+    if excluded:
+        exclude = crew.proj / _git(crew.proj, "rev-parse", "--git-path", "info/exclude")
+        exclude.parent.mkdir(exist_ok=True)
+        exclude.write_text("vite.config.js\n", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as stop:
+        cli_server._update()
+
+    out = capsys.readouterr().out
+    assert stop.value.code == 1
+    assert "      website/vite.config.js\n" in out
+    assert "`git ls-files --others --exclude-per-directory=.gitignore -- website` in" in out
+    assert _counts(crew) == (0, 0, 0)
+    assert marker.is_file()
+
+
+def test_what_a_killed_install_or_build_leaves_does_not_stop_the_finish(crew):
+    """The finish exists for a killed install or build, so what those leave passes."""
+    website = Path(__file__).resolve().parents[1] / "website"
+    publish = (website / "scripts" / "publish-dist.mjs").read_text(encoding="utf-8")
+    scratch = sorted(set(re.findall(r"\}\.(\w+)-\$\{", publish)))
+    typed = (website / "tsconfig.app.json").read_text(encoding="utf-8")
+    info = re.findall(r'"tsBuildInfoFile": "\./([^"]+)"', typed)
+    assert scratch and info
+    (crew.work / "website" / ".gitignore").write_bytes((website / ".gitignore").read_bytes())
+    _git(crew.work, "add", "website/.gitignore")
+    _git(crew.work, "commit", "-q", "-m", "ignore rules")
+    _git(crew.work, "push", "-q", _git(crew.proj, "remote", "get-url", "origin"), "main")
+    marker = _pending_checkout(crew)
+    for left in (
+        f"node_modules{BACKUP_SUFFIX}/pkg/index.js",
+        "node_modules/pkg/index.js",
+        "dist/index.html",
+        *(f".dist.{name}-1-a/index.html" for name in scratch),
+        *info,
+    ):
+        path = crew.proj / "website" / left
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("left\n", encoding="utf-8")
+
+    cli_server._update()
+
+    assert _counts(crew) == (1, 1, 1)
+    assert not marker.exists()
+
+
+def test_without_a_record_an_untracked_file_does_not_stop_the_rebuild(crew):
+    _git(crew.proj, "pull", "-q", "--ff-only")
+    _stamp(crew.proj, "0" * 40)
+    (crew.proj / "website" / "vite.config.js").write_text("export default {}\n", encoding="utf-8")
+
+    cli_server._update()
+
+    assert _counts(crew) == (1, 1, 1)
+
+
+@pytest.mark.parametrize(
+    ("listed", "line"),
+    [
+        ("website/a\x1b[31m\nb.js\0", "      website/a\\x0ab.js\n"),
+        (None, "Not finished: could not check website/ for files git does not track.\n"),
+    ],
+)
+def test_a_refused_finish_prints_one_plain_line(crew, capsys, monkeypatch, listed, line):
+    marker = _pending_checkout(crew)
+    probe = update_stale_dashboard._git_probe
+    monkeypatch.setattr(
+        update_stale_dashboard,
+        "_git_probe",
+        lambda proj, *args, **kw: listed if args[0] == "ls-files" else probe(proj, *args, **kw),
+    )
+
+    with pytest.raises(SystemExit) as stop:
+        cli_server._update()
+
+    out = capsys.readouterr().out
+    assert stop.value.code == 1
+    assert line in out and "\x1b" not in out
+    assert _counts(crew) == (0, 0, 0)
+    assert marker.is_file()
 
 
 def test_the_divergence_up_to_date_exit_refuses_a_local_commit(crew, capsys):

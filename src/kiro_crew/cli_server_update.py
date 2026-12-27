@@ -279,12 +279,14 @@ def _build_up_to_date(
     *,
     release_tags: tuple[str, ...] = (),
     fetch_env: dict[str, str] | None = None,
+    tracked_inputs_only: bool = False,
 ) -> bool:
     """Run the up-to-date build path; whether it reached the build and install.
 
     This is the rebuild path for a stale dashboard, shared with the pending
     finish so the two cannot drift: re-check repo-named git drivers after the
     fetch, refuse a tracked edit, snapshot memory, then build and install.
+    *tracked_inputs_only* also refuses a file under ``website/`` that git does not track.
     """
     from kiro_crew.platform.update_governance import repo_exec_config_reason
     from kiro_crew.platform.update_stale_dashboard import has_tracked_changes
@@ -299,6 +301,8 @@ def _build_up_to_date(
         print("  ⚠️  Not rebuilt, because this checkout has uncommitted changes.")
         print(f"      To build the dashboard with them, run `make build` in {proj}")
         return False
+    if tracked_inputs_only:
+        _refuse_untracked_inputs(proj, git_env)
     if release_tags:
         head = _head_oid(proj, git_env)
         if not head or head not in _origin_tag_commits(
@@ -328,6 +332,30 @@ def _refuse_finish(proj: str, message: str) -> None:
     print(_FINISH_LOCAL_CODE.format(proj=proj))
 
 
+def _refuse_untracked_inputs(proj: str, git_env: dict[str, str]) -> None:
+    """Exit 1 when ``website/`` holds a file git does not track, or cannot be checked."""
+    from kiro_crew.platform.update_stale_dashboard import (
+        UNTRACKED_INPUTS_COMMAND,
+        untracked_build_inputs,
+    )
+    from kiro_crew.terminal_safe import safe_terminal_line
+
+    found = untracked_build_inputs(proj, git_env)
+    if found is None:
+        print("  ❌ Not finished: could not check website/ for files git does not track.")
+    elif found:
+        print("  ❌ Not finished: the dashboard build could use these files git does not track:")
+        for name in found[:10]:
+            print(f"      {safe_terminal_line(name)}")
+        if len(found) > 10:
+            print(f"      and {len(found) - 10} more")
+        print("      Move or remove them, then run the same update again.")
+    else:
+        return
+    print(f"      To list them, run `{UNTRACKED_INPUTS_COMMAND}` in {proj}")
+    sys.exit(1)
+
+
 def _finish_pending(
     proj: str,
     git_env: dict[str, str],
@@ -343,11 +371,11 @@ def _finish_pending(
     up-to-date build path and is removed only after it succeeds. That build
     runs the checkout's own scripts, so it is allowed only while the checkout
     holds the revision this run fetched: no local commit ahead of the pinned
-    *target*, no uncommitted edit (the build path's own check), and, for a
-    release, origin naming HEAD's tag. A local commit, or a count that cannot
-    be read, prints *message*, the pending notice and the `make build` line,
-    and leaves the record. A release exit before any fetch has no *target*;
-    its origin tag check is the guard.
+    *target*, no uncommitted edit and no untracked file under ``website/`` (the
+    build path's own checks), and, for a release, origin naming HEAD's tag. A
+    local commit, or a count that cannot be read, prints *message*, the pending
+    notice and the `make build` line, and leaves the record. A release exit
+    before any fetch has no *target*; its origin tag check is the guard.
     """
     marker = update_pending.marker_path(proj, git_env)
     if marker is None or not update_pending.present(marker):
@@ -366,6 +394,7 @@ def _finish_pending(
         _PENDING_ANNOUNCE,
         release_tags=release_tags,
         fetch_env=fetch_env,
+        tracked_inputs_only=True,
     ):
         return
     _clear_pending(marker)

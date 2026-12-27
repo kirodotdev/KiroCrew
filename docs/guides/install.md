@@ -372,7 +372,8 @@ names, then run `kirocrew update` again before restarting: it builds the
 dashboard when the one in place comes from another version, also when the code
 is already up to date, as after a `git pull`. An update that stopped after its
 reset is finished by the next `kirocrew update` with nothing new to pull; with
-uncommitted changes or local commits it names `make build` instead. On a release
+uncommitted changes or local commits it names `make build` instead, and files in
+`website/` that git does not track stop it until you move them. On a release
 tag, run `make build` yourself, because a plain `kirocrew update` moves to a
 branch. A clone with no `website/` or
 no `npm` skips the build and keeps the bundle it has; the update says so when

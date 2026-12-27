@@ -657,6 +657,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _origin_tag_commits,
         _refresh_agent_config,
         _refuse_finish,
+        _refuse_untracked_inputs,
         _release_tag_checkout,
         _release_update_tag,
         _remote_refs_present,

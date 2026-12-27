@@ -44,4 +44,27 @@ def has_tracked_changes(proj: str, env: dict[str, str]) -> bool:
     return clean is None
 
 
-__all__ = ["dashboard_is_stale", "has_tracked_changes"]
+_UNTRACKED = ("ls-files", "-z", "--others", "--exclude-per-directory=.gitignore", "--", "website")
+
+#: What shows a person the files :func:`untracked_build_inputs` names.
+UNTRACKED_INPUTS_COMMAND = " ".join(("git", *(w for w in _UNTRACKED if w != "-z")))
+
+
+def untracked_build_inputs(proj: str, env: dict[str, str]) -> list[str] | None:
+    """Files under ``website/`` that git neither tracks nor ignores; ``None`` if unreadable.
+
+    The dashboard build runs in the checkout and can read such a file: Vite takes
+    ``vite.config.js`` before the tracked ``vite.config.ts``. Only the checkout's own
+    ``.gitignore`` files count, so a line in ``.git/info/exclude`` or in the user's
+    ignore file hides nothing from this answer.
+    """
+    listed = _git_probe(proj, *_UNTRACKED, env=env)
+    return None if listed is None else [name for name in listed.split("\0") if name]
+
+
+__all__ = [
+    "UNTRACKED_INPUTS_COMMAND",
+    "dashboard_is_stale",
+    "has_tracked_changes",
+    "untracked_build_inputs",
+]
