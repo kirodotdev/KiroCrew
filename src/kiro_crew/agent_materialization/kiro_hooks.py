@@ -98,8 +98,9 @@ def _validate_hook_command(command: str, event: str) -> str | None:
             agent_mod._hook_diagnostic(command),
         )
         return None
-    # ``resolve`` raises on a symlink loop, and on Python 3.12 — this project's
-    # floor — that is a ``RuntimeError`` rather than an ``OSError``. The command
+    # On Python 3.12 — this project's floor — ``resolve`` raises a ``RuntimeError``
+    # rather than an ``OSError`` on a symlink loop; 3.13+ returns the looping path,
+    # which the ``isfile`` check below refuses. The command
     # comes from an LLM-writable config and this validator runs inside the
     # agent-install pass, whose documented fallback re-enters the same call, so an
     # unguarded raise takes the whole rebuild down. A path that cannot be resolved
@@ -1072,14 +1073,18 @@ def _autoimport_kiro_hooks(hooks_dir: Path) -> dict[str, list[dict[str, str]]]:
     """
     result: dict[str, list[dict[str, str]]] = {}
     try:
-        resolved_hooks_dir = hooks_dir.resolve()
-    except (OSError, ValueError):
+        resolved_hooks_dir = platform_compat.resolve_refusing_loops(hooks_dir)
+    except (OSError, ValueError, RuntimeError) as exc:
         # OSError: ENAMETOOLONG, ELOOP, EACCES on a path component.
         # ValueError: null bytes (``"\x00"``) reject at Path construction.
+        # RuntimeError: a symlink loop, on every Python. A looping folder is a
+        # broken hooks folder the user must see, as the unreadable-folder warning
+        # below shows it, so it is logged as a warning.
         # Emit SEL audit so an auditor sees a distinct "hooks_dir
         # unresolvable" signal — same symmetry principle as the
         # per-entry ``cannot resolve entry`` branch below.
-        agent_mod.logger.debug(
+        log = agent_mod.logger.warning if isinstance(exc, RuntimeError) else agent_mod.logger.debug
+        log(
             "kiro_hooks_autoimport: cannot resolve %s, skipping",
             agent_mod._hook_diagnostic(hooks_dir),
             exc_info=True,
