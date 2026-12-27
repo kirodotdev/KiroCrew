@@ -493,12 +493,12 @@ def crew_written(
     built: a copy of another spec's (*copied*: an app's, a fork's), or a rewrite of a spec
     the owner did not save since the seal began. While the file holds those bytes its hooks
     read as unknown history, so they only narrow, whatever its times say; a save that
-    changes the file ends it. A write of no hooks, or a rewrite of the bytes already there,
-    is not recorded; a copy is, as its writer may replace the file all the same. The digest is recorded before the write and the one it replaces is kept
+    changes the file ends it. A write of no hooks is not recorded. A rewrite of the bytes
+    already there is: replacing the file gives it a new change time, which alone would read
+    as the owner's save. The digest is recorded before the write and the one it replaces is kept
     until the write lands; if the record cannot be written, this raises before the write,
     which then does not happen."""
     from kiro_crew import sandbox_wrap
-    from kiro_crew.unchanged_file import already_holds
 
     since = sandbox_wrap.sealed_since()
     if (
@@ -506,7 +506,6 @@ def crew_written(
         or since is None
         or path.parent.resolve() != _ledger_path().parent.resolve()
         or agents_dir_linked()
-        or (not copied and already_holds(path, payload))
     ):
         yield
         return
@@ -534,6 +533,18 @@ def crew_written(
         _update_row(path.name, None, landed)
     except Exception:  # noqa: BLE001 - the digests it replaces stay; each only narrows
         agent_mod.logger.warning("could not settle the record of Crew's write of %s", path.name)
+
+
+def rewrite_spec(path: Path, hooks: object, *, payload: bytes, write: Callable[[], object]) -> None:
+    """Crew's rewrite of the spec at *path* by *payload*, which *write* puts there: under
+    :func:`crew_written`, or not at all when the file holds these bytes already. It then
+    keeps its change time, so the owner's next save counts even with the same bytes."""
+    from kiro_crew.unchanged_file import already_holds
+
+    if already_holds(path, payload):
+        return
+    with crew_written(path, hooks, payload=payload):
+        write()
 
 
 def _still_crews(path: Path, held: frozenset[str], hooks: object) -> bool:
@@ -566,6 +577,12 @@ def admitted(path: Path, data: dict) -> Iterator[None]:
     armed = _ARMED.get()
     if armed is None or armed[0] != path.resolve():
         payload = (json.dumps(data, indent=2) + "\n").encode("utf-8")
+        from kiro_crew.unchanged_file import already_holds
+
+        # ``_atomic_json_write`` leaves such a file alone, so its change time stays too.
+        if already_holds(path, payload):
+            yield
+            return
         with crew_written(path, data.get("hooks"), payload=payload):
             yield
         return

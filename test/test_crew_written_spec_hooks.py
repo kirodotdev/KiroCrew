@@ -138,6 +138,33 @@ def test_a_writer_of_the_main_spec_does_not_make_its_hooks_the_owners(
     assert (recorded is ledger.UNKNOWN_IMPORTS) is (saved == "before-the-seal")
 
 
+@pytest.mark.parametrize("mode", [0o600, 0o644], ids=["owner-only", "readable"])
+@pytest.mark.parametrize("writer", [_app_registers_a_server, _owner_saves_the_agent_config])
+def test_a_rewrite_of_the_same_bytes_does_not_make_the_hooks_the_owners(
+    agents, monkeypatch, writer, mode
+):
+    """An app registers the same servers at each start. An owner-only file is left alone, so
+    the owner's next save of the same bytes counts; another one is replaced and recorded."""
+    from kiro_crew.apps import bridges_mcp_config
+
+    spec = agents / "kirocrew.json"
+    data = {"name": "kirocrew", "mcpServers": {}, "hooks": _HOOKS}
+    spec.write_bytes((json.dumps(data, indent=2) + "\n").encode())
+    spec.chmod(mode)
+    monkeypatch.setattr(bridges_mcp_config, "_mcp_json_path", lambda: spec)
+    since = time.time() + 5.0
+    monkeypatch.setattr(sandbox_wrap_mod, "sealed_since", lambda: since)
+    ManualClock(start=since + 10.0).install(monkeypatch, ledger)
+    held = spec.read_bytes()
+    before = (spec.stat().st_ino, spec.stat().st_ctime_ns)
+    writer(spec, data)
+    assert spec.read_bytes() == held
+    kept = (spec.stat().st_ino, spec.stat().st_ctime_ns) == before
+    assert kept is (mode == 0o600)
+    recorded = ledger.recorded_host_imports(spec.name)
+    assert (recorded is ledger.UNKNOWN_IMPORTS) is (mode == 0o644)
+
+
 def test_the_owners_next_save_ends_crews_mark(agents):
     from kiro_crew.agent import _atomic_json_write
 
