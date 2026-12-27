@@ -163,6 +163,7 @@ A composed edition can add TTS providers through the `speech` slot on `PlatformC
 | Voice endpoints | `dashboard.chat_voice.api_voice_config()`, `api_voice_synthesize()`, `api_voice_cancel()`, `api_voice_voices()`, and `api_voice_system_voices()` | Read and persist configuration, synthesize and interrupt dashboard speech, and return the Polly and built-in-engine catalogues. |
 | Provider implementation | `voice_reply.synthesize_speech()`, `streaming_voice_reply()`, and `stitch_mp3s()` | Redacts text, selects a provider, and joins completed Polly chunks. |
 | Streaming playback | `website/src/hooks/websocket/voicePlayback.ts`, `website/src/lib/voicePlayback.ts` | Detects speech boundaries, coalesces pending requests, schedules PCM on one audio clock, and handles interruption. `website/src/hooks/useWebSocket.ts` composes it and routes the `voice_*` frames and the stream and turn boundaries to it. |
+| Duplex provider | `website/src/lib/duplexVoice.ts` | In the desktop agent panel only: gives each sentence to the duplex voice provider first (computer-use.md, "A duplex voice provider") |
 | Playback failures | `website/src/components/VoicePlaybackNotice.tsx` | Displays localized playback or provider failures and retains their machine code in the error report. |
 | Settings | `website/src/pages/settings/VoicePanel.tsx` | Updates auto-speak, provider, and the selected provider's settings; fetches each provider's voice catalogue only while that provider is selected. |
 | Slack reply | `slack.transport_dispatch.handle_message_transport()` (the default `messaging.use_transport` path, through `slack.transport_voice.speak_finished_turn()`) and the native `slack.handler.handle_message()`, both through `_reply_by_voice()` and `_safe_voice_reply()` (`slack/handler_runtime/voice.py`) | Starts a background provider-aware voice reply when thread, global, or voice-input settings allow it. |
@@ -394,6 +395,18 @@ the rate the gateway actually stored. The choice also broadcasts
 ignores any such event that carries no `autoSpeak`, so a speed change never
 stops the reading. Read again replays through the same synthesis path, so the
 replayed sentences use the rate saved at that moment.
+
+An open tab holds auto-speak, its after-dictation switch and the speech rate
+from its last read (socket open, or the `voice-config-changed` event of its own
+Settings). When the config watcher adopts a `voice_reply` change from any other
+writer (the CLI, a hand edit, another tab), the gateway pushes a `refresh`
+frame of kind `voice` after the live state is in force. Every tab re-reads
+`voiceConfig` (the playback owner and the `['voiceConfig']` query behind
+Settings > Voice), and one whose auto-speak went from on to off stops a reply
+it is reading, as turning the switch off in that tab does. A change that leaves
+auto-speak off, such as a speed change, never stops a Read aloud. A read that a
+newer read or a local change has passed is dropped. A change the watcher defers (an
+unparseable config.json) sends no frame.
 
 The gateway applies the rate when it synthesizes, so pitch stays natural for
 every provider that accepts a speaking rate, and reads the saved value on each
@@ -632,7 +645,8 @@ provider selection. `text_to_ssml()` and `strip_markdown()` then produce
 speakable text. `strip_markdown()` replaces fenced code, diff blocks, widgets,
 tables, path-like inline code, and links with spoken placeholders or labels and
 removes option markers, emoji, formatting markers, and diff hunk headers. The
-thresholds and pattern details remain in `voice_reply.strip_markdown()`.
+thresholds and pattern details remain in `voice_reply.strip_markdown()`. It redacts before
+identifier underscores and runs of spaces become one space, and the finished text once more.
 `text_to_ssml()` speaks at most `MAX_CHARS` (2,900) characters, cut after a
 sentence end, and never returns more than `POLLY_MAX_REQUEST_CHARS` (6,000), the
 most Polly accepts in one request, tags included. A reply of short lines can pass
@@ -690,7 +704,9 @@ the catalogue's `describe-voices`, the consent gate's probes and synthesis.
 aws-cli v1 is a Python program, so this keeps the gateway's `PYTHONPATH` /
 `PYTHONHOME` from making it import the gateway's packages, with or without a
 sandbox backend. Nothing else is dropped by it. The consent probes get it at
-`cloud.aws.run_aws`.
+`cloud.aws.run_aws`. Synthesis and the consent probes also drop the gateway-owned
+credentials the standard launcher keeps (`sandbox.scrub_agent_denied_env`);
+`describe-voices` does not.
 
 `_synthesize_polly()` runs its command through
 `wrap_argv_async(..., _prepare=wrap_argv)`. `_synthesize_system()` instead delegates

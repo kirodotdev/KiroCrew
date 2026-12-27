@@ -1,7 +1,7 @@
 /**
  * CrewCompanion - SVG Color Customizer
  *
- * Pure functions for SVG color extraction, replacement, and ColorMap management.
+ * Pure functions for SVG color replacement.
  * No Electron or DOM dependencies — safe for both main and renderer processes.
  */
 
@@ -11,7 +11,7 @@ export type ColorMap = Record<string, string>
 /** Validates exactly 3 or 6 hex digits after # */
 const HEX_COLOR_RE = /^#(?:[0-9A-Fa-f]{3}){1,2}$/
 
-/** Shared regex for extracting fill/stroke hex colors from SVG attributes */
+/** The fill/stroke hex colors in SVG attributes */
 const SVG_COLOR_ATTR_RE = /(fill|stroke)="(#(?:[0-9A-Fa-f]{3}){1,2})"/gi
 
 export function isValidHexColor(color: string): boolean {
@@ -23,16 +23,6 @@ export function normalizeHexColor(color: string): string {
   const hex = color.slice(1).toUpperCase()
   if (hex.length === 3) return `#${hex[0]}${hex[0]}${hex[1]}${hex[1]}${hex[2]}${hex[2]}`
   return `#${hex}`
-}
-
-export function extractSvgColors(svgContent: string): string[] {
-  const seen = new Set<string>()
-  const re = new RegExp(SVG_COLOR_ATTR_RE.source, SVG_COLOR_ATTR_RE.flags)
-  let m: RegExpExecArray | null
-  while ((m = re.exec(svgContent)) !== null) {
-    seen.add(normalizeHexColor(m[2]))
-  }
-  return [...seen]
 }
 
 export function applySvgColorMap(svgContent: string, colorMap: ColorMap): string {
@@ -52,20 +42,6 @@ export function applySvgColorMap(svgContent: string, colorMap: ColorMap): string
       return target ? `${attr}="${target}"` : full
     },
   )
-}
-
-export function serializeColorMap(colorMap: ColorMap): string {
-  return JSON.stringify(colorMap)
-}
-
-export function parseColorMap(json: string): ColorMap {
-  try {
-    const parsed = JSON.parse(json)
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {}
-    return sanitizeColorMap(parsed)
-  } catch {
-    return {}
-  }
 }
 
 export function sanitizeColorMap(colorMap: ColorMap): ColorMap {

@@ -55,6 +55,7 @@ async def test_http_capture_reads_off_loop_and_survives_body_await(
         "POST", "/", headers={"X-Session-Key": ORIGIN}, app={"state": state}
     )
     request["internal_auth"] = True
+    request["peer_verified"] = True  # the transport attests the session it names
     captured = []
     real_capture = runner._capture_execution
 

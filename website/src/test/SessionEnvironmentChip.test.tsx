@@ -7,7 +7,7 @@ import { configureStore } from '@reduxjs/toolkit'
 import React from 'react'
 
 import SessionEnvironmentChip from '../components/SessionEnvironmentChip'
-import { START_POLL_MS, slotEnvironmentQueryKey, useEnvironmentStartLabel, useSlotRunsHere } from '../components/sessionEnvironmentHooks'
+import { START_POLL_MS, slotEnvironmentQueryKey, useChatRunsHere, useEnvironmentStartLabel, useSlotRunsHere } from '../components/sessionEnvironmentHooks'
 import { api, type SessionEnvironmentStartStage, type SlotEnvironment } from '../api/client'
 import { ApiError } from '../api/apiError'
 import { newQueryClient } from '../api/queryClient'
@@ -727,5 +727,31 @@ describe('useSlotRunsHere', () => {
     vi.spyOn(api, 'chatSlotEnvironment').mockRejectedValue(new ApiError(403, 'owner_only', '{"code":"owner_only"}'))
     const app = runsHere('chat-2')
     await waitFor(() => expect(app.result.current).toBe(true))
+  })
+})
+
+describe('useChatRunsHere', () => {
+  const chatRunsHere = (slot: { key: string; executor?: string } | null) => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    return renderHook(() => useChatRunsHere(slot), {
+      wrapper: ({ children }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider>,
+    })
+  }
+
+  it('is true only once a chat on this machine is read as local', async () => {
+    mockEnv(envResponse(null))
+    const local = chatRunsHere({ key: 'chat-1' })
+    expect(local.result.current).toBe(false)
+    await waitFor(() => expect(local.result.current).toBe(true))
+  })
+
+  it('is false on a session environment profile, for a remote executor, and with no chat', async () => {
+    devEnv()
+    const remote = chatRunsHere({ key: 'chat-1' })
+    await waitFor(() => expect(api.chatSlotEnvironment).toHaveBeenCalled())
+    await waitFor(() => expect(remote.result.current).toBe(false))
+    cleanup()
+    expect(chatRunsHere({ key: 'chat-2', executor: 'remote' }).result.current).toBe(false)
+    expect(chatRunsHere(null).result.current).toBe(false)
   })
 })

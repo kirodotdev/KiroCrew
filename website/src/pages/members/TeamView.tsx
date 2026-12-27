@@ -304,7 +304,7 @@ export default function TeamView({
 
   return (
     <div className="flex-1 min-h-0 flex flex-col" data-testid="team-view" data-team={team.id}>
-      <header className="flex items-center gap-2.5 px-4 py-2 shrink-0" data-testid="team-header">
+      <header className="flex items-center gap-2.5 pl-rail-offset-4 pr-rail-offset-4 py-2 shrink-0" data-testid="team-header">
         <button
           type="button"
           onClick={onBack}

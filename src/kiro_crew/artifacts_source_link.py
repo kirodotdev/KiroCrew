@@ -26,7 +26,7 @@ from kiro_crew.artifact_store.model import Artifact, ArtifactValidationError
 from kiro_crew.artifact_store.rules import _validate_slug, _validate_source_path
 from kiro_crew.artifacts_disk import MAX_CONTENT_BYTES
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.security import is_sensitive_path
+from kiro_crew.security import as_written_refusal, is_sensitive_path
 
 if TYPE_CHECKING:
     from kiro_crew.artifacts import ArtifactStore
@@ -133,7 +133,9 @@ def _try_read_source_path(
         p = strip_extended_length_prefix(resolved)
         if not p.is_absolute():
             return None
-        if is_sensitive_path(str(p)):
+        if is_sensitive_path(str(p)) or as_written_refusal(
+            str(p), pre_resolved=True, handed=os.path.abspath(os.path.expanduser(source_path))
+        ):
             return None
         # Root-confinement re-check on every read: a symlink replacement
         # after relocate could escape the allowed roots if we only checked
@@ -233,7 +235,9 @@ def _source_write_outcome(
         p = strip_extended_length_prefix(resolved)
         if not p.is_absolute():
             return "refused"
-        if is_sensitive_path(str(p)):
+        if is_sensitive_path(str(p)) or as_written_refusal(
+            str(p), pre_resolved=True, handed=os.path.abspath(os.path.expanduser(source_path))
+        ):
             return "refused"
         # Root-confinement re-check (same set as _try_read_source_path, via
         # the single producer): a symlink swap after relocate must not allow

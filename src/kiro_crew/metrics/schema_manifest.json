@@ -544,6 +544,7 @@
           "values": [
             "auto_permission_mode",
             "backend_not_chat_shareable",
+            "desktop_agent_chat",
             "harness_switched_off",
             "kas_engine_not_shareable",
             "mcp_registry_governed",
@@ -554,6 +555,7 @@
             "origin_not_dashboard",
             "other",
             "session_environment",
+            "session_workspace",
             "sharing_disabled"
           ]
         },
@@ -957,14 +959,17 @@
           "values": [
             "browser.step",
             "compaction.keep",
+            "computer.task",
             "memory.recall",
             "message.steer",
             "model.route",
             "nudge.wake",
             "other",
             "skills.select",
-            "tool.risk",
             "voice.addressed"
+          ],
+          "deprecated_values": [
+            "tool.risk"
           ]
         },
         "provider_kind": {
@@ -1607,6 +1612,23 @@
       }
     },
     {
+      "name": "kirocrew.tips.arm",
+      "kind": "counter",
+      "unit": "1",
+      "scope": "kiro_crew",
+      "temporality": "delta",
+      "status": "active",
+      "attributes": {
+        "arm": {
+          "values": [
+            "holdout",
+            "other",
+            "treatment"
+          ]
+        }
+      }
+    },
+    {
       "name": "kirocrew.tips.context_pick",
       "kind": "counter",
       "unit": "1",
@@ -1652,6 +1674,7 @@
           "values": [
             "ack",
             "dismiss",
+            "expanded",
             "helpful",
             "optin",
             "optout",
@@ -1666,9 +1689,17 @@
             "tips"
           ]
         },
+        "arm": {
+          "values": [
+            "holdout",
+            "other",
+            "treatment"
+          ]
+        },
         "pick": {
           "values": [
             "context",
+            "holdout",
             "other",
             "rotation"
           ]
@@ -1832,6 +1863,7 @@
             "stt_model_missing",
             "stt_native_probe_crashed",
             "stt_no_wheel_for_platform",
+            "stt_provider_unavailable",
             "stt_session_failed",
             "stt_streaming_disabled",
             "stt_transcribe_sdk_outdated",

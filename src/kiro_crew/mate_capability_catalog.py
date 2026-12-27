@@ -31,14 +31,16 @@ from typing import Any
 # The worker spec this catalog reads; one name here, so a test can stand in for it.
 from kiro_crew.mate_worker import member_worker_spec as worker_spec  # noqa: F401
 from kiro_crew.mate_worker import server_selectors
+from kiro_crew.mcp_provenance import MOUNT_ONLY_KEY
 from kiro_crew.validation import MAX_TRIGGER_SKILL_KEY_LEN
 
 logger = logging.getLogger(__name__)
 
 #: Server-entry keys a crewmate file's capability edit does not take on a
 #: transport (``mate_capabilities._apply_operations`` refuses ``autoApprove``;
-#: the rest are per-scope switches the gateway's own copy carries).
-_TRANSPORT_DROP = frozenset({"autoApprove", "disabled", "disabledTools"})
+#: the rest are per-scope switches the gateway's own copy carries, and the MCP
+#: page's record that a change card added the server, ``MOUNT_ONLY_KEY``).
+_TRANSPORT_DROP = frozenset({"autoApprove", "disabled", "disabledTools", MOUNT_ONLY_KEY})
 
 #: Where an addition comes from.
 SOURCE_GATEWAY = "gateway"
@@ -220,10 +222,11 @@ _WITHHELD_HOW = {
         "a new session in another folder gets it"
     ),
 }
+_SWITCHED_OFF_HOW = "switched off"
 #: The ``states`` of a report that the host or the owner decided, and how each is named.
 _STATE_HOW = (
     ("registry_dropped", _REGISTRY_HOW),
-    ("disabled", "switched off"),
+    ("disabled", _SWITCHED_OFF_HOW),
 )
 #: The enterprise MCP governance guide: where a registry's catalog is set up.
 GOVERNANCE_GUIDE_URL = (
@@ -234,7 +237,7 @@ _FIX_AT = {
     "switched off in an MCP config": "mcp",
     "its url is not https": "mcp",
     "removed by the worker's latest settings": "mcp",
-    "switched off": "mcp",
+    _SWITCHED_OFF_HOW: "mcp",
     "it has no command or url": "mcp",
     "one of its tools is switched off, and this harness cannot switch off one tool": "mcp",
     _NAME_REFUSED_HOW: "mcp",
@@ -297,7 +300,8 @@ def spec_unusable(spec: dict[str, Any], member: str) -> dict[str, str]:
 
     Decided from the spec before any session starts, by the start's own rule for the
     harness *member*'s workers run on (``mate_worker.crewmate_worker_backend``): KAS
-    (``kas_spec_projection.spec_withheld``), or claude and codex, which are handed a
+    (``kas_spec_projection.spec_withheld``, and each entry the spec itself switches
+    off, which KAS is never handed), or claude and codex, which are handed a
     session array (``session_mcp_withheld.spec_withheld``). So the hand-off line,
     ``find_capabilities`` and ``request_capabilities`` say it on a worker that has not
     run yet, between its turns and after it closed. Empty on any other harness. A live
@@ -309,6 +313,7 @@ def spec_unusable(spec: dict[str, Any], member: str) -> dict[str, str]:
     from kiro_crew.agent_sdk.kas_withheld import spec_withheld
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.mate_worker import MATE_WORKER_AGENT, crewmate_worker_backend
+    from kiro_crew.mcp_cleanup import mcp_entry_is_muted
 
     try:
         backend = crewmate_worker_backend(KiroCrewConfig.load(), member)
@@ -319,7 +324,19 @@ def spec_unusable(spec: dict[str, Any], member: str) -> dict[str, str]:
     except Exception:  # noqa: BLE001 - an unreadable config leaves the live reports to say it
         logger.warning("could not read what the worker spec withholds", exc_info=True)
         return {}
-    return {name: _WITHHELD_HOW[code] for name, code in held if code in _WITHHELD_HOW}
+    unusable = {name: _WITHHELD_HOW[code] for name, code in held if code in _WITHHELD_HOW}
+    if backend == ACP_BACKEND_KAS:
+        # KAS is never handed an entry the spec itself switches off
+        # (``kas_agents_mcp_servers._project_mcp_servers``), and the projection's record
+        # leaves that switch to the live report's ``states.disabled``. Before a session
+        # reports, name it as that report will; claude and codex name it in ``held``.
+        # shortcut: an mcp.json server of the same name that KAS still starts itself
+        # (a Crew or mandatory name; a Bot's worker spec never opts in to the rest)
+        # runs anyway; read the start's settings files here if that case is seen.
+        for name, entry in _servers(spec.get("mcpServers")).items():
+            if mcp_entry_is_muted(entry):
+                unusable[name] = _SWITCHED_OFF_HOW
+    return unusable
 
 
 def worker_unusable(
@@ -664,7 +681,8 @@ def transport_for_file(spec: dict[str, Any] | None) -> dict[str, Any] | None:
     Drops the per-scope switches a file's edit does not take (``autoApprove``,
     ``disabled``, ``disabledTools``): approvals travel as ``allowedTools``
     operations, and the user's per-tool switches reach the worker on their own
-    (:func:`kiro_crew.mate_worker.globally_disabled_refs`).
+    (:func:`kiro_crew.mate_worker.globally_disabled_refs`). The mount-only stamp
+    goes too: it is the MCP page's bookkeeping, not part of the launch.
     """
     if not isinstance(spec, dict):
         return None

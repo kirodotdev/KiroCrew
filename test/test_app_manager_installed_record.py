@@ -1108,9 +1108,10 @@ class TestTheRowAndItsConsentCheckShareOneManifestRead:
 
 
 class TestARecordReaderThatUsesNoConsentFlagSkipsTheCheck:
-    """``builtin_owns_installed`` and the frame-sources scan read an app's record only.
+    """``builtin_owns_installed``, the frame-sources scan and the skills catalog's
+    disabled-app check read an app's record only.
 
-    Neither reads ``sessionApprovalConsentPending``, so each reads the record with
+    None reads ``sessionApprovalConsentPending``, so each reads the record with
     ``check_consent=False`` and opens no ``app.json`` for the consent check. The
     owner's disable still applies, and every other field is the one the check reads.
     """
@@ -1202,6 +1203,24 @@ class TestARecordReaderThatUsesNoConsentFlagSkipsTheCheck:
         assert frame_sources._scan() == []
         assert reads == {}
         assert manager._read_installed("held-off", check_consent=False).enabled is False
+
+    def test_the_skills_disabled_app_check_reads_no_manifest(self, app_home, monkeypatch):
+        # Asked on every message; the answer is the one a listing gives, an app whose
+        # app.json does not parse included, without opening any app.json.
+        from kiro_crew.apps import protected_app_state
+        from kiro_crew.skill_runtime import catalog
+
+        self._app(app_home, "on-app")
+        self._app(app_home, "off-app", record={"enabled": False})
+        self._app(app_home, "held-off")
+        protected_app_state.set_owner_disabled("held-off", True)
+        self._app(app_home, "broken", record={"enabled": False})
+        (app_home / "apps" / "broken" / "app.json").write_text("{", encoding="utf-8")
+        listed = {app["name"] for app in list_apps() if not app["enabled"]}
+        reads = self._count_manifest_reads(monkeypatch, app_home)
+
+        assert catalog._disabled_app_names() == listed == {"off-app", "held-off", "broken"}
+        assert reads == {}
 
     def test_only_the_pending_flag_differs_from_a_checked_read(self, app_home):
         # The stored flag, then the record with the check: declared and never consented,

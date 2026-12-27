@@ -811,8 +811,8 @@ async def _dispatch_guidance(
 
     Adds the server's ``{name, path, hash}`` record to *cleaned* under ``guidance``
     when the item runs with guidance, after keeping the body by its hash. A refusal
-    (``guidance_preview_off``, ``guidance_wrong_agent``, ``guidance_unresolved``)
-    creates nothing. With the preview off and no
+    (``guidance_off_in_lts``, ``guidance_wrong_agent``, ``guidance_unresolved``)
+    creates nothing. In an LTS build with no
     ``guidance`` in the call, nothing is read.
     """
     from kiro_crew import worker_guidance

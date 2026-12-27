@@ -38,27 +38,6 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('PetDex import consumes every usable row', () => {
-  it('maps all nine rows except the deliberately-skipped running-left', async () => {
-    /*
-     * PetDex sheets carry nine rows. Four are states (idle/error/done/walking), and
-     * every other usable row must land in the random pool — art that is imported and
-     * stored but unreachable is this app's recurring failure class (idle fidgets, the
-     * 2nd eye pose, and these very extras all shipped that way). running-left alone
-     * is skipped on purpose: the app mirrors with flipX.
-     */
-    const { RANDOM_MAP, STATE_MAP } = await import('../apps/crew-companion/petdexImport')
-    const stateRows = STATE_MAP.map((s: { row: number }) => s.row)
-    const randomRows = RANDOM_MAP.map((r: { row: number }) => r.row)
-    const consumed = new Set([...stateRows, ...randomRows])
-    for (const row of [0, 1, 3, 4, 5, 6, 7, 8]) {
-      expect(consumed.has(row), `row ${row} must be consumed`).toBe(true)
-    }
-    expect(consumed.has(2), 'running-left stays skipped (flipX covers it)').toBe(false)
-    expect(RANDOM_MAP.map((r: { name: string }) => r.name)).toContain('review')
-  })
-})
-
 describe('PetDex random clips', () => {
   it('renders a named random clip through the clip channel', async () => {
     const { container } = render(

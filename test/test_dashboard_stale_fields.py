@@ -1,8 +1,8 @@
-"""Out-of-date agentic Dashboard fields (feature preview ``dashboard_stale_fields``).
+"""Out-of-date agentic Dashboard fields (every build but LTS).
 
 A field the crewmate writes with ``dashboard_write`` carries the log's own write time
 (the ``agentic`` fold's ``at``), but nothing compared it with an age limit: the page drew
-a day-old value as current and the turn never asked for a new one. With the preview on:
+a day-old value as current and the turn never asked for a new one. Outside LTS:
 
 1. an agentic field declares ``stale_after_s`` (template manifest or package model),
    24 hours by default, ``0`` for never stale;
@@ -13,7 +13,7 @@ a day-old value as current and the turn never asked for a new one. With the prev
    re-checking once a minute;
 4. the Daily Goal Reminder and Heartbeat wakes carry the same line.
 
-With the preview off every one of those surfaces is what it was before. Each test below
+In an LTS build every one of those surfaces stays as it was. Each test below
 fails when its piece of the change is removed.
 """
 
@@ -214,21 +214,21 @@ def _member_page(tmp_path, _floor_monkeypatch):
     return _floor_monkeypatch
 
 
-def _preview(monkeypatch: pytest.MonkeyPatch, on: bool) -> None:
+def _gate(monkeypatch: pytest.MonkeyPatch, on: bool) -> None:
     monkeypatch.setattr(dashboard_agentic, "stale_fields_enabled", lambda: on)
 
 
 @pytest.mark.usefixtures("_member_page")
 class TestTheTurn:
-    def test_preview_off_leaves_the_block_as_it_was(self, _member_page) -> None:
-        _preview(_member_page, False)
+    def test_lts_leaves_the_block_as_it_was(self, _member_page) -> None:
+        _gate(_member_page, False)
         block = dashboard_agentic.turn_block(SLUG, MEMBER)
         assert block.startswith("[DASHBOARD]") and "Out of date" not in block, block
 
-    def test_preview_on_names_the_out_of_date_fields_before_the_upkeep_pointer(
+    def test_the_block_names_the_out_of_date_fields_before_the_upkeep_pointer(
         self, _member_page
     ) -> None:
-        _preview(_member_page, True)
+        _gate(_member_page, True)
         lines = dashboard_agentic.turn_block(SLUG, MEMBER).splitlines()
         stale = [i for i, line in enumerate(lines) if line.startswith("Out of date on your page")]
         assert len(stale) == 1, lines
@@ -236,21 +236,21 @@ class TestTheTurn:
 
     def test_a_cold_fold_is_never_reported_as_never_written(self, _member_page) -> None:
         """No warm read (a restart): no claim, rather than every field 'never written'."""
-        _preview(_member_page, True)
+        _gate(_member_page, True)
         _member_page.setattr(dashboard_agentic, "_agentic_written_at", lambda _slot: None)
         assert "Out of date" not in dashboard_agentic.turn_block(SLUG, MEMBER)
 
     def test_a_v1_warm_turn_carries_the_line_too(self, _member_page) -> None:
-        _preview(_member_page, False)
+        _gate(_member_page, False)
         assert dashboard_agentic.unresolved_notice(SLUG, MEMBER) == ""
-        _preview(_member_page, True)
+        _gate(_member_page, True)
         notice = dashboard_agentic.unresolved_notice(SLUG, MEMBER)
         assert notice.startswith("[DASHBOARD]\nOut of date on your page"), notice
 
     def test_the_check_in_wakes_get_the_same_line(self, _member_page) -> None:
-        _preview(_member_page, False)
+        _gate(_member_page, False)
         assert goal_reminder.stale_line_for(SLUG, MEMBER) == ""
-        _preview(_member_page, True)
+        _gate(_member_page, True)
         assert goal_reminder.stale_line_for(SLUG, MEMBER).startswith("Out of date on your page")
 
 
@@ -273,17 +273,17 @@ class TestTheHeartbeat:
 
 class TestThePayload:
     def test_the_map_rides_the_read_only_when_given(self) -> None:
-        """Preview off (``None``) is today's read, key for key; on, the map rides it."""
+        """Off in LTS (``None``) is the read with no map, key for key; on, the map rides it."""
         assert "stale_after" not in dashboard_frame.read_payload({"a": 1})
         got = dashboard_frame.read_payload({"a": 1}, stale_after={"a": "2030-01-01T00:00:00+00:00"})
         assert got["stale_after"] == {"a": "2030-01-01T00:00:00+00:00"}
 
-    def test_page_stale_after_is_none_with_the_preview_off(self, _floor_monkeypatch) -> None:
+    def test_page_stale_after_is_none_in_lts(self, _floor_monkeypatch) -> None:
         m = _manifest({"verdict": _agentic()})
         written = {"verdict": _iso(time.time())}
-        _preview(_floor_monkeypatch, False)
+        _gate(_floor_monkeypatch, False)
         assert dashboard_agentic.page_stale_after(m, written) is None
-        _preview(_floor_monkeypatch, True)
+        _gate(_floor_monkeypatch, True)
         assert set(dashboard_agentic.page_stale_after(m, written) or {}) == {"verdict"}
 
 
@@ -421,8 +421,8 @@ class TestTheFrameMark:
         # The browser's own Intl words: zh says "the day before yesterday" for 2 days.
         assert got["verdict"] == "更新于前天 · 已提醒 Bot 更新"
 
-    def test_preview_off_marks_nothing_and_starts_no_timer(self) -> None:
-        """No ``stale_after`` (preview off): no mark and no timer -- and the same page
+    def test_no_stale_after_marks_nothing_and_starts_no_timer(self) -> None:
+        """No ``stale_after`` (an LTS build): no mark and no timer -- and the same page
         with the map does start the timer, so this is not a harness that sees none."""
         script = "console.log(JSON.stringify([marks(), tick === null]));"
         off = _run_frame(self._read(), ["verdict", "blockers"], self.START, script)
@@ -462,7 +462,7 @@ class TestThePageServedWithoutScript:
 
 class TestTheLivePackagePage:
     """A package page's frames are built on the fold worker, which does no I/O: the
-    preview is read once when the page arms, and every frame after carries the map."""
+    gate is read once when the page arms, and every frame after carries the map."""
 
     def _live(self, frames: list[Any]) -> Any:
         from kiro_crew.dashboard.handlers import member_dashboard_fields as mdf
@@ -487,12 +487,12 @@ class TestTheLivePackagePage:
             ),
         )
 
-    def test_frames_carry_stale_after_only_when_armed_with_the_preview(
+    def test_frames_carry_stale_after_only_when_armed_with_the_gate_on(
         self, _floor_monkeypatch
     ) -> None:
         at = _iso(time.time() - 2 * DAY)
         for on in (False, True):
-            _preview(_floor_monkeypatch, on)
+            _gate(_floor_monkeypatch, on)
             frames: list[Any] = []
             live = self._live(frames)
             first = live.arm()
@@ -500,7 +500,7 @@ class TestTheLivePackagePage:
                 assert ("stale_after" in first) is on, first
                 # Turned off after arming: the frames keep what the page armed with,
                 # because the fold worker never reads config.
-                _preview(_floor_monkeypatch, not on)
+                _gate(_floor_monkeypatch, not on)
                 self._write_lane(at)
                 pushed = [f for f in frames if "lane" in f.get("fields", {})]
                 assert pushed, frames
@@ -517,16 +517,16 @@ def _stamp(iso: str) -> float:
 
 
 class TestTheFieldsRead:
-    def test_rows_say_how_long_each_value_stays_current_only_with_the_preview(
+    def test_rows_say_how_long_each_value_stays_current_only_with_the_gate_on(
         self, _floor_monkeypatch
     ) -> None:
         m = _manifest({"verdict": _agentic(stale_after_s=3600)})
         inst = dashboard_agentic.Instance(manifest=m, instance_version=1)
         written = {"verdict": _iso(time.time() - 7200)}
-        _preview(_floor_monkeypatch, False)
+        _gate(_floor_monkeypatch, False)
         off = dashboard_agentic.fields_for_agent(inst, values={"verdict": "x"}, written_at=written)
         assert "stale" not in off["fields"][0]
-        _preview(_floor_monkeypatch, True)
+        _gate(_floor_monkeypatch, True)
         on = dashboard_agentic.fields_for_agent(inst, values={"verdict": "x"}, written_at=written)
         row = on["fields"][0]
         assert row["stale"] is True and row["stale_after_s"] == 3600 and "stale_after" in row

@@ -171,24 +171,48 @@ class Pins:
         return replace(self, pins=(*self.pins, pin))
 
 
+def effective_mode(config) -> str:
+    """``memory.pinned_memory`` of a loaded *config*, as the runtime applies it.
+
+    The one place that decides the mode: the runtime (:func:`configured_mode`), the
+    Settings GET, the change cards, the All Settings body, ``diagnose_settings`` and
+    ``kirocrew config get`` all read it here, so none of them shows on while the
+    runtime is off.
+
+    A half-read config reads as ``off``: one whose ``config.json`` or
+    ``config.local.json`` could not be read as one JSON object (unreadable, not
+    UTF-8, invalid JSON or not an object; ``_base_unreadable`` /
+    ``_overlay_unreadable``), or whose ``memory`` section this read discarded and
+    rebuilt from defaults (``_read_degraded_sections``, e.g. an overlay
+    ``"memory": null``). In both the loader filled field defaults over a file that
+    may hold a stored ``off``. Any other config gives its stored value, or the
+    field default (``enforce``) when the key is unset.
+    """
+    from kiro_crew.config.memory_sections import pinned_memory_mode_from
+
+    if config._base_unreadable or config._overlay_unreadable:
+        return MODE_OFF
+    # Per read, not ``degraded_sections``: that one keeps a whole-config marker for
+    # the process, which would hold a repaired config off until a restart.
+    if "memory" in (config._read_degraded_sections or ()):
+        return MODE_OFF
+    return pinned_memory_mode_from(getattr(config.memory, "pinned_memory", None))
+
+
 def configured_mode() -> str:
-    """``memory.pinned_memory`` from the live config; the default when unreadable.
+    """:func:`effective_mode` of the live config; ``off`` when it cannot be read.
 
     Every follow-up turn asks, so the value comes from ``config.load_memo`` while the
-    config files are unchanged.
+    config files are unchanged. A read that raises reads as ``off``, as a half-read
+    config does.
     """
     try:
         from kiro_crew.config import load_memo
         from kiro_crew.config.loader import KiroCrewConfig
-        from kiro_crew.config.memory_sections import pinned_memory_mode_from
 
-        return load_memo.memoized(
-            "pinned_memory.mode",
-            KiroCrewConfig.load,
-            lambda config: pinned_memory_mode_from(getattr(config.memory, "pinned_memory", None)),
-        )
+        return load_memo.memoized("pinned_memory.mode", KiroCrewConfig.load, effective_mode)
     except Exception:
-        logger.debug("Could not read memory.pinned_memory; using the default", exc_info=True)
+        logger.debug("Could not read memory.pinned_memory; treating it as off", exc_info=True)
         return MODE_OFF
 
 

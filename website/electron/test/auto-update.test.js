@@ -1099,7 +1099,7 @@ test("the update runtime loads without Electron and without load-time effects", 
   const owners = nodeFs.readdirSync(runtimeDir).filter((name) => name.endsWith(".js")).sort();
   assert.deepStrictEqual(owners, [
     "armed-apply.js", "feed-lane.js", "freshness-gate.js", "gateway-arm.js", "gateway-probe.js",
-    "install-splash.js", "linux-manifest.js", "managed-exec.js", "managed-lane.js", "overnight.js", "policy-channel.js",
+    "install-retry.js", "install-splash.js", "linux-manifest.js", "managed-exec.js", "managed-lane.js", "overnight.js", "policy-channel.js",
     "policy-source.js", "startup-apply.js", "state-reporter.js", "update-arm.js",
   ]);
   // Who composes whom: the facade composes the two lanes and the reporter; the
@@ -1126,6 +1126,8 @@ test("the update runtime loads without Electron and without load-time effects", 
     // start-time apply reads the policy file through the policy source.
     "gateway-probe.js": { file: nodePath.join(electronDir, "main.js"), path: "./runtime/update/gateway-probe" },
     "install-splash.js": { file: nodePath.join(electronDir, "main.js"), path: "./runtime/update/install-splash" },
+    // main.js runs the start-time retry; the IPC registrar records each install for it.
+    "install-retry.js": { file: nodePath.join(electronDir, "main.js"), path: "./runtime/update/install-retry" },
     "policy-source.js": { file: nodePath.join(runtimeDir, "startup-apply.js"), path: "./policy-source" },
     "policy-channel.js": {
       file: nodePath.join(electronDir, "ipc-registrar.js"),
@@ -1205,7 +1207,7 @@ test("every lane hands back the handle shape its callers read", () => {
     { keys: stub, disabled: "externally-managed" });
   assert.deepStrictEqual(keys({ isPackaged: false }), { keys: stub, disabled: "dev" });
   assert.deepStrictEqual(keys({ osPlatform: "freebsd" }), { keys: stub, disabled: "platform" });
-  assert.deepStrictEqual(keys({ appVersion: "1.0.0" }).keys, ["check", "download", "install", "relaunch", "getInfo", "isReady", "pendingVersion", "flags"]);
+  assert.deepStrictEqual(keys({ appVersion: "1.0.0" }).keys, ["check", "download", "install", "relaunch", "getInfo", "isReady", "pendingVersion", "offeredVersion", "flags"]);
 
   const restoreTimers = (() => {
     const originalSetTimeout = global.setTimeout;

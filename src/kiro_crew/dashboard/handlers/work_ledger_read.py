@@ -115,6 +115,18 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
             event_tails = await asyncio.to_thread(
                 lambda: {item.item_id: _tail_events(key, item.item_id, tail) for item in shown}
             )
+        # Only an item carrying an ``ask`` can wait on a person, so only those tails
+        # are read for ``awaits_person``, at the Board's own length, so the flag is
+        # the Board's on the same events.
+        ask_tails = await asyncio.to_thread(
+            lambda: {
+                item.item_id: [
+                    event.to_dict() for event in _tail_events(key, item.item_id, _MAX_EVENT_TAIL)
+                ]
+                for item in shown
+                if item.ask and not item.is_terminal
+            }
+        )
     assert record is not None
 
     state: DashboardState = request.app["state"]
@@ -145,6 +157,7 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
             report_undelivered=undelivered.get(item.item_id),
             board=key,
             remote_live=remote_live.get(item.item_id),
+            ask_events=ask_tails.get(item.item_id),
         )
         flagged.append(row)
         if item.worker_instance_id or item.retired_bindings:
@@ -185,8 +198,9 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
             f"read, so it is no longer one to return it to: {why}.",
         )
     _audit(key, "work_ledger_read", "ok", resources=f"{len(rows)} item(s)")
-    if len(shown) == len(items):
-        # The whole board: its health goes on the turn reading it (patrol counts).
+    if _reads_open_board(options):
+        # The whole board, or its open part (the patrol's own read): its health goes
+        # on the turn reading it (patrol counts).
         trace_work.note_board_health(getattr(state, "sessions", None), key, flagged)
     # KAS saves a tool result of 30,000 characters or more to a file and shows the
     # model only its first and last 500, so a caller on KAS is told that engine's
@@ -343,6 +357,7 @@ def _row_with_flags(
     report_undelivered: dict[str, str] | None = None,
     board: str = "",
     remote_live: tuple[bool, bool] | None = None,
+    ask_events: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """One item as a read row, with the flags the store derives at read time.
 
@@ -374,12 +389,19 @@ def _row_with_flags(
 
     ``pending_overdue`` marks an item whose acceptance has read ``pending`` past the
     budget, so the conductor stops polling it and asks the user.
+
+    ``awaits_person`` is the Board's own test (``work_ledger_board.awaits_person``)
+    over *ask_events*, the item's event tail as the Board reads it: the conductor's
+    ``ask`` still stands and the worker's turn is not running. It is what tells an
+    ask passed to a person apart from a report nobody answered. With no
+    *ask_events* (an item with no ``ask``) it is ``False``.
     """
     row = item.to_dict()
     row["orphaned"] = work_ledger.is_orphaned(item, conductor_slot_exists=conductor_alive)
     # A terminal item is never stale (``is_stale``), so its worker's liveness is not
     # read: the board keeps every closed item, and these reads run on the event loop.
     row["stale"] = False
+    row["awaits_person"] = False
     if not item.is_terminal:
         running, closed, looping, held = work_ledger.item_liveness(
             board,
@@ -402,6 +424,17 @@ def _row_with_flags(
             worker_looping=looping,
             worker_loop_held=held,
         )
+        if ask_events is not None:
+            from kiro_crew.dashboard.handlers import work_ledger_board
+
+            worker_key = item.worker_session_key or ""
+            row["awaits_person"] = work_ledger_board.awaits_person(
+                item,
+                ask_events,
+                running=(
+                    running if item.worker_instance_id else _slot_turn_running(state, worker_key)
+                ),
+            )
     row["acceptance_concrete"] = work_ledger.is_acceptance_concrete(item.acceptance)
     row["unpatrolled"] = item.state == "open" and not patrolled
     row["pending_overdue"] = work_ledger.is_pending_overdue(item)
@@ -480,6 +513,7 @@ _COMPACT_ROW_FIELDS: tuple[str, ...] = (
     "last_report_at",
     "orphaned",
     "stale",
+    "awaits_person",
     "acceptance_concrete",
     "unpatrolled",
     "pending_overdue",
@@ -544,6 +578,19 @@ def _read_options(
             )
         cleaned["since"] = moment
     return cleaned, None
+
+
+def _reads_open_board(options: dict[str, Any]) -> bool:
+    """Whether a read with *options* returns every open item of the board.
+
+    True for an unfiltered read and for ``state=open``, the read the patrol makes:
+    the board's health counts are over its open items, which such a read keeps.
+    """
+    return (
+        options.get("item_id") is None
+        and options.get("since") is None
+        and options.get("state") in (None, "open")
+    )
 
 
 def _passes_filters(item: work_ledger.WorkItem, options: dict[str, Any]) -> bool:

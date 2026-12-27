@@ -182,6 +182,42 @@ def run_start(text: str, end: int, chars: str, cap: int) -> int:
     return end - (len(chunk) - len(chunk.rstrip(chars)))
 
 
+_HEX = frozenset(ALPHABETS["hex_any"])
+# The backslashes before an escape are counted up to this odd number, which the
+# stream's look-behind holds, so a stream reads a longer run as whole text does.
+BACKSLASHES_MAX = 63
+
+
+def _odd_run(text: str, b: int) -> bool:
+    """Whether ``text[b]`` ends an odd run of backslashes, a run of ``BACKSLASHES_MAX``
+    or more counting as odd: the next character is escaped."""
+    j = b
+    while j > b - BACKSLASHES_MAX and j >= 0 and text[j] == "\\":
+        j -= 1
+    return (b - j) % 2 == 1
+
+
+def open_json_escape(text: str) -> int:
+    """Where *text* ends in what may still become a JSON string escape whose letters
+    have not arrived, its backslash: an odd run of backslashes, alone or then ``u`` and
+    fewer than four hex digits. ``len(text)`` when it ends in none."""
+    b = text.rfind("\\", max(0, len(text) - 5))
+    if b == -1:
+        return len(text)
+    rest = text[b + 1 :]
+    may = rest[:1] in ("", "u") and all(c in _HEX for c in rest[1:])
+    return b if may and _odd_run(text, b) else len(text)
+
+
+def _even_run_before(text: str, i: int) -> bool:
+    """Whether the run of backslashes right before ``text[i]`` is even (none counts),
+    counted whole: a quote after it ends a JSON string."""
+    j = i - 1
+    while j >= 0 and text[j] == "\\":
+        j -= 1
+    return (i - 1 - j) % 2 == 0
+
+
 class StopScanner:
     """``first_of`` for increasing start positions, reusing the stop-free stretch read.
 

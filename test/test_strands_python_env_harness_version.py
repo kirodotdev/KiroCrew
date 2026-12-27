@@ -11,15 +11,29 @@ different is an issue, so an environment whose release cannot be read stays read
 
 from __future__ import annotations
 
+import importlib
+import sys
 from pathlib import Path
 
 import pytest
 
+from conftest import requires_symlinks
 from kiro_crew.acp.harness import strands as strands_mod
 from kiro_crew.agent_sdk.backends_launch import STRANDS_PYTHON_REQUIREMENT
 from kiro_crew.agent_sdk.drivers import acp as acp_driver
 
 PINNED = STRANDS_PYTHON_REQUIREMENT.rpartition("==")[2]
+
+
+@pytest.fixture(autouse=True)
+def _fresh_metadata_lookup() -> None:
+    """Drop importlib.metadata's per-path lookup cache before each test builds its site.
+
+    The cache is keyed on the path and its mtime. A passed test's tmp dir is deleted,
+    so the next test can get the same path, and a rebuild inside the same mtime tick
+    would read the deleted test's dist-info.
+    """
+    importlib.invalidate_caches()
 
 
 def _venv_with_harness(project: Path, version: str | None, *, metadata: str | None = None) -> None:
@@ -150,10 +164,12 @@ def test_an_environment_below_python_3_10_is_named_for_recreating(tmp_path, cfg,
     python = Path(strands_mod.strands_python(str(tmp_path)))
     python.parent.mkdir(parents=True)
     python.write_text("", encoding="utf-8")
-    # A home that holds python.exe: on Windows a missing base Python is its own issue.
+    # A home that holds the base Python: on Windows, and for a POSIX copy, a missing
+    # base Python is its own issue.
     home = tmp_path / "base"
     home.mkdir()
     (home / "python.exe").write_text("", encoding="utf-8")
+    (home / "python3.10").write_text("", encoding="utf-8")
     (tmp_path / ".venv" / "pyvenv.cfg").write_text(cfg.format(home=home), encoding="utf-8")
     issue = strands_mod.strands_python_env_issue(str(tmp_path))
     venv = tmp_path / ".venv"
@@ -180,17 +196,31 @@ def test_the_backend_card_probe_names_an_environment_below_python_3_10(
 
 
 @pytest.mark.parametrize("windows", [True, False])
-def test_a_windows_environment_whose_base_python_is_gone_is_named_for_recreating(
+def test_an_environment_whose_base_python_is_gone_is_named_for_recreating(
     tmp_path, monkeypatch, windows
 ) -> None:
-    """Windows' venv python.exe only launches the base Python ``home`` names."""
+    """Windows' venv python.exe only launches the base Python ``home`` names, and a POSIX
+    ``bin/python`` that is a copy (a data home without symlinks) only runs with it."""
     monkeypatch.setattr(strands_mod.platform_compat, "IS_WINDOWS", windows)
     _venv_with_harness(tmp_path, PINNED)
     (tmp_path / ".venv" / "pyvenv.cfg").write_text(
         f"home = {tmp_path / 'gone'}\nversion = 3.12.1\n", encoding="utf-8"
     )
     issue = strands_mod.strands_python_env_issue(str(tmp_path))
-    if windows:
-        assert "was made with a Python that is no longer installed" in issue
-    else:
-        assert issue == ""
+    assert "was made with a Python that is no longer installed. Press Set up" in issue
+
+
+@requires_symlinks
+def test_a_posix_environment_linked_to_its_base_python_is_not_named_for_recreating(
+    tmp_path, monkeypatch
+) -> None:
+    """A linked ``bin/python`` that resolves is ready, whatever ``home`` says."""
+    monkeypatch.setattr(strands_mod.platform_compat, "IS_WINDOWS", False)
+    _venv_with_harness(tmp_path, PINNED)
+    python = Path(strands_mod.strands_python(str(tmp_path)))
+    python.unlink()
+    python.symlink_to(sys.executable)
+    (tmp_path / ".venv" / "pyvenv.cfg").write_text(
+        f"home = {tmp_path / 'gone'}\nversion = 3.12.1\n", encoding="utf-8"
+    )
+    assert strands_mod.strands_python_env_issue(str(tmp_path)) == ""

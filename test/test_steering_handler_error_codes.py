@@ -182,7 +182,7 @@ _CASES: list[tuple[str, str, str, dict[str, Any], Any, int, str, str]] = [
         "get",
         "/api/steering/user/a.md",
         {},
-        _patch("_resolve_and_read_blocking", ("", "", "toolarge:999")),
+        _patch("_resolve_and_read_blocking", ("", "", "toolarge:999", "")),
         413,
         f"file too large (999 bytes; cap {STEERING_FILE_MAX_BYTES})",
         "file_too_large",
@@ -202,7 +202,7 @@ _CASES: list[tuple[str, str, str, dict[str, Any], Any, int, str, str]] = [
         "get",
         "/api/steering/user/a.md",
         {},
-        _patch("_resolve_and_read_blocking", ("", "", "readfailed")),
+        _patch("_resolve_and_read_blocking", ("", "", "readfailed", "")),
         404,
         "not found",
         "steering_not_found",
@@ -364,7 +364,7 @@ async def test_withheld_read_answers_the_unknown_key_body(
     async with TestClient(TestServer(_app())) as client:
         unknown = await (await client.get("/api/steering/user/ghost.md")).json()
         monkeypatch.setattr(
-            steering_mod, "_resolve_and_read_blocking", lambda *_a: ("", "", "readfailed")
+            steering_mod, "_resolve_and_read_blocking", lambda *_a: ("", "", "readfailed", "")
         )
         withheld = await (await client.get("/api/steering/user/a.md")).json()
     assert withheld == unknown

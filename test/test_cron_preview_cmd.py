@@ -25,6 +25,7 @@ from test_sandbox_argv_profile import _require_live_sandbox_exec
 
 from conftest import forget_env_at_teardown
 from kiro_crew.cli_commands import _cron_preview
+from kiro_crew.mcp_cron import _vet_script_file
 from kiro_crew.sandbox import SandboxUnavailableError
 from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET, github_classic
 from kiro_crew.testing.wait import default_timeout
@@ -135,6 +136,19 @@ class TestCronPreviewError:
         assert "Error" in out
         assert "ValueError" in out
 
+    def test_a_muted_that_is_not_a_bool_fails_the_preview_as_it_fails_a_run(
+        self, tmp_path: Path, capsys
+    ):
+        p = _write_script(
+            tmp_path, "s.py",
+            "def run(ctx): ctx.open_session('Quiet', muted='true')\n")
+        with _patch_resolve(tmp_path):
+            with pytest.raises(SystemExit):
+                _cron_preview(_make_args(f"{p}:run"))
+        out = capsys.readouterr().out
+        assert "TypeError" in out, out
+        assert "[open_session suppressed]" not in out, out
+
 
 class TestCronPreviewEndsTheProcess:
     """A script that ends the process previews as the failed run a scheduled run makes of it.
@@ -222,6 +236,35 @@ class TestCronPreviewValidation:
         out = capsys.readouterr()
         assert out.out == ""
         assert out.err == f"Error: {error}\n"
+
+    def test_a_script_the_scheduled_run_refuses_is_refused_before_it_is_imported(
+        self, tmp_path: Path, capsys
+    ):
+        # Not named s.py: the bytecode fixture expects s.py to be imported,
+        # and this script never is.
+        script = _write_script(
+            tmp_path,
+            "refused.py",
+            "STORE = '~/.kiro/crew/cron-store'\n"
+            "print('module body ran')\n"
+            "def run(ctx): pass\n",
+        )
+        refusal = _vet_script_file(str(script))
+        assert refusal and refusal.startswith("Error: cron script blocked: ")
+        with (
+            _patch_resolve(tmp_path, name="refused.py"),
+            patch("kiro_crew.cli_commands.sel") as sel,
+            pytest.raises(SystemExit) as exc,
+        ):
+            _cron_preview(_make_args(f"{script}:run"))
+        assert exc.value.code == 1
+        out = capsys.readouterr()
+        assert out.out == ""
+        assert out.err == f"{refusal}\n"
+        sel.return_value.log_api_access.assert_called_once()
+        audited = sel.return_value.log_api_access.call_args.kwargs
+        assert audited["outcome"] == "denied"
+        assert audited["resources"] == f"script={script}:run reason=script_check"
 
     def test_unloadable_script_refused_on_stderr(self, tmp_path: Path, capsys):
         # Not named s.py: the bytecode fixture expects s.py to be imported,
@@ -524,7 +567,12 @@ class TestCronPreviewNestedSandboxNote:
 
     def test_a_real_nested_seatbelt_refusal_ends_the_preview_with_the_note(self, tmp_path: Path):
         """macOS only: preview runs inside a sandbox it did not build, so the kernel refuses
-        the server's own sandbox, and the swallowed refusal still gets its note."""
+        the server's own sandbox, and the swallowed refusal still gets its note.
+
+        The child starts with the backend already cached as ``sandbox-exec``, as in a process
+        whose probe passed before it was confined, or on a macOS whose probe passes inside a
+        sandbox. Without that, the probe itself refuses inside the outer sandbox and raises
+        the typed error before the server starts, so the path under test is never reached."""
         _require_live_sandbox_exec()
         # Not ``s.py``: a ``-B`` child, not this process, imports it, so no bytecode
         # lands where the autouse fixture looks.
@@ -533,6 +581,8 @@ class TestCronPreviewNestedSandboxNote:
             "import argparse, sys\n"
             "from unittest.mock import patch\n"
             "from kiro_crew.cli_commands import _cron_preview\n"
+            "import kiro_crew.sandbox_wrap as sandbox_wrap\n"
+            "sandbox_wrap._backend = 'sandbox-exec'\n"
             "script = sys.argv[1]\n"
             "srv = ([sys.executable, '-c', 'pass'], {})\n"
             "args = argparse.Namespace(script=script + ':run', message='m', env=[])\n"

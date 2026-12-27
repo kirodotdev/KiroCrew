@@ -1059,10 +1059,10 @@ def wrap_argv(
                     strip_python_env=strip_python_env,
                     forward_ssh_auth_sock=forward_ssh_auth_sock,
                 )
-        # Caller deletes the generated launcher script. Its position is
-        # ``1 + len(flags)``, NOT a hardcoded 1: the interpreter flags sit between
-        # the executable and the script, so hardcoding leaks the tempfile (and
-        # hands the caller a flag to unlink) the moment that list changes.
+        # Caller deletes the generated launcher script. It is the token after the
+        # interpreter flags, NOT a hardcoded index: the interpreter head can be a
+        # dynamic loader with its options, and the flags can change, so a fixed index
+        # leaks the tempfile and hands the caller a program or a flag to unlink.
         return wrapped, _launcher_script_of(wrapped)
     if backend == "sandbox-exec":
         if (

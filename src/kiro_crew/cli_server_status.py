@@ -78,6 +78,15 @@ def _status(args: argparse.Namespace) -> None:
             print("  It may be stopping or restarting; try again in a moment.")
         else:
             print("Kiro Crew gateway is not running.")
+            # A Windows desktop update's helper starts the gateway again only if
+            # it gets to its end; one that ended before that is named here.
+            from kiro_crew import update_next_start
+            from kiro_crew.platform.desktop_installer_update import ended_helper_error
+
+            armed = update_next_start.read()
+            ended = ended_helper_error(armed.armed_version) if armed.armed else None
+            if ended:
+                print(f"  {ended}")
             print("  Start it with: kirocrew gateway")
             sys.exit(1)
         return

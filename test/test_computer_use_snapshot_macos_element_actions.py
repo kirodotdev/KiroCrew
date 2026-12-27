@@ -18,11 +18,14 @@ and the staging helpers live in ``computer_use_snapshot_macos_helpers.py``.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 # Reuse the harness rather than forking a second set of fakes: a divergent copy
 # would drift from the real symbol table and quietly stop proving anything.
 import pytest
 from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture is requested by name
     _APP,
+    _H_ELEMENT,
     _frame,
     _req,
     _stage_window,
@@ -40,13 +43,20 @@ from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture i
 # so the bare module name is the form that always resolves.
 from test_computer_use_ffi import _Fakes
 
-from kiro_crew.computer_use import macos_driver, macos_ffi, snapshot_macos
+from kiro_crew.computer_use import (
+    macos_driver,
+    macos_ffi,
+    macos_skylight,
+    set_value_macos,
+    snapshot_macos,
+)
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_ACCESSIBILITY,
     MAX_ANCESTOR_PRESS_HOPS,
     MOUSE_BUTTON_RIGHT,
     ClickRequest,
 )
+from kiro_crew.testing.clock import ManualClock
 
 # This file replaces ctypes.CDLL, find_library or a cached libc handle for a test,
 # so the shared macOS handle caches are put back after each one (see conftest.py).
@@ -160,6 +170,75 @@ class TestTheAccessibilityPressLadder:
         result = backend.click(_APP, rec, ClickRequest(method=CLICK_METHOD_ACCESSIBILITY))
         assert result.ok is True
         assert "AXPress" in self._performed(fakes)
+
+
+class TestTheKeyboardBorrowsTheKeyWindow:
+    """An app that is not in front loses what is posted to it while it has no key window."""
+
+    @staticmethod
+    def _sent(fakes: _Fakes, monkeypatch, send) -> list[str]:
+        seen: list[str] = []
+
+        @contextmanager
+        def key_window(pid, window_id):
+            seen.append("borrow")
+            yield True
+            seen.append("give back")
+
+        def focus(elem, name):
+            if name == "AXFocused":  # the snapshot asks for an app's web content this way too
+                seen.append("focus")
+            return macos_ffi.AX_ERR_SUCCESS
+
+        monkeypatch.setattr(macos_skylight, "key_window", key_window, raising=False)
+        monkeypatch.setattr(macos_ffi, "ax_set_true", focus)
+        monkeypatch.setattr(macos_ffi, "post_text", lambda *a, **k: seen.append("text"))
+        monkeypatch.setattr(macos_ffi, "post_key", lambda *a, **k: seen.append("key"))
+        field = fakes.new_element()
+        spec = {"role": "AXTextField", "value": "abc", "handle": field}
+        fakes.ax.attrs[(field, "AXParent")] = _stage_window(fakes, children=[spec])
+        surfaces: list[object] = []
+        surface_of = set_value_macos.surface_of
+        monkeypatch.setattr(
+            set_value_macos, "surface_of", lambda *a: surfaces.append(a) or surface_of(*a)
+        )
+        # Another field, so the focus is written.
+        other = fakes.new_element()
+        fakes.ax.attrs[(other, "AXRole")] = fakes.new_string("AXTextArea")
+        fakes.ax.attrs[(_H_ELEMENT, "AXFocusedUIElement")] = other
+        snap = snapshot_macos.build_snapshot(_APP, _req())
+        rec = next(r for r in snap.elements if r.role == "AXTextField")
+        typing = getattr(macos_driver, "type_text_macos", None)
+        if typing is not None:  # absent on a tree that does not borrow, which must fail below
+            clock = ManualClock()
+            clock.install(monkeypatch, typing)
+            clock.install(monkeypatch, set_value_macos)
+        assert send(macos_driver.MacOSBackend(), rec).ok is True
+        assert len(surfaces) <= 1, "one decision for the reading and the borrow"
+        return seen
+
+    def test_text_is_sent_inside_the_borrow(self, fakes: _Fakes, monkeypatch):
+        sent = self._sent(fakes, monkeypatch, lambda b, rec: b.type_text(_APP, rec, "x"))
+        assert sent == ["borrow", "focus", "text", "give back"]
+
+    def test_one_keyboard_call_waits_for_another(self, fakes: _Fakes, monkeypatch):
+        held: list[bool] = []
+
+        def send(backend, rec):
+            typing = macos_driver.type_text_macos
+            real = typing.type_into
+            monkeypatch.setattr(
+                typing, "type_into", lambda *a: held.append(typing.TURN.locked()) or real(*a)
+            )
+            return backend.type_text(_APP, rec, "x")
+
+        self._sent(fakes, monkeypatch, send)
+        assert held == [True]
+        assert macos_driver.type_text_macos.TURN.locked() is False
+
+    def test_a_named_key_is_sent_inside_the_borrow(self, fakes: _Fakes, monkeypatch):
+        sent = self._sent(fakes, monkeypatch, lambda b, rec: b.press_key(_APP, rec, "return"))
+        assert sent == ["borrow", "focus", "key", "give back"]
 
 
 class TestKeyboardRefusesOnAFailedFocus:

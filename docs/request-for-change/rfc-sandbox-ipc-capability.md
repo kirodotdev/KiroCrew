@@ -129,7 +129,7 @@ Into `ipc/` go:
 - the internal secret's file, once phase 4 lands (section 3.6).
 
 `run/` itself cannot be masked: it holds the namespace launcher
-(`namespace_launcher_script_dir` in `sandbox_argv.py`), which the sandboxed
+(`namespace_launcher_script_dir` in `sandbox_run_dir.py`), which the sandboxed
 child must exec. That is why this is a new leaf rather than a mask on `run/`.
 
 ### 3.3 The agent socket and its capability

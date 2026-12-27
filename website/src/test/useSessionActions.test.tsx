@@ -404,10 +404,10 @@ describe('useSessionActions', () => {
     await waitFor(() => expect(alertSpy).toHaveBeenCalledTimes(1))
     expect(alertSpy.mock.calls[0][0]).toBe(`Couldn't duplicate this session. ${signIn}`)
     expect(alertSpy.mock.calls[0][0]).not.toContain('Try again in a moment')
-    // The shared text names the sign-in as what lapsed. "Session expired" right
-    // after "Couldn't duplicate this session." reads as the chat session having
-    // died, which sends the reader to History instead of to sign in again.
-    expect(alertSpy.mock.calls[0][0]).toContain('Your sign-in is no longer valid.')
+    // The shared text names signing in as the step to take. "Session expired"
+    // right after "Couldn't duplicate this session." reads as the chat session
+    // having died, which sends the reader to History instead of to sign in.
+    expect(alertSpy.mock.calls[0][0]).toContain('To sign in, run kirocrew token')
     expect(alertSpy.mock.calls[0][0]).not.toMatch(/session expired/i)
   })
 

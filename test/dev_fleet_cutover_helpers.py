@@ -18,6 +18,7 @@ import pytest
 
 from kiro_crew.gateway_cutover import host_tools
 from kiro_crew.gateway_cutover import target as cutover_target_mod
+from kiro_crew.service import gateway_identity
 
 
 def simulate_live_platform(monkeypatch, platform: str) -> None:
@@ -46,8 +47,10 @@ def _reset_make_live_committed_latch():
     In-process pytest would leak that latched state into later tests, so reset
     it around every test to mirror a fresh gateway process."""
     cutover_mod._MAKE_LIVE_COMMITTED = False
+    cutover_mod._RESTORE_RESTART_PENDING = False
     yield
     cutover_mod._MAKE_LIVE_COMMITTED = False
+    cutover_mod._RESTORE_RESTART_PENDING = False
 
 
 def _target_check(*known: Path):
@@ -182,6 +185,8 @@ def _stub_make_live(
     monkeypatch.setattr(cutover_mod, "_live_worktree_path", AsyncMock(return_value=live))
     monkeypatch.setattr(cutover_mod, "_in_pod", lambda: in_pod)
     monkeypatch.setattr(cutover_mod, "_live_user_unit_status", AsyncMock(return_value=unit_status))
+    # It asks the host's own service manager.
+    monkeypatch.setattr(gateway_identity, "restart_hits_another_gateway", lambda: False)
     sandbox_root = Path(wt).parent
     sandbox_dropin = (
         sandbox_root / "_systemd" / f"{cutover_mod._live_gateway_unit()}.d" / "make-live.conf"

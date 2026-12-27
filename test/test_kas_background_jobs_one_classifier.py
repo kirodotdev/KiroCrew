@@ -31,9 +31,7 @@ def _gate(_floor_monkeypatch):
 
     patch = _floor_monkeypatch.setattr
     patch(crew_mode, "conductor_agents", lambda cfg=None: frozenset({_CONDUCTOR}))
-    patch(jobs, "preview_on", lambda cfg=None: True)
     patch(jobs, "started_turns_on", lambda cfg=None: True)
-    patch(bt, "preview_on", lambda cfg=None: True)
     patch(bt, "_SLACK_BINDINGS", {})
     bt.note_slack_binding(_UNBOUND, bound=False)  # its typed turn ran with no Bot binding
     bt.note_slack_binding(_BOUND, bound=True)  # `!bot` or a channel's Crew agent record

@@ -10,15 +10,15 @@ When an app's executable surfaces are **admitted** and enabled, its in-process b
 
 - Arbitrary `import`, filesystem, and network access
 - Access to anything in the gateway process's memory (including resolved credentials)
-- Manifest `setup` lifecycle scripts run via `/bin/bash -c` (OS-sandbox-wrapped, but
+- Manifest `setup` lifecycle scripts run via the system `bash -c` (OS-sandbox-wrapped, but
   the script body comes from the app's `app.json`)
 
 The `AppContext` capability permissions (`permissions.cron`,
 `permissions.events`, `permissions.spawn`, `permissions.storage`,
 `permissions.jobs`, `permissions.proposeCrewmate`, `permissions.agentTurns`,
 `permissions.chatSlots`, `permissions.workerAutoApprove`,
-`permissions.webhookSource`, `permissions.mcpInventory` and
-`permissions.browser`) gate only which SDK
+`permissions.webhookSource`, `permissions.webhookConnections`,
+`permissions.mcpInventory` and `permissions.browser`) gate only which SDK
 objects `context.py` populates.
 A non-empty `permissions.mcpTools` scopes the app's OWN agents: when they are
 materialized, every host-managed (`kirocrew-*`) tool the app did not declare is
@@ -138,6 +138,11 @@ verifies, so a backend that never moves to v2 keeps working but stays replayable
 inside the window. The proxy strips caller-sent copies of all these headers, so a
 page cannot choose the nonce. Wire format and verifiers:
 [api-reference](../app-kit/api-reference.md#replay-proof-v2-signature).
+
+PUT and DELETE `/api/mcp/servers/{name}` apply this app-token scope check to an
+internal-secret caller whose calling session belongs to an installed app (its cron
+job, chat slot, sub-agent or workflow step), so that session registers or removes an
+MCP server only through a declared entry the owner approved.
 
 User-session routes add a second, semantic check. An enabled app must declare
 `permissions.sessionApproval: true` before its app token can send a message to

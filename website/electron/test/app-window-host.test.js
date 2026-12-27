@@ -75,7 +75,7 @@ function fakeElectron() {
     setIgnoreMouseEvents(ignore, opts) { this.ignore.push([ignore, opts]); }
     setFocusable(f) { this.focusable.push(f); }
     setContentProtection(v) { this.calls.push(["contentProtection", v]); }
-    setVisibleOnAllWorkspaces(v) { this.calls.push(["allWorkspaces", v]); }
+    setVisibleOnAllWorkspaces(v, opts) { this.calls.push(["allWorkspaces", v, opts]); }
     setAlwaysOnTop(v, level) { this.calls.push(["alwaysOnTop", v, level]); }
     showInactive() { this.visible = true; this.calls.push(["showInactive"]); }
     show() { this.visible = true; this.calls.push(["show"]); }
@@ -176,7 +176,7 @@ async function started(rows, overrides) {
 test("an openOnEnable overlay opens hidden, sandboxed, on the host's own route", async (t) => {
   const { host, fake, state } = await started([appRow("pets", OVERLAY_APP)]);
   t.after(() => host.stop());
-  assert.match(state.fetches[0].url, /\/api\/apps\?token=tok$/);
+  assert.match(state.fetches[0].url, /\/api\/apps\?window_level=2&token=tok$/);
   assert.strictEqual(fake.created.length, 1);
   const [win] = fake.created;
   assert.deepStrictEqual(fake.exchanges, [`${BACKEND}/popout/desktop/pets/pet?token=tok`]);
@@ -223,22 +223,28 @@ test("on macOS an overlay and a panel are non-activating panels, so they show ov
   assert.ok(panel.calls.some((call) => call[0] === "alwaysOnTop" && call[2] === "floating"));
 });
 
-test("revealing an overlay or a panel keeps the host Regular and in the Dock on macOS, and only there", async (t) => {
-  for (const platform of ["darwin", "linux"]) {
-    const { host, fake } = await started([appRow("pets", FULL_SCREEN_APP)], { platform });
-    t.after(() => host.stop());
-    const dock = [];
-    fake.electron.app = {
-      setActivationPolicy: (policy) => dock.push(policy),
-      dock: { show: () => { dock.push("dock.show"); } },
-    };
-    const [overlay, panel] = fake.created;
-    fake.ipc[CHANNELS.ready](fromWindow(overlay));
-    fake.ipc[CHANNELS.ready](fromWindow(panel));
-    assert.strictEqual(overlay.isVisible() && panel.isVisible(), true, platform);
-    const expected = platform === "darwin" ? ["regular", "dock.show", "regular", "dock.show"] : [];
-    assert.deepStrictEqual(dock, expected, platform);
-  }
+// On macOS, `setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })` without
+// `skipTransformProcessType` turns the app into an accessory: its Dock tile goes and
+// an active app hands activation to the next one, so the window just shown can lose
+// the keys. The `type: "panel"` style alone keeps these windows over a full-screen app.
+test("an overlay goes on every Space without changing the process type, and no reveal touches the Dock", async (t) => {
+  const { host, fake } = await started([appRow("pets", FULL_SCREEN_APP)]);
+  t.after(() => host.stop());
+  const dock = [];
+  fake.electron.app = {
+    setActivationPolicy: (policy) => dock.push(policy),
+    dock: { show: () => dock.push("dock.show"), hide: () => dock.push("dock.hide") },
+  };
+  const [overlay, panel] = fake.created;
+  assert.deepStrictEqual(
+    overlay.calls.filter((call) => call[0] === "allWorkspaces"),
+    [["allWorkspaces", true, { visibleOnFullScreen: true, skipTransformProcessType: true }]],
+  );
+  assert.deepStrictEqual(panel.calls.filter((call) => call[0] === "allWorkspaces"), [], "no anchor placed it");
+  fake.ipc[CHANNELS.ready](fromWindow(overlay));
+  fake.ipc[CHANNELS.ready](fromWindow(panel));
+  assert.strictEqual(overlay.isVisible() && panel.isVisible(), true);
+  assert.deepStrictEqual(dock, [], "the process type never changed, so there is nothing to put back");
 });
 
 const protectionCalls = (win) => win.calls.filter((c) => c[0] === "contentProtection").map((c) => c[1]);
@@ -432,16 +438,61 @@ test("a link token is re-resolved before the gateway's 300 s window refuses it",
   assert.match(state.fetches.at(-1).url, /token=tok2$/);
 });
 
+test("a refused or left-out declaration is logged once, however often the list is read", async (t) => {
+  const refused = appRow("odd", { windows: [] });
+  const newer = { ...appRow("next", undefined), desktopLeftOut: { needsWindowLevel: 99, desktop: {} } };
+  delete newer.manifest.desktop;
+  const { host, lines } = await started([refused, newer]);
+  t.after(() => host.stop());
+  for (let i = 0; i < 3; i += 1) await host.reconcileOnce();
+  assert.deepStrictEqual(lines.filter((l) => /refused|newer desktop app/.test(l)), [
+    "app-window-host: odd: desktop declaration refused",
+    "app-window-host: next: its windows need a newer desktop app (level 99)",
+  ]);
+});
+
 test("a cookie credential loads the page bare and probes with the cookie", async (t) => {
   const { host, fake, state } = await started([appRow("pets", OVERLAY_APP)], {
     fetchGatewayAuth: async () => ({ value: "sess", viaCookie: true }),
     cookieHeader: (_url, value) => `mc_token_5476=${value}`,
   });
   t.after(() => host.stop());
-  assert.strictEqual(state.fetches[0].url, `${BACKEND}/api/apps`);
+  assert.strictEqual(state.fetches[0].url, `${BACKEND}/api/apps?window_level=2`);
   assert.deepStrictEqual(state.fetches[0].init.headers, { Cookie: "mc_token_5476=sess" });
   assert.deepStrictEqual(fake.created[0].loaded, [`${BACKEND}/popout/desktop/pets/pet`]);
   assert.deepStrictEqual(fake.exchanges, [], "the borrowed session needs no sign-in request");
+});
+
+test("only a borrowed session's requests go over the window's network stack", async (t) => {
+  for (const viaCookie of [true, false]) {
+    const overWindow = [];
+    const { host, fake, state } = await started([appRow("pets", OVERLAY_APP)], {
+      fetchGatewayAuth: async () => ({ value: "v", viaCookie }),
+      cookieHeader: (_url, value) => `mc_token_5476=${value}`,
+      cookieFetchImpl: async (url, init) => {
+        overWindow.push(new URL(url).pathname);
+        return { status: 200, json: async () => [appRow("pets", OVERLAY_APP)], init };
+      },
+    });
+    t.after(() => host.stop());
+    fake.registered.get("CommandOrControl+Alt+P")();
+    await settle();
+    await settle();
+    const overNode = state.fetches.map((f) => new URL(f.url).pathname);
+    const [used, unused] = viaCookie ? [overWindow, overNode] : [overNode, overWindow];
+    assert.ok(used.includes("/api/apps") && used.includes("/api/telemetry/app-view"), used.join(","));
+    assert.deepStrictEqual(unused, [], `viaCookie ${viaCookie}`);
+  }
+});
+
+test("a gateway that refuses the sign-in is named in the log once", async (t) => {
+  const { host, fake, state, lines } = makeHost([appRow("pets", OVERLAY_APP)]);
+  t.after(() => host.stop());
+  state.status = 403;
+  await host.start();
+  await host.reconcileOnce();
+  assert.strictEqual(fake.created.length, 0);
+  assert.strictEqual(lines.filter((l) => /refused this app's sign-in/.test(l)).length, 1);
 });
 
 // ── The boundary ──────────────────────────────────────────────────────────────
@@ -914,6 +965,10 @@ test("gatewayChoice: a chosen crew where the app is on gets the app's windows, a
 
   const moved = await fake.ipc[CHANNELS.chooseGateway](fromWindow(local), "crew");
   assert.deepStrictEqual(moved, { ok: true, chosen: "crew", showing: "crew" });
+  // Every read of an app list, this gateway's and the crew's, says what this host serves.
+  const lists = state.fetches.filter((f) => new URL(f.url).pathname === "/api/apps");
+  assert.deepStrictEqual([...new Set(lists.map((f) => new URL(f.url).port))].sort().length, 2);
+  for (const f of lists) assert.strictEqual(new URL(f.url).searchParams.get("window_level"), "2", f.url);
   assert.strictEqual(local.isDestroyed(), true);
   const remote = fake.created[1];
   assert.deepStrictEqual(remote.loaded, ["http://localhost:7778/popout/desktop/pets/panel"]);

@@ -21,6 +21,8 @@ import re
 import time
 from typing import Any
 
+from kiro_crew.credential_cut import cut_head
+
 from ..dependency import (
     KIND_AUTH_FAILED,
     KIND_CONCURRENCY_EXCEEDED,
@@ -71,7 +73,7 @@ def classify_text(
     auth (terminal) → connection / 5xx (unavailable) → ``transient_hint``.
     """
     client = _client()
-    detail = haystack[:200]
+    detail = cut_head(haystack, 200)
     data_field = data if data is not None else haystack
     if client is not None:
         verdict = client.classify_provider_error(haystack, data=data_field)
@@ -191,11 +193,11 @@ def classify(exc: BaseException, scope: str = "") -> DependencySignal | None:
             kind=KIND_AUTH_FAILED,
             dependency_scope=effective_scope,
             source=SOURCE,
-            detail=str(exc)[:200],
+            detail=cut_head(str(exc), 200),
         )
-    # A spent limit that names its reset, with the usage_limit_pause preview on, is a
-    # wait on the account's one scope until then, not a terminal quota (the rule:
-    # kiro_crew.usage_limit_pause). Anything else keeps the text verdict below.
+    # A spent limit whose reset is known is a wait on the account's one scope until
+    # then, not a terminal quota (the rule: kiro_crew.usage_limit_pause). Anything
+    # else keeps the text verdict below.
     from kiro_crew.usage_limit_pause import SCOPE as USAGE_LIMIT_SCOPE
     from kiro_crew.usage_limit_pause import limit_reset_at, note_hold
 
@@ -208,7 +210,7 @@ def classify(exc: BaseException, scope: str = "") -> DependencySignal | None:
             dependency_scope=USAGE_LIMIT_SCOPE,
             source=SOURCE,
             retry_at=reset_at,
-            detail=str(exc)[:200],
+            detail=cut_head(str(exc), 200),
         )
     transient = getattr(exc, "transient", None)
     return classify_text(

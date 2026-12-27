@@ -53,6 +53,7 @@ from kiro_crew.config.loader_builders import (
 from kiro_crew.config.loader_config import KiroCrewConfig
 from kiro_crew.config.loader_document import (
     _SIDECAR_AGENTS_REPAIRED,
+    _SIDECAR_BASE_READ,
     _SIDECAR_BASE_SHADOW,
     _SIDECAR_BASE_UNREADABLE,
     _SIDECAR_OVERLAY_KEYS,
@@ -98,6 +99,7 @@ from kiro_crew.config.resolution import (
     _deep_merge,
     _fail_closed_project_skills_config,
     _mark_file_degraded,
+    log_unread_config,
 )
 from kiro_crew.config.section_builders import (
     _build_computer_use_config,
@@ -137,6 +139,7 @@ from kiro_crew.config.sections import (
     BOT_MAX_WORKERS_MIN,
     STAR_ORDER_MAX,
     AgentConfig,
+    AppHostsConfig,
     BrowserConfig,
     ChannelConfig,
     DecisionsConfig,
@@ -145,6 +148,7 @@ from kiro_crew.config.sections import (
     KiroCrewAgentConfig,
     MemoryStoreConfig,
     MonitoringConfig,
+    PodsConfig,
     PublishConfig,
     ResourceLimitsConfig,
     SkillsConfig,
@@ -157,6 +161,9 @@ from kiro_crew.config.sections import (
     _validate_activation,
     build_channel_servers_config,
     coerce_effort,
+    dashboard_replacing_non_object,
+    fail_closed_app_hosts,
+    previews_replacing_non_object,
 )
 from kiro_crew.config.superseded_defaults import (
     SupersededDefault,
@@ -167,6 +174,7 @@ from kiro_crew.config.superseded_defaults import (
 from kiro_crew.config.validation import _CONFIG_CACHE
 from kiro_crew.config.validation import validate_config_data as _validate_config_data
 from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE, memory_store_name_defect
+from kiro_crew.user_json import log_repeated_keys
 
 logger = logging.getLogger("kiro_crew.config.loader")
 
@@ -177,16 +185,13 @@ def _drop_unsafe_agent_rows(data: dict) -> None:
     The row is dropped, not repaired: blanking a ``member_id`` would read as "no identity
     yet" and let the upgrade mint a new one. One log line per row names the key, cut short.
     """
-    from kiro_crew.path_component import is_single_path_component
+    from kiro_crew.path_component import agent_row_has_safe_names
 
     agents = data.get("agents")
     if not isinstance(agents, dict):
         return
     for key, row in list(agents.items()):
-        member_id = row.get("member_id") if isinstance(row, dict) else None
-        if is_single_path_component(key) and not (
-            isinstance(member_id, str) and member_id and not is_single_path_component(member_id)
-        ):
+        if agent_row_has_safe_names(key, row):
             continue
         del agents[key]
         logger.warning(
@@ -224,7 +229,8 @@ def _recording_config_reader(
                     st_mode & 0o777,
                     p,
                 )
-        seen.append(retry_read_sharing_window(lambda: read_config_text(p), p).encode("utf-8"))
+        text = retry_read_sharing_window(lambda: read_config_text(p, any_depth=True), p)
+        seen.append(text.encode("utf-8"))
         return seen[-1]
 
     return _read
@@ -392,8 +398,20 @@ class ConfigDocument:
     content_digest: str | None
     #: ``config.json`` was present but unreadable or not a JSON object.
     base_unreadable: bool = False
+    #: ``config.json`` was there to read (its endorsed copy counts), readable or not.
+    base_read: bool = False
+    #: The ``config.json`` text ``data`` was parsed from, before the overlay; ``None``
+    #: when the file was absent or could not be read.
+    base_bytes: bytes | None = field(default=None, repr=False)
+    #: ``config.json``'s entry of the fingerprint, taken just before that text was read.
+    base_stat: tuple = ()
     #: ``config.local.json`` was present but unreadable or not a JSON object.
     overlay_unreadable: bool = False
+    #: ``config.json`` or ``config.local.json`` exists as a name (``lstat`` finds it)
+    #: but reads as absent: a link whose target is gone. Only a default-on preview
+    #: reads it (``edition_locks._previews_unread``); every other setting loads as
+    #: when the file is absent.
+    layer_unread: bool = False
     #: The base document's copy of each top-level section the overlay touched.
     base_shadow: dict = field(default_factory=dict)
     #: ``config.local.json`` as this read parsed it; ``{}`` on a cache hit.
@@ -414,6 +432,36 @@ class ConfigDocument:
     #: still names in the file, so the build marks ``agents`` degraded for this load
     #: only: a crewmate it drops must not read as deleted.
     agents_repaired: bool = False
+
+
+def _overlay_keeping_previews_off(base: dict, overlay: dict) -> dict:
+    """*overlay* as it merges over *base*, keeping a non-object previews value's off.
+
+    A ``dashboard`` or ``dashboard.feature_previews`` in config.json that is not an
+    object reads as every preview off, so an overlay map there keeps the default-on
+    previews it does not name off. Every other key is returned as it is.
+    """
+    base_dash, overlay_dash = base.get("dashboard"), overlay.get("dashboard")
+    if not isinstance(overlay_dash, dict):
+        return overlay
+    if "dashboard" in base and not isinstance(base_dash, dict):
+        return {**overlay, "dashboard": dashboard_replacing_non_object(overlay_dash)}
+    if not isinstance(base_dash, dict):
+        return overlay
+    previews = overlay_dash.get("feature_previews")
+    if (
+        "feature_previews" not in base_dash
+        or isinstance(base_dash["feature_previews"], dict)
+        or not isinstance(previews, dict)
+    ):
+        return overlay
+    return {
+        **overlay,
+        "dashboard": {
+            **overlay_dash,
+            "feature_previews": previews_replacing_non_object(previews),
+        },
+    }
 
 
 def read_config_document() -> ConfigDocument:
@@ -466,6 +514,9 @@ def read_config_document() -> ConfigDocument:
             loaded=True,
             content_digest=content_digest,
             base_unreadable=bool(sidecar.get(_SIDECAR_BASE_UNREADABLE, False)),
+            base_read=sidecar.get(_SIDECAR_BASE_READ) is not None,
+            base_bytes=sidecar.get(_SIDECAR_BASE_READ),
+            base_stat=fp[0],
             overlay_unreadable=bool(sidecar.get(_SIDECAR_OVERLAY_UNREADABLE, False)),
             base_shadow=sidecar.get(_SIDECAR_BASE_SHADOW, {}),
             overlay_keys=sidecar.get(_SIDECAR_OVERLAY_KEYS, frozenset()),
@@ -480,6 +531,7 @@ def read_config_document() -> ConfigDocument:
     legacy_lazy_stamp: str | None = None
     base_unreadable = False
     overlay_unreadable = False
+    layer_unread = False
     # Capture the invalidation generation BEFORE disk I/O. A successful
     # write advances it, so this read cannot repopulate pre-write data
     # after the writer clears the cache even if the filesystem's coarse
@@ -513,8 +565,15 @@ def read_config_document() -> ConfigDocument:
         config_source_unreadable = True
         base_unreadable = True
         digestible = False
-        logger.warning("Failed to load config from %s: %s", path, e)
+        log_unread_config(logger, f"Failed to load config from {path}", e)
         _mark_file_degraded(path)
+    if base_doc is None and not base_unreadable and os.path.lexists(path):
+        # Present as a name that reads as absent (a link whose target is gone): every
+        # setting loads as for an absent file, but a default-on preview reads off, and
+        # the read is not cached, so the next read after the target returns is clean.
+        # The content stamp still names it as absent, as config_content_stamp does.
+        layer_unread = True
+        logger.warning("config %s exists but reads as absent (a link whose target is gone)", path)
     if base_doc is not None:
         try:
             if base_seen:
@@ -525,12 +584,13 @@ def read_config_document() -> ConfigDocument:
             if isinstance(raw, dict):
                 data = raw
                 loaded_base = True
+                log_repeated_keys(logger, "config.json", base_doc)
             else:
                 config_source_unreadable = True
                 base_unreadable = True
                 logger.warning("Config is not a JSON object, using defaults")
                 _mark_file_degraded(path)
-        except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
+        except (ValueError, RecursionError, OSError) as e:
             config_source_unreadable = True
             base_unreadable = True
             # A digest names the BYTES, and a document that read whole but would
@@ -593,8 +653,12 @@ def read_config_document() -> ConfigDocument:
         config_source_unreadable = True
         overlay_unreadable = True
         digestible = False
-        logger.warning("Failed to load config.local.json: %s", e)
+        log_unread_config(logger, "Failed to load config.local.json", e)
         _mark_file_degraded(local_path)
+    if local_doc is None and not overlay_unreadable and os.path.lexists(local_path):
+        # As for the base file.
+        layer_unread = True
+        logger.warning("config.local.json exists but reads as absent (a link whose target is gone)")
     if local_doc is not None:
         try:
             if local_seen:
@@ -604,12 +668,13 @@ def read_config_document() -> ConfigDocument:
             raw_local = json.loads(local_doc)
             if isinstance(raw_local, dict):
                 local_data = raw_local
+                log_repeated_keys(logger, "config.local.json", local_doc)
             else:
                 config_source_unreadable = True
                 overlay_unreadable = True
                 logger.warning("config.local.json is not a JSON object, ignoring")
                 _mark_file_degraded(local_path)
-        except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
+        except (ValueError, RecursionError, OSError) as e:
             config_source_unreadable = True
             overlay_unreadable = True
             # Same rule as the base file: bytes that read whole can be named
@@ -630,11 +695,15 @@ def read_config_document() -> ConfigDocument:
             **local_data,
             "taskrunner": {k: v for k, v in overlay_runner.items() if k != "enabled"},
         }
+    if local_data and "app_hosts" in local_data:
+        # A base ``app_hosts`` that is not an object reads as no launches; the overlay's
+        # keys then change only the fields they name, never the count it closed.
+        fail_closed_app_hosts(data)
     if local_data:
         # Remember the base copy of what the overlay is about to shadow —
         # the last moment both documents exist. See _shadowed_base_sections.
         base_shadow = _shadowed_base_sections(data, local_data)
-        data = _deep_merge(data, local_data)
+        data = _deep_merge(data, _overlay_keeping_previews_off(data, local_data))
 
     # A present source that cannot be read or parsed may contain the
     # operator's hard-off switch. Preserve that unknown as disabled
@@ -659,6 +728,7 @@ def read_config_document() -> ConfigDocument:
             content_digest=_content_digest_of(read_parts) if digestible else None,
             base_unreadable=base_unreadable,
             overlay_unreadable=overlay_unreadable,
+            layer_unread=layer_unread,
         )
 
     # Preserve fail-closed security semantics before advisory schema
@@ -676,7 +746,7 @@ def read_config_document() -> ConfigDocument:
     # build_config agrees by construction.
     if isinstance(data.get("resource_limits"), dict):
         data["resource_limits"] = asdict(ResourceLimitsConfig.from_raw(data["resource_limits"]))
-    # Same fail-closed-before-validation reason for the seven agent
+    # Same fail-closed-before-validation reason for the eight agent
     # switches whose safe direction is FALSE.
     # `agent.session_control` is the operator's single withdrawal of
     # cross-session control, `agent.member_dispatch` gates whether
@@ -685,11 +755,12 @@ def read_config_document() -> ConfigDocument:
     # decides whether Crew stores remote MCP OAuth tokens,
     # `agent.conductor_own_child_verbs` lets a conductor send to its own
     # children unprompted, `agent.kas_repair_kiro_cli_extract` lets Crew
-    # move kiro-cli's broken KAS extract aside, and `agent.deny_override`
-    # decides whether a deny-rules refusal can be overridden on a card.
+    # move kiro-cli's broken KAS extract aside, `agent.deny_override`
+    # decides whether a deny-rules refusal can be overridden on a card, and
+    # `agent.kas_api_key_sign_in` hands `KIRO_API_KEY` to the engine.
     # Schema validation pops a
     # present-but-malformed value and the missing-field default is TRUE
-    # for all seven, so a quoted `"false"` -- a routine operator quoting
+    # for all eight, so a quoted `"false"` -- a routine operator quoting
     # mistake -- would silently ride that default back to the
     # capability staying enabled. Coerce a present non-bool to False
     # HERE, so validation sees a valid bool and keeps it; a genuinely
@@ -713,6 +784,7 @@ def read_config_document() -> ConfigDocument:
             "conductor_own_child_verbs",
             "kas_repair_kiro_cli_extract",
             "deny_override",
+            "kas_api_key_sign_in",
         ):
             if _fail_closed_key in _agent_section and not isinstance(
                 _agent_section[_fail_closed_key], bool
@@ -758,6 +830,7 @@ def read_config_document() -> ConfigDocument:
         _dashboard_section["default_memory_mode"] = _default_memory_mode_from(
             _dashboard_section["default_memory_mode"]
         )
+    fail_closed_app_hosts(data)
     # Validate against JSON Schema (advisory — never fatal)
     agents_named = "agents" in data
     agents_before = data.get("agents")
@@ -803,8 +876,9 @@ def read_config_document() -> ConfigDocument:
     # the unchanged stat fingerprint served the base settings at their
     # defaults on every later load until a file happened to change. A file
     # whose bytes read fine but would not parse is a stable fact about
-    # those bytes and still caches.
-    if digestible and close_settled:
+    # those bytes and still caches. A layer that reads as absent but is present
+    # is not cached either: a cache hit carries no ``layer_unread``.
+    if digestible and close_settled and not layer_unread:
         _store_validated_data(
             data,
             pre_read_fp,
@@ -812,6 +886,7 @@ def read_config_document() -> ConfigDocument:
                 _SIDECAR_BASE_SHADOW: base_shadow,
                 _SIDECAR_OVERLAY_KEYS: frozenset(local_data),
                 _SIDECAR_BASE_UNREADABLE: base_unreadable,
+                _SIDECAR_BASE_READ: base_doc,
                 _SIDECAR_OVERLAY_UNREADABLE: overlay_unreadable,
                 _SIDECAR_AGENTS_REPAIRED: agents_repaired,
             },
@@ -826,7 +901,11 @@ def read_config_document() -> ConfigDocument:
         loaded=True,
         content_digest=content_digest,
         base_unreadable=base_unreadable,
+        base_read=base_doc is not None,
+        base_bytes=base_doc,
+        base_stat=fp[0],
         overlay_unreadable=overlay_unreadable,
+        layer_unread=layer_unread,
         base_shadow=base_shadow,
         overlay=local_data,
         overlay_keys=frozenset(local_data),
@@ -972,6 +1051,7 @@ def build_config(
         setattr(cfg.agent, KIRO_CLI_PICK_STORED_ATTR, False)
         cfg._base_unreadable = doc.base_unreadable
         cfg._overlay_unreadable = doc.overlay_unreadable
+        cfg._config_layer_unread = doc.layer_unread
         if (
             DEGRADED_WHOLE_CONFIG in _OBSERVED_DEGRADED_SECTIONS
             or "dashboard" in _OBSERVED_DEGRADED_SECTIONS
@@ -1098,20 +1178,27 @@ def build_config(
     messaging_data = _coerced_section(data, "messaging", _degraded)
     telemetry_data = _coerced_section(data, "telemetry", _degraded)
     channel_servers_data = _coerced_section(data, "channel_servers", _degraded)
+    if not isinstance(channel_servers_data.get("servers", {}), dict) or any(
+        not isinstance(entry, dict) for entry in channel_servers_data.get("servers", {}).values()
+    ):
+        _degraded.add("channel_servers")
     watchdog_data = _coerced_section(data, "watchdog", _degraded)
     work_ledger_data = _coerced_section(data, "work_ledger", _degraded)
     power_data = _coerced_section(data, "power", _degraded)
     decisions_data = _coerced_section(data, "decisions", _degraded)
     browser_data = _coerced_section(data, "browser", _degraded)
+    app_hosts_data = _coerced_section(data, "app_hosts", _degraded)
     files_data = _coerced_section(data, "files", _degraded)
     resource_limits_data = _coerced_section(data, "resource_limits", _degraded)
+
+    from kiro_crew.path_component import agent_row_loads, store_row_loads
 
     # Parse agents section into dict[str, KiroCrewAgentConfig]
     raw_agents = data.get("agents", {})
     agents: dict[str, KiroCrewAgentConfig] = {}
     if isinstance(raw_agents, dict):
         for name, entry in raw_agents.items():
-            if isinstance(entry, dict):
+            if agent_row_loads(name, entry):
                 crew = _sections.SectionReader(KiroCrewAgentConfig, entry)
                 # config.json is hand-editable (and agent-writable), so a
                 # non-string model (e.g. `model: 123`) must not survive the
@@ -1170,6 +1257,17 @@ def build_config(
                         raw_approval_mode,
                         ", ".join(_sections.MEMBER_APPROVAL_MODES),
                     )
+                from kiro_crew.config.sections_agent_fields import clean_self_apply
+
+                self_apply, self_apply_dropped = clean_self_apply(crew.get("self_apply"))
+                if doc.disk_read and self_apply_dropped:
+                    # Never applied: only goal and key_results can skip the card.
+                    logger.warning(
+                        "config: agents[%r].self_apply: %s left out; only goal and "
+                        "key_results can be applied without a card",
+                        name,
+                        ", ".join(self_apply_dropped),
+                    )
                 agents[name] = KiroCrewAgentConfig(
                     member_id=crew.get("member_id"),
                     kiro_agent=crew.read("kiro_agent", _safe_str),
@@ -1198,6 +1296,7 @@ def build_config(
                     # coerced one would run the crewmate on another harness.
                     acp_backend=crew.read("acp_backend", _safe_str).strip(),
                     approval_mode=approval_mode,
+                    self_apply=self_apply,
                     display_name=(
                         raw_display_name
                         if isinstance(raw_display_name, str)
@@ -1285,7 +1384,7 @@ def build_config(
     memory_stores: dict[str, MemoryStoreConfig] = {}
     if isinstance(raw_stores, dict) and raw_stores:
         for name, entry in raw_stores.items():
-            if not isinstance(entry, dict):
+            if not store_row_loads(entry):
                 continue
             defect = memory_store_name_defect(name)
             if defect is not None:
@@ -1409,6 +1508,8 @@ def build_config(
         # There is deliberately NO ``enabled`` key read here — see
         # ComputerUseConfig's docstring and computer_use_state_path().
         computer_use=_build_computer_use_config(computer_use_data),
+        # An unknown pods.sign_in reads as "host", what pods did before it existed.
+        pods=PodsConfig.from_raw(_coerced_section(data, "pods", _degraded)),
         # A bad entry costs that one binding: the project keeps the default
         # credential chain (aws_project_profiles.coerce_project_profiles).
         aws=AwsConfig(
@@ -1455,6 +1556,7 @@ def build_config(
         monitoring=_build_monitoring_config(monitoring_data, monitoring_prefer_structured_arming),
         decisions=DecisionsConfig.from_raw(decisions_data),
         browser=BrowserConfig.from_raw(browser_data),
+        app_hosts=AppHostsConfig.from_raw(app_hosts_data),
         files=FilesConfig.from_raw(files_data),
         skills=_build_skills_config(skills_data),
         session_summary=_build_session_summary_config(session_summary_data),
@@ -1502,6 +1604,7 @@ def build_config(
 
     cfg._base_unreadable = doc.base_unreadable
     cfg._overlay_unreadable = doc.overlay_unreadable
+    cfg._config_layer_unread = doc.layer_unread
     if (doc.base_unreadable or doc.overlay_unreadable) and (
         "sandbox_allow_unsandboxed_exec" not in agent_data
     ):

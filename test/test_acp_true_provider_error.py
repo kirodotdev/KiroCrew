@@ -169,6 +169,18 @@ class TestKiroOverageLimit:
         assert out.startswith("You've reached your overage limit. Retrying will not help")
         assert out.count(_REQ) == 1
 
+    @pytest.mark.parametrize(("backend", "kiro"), [("", True), ("kas", True), ("claude", False)])
+    def test_a_kiro_limit_is_tagged_and_asks_for_a_usage_refresh(self, backend, kiro):
+        from kiro_crew import usage_limit_pause
+        from kiro_crew.acp.client import AcpError, _raise_acp_error
+
+        usage_limit_pause.reset_state()
+        with pytest.raises(AcpError) as info:
+            _raise_acp_error(_err(self._TEXT), backend=backend)
+        assert info.value.usage_limit is True
+        assert info.value.kiro_usage_limit is kiro
+        assert usage_limit_pause.take_refresh_request() is kiro
+
 
 class TestEnvelopeIsNotATransientSignal:
     def test_envelope_alone_is_not_transient(self):

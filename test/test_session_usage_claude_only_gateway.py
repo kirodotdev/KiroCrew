@@ -4,8 +4,8 @@
 (``reject_if_kiro_unverified`` -> ``verified_ready``) re-probes with ``kiro-cli
 whoami`` after a skipped status probe, and its refresh runs the ``kiro-cli /usage``
 scrape. On a claude default with no slot routed to kiro or kas no session uses
-that sign-in, so the poll answers "no reading" without either. A slot routed to
-Kiro CLI keeps the gate.
+that sign-in, so the poll answers "no reading" without either, and so does the
+refresh a finished Kiro Crew sign-in posts. A slot routed to Kiro CLI keeps the gate.
 """
 
 from __future__ import annotations
@@ -51,8 +51,9 @@ def _request() -> MagicMock:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["api_sessions_usage", "api_sessions_usage_refresh"])
 async def test_a_claude_only_gateway_poll_runs_no_gate_and_no_usage_refresh(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, route: str
 ) -> None:
     _config(monkeypatch, agents={})
     request = _request()
@@ -62,7 +63,7 @@ async def test_a_claude_only_gateway_poll_runs_no_gate_and_no_usage_refresh(
         patch.object(sessions_mod, "reject_if_kiro_unverified", gate),
         patch.object(sessions_mod, "_fetch_usage_bg", AsyncMock()) as fetch,
     ):
-        resp = await sessions_mod.api_sessions_usage(request)
+        resp = await getattr(sessions_mod, route)(request)
 
     # The gate is the path to whoami; the refresh is the path to `kiro-cli /usage`.
     gate.assert_not_awaited()

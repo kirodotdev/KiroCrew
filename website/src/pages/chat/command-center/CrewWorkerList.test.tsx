@@ -494,7 +494,7 @@ describe('Conductor mode Crew tab', () => {
     await waitFor(() => expect(api.crewWorkers).toHaveBeenCalled())
     await act(async () => { await new Promise(r => setTimeout(r, 0)) })
     fireEvent.click(back)
-    await vi.waitFor(() => expect(store.getState().chat.activeSlot).toBe('root-1'))
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe('root-1'))
     expect(api.resumeChatSlot).toHaveBeenCalledWith('dashboard_root-1', 'Saved goal')
   })
 

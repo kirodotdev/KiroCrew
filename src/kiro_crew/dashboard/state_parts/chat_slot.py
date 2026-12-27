@@ -32,10 +32,13 @@ from kiro_crew.dashboard.state_parts.slot_session import (
     NEW_SESSION_TITLE,
     VALID_MEMORY_MODES,
 )
+from kiro_crew.history import TabFiles
 from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.security.credential_sources import CredentialEvidence
 
 if TYPE_CHECKING:
+    from kiro_crew.agent_sdk.drivers.acp_turn_vocab import TurnUsage
+    from kiro_crew.dashboard.deferred_approvals import DeferredApproval, LateAnswer
     from kiro_crew.dashboard.git_repo_touches import TouchCandidates
     from kiro_crew.dashboard.live_thinking import LiveThinking
     from kiro_crew.dashboard.steer_retract import SteerClear, SteerRetract
@@ -127,6 +130,8 @@ class _ChatSlot:
         "_approval_instances",
         "_approval_stopped",
         "_rejection_reasons",
+        "_deferred_approvals",
+        "_late_answers",
         "_trust_held",
         "_trust_card_scoped",
         "_trust_owner_set",
@@ -138,6 +143,7 @@ class _ChatSlot:
         "_trusted_patterns",
         "_trusted_pattern_deadlines",
         "_deny_waivers",
+        "_session_approvals",
         "_titled",
         "_title_origin",
         "_title_epoch",
@@ -155,7 +161,9 @@ class _ChatSlot:
         "_detail_render_lock",
         "_live_thinking",
         "_last_stop_reason",
+        "_billed_usage",
         "_created_by",
+        "_sandboxed_opener",
         "_attribution",
         "_participants",
         "_participants_dropped",
@@ -261,6 +269,7 @@ class _ChatSlot:
         "_tool_stall_exhausted_emitted",
         "_transient_5xx_retries",
         "_transient_ladder_started",
+        "_retry_wait_until",
         "_turn_retries",
         "_infra_retries",
         "_fallback_candidate_idx",
@@ -292,6 +301,7 @@ class _ChatSlot:
         "_session_not_found_retry_used",
         "_empty_response_retries",
         "_empty_episode_productive",
+        "_empty_episode_refused",
         "_carried_ttft_clock",
         "_prev_turn_ctx_used",
         "_prev_turn_ctx_session",
@@ -313,6 +323,7 @@ class _ChatSlot:
         "_ephemeral",
         "_pending_context",
         "_inflight_merge_contexts",
+        "_desktop_run",
         "_deferred_notes",
         "_dropped_note_ids",
         "_app",
@@ -337,6 +348,12 @@ class _ChatSlot:
         "_disk_older_count",
         "_disk_older_generation",
         "_disk_older_durable_count",
+        "_disk_older_rotated_rows",
+        "_disk_older_chained_rows",
+        "_disk_tab_files",
+        "_disk_older_rebases",
+        "_rotation_owed",
+        "_rotation_retry_at",
         "_unknown_row_fields_bytes",
         "_disk_window_len",
         "_disk_meta_created_at",
@@ -393,15 +410,31 @@ class _ChatSlot:
         "_steer_user_origin",
         "_steer_channel_origin",
         "_steer_owner_origin",
+        "_steer_teammate_origin",
         "_turn_channel_narrowed",
+        "_turn_out_of_memory",
         "_turn_foreign_steered",
+        "_turn_steered",
         "_turn_mode_opener",
+        "_running_turn",
         "_others_wrote",
+        "_wake_foreign_wrote",
+        "_wake_mark_restored",
+        "_wake_card_wrote",
+        "_turn_job_wake",
+        "_wake_foreign_writes",
         "_turn_channel_origin",
         "_turn_run_from_channel",
         "_turn_user_sent",
         "_run_automation_started",
         "_turn_owner_sent",
+        "_turn_teammate_sent",
+        "_turn_teammate_who",
+        "_turn_contributors",
+        "_row_senders",
+        "_turn_steer_holds",
+        "_turn_pre_steer",
+        "_turn_goal_checkin",
         "_turn_agent_started",
         "_turn_kas_wake_sid",
         "_kas_typed_mark",
@@ -531,7 +564,9 @@ class _ChatSlot:
     _summary_turn_mark: int
     _summary_turn_generation: int
     _last_stop_reason: str
+    _billed_usage: TurnUsage | None
     _created_by: str
+    _sandboxed_opener: str
     _attribution: Any
     _participants: list[dict[str, Any]]
     _participants_dropped: dict[str, Any]
@@ -663,6 +698,8 @@ class _ChatSlot:
     _approval_instances: dict[str, tuple[asyncio.Future[str], str]]
     _approval_stopped: set[str]
     _rejection_reasons: dict[str, tuple[asyncio.Future[str], str]]
+    _deferred_approvals: dict[str, DeferredApproval]
+    _late_answers: dict[str, LateAnswer]
     _trust_held: bool
     _trust_card_scoped: bool
     _trust_owner_set: bool
@@ -674,9 +711,10 @@ class _ChatSlot:
     _trusted_patterns: set[str]
     _trusted_pattern_deadlines: dict[str, GrantDeadline]
     _deny_waivers: set[str]
+    _session_approvals: set[str]
     _hook_continuation_depth: int
     _refusal_recovery_depth: int
-    _on_message: object | None
+    _on_message: Callable[[str, dict], None] | None
     _on_row: object | None
     _on_card_event: object | None
     _dashboard_card_identity: str
@@ -700,6 +738,8 @@ class _ChatSlot:
     _subagent_delivery_pending: dict[str, list[SubagentDelivery]]
     _pending_context: list[dict[str, Any]]
     _inflight_merge_contexts: list[dict[str, Any]]
+    # What fast desktop runs did, until a prompt carried it (``desktop_run``).
+    _desktop_run: tuple[dict[str, Any], ...]
     _deferred_notes: list[dict[str, Any]]
     _dropped_note_ids: set[str]
     _pending_variants: list[dict]
@@ -765,6 +805,7 @@ class _ChatSlot:
     _tool_stall_exhausted_emitted: bool
     _transient_5xx_retries: int
     _transient_ladder_started: float
+    _retry_wait_until: float
     _turn_retries: dict[str, int]
     _infra_retries: int
     _fallback_candidate_idx: int
@@ -796,6 +837,7 @@ class _ChatSlot:
     _session_not_found_retry_used: bool
     _empty_response_retries: int
     _empty_episode_productive: bool
+    _empty_episode_refused: bool
     _carried_ttft_clock: Any
     _prev_turn_ctx_used: int
     _prev_turn_ctx_session: str
@@ -821,10 +863,19 @@ class _ChatSlot:
     _steer_user_origin: dict[str, bool]
     _steer_channel_origin: dict[str, bool]
     _steer_owner_origin: dict[str, bool]
+    _steer_teammate_origin: dict[str, tuple[str, ...]]
     _turn_channel_narrowed: bool
+    _turn_out_of_memory: bool
     _turn_foreign_steered: bool
+    _turn_steered: bool
     _turn_mode_opener: bool
+    _running_turn: Any
     _others_wrote: bool
+    _wake_foreign_wrote: bool
+    _wake_mark_restored: bool
+    _wake_card_wrote: bool
+    _turn_job_wake: bool
+    _wake_foreign_writes: int
     _turn_channel_origin: bool
     _turn_run_from_channel: bool
     _turn_user_sent: bool
@@ -832,6 +883,22 @@ class _ChatSlot:
     # The final ``chat_done`` reports and resets it as ``automation_started``.
     _run_automation_started: bool
     _turn_owner_sent: bool
+    _turn_teammate_sent: bool
+    #: Who sent the running teammate turn's words (``turn_sender.Senders``): its
+    #: rights hold only while each is still admitted (``deny_override.turn_is_owners``).
+    _turn_teammate_who: tuple[str, ...]
+    #: Every teammate whose words the running turn runs, whoever opened it: its mode
+    #: holds only while each is still admitted (``deny_override.turn_follows_chat_mode``).
+    _turn_contributors: tuple[str, ...]
+    #: Who each row's turn rested on, by the row's ``mid`` (``turn_sender.note_row``).
+    _row_senders: dict[str, tuple[str, ...]]
+    #: The running turn's steers whose delivery is still open, and its marks before the
+    #: first (``turn_sender.steer_reached``): a refused one takes back only its own
+    #: senders; a settled one folds into those marks.
+    _turn_steer_holds: dict[object, list[Any]]
+    _turn_pre_steer: tuple[bool, bool, tuple[str, ...], tuple[str, ...]] | None
+    #: The turn running now is one of a Bot's own check-ins (``goal_reminder.fire``).
+    _turn_goal_checkin: bool
     #: The turn running now is one the agent started on its own between prompts
     #: (``chat_turn.agent_started``); its assistant rows carry ``meta.origin``.
     _turn_agent_started: bool
@@ -901,6 +968,12 @@ class _ChatSlot:
     _disk_older_generation: int
     _unknown_row_fields_bytes: int
     _disk_older_durable_count: int
+    _disk_older_rotated_rows: int
+    _disk_older_chained_rows: int
+    _disk_tab_files: TabFiles
+    _disk_older_rebases: int
+    _rotation_owed: bool
+    _rotation_retry_at: float
     _disk_window_len: int
     _disk_tail_ts: str | None
     # The prefix entry is its text, or ``(offset, size[, crc, msgs])`` in the file.

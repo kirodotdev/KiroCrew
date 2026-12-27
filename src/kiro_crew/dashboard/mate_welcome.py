@@ -387,6 +387,8 @@ def dispatch_hidden_turn(
     actor: str = "gateway",
     mirror_reply_only: bool = False,
     sound_automation: bool | None = None,
+    goal_checkin: bool = False,
+    job_wake: bool = False,
 ) -> bool:
     """Run *prompt* as one gateway-authored turn in *slot*, with no user row for it.
 
@@ -401,6 +403,15 @@ def dispatch_hidden_turn(
 
     With *mirror_reply_only* a linked thread or channel gets only the turn's
     final reply (the goal check-ins' Heartbeat passes it).
+
+    *goal_checkin* marks the turn as one of the crewmate's own check-ins
+    (``goal_reminder.fire`` alone passes it): the turn sets
+    ``slot._turn_goal_checkin``, the one turn a self-apply list may skip a card in
+    (``handlers.guide.REQ_CHECKIN_TURN``).
+
+    *job_wake* marks the turn as a background job's wake, as one KAS starts for a job's
+    end (``interrupted_job_turns`` alone passes it): its cards and its mark on the chat
+    follow the job-wake rules (``background_tasks.wake_asks_nobody``).
 
     *sound_automation* is a server-only sound hint for runtime-authored turns such
     as worker reports and an app's Bot wake. ``None`` lets the turn actor decide,
@@ -450,6 +461,8 @@ def dispatch_hidden_turn(
                 _turn_actor=actor,
                 _mirror_reply_only=mirror_reply_only,
                 _sound_automation=sound_automation,
+                _goal_checkin=goal_checkin,
+                _job_wake=job_wake,
             ),
         ),
     )

@@ -9,6 +9,7 @@ Orchestrator fields read: none.
 Orchestrator fields written: ``_adaptive_controller``, ``_allowed_users``,
 ``_app_token``, ``_app_update_task``, ``_approval_mode``, ``_auto_migrate_task``, ``_background_tasks``,
 ``_batch_progress``, ``_bot_token``, ``_cfg``, ``_channel_handles``, ``_channel_host_task``,
+``_bot_messaging_task``,
 ``_channel_restart_gen``, ``_channel_restart_lock``, ``_channel_restart_tasks``,
 ``_channel_transports_started``, ``_config_subs``, ``_console_script_repair_task``,
 ``_cron_armed``, ``_cron_injecting``, ``_cron_reconciled``, ``_cron_runs_holding``,
@@ -80,6 +81,10 @@ def __init__(
     # NOTE: test_heartbeat_prompt_deliver.py creates instances via __new__
     # (bypassing __init__). Update that fixture if new attributes are added.
     self._cfg = cfg
+    # Before any cron runs: the script and command cron pool is built at this size.
+    from kiro_crew.executors import size_cron_pool_for_gateway
+
+    size_cron_pool_for_gateway(cfg.cron.max_workers)
     self._no_dashboard = no_dashboard
     self._headless = headless
     self._no_crons = no_crons
@@ -143,6 +148,15 @@ def __init__(
     # from the hoist above and a concurrent start would double it.
     self._channel_transports_started = False
     self._channel_restart_tasks = set()
+    # The webhook inbox refuses what it cannot keep from before the dashboard listens
+    # until channel start opens it (``channel_servers.webhook_inbox``, off by default).
+    if getattr(getattr(cfg, "channel_servers", None), "webhook_inbox", False) is True:
+        from kiro_crew.edition_locks import locked_off
+
+        if not locked_off():
+            from kiro_crew.dashboard.webhook_inbox import mark_starting
+
+            mark_starting()
     self._channel_restart_gen = {}
     self._session_environments_ready = False
     self._config_subs = []
@@ -292,8 +306,11 @@ def __init__(
     # and so broker shutdown can cancel an install still in flight.
     self._mcp_resolve_prefetch = None
     self._mcp_resource_subscription_task = None
+    self._mcp_event_subscription_task = None
     # The channel host (kiro_crew/channel_host/boot.py); None while it is off.
     self._channel_host_task = None
+    # Bot messaging (channel_host/bot_messaging_boot.py); None while it is off.
+    self._bot_messaging_task = None
     # The rewriter's ``KIROCREW_MCP_TARGET_*`` mapping from the last broker
     # start, kept so an explicit refresh resolves the same launches the
     # daemon is actually serving rather than a freshly re-derived guess.

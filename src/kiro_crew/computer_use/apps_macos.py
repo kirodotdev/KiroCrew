@@ -51,6 +51,7 @@ import plistlib
 import threading
 import time
 from dataclasses import dataclass, replace
+from typing import Callable
 
 from kiro_crew.computer_use import enable_state, floors, macos_ffi
 
@@ -78,6 +79,10 @@ logger = logging.getLogger(__name__)
 PLIST_BUNDLE_ID_KEY = "CFBundleIdentifier"
 PLIST_BUNDLE_NAME_KEYS: tuple[str, ...] = ("CFBundleName", "CFBundleDisplayName")
 BUNDLE_SUFFIX = ".app"
+# A program can live in a bundle that is not an application: the administrator sign-in
+# prompt is drawn by ``SecurityAgent.bundle/Contents/MacOS/SecurityAgent``, with no
+# ``.app`` above it. Its id is read for the deny paths only (:func:`_program_bundle_id`).
+PROGRAM_BUNDLE_SUFFIX = ".bundle"
 BUNDLE_INFO_RELPATH = os.path.join("Contents", "Info.plist")
 
 # Largest Info.plist we will parse. A bundle's Info.plist is a few KB; anything
@@ -219,7 +224,14 @@ def list_apps() -> tuple[AppRef, ...]:
             ),
         )
         chosen = floors.representative_window(ordered, bot_name=bot_name) or ordered[0]
-        apps.append(replace(chosen, bundle_id=resolve_identity(pid).bundle_id))
+        identity = resolve_identity(pid)
+        apps.append(
+            replace(
+                chosen,
+                bundle_id=identity.bundle_id,
+                program_bundle_id=_program_bundle_id(identity.executable),
+            )
+        )
     return tuple(apps)
 
 
@@ -415,6 +427,20 @@ def bundle_identity_at(bundle: str) -> tuple[str, str]:
     return bundle_id, display
 
 
+def _program_bundle_id(executable: str) -> str:
+    """The id of the nearest ``*.bundle`` above *executable* when no ``*.app`` encloses it.
+
+    ``""`` for a program inside an application, and when that nearest bundle's
+    ``Info.plist`` gives no id: a bundle further out is not read in its place. Never
+    part of the application identity (:func:`resolve_identity`): :func:`list_apps` puts
+    it in ``AppRef.program_bundle_id``, which only a deny reads.
+    """
+    if not executable or _enclosing_bundle(executable):
+        return ""
+    bundle = _enclosing_bundle(executable, PROGRAM_BUNDLE_SUFFIX)
+    return bundle_identity_at(bundle)[0] if bundle else ""
+
+
 def bundle_of(pid: int) -> str:
     """The ``.app`` directory *pid* runs from, read now and never cached, or ``""``.
 
@@ -431,8 +457,8 @@ def bundle_of(pid: int) -> str:
     return _enclosing_bundle(executable) if executable else ""
 
 
-def _enclosing_bundle(executable: str) -> str:
-    """The nearest ancestor directory ending in ``.app``, or ``""``.
+def _enclosing_bundle(executable: str, suffix: str = BUNDLE_SUFFIX) -> str:
+    """The nearest ancestor directory ending in *suffix* (``.app``), or ``""``.
 
     Bounded by the path's own depth: the loop terminates when ``dirname`` stops
     changing, so a malformed or relative path cannot spin. ``proc_pidpath`` reports an
@@ -445,7 +471,7 @@ def _enclosing_bundle(executable: str) -> str:
         if parent == current:
             return ""
         current = parent
-        if current.endswith(BUNDLE_SUFFIX):
+        if current.endswith(suffix):
             return current
 
 
@@ -571,6 +597,12 @@ def is_modal_dialog(window_id: int, pid: int) -> bool:
     return False
 
 
+#: Each pid whose window is borrowed, and how to ask whether it is really in front. Written
+#: by ``macos_skylight.key_window`` alone, and kept until the app itself says that it is not
+#: in front any more.
+borrowed_fronts: "dict[int, Callable[[], bool | None]]" = {}
+
+
 def is_frontmost(pid: int) -> "bool | None":
     """Is *pid* the active app, the one the operator's keystrokes go to?
 
@@ -595,7 +627,16 @@ def is_frontmost(pid: int) -> "bool | None":
     ``None`` too while this process does not hold the Accessibility grant: the
     application element is then ``macos_ffi.AX_NOT_GRANTED``, which sends nothing and
     answers the read ``kAXErrorAPIDisabled``, as macOS would.
+
+    An app whose window this process has borrowed (``macos_skylight.key_window``) calls
+    itself frontmost while another one is, so the window server answers for it instead.
     """
+    window_server = borrowed_fronts.get(int(pid))
+    return reads_as_frontmost(pid) if window_server is None else window_server()
+
+
+def reads_as_frontmost(pid: int) -> "bool | None":
+    """What *pid* says of itself, a borrowed window's app included. See :func:`is_frontmost`."""
     try:
         with macos_ffi.ax_application(int(pid)) as app_elem:
             return macos_ffi.ax_bool_opt(app_elem, AX_FRONTMOST)
@@ -618,6 +659,7 @@ __all__ = [
     "on_screen_windows",
     "point_verdict",
     "read_bundle_plist",
+    "reads_as_frontmost",
     "reset_identity_cache",
     "resolve_app",
     "resolve_identity",

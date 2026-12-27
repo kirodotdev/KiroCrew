@@ -16,11 +16,11 @@ import pytest
 from chat_test_helpers import _make_state
 
 import kiro_crew.cli_commands_usage as cli_usage_mod
-from kiro_crew import cli_commands, cli_parser_gateway
+from kiro_crew import cli_commands, cli_parser_gateway, usage_rows
 from kiro_crew.acp.types import STOP_REASON_END_TURN, TurnUsage
 from kiro_crew.dashboard import chat_persistence, chat_runner
 from kiro_crew.dashboard.handlers import usage as usage_mod
-from kiro_crew.dashboard.handlers import usage_series, usage_store
+from kiro_crew.dashboard.handlers import usage_store
 from kiro_crew.testing.clock import ManualClock
 
 _NOW = datetime(2031, 3, 4, 5, 6, 7, tzinfo=timezone.utc)
@@ -83,6 +83,7 @@ def _seam_slot(**fields):
         model_withheld=None,
         reasoning_effort="low",
         _deferred_model_switch_key=None,
+        _billed_usage=None,
     )
     base.update(fields)
     return SimpleNamespace(**base)
@@ -95,6 +96,7 @@ def _seam_turn(slot, **turn_fields):
         client=object(),
         session_key="chat-1",
         _turn_usage_persisted=False,
+        _turn_usage_noted=False,
         _stop_reason="",
         _turn_stats0=None,
         _saw_text_chunk=True,
@@ -262,26 +264,28 @@ def _report_rows(report: dict) -> dict[str, dict]:
 class TestEffortReport:
     def test_build_report_groups_each_stored_level_and_unattributes_the_rest(self):
         assert "ultra" not in chat_persistence.get_reasoning_effort_values()
-        rows = [usage_series._row_from(obj) for obj in _stored_rows()]
+        rows = [usage_rows._row_from(obj) for obj in _stored_rows()]
         today = date.fromisoformat(rows[0].day)
-        report = usage_series.build_report(rows, by="effort", days=1, today=today)
+        report = usage_rows.build_report(rows, by="effort", days=1, today=today)
         buckets = _report_rows(report)
         assert report["by"] == "effort"
-        assert set(buckets) == {"high", "ultra", usage_series.UNATTRIBUTED_KEY}
+        assert set(buckets) == {"high", "ultra", usage_rows.UNATTRIBUTED_KEY}
         assert buckets["high"]["credits"] == pytest.approx(3.0)
         assert buckets["ultra"]["credits"] == pytest.approx(2.0)
-        unattributed = buckets[usage_series.UNATTRIBUTED_KEY]
+        unattributed = buckets[usage_rows.UNATTRIBUTED_KEY]
         assert unattributed["turns"] == 2 and unattributed["credits"] == pytest.approx(1.5)
         assert "Not A Level" not in json.dumps(report)
 
     @pytest.fixture
     def _cli(self, monkeypatch):
-        rows = [usage_series._row_from(obj) for obj in _stored_rows()]
+        rows = [usage_rows._row_from(obj) for obj in _stored_rows()]
         local = datetime.fromtimestamp(rows[0].ts)
         ManualClock(start=local.timestamp()).install(
             monkeypatch, cli_usage_mod, time=False, datetime=True
         )
-        monkeypatch.setattr(usage_series, "load_rows", lambda: usage_series._Scan(rows, 0))
+        monkeypatch.setattr(
+            usage_rows, "load_rows", lambda list_shards=None: usage_rows._Scan(rows, 0)
+        )
 
         def run(capsys, *argv: str) -> str:
             root = argparse.ArgumentParser(prog="kirocrew")
@@ -303,7 +307,7 @@ class TestEffortReport:
         ]
         report = json.loads(_cli(capsys, "--days", "1", "--by", "effort", "--json"))
         keys = [(r["key"], r["turns"]) for r in report["rows"]]
-        assert keys == [("high", 1), ("ultra", 1), (usage_series.UNATTRIBUTED_KEY, 2)]
+        assert keys == [("high", 1), ("ultra", 1), (usage_rows.UNATTRIBUTED_KEY, 2)]
 
     def test_usage_by_model_on_the_same_rows_is_unchanged(self, _cli, capsys):
         report = json.loads(_cli(capsys, "--days", "1", "--by", "model", "--json"))

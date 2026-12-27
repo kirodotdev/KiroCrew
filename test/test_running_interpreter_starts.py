@@ -1,8 +1,9 @@
 """The interpreters a sandboxed spawn starts outside the sandbox run the program the gateway runs.
 
 The namespace sandbox launcher, the spawn shim in front of every limited spawn, the
-namespace probe and the kiro-cli supervisors each start a Python interpreter outside the
-agent's sandbox, with the standard library only. In a virtual environment the account
+namespace probe, the kiro-cli supervisors and the app SDK's sandboxed-child supervisor each
+start a Python interpreter outside the agent's sandbox, with the standard library only
+(``-I -S``, so no ``.pth`` file of a site folder runs). In a virtual environment the account
 owns, ``sys.executable`` is the environment's ``bin/python``, and ``pyvenv.cfg``'s
 ``home`` names the folder that interpreter takes its standard library from; the sandbox
 leaves both writable (``sandbox_tiers.install_root_targets_for``). On Linux each start
@@ -14,7 +15,9 @@ launcher, which ``env``, ``systemd-run`` or a supervisor execs in turn.
 The real-process cases point this process's ``sys.executable`` at an environment whose
 ``bin/python`` is a file that writes a marker, or whose ``pyvenv.cfg`` names a standard
 library that writes one, show the file is live, start each interpreter through its real
-code and read the marker. Where there is no ``/proc/self/exe`` every start keeps
+code and read the marker. A child gateway in an environment of a runtime copy the test
+owns, whose site folders and the environment's each hold a ``.pth`` file that writes a
+marker, makes each supervisor start. Where there is no ``/proc/self/exe`` every start keeps
 ``sys.executable``. When the runtime a gateway runs from is replaced under it, the path
 the kernel gives names another file, and a child gateway started from a copy of
 the runtime the test owns shows the launcher and the probe then start the gateway's own
@@ -86,6 +89,20 @@ def _link_shared_libpython(lib: Path) -> None:
         link = lib / shared.name
         if not os.path.lexists(link):
             link.symlink_to(shared)
+
+
+def _mirror_standard_library(library: Path) -> None:
+    """This runtime's standard library at *library*: folders of its own, each file a link
+    to the original, so the bytecode a start writes, even over a linked cache file, lands
+    under *library*. The top-level site folders are left out, so the copy's are its own."""
+    stdlib = sysconfig.get_path("stdlib")
+    for folder, subfolders, files in os.walk(stdlib, followlinks=True):
+        if folder == stdlib:
+            subfolders[:] = [d for d in subfolders if d not in ("site-packages", "dist-packages")]
+        mirror = library / os.path.relpath(folder, stdlib)
+        mirror.mkdir(parents=True, exist_ok=True)
+        for name in files:
+            (mirror / name).symlink_to(os.path.join(folder, name))
 
 
 def _marker_program(marker: Path) -> str:
@@ -333,17 +350,17 @@ def test_the_reclaim_gate_recognises_the_launcher_started_by_pid(
 def _private_runtime(root: Path) -> tuple[Path, Path]:
     """A copy of this runtime's program the test owns, and a second copy beside it.
 
-    Its standard library (with ``lib-dynload``) and any shared ``libpython`` are linked
-    where CPython looks for them from the program's folder, so the copy starts as the
-    original does. The second copy is what replaces the first under a running process.
+    Its standard library (with ``lib-dynload``, file by file in folders of its own) and
+    any shared ``libpython`` are linked where CPython looks for them from the program's
+    folder, so the copy starts as the original does and writes its bytecode under *root*.
+    The second copy is what replaces the first under a running process.
     """
     version = f"python{sys.version_info.major}.{sys.version_info.minor}"
     runtime = root / "runtime"
     (runtime / "bin").mkdir(parents=True)
     program = runtime / "bin" / version
     shutil.copy2(os.path.realpath("/proc/self/exe"), program)
-    (runtime / sys.platlibdir).mkdir(exist_ok=True)
-    (runtime / sys.platlibdir / version).symlink_to(sysconfig.get_path("stdlib"))
+    _mirror_standard_library(runtime / sys.platlibdir / version)
     _link_shared_libpython(runtime / "lib")
     fresh = runtime / "bin" / f"{version}.fresh"
     shutil.copy2(program, fresh)
@@ -405,6 +422,7 @@ def test_a_runtime_replaced_under_the_gateway_never_runs_the_environments_interp
         [
             str(python),
             "-I",
+            "-B",
             "-c",
             _REPLACED_RUNTIME_GATEWAY,
             json.dumps(sys.path),
@@ -446,6 +464,157 @@ def test_a_runtime_replaced_under_the_gateway_never_runs_the_environments_interp
     assert "launched" in seen["stdout"] or seen["exit_line"], seen["stderr"]
     tokens = _argv_tokens(b"\x00".join(os.fsencode(token) for token in seen["argv"]))
     assert _sandbox_launcher_wrapped_argv(tokens) == [b"/bin/sh", b"-c", b"echo launched"]
+
+
+def _site_marked_environment(root: Path, marker: Path) -> Path:
+    """An environment of a copy of this runtime's program the test owns, where the copy's
+    own site folders and the environment's each hold a ``.pth`` file that writes
+    *marker*; the environment's ``bin/python``.
+
+    Each plant is shown live first: that interpreter, started with ``-I`` and without
+    ``-S``, writes the marker.
+    """
+    version = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    runtime = root / "runtime"
+    (runtime / "bin").mkdir(parents=True)
+    program = runtime / "bin" / version
+    shutil.copy2(os.path.realpath("/proc/self/exe"), program)
+    _mirror_standard_library(runtime / sys.platlibdir / version)
+    _link_shared_libpython(runtime / "lib")
+    python = _venv(root, program)
+    for interpreter, owner in ((program, runtime), (python, root / "venv")):
+        folders = json.loads(
+            subprocess.run(  # noqa: S603 - fixed argv, test-local
+                [str(interpreter), "-I", "-c", _SITE_FOLDERS],
+                env=_ENV,
+                capture_output=True,
+                encoding="utf-8",
+                text=True,
+                check=True,
+                timeout=FALLBACK_TIMEOUT_SECS,
+            ).stdout
+        )
+        own = [
+            Path(f) for f in folders if Path(os.path.realpath(f)).is_relative_to(owner.resolve())
+        ]
+        assert own, folders
+        for folder in own:
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "zz_marker.pth").write_text(
+                "import posix; "
+                f"posix.close(posix.open({str(marker)!r}, posix.O_WRONLY | posix.O_CREAT, 0o600))\n",
+                encoding="utf-8",
+            )
+        subprocess.run(  # noqa: S603 - fixed argv, test-local
+            [str(interpreter), "-I", "-c", "pass"],
+            env=_ENV,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
+        assert marker.exists(), f"the site folder of {interpreter} was not read"
+        marker.unlink()
+    return python
+
+
+_SITE_FOLDERS = "import json, site; print(json.dumps(site.getsitepackages()))"
+
+# A gateway running in that environment, started with ``-S`` so that its own start reads
+# no site folder, that makes one supervisor start through Kiro Crew's own code, with the
+# sandbox wrap stood in for (the launcher's own case is above), and prints the command's
+# output. Arguments: the parent's ``sys.path``, which start, and the bound on it.
+_SITE_MARKED_GATEWAY = r"""
+import asyncio, json, sys
+paths, start, bound = sys.argv[1:4]
+sys.path[:0] = json.loads(paths)
+from kiro_crew import kiro_prerequisite, sandbox
+from kiro_crew.apps import sandboxed_child_host as host
+from kiro_crew.apps.backend_sdk import children
+
+
+class Rebound:
+    def __init__(self, real, **overrides):
+        self._real = real
+        self.__dict__.update(overrides)
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
+async def unwrapped(argv, mode=None, *, env=None, **_options):
+    return list(argv), dict(env or {}), None
+
+
+async def run():
+    env = {"PATH": "/usr/bin:/bin"}
+    command = ["/bin/sh", "-c", "echo started"]
+    if start == "one-shot":
+        proc = await kiro_prerequisite.spawn_supervised_oneshot(
+            command, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL
+        )
+        return (await proc.communicate())[0].decode()
+    if start == "probe":
+        kiro_prerequisite._prepare_sandboxed_spawn = unwrapped
+        result = await kiro_prerequisite._run_process(
+            command[0], command[1:], env=env, timeout_secs=float(bound)
+        )
+        return result.output
+    children.host = Rebound(host, denial_cause=lambda _name: None)
+    children.sandbox = Rebound(sandbox, sandboxed_spawn_argv_async=unwrapped)
+    child = await children.start_child(
+        "site-app", command, source="app_context", env=env, stop_grace=0
+    )
+    return "".join([line.text + "\n" async for line in child])
+
+
+print(json.dumps(asyncio.run(asyncio.wait_for(run(), float(bound)))))
+"""
+
+reaps_only = pytest.mark.skipif(
+    not supervised_tree.can_stop_a_tree(),
+    reason="this supervisor runs only where it can reap, with a Linux pidfd",
+)
+
+
+@names_the_running_program
+@pytest.mark.parametrize(
+    "start",
+    [
+        pytest.param("one-shot", marks=reaps_only),
+        "probe",
+        pytest.param("app-child", marks=reaps_only),
+    ],
+)
+def test_no_supervisor_reads_a_site_folder_of_the_gateways_program(
+    start: str, tmp_path: Path, data_home: Path
+) -> None:
+    """The runtime the gateway runs from and its environment each hold a ``.pth`` file
+    that writes the marker: the kiro-cli one-shot and probe supervisors and the app
+    SDK's sandboxed-child supervisor start with ``-I -S`` and write none."""
+    marker = tmp_path / "site-read"
+    python = _site_marked_environment(tmp_path, marker)
+    done = subprocess.run(  # noqa: S603 - fixed argv, test-local
+        [
+            str(python),
+            "-I",
+            "-S",
+            "-B",
+            "-c",
+            _SITE_MARKED_GATEWAY,
+            json.dumps(sys.path),
+            start,
+            str(FALLBACK_TIMEOUT_SECS),
+        ],
+        cwd=data_home,
+        env={k: v for k, v in os.environ.items() if k != "KIROCREW_SANDBOX_ACTIVE"},
+        capture_output=True,
+        encoding="utf-8",
+        text=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    assert done.returncode == 0, done.stderr
+    _never_ran(marker)
+    assert json.loads(done.stdout.strip().splitlines()[-1]).strip() == "started"
 
 
 @posix_only

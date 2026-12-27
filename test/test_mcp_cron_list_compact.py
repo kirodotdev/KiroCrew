@@ -8,6 +8,7 @@ summary; ``verbose=true`` reproduces the legacy full output byte-for-byte
 
 from __future__ import annotations
 
+import time
 import uuid
 
 import pytest
@@ -124,6 +125,22 @@ class TestCronListCompact:
         assert "err=BOOM" in out
         assert " ... " in out
         assert "Q" * 400 not in out
+
+    @pytest.mark.parametrize("args", [{}, {"verbose": True}])
+    def test_a_job_that_waits_for_the_usage_limit_shows_no_error(self, home, args):
+        svc = CronService(base_dir=home)
+        job = svc.add_job(name="heldjob", message="hi", every_secs=300)
+        job.last_status = "error"
+        job.last_error = "BOOM usage limit reached"
+        job.last_error_kind = "usage_limit_held"
+        job.limit_hold_until = time.time() + 3600
+        svc._save()
+        out = _call_tool_inner("cron_list", args)
+        assert "BOOM" not in out and "aiting" in out and "usage limit" in out
+        # A paused job runs at no reset, so the list promises none.
+        svc.enable_job(job.id, enabled=False)
+        out = _call_tool_inner("cron_list", args)
+        assert "BOOM" not in out and "aiting" not in out and "met the usage limit" in out
 
     def test_compact_last_error_keeps_the_refusal_rule_at_its_end(self, home):
         """A gate refusal names its rule last, after a long command title."""

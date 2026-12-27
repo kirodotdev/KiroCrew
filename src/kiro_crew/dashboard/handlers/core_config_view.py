@@ -225,6 +225,14 @@ def _masked_config_dict(cfg: KiroCrewConfig) -> dict:
 
     _walk(masked, JSON_SCHEMA)
 
+    # ``agents.<name>.self_apply`` is the owner's own grant, set in the config file:
+    # this view, which teammates and pane relays read too, leaves it out for every
+    # caller. No write path of this endpoint takes an ``agents.*`` key, so nothing
+    # echoes it back.
+    for record in (masked.get("agents") or {}).values():
+        if isinstance(record, dict):
+            record.pop("self_apply", None)
+
     # ``agent.strands_providers[].key`` and each ``headers`` value hold a
     # ``secret://`` reference, which the card reads to show the value as saved. A
     # hand-edited plain-text value is masked: the list is not a sensitive field as a
@@ -586,9 +594,11 @@ def _config_body(cfg: KiroCrewConfig, kas_in_use: bool | None = None) -> dict:
 
     Where the security policy turns MCP registry mode on, ``agent.mcp_registry_mode``
     reads ``true`` here, as every reader of the mode takes it; the stored value is
-    left as it is.
+    left as it is. ``memory.pinned_memory`` reads as :func:`pinned_memory.effective_mode`
+    gives it, so ``off`` on a half-read config.
     """
-    from kiro_crew.edition_locks import feature_previews, locked_controls
+    from kiro_crew import pinned_memory
+    from kiro_crew.edition_locks import effective_previews, locked_controls
     from kiro_crew.managed_env import settings as managed_env_settings
     from kiro_crew.platform.governance import registry_mode_set_by_policy
 
@@ -596,6 +606,10 @@ def _config_body(cfg: KiroCrewConfig, kas_in_use: bool | None = None) -> dict:
     agent = body.get("agent")
     if isinstance(agent, dict) and registry_mode_set_by_policy():
         agent["mcp_registry_mode"] = True
+    memory = body.get("memory")
+    if isinstance(memory, dict):
+        # The runtime's reading, so a half-read config shows off here too.
+        memory["pinned_memory"] = pinned_memory.effective_mode(cfg)
     if kas_in_use is not None:
         body["kas_in_use"] = kas_in_use
     # Whether Settings offers the Kiro Managed Environments preview: only the boolean,
@@ -603,8 +617,8 @@ def _config_body(cfg: KiroCrewConfig, kas_in_use: bool | None = None) -> dict:
     body["managed_env_available"] = managed_env_settings.available(cfg)
     dashboard = body.get("dashboard")
     if isinstance(dashboard, dict) and "feature_previews" in dashboard:
-        # Unchanged on oss; {} in LTS, whatever the Debug tools lock does.
-        dashboard["feature_previews"] = feature_previews(dashboard["feature_previews"])
+        # {} in LTS, whatever the Debug tools lock does; on oss what the gateway acts on.
+        dashboard["feature_previews"] = effective_previews(cfg, dashboard["feature_previews"])
     locked = [c for c in locked_controls() if c in _DASHBOARD_LOCKS]
     if locked:
         body["locked_controls"] = locked

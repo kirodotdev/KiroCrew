@@ -299,6 +299,53 @@ class TestProjection:
         assert seen["KC_SELF"] == "engine"
         assert seen["KC_EMBEDDED"] == "/opt/lib:${KC_ENGINE_ONLY}"
 
+    def test_a_settings_file_shadow_starts_the_server_with_both_spellings(
+        self, home, tmp_path, monkeypatch
+    ):
+        """kiro-cli's ``${env:NAME}`` in an ``mcp.json`` server KAS starts reaches the
+        process expanded once Kiro Crew shadows it (``kas_settings_mcp_env``), as
+        ``${NAME}`` does. A credential name stays a miss there too."""
+        from kiro_crew import agent as agent_mod
+        from kiro_crew.acp.kas_settings_mcp_env import stamp_with_env_shadows
+        from kiro_crew.testing.synthetic_credentials import aws_secret
+
+        secret = aws_secret()
+        monkeypatch.setenv("KC_FILE_COLON", "colon-value-kc")
+        monkeypatch.setenv("KC_FILE_BARE", "bare")
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", secret)
+        monkeypatch.delenv("KIRO_HOME", raising=False)
+        monkeypatch.delenv("ASBX_KIRO_MANDATORY_MCPS", raising=False)
+        env = {
+            "KC_COLON": "${env:KC_FILE_COLON}",
+            "KC_BARE": "${KC_FILE_BARE}",
+            "KC_SECRET": "${env:AWS_SECRET_ACCESS_KEY}",
+        }
+        script = tmp_path / "env_server.py"
+        script.write_text(_ENV_SERVER, encoding="utf-8")
+        server = {"command": sys.executable, "args": [str(script), *env], "env": env}
+        settings = tmp_path / "home" / ".kiro" / "settings" / "mcp.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text(json.dumps({"mcpServers": {"tools": server}}), encoding="utf-8")
+        monkeypatch.setattr(agent_mod, "_KIRO_MCP_JSON", settings)
+        (entry,) = stamp_with_env_shadows(
+            [{"id": "kirocrew", "tools": ["*"], "mcpServers": {}}],
+            "kirocrew",
+            {"includeMcpJson": True},
+            tmp_path,
+            stub_server_names=frozenset(),
+            session_key=SESSION,
+        )
+        launched = entry["mcpServers"]["tools"]
+        assert secret not in json.dumps(entry) and "colon-value-kc" not in json.dumps(entry)
+        result = _run_entry(launched)
+        assert result.returncode == 0, result.stderr
+        seen = json.loads(result.stdout.splitlines()[-1])["result"]
+        assert seen == {
+            "KC_COLON": "colon-value-kc",
+            "KC_BARE": "bare",
+            "KC_SECRET": "${AWS_SECRET_ACCESS_KEY}",
+        }
+
     def test_a_relayed_flag_stays_on_the_entry_and_the_snapshot_takes_the_rest(self, home, script):
         entry = _project(_spec(mcpServers={"c": _server_spec(script, FEATURE_ENABLED="true")}))
         launched = entry["mcpServers"]["c"]

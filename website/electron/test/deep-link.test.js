@@ -526,7 +526,14 @@ describe("resolveDeepLink: the desktop agent's link", () => {
     }
   });
 
-  it("ask/close is no link: the Ask app's Quit only quits the Ask app", () => {
+  it("ask/quit is the Ask app's Quit, which opens no route", () => {
+    // The scheme and host in any ASCII case, the path exactly.
+    for (const raw of ["kirocrew://ask/quit", "KIROCREW://ASK/quit", "kIROcREW://aSk/quit"]) {
+      assert.deepEqual(resolveDeepLink(raw), { ok: true, route: "", slotKey: "", desktopAgent: "ask-quit" }, raw);
+    }
+  });
+
+  it("ask/close is no link: the Ask app's one other link is its Quit's", () => {
     for (const raw of ["kirocrew://ask/close", "KIROCREW://ASK/close"]) {
       assert.deepEqual(resolveDeepLink(raw), { ok: false, reason: "unknown route" }, raw);
     }
@@ -535,9 +542,22 @@ describe("resolveDeepLink: the desktop agent's link", () => {
   // Each one a spelling that WHATWG URL parsing turns into the link or into
   // another path under it (dot segments resolved, tabs, newlines and edge
   // spaces or controls dropped, an empty user, password or port taken), or a
-  // near miss: only the exact string is the Ask app's.
-  it("refuses every spelling that is not exactly the link", () => {
+  // near miss: only the exact strings are the Ask app's.
+  it("refuses every spelling that is not exactly one of the links", () => {
     for (const raw of [
+      "kirocrew://ask/./quit",
+      "kirocrew://ask/x/../quit",
+      "kirocrew://ask/%2e/quit",
+      "kirocrew://ask/quit/..",
+      "kirocrew://ask/quit/.",
+      "kirocrew://ask/qu\tit",
+      "kirocrew://ask/quit\n",
+      " kirocrew://ask/quit",
+      "kirocrew://ask/quit\u0000",
+      "kirocrew://ask:/quit",
+      "kirocrew://@ask/quit",
+      "kirocrew://ask/QUIT",
+      "\u212Airocrew://ask/quit",
       "kirocrew://ask/./close",
       "kirocrew://ask/x/../close",
       "kirocrew://ask/%2e/close",
@@ -583,6 +603,9 @@ describe("resolveDeepLink: the desktop agent's link", () => {
     ["kirocrew://ask#", "fragment not allowed"],
     ["kirocrew://ask#panel", "fragment not allowed"],
     ["kirocrew://ask/close#", "fragment not allowed"],
+    ["kirocrew://ask/quit?", "unknown query parameter"],
+    ["kirocrew://ask/quit?now=1", "unknown query parameter"],
+    ["kirocrew://ask/quit#", "fragment not allowed"],
     // One path only, spelled exactly.
     ["kirocrew://ask/more", "unknown route"],
     ["kirocrew://ask/close/", "unknown route"],
@@ -591,6 +614,13 @@ describe("resolveDeepLink: the desktop agent's link", () => {
     ["kirocrew://ask/Close", "unknown route"],
     ["kirocrew://ask/%63lose", "unknown route"],
     ["kirocrew://ask/close%2F", "unknown route"],
+    ["kirocrew://ask/quit/", "unknown route"],
+    ["kirocrew://ask//quit", "unknown route"],
+    ["kirocrew://ask/quit/more", "unknown route"],
+    ["kirocrew://ask/Quit", "unknown route"],
+    ["kirocrew://ask/%71uit", "unknown route"],
+    ["kirocrew://ask/quit%2F", "unknown route"],
+    ["kirocrew://ask:5476/quit", "credentials or port in URL"],
     ["kirocrew://ask/open", "unknown route"],
     ["kirocrew:ask", "unknown route"],
     ["kirocrew:///ask", "unknown route"],

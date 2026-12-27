@@ -88,8 +88,8 @@ _NOTE_MAX = 256
 _PROFILE_RE = AWS_PROFILE_NAME_RE
 PROFILE_SPEC = FieldSpec(name="profile", type=str, max_len=128, pattern=_PROFILE_RE)
 # What a STORED entry's name may look like: the union of every writer's own
-# charset. The deploy routes write PROFILE_SPEC names; the AWS control app's
-# register route admits ``@`` and ``=`` as well (``aws_consent._PROFILE_RE``,
+# charset. The deploy routes write PROFILE_SPEC names; the registry an app
+# edits (``apps.aws_profiles_sdk``) admits ``@`` and ``=`` as well (``aws_consent._PROFILE_RE``,
 # the legacy continuation set the AWS CLI itself accepts). Both are inert in
 # the remediation command once ``shlex.join`` quotes them. Checking a stored
 # name against the narrower request spec would drop a name a shipped writer
@@ -407,7 +407,7 @@ def discover_aws_profiles() -> list[str] | None:
     is POSIX-only (fail-loud policy), so discovery cannot run there rather than
     running and finding nothing. A caller with something more useful to say about
     the platform than about the failure branches on ``os.name`` itself, which is
-    how the aws-control listing gets to name WSL.
+    how an app's account listing gets to name WSL.
     """
     if os.name == "nt":
         logger.debug("deploy-web: profile discovery unsupported on Windows")
@@ -432,6 +432,40 @@ def aws_cli_is_v1() -> bool:
     """
     rc, out, err = engine.run_aws(["--version"], "")
     return rc == 0 and engine.is_aws_cli_v1((out or "") + (err or ""))
+
+
+def _configure_get(setting: str, name: str) -> str:
+    """One setting of profile *name* as ``aws configure get`` prints it, or ``""``."""
+    rc, out, _err = engine.run_aws(["configure", "get", setting], name, 10)
+    return (out or "").strip() if rc == 0 else ""
+
+
+def configured_region(name: str) -> str:
+    """The region profile *name* itself declares, or ``""``. Blocking.
+
+    The value is checked before it is trusted: the config file is operator-writable text
+    that would otherwise flow into an argv.
+    """
+    value = _configure_get("region", name)
+    return value if _REGION_RE.fullmatch(value) else ""
+
+
+def sign_in_runs_out(name: str) -> bool:
+    """Whether profile *name* signs in with IAM Identity Center or ``aws login``. Blocking.
+
+    Read from which settings the profile has; no value is kept. ``login_session`` is read
+    last, so a profile with a ``credential_process`` answers no whatever else it holds. A
+    name that the identity probe refuses answers no too: nothing asked AWS about it.
+    """
+    from kiro_crew.aws_consent import target_is_well_formed
+
+    if not name or not target_is_well_formed(name, ""):
+        return False
+    if _configure_get("sso_session", name) or _configure_get("sso_start_url", name):
+        return True
+    return not _configure_get("credential_process", name) and bool(
+        _configure_get("login_session", name)
+    )
 
 
 # --- writes (allowlisted `aws configure set` only) ---------------------------

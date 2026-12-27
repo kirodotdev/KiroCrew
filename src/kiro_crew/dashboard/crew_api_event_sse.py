@@ -26,11 +26,13 @@ when the gateway stops (``EventLog.close``), when its conversation is deleted, w
 an event cannot be written as a frame or the stream cannot be read (both logged, no
 frame sent), and when the credential it was opened with fails its check. The
 credential is checked again at each keepalive, before each batch of events, and
-before each event once :data:`HEARTBEAT_SECS` have passed since the last check, so a
-write a slow reader holds up delays the check only until that write ends; a
-stream whose credential
+before each write: a batch leaves in writes of at most
+``crew_api_response_stream.WRITE_BYTES``, or one event, so a credential that failed is
+sent at most the write under way. A stream whose credential
 failed closes with no frame, and the reconnect is answered 401 by token auth, or
-``403 grant_paused`` for an app credential whose grant the owner paused. A
+``403 grant_paused`` for an app credential whose grant the owner paused. The check
+includes the scopes that chose the stream's events, so a conversation or instance stream whose
+credential lost one of them closes too, and the reconnect is judged by those left. A
 request admitted without a credential of its own (no app credential and
 ``request["auth_token"]`` empty:
 the owner's implicit local session, and the admissions that publish none, such as the
@@ -44,7 +46,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import Any, Final
 
 from aiohttp import web
@@ -59,12 +61,13 @@ from kiro_crew.dashboard.crew_api_errors import (
     request_id_for,
 )
 from kiro_crew.dashboard.crew_api_event_records import EventLog, Resync
+from kiro_crew.dashboard.crew_api_response_stream import writes
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
 
 logger = logging.getLogger(__name__)
 
 #: The RFC's keepalive interval for an idle stream (rfc-crew-api.md, section 5, SSE),
-#: and the longest the stream sends events without checking its credential again.
+#: and the longest a check of the stream's credential serves the write after it.
 HEARTBEAT_SECS: Final = 15.0
 #: The clock that times those checks. Tests replace it.
 clock: Callable[[], float] = time.monotonic
@@ -129,7 +132,7 @@ async def heard_within(future: asyncio.Future[None], secs: float) -> bool:
     return True
 
 
-async def credential_still_valid(request: web.Request) -> bool:
+async def credential_still_valid(request: web.Request, needs: Collection[str]) -> bool:
     """Whether the credential the request was let in with would be let in now.
 
     On a Crew API path token auth takes the credential from the session cookie or
@@ -138,11 +141,12 @@ async def credential_still_valid(request: web.Request) -> bool:
     :func:`crew_api_auth.verify_bearer` is that same judgement.
 
     An app credential of local authorization publishes no ``auth_token``: it is
-    judged again by :func:`crew_api_auth.app_credential_refusal_now`, so a grant the
-    owner revoked or paused, and a token past its expiry, end the stream.
+    judged again by :func:`crew_api_auth.app_credential_refusal_for`, so a grant the
+    owner revoked or paused, a token past its expiry, and a credential that lost one
+    of *needs*, the scopes that choose the stream's events, end the stream.
     """
     if request.get(CREDENTIAL_KEY) is not None:
-        return await crew_api_auth.app_credential_refusal_now(request) is None
+        return await crew_api_auth.app_credential_refusal_for(request, needs) is None
     token = str(request.get("auth_token") or "")
     if not token:
         return True
@@ -169,10 +173,12 @@ async def serve(
     page: dict[str, Any],
     cursor: int,
     heard: asyncio.Future[None],
+    needs: Collection[str],
 ) -> web.StreamResponse:
     """Send the stream from *cursor* on. *page* is what comes after it, read after
     *heard* began to listen, so an event written since that read ends the first wait.
-    The caller counts the stream and gives *heard* back."""
+    The caller counts the stream and gives *heard* back. *needs* names the scopes that
+    chose what *read* gives (:func:`credential_still_valid`)."""
     resp = stream_response(request)
 
     async def write(data: bytes) -> None:
@@ -183,7 +189,7 @@ async def serve(
     async def still_valid() -> bool:
         nonlocal checked_at
         checked_at = clock()
-        return await credential_still_valid(request)
+        return await credential_still_valid(request, needs)
 
     async def waited() -> bool:
         """Wait for the next event or one keepalive. False: the stream ends. The read
@@ -212,21 +218,21 @@ async def serve(
                     logger.warning("Crew API event was not sent: %s", exc)
                     break
                 revoked = False
-                for frame in frames:
-                    # A write a slow reader holds up stops no check: once a keepalive
-                    # interval has passed since the last one, check again first.
-                    if clock() - checked_at >= HEARTBEAT_SECS and not await still_valid():
+                for first, _end, data in writes(frames):
+                    # The first write has the check above, unless a keepalive interval has
+                    # passed since; each later one is checked again.
+                    due = first > 0 or clock() - checked_at >= HEARTBEAT_SECS
+                    if due and not await still_valid():
                         revoked = True
                         break
-                    await write(frame)
+                    await write(data)
                 if revoked:
                     break
                 cursor = page["events"][-1]["seq"]
             scanned = page.get(SCANNED)
             if scanned is not None and scanned > cursor:
-                # Like every frame after the start, only on a credential that still
-                # holds; checked above when the page held events.
-                if not page["events"] and not await still_valid():
+                # Like every frame after the start, only on a credential that still holds.
+                if not await still_valid():
                     break
                 await write(start_frame(scanned))
                 cursor = scanned

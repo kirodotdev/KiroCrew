@@ -531,6 +531,10 @@ HARNESS_EXEMPT_SETS: dict[str, str] = {
     "ACP_BACKENDS_HARNESS_OWNED_SESSIONS": "standard ACP: a restore by id",
     "ACP_BACKENDS_RESUME_WITHOUT_LOAD": "standard ACP: session/resume capability",
     "ACP_BACKENDS_LOAD_WITHOUT_MODES": "standard ACP: session/load result shape",
+    "ACP_BACKENDS_CREW_NAMES_SESSION": (
+        "standard ACP (unstable): session/set_title and the name session/new carries, "
+        "sent only where sessionCapabilities.title is advertised"
+    ),
     "ACP_BACKENDS_CWD_BOUND_SESSIONS": "standard ACP: whether session/load is sent for a moved cwd",
     "ACP_BACKENDS_SESSION_MCP_ARRAY": "standard ACP: session/new mcpServers array",
     "ACP_BACKENDS_DEFAULT_CREW_SERVERS_IN_ARRAY": (

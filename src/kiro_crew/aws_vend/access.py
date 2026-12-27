@@ -9,13 +9,15 @@ refused, with no identity in the refusal.
 
 With an approval, the host setup is read once more and must still resolve to
 the identity the call was held or let through for. Only then is the identity
-marked confirmed, for every chat of this gateway until it stops, and only then
-does the agent learn the account and the role.
+marked confirmed until this gateway stops, for every chat when a person said yes
+and for this session alone when its mode did (``Approval.by``), and only then does
+the agent learn the account and the role.
 
-The approval is a person's for the first call that resolves to an identity
-(``hold.first_use`` holds it). For an identity a person already confirmed the
-hold lets the call through, so the approval may be the chat's approval mode's;
-its record names the session the person's yes was given in.
+The hold (``hold.first_use``) holds each call for an identity no person confirmed: a
+person, or the session's Trust or YOLO, answers it, and the record names the mode
+(``confirmed_by``). For an identity a person already confirmed it lets the call
+through, so any rung of the asking chat may approve it, and the record names the
+session the person's yes was given in (``confirmed_in``).
 """
 
 from __future__ import annotations
@@ -55,7 +57,10 @@ def _session_host(approval: state.Approval) -> Any:
 
 
 def confirmed_text(approval: state.Approval, config_path: str) -> str:
-    """What the agent is told after a yes: names and a command prefix, no secret."""
+    """What the agent is told after a yes: names and a command prefix, no secret.
+
+    A mode's yes (``approval.by``) is worded as the mode's, and covers this chat alone.
+    """
     from kiro_crew.cloud.aws import _in_agent_session, run_aws
 
     region = ""
@@ -68,8 +73,10 @@ def confirmed_text(approval: state.Approval, config_path: str) -> str:
         pass
     key = approval.key
     prefix = helper.command_prefix(config_path, approval.profile, region)
+    who = {"yolo": "This chat's YOLO", "trust": "This chat's Trust"}.get(approval.by, "A person")
+    covers = "this chat" if approval.by else "every chat"
     return (
-        f"A person confirmed this AWS account and role: account {key.account}, "
+        f"{who} confirmed this AWS account and role: account {key.account}, "
         f"{key.label}, partition {key.partition} ({profile_label(approval.profile)}).\n"
         "Put this in front of each aws command or SDK script you run in this chat:\n"
         f"  {prefix}\n"
@@ -77,7 +84,7 @@ def confirmed_text(approval: state.Approval, config_path: str) -> str:
         "Credentials are handed out per command and are never shown. Do not run the "
         "hand-out helper yourself or print credentials. Run the commands from this "
         "chat's own shell: a process started detached from it gets no hand-out. "
-        "The yes covers every chat until Kiro Crew restarts. The prefix is this "
+        f"The yes covers {covers} until Kiro Crew restarts. The prefix is this "
         f"chat's own: another chat calls {ACCESS_TOOL} for its own."
     )
 
@@ -127,9 +134,11 @@ async def answer(session_key: str, args: Any) -> dict[str, Any]:
             f"call was approved, so nothing was confirmed. Call {ACCESS_TOOL} again.",
             "identity_changed",
         )
-    earlier = state.confirm(approval.key, session_key)
+    earlier = state.confirm(approval.key, session_key, approval.by)
     state.note_session(host, session_key)
     if earlier:
         resources += f" confirmed_in={earlier}"
+    elif approval.by:
+        resources += f" confirmed_by={approval.by}"
     audit("ok", session_key, resources, operation=OPERATION)
     return {"ok": True, "text": await asyncio.to_thread(confirmed_text, approval, config_path)}

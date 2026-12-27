@@ -46,7 +46,11 @@
 // query tokens) and must keep capture across that.
 "use strict";
 
-/** webContents this app created to host its own documents -> that document's origin. */
+/**
+ * webContents this app created to host its own documents -> `{ origin, once }`.
+ * `once` marks a surface that may be granted a single capture (the Mochi crop
+ * window): its entry is dropped by the grant itself.
+ */
 const captureSurfaces = new WeakMap();
 
 /**
@@ -61,11 +65,16 @@ const captureSurfaces = new WeakMap();
  * A URL that will not parse is NOT registered: without a trustworthy origin
  * there is nothing to compare a later request against.
  *
+ * `once` is for a surface whose page makes exactly one request right after it
+ * opens. The first granted request unregisters it, so a page that stays open
+ * (hidden, say) cannot keep taking whole-screen frames after that one.
+ *
  * @param {object} wc - the webContents being created
  * @param {string} appUrl - the app URL loaded into it (only its origin is kept)
+ * @param {{ once?: boolean }} [opts]
  * @returns {boolean} true when the surface was registered
  */
-function registerCaptureSurface(wc, appUrl) {
+function registerCaptureSurface(wc, appUrl, { once = false } = {}) {
   if (!wc || typeof wc !== "object") return false;
   if (typeof appUrl !== "string" || !appUrl) return false;
   let origin;
@@ -77,14 +86,14 @@ function registerCaptureSurface(wc, appUrl) {
   // "null" is what URL reports for an opaque origin (data:, some file: forms).
   // Registering it would make two unrelated opaque documents compare equal.
   if (!origin || origin === "null") return false;
-  captureSurfaces.set(wc, origin);
+  captureSurfaces.set(wc, { origin, once: once === true });
   return true;
 }
 
 /** Test seam: is this webContents registered, and as which origin? */
 function registeredOrigin(wc) {
   if (!wc || typeof wc !== "object") return undefined;
-  return captureSurfaces.get(wc);
+  return captureSurfaces.get(wc)?.origin;
 }
 
 /**
@@ -126,8 +135,8 @@ function createCaptureTrust(deps) {
     } catch {
       return false;
     }
-    const expected = registeredOrigin(wc);
-    if (!expected) return false; // leg 1: not a surface this app registered
+    const entry = wc && typeof wc === "object" ? captureSurfaces.get(wc) : undefined;
+    if (!entry) return false; // leg 1: not a surface this app registered
 
     let main;
     try {
@@ -151,7 +160,12 @@ function createCaptureTrust(deps) {
       return false;
     }
     // leg 3: still the document this surface was registered for, port included
-    return actual === expected;
+    if (actual !== entry.origin) return false;
+    // A one-shot surface has now had its capture. The grant is used here, before
+    // display-media.js's OS permission and source checks; harmless, since the crop
+    // page closes on any refused capture and never retries.
+    if (entry.once) captureSurfaces.delete(wc);
+    return true;
   };
 }
 

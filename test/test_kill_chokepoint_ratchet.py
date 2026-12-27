@@ -93,24 +93,26 @@ PID_KILL_PRIMITIVES = frozenset(
 #: a remote machine without ``kiro_crew``, so it cannot import
 #: ``platform_compat_kill``. Its one group signal (``_signal_group``) is counted
 #: here; the group is the session ``run_command`` started itself and owns no
-#: session runtime, the same ground as the PDF extractor's. Raising an entry for
+#: session runtime, the same ground as the PDF extractor's. ``cloud/host_pod_job.py``
+#: is on the same ground: a stdlib-only program that runs on a host an app launched,
+#: never imported by the gateway, whose one group signal (``signal_group``) stops a
+#: detached job, or a command past its timeout, that it started itself in a session of
+#: its own. Raising an entry for
 #: any other site the change itself adds is what the ratchet exists to stop.
 BYPASS_SITES: dict[str, int] = {
     "acp/runtime_process_tree.py": 1,
     "apps/backend_runtime/stale_reap.py": 2,
     "apps/backend_runtime/termination.py": 7,
-    "apps/builtins/auto_improvement/spine/agent_runner.py": 2,
     "builtin_skills/ios-simulator-preview/scripts/sim_mirror.py": 1,
     "builtin_skills/security-conductor/scripts/verify_finding.py": 1,
     "cli_server_stop.py": 1,
+    "cloud/host_pod_job.py": 1,
     "cloud/ssm.py": 1,
-    "computer_use/overlay.py": 2,
     "crew_image/runtime/container/supervisor/__main__.py": 1,
     "crew_image/runtime/container/supervisor/process.py": 1,
     "crew_image/runtime/container_tests/test_supervisor_process.py": 1,
     "cron_script_procs.py": 4,
     "dashboard/file_api/grep.py": 1,
-    "dashboard/port_reclaim.py": 1,
     "frontend.py": 3,
     "instances/ssh_tunnel_manager_child.py": 1,
     "instances/ssh_tunnel_manager_ports.py": 1,

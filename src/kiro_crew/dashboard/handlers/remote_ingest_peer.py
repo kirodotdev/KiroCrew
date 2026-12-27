@@ -31,6 +31,8 @@ class FoldedPeer:
     ids: tuple[str, ...]
     #: Places in the peer's reports the hub could not file, summed.
     skipped: int
+    #: The highest peer deliverable row ``seq`` filed on the current binding.
+    deliverable_seq: int = 0
 
 
 def _read_work_state(board: str) -> dict[str, Any]:
@@ -60,6 +62,7 @@ def read_folded_peer(board: str, item_id: str) -> FoldedPeer:
         return FoldedPeer(None, (), 0)
     ids = raw.get("_peer_ids")
     skipped = raw.get("_peer_skipped")
+    taken = raw.get("_peer_deliverable_seq")
     item = work_ledger.WorkItem.from_dict(
         {key: value for key, value in raw.items() if key != "events" and not key.startswith("_")}
     )
@@ -67,6 +70,7 @@ def read_folded_peer(board: str, item_id: str) -> FoldedPeer:
         item,
         tuple(i for i in ids if isinstance(i, str)) if isinstance(ids, list) else (),
         skipped if isinstance(skipped, int) and not isinstance(skipped, bool) else 0,
+        taken if isinstance(taken, int) and not isinstance(taken, bool) else 0,
     )
 
 

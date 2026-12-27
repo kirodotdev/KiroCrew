@@ -65,7 +65,7 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.mcp")
 
 _mcp_probe_cache: list[dict] = []
 _mcp_probe_ts: float = 0.0
-_MCP_PROBE_CACHE_SECS = 600  # 10 min
+_MCP_PROBE_CACHE_SECS = 10 * 60
 _mcp_probe_in_progress = False
 # Handle on the one probe allowed to be in flight. `_mcp_probe_in_progress` is
 # the flag the request handlers below consult to avoid STACKING a re-probe; this
@@ -269,6 +269,23 @@ def _annotate_quarantine(rows: list[dict[str, Any]], servers: list[McpServerInfo
         if state and state.get("launch") == launches.get(name):
             row["probeFailures"] = state["fails"]
             row["probeFailing"] = state["failing"]
+            # Only a probe round records its verdicts. A chat's sign-in check and an app's
+            # probe answer into the probe cache alone, so that is read first. Its
+            # `needs_auth` or `error` is the latest verdict and needs no time check: each
+            # probe replaces the one before, and `probed_at_wall` is then the last good
+            # tool list's. A `declared` ok is no answer.
+            probed = probe_metadata(name)
+            if probed and probed.identity != launches[name]:
+                probed = None
+            if probed and probed.status in ("needs_auth", "error"):
+                row["answeredSinceFailure"] = probed.status == "needs_auth"
+            else:
+                row["answeredSinceFailure"] = state["answered"] or bool(
+                    probed
+                    and probed.status == "ok"
+                    and probed.probe_mode == "handshake"
+                    and probed.probed_at_wall > state["lastFailedAt"]
+                )
             if state["lastError"]:
                 # The store keeps the probe's text as written; the list's own `error`
                 # goes through `redact` before it leaves, so this copy does too.
@@ -320,11 +337,24 @@ def _record_probe_verdicts(rows: list[dict[str, Any]], servers: list[McpServerIn
 
     *servers* are the probed objects the rows were built from; their launch is
     what lets a changed command leave the quarantine (``mcp_quarantine``).
+
+    A round is recorded once its slowest server is done, so a check outside it can
+    have reached a server after the round's own probe of it failed. Such a cached
+    handshake is newer than the server's ``probed_at`` and marks its failure answered.
     """
     from kiro_crew.mcp_discovery import _probe_identity
 
     launches = {s.name: _probe_identity(s) for s in servers}
-    mcp_quarantine.record_verdicts(_quarantine_verdicts(rows), launches)
+    answered = {
+        s.name
+        for s in servers
+        if (probed := probe_metadata(s.name))
+        and probed.identity == launches[s.name]
+        and probed.status == "ok"
+        and probed.probe_mode == "handshake"
+        and probed.probed_at_wall > s.probed_at
+    }
+    mcp_quarantine.record_verdicts(_quarantine_verdicts(rows), launches, answered)
 
 
 def _kirocrew_mcp_servers() -> dict[str, Any]:
@@ -338,7 +368,9 @@ def _kirocrew_mcp_servers() -> dict[str, Any]:
     return servers if isinstance(servers, dict) else {}
 
 
-def _rows_for_config_key(servers: list[Any], name: str) -> list[Any]:
+def _rows_for_config_key(
+    servers: list[Any], name: str, keys: Mapping[str, Any] | None = None
+) -> list[Any]:
     """The listed row that the config key *name* is shown as, or ``[]``.
 
     The list shows a slash-named key under its alias (``rf-t4/slash`` as
@@ -346,14 +378,16 @@ def _rows_for_config_key(servers: list[Any], name: str) -> list[Any]:
     ``/api/mcp/toggle`` accepts. Only a key some scope file holds counts. The row
     must stand for that key (:func:`_config_key_for`): a row that folds several
     keys and holds none under its own name raises :class:`AmbiguousServerKey`, so
-    the probe never runs an entry other than the one named.
+    the probe never runs an entry other than the one named. Only the keys of *keys*
+    are read; the merged ``mcpServers`` map is read here when it is not given.
 
     Blocking file I/O: the handler calls it through ``asyncio.to_thread``.
     """
     from kiro_crew.mcp_discovery import _load_mcp_json
     from kiro_crew.mcp_utils import mcp_server_alias
 
-    keys = _load_mcp_json()
+    if keys is None:
+        keys = _load_mcp_json()
     if name not in keys:
         return []
     alias = mcp_server_alias(name)
@@ -1260,6 +1294,7 @@ async def api_mcp_quarantine_clear(request: web.Request) -> web.Response:
                 for key in (
                     "probeFailing",
                     "probeFailures",
+                    "answeredSinceFailure",
                     "lastError",
                     "lastErrorHint",
                     "lastFailedAt",
@@ -1491,9 +1526,11 @@ async def _annotate_kas_chat_sign_in(rows: list[dict]) -> None:
     """Stamp ``kasChatSignIn`` on each sign-in row whose sign-in a KAS chat does not use.
 
     Only while ordinary chats run on KAS, and only on a row that asked for OAuth
-    and whose sign-in Crew does not hold. ``"chat"``: a sign-in from the row runs on
-    kiro-cli (:func:`kiro_crew.connections.mint_kas.kas_sign_in_routes`), whose cache
-    no KAS chat reads. ``"again"``: it would run on the KAS engine, but the grant the
+    and whose sign-in Crew does not hold. ``"chat"``: a sign-in from the row is not
+    saved where a KAS chat reads it
+    (:func:`kiro_crew.connections.mint_kas.kas_sign_in_routes`): it runs on kiro-cli,
+    whose cache no KAS chat reads, or on a KAS engine that keeps it in memory.
+    ``"again"``: it would be saved for KAS chats, but the grant the
     row reads as Signed in is one the KAS grant vault does not hold. Every other row
     carries no key, so a row served from a cache never keeps a stale one.
     """

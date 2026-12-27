@@ -36,6 +36,13 @@ verdict or a transient failure calls :func:`release_claim` so the next exchange
 retries, and a message arriving inside that window is intentionally skipped
 rather than double-titling.
 
+A conversation that states no topic stays cheap and stays nameable. An exchange whose
+user text is only small talk (:func:`~kiro_crew.label_guard.is_small_talk`) gets no
+naming turn. After :data:`TITLE_EAGER_TRIES` exchanges without a name the next tries
+come at growing gaps (:func:`_try_is_due`), and they never end. The claim is released
+each time, so a replacement record under the key is named on its own. A transient
+failure is not counted.
+
 A manual rename always wins. Two guards enforce that, because they cover
 different windows: the in-process one (:data:`TITLE_KIND_MANUAL` recorded on the
 claim) catches a rename that lands while the naming turn is streaming, and the
@@ -80,10 +87,11 @@ from kiro_crew.label_guard import (
     TITLE_MAX_WORDS,
     TITLE_WRAP_CHARS,
     ends_like_sentence,
+    is_small_talk,
     is_verdict_reply,
     looks_like_prose,
 )
-from kiro_crew.llm_helpers import _steer_host_deny, background_turn
+from kiro_crew.llm_helpers import BackgroundAdmissionRefused, _steer_host_deny, background_turn
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.platform import redact_log_via_context
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -124,8 +132,22 @@ _TITLE_REPLY_LIMITS = (
     f"and {TITLE_MAX_CHARS} characters, and it is never a sentence."
 )
 
+#: The first this many exchanges without a name (the model answers SKIP or a sentence)
+#: each get a naming turn. After them only the 8th, 16th, 32nd ... does. A conversation
+#: that never states a topic then costs nine turns in 64 exchanges, and one that states
+#: it late is still named. The dashboard's own five (``chat_title._TITLE_MAX_ATTEMPTS``)
+#: work differently: after them the first message becomes the title, and the refresh
+#: turns ask about that title later.
+TITLE_EAGER_TRIES = 5
+
 #: session_key -> claim kind (``None`` for an in-flight automatic claim).
 _titled: "OrderedDict[str, str | None]" = OrderedDict()
+
+#: session_key -> (the pinned record's identity, exchanges without a name so far),
+#: bounded as :data:`_titled` is. In-process only, so a restart counts again. Counted
+#: for the record, not the key: a deleted conversation's thread messaged again is a new
+#: record under the same key, and it starts again at one.
+_unnamed: "OrderedDict[str, tuple[str, int]]" = OrderedDict()
 
 #: One inner lock per event loop, resolved against the running loop on every
 #: acquire (see :func:`get_lock`).
@@ -158,6 +180,35 @@ def release_claim(session_key: str) -> None:
     _titled.pop(session_key, None)
 
 
+def _unnamed_count(session_key: str, identity: str) -> int:
+    """Exchanges the record *identity* names has had under *session_key* without a name.
+
+    *identity* is the pin's (:func:`pin_record`): a count another record under the
+    key left behind is not this one's.
+    """
+    counted_for, count = _unnamed.get(session_key, (identity, 0))
+    return count if counted_for == identity else 0
+
+
+def _note_unnamed(session_key: str, identity: str) -> int:
+    """Count one more exchange without a name and return the count."""
+    count = _unnamed_count(session_key, identity) + 1
+    _unnamed[session_key] = (identity, count)
+    _unnamed.move_to_end(session_key)
+    if len(_unnamed) > TITLE_LRU_MAX:
+        _unnamed.popitem(last=False)
+    return count
+
+
+def _try_is_due(exchange: int) -> bool:
+    """Whether the *exchange*-th exchange without a name gets a naming turn.
+
+    The first :data:`TITLE_EAGER_TRIES` do, and then every power of two. The gap
+    doubles each time, so the turns grow with the logarithm of the conversation.
+    """
+    return exchange <= TITLE_EAGER_TRIES or exchange & (exchange - 1) == 0
+
+
 def try_claim(session_key: str) -> bool:
     """Claim the right to title *session_key*, returning whether we got it.
 
@@ -184,6 +235,7 @@ def reset() -> None:
     """
     global _lock
     _titled.clear()
+    _unnamed.clear()
     _lock = LoopBoundLock()
 
 
@@ -555,10 +607,11 @@ async def maybe_auto_title(
 ) -> str:
     """Generate and apply a title for *session_key*, returning what was applied.
 
-    Returns ``""`` when nothing was applied — a SKIP verdict, a manual title that
-    won, or a failure — and releases the claim in the two cases where a later
-    exchange should retry (SKIP, and any exception). A title that landed keeps
-    the claim, so the conversation is named once.
+    Returns ``""`` when nothing was applied — an exchange that gets no turn (small
+    talk, or one between two tries: :func:`_try_is_due`), a SKIP verdict, a manual
+    title that won, or a failure — and releases the claim in the three cases where a
+    later exchange should retry (no turn, SKIP, and any exception). A title that landed
+    keeps the claim, so the conversation is named once.
 
     The caller MUST already hold the claim (:func:`try_claim`); this function
     does not take it, because the claim has to be made in the same synchronous
@@ -589,8 +642,10 @@ async def maybe_auto_title(
             if state == RECORD_ABSENT:
                 # Nothing to pin, so the next exchange may name it -- which is what
                 # makes refusing here affordable. The claim is process-wide, so
-                # keeping it would silence naming for whatever takes this key next.
+                # keeping it would silence naming for whatever takes this key next;
+                # the count was the gone record's, so it goes too.
                 release_claim(session_key)
+                _unnamed.pop(session_key, None)
             # An UNKNOWN state keeps the claim: releasing on a record that merely
             # could not be read would bill a fresh naming turn on every following
             # exchange for as long as it stays damaged.
@@ -602,6 +657,17 @@ async def maybe_auto_title(
             # away. The claim is kept, as that refusal keeps it.
             logger.debug("auto-title: %s already carries a title", session_key)
             return ""
+        if is_small_talk(user_text):
+            # No topic to name, so no turn. Not counted either: a chat that opens with
+            # greetings still has every try left when it states its topic.
+            release_claim(session_key)
+            return ""
+        if not _try_is_due(_unnamed_count(session_key, identity) + 1):
+            # Counted, so the gap to the next try closes. The claim goes, so the next
+            # exchange, or a replacement record under the key, decides on its own.
+            _note_unnamed(session_key, identity)
+            release_claim(session_key)
+            return ""
 
         prompt = build_title_prompt(
             user_text[:TITLE_INPUT_CHARS],
@@ -611,8 +677,9 @@ async def maybe_auto_title(
         # The lock stays OUTSIDE the session acquire: reversing them would take
         # the shared background session before the title lock and invert the
         # ordering every other caller uses. The prompt is self-contained, so the
-        # turn ends on a fresh conversation: it neither resends the shared
-        # session's earlier turns nor leaves its own for the next caller.
+        # turn asks for a fresh conversation. A backend that swaps conversations in
+        # place gives one; on any other this is a turn of the shared session's
+        # conversation, which can hold earlier one-liners.
         async with get_lock(), contextlib.AsyncExitStack() as stack:
             client = await stack.enter_async_context(
                 background_turn(sessions, task=f"{source}_auto_title", fresh_conversation=True)
@@ -624,8 +691,18 @@ async def maybe_auto_title(
 
         title = clean_title(raw)
         if not title:
-            release_claim(session_key)  # allow retry on the next exchange
+            # A SKIP or a sentence is the model's verdict. Until a name lands, every
+            # list shows the conversation by its first message. An empty reply is no
+            # verdict and is not counted.
+            if raw.strip() and _note_unnamed(session_key, identity) == TITLE_EAGER_TRIES:
+                logger.info(
+                    "auto-title: %s gave no name in %d exchanges; asking less often",
+                    session_key,
+                    TITLE_EAGER_TRIES,
+                )
+            release_claim(session_key)  # the next exchange, or a replacement, may retry
             return ""
+        _unnamed.pop(session_key, None)
 
         if titled_kind(session_key) == TITLE_KIND_MANUAL:
             return ""  # a manual title was set while we were streaming
@@ -701,6 +778,10 @@ async def maybe_auto_title(
         # claim already schedules a retry on the next exchange.
         release_claim(session_key)
         logger.debug("auto-title timed out for %s", session_key)
+        return ""
+    except BackgroundAdmissionRefused as exc:
+        release_claim(session_key)  # the next exchange retries
+        logger.warning("auto-title postponed for %s: %s", session_key, exc)
         return ""
     except Exception as exc:
         release_claim(session_key)  # allow retry on transient failure

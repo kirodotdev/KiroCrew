@@ -464,6 +464,11 @@ _WIN_FILE_WRITE_ATTRIBUTES = 0x00000100
 #: ``FILE_READ_ATTRIBUTES``: enough for ``fstat`` and the final path of a handle.
 _WIN_FILE_READ_ATTRIBUTES = 0x00000080
 _WIN_FILE_SHARE_READ_WRITE = 0x00000001 | 0x00000002
+#: ``FILE_SHARE_DELETE``: while a handle that shares it lives, another open may still
+#: rename or delete the name, and the handle follows the renamed file. A log that is
+#: rotated by rename needs it on every handle a writer keeps, or the rotation fails
+#: while that handle lives.
+_WIN_FILE_SHARE_DELETE = 0x00000004
 #: ``FILE_SHARE_READ`` alone. Omitting ``FILE_SHARE_WRITE`` as well makes Windows
 #: refuse any OTHER process's attempt to open the object for writing while this
 #: descriptor lives, which is the one thing a descriptor cannot do on POSIX: there
@@ -1287,6 +1292,7 @@ def win_open_no_reparse(
     directory: bool,
     links_only: bool = False,
     append: bool = False,
+    share_delete: bool = False,
 ) -> int:  # pragma: no cover
     """Windows: open the object at *path* ITSELF, never through a reparse point.
 
@@ -1294,20 +1300,28 @@ def win_open_no_reparse(
     for listing and must already exist. ``FILE_FLAG_OPEN_REPARSE_POINT`` opens a
     junction or symlink at the name as itself, and the descriptor's own ``fstat``
     then refuses it with ``ELOOP`` -- so nothing is created, read or written
-    through it. The share mode omits ``FILE_SHARE_DELETE``: while the descriptor
-    lives, the object cannot be renamed or deleted. A directory variant refuses a
-    non-directory with ``NotADirectoryError``. ``links_only`` narrows the refusal
-    to a reparse point that stands for another name, as for
-    :func:`open_file_no_reparse`.
+    through it. Unless ``share_delete`` is given, the share mode omits
+    ``FILE_SHARE_DELETE``: while the descriptor lives, the object cannot be renamed
+    or deleted. A directory variant refuses a non-directory with
+    ``NotADirectoryError``. ``links_only`` narrows the refusal to a reparse point
+    that stands for another name, as for :func:`open_file_no_reparse`.
 
     ``append`` opens a file with append-only access so the filesystem places every
     write at end-of-file. It cannot be combined with ``directory``.
+
+    ``share_delete`` adds ``FILE_SHARE_DELETE`` to a file's share mode, so the
+    descriptor pins nothing: another open may rename or delete the file while it
+    lives, and its writes follow the renamed file. A log rotated by rename asks for
+    it on every handle a writer keeps open. It cannot be combined with
+    ``directory``.
 
     The native handle is transferred to a CRT descriptor only on success; release
     it with ``os.close``.
     """
     if append and directory:
         raise ValueError("append cannot be combined with directory")
+    if share_delete and directory:
+        raise ValueError("share_delete cannot be combined with directory")
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
     kernel.CreateFileW.argtypes = [
         wintypes.LPCWSTR,
@@ -1327,10 +1341,16 @@ def win_open_no_reparse(
         desired_access = _WIN_FILE_APPEND_DATA | _WIN_FILE_READ_ATTRIBUTES | _WIN_SYNCHRONIZE
     else:
         desired_access = _WIN_GENERIC_READ | _WIN_GENERIC_WRITE
+    if directory:
+        share_mode = _WIN_FILE_SHARE_READ
+    elif share_delete:
+        share_mode = _WIN_FILE_SHARE_READ_WRITE | _WIN_FILE_SHARE_DELETE
+    else:
+        share_mode = _WIN_FILE_SHARE_READ_WRITE
     handle = kernel.CreateFileW(
         os.fspath(path),
         desired_access,
-        _WIN_FILE_SHARE_READ if directory else _WIN_FILE_SHARE_READ_WRITE,
+        share_mode,
         None,
         _WIN_OPEN_EXISTING if directory else _WIN_OPEN_ALWAYS,
         _WIN_FILE_FLAG_BACKUP_SEMANTICS | _WIN_FILE_FLAG_OPEN_REPARSE_POINT,
@@ -1371,7 +1391,8 @@ def open_create_no_reparse(path: str | os.PathLike, mode: int = 0o600) -> int:
     is race-safe against a sibling creator. Windows:
     :func:`win_open_no_reparse` with ``links_only``, refusing a link or junction
     at the name with ``ELOOP`` the same way while a regular file carrying a
-    cloud-files or dedup tag still opens. Never truncates. What was opened is still the
+    cloud-files or dedup tag still opens, and waiting out a short sharing hold
+    (:func:`platform_lock_compat.open_past_sharing_hold`). Never truncates. What was opened is still the
     caller's to check (``fstat``): a directory, FIFO or socket at the name can
     open or fail with its own errno. Release the descriptor with ``os.close``.
     """
@@ -1379,4 +1400,6 @@ def open_create_no_reparse(path: str | os.PathLike, mode: int = 0o600) -> int:
         return platform_lock_compat.open_create_or_existing(
             path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), mode
         )
-    return win_open_no_reparse(path, directory=False, links_only=True)
+    return platform_lock_compat.open_past_sharing_hold(
+        lambda: win_open_no_reparse(path, directory=False, links_only=True), path
+    )

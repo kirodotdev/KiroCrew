@@ -1,12 +1,11 @@
 /**
  * Settings > Developer > Feature previews: MCP events and the previews that need it.
  *
- * MCP events is a plain switch. A dependent (Slack v2, and Bot messaging once it
- * lands) is disabled while MCP events is off, says so, and links to the MCP events
+ * MCP events is a plain switch. A dependent (Slack v2) is disabled while MCP events is off, says so, and links to the MCP events
  * row; a dependent saved on reads as off without its saved value being touched.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, act, waitFor, cleanup } from '@testing-library/react'
+import { render, screen, act, waitFor, cleanup, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 
@@ -15,9 +14,10 @@ import { FeaturePreviewsSection, resetSlackV2AtLoadForTests } from './FeaturePre
 import { applyLockedControls } from '../../utils/editionLocks'
 import { registerGuideLinkOpener } from '../../guide/guideLinkEvents'
 import { SETTINGS_REGISTRY } from '../../components/commandPalette/settingsRegistry.gen'
-import { PREVIEW_MCP_EVENTS, PREVIEW_REQUIRES, PREVIEW_SLACK_V2, previewMissing } from '../../utils/previewFlags'
+import { PREVIEW_BOT_MESSAGING, PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, previewMissing } from '../../utils/previewFlags'
 
 const SLACK = 'Give each bot its own Slack app and full Slack tools'
+const BOT_MESSAGING = 'Bot messaging'
 const BASE = 'MCP events'
 
 function renderSection() {
@@ -62,7 +62,11 @@ describe('Feature previews: MCP events and its dependents', () => {
     expect(slack).toHaveAttribute('aria-checked', 'false')
     const line = screen.getByTestId('slack-v2-needs-mcp-events')
     expect(line).toHaveTextContent('Needs MCP events. Turn that on first.')
-    expect(screen.getByRole('link', { name: 'Go to MCP events' })).toBeInTheDocument()
+    // Bot messaging needs no other preview: it stays a plain switch.
+    const bm = screen.getByRole('switch', { name: BOT_MESSAGING })
+    expect(bm).not.toHaveAttribute('aria-disabled', 'true')
+    expect(screen.queryByTestId('bot-messaging-needs-mcp-events')).toBeNull()
+    expect(screen.getAllByRole('link', { name: 'Go to MCP events' })).toHaveLength(1)
     // The base is a normal switch: it says nothing about its dependents.
     expect(screen.getByRole('switch', { name: BASE })).not.toHaveAttribute('aria-disabled', 'true')
   })
@@ -92,6 +96,38 @@ describe('Feature previews: MCP events and its dependents', () => {
     expect(screen.queryByTestId('slack-v2-needs-mcp-events')).toBeNull()
   })
 
+  it('turning Bot messaging on shows that it needs a restart', async () => {
+    renderSection()
+    const bm = await screen.findByRole('switch', { name: BOT_MESSAGING })
+    const row = () => bm.closest('[data-setting-row], label, div')?.parentElement ?? document.body
+    expect(within(row()).queryByTestId('restart-required-badge')).toBeNull()
+    await act(async () => { bm.click() })
+    expect(within(row()).getByTestId('restart-required-badge')).toBeInTheDocument()
+  })
+
+  it('a reload after an unapplied Bot messaging flip still asks for a restart', async () => {
+    // Saved on, but the gateway started without it: the badge comes from the
+    // gateway's answer, not from this page's first read.
+    localStorage.setItem(PREVIEW_BOT_MESSAGING, '1')
+    serverPreviews({ bot_messaging: true })
+    vi.spyOn(api, 'status').mockResolvedValue({ slack_v2_configured: true, mcp_events_at_start: false, bot_messaging_at_start: false } as never)
+    renderSection()
+    const bm = await screen.findByRole('switch', { name: BOT_MESSAGING })
+    expect(bm).toHaveAttribute('aria-checked', 'true')
+    const row = () => bm.closest('[data-setting-row], label, div')?.parentElement ?? document.body
+    await waitFor(() => expect(within(row()).getByTestId('restart-required-badge')).toBeInTheDocument())
+  })
+
+  it('Bot messaging saved on reads as on with MCP events off: its one switch is enough', async () => {
+    localStorage.setItem(PREVIEW_BOT_MESSAGING, '1')
+    serverPreviews({ bot_messaging: true })
+    renderSection()
+    const bm = await screen.findByRole('switch', { name: BOT_MESSAGING })
+    expect(bm).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByRole('switch', { name: BASE })).toHaveAttribute('aria-checked', 'false')
+    expect(screen.queryByTestId('bot-messaging-needs-mcp-events')).toBeNull()
+  })
+
   it('a Slack v2 saved on with MCP events off reads as off and keeps its saved value', async () => {
     localStorage.setItem(PREVIEW_SLACK_V2, '1')
     serverPreviews({ slack_v2: true })
@@ -114,7 +150,7 @@ describe('Feature previews: MCP events and its dependents', () => {
     const unregister = registerGuideLinkOpener(href => { opened.push(href) })
     try {
       renderSection()
-      const link = await screen.findByRole('link', { name: 'Go to MCP events' })
+      const [link] = await screen.findAllByRole('link', { name: 'Go to MCP events' })
       expect(link).toHaveAttribute('href', '/go/setting/developer.mcp-events')
       await act(async () => { link.click() })
       // The guide takes the press: its spotlight scrolls, focuses and highlights.
@@ -132,9 +168,6 @@ describe('Feature previews: MCP events and its dependents', () => {
 })
 
 describe('previewMissing: the prerequisite table', () => {
-  // A stand-in for Bot messaging, which needs MCP events as well.
-  const STUB = 'mc-preview-stub-dependent'
-
   it.each([
     [false, false, false],
     [false, true, false],
@@ -142,18 +175,13 @@ describe('previewMissing: the prerequisite table', () => {
     [true, false, true],
     [true, true, true],
     [true, false, false],
-  ])('base %s, slack %s, stub %s', (base, slack, stub) => {
-    const table = PREVIEW_REQUIRES as Record<string, readonly string[]>
-    table[STUB] = [PREVIEW_MCP_EVENTS]
-    try {
-      const saved: Record<string, boolean> = { [PREVIEW_MCP_EVENTS]: base, [PREVIEW_SLACK_V2]: slack, [STUB]: stub }
-      const on = (flag: string) => saved[flag] === true && previewMissing(flag, f => saved[f] === true).length === 0
-      expect(on(PREVIEW_MCP_EVENTS)).toBe(base)
-      expect(on(PREVIEW_SLACK_V2)).toBe(slack && base)
-      expect(on(STUB)).toBe(stub && base)
-      expect(previewMissing(PREVIEW_SLACK_V2, f => saved[f] === true)).toEqual(base ? [] : [PREVIEW_MCP_EVENTS])
-    } finally {
-      delete table[STUB]
-    }
+  ])('base %s, slack %s, bot messaging %s', (base, slack, bm) => {
+    const saved: Record<string, boolean> = { [PREVIEW_MCP_EVENTS]: base, [PREVIEW_SLACK_V2]: slack, [PREVIEW_BOT_MESSAGING]: bm }
+    const on = (flag: string) => saved[flag] === true && previewMissing(flag, f => saved[f] === true).length === 0
+    expect(on(PREVIEW_MCP_EVENTS)).toBe(base)
+    expect(on(PREVIEW_SLACK_V2)).toBe(slack && base)
+    expect(on(PREVIEW_BOT_MESSAGING)).toBe(bm)
+    expect(previewMissing(PREVIEW_BOT_MESSAGING, f => saved[f] === true)).toEqual([])
+    expect(previewMissing(PREVIEW_SLACK_V2, f => saved[f] === true)).toEqual(base ? [] : [PREVIEW_MCP_EVENTS])
   })
 })

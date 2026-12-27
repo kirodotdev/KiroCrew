@@ -643,7 +643,9 @@ class TestOtherEntryPoints:
 
         event = SimpleNamespace(tool_kind="read")
         _install(OWNER_RULE)
-        trust = SimpleNamespace(approval_mode=APPROVAL_TRUST, decider=_decider)
+        trust = SimpleNamespace(
+            approval_mode=APPROVAL_TRUST, decider=_decider, auto_approve_session=None
+        )
         assert await TurnDriver._approve(trust, event) is False
         assert asked == [event], "a denied Trust asks the person instead"
         reads = SimpleNamespace(approval_mode=APPROVAL_TRUST_READS, decider=_decider)

@@ -120,9 +120,12 @@ const SYSTEM_NOTE_TITLE_KEY = {
   chat_stopped_busy: 'components.notifications.systemNote.chat_stopped_title',
   chat_stopped_refused: 'components.notifications.systemNote.chat_stopped_title',
   chat_stopped_stalled: 'components.notifications.systemNote.chat_stopped_title',
+  chat_stopped_time_limit: 'components.notifications.systemNote.chat_stopped_title',
+  chat_stopped_step_limit: 'components.notifications.systemNote.chat_stopped_title',
   folder_agent_label: 'components.notifications.systemNote.folder_agent_label_title',
   folder_agent_key: 'components.notifications.systemNote.folder_agent_key_title',
   repeated_failures: 'components.notifications.systemNote.repeated_failures_title',
+  low_battery: 'components.notifications.systemNote.low_battery_title',
   mcp_share_paused: 'components.notifications.systemNote.mcp_share_paused_title',
   app_permissions_waiting: 'components.notifications.systemNote.app_permissions_waiting_title',
   moved_to_history_startup: 'components.notifications.systemNote.moved_to_history_title',
@@ -143,6 +146,8 @@ const SYSTEM_NOTE_TITLE_KEY = {
   reads_kept_after_restart: 'components.notifications.systemNote.reads_kept_after_restart_title',
   trust_turned_off_by_restart: 'components.notifications.systemNote.trust_turned_off_by_restart_title',
   reads_turned_off_by_restart: 'components.notifications.systemNote.reads_turned_off_by_restart_title',
+  trust_turned_off_in_chats: 'components.notifications.systemNote.trust_turned_off_by_restart_title',
+  reads_turned_off_in_chats: 'components.notifications.systemNote.reads_turned_off_by_restart_title',
   auto_approve_kept_until_stop: 'components.notifications.systemNote.auto_approve_kept_title',
   auto_approve_kept_timed: 'components.notifications.systemNote.auto_approve_kept_title',
   auto_approve_dropped_hours: 'components.notifications.systemNote.auto_approve_dropped_title',
@@ -168,6 +173,10 @@ const SYSTEM_NOTE_TITLE_KEY = {
   slack_undelivered_message_channel: 'components.notifications.systemNote.slack_undelivered_title',
   cron_deny_refused_offer: 'components.notifications.systemNote.cron_deny_refused_title',
   cron_deny_refused: 'components.notifications.systemNote.cron_deny_refused_title',
+  bots_missing: 'components.notifications.systemNote.bots_missing_title',
+  bots_loss_stopped: 'components.notifications.systemNote.bots_loss_stopped_title',
+  stores_loss_stopped: 'components.notifications.systemNote.stores_loss_stopped_title',
+  sandbox_off: 'components.notifications.systemNote.sandbox_off_title',
 } as const
 type SystemNoteId = keyof typeof SYSTEM_NOTE_TITLE_KEY
 /** A heartbeat note's body is the user's task and the agent's result, so only
@@ -185,9 +194,12 @@ const SYSTEM_NOTE_BODY_KEY: Record<Exclude<SystemNoteId, 'heartbeat_result'>, st
   chat_stopped_busy: 'components.notifications.systemNote.chat_stopped_busy_body',
   chat_stopped_refused: 'components.notifications.systemNote.chat_stopped_refused_body',
   chat_stopped_stalled: 'components.notifications.systemNote.chat_stopped_stalled_body',
+  chat_stopped_time_limit: 'components.notifications.systemNote.chat_stopped_time_limit_body',
+  chat_stopped_step_limit: 'components.notifications.systemNote.chat_stopped_step_limit_body',
   folder_agent_label: 'components.notifications.systemNote.folder_agent_label_body',
   folder_agent_key: 'components.notifications.systemNote.folder_agent_key_body',
   repeated_failures: 'components.notifications.systemNote.repeated_failures_body',
+  low_battery: 'components.notifications.systemNote.low_battery_body',
   mcp_share_paused: 'components.notifications.systemNote.mcp_share_paused_body',
   app_permissions_waiting: 'components.notifications.systemNote.app_permissions_waiting_body',
   moved_to_history_startup: 'components.notifications.systemNote.moved_to_history_startup_body',
@@ -207,6 +219,8 @@ const SYSTEM_NOTE_BODY_KEY: Record<Exclude<SystemNoteId, 'heartbeat_result'>, st
   reads_kept_after_restart: 'components.notifications.systemNote.reads_kept_after_restart_body',
   trust_turned_off_by_restart: 'components.notifications.systemNote.trust_turned_off_by_restart_body',
   reads_turned_off_by_restart: 'components.notifications.systemNote.reads_turned_off_by_restart_body',
+  trust_turned_off_in_chats: 'components.notifications.systemNote.trust_turned_off_in_chats_body',
+  reads_turned_off_in_chats: 'components.notifications.systemNote.reads_turned_off_in_chats_body',
   auto_approve_kept_until_stop: 'components.notifications.systemNote.auto_approve_kept_until_stop_body',
   auto_approve_kept_timed: 'components.notifications.systemNote.auto_approve_kept_timed_body',
   auto_approve_dropped_hours: 'components.notifications.systemNote.auto_approve_dropped_hours_body',
@@ -232,6 +246,10 @@ const SYSTEM_NOTE_BODY_KEY: Record<Exclude<SystemNoteId, 'heartbeat_result'>, st
   slack_undelivered_message_channel: 'components.notifications.systemNote.slack_undelivered_message_channel_body',
   cron_deny_refused_offer: 'components.notifications.systemNote.cron_deny_refused_offer_body',
   cron_deny_refused: 'components.notifications.systemNote.cron_deny_refused_body',
+  bots_missing: 'components.notifications.systemNote.bots_missing_body',
+  bots_loss_stopped: 'components.notifications.systemNote.loss_stopped_body',
+  stores_loss_stopped: 'components.notifications.systemNote.stores_loss_stopped_body',
+  sandbox_off: 'components.notifications.systemNote.sandbox_off_body',
 }
 
 /** The note's title and body, in the dashboard's language when the gateway
@@ -264,6 +282,8 @@ export function noteText(n: Notification): { title: string; body: string } {
 const SYSTEM_NOTE_LINK_KEY: Partial<Record<SystemNoteId, string>> = {
   mcp_share_paused: 'components.notifications.systemNote.mcp_share_paused_link',
   app_permissions_waiting: 'components.notifications.systemNote.app_permissions_waiting_link',
+  bots_missing: 'components.notifications.systemNote.bots_missing_link',
+  sandbox_off: 'components.notifications.systemNote.sandbox_off_link',
 }
 
 export function noteLinkLabel(n: Notification): string {

@@ -755,3 +755,15 @@ class TestAReadBackFailureRefusesTheSession:
             rig.run()
         assert "the remedy" in str(excinfo.value)
         assert rig.plan is None
+
+
+def test_a_moved_pi_install_starts_from_its_new_paths(monkeypatch, tmp_path):
+    """Both cached halves name files that are gone, so the launch resolves both again."""
+    rig = _PiLaunchRig(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        pi_mod, "_pi_acp_argv_cache", ([str(tmp_path / "gone" / "index.js")], "/old")
+    )
+    monkeypatch.setattr(pi_mod, "_pi_bin_cache", (str(tmp_path / "gone" / "pi"), "/old"))
+    plan = rig.run()
+    assert plan.argv == rig.PI_ACP_ARGV
+    assert [args for name, _thread, args in rig.events if name == "version"] == [(rig.PI_BIN,)]

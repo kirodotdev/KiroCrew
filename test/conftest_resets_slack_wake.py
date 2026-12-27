@@ -20,5 +20,5 @@ def _no_slack_wake_state_carried(_floor_monkeypatch):
         _floor_monkeypatch.setattr(background_tasks, "_SLACK_BINDINGS", {})
     wake_turns = sys.modules.get("kiro_crew.slack.wake_turns")
     if wake_turns is not None:
-        for name in ("_RUNNERS", "_WAKES", "_PAUSED", "_HANDOFF", "_WATCHED", "_CAP_NOTICE_OWED"):
+        for name in ("_RUNNERS", "_PAUSED", "_HANDOFF", "_WATCHED", "_CAP_NOTICE_OWED"):
             _floor_monkeypatch.setattr(wake_turns, name, type(getattr(wake_turns, name))())

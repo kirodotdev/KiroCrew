@@ -623,8 +623,8 @@ def submit(turn: ResultTurn, arguments: Any) -> str | None:
     as reply text is, and checked against the schema after that, so the answer
     always matches the schema. Blocking: a schema ``pattern`` is matched in a child
     process."""
-    # A ``true`` subschema stops the check below from walking what is under it, so the
-    # depth is bounded here first, without recursion.
+    # The copy and the check below both recurse, so the depth is bounded here first,
+    # without recursion.
     if _nests_deeper_than(arguments, _MAX_JSON_DEPTH):
         return f"arguments: nests deeper than {_MAX_JSON_DEPTH} levels"
     if turn.format.patterned and _more_strings_than(arguments, MAX_PATTERNED_STRINGS):

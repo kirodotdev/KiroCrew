@@ -482,10 +482,14 @@ class TestPreviewPredecessor:
         Silently stopping the walk leaves the deeper leaves unscreened while the
         value is reported clean, so a credential nested past the bound reaches the
         always-injected lesson tier — the bound becomes the bypass.
+
+        The key is written as ``\\uXXXX`` text in the leaf (each backslash escaped in
+        ``value_json``), so the screen of ``value_json`` as stored does not read it
+        and only the depth bound stands between it and the lesson tier.
         """
         api = _api()
         secret = _KEY
-        escaped = "".join("\\u%04x" % ord(char) for char in secret)
+        escaped = "".join("\\\\u%04x" % ord(char) for char in secret)
         raw = '"Use key %s now"' % escaped
         for _ in range(onboarding_scan._MAX_DECODED_VALUE_DEPTH + 4):
             raw = '{"n": %s}' % raw

@@ -1,9 +1,11 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Wrench, Shield, Save, Check, X as XIcon } from 'lucide-react';
 import { SendBtn, Badge } from '../../components/ui';
 import DetailPanel from '../../components/DetailPanel';
 import ErrorNotice from '../../components/ErrorNotice';
+import StatusNotice from '../../components/StatusNotice';
 import type { TaskDetail } from '../../types';
+import { smartNotificationOn } from '../../utils/smartNotification';
 import { taskStatusText } from './DagView';
 
 import { i18nT } from '../../i18n/t'
@@ -19,6 +21,9 @@ interface Props {
   onSave?: (index: number, updates: { title: string; description: string; depends_on: number[] }) => Promise<{ title: string; description: string; depends_on: number[] } | void>;
   pendingEdits?: Record<number, { title: string; description: string; depends_on: number[] }>;
   onEdit?: (index: number, updates?: { title: string; description: string; depends_on: number[] }) => void;
+  /** Set when a link opened this step to be answered, one object per link: the caret
+   *  goes to the end of the description, and what the step asked is read above it. */
+  answer?: object | null;
 }
 
 function fmtTime(ts?: number) {
@@ -40,7 +45,7 @@ function fmtDuration(start?: number, end?: number): string {
     : fmtDurationParts([[Math.floor(m / 60), 'hour'], [m % 60, 'minute']]);
 }
 
-export default function TaskDetailPanel({ task, allTasks = [], onClose, onRetry, onApprove, onToggleApproval, editable, onSave, pendingEdits = {}, onEdit }: Props) {
+export default function TaskDetailPanel({ task, allTasks = [], onClose, onRetry, onApprove, onToggleApproval, editable, onSave, pendingEdits = {}, onEdit, answer }: Props) {
   const typeIcon = task.task_type === 'fix' ? <Wrench className="lucide-inline" /> : task.task_type === 'checkpoint' ? <Shield className="lucide-inline" /> : null;
   const pending = pendingEdits[task.index];
 
@@ -49,7 +54,10 @@ export default function TaskDetailPanel({ task, allTasks = [], onClose, onRetry,
   const [editDeps, setEditDeps] = useState<number[]>(pending?.depends_on ?? task.depends_on ?? []);
   const [dirty, setDirty] = useState(!!pending);
   const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
+  // The step whose save failed: the panel stays mounted while another one is opened.
+  const [saveFailed, setSaveFailed] = useState<number | null>(null);
+  const saveError = saveFailed !== null && (saveFailed === task.index || !smartNotificationOn())
+    ? i18nT('pages.aidlc.taskDetailPanel.save_failed_try_again') : '';
 
   useEffect(() => {
     const p = pendingEdits[task.index];
@@ -60,6 +68,19 @@ export default function TaskDetailPanel({ task, allTasks = [], onClose, onRetry,
     // Only reset form state on task switch; closure captures latest values.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [task.index]);
+
+  const descriptionRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const field = answer ? descriptionRef.current : null;
+    if (!field) return;
+    // The panel is still sliding in: a scroll into view would shift it sideways.
+    field.focus({ preventScroll: true });
+    field.setSelectionRange(field.value.length, field.value.length);
+    field.scrollTop = field.scrollHeight;
+  }, [answer]);
+  // A step that asked goes back to pending with the question as its error; an error it
+  // carries in any other state is a failure and keeps its own notice below.
+  const answering = !!answer && !!editable && task.status === 'pending';
 
   const reportEdit = (title: string, desc: string, deps: number[]) => {
     const origDeps = task.depends_on ?? [];
@@ -74,15 +95,20 @@ export default function TaskDetailPanel({ task, allTasks = [], onClose, onRetry,
     }
   };
 
+  const openIndex = useRef(task.index);
+  openIndex.current = task.index;
   const handleSave = async () => {
     if (saving || !onSave) return;
+    const index = task.index;
     setSaving(true);
-    setSaveError(null);
+    setSaveFailed(null);
     try {
-      const result = await onSave(task.index, { title: editTitle, description: editDesc, depends_on: editDeps });
+      const result = await onSave(index, { title: editTitle, description: editDesc, depends_on: editDeps });
+      // Another step was opened meanwhile, as a note's link does: the fields are its own.
+      if (smartNotificationOn() && openIndex.current !== index) return;
       if (result) { setEditTitle(result.title); setEditDesc(result.description); setEditDeps(result.depends_on); }
       setDirty(false);
-    } catch { setSaveError(i18nT('pages.aidlc.taskDetailPanel.save_failed_try_again')); } finally { setSaving(false); }
+    } catch { setSaveFailed(index); } finally { setSaving(false); }
   };
 
   const toggleDep = (idx: number) => {
@@ -141,15 +167,19 @@ export default function TaskDetailPanel({ task, allTasks = [], onClose, onRetry,
         </div>
 
         {/* Description */}
+        {answering && <>
+          <StatusNotice message={task.error} testId="task-question" />
+          <div className="text-[12px] font-semibold text-muted -mb-2" aria-hidden="true">{i18nT('pages.aidlc.taskDetailPanel.task_description')}</div>
+        </>}
         {editable ? (
-          <textarea aria-label={i18nT('pages.aidlc.taskDetailPanel.task_description')} value={editDesc} disabled={saving} onChange={e => { setEditDesc(e.target.value); reportEdit(editTitle, e.target.value, editDeps) }}
-            className="w-full text-[13px] leading-relaxed bg-bg-elevated border border-border rounded-md p-2 text-text outline-hidden resize-y min-h-[80px] focus-ring" />
+          <textarea ref={descriptionRef} aria-label={i18nT('pages.aidlc.taskDetailPanel.task_description')} value={editDesc} disabled={saving} onChange={e => { setEditDesc(e.target.value); reportEdit(editTitle, e.target.value, editDeps) }}
+            className={`w-full text-[13px] leading-relaxed bg-bg-elevated border border-border rounded-md p-2 text-text outline-hidden resize-y focus-ring ${answering ? 'min-h-[160px]' : 'min-h-[80px]'}`} />
         ) : (
           <div className="text-[13px] leading-relaxed whitespace-pre-wrap">{task.description}</div>
         )}
 
         {/* No hand-off: this panel's title, description and dependency edits, and the page's pendingEdits for other tasks, are local until Save. */}
-        <ErrorNotice message={task.error} />
+        <ErrorNotice message={answering ? '' : task.error} />
         {task.result && (
           <div className="p-2.5 bg-bg-elevated border rounded-md text-[12px] text-text whitespace-pre-wrap max-h-[300px] overflow-auto" style={{ borderColor: 'color-mix(in srgb, var(--ok) 45%, transparent)' }}>{task.result}</div>
         )}

@@ -1,20 +1,21 @@
 """Which installed apps keep their own chats out of the session lists.
 
-A slot's ``mode`` is fixed when it is created, and the chat sidebar, the Sessions
+A slot's ``mode`` is set when it is created, and the chat sidebar, the Sessions
 page and the recently-closed list show only plain (``""``) slots. An installed app
 that declares ``permissions.hiddenSessions: true`` may create a chat whose mode is
 its own app id: from its backend (an app-token request, or
 ``ctx.chat_slots.open(..., hidden=True)``) or from its page (the owner's request
-naming the app as ``embed_app``). The Older-sessions list
+naming the app as ``embed_app``). Its backend may also switch an idle chat it owns
+from plain to its own id and back (``PATCH /api/chat/slots/{slot}/mode`` with its
+app token, or ``ctx.chat_slots.set_hidden``). The Older-sessions list
 (``GET /api/sessions?user_only=1``) leaves those chats out too while the app may
 hide them.
 
-The mode must equal the creating app's own id, so an app can hide only the chats it
-creates, never another app's or the person's. An existing chat keeps its mode. The
-chat is otherwise an ordinary chat: its approvals and questions reach the owner
-through the same notices as every other chat, nothing is deleted, and a closed chat
-whose app may not hide it right now (disabled, uninstalled, untrusted or not
-declaring) is listed in Older sessions.
+The mode must equal the app's own id, so an app can hide only the chats it owns,
+never another app's or the person's. The chat is otherwise an ordinary chat: its
+approvals and questions reach the owner through the same notices as every other
+chat, nothing is deleted, and a closed chat whose app may not hide it right now
+(disabled, uninstalled, untrusted or not declaring) is listed in Older sessions.
 """
 
 from __future__ import annotations

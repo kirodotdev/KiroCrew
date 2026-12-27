@@ -17,8 +17,8 @@ The fix keeps every writer working and changes what a fire trusts:
 
 * Every write made OUTSIDE a sandbox (the gateway, the owner's ``kirocrew cron``
   CLI, the start-time store migrations) goes through :func:`publish_store`. It
-  records a MAC of each job record that carries a grant (``auto``, or a Bot owner
-  grant) in ``cron-history/auto-approval/`` (:data:`VOUCH_PARTS`). ``cron-history``
+  records a MAC of each job record that carries a grant (``auto``, ``trust_reads``,
+  or a Bot owner grant) in ``cron-history/auto-approval/`` (:data:`VOUCH_PARTS`). ``cron-history``
   is a HIDDEN leaf of every sandbox, made when the cron service starts, so no
   sandboxed process can read or write the record, whichever build started it.
 * Every load outside a sandbox runs :func:`strip_unvouched_jobs` (or
@@ -55,12 +55,15 @@ import hashlib
 import hmac
 import json
 import logging
+import threading
 import time
+import weakref
 from collections.abc import Iterable, Iterator
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 
+from kiro_crew.cron_service.approval_modes import READS, is_grant
 from kiro_crew.cron_service.store import CronStoreBusy
 
 logger = logging.getLogger("kiro_crew.cron")
@@ -84,21 +87,49 @@ _LOCK_POLL_SECS = 0.01
 #: its store write and its prune, so a mark that outlasts this is a stopped save.
 _PENDING_WAIT_SECS = 2.0
 
-#: Set by a host load that could not read the vouch file. While set, no job fires
-#: with auto approval or a Bot owner grant; the stored fields are left as they are,
-#: so a save never turns the owner's auto off. Stays set until the process restarts:
-#: another service in this process may still hold jobs loaded unchecked, and a later
-#: readable load by a different service cannot check those.
+#: Set by a save that wrote the store but could not record its grants (the record's
+#: lock could not be opened) or could not drop the records it replaced. While set
+#: (and while :data:`_unchecked_jobs` or :data:`_unchecked` holds anything), no job
+#: fires with auto approval or a Bot owner grant; the stored fields are left as they
+#: are, so a save never turns the owner's auto off. Stays set until the process restarts.
 _auto_withheld = False
 
-#: Per store directory, the ids of granted jobs loaded while the record could not be
-#: checked. A later save does not sign them unless their record was already vouched,
-#: so a grant never checked is never signed. Only a process restart empties it.
+#: Per store directory, the ids of granted records a raw-record writer read while the
+#: record could not be checked, and while :data:`_auto_withheld` is set those of every granted
+#: job a load that could check the record loaded. No save signs them unless their record was
+#: already vouched, so a grant never checked is never signed. A raw-record writer keeps no job
+#: list, so a later load of the store that can check the record empties the set, unless
+#: :data:`_auto_withheld` is set. The writer's own save also gets its ids passed in
+#: (:func:`strip_unvouched_records`), so such a load in the middle of it changes nothing.
 _unchecked: dict[str, set[str]] = {}
+
+#: Per store directory, by ``id()``, the granted jobs a cron service loaded while the
+#: record could not be checked, held weakly: an entry goes when its job object does.
+#: While one is alive (in that service's job list, or in a run that started with it),
+#: auto is withheld, and a save by that service does not sign its grant unless already
+#: vouched (:func:`unchecked_job_ids`). A later load that can check the record replaces
+#: the service's whole list, judging every record again as a restart does, so the old
+#: jobs go with it. A copy holds the grant too, so the one copy a save writes in a job's
+#: place (the held-run-record save) is held as well (:func:`carry_unchecked`), and so
+#: are the jobs of a save that could not check the record (:func:`hold_unchecked`). Written on
+#: worker threads and read on the event loop: every access holds :data:`_unchecked_guard`.
+_unchecked_jobs: dict[str, weakref.WeakValueDictionary[int, Any]] = {}
+_unchecked_guard = threading.Lock()
 _MAC_LABEL = b"kirocrew-cron-auto-vouch-v1"
 
 #: The note a stripped job carries on the Schedule page until its next run.
 STRIPPED_NOTE = (
+    "Auto approval was turned off: this job was changed outside Kiro Crew (a hand "
+    "edit, a restore from backup, or an older version). If that was you, turn it "
+    "back on: on the Schedule page, open the job, set its Approval field to "
+    "Trust or Reads and save; or run `kirocrew cron update <id> --approval-mode trust` "
+    "(Trust: every call runs) or `--approval-mode trust_reads` (Reads)."
+)
+
+
+#: The same note as an earlier build saved it on a job, which names the old field
+#: label. A job may still carry it, so turning a grant back on clears it too.
+LEGACY_STRIPPED_NOTE = (
     "Auto approval was turned off: this job was changed outside Kiro Crew (a hand "
     "edit, a restore from backup, or an older version). If that was you, turn it "
     "back on: on the Schedule page, open the job, set its Approval field to "
@@ -110,8 +141,9 @@ STRIPPED_NOTE = (
 WITHHELD_NOTE = (
     "Auto approval is paused: Kiro Crew cannot read or update its approval record "
     "(cron-history/auto-approval/auto.json in the data home). Make that file readable by the user "
-    "Kiro Crew runs as, then restart. A job that runs or is changed while it is "
-    "paused needs auto approval turned on again afterwards."
+    "Kiro Crew runs as. Auto approval comes back by itself once Kiro Crew can check the file "
+    "again; if it does not, restart. A job that runs or is changed while it is paused needs "
+    "auto approval turned on again afterwards."
 )
 
 
@@ -120,9 +152,9 @@ def withheld_note(job: Any) -> str | None:
 
     Added where jobs are shown, never saved: the record stays as it was.
     """
-    if not _auto_withheld:
+    if not auto_withheld():
         return None
-    return WITHHELD_NOTE if job.approval_mode == "auto" or job.owner_member_id else None
+    return WITHHELD_NOTE if is_grant(job.approval_mode) or job.owner_member_id else None
 
 
 def vouch_dir(store_dir: Path) -> Path:
@@ -167,7 +199,7 @@ def _granted(record: Any) -> bool:
     if not isinstance(record, dict):
         return False
     return bool(
-        record.get("approval_mode") == "auto"
+        is_grant(record.get("approval_mode"))
         or record.get("owner_member_id")
         or record.get("owner_approval_mode")
     )
@@ -209,15 +241,50 @@ def _vouch_path(store_dir: Path) -> Path:
 
 
 def auto_withheld() -> bool:
-    """Whether a host load could not read the vouch since start, so auto must not fire."""
-    return _auto_withheld
+    """Whether auto must not fire: this process holds a grant it could not check, or a
+    save since start could not record its grants (:data:`_auto_withheld`)."""
+    if _auto_withheld or any(_unchecked.values()):
+        return True
+    with _unchecked_guard:
+        return any(len(held) for held in _unchecked_jobs.values())
+
+
+def _warn_withheld() -> None:
+    if not auto_withheld():
+        logger.warning("cron auto vouch: unreadable; jobs fire without auto approval")
 
 
 def _withhold() -> None:
     global _auto_withheld
-    if not _auto_withheld:
-        logger.warning("cron auto vouch: unreadable; jobs fire without auto approval")
+    _warn_withheld()
     _auto_withheld = True
+
+
+def unchecked_job_ids(store_dir: Path, jobs: Iterable[Any]) -> set[str]:
+    """Ids of the job objects in *jobs* (by identity) that a load of *store_dir* could not
+    check: what a save of *jobs* passes to :func:`publish_store` as ``unchecked``."""
+    with _unchecked_guard:
+        held = _unchecked_jobs.get(str(store_dir))
+        if held is None:
+            return set()
+        return {str(job.id) for job in jobs if held.get(id(job)) is job}
+
+
+def hold_unchecked(store_dir: Path, jobs: Iterable[Any]) -> None:
+    """Hold each granted job object in *jobs* as unchecked (:data:`_unchecked_jobs`)."""
+    granted = [j for j in jobs if is_grant(j.approval_mode) or j.owner_member_id]
+    with _unchecked_guard:
+        held = _unchecked_jobs.setdefault(str(store_dir), weakref.WeakValueDictionary())
+        held.update((id(j), j) for j in granted)
+
+
+def carry_unchecked(store_dir: Path, job: Any, copied: Any) -> None:
+    """Hold *copied* as unchecked too when *job* is: a save that writes the copy in the
+    job's place then signs it no more than it would the job."""
+    with _unchecked_guard:
+        held = _unchecked_jobs.get(str(store_dir))
+        if held is not None and held.get(id(job)) is job:
+            held[id(copied)] = copied
 
 
 @contextmanager
@@ -378,9 +445,9 @@ def _await_pending(
     so a pending hit is first taken as that save in flight. Once it is pruned, a
     record the save replaced reads as unvouched and is dropped in memory only: the
     store and the record both changed, so the next sync reloads before any save.
-    Waits at most once per process: after a withhold it answers at once.
+    While auto is withheld it answers at once.
     """
-    deadline = time.monotonic() + (0.0 if _auto_withheld else _PENDING_WAIT_SECS)
+    deadline = time.monotonic() + (0.0 if auto_withheld() else _PENDING_WAIT_SECS)
     while True:
         record = _read_record(store_dir)
         if record is None or not _pending_hit(key, records, context, record):
@@ -390,14 +457,16 @@ def _await_pending(
         time.sleep(_LOCK_POLL_SECS)
 
 
-def unvouched_ids(store_dir: Path, records: list[Any], document: Any) -> set[str]:
+def unvouched_ids(store_dir: Path, records: list[Any], document: Any) -> set[str] | None:
     """Ids of granted *records* no trusted writer vouched for. Never raises.
 
     With no vouch file and no baseline (the one-time upgrade of a store that existed
     before this build), vouches *records* as they are and answers none. A missing
     vouch file beside a baseline answers every granted record. Empty inside a
-    sandbox. On the host, an unreadable vouch answers none but sets
-    :func:`auto_withheld`, so nothing fires with auto while nothing is lost.
+    sandbox. On the host, None when the record cannot be checked (unreadable, no
+    signing key, a pending mark that outlasts its wait): the caller strips nothing
+    and withholds auto for what it loaded, so nothing fires with auto while nothing
+    is lost.
     """
     if _inside_sandbox():
         return set()
@@ -416,16 +485,27 @@ def unvouched_ids(store_dir: Path, records: list[Any], document: Any) -> set[str
                 if vouched is None:
                     if (vouch_dir(store_dir) / _BASELINE_FILE).exists():
                         return granted
-                    _write_vouched(store_dir, _granted_macs(key, records, context))
-                    return set()
+                    # No build before this record could store Reads, so the one-time
+                    # upgrade never vouches it: the owner turns it on again.
+                    unearned = {
+                        str(r.get("id"))
+                        for r in records
+                        if isinstance(r, dict) and r.get("approval_mode") == READS
+                    }
+                    kept = [
+                        r
+                        for r in records
+                        if not isinstance(r, dict) or str(r.get("id")) not in unearned
+                    ]
+                    _write_vouched(store_dir, _granted_macs(key, kept, context))
+                    return unearned
         return {
             str(r.get("id"))
             for r in records
             if _granted(r) and _mac(key, r, context) not in vouched
         }
     except (_CannotJudge, OSError):
-        _withhold()
-        return set()
+        return None
     except Exception:  # noqa: BLE001 - fail closed: every grant is unvouched
         logger.warning("cron auto vouch: check failed; grants are not honoured", exc_info=True)
         return {str(r.get("id")) for r in records if _granted(r)}
@@ -455,16 +535,27 @@ def _log_stripped(ids: Iterable[str]) -> None:
         logger.debug("cron auto vouch: audit failed", exc_info=True)
 
 
+def _settle_unchecked(store_dir: Path, granted: Iterable[str]) -> None:
+    """After a load that could check the record: drop what raw-record writers could not
+    check, as a restart does. While :data:`_auto_withheld` is set, add *granted* instead,
+    never narrowing: another cached copy may hold a grant this load does not see."""
+    if _auto_withheld:
+        _unchecked.setdefault(str(store_dir), set()).update(granted)
+    else:
+        _unchecked.pop(str(store_dir), None)
+
+
 def strip_unvouched_jobs(store_dir: Path, raw: bytes, jobs: list[Any]) -> list[str]:
     """Drop the grant of each loaded job whose record in *raw* is unvouched."""
     data = _document_of(raw)
     ids = unvouched_ids(store_dir, _jobs_of(data), data)
-    if _auto_withheld:
-        # Add, never replace or narrow: another service's cached snapshot may hold a
-        # grant this load does not see. The set empties only when the process restarts.
-        _unchecked.setdefault(str(store_dir), set()).update(
-            j.id for j in jobs if j.approval_mode == "auto" or j.owner_member_id
-        )
+    granted = [j for j in jobs if is_grant(j.approval_mode) or j.owner_member_id]
+    if ids is None:
+        # Kept as loaded and withheld while these job objects live (_unchecked_jobs).
+        _warn_withheld()
+        hold_unchecked(store_dir, granted)
+        return []
+    _settle_unchecked(store_dir, (j.id for j in granted))
     stripped = []
     for job in jobs:
         if job.id in ids:
@@ -544,16 +635,27 @@ def vouch_loaded_jobs(
         logger.warning("cron auto vouch: could not record the loaded form", exc_info=True)
 
 
-def strip_unvouched_records(store_dir: Path, document: Any) -> list[str]:
-    """:func:`strip_unvouched_jobs` for a writer that edits the raw *document*."""
+def strip_unvouched_records(
+    store_dir: Path, document: Any, unchecked: set[str] | None = None
+) -> list[str]:
+    """:func:`strip_unvouched_jobs` for a writer that edits the raw *document*.
+
+    Where the record cannot be checked, strips nothing and adds the granted ids to
+    *unchecked*, for the writer to pass to its :func:`publish_store` in the same
+    transaction, so that save signs none of them.
+    """
     records = _jobs_of(document)
     ids = unvouched_ids(store_dir, records, document)
-    if _auto_withheld:
-        # As in strip_unvouched_jobs: a grant this load could not check is never
-        # signed by the save that follows (a start-time migration's publish_store).
-        _unchecked.setdefault(str(store_dir), set()).update(
-            str(r.get("id")) for r in records if _granted(r)
-        )
+    granted = [str(r.get("id")) for r in records if _granted(r)]
+    if ids is None:
+        # A grant this load could not check is never signed by the save that follows
+        # (a start-time migration's publish_store), until a load can check the record.
+        _warn_withheld()
+        _unchecked.setdefault(str(store_dir), set()).update(granted)
+        if unchecked is not None:
+            unchecked.update(granted)
+        return []
+    _settle_unchecked(store_dir, granted)
     stripped = []
     for record in records:
         if isinstance(record, dict) and str(record.get("id")) in ids:
@@ -565,7 +667,9 @@ def strip_unvouched_records(store_dir: Path, document: Any) -> list[str]:
     return stripped
 
 
-def publish_store(store_dir: Path, path: Path, document: str) -> None:
+def publish_store(
+    store_dir: Path, path: Path, document: str, *, unchecked: Iterable[str] = ()
+) -> bool:
     """Write *document* to the store at *path*, vouching its granted records.
 
     Caller holds the store lock. A save that only revokes writes the smaller record
@@ -578,16 +682,18 @@ def publish_store(store_dir: Path, path: Path, document: str) -> None:
     turn on a grant the store does not hold, or turn off one that it does. A
     failed record write before the store raises :class:`VouchWriteFailed` (a
     retryable ``CronStoreBusy``) and nothing changed. Inside a sandbox, or where the
-    vouch cannot be read, only the store is written. A grant loaded while the record
-    could not be checked is signed only when its record was already vouched and not
-    pending, until the process restarts.
+    vouch cannot be read, only the store is written. A grant in *unchecked* (what the
+    caller loaded while the record could not be checked) or in :data:`_unchecked` is
+    signed only when its record was already vouched and not pending. Returns False when
+    it could not check the record (unreadable, a lock it cannot open, or no persisted
+    signing key), so this save signed nothing it wrote.
     """
     from kiro_crew.atomic_write import atomic_write
 
     if _inside_sandbox():
         atomic_write(path, document, fsync=True)
-        return
-    unchecked = _unchecked.get(str(store_dir), set())
+        return True
+    unchecked = set(unchecked) | _unchecked.get(str(store_dir), set())
     data = _document_of(document)
     records = _jobs_of(data)
     context = _context_of(data)
@@ -615,7 +721,7 @@ def publish_store(store_dir: Path, path: Path, document: str) -> None:
             # restart with a usable lock, where an unvouched grant is turned off.
             _withhold()
         atomic_write(path, document, fsync=True)
-        return
+        return False
     except Exception as exc:  # noqa: BLE001 - nothing was written yet
         raise VouchWriteFailed() from exc
     try:
@@ -645,6 +751,7 @@ def publish_store(store_dir: Path, path: Path, document: str) -> None:
             # finds one withholds auto, here and after a restart, until a save prunes.
             logger.warning("cron auto vouch: could not drop replaced records", exc_info=True)
             _withhold()
+    return True
 
 
 class VouchWriteFailed(CronStoreBusy):

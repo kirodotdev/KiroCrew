@@ -36,6 +36,7 @@ from kiro_crew.mcp_discovery_server_info import (
     _mcp_json_paths,
     _mcp_sources,
     _scope_priority,
+    crew_grant_refused,
 )
 from kiro_crew.mcp_oauth_projection import (
     names_client_secret,
@@ -43,9 +44,9 @@ from kiro_crew.mcp_oauth_projection import (
     oauth_withheld,
     uses_client_credentials,
 )
-from kiro_crew.mcp_provenance import WITHHELD_KEY, is_withheld_mute
+from kiro_crew.mcp_provenance import MISSING_KEY, WITHHELD_KEY, is_missing_mute, is_withheld_mute
 from kiro_crew.mcp_utils import kiro_entry_client_id, kiro_entry_scopes, mcp_server_alias
-from kiro_crew.user_json import loads_user_jsonc, wide_bom_reason
+from kiro_crew.user_json import NOT_UTF8_REASON, loads_user_jsonc, wide_bom_reason
 
 logger = logging.getLogger("kiro_crew.mcp_discovery")
 
@@ -189,8 +190,9 @@ def _load_mcp_json_by_source(
     unknown path falls back to :data:`SCOPE_KIROCREW`.
 
     *skipped* gets ``(path, reason)`` for each file skipped because it is saved
-    as UTF-16 or UTF-32 (:func:`~kiro_crew.user_json.wide_bom_reason`), so the
-    dashboard can name it.
+    as UTF-16 or UTF-32 (:func:`~kiro_crew.user_json.wide_bom_reason`) or is
+    otherwise not UTF-8 text (:data:`~kiro_crew.user_json.NOT_UTF8_REASON`), so
+    the dashboard can name it.
     """
     result: dict[str, dict[str, Any]] = {
         SCOPE_KIROCREW: {},
@@ -222,6 +224,10 @@ def _load_mcp_json_by_source(
             logger.warning(
                 "Failed to load MCP config from %s: %s", p, reason if reason is not None else exc
             )
+            if reason is None and isinstance(exc, UnicodeDecodeError):
+                # Not UTF-8 and not UTF-16/UTF-32 either (Latin-1, say). The log
+                # above keeps the codec's byte position; the dashboard gets the repair.
+                reason = NOT_UTF8_REASON
             if reason is not None and skipped is not None:
                 skipped.append((p, reason))
             continue
@@ -352,20 +358,9 @@ def _server_from_spec(name: str, spec: dict, source: str) -> McpServerInfo:
     )
 
 
-def _alias_renders_raw(
-    alias: str, raw: str, by_source: dict[str, dict[str, Any]], agent_cfg: dict
-) -> bool:
-    """Whether the rebuild mounts the *raw* key's ``disabledTools`` on *alias*.
-
-    Applies the rebuild's own predicate, ``rendered_alias_projects_raw_tools``, to
-    the spec the rebuild merges for *raw* and the alias entry it rendered into
-    the agent config. The merge mirrors the rebuild: the highest-priority global
-    holding *raw*, then the Kiro Crew store's fields on top. The predicate lives
-    with the rebuild because the rendered entry carries the command the rebuild
-    resolved, and the source's command is resolved the way the rebuild emits it
-    before the two are compared.
-    """
-    from kiro_crew.agent import mcp_aliases
+def _rebuild_merged_spec(raw: str, by_source: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """The spec the rebuild merges for the key *raw*: the highest-priority global
+    holding it, then the Kiro Crew store's fields on top."""
     from kiro_crew.mcp_provenance import without_marker
 
     merged: dict[str, Any] = {}
@@ -377,6 +372,24 @@ def _alias_renders_raw(
     store_spec = by_source.get(SCOPE_KIROCREW, {}).get(raw)
     if isinstance(store_spec, dict):
         merged.update(store_spec)
+    return merged
+
+
+def _alias_renders_raw(
+    alias: str, raw: str, by_source: dict[str, dict[str, Any]], agent_cfg: dict
+) -> bool:
+    """Whether the rebuild mounts the *raw* key's ``disabledTools`` on *alias*.
+
+    Applies the rebuild's own predicate, ``rendered_alias_projects_raw_tools``, to
+    the spec the rebuild merges for *raw* (:func:`_rebuild_merged_spec`) and the
+    alias entry it rendered into the agent config. The predicate lives with the
+    rebuild because the rendered entry carries the command the rebuild resolved,
+    and the source's command is resolved the way the rebuild emits it before the
+    two are compared.
+    """
+    from kiro_crew.agent import mcp_aliases
+
+    merged = _rebuild_merged_spec(raw, by_source)
     rendered = agent_cfg.get("mcpServers", {}).get(alias)
     return mcp_aliases.rendered_alias_projects_raw_tools(
         alias, merged, rendered, by_source.values()
@@ -414,12 +427,20 @@ def list_servers() -> list[McpServerInfo]:
         if isinstance(spec, dict):
             # The rebuild's own withheld mute is not the user switching the
             # server off: it lifts once the server is routed, and routing is
-            # turned on from this table, so the row is listed as declared.
-            if mcp_entry_is_muted(spec) and not is_withheld_mute(spec):
+            # turned on from this table, so the row is listed as declared. So is
+            # its missing-program mute, so the row keeps its "not found" note.
+            ours = (is_withheld_mute(spec) or is_missing_mute(spec)) and spec.get(
+                "disabled"
+            ) is True
+            if mcp_entry_is_muted(spec) and not ours:
                 disabled_in_agent.add(name)
             else:
-                if is_withheld_mute(spec):
-                    spec = {k: v for k, v in spec.items() if k not in (WITHHELD_KEY, "disabled")}
+                if ours:
+                    spec = {
+                        k: v
+                        for k, v in spec.items()
+                        if k not in (WITHHELD_KEY, MISSING_KEY, "disabled")
+                    }
                 # Re-resolve stale managed MCP server paths at runtime
                 _fix_stale_managed_command(name, spec)
                 servers[name] = _server_from_spec(name, spec, "agent")
@@ -671,6 +692,7 @@ def list_servers() -> list[McpServerInfo]:
             ):
                 s.auth_crew_held = True
                 s.auth_grant_present = crew_oauth.holds_grant(key)
+                s.auth_grant_refused = crew_grant_refused(key, s.auth_grant_present)
         # A registry pointer never has a probe result of its own, so without this
         # it reads "unknown" until the first probe pass -- the same row the probe
         # reports, stated without waiting for one. See ``probe_server``.

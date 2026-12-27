@@ -29,7 +29,7 @@ import { updateInfoQuery } from '../../api/updateInfoQuery'
 import { useUpdateSubscription } from '../../hooks/useUpdateSubscription'
 import { sseStatus } from '../../store/dashboardSlice'
 import type { ResourceProvider } from './types'
-import { PREVIEW_CREW_CLIENT, PREVIEW_DASHBOARD_STALE_FIELDS, PREVIEW_EXPLORE, setPreviewFlag } from '../../utils/previewFlags'
+import { PREVIEW_CREW_CLIENT, PREVIEW_EXPLORE, setPreviewFlag } from '../../utils/previewFlags'
 
 import { createSettingsProvider, useSettingsProvider } from './providers/settingsProvider'
 import { SETTINGS_REGISTRY } from './settingsRegistry.gen'
@@ -44,6 +44,10 @@ import {
   SLACK_TOOLS_SWITCH_KEY,
   settingEntryOffered,
   SHOW_CURSOR_MOTION_SETTING_ID,
+  POINT_SWITCH_SETTINGS,
+  drawnPointSwitches,
+  SUB_AGENT_TASKS_SETTING_ID,
+  WATCHING_LOOP_SETTING_ID,
   TERMINAL_CTRL_COPY_PASTE_SETTING_ID,
   TOUCH_LAYOUT_SETTING_ID,
   type SettingsSearchGovernance,
@@ -88,6 +92,7 @@ const GOVERNED_IDS = new Set([
   TERMINAL_CTRL_COPY_PASTE_SETTING_ID,
   TOUCH_LAYOUT_SETTING_ID,
   SHOW_CURSOR_MOTION_SETTING_ID,
+  'chat.default-approval-mode',
 ])
 
 /** Any OTHER entry, as the control: the predicate must gate one card, not the corpus. */
@@ -165,14 +170,8 @@ describe('settingEntryOffered', () => {
     expect(settingEntryOffered(entry, ON)).toBe(false)
   })
 
-  it('offers the stale-wake switch only while the stale-fields mark draws it', () => {
-    const entry = SETTINGS_REGISTRY.find(e => e.labelKey === 'pages.developer.featurePreviewsTab.dashboard_stale_wake')
-    if (!entry) throw new Error('the stale-wake switch is missing from the registry')
-    localStorage.removeItem(PREVIEW_DASHBOARD_STALE_FIELDS)
-    expect(settingEntryOffered(entry, ON)).toBe(false)
-    setPreviewFlag(PREVIEW_DASHBOARD_STALE_FIELDS, true)
-    expect(settingEntryOffered(entry, ON)).toBe(true)
-    localStorage.removeItem(PREVIEW_DASHBOARD_STALE_FIELDS)
+  it('has no out-of-date fields switch: the mark and the wake are always on', () => {
+    expect(SETTINGS_REGISTRY.some(e => e.labelKey.startsWith('pages.developer.featurePreviewsTab.dashboard_stale'))).toBe(false)
   })
 
   it('the two governed answers do not leak into each other', () => {
@@ -207,6 +206,39 @@ describe('settingEntryOffered', () => {
     expect(settingEntryOffered(otherEntry(), { ...ON, channelsOn: false })).toBe(true)
   })
 
+  it('offers a point switch only while the Decisions card draws it', () => {
+    const all = [...POINT_SWITCH_SETTINGS.keys()]
+    const at = (decisionsSwitchesDrawn: SettingsSearchGovernance['decisionsSwitchesDrawn']) => ({ ...ON, modelRouteDeriveOn: true, decisionsSwitchesDrawn })
+    const offered = (drawn: SettingsSearchGovernance['decisionsSwitchesDrawn']) => all.filter(id => settingEntryOffered(entryById(id), at(drawn)))
+    const points = [...POINT_SWITCH_SETTINGS.values()].map(id => ({ id, status: 'active' }))
+    const consent = { configured_endpoint: 'https://a.example', enabled: true, permits: true, browser: true, points }
+    expect(all).toHaveLength(5)
+    expect(offered(drawnPointSwitches(consent))).toEqual(all)
+    for (const none of [{ enabled: false, permits: false }, { permits: false }, { permits: false, withdrawn: true }, { points: undefined }]) {
+      expect(offered(drawnPointSwitches({ ...consent, ...none }))).toEqual([])
+    }
+    // Outlines off: the panel draws no screenshot switch under them.
+    expect(offered(drawnPointSwitches({ ...consent, browser: false }))).toEqual(all.filter(id => !id.includes('screenshots')))
+    // A point this gateway does not list has no panel.
+    expect(offered(drawnPointSwitches({ ...consent, points: points.filter(p => p.id !== 'nudge.wake') }))).toEqual(all.filter(id => id !== WATCHING_LOOP_SETTING_ID))
+    // Before the answer the result could open a panel without it. The card's other rows do not depend on it.
+    expect(offered(undefined)).toEqual([])
+    expect(settingEntryOffered(decisionsEntry(), at(new Set()))).toBe(true)
+    expect(settingEntryOffered(entryById('developer.which-judge-answers'), at(new Set()))).toBe(true)
+  })
+
+  it('offers the sub-agent task switch only once decisions.model_route_derive is known to be on', () => {
+    // The card draws it only then, because nothing else routes a sub-agent start.
+    const tasks = entryById(SUB_AGENT_TASKS_SETTING_ID)
+    const drawn = { decisionsSwitchesDrawn: new Set([SUB_AGENT_TASKS_SETTING_ID]) }
+    expect(settingEntryOffered(tasks, { ...ON, ...drawn })).toBe(false)
+    expect(settingEntryOffered(tasks, { ...ON, ...drawn, modelRouteDeriveOn: false })).toBe(false)
+    expect(settingEntryOffered(tasks, { ...ON, ...drawn, modelRouteDeriveOn: true })).toBe(true)
+    // Still a Decisions row: the ceiling withdraws it whatever the config says.
+    expect(settingEntryOffered(tasks, { ...OFF, ...drawn, modelRouteDeriveOn: true })).toBe(false)
+    expect(settingEntryOffered(otherEntry(), { ...ON, modelRouteDeriveOn: false })).toBe(true)
+  })
+
   it('offers Kiro Managed Environments once the gateway says it is set up or its switch is on', () => {
     const managedEnv = entryById('developer.kiro-managed-environments')
     localStorage.removeItem(PREVIEW_CREW_CLIENT)
@@ -235,6 +267,14 @@ describe('settingEntryOffered', () => {
     expect(settingEntryOffered(card, { ...ON, remoteControlShown: false })).toBe(false)
     expect(settingEntryOffered(card, { ...ON, remoteControlShown: true })).toBe(true)
     expect(settingEntryOffered(otherEntry(), { ...ON, remoteControlShown: false })).toBe(true)
+  })
+
+  it('offers Default Approval Mode only through the shared approval-mode gate', () => {
+    // The row is drawn by `useCanSetApprovalModes`; a teammate's hit would land on nothing.
+    const row = entryById('chat.default-approval-mode')
+    expect(settingEntryOffered(row, { ...ON, approvalModesShown: true })).toBe(true)
+    expect(settingEntryOffered(row, { ...ON, approvalModesShown: false })).toBe(false)
+    expect(settingEntryOffered(otherEntry(), { ...ON, approvalModesShown: false })).toBe(true)
   })
 
   it('withholds Show cursor motion only once Computer Use is known not to draw it', () => {
@@ -301,6 +341,24 @@ describe('a read that did not succeed is not a denial', () => {
     })
     return hook
   }
+
+  it.each([
+    ['off', { enabled: false, permits: false }, false],
+    ['on for another address', { enabled: true, permits: false }, false],
+    ['on', { enabled: true, permits: true, browser: true, points: [{ id: 'nudge.wake', status: 'active' }] }, true],
+    ['refused to a teammate', new ApiError(403, 'refused'), false],
+    ['not readable', new Error('down'), false],
+  ])('a point switch is found by its name with Decisions %s', async (_name, consent, offered) => {
+    vi.spyOn(api, 'getDecisionsConsent').mockImplementation(
+      (async () => { if (consent instanceof Error) throw consent; return { endpoint: '', configured_endpoint: 'https://a.example', ...consent } }) as never,
+    )
+    const { result } = await renderProvider(() => Promise.resolve({ decisions_enabled: true }))
+    await waitFor(() => expect(api.getDecisionsConsent).toHaveBeenCalledTimes(1))
+    // By the words of its label, and by those of the label it had before.
+    const found = () => ['loop reads from the session', 'watching loop has found'].map(words =>
+      (result.current.search(words) as { id?: string }[]).some(r => (r.id ?? '').includes(WATCHING_LOOP_SETTING_ID)))
+    await waitFor(() => expect(found()).toEqual([offered, offered]))
+  })
 
   const offersDecisions = (provider: ResourceProvider) =>
     (provider.search('Decisions') as { id?: string }[]).some(r =>
@@ -658,6 +716,38 @@ describe('Kiro Managed Environments follows the cached answer after a failed ref
     const offered = (result.current.search('Kiro Managed Environments') as { id?: string }[])
       .some(r => (r.id ?? '').endsWith('developer.kiro-managed-environments'))
     expect(offered).toBe(available === true)
+  })
+})
+
+describe('the sub-agent task switch follows the cached decisions.model_route_derive', () => {
+  afterEach(() => { vi.restoreAllMocks() })
+
+  // Only a literal `true` routes a sub-agent start, so only it draws the switch.
+  it.each([
+    ['absent', false, {}],
+    ['false', false, { model_route_derive: false }],
+    ['the string "true"', false, { model_route_derive: 'true' }],
+    ['true', true, { model_route_derive: true }],
+  ])('with the key %s, offers it: %s', async (_name, offered, decisions) => {
+    vi.spyOn(api, 'dashboardConfig').mockResolvedValue({ decisions_enabled: true } as never)
+    vi.spyOn(api, 'tipsStatus').mockResolvedValue({ enabled_config: true } as never)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    client.setQueryData(['kirocrewConfig'], { decisions })
+    client.setQueryData(['decisionsConsent'], {
+      configured_endpoint: 'https://a.example', enabled: true, permits: true, points: [{ id: 'model.route', status: 'active' }],
+    })
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(Provider, { store: createTestStore() },
+        createElement(QueryClientProvider, { client }, createElement(MemoryRouter, null, children)))
+    const { result } = renderHook(() => useSettingsProvider(), { wrapper })
+    // The Decisions ceiling comes from its own read: wait for it so a withheld row
+    // cannot be that read still pending.
+    await waitFor(() => expect(client.getQueryState(['dashboardConfig'])?.status).toBe('success'))
+    await waitFor(() => expect(client.getQueryState(['tipsStatus'])?.status).not.toBe('pending'))
+    const label = entryById(SUB_AGENT_TASKS_SETTING_ID).label
+    const hit = (result.current.search(label) as { id?: string }[])
+      .some(r => (r.id ?? '').endsWith(SUB_AGENT_TASKS_SETTING_ID))
+    expect(hit).toBe(offered)
   })
 })
 

@@ -1168,7 +1168,16 @@ def _register_mcp_servers(
             )
         )
         _sync_app_tool_refs(mcp_data, app_name)
-        _write_mcp_json_unlocked(mcp_data)
+        written = _write_mcp_json_unlocked(mcp_data)
+    if not written:
+        # A settled foreign-owner refusal left the shared spec unchanged, so this
+        # instance registered no app MCP entries.
+        logger.info(
+            "App %s: MCP server registration skipped; nothing was written to the "
+            "shared agent spec",
+            app_name,
+        )
+        return []
     logger.info(
         "Registered %d MCP server(s) for app %s (live_port=%s); skipped %d HTTP server(s) "
         "with no live backend: %s",
@@ -1181,7 +1190,7 @@ def _register_mcp_servers(
     return registered
 
 
-def registered_app_mcp_servers() -> dict[str, Any]:
+def registered_app_mcp_servers(*, strict: bool = False) -> dict[str, Any]:
     """Return the app MCP servers as CURRENTLY registered on disk.
 
     This is the live map :func:`_register_mcp_servers` writes: an auto-port app's
@@ -1191,12 +1200,15 @@ def registered_app_mcp_servers() -> dict[str, Any]:
     auto-port survives the rebuild — copying the manifest's illustrative port back
     over a live one is exactly the regression this exists to prevent. Best-effort:
     a missing or unreadable file yields an empty map, and the caller falls back to
-    the manifest for stdio servers (and skips live-portless HTTP ones).
+    the manifest for stdio servers (and skips live-portless HTTP ones). ``strict``
+    raises instead when the lock fails or a present file is unreadable.
     """
     try:
         with _mcp_lock():
-            data = _read_mcp_json_unlocked()
+            data = _read_mcp_json_unlocked(strict=strict)
     except Exception:  # noqa: BLE001 — never let a rebuild fail on this read
+        if strict:
+            raise
         return {}
     servers = data.get("mcpServers", {})
     return dict(servers) if isinstance(servers, dict) else {}
@@ -1357,8 +1369,11 @@ def _deregister_mcp_servers(app_name: str) -> int:
             del servers[k]
         before = mcp_data.get("tools")
         _sync_app_tool_refs(mcp_data, app_name)
-        if to_remove or mcp_data.get("tools") != before:
-            _write_mcp_json_unlocked(mcp_data)
+        # A refused write (this data home does not own the shared spec) removed
+        # nothing: the owner's entries stay on disk, so report none removed.
+        tools_changed = mcp_data.get("tools") != before
+        if (to_remove or tools_changed) and not _write_mcp_json_unlocked(mcp_data, removal=True):
+            to_remove = []
     # NOT scrubbed here: the legacy shared ~/.kiro/settings/mcp.json is held by
     # OTHER processes (Kiro IDE, other kiro-cli agents), so its cross-process
     # flock can block indefinitely. deregister_app() runs synchronously on the

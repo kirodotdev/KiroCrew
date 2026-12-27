@@ -22,6 +22,7 @@ from member_essential_context_helpers import (
 )
 
 from conftest import make_dir_link, requires_symlinks
+from kiro_crew import crewmate_prompts
 from kiro_crew import member_essential_context as _mec
 from kiro_crew.agent_sdk.provider_identity import PROVIDER_ACP
 from kiro_crew.config.loader import KiroCrewConfig
@@ -305,7 +306,10 @@ def test_a_prompt_crew_writes_for_its_own_agent_leaves_the_guides_their_room(env
     else:
         assert 0 < len(kept) < 5 and kept == list(range(len(kept)))
         assert "[Essential source: essential-context#omitted]" in message
-        with pytest.raises(MemberEssentialContextError, match=f"exceeds {ESSENTIAL_MAX_CHARS}"):
+        # The knowledge text Kiro Crew writes for the Bot, and the newline that joins
+        # it, ride on top of the cap; the user's prompt does not.
+        limit = ESSENTIAL_MAX_CHARS + len(crewmate_prompts.text("conductor.knowledge_item")) + 1
+        with pytest.raises(MemberEssentialContextError, match=f"exceeds {limit} "):
             env.builder._build_v2_essentials(env.store, member=env.member, **validate)
 
 

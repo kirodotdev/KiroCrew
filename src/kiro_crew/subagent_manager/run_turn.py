@@ -42,7 +42,6 @@ if TYPE_CHECKING:
 
     from ..subagent import (
         _CANCEL_RESUME_PREFIX,
-        _SYSTEM_PREFIX,
         _TRANSIENT_CONTINUE_MSG,
         EVENT_AGENT_SWITCHED,
         EVENT_COMPLETE,
@@ -83,7 +82,6 @@ if TYPE_CHECKING:
         extract_options,
         fire_tool_hooks,
         hook_gate_kwargs,
-        is_registered_agent_name,
         logger,
         refuse_stale_switch,
         run_in_embed_pool,
@@ -392,10 +390,11 @@ async def _run_inner_impl(
         )
     _session.refuse_withheld_pin(info, client)
     # Intentionally check info.agent (not resolved `agent`) so only
-    # explicitly requested agents skip _SYSTEM_PREFIX (defense-in-depth).
-    named_agent = bool(info.agent and is_registered_agent_name(info.agent))
+    # explicitly requested agents skip _SYSTEM_PREFIX (defense-in-depth). The
+    # session's start read the same test (``subagent_run_kind``).
+    named_agent = not _session.takes_focused_prefix(info)
     raw_task = info._raw_task or info.task
-    message = raw_task if named_agent else (_SYSTEM_PREFIX + raw_task)
+    message = _session.task_message(info, raw_task)
     if info._cancel_retry_used and (info.streaming_text or info.tool_count > 0):
         # One-shot auto-continue after an unexpected cancellation: tell the
         # model the prior attempt was interrupted so it completes the task
@@ -411,14 +410,8 @@ async def _run_inner_impl(
     # run never spends a turn discovering the absence for itself. Empty for a
     # healthy session, which leaves this prompt exactly as it was.
     message = self._spawn_mcp_notice(mcp_problems, info.crew_tools_withheld) + message
-    # One line on what works for AWS, on the child's first message only: its
-    # session gets no ``[AWS ACCESS]`` note from the turn's context.
-    if is_new and not _resumed:
-        from kiro_crew.context_assembly import aws_access
-
-        message = aws_access.subagent_line() + message
-    # A spec field the claude session does not apply is named the same way.
-    notice = await _session.spec_builtin_tools_notice(
+    # What the agent's own file takes from this session is named the same way.
+    notice = await _session.session_start_notice(
         client, info, session_key, fresh=is_new and not _resumed
     )
     message = notice + message
@@ -464,6 +457,9 @@ async def _run_inner_impl(
         # A parent agent reads this reply, not a person at a dashboard, so the
         # [OPTIONS:] and card guidance has nothing to render into.
         interactive=False,
+        # The reading that put _SYSTEM_PREFIX on the task: a child told not to
+        # create agents gets no contract span teaching how to.
+        spawns_forbidden=not named_agent,
         steering_dirs=info.steering_dirs,
         # The agent was validated against this directory's .kiro/agents, so
         # its spec is found there too. A cold-started run with no cwd has a
@@ -491,6 +487,7 @@ async def _run_inner_impl(
     turns = 0
     from kiro_crew.subagent_manager import limit_bail as _lb
 
+    _own_calls = _lb.OwnCalls()  # the unfinished tool calls ``turns`` has counted
     turn_limit = self._manager._effective_turn_limit(info)
     # Separate volume bound for child-origin permission escalations —
     # they are exempt from the parent's turn budget (see the
@@ -642,16 +639,16 @@ async def _run_inner_impl(
     # One row per prompt settled into the run's credits, so a Stop-hook or
     # recovery continuation is billed like the dashboard turn it mirrors.
     # ``_row_t0`` is when the prompt the row describes began; ``_rowed`` is the
-    # completion last written, so a withheld one that surfaces is not written twice.
+    # completion last written (empty: none for this prompt), so none is written twice.
     _row_t0 = [time.monotonic()]
-    _rowed: list[LLMEvent | None] = [None]
+    _rowed: list[LLMEvent | None] = []
 
     def _persist_usage_row(completion: LLMEvent | None) -> None:
         from kiro_crew.subagent_manager.usage_row import persist_usage_row
 
-        if completion is not None and completion is _rowed[0]:
+        if _rowed and completion is _rowed[0]:
             return
-        _rowed[0] = completion
+        _rowed[:] = [completion]
 
         persist_usage_row(self, completion, session_key, client, info, agent, is_cc, _row_t0)
 
@@ -729,7 +726,7 @@ async def _run_inner_impl(
         # The prompt's spend is billed by now: a run over its credit budget waits for none.
         spent = _lb.limit_reached(self._manager, 0, 0, usage, info)[0] is not None
         wake, note = await _rts.jobs_wait(
-            info, session_key, client, turns, turn_limit, ended, spent
+            info, session_key, client, turns, turn_limit, ended, spent, usage, _persist_usage_row
         )
         if wake or note:
             await _separate_next_answer()
@@ -885,6 +882,7 @@ async def _run_inner_impl(
                 )
                 _prompt_text_start = len(result_text)
                 _wake_now, _read_wake = _read_wake, False
+                _own_calls.clear()
                 if _wake_now:
                     _source = client.stream_unsolicited(prompt_timeout)
                 elif prompt_timeout is None:
@@ -892,7 +890,7 @@ async def _run_inner_impl(
                 else:
                     _source = client.stream(_prompt, timeout=prompt_timeout)
                 # Each prompt's opening alternation placeholder is dropped (``drop_echo``).
-                stream = drop_echo(_rts.counted(_source, _prompt_events))
+                stream = drop_echo(_rts.counted(_source, _prompt_events, info))
                 async for _ev in stream:
                     if not _ev.runtime_global:
                         # A frame addressed to THIS session: the run's own
@@ -1016,18 +1014,22 @@ async def _run_inner_impl(
                     # A job's end starts the next prompt; the parent hears once, at the last.
                     _read_wake = _next is None and await _next_job_wake(_ended)
                     _next = "" if _read_wake else _next
+                    if _next is None and _stop_hook_may_continue():
+                        _record = (_persist_usage_row, _separate_next_answer)
+                        _next = await _rts.late_answer(self._manager, info, usage, _ended, *_record)
                     if _next is None:
                         if _ended is not None:
                             yield _ended
                         return
-                    # Settled and recorded even with no completion event: the
-                    # next prompt's ``usage.begin`` resets the baseline, and
-                    # ``settle(None)`` reads the provider's own last-turn stats.
+                    # Recorded even with no completion event: ``usage.begin`` resets the
+                    # baseline, and ``settle(None)`` reads the provider's own last-turn stats.
                     usage.settle(_ended)
                     _persist_usage_row(_ended)
+                    _rowed.clear()
+                    _row_t0[0] = time.monotonic()
                     _report_if_landed(_ended)
                     logger.info(
-                        "Subagent %s: a Stop hook or a background job continues it (%d)",
+                        "Subagent %s: a Stop hook, a job or an approval continues it (%d)",
                         info.id,
                         _stop_continuations[0],
                     )
@@ -1358,11 +1360,11 @@ async def _run_inner_impl(
         # one.
         if not event.runtime_global:
             await self._manager._touch_activity(info)
-        if event.kind != EVENT_THINKING_CHUNK and not event.runtime_global:
+        if event.kind != EVENT_THINKING_CHUNK and _rts.shows_something(event):
             # Any sender's frame may sit between two thoughts: release, never flush,
             # so a credential split around it is still read whole.
             await _send_thinking(_thinking.release_at_boundary())
-        if event.kind != EVENT_TEXT_CHUNK and not event.runtime_global:
+        if event.kind != EVENT_TEXT_CHUNK and _rts.shows_something(event):
             await _send_text(_text.release_at_boundary())
         if event.kind == EVENT_TEXT_CHUNK:
             # The CC/raw provider only learns its served model once the
@@ -1462,15 +1464,11 @@ async def _run_inner_impl(
                     logger.exception("failed to reject a request after a stop")
                 break
             if not event.sub_session_id:
-                turns += 1
-                info.turns = turns
+                turns = await _own_calls.count(client, info, turns, turn_limit, event)
                 # The run's own gated call is a tool-call boundary too (a
                 # backend may surface it ONLY as this request), so the
                 # final segment starts again after it.
                 _final_segment = ""
-                await _lb.warn_near_turn_limit(
-                    client, turns, turn_limit, log=logger, run_id=info.id
-                )
             else:
                 # Child escalation: counted toward its own volume bound
                 # here; side-effect activity (tool_count) is counted at
@@ -1667,6 +1665,8 @@ async def _run_inner_impl(
         elif event.kind == EVENT_TOOL_CALL_UPDATE:
             self._manager._note_tool_update(info, event)
             await _card.refine(self._manager, info, event)
+        elif event.kind == EVENT_SUBAGENT_LIST:
+            self._manager._note_tool_result(info, event)
         elif event.kind == EVENT_TOOL_RESULT or _child_call_finished(event, client):
             if event.kind != EVENT_TOOL_RESULT:
                 # A native sub-agent's finished call (``acp.kas_child_finished``):
@@ -1683,14 +1683,14 @@ async def _run_inner_impl(
                 if _named is not None:
                     _pending_tool_ids[event.tool_call_id] = _named
             else:
-                # A FINAL result means the tool is done: drop the attribution
-                # snapshot so a later idle stretch is not judged against a
-                # command that has already returned. A non-final progress frame
-                # is not the end of the tool — the gate is in _note_tool_result.
+                # Progress frames keep attribution until the tool returns.
+                # Only a terminal result can hand off the judged slot.
                 self._manager._note_tool_result(info, event)
             # PostToolUse hooks, as on the chat turn loop: once per call, on its terminal
             # result (a progress frame carrying partial output is not the finished call).
             _terminal = await _card.finish(self._manager, info, event)
+            if _terminal and not event.sub_session_id:
+                _own_calls.finished(event.tool_call_id, info._late_approvals)
             if self._manager.hook_store is not None and _terminal:
                 try:
                     _tool_name = _pending_tools.pop(event.tool_call_id, "")

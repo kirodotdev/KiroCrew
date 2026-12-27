@@ -890,6 +890,22 @@ describe('DisplayPanel – dropped overrides notice', () => {
   })
 })
 
+describe('DisplayPanel – themes that ship with Kiro Crew', () => {
+  beforeEach(() => {
+    displaySub = 'theme'
+  })
+
+  it('leaves them out of the list with Edit and Delete', () => {
+    const official = { value: 'custom-kiro-christmas', label: '🎄 Kiro Christmas', custom: true, installed: true, official: true }
+    const own = { value: 'custom-manrope', label: 'Manrope', custom: true, installed: true }
+    mockUseTheme.mockImplementation(() => ({ ...DEFAULT_THEME, allThemes: [...DEFAULT_THEME.allThemes, official, own] }))
+    renderPanel()
+    const [remove, ...others] = screen.getAllByRole('button', { name: 'Delete' })
+    expect(others).toEqual([])
+    expect(remove.parentElement?.parentElement).toHaveTextContent('Manrope')
+  })
+})
+
 describe('DisplayPanel – Experience parts of the active Level-2 pack', () => {
   const RECORD_KEY = 'mc-theme-experience-bikini-bottom'
   const GRANT_KEY = 'mc-theme-consent-bikini-bottom'

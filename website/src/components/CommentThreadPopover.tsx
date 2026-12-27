@@ -12,6 +12,7 @@ import ErrorNotice from './ErrorNotice'
 import { spliceDictationText } from '../lib/dictationText'
 
 import { i18nT } from '../i18n/t'
+import { SUBMIT_COMMENTS_PRESS_EVENT } from './submitCommentsShortcut'
 /**
  * Floating thread popover (document-comment style): clicking a gutter bubble / highlight in
  * the doc opens this card right at the anchor, showing the whole conversation
@@ -88,6 +89,8 @@ export function CommentThreadPopover({
     setEditDirty(boxes.size > 0)
   }, [])
   const draftDirty = reply.trim() !== '' || editDirty
+  const draftDirtyRef = useRef(draftDirty)
+  draftDirtyRef.current = draftDirty
   useEffect(() => { onDraftDirtyChange?.(draftDirty) }, [draftDirty, onDraftDirtyChange])
   useEffect(() => () => onDraftDirtyChange?.(false), [onDraftDirtyChange])
 
@@ -177,8 +180,16 @@ export function CommentThreadPopover({
       if (e.composedPath?.().some(n => n instanceof Element && n.hasAttribute('data-mc-code-chip'))) return
       onClose()
     }
+    // The submit chord has no pointer to land outside the card: a card with
+    // nothing typed closes for it as for a press on the submit button. One
+    // holding an unsent reply or edit stays, as a typed comment box does.
+    const onSubmitPress = () => { if (!modalOpen() && !draftDirtyRef.current) onClose() }
     document.addEventListener('mousedown', onDown, true)
-    return () => document.removeEventListener('mousedown', onDown, true)
+    document.addEventListener(SUBMIT_COMMENTS_PRESS_EVENT, onSubmitPress)
+    return () => {
+      document.removeEventListener('mousedown', onDown, true)
+      document.removeEventListener(SUBMIT_COMMENTS_PRESS_EVENT, onSubmitPress)
+    }
   }, [onClose])
 
   useEffect(() => { composerRef.current?.focus() }, [rootId])
@@ -246,6 +257,7 @@ export function CommentThreadPopover({
             <ErrorNotice variant="inline" className="mb-1" message={voiceError} onDismiss={() => setVoiceError(null)} />
           )}
           <textarea
+            data-comment-box
             ref={composerRef}
             value={reply}
             readOnly={replyPending}

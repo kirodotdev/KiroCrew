@@ -80,8 +80,10 @@ from kiro_crew.computer_use.types import SCREENSHOT_DIR_NAME
 # ── CoreGraphics: window list ──
 
 
-def window_list() -> list[WindowInfo]:
+def window_list(*, titles: bool = True) -> list[WindowInfo]:
     """Enumerate on-screen windows, excluding desktop elements.
+
+    *titles* false reads no window's title: each is ``""``.
 
     This list is the ONLY app/pid resolution mechanism in the package. A
     process-name search returns short-lived helper processes: ``pgrep -n
@@ -103,7 +105,7 @@ def window_list() -> list[WindowInfo]:
         out: list[WindowInfo] = []
         dict_type = type_ids().dictionary
         for entry in cf_array_items(info):
-            window = _window_info(entry) if cf_is(entry, dict_type) else None
+            window = _window_info(entry, titles=titles) if cf_is(entry, dict_type) else None
             if window is not None:
                 out.append(window)
         return out
@@ -113,19 +115,21 @@ def window_list() -> list[WindowInfo]:
         libs.cf.CFRelease(info)
 
 
-def _window_info(entry: Any) -> "WindowInfo | None":
+def _window_info(entry: Any, *, titles: bool = True) -> "WindowInfo | None":
     """One window dictionary as a :class:`WindowInfo`; ``None`` without an id and a pid."""
     window_id = _dict_int(entry, CG_WINDOW_NUMBER)
     pid = _dict_int(entry, CG_WINDOW_OWNER_PID)
     if window_id is None or pid is None:
         return None
+    bounds = _dict_bounds(entry, empty=True)
     return WindowInfo(
         window_id=window_id,
         pid=pid,
         owner_name=_dict_str(entry, CG_WINDOW_OWNER_NAME),
-        title=_dict_str(entry, CG_WINDOW_NAME),
+        title=_dict_str(entry, CG_WINDOW_NAME) if titles else "",
         layer=_dict_int(entry, CG_WINDOW_LAYER) or 0,
-        bounds=_dict_bounds(entry),
+        bounds=bounds if bounds is not None and min(bounds[2:]) > 0.0 else None,
+        unread=bounds is None,
         alpha=_dict_float(entry, CG_WINDOW_ALPHA),
     )
 
@@ -192,14 +196,14 @@ def _dict_float(entry: Any, key: str) -> "float | None":
     return cf_number_double(value)
 
 
-def _dict_bounds(entry: Any) -> "tuple[float, float, float, float] | None":
+def _dict_bounds(entry: Any, *, empty: bool = False) -> "tuple[float, float, float, float] | None":
     """Read ``kCGWindowBounds`` as ``(x, y, w, h)`` in TOP-LEFT coordinates.
 
     Returns ``None`` — never a partial or zero rect — when the key is missing or
     any component is unreadable. A caller uses this to decide whether a screen
     point belongs to an authorized application, so "unknown" must be
     distinguishable from "a rect at the origin": the latter would silently claim
-    the top-left corner of the display.
+    the top-left corner of the display. *empty* true returns one of no size as well.
     """
     with cf_string(CG_WINDOW_BOUNDS) as ref:
         if not ref:
@@ -216,7 +220,7 @@ def _dict_bounds(entry: Any) -> "tuple[float, float, float, float] | None":
     # what the ``any(... is None)`` guard proved).
     if x is None or y is None or width is None or height is None:
         return None
-    if width <= 0.0 or height <= 0.0:
+    if not empty and (width <= 0.0 or height <= 0.0):
         return None
     return (x, y, width, height)
 
@@ -266,6 +270,32 @@ def display_bounds_at(x: float, y: float) -> "tuple[float, float, float, float] 
     if width <= 0.0 or height <= 0.0:
         return None
     return (float(rect.origin.x), float(rect.origin.y), width, height)
+
+
+#: The most displays :func:`active_displays` reads.
+MAX_DISPLAYS = 16
+
+
+def active_displays() -> "dict[int, tuple[float, float, float, float]]":
+    """``(left, top, width, height)`` of every display that is on by its id, the main one first.
+
+    In the window list's top-left global coordinates, so the main display's corner is
+    ``(0, 0)``. Empty when the list or one display's bounds cannot be read: a caller that
+    draws on the answer must not draw on part of it.
+    """
+    libs = _frameworks()
+    ids = (c_uint32 * MAX_DISPLAYS)()
+    count = c_uint32(0)
+    if int(libs.cg.CGGetActiveDisplayList(MAX_DISPLAYS, ids, ctypes.byref(count))):
+        return {}
+    out = {}
+    for display in ids[: min(int(count.value), MAX_DISPLAYS)]:
+        rect = libs.cg.CGDisplayBounds(int(display))
+        width, height = float(rect.size.width), float(rect.size.height)
+        if width <= 0.0 or height <= 0.0:
+            return {}
+        out[int(display)] = (float(rect.origin.x), float(rect.origin.y), width, height)
+    return out
 
 
 #: The most pids :func:`all_pids` reads. A Mac runs a thousand or two; the cap bounds

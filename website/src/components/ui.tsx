@@ -245,7 +245,7 @@ export function IconButtonGroup({ reveal, className, children }: { reveal?: bool
   )
 }
 
-const FIELD_CLASS = 'bg-bg-elevated border border-border rounded-md px-3 py-2 text-text text-sm font-body outline-hidden flex-1 min-w-0 transition-colors focus-ring'
+const FIELD_CLASS = 'bg-bg-elevated border border-border rounded-md px-3 py-2 text-text text-sm font-body outline-hidden flex-1 min-w-0 transition-colors focus-ring disabled:bg-bg-hover disabled:text-muted disabled:border-dashed disabled:cursor-not-allowed'
 
 export const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(
   ({ className = '', ...props }, ref) => (
@@ -524,7 +524,7 @@ export function PageHeader({ title, subtitle, actions }: { title: React.ReactNod
     // defect was always in the chrome, not in the content column.
     //
     // Measured budget and the full rationale: website/docs/narrow-viewport.md.
-    <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2 px-4 md:px-6 pt-2 pb-3" data-testid="page-header">
+    <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2 pl-rail-offset-4 pr-rail-offset-4 md:pl-rail-offset-6 md:pr-rail-offset-6 pt-2 pb-3" data-testid="page-header">
       <div className="min-w-0">
         <div className="text-2xl font-bold tracking-tight text-text-strong" data-testid="page-title">{title}</div>
         {subtitle && <div className="text-muted text-sm mt-1" data-testid="page-subtitle">{subtitle}</div>}
@@ -572,7 +572,10 @@ export const Toggle = React.forwardRef<HTMLButtonElement, { checked: boolean; on
       // shouts and duplicates a state the row's own grouping already carries.
       // The knob position still reads the state, so nothing is lost by dropping
       // the hue. Accent stays the default so a lone switch keeps its emphasis.
-      className={`w-9 h-5 rounded-full relative transition-colors shrink-0 cursor-pointer ${inert ? 'opacity-40 cursor-not-allowed' : ''} ${checked ? (tone === 'muted' ? 'bg-border-strong' : 'bg-accent') : 'bg-border'}`}
+      // A switch the reader cannot use gets a dashed edge besides the fade: an off
+      // track is pale already, so fading alone reads as an ordinary off switch.
+      // The `disabled:` half is for a switch inside a disabled fieldset.
+      className={`w-9 h-5 rounded-full relative transition-colors shrink-0 cursor-pointer disabled:opacity-60 disabled:outline-1 disabled:outline-dashed disabled:outline-offset-1 disabled:outline-text disabled:cursor-not-allowed ${busy ? 'opacity-40 cursor-not-allowed' : disabled ? 'opacity-60 outline-1 outline-dashed outline-offset-1 outline-text cursor-not-allowed' : ''} ${checked ? (tone === 'muted' ? 'bg-border-strong' : 'bg-accent') : 'bg-border'}`}
     >
       {/* `left-0` is spelled out: a button centres its content, and an
           absolutely placed child with no `left` would start from that centre. */}

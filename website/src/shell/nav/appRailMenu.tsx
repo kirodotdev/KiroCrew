@@ -10,7 +10,8 @@ import { i18nT } from '../../i18n/t'
 import { registryQueryFn } from '../../pages/apps/useAppsData'
 import { libraryRailState, type LibraryRailAction } from '../../pages/apps/libraryRailIntent'
 import { appAttentionNoteTimestamps } from '../../appNotificationBadges'
-import { useAppDispatch, useAppSelector } from '../../store'
+import { useSmartNotificationKept } from '../../utils/smartNotification'
+import { useAppDispatch } from '../../store'
 import { ackNotification } from '../../store/notificationsSlice'
 import { reportForError } from '../../utils/errorReport'
 import { offlineMenuRow } from '../../utils/offline'
@@ -19,6 +20,7 @@ import { OfflineReasonRow } from '../../components/OfflineMenuReason'
 import type { AppNavRow } from './appRail'
 import { appRailMenuItems, type AppRailStatus } from './appRailStatus'
 import { restartExhaustedNotice } from '../../utils/backendStatus'
+import { useShownNotes } from '../../components/notifications/useShownNotes'
 
 /** Where focus goes once an Unpin has removed the row its menu opened on. */
 type FocusAfterUnpin = { nav: Element; navId: string | null }
@@ -156,9 +158,10 @@ export function AppRailMenu({ row, dragActive, status, onNavigate, children }: {
     refetchOnMount: false,
     refetchOnWindowFocus: false,
   })
-  const notes = useAppSelector(s => s.notifications.items)
+  const notes = useShownNotes()
   const name = row.appName
-  const unreadTs = useMemo(() => (name ? appAttentionNoteTimestamps(notes, name) : []), [notes, name])
+  const smartOn = useSmartNotificationKept()
+  const unreadTs = useMemo(() => (name ? appAttentionNoteTimestamps(notes, name, smartOn) : []), [notes, name, smartOn])
   const focusAfterUnpin = useRef<FocusAfterUnpin | null>(null)
   // A Library request hands focus to the app's tile, so the menu must not take
   // it back to the rail row as it closes. Set only once the leave guard lets

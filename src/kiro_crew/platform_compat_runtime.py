@@ -66,8 +66,11 @@ except OSError as exc:
     sys.stderr.buffer.write(str(exc).encode("utf-8", "backslashreplace"))
     sys.exit(1)
 """
-#: ``webbrowser.open(target, new=argv[1])``; exits 0 when it returned true.
+#: ``webbrowser.open(target, new=argv[1])``; exits 0 when it returned true. Its stderr
+#: is the null device before the browser starts, so a launcher that cannot open the URL
+#: (``gio`` with no desktop) cannot print it, token included, into anyone's log.
 _BROWSER_CHILD_SOURCE = _OPENER_CHILD_HEAD + """\
+os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
 import webbrowser
 sys.exit(0 if webbrowser.open(target, new=int(sys.argv[1])) else 1)
 """
@@ -104,14 +107,20 @@ def startfile_with_user_lookup(startfile: Callable[[str], object], target: str) 
 
 
 def browser_open_with_user_lookup(
-    browser_open: Callable[..., object], url: str, new: int = 0
+    browser_open: Callable[..., object], url: str, new: int = 0, *, in_terminal: bool = False
 ) -> bool:
     """``webbrowser.open(url, new=new)``, the browser getting the user's own lookup.
 
-    Split as :func:`startfile_with_user_lookup` is: *browser_open* is called here when
+    Off Windows it always runs in the opener child, whose output goes nowhere: the
+    launcher ``webbrowser`` starts (``gio``, ``xdg-open``, ``open``) would otherwise
+    write to this process's stdout and stderr, which a gateway sends to its log, and
+    one that fails prints the whole URL. *in_terminal* is for a CLI command whose
+    streams are the user's own terminal: off Windows *browser_open* is then called
+    here, so a console browser (``BROWSER=w3m``) still gets that terminal. On Windows,
+    split as :func:`startfile_with_user_lookup` is: *browser_open* is called here when
     the lookup is already the user's. True when the browser was opened.
     """
-    if not IS_WINDOWS or _NO_CWD_LOOKUP in os.environ:
+    if (in_terminal and not IS_WINDOWS) or (IS_WINDOWS and _NO_CWD_LOOKUP in os.environ):
         return bool(browser_open(url, new=new))
     return _run_opener_child(_BROWSER_CHILD_SOURCE, url, str(new)).returncode == 0
 
@@ -340,7 +349,7 @@ def reexec_python_module(module: str, args: Sequence[str], executable: str | Non
     :func:`_disarm_process_alarm_before_exec`).
     """
     # Publish UTF-8 before exec so in-app gateway restarts (Tailnet, update,
-    # stale-assets, explicit restart) cannot create a successor that inherits a
+    # explicit restart) cannot create a successor that inherits a
     # Windows ANSI stream or a hostile POSIX PYTHONIOENCODING and crashes on the
     # first emoji printed during boot.
     _ensure_utf8_process_environment()
@@ -942,6 +951,47 @@ def awake_now() -> float:
         except (AttributeError, OSError):
             pass
     return time.monotonic()
+
+
+def _deadline_clock_id() -> int | None:
+    """The clock :func:`deadline_now` reads; None for ``time.monotonic()``.
+
+    Read once, so a build or kernel that has no such clock falls back to
+    ``time.monotonic()`` (never the wall clock) instead of failing every read.
+    """
+    if sys.platform.startswith("linux"):
+        clock_id = getattr(time, "CLOCK_BOOTTIME", None)
+    elif sys.platform == "darwin":
+        clock_id = getattr(time, "CLOCK_MONOTONIC", None)
+    else:
+        return None
+    if clock_id is None:
+        return None
+    try:
+        time.clock_gettime(clock_id)
+    except OSError:
+        return None
+    return int(clock_id)
+
+
+_DEADLINE_CLOCK_ID = _deadline_clock_id()
+
+
+def deadline_now() -> float:
+    """Now, in seconds, on a clock that keeps counting while the host is suspended.
+
+    The opposite of :func:`awake_now`, for a deadline that has to end after its
+    length of real time however long the host slept. ``CLOCK_BOOTTIME`` on Linux,
+    where ``time.monotonic()`` stops in a suspend. ``CLOCK_MONOTONIC`` on macOS,
+    which counts sleep while ``time.monotonic()`` (the mach timebase) does not.
+    ``time.monotonic()`` on Windows, where it counts a sleep, and on any other
+    platform, or where the clock is missing. A change of the system time does not
+    move it, and only the difference between two readings in one process means
+    anything.
+    """
+    if _DEADLINE_CLOCK_ID is None:
+        return time.monotonic()
+    return time.clock_gettime(_DEADLINE_CLOCK_ID)
 
 
 def process_start_boot_secs(starttime_ticks: float) -> float | None:

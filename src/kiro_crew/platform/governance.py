@@ -805,7 +805,7 @@ def _config_files_state() -> tuple[bool, bool, bool]:
         try:
             # As the load reads it: where the sandbox seals these files, a deleted or
             # tampered one is its endorsed copy, so the owner's key still counts.
-            text = read_endorsed_config_text(path)
+            text = read_endorsed_config_text(path, any_depth=True)
         except FileNotFoundError:
             continue
         except Exception:  # noqa: BLE001 — bytes that cannot be read cannot show the key unset
@@ -815,7 +815,7 @@ def _config_files_state() -> tuple[bool, bool, bool]:
         names_deny = names_deny or "auto_deny_tools" in text
         try:
             data = json.loads(text)
-        except ValueError:
+        except (ValueError, RecursionError):
             torn = True
             continue
         if not isinstance(data, dict) or not isinstance(data.get("hooks", {}), dict):
@@ -1258,7 +1258,7 @@ def assert_governance_paths_protected() -> None:
     """Boot guard: the governance trust-root files must be on the sensitive floor.
 
     The keystone of "secure by default, not by mandate" is that the agent cannot
-    WRITE the policy/profile files — enforced solely by their presence in
+    WRITE the policy/profile files — enforced by their presence in
     ``security._SENSITIVE_HOME_DIRS`` (the shared read+write gate).
     ``assert_security_floor`` covers the deny-pattern floor but NOT the
     sensitive-path list, so this is an explicit, independent boot check: if a
@@ -1290,11 +1290,20 @@ def assert_governance_paths_protected() -> None:
     )
     sensitive = set(security._SENSITIVE_HOME_DIRS)  # noqa: SLF001 — boot integrity check
     missing = [p for p in required if p not in sensitive]
+    # Each variable that names a policy file in place of its home leaf: unless the floor
+    # fences that file with the leaf, setting the variable moves the ceiling off it.
+    from kiro_crew.platform.admission import _POLICY_ENV as admission_env
+    from kiro_crew.platform.governance_parts.tiers import _POLICY_ENV as policy_env
+    from kiro_crew.security import paths as security_paths
+
+    fenced = set(security_paths._POLICY_FILE_ENVS)  # noqa: SLF001 — boot integrity check
+    named = ((required[0], policy_env), (required[2], admission_env))
+    missing += [env for leaf, env in named if (leaf, env) not in fenced]
     if missing:
         raise PlatformCompositionError(
             "governance integrity violated: trust-root paths missing from the "
             f"sensitive-path floor {missing!r}; the agent could rewrite its own "
-            "ceiling. Restore them in security._SENSITIVE_HOME_DIRS."
+            "ceiling. Restore them in security._SENSITIVE_HOME_DIRS or _POLICY_FILE_ENVS."
         )
 
 
@@ -1337,8 +1346,6 @@ __all__ = [
     "CU_CLASS_TEXT_ENTRY",
     "CU_CLASS_CONTROL",
     "computer_use_action_classes",
-    "computer_use_action_from_title",
-    "is_computer_use_title",
     "register_scope",
     "register_matcher",
     "mcp_title_to_ref",
@@ -1404,6 +1411,7 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.platform.governance_parts.archetypes import (  # noqa: F401
         _MODES,
+        _ONE_CHAR_CLASS,
         Decision,
         ScopedMap,
         ScopedRuleset,
@@ -1411,6 +1419,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _compose_controls,
         _compose_posture,
         _dedup,
+        _names_bracket_folder,
         _refuse_unmatchable_host_entries,
         _reject_unknown_keys,
         _str_tuple,
@@ -1521,6 +1530,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _Marker,
         _match_command,
         _match_denied_command,
+        _match_denied_host,
         _match_denied_path,
         _match_exact,
         _match_host,
@@ -1606,6 +1616,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _read_home_policy,
         _subordinate_ceiling,
         _TierProcessState,
+        _unreadable_reason,
         _warn_env_beneath_central_once,
         _warn_home_unreadable_beneath_authority_once,
         _with_baseline_controls,
@@ -1622,7 +1633,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.platform.governance_parts.tool_calls import (  # noqa: F401
         _CU_ACTION_CLASSES,
         _CU_ACTION_TOOL_PREFIX,
-        _CU_TITLE_PREFIX,
         _CU_UNKNOWN_ACTION_CLASSES,
         _GUEST_UNVERIFIABLE_ITEM,
         _KIND_EDIT,
@@ -1650,7 +1660,5 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         classify_tool_args,
         classify_tool_title,
         computer_use_action_classes,
-        computer_use_action_from_title,
-        is_computer_use_title,
         mcp_title_to_ref,
     )

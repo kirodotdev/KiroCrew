@@ -29,7 +29,7 @@ import pytest
 import source_corpus
 from pid_lifecycle_helpers import reaped_pid
 
-from kiro_crew import platform_compat, sandbox, sandbox_argv
+from kiro_crew import platform_compat, sandbox, sandbox_run_dir
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_dead_pid_literal_sites")
@@ -43,7 +43,7 @@ WINDOWS_PID_LIMIT = 2**32
 
 SWEEP_NAME = sandbox.cleanup_stale_sandbox_profiles.__name__
 SWEEP_PREFIXES = tuple(
-    sorted({*sandbox_argv._RUN_DIR_ARTIFACTS, *sandbox_argv._PI_GATE_DIR_ARTIFACTS})
+    sorted({*sandbox_run_dir._RUN_DIR_ARTIFACTS, *sandbox_run_dir._PI_GATE_DIR_ARTIFACTS})
 )
 THIS_FILE = Path(__file__).name
 _ARTIFACT = re.compile(r"(?:^|[/\\])(?:" + "|".join(map(re.escape, SWEEP_PREFIXES)) + r")(\d+)")

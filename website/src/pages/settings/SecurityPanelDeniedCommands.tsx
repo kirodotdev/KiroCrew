@@ -22,6 +22,8 @@ import {
 import { i18nT } from '../../i18n/t'
 import { compareText, fmtNumber } from '../../i18n/format'
 import ErrorNotice from '../../components/ErrorNotice'
+import { OwnerOnlyNotice } from '../../components/OwnerOnly'
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { trustFailureMessage } from './SecurityPanelTrust'
 import { ScopeChip, ScopeSlider, SetAllRules, hasMovableStop } from './SecurityPanelDenyScope'
 import type { DenyScopeStop } from '../../api/client/security'
@@ -57,7 +59,7 @@ function categoryLabel(category: string): string {
 const RULE_STATE_WRITE = ['denied-commands', 'rule-state-write']
 
 /** A single built-in denied-command rule row (Card A). */
-function BuiltinDenyRow({ rule, dimmed, onToggle, onScope, scopeBusy, error, errorHandoff }: { rule: DeniedCommandRule; dimmed: boolean; onToggle: (next: boolean) => void; onScope: (next: DenyScopeStop) => void; scopeBusy?: boolean; error?: string; errorHandoff?: boolean }) {
+function BuiltinDenyRow({ rule, held, dimmed, onToggle, onScope, scopeBusy, error, errorHandoff }: { rule: DeniedCommandRule; held: boolean; dimmed: boolean; onToggle: (next: boolean) => void; onScope: (next: DenyScopeStop) => void; scopeBusy?: boolean; error?: string; errorHandoff?: boolean }) {
   const [open, setOpen] = useState(false)
   const Chevron = open ? ChevronDown : ChevronRight
   // A rule with a stop shows it as a chip, and the slider when the row is open.
@@ -100,8 +102,9 @@ function BuiltinDenyRow({ rule, dimmed, onToggle, onScope, scopeBusy, error, err
         ) : scoped && rule.scope ? (
           <span className={dimmed ? 'opacity-50' : ''}><ScopeChip stop={rule.scope} /></span>
         ) : (
-          <span className={`shrink-0 ${dimmed ? 'opacity-50' : ''}`}>
-            <Toggle checked={rule.enabled} onChange={onToggle} label={rule.description} />
+          <span className={`flex items-center gap-1.5 shrink-0 ${dimmed ? 'opacity-50' : ''}`}>
+            {rule.scope_held && rule.enabled && <ScopeChip stop="yolo" />}
+            <Toggle checked={rule.enabled} disabled={held} onChange={onToggle} label={rule.description} />
           </span>
         )}
       </div>
@@ -125,7 +128,7 @@ function BuiltinDenyRow({ rule, dimmed, onToggle, onScope, scopeBusy, error, err
           )}
           {scoped && rule.scope && (
             <div className="mt-2 ml-6">
-              <ScopeSlider value={rule.scope} onChange={onScope} disabled={scopeBusy} minStop={rule.scope_min} label={i18nT('pages.settings.securityPanel.denyScope.slider_label', { name: rule.description })} />
+              <ScopeSlider value={rule.scope} onChange={onScope} disabled={held || scopeBusy} minStop={rule.scope_min} maxStop={rule.scope_max} label={i18nT('pages.settings.securityPanel.denyScope.slider_label', { name: rule.description })} />
             </div>
           )}
           <pre className="mt-1.5 ml-6 overflow-x-auto rounded-md bg-bg-elevated border border-border px-2.5 py-1.5 text-[12px] font-mono text-muted whitespace-pre-wrap break-all">{rule.pattern}</pre>
@@ -150,6 +153,7 @@ function CategoryGroup({
   allRules,
   open,
   onToggleOpen,
+  held,
   disableAll,
   onRuleToggle,
   onRuleScope,
@@ -163,6 +167,8 @@ function CategoryGroup({
   allRules?: DeniedCommandRule[]
   open: boolean
   onToggleOpen: () => void
+  /** The viewer reads the rules but cannot change them: every write is off. */
+  held: boolean
   disableAll: boolean
   onRuleToggle: (rule: DeniedCommandRule, next: boolean) => void
   onRuleScope: (rule: DeniedCommandRule, next: DenyScopeStop) => void
@@ -224,6 +230,7 @@ function CategoryGroup({
             <BuiltinDenyRow
               key={rule.id}
               rule={rule}
+              held={held}
               dimmed={disableAll && !isRuleLocked(rule)}
               onToggle={next => onRuleToggle(rule, next)}
               onScope={next => onRuleScope(rule, next)}
@@ -241,7 +248,7 @@ function CategoryGroup({
 /** A single user-authored denied-command row (Card B). Two controls, per
  *  `max-two-buttons-per-row`: the switch, and a menu holding Edit and Delete.
  *  `menu` is the section's one menu-to-dialog focus hand-off. */
-function CustomDenyRow({ rule, onToggle, onScope, scopeBusy, onEdit, onDelete, menu, error, errorHandoff }: { rule: DeniedUserRule; onToggle: (next: boolean) => void; onScope: (next: DenyScopeStop) => void; scopeBusy?: boolean; onEdit: () => void; onDelete: () => void; menu: ReturnType<typeof useMenuOpensDialog>; error?: string; errorHandoff?: boolean }) {
+function CustomDenyRow({ rule, held, onToggle, onScope, scopeBusy, onEdit, onDelete, menu, error, errorHandoff }: { rule: DeniedUserRule; held: boolean; onToggle: (next: boolean) => void; onScope: (next: DenyScopeStop) => void; scopeBusy?: boolean; onEdit: () => void; onDelete: () => void; menu: ReturnType<typeof useMenuOpensDialog>; error?: string; errorHandoff?: boolean }) {
   // `layout` so a row the A-Z sort moves is followed to its new place, not
   // teleported; `position` animates only the offset. Off under reduced motion.
   const reduceMotion = useReducedMotion()
@@ -271,11 +278,15 @@ function CustomDenyRow({ rule, onToggle, onScope, scopeBusy, onEdit, onDelete, m
             <ScopeChip stop={rule.scope} />
           </Btn>
         ) : (
-          <Toggle checked={rule.enabled} onChange={onToggle} label={rule.pattern} />
+          <span className="flex items-center gap-1.5 shrink-0">
+            {rule.scope_held && rule.enabled && <ScopeChip stop="yolo" />}
+            <Toggle checked={rule.enabled} disabled={held} onChange={onToggle} label={rule.pattern} />
+          </span>
         )}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <IconButton
+              disabled={held}
               aria-label={i18nT('pages.settings.securityPanel.pattern_actions', { name: rule.pattern })}
               onPointerDown={menu.rememberOpener}
               onKeyDown={menu.rememberOpener}
@@ -306,7 +317,7 @@ function CustomDenyRow({ rule, onToggle, onScope, scopeBusy, onEdit, onDelete, m
       <ErrorNotice variant="inline" className="mt-1" message={error} askAgent={!!errorHandoff} testId={error ? `denied-rule-error-${rule.id}` : undefined} />
       {open && scoped && rule.scope && (
         <div className="mt-2">
-          <ScopeSlider value={rule.scope} onChange={onScope} disabled={scopeBusy} minStop={rule.scope_min} label={i18nT('pages.settings.securityPanel.denyScope.slider_label', { name: rule.pattern })} />
+          <ScopeSlider value={rule.scope} onChange={onScope} disabled={held || scopeBusy} minStop={rule.scope_min} maxStop={rule.scope_max} label={i18nT('pages.settings.securityPanel.denyScope.slider_label', { name: rule.pattern })} />
         </div>
       )}
     </motion.div>
@@ -463,6 +474,7 @@ type ConfirmTarget = { kind: 'builtin'; id: string; description: string }
  */
 export function DeniedCommandsSection({ draft, onDraftChange, noteDraft, onNoteDraftChange }: { draft: string; onDraftChange: (next: string) => void; noteDraft: string; onNoteDraftChange: (next: string) => void }) {
   const qc = useQueryClient()
+  const held = useOwnerOnlyAction('security_policy.write')
   const { data: dc, isError: dcError } = useQuery<DeniedCommandsData>({ queryKey: ['denied-commands'], queryFn: api.deniedCommands })
   // One surface for the rule writes below, keyed to the row whose write was rejected so it renders BESIDE that
   // control — a long rule list puts a top-of-card banner off-screen from the
@@ -693,6 +705,7 @@ export function DeniedCommandsSection({ draft, onDraftChange, noteDraft, onNoteD
           askAgent={errorHandoff}
         />
       )}
+      {held && <OwnerOnlyNotice />}
       {/* Fallback for a rejected rule write whose row is filtered out or folded
           away (see `ruleErrorRowVisible`): the failure still needs a surface. */}
       {ruleError && !ruleErrorRowVisible && (
@@ -728,7 +741,9 @@ export function DeniedCommandsSection({ draft, onDraftChange, noteDraft, onNoteD
           {i18nT('pages.settings.securityPanel.denyScope.caption')}
         </div>
         <div className="shrink-0">
-          <SetAllRules dc={dc} busy={stopWriteBusy} onApply={stop => setScope.mutate({ stop })} />
+          <fieldset role="presentation" disabled={held} className="contents">
+            <SetAllRules dc={dc} busy={stopWriteBusy} onApply={stop => setScope.mutate({ stop })} />
+          </fieldset>
         </div>
       </div>
 
@@ -743,7 +758,7 @@ export function DeniedCommandsSection({ draft, onDraftChange, noteDraft, onNoteD
             <span className="text-[12px] text-warn leading-relaxed">
               {i18nT('pages.settings.securityPanel.denyScope.disable_all_on')}
             </span>
-            <Btn onClick={() => setDisableAll.mutate(false)} disabled={setDisableAll.isPending}>
+            <Btn onClick={() => setDisableAll.mutate(false)} disabled={held || setDisableAll.isPending}>
               {i18nT('pages.settings.securityPanel.denyScope.disable_all_clear')}
             </Btn>
           </div>
@@ -837,6 +852,7 @@ export function DeniedCommandsSection({ draft, onDraftChange, noteDraft, onNoteD
                     else next.add(category)
                     return next
                   })}
+                  held={held}
                   disableAll={disableAll}
                   onRuleToggle={onBuiltinToggle}
                   onRuleScope={onBuiltinScope}
@@ -880,6 +896,7 @@ export function DeniedCommandsSection({ draft, onDraftChange, noteDraft, onNoteD
               <CustomDenyRow
                 key={rule.id}
                 rule={rule}
+                held={held}
                 onToggle={next => toggleUser.mutate({ id: rule.id, enabled: next })}
                 onScope={next => setScope.mutate({ stop: next, id: rule.id })}
                 scopeBusy={stopWriteBusy}
@@ -899,7 +916,9 @@ export function DeniedCommandsSection({ draft, onDraftChange, noteDraft, onNoteD
             {i18nT('pages.settings.securityPanel.custom_patterns_hidden_by_filter')}
           </div>
         )}
-        <AddDenyInput value={draft} onChange={onDraftChange} note={noteDraft} onNoteChange={onNoteDraftChange} onAdd={(pattern, note) => addUser.mutateAsync({ pattern, note }).catch(() => undefined)} busy={addUser.isPending} submitError={addRejectionForDraft} />
+        <fieldset role="presentation" disabled={held} className="contents">
+          <AddDenyInput value={draft} onChange={onDraftChange} note={noteDraft} onNoteChange={onNoteDraftChange} onAdd={(pattern, note) => addUser.mutateAsync({ pattern, note }).catch(() => undefined)} busy={addUser.isPending} submitError={addRejectionForDraft} />
+        </fieldset>
       </SettingsCard>
 
       {/* A rejection describes the text that was sent, so an edit to either

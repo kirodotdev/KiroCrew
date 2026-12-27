@@ -76,7 +76,10 @@ def unstartable_reason(element: Any) -> str:
         return ""
     if shutil.which(command, path=mcp_search_path(_element_path(element))):
         return ""
-    return f"command not found on PATH: {command}"
+    return (
+        f"command not found on PATH: {command}; restart Kiro Crew if you installed it "
+        "after the gateway started"
+    )
 
 
 def prune_unstartable(

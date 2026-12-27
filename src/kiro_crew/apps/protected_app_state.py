@@ -80,6 +80,7 @@ APP_CRONS_DELETED_KIND = "app-crons-deleted"
 APP_BROWSER_SITES_KIND = "app-browser-sites"
 APP_STARTUP_KIND = "app-startup"
 APP_TOKEN_FLOORS_KIND = "app-token-floors"
+APP_UPDATE_TREES_KIND = "app-update-trees"
 
 #: Written in ``app-grants/`` once every app's set has been carried over from the app
 #: tree. Once it exists a missing record means nothing is approved.
@@ -193,6 +194,28 @@ def write_startup_text(app_name: str, text: str | None) -> None:
         return
     mkdirs_owner_only(path.parent)
     atomic_write(path, text)
+
+
+def write_update_stem(app_name: str, stem: str | None) -> None:
+    """Record the stem of *app_name*'s open update swap trees; ``None`` removes it.
+
+    Written before the swap moves the old entries out, so adoption recovery restores only
+    a tree this gateway made, never one found in the staging folder (``manager_adopt``).
+    """
+    path = _record_path(APP_UPDATE_TREES_KIND, app_name, "")
+    if stem is None:
+        path.unlink(missing_ok=True)
+        return
+    mkdirs_owner_only(path.parent)
+    atomic_write(path, stem)
+
+
+def read_update_stem(app_name: str) -> str | None:
+    """The recorded update swap stem, or ``None`` when there is none. Other faults raise."""
+    try:
+        return _record_path(APP_UPDATE_TREES_KIND, app_name, "").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
 
 
 def read_startup_text(app_name: str) -> str | None:
@@ -502,21 +525,29 @@ def read_owner_held_consent(app_name: str) -> dict[str, frozenset[str]]:
 
 
 def add_owner_held_consent(
-    app_name: str, entries: dict[str, frozenset[str]], *, replace: bool = False
+    app_name: str,
+    entries: dict[str, frozenset[str]],
+    *,
+    replace: bool = False,
+    keep: dict[str, frozenset[str]] | None = None,
 ) -> None:
     """Add *entries* to *app_name*'s owner-held approvals, under one lock.
 
     ``replace`` makes them the whole record instead, and with none removes it: a fresh
-    install, which no earlier approval under the name covers. Only the owner's install
-    consent and approval on the app's page call this. Raises ``OSError``/``ValueError``
-    when the record cannot be read or written.
+    install, which no earlier approval under the name covers. A family *keep* names
+    keeps only those of its earlier entries, so a record of approvals a later set no
+    longer stores does not grow. Only the owner's install consent and approval on the
+    app's page call this. Raises ``OSError``/``ValueError`` when the record cannot be
+    read or written.
     """
     path = _owner_held_path(app_name)
     if replace and not any(entries.values()):
         path.unlink(missing_ok=True)
         return
     with _exclusive_lock(_record_path(APP_GRANTS_KIND, app_name, ".owner-held.lock")):
-        held = {} if replace else read_owner_held_consent(app_name)
+        held = {} if replace else dict(read_owner_held_consent(app_name))
+        for family, kept in (keep or {}).items():
+            held[family] = held.get(family, frozenset()) & kept
         merged = {
             f: sorted(held.get(f, frozenset()) | entries.get(f, frozenset()))
             for f in {*held, *entries}

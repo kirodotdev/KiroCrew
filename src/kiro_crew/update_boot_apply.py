@@ -94,12 +94,14 @@ async def _record_failure_best_effort(error: str) -> None:
         logger.warning("Could not record the update failure; starting anyway", exc_info=True)
 
 
-def _forget_desktop_hand_off() -> None:
-    """Drop the hand-off record and the helper's result once the update runs."""
+def _forget_desktop_hand_off(version: str) -> None:
+    """Drop the hand-off record, the helper's result and the installer of *version*
+    once that update runs."""
     from kiro_crew.platform import desktop_installer_update as desktop
 
     update_next_start.clear_applying()
     desktop.clear_result()
+    desktop.drop_staged_installer(version)
 
 
 async def _hand_off_desktop_install(state: update_next_start.NextStartState, running: str) -> bool:
@@ -167,6 +169,8 @@ async def _hand_off_desktop_install(state: update_next_start.NextStartState, run
         )
         await asyncio.sleep(HELPER_CONFIRM_SECS)
         if not await asyncio.to_thread(platform_compat.pid_exists, helper):
+            # Reported here, so its start record must not also end a later arm.
+            await asyncio.to_thread(desktop.clear_result)
             raise RuntimeError(
                 f"The installer helper (pid {helper}) exited before it installed "
                 f"{state.armed_version}; run `kirocrew update`."
@@ -417,7 +421,7 @@ async def _apply_armed_update_at_boot() -> bool:
         )
         await _clear_arm_best_effort()
         if headless_desktop:
-            await asyncio.to_thread(_forget_desktop_hand_off)
+            await asyncio.to_thread(_forget_desktop_hand_off, state.armed_version)
         return False
     if headless_desktop:
         return await _hand_off_desktop_install(state, running)

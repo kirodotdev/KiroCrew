@@ -34,6 +34,7 @@ if TYPE_CHECKING:
         ensure_channel_folder,
         is_direct_local_request,
         live,
+        load_channel_config,
         logger,
         run_to_completion,
         stored_folder_name,
@@ -89,15 +90,9 @@ async def api_discord_config_get(request: web.Request) -> web.Response:
         return owner_denied
     from kiro_crew.config.loader import (  # noqa: F811
         CRED_DISCORD_BOT_TOKEN,
-        KiroCrewConfig,
     )
 
-    cfg = KiroCrewConfig.load()
-    # Off-loop: a secret:// reference is read and decrypted from the vault.
-    # propagate=False: a post-boot dashboard read must not re-seed os.environ,
-    # or a worker-thread setdefault could restore a credential the live watcher
-    # just popped. Boot owns the one propagation.
-    creds = await asyncio.to_thread(cfg.load_credentials, propagate=False)
+    cfg, creds = await load_channel_config()
     token = creds.get(CRED_DISCORD_BOT_TOKEN, "") or cfg.discord.bot_token
     dc = cfg.discord
     state: DashboardState = request.app["state"]
@@ -161,12 +156,10 @@ async def api_discord_intents_get(request: web.Request) -> web.Response:
     owner_denied = await require_owner_for_dashboard_caller(request, "discord.intents.read")
     if owner_denied is not None:
         return owner_denied
-    from kiro_crew.config.loader import CRED_DISCORD_BOT_TOKEN, KiroCrewConfig  # noqa: F811
+    from kiro_crew.config.loader import CRED_DISCORD_BOT_TOKEN  # noqa: F811
     from kiro_crew.discord import intent_probe
 
-    cfg = KiroCrewConfig.load()
-    # Off-loop and without propagation, as the config read above.
-    creds = await asyncio.to_thread(cfg.load_credentials, propagate=False)
+    cfg, creds = await load_channel_config()
     token = creds.get(CRED_DISCORD_BOT_TOKEN, "") or cfg.discord.bot_token
     grants = await intent_probe.cached_intent_grants(token)
     return web.json_response(

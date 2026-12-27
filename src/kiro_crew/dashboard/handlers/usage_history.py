@@ -14,6 +14,7 @@ from collections import Counter
 from typing import Any
 
 from kiro_crew import model_registry
+from kiro_crew import usage_rows as _usage_rows
 from kiro_crew.dashboard.handlers.usage_spend import _finite_number
 from kiro_crew.dashboard.handlers.usage_store import (
     _parse_row_day,
@@ -36,10 +37,11 @@ _TOKEN_CACHE_KEY: tuple[tuple[str, float, int], ...] | None = None
 _TOKEN_CACHE_TS: float = 0.0
 
 
-_TOKEN_CACHE_TTL = 120  # 2 min
+_TOKEN_CACHE_TTL = 2 * 60
 
 
-_TOKEN_HISTORY_DAYS = 30
+#: The shard retention window, the one ``kirocrew usage`` and the spend chart read.
+_TOKEN_HISTORY_DAYS = _usage_rows.WINDOW_DAYS
 
 
 def _parse_token_history() -> dict[str, Any]:

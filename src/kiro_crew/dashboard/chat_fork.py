@@ -88,6 +88,27 @@ _FORK_DIRECTION_TAIL = "tail"
 _FORK_DIRECTIONS = (_FORK_DIRECTION_HEAD, _FORK_DIRECTION_TAIL)
 _MAX_MESSAGE_ID_CHARS = 256
 
+
+def message_id_refusal(at_message_id: object) -> web.Response | None:
+    """The 400 for a present ``at_message_id`` that cannot be a row's ``meta.mid``."""
+    if at_message_id is None or (
+        isinstance(at_message_id, str)
+        and at_message_id.strip()
+        and len(at_message_id) <= _MAX_MESSAGE_ID_CHARS
+    ):
+        return None
+    return web.json_response(
+        {
+            "error": (
+                "at_message_id must be a non-empty string of at most "
+                f"{_MAX_MESSAGE_ID_CHARS} characters"
+            ),
+            "code": "invalid_field_type",
+        },
+        status=400,
+    )
+
+
 # Roles a fork COPIES. Wider than the visible index space above on purpose: a
 # section marker is a boundary between turns, so dropping it moves the boundary.
 _FORKED_ROLES = ("user", "assistant", SECTION_MARKER_ROLE)
@@ -585,21 +606,9 @@ async def api_chat_slot_fork(
         body = {}
     at_index = body.get("at_message_index")
     at_message_id = body.get("at_message_id")
-    if at_message_id is not None and (
-        not isinstance(at_message_id, str)
-        or not at_message_id.strip()
-        or len(at_message_id) > _MAX_MESSAGE_ID_CHARS
-    ):
-        return web.json_response(
-            {
-                "error": (
-                    "at_message_id must be a non-empty string of at most "
-                    f"{_MAX_MESSAGE_ID_CHARS} characters"
-                ),
-                "code": "invalid_field_type",
-            },
-            status=400,
-        )
+    bad_message_id = message_id_refusal(at_message_id)
+    if bad_message_id is not None:
+        return bad_message_id
     prompt = body.get("prompt")
     mode_override = _coerce_requested_mode(body.get("mode"))
     if mode_override is not None and mode_override != "":
@@ -776,6 +785,9 @@ def _shape_fork_child(
 
         new_slot.backend = slot.backend
         note_session_backend_pick(new_slot.key, slot.backend)
+    # A worker's conductor-chosen trigger list goes with the worker template the
+    # child keeps: set once at birth like the pick, so the birth save writes it too.
+    new_slot.trigger_skills = slot.trigger_skills
     new_slot.reasoning_effort = slot.reasoning_effort
     # Inherited beside the model it belongs to: the constructor takes `model` and
     # the routing choice is the other half of the same answer, so a fork of an

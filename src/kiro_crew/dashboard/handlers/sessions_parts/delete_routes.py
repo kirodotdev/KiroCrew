@@ -171,6 +171,19 @@ async def _delete_claimed_session(
             await _rollback_ledger_exclusion(session_ledger, delete_claim, restore_carry=True)
         except session_ledger.LedgerExclusionError:
             return _ledger_rollback_refusal()
+        # A transcript that was never there is a finished delete. One that still is (its
+        # lock stayed held, or a file that goes with it could not) is a refusal, so no
+        # caller takes the 200 for a deleted chat.
+        if await asyncio.to_thread(state.conversation_log.has_log, key):
+            return web.json_response(
+                {
+                    "ok": False,
+                    "error": "This session's files are in use or could not be removed, so it "
+                    "was not deleted. Try again.",
+                    "code": "session_files_not_removed",
+                },
+                status=409,
+            )
 
     if ok:
         if request_app:

@@ -346,6 +346,15 @@ def _retire_stale_include_text(store, r):
     return functools.partial(watcher._retire_stale_include_text, r.sid, ["/notes/doc.adoc"])
 
 
+def _dashboard_skip_file(store, r):
+    from kiro_crew.dashboard.handlers.knowledge_sources import _set_file_state
+    from kiro_crew.knowledge.folder_watcher import FolderWatcher
+
+    watcher = FolderWatcher(store, MagicMock())
+    watcher._update_state(r.sid, "/notes/doc.md", "H1", 1.0, "[]", "now", "failed")
+    return functools.partial(_set_file_state, store, r.sid, "/notes/doc.md", "skipped")
+
+
 def _agent_residue(store, *, gone_group: bool) -> str:
     """An agent document's unowned items and the marker of the ingest that wrote them."""
     from kiro_crew.knowledge.agent_source import ensure_agent_source
@@ -404,6 +413,7 @@ _OTHER_WRITES = {
     "reclaim_orphans:sources": _reclaim_orphan_sources,
     "reclaim_orphans:relations": _reclaim_orphan_relations,
     "retire_stale_include_text": _retire_stale_include_text,
+    "dashboard_skip_file": _dashboard_skip_file,
     "adopt_agent_sole_copy_residue": _adopt_sole_copy_residue,
     "reclaim_agent_source_residue:chunk": _reclaim_agent_residue,
     "ensure_entity_alias_index": _ensure_entity_alias_index,

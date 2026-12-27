@@ -27,7 +27,6 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from kiro_crew.dashboard import token_auth
 from kiro_crew.dashboard.server import (
     _apply_security_headers,
     _register_dist_static_routes,
@@ -93,15 +92,8 @@ class TestVendorPreflight:
 
         application = web.Application(middlewares=[apply_headers])
         application["state"] = SimpleNamespace(instances_manager=None)
-        # _register_dist_static_routes resets token_auth's module-level
-        # app-window registry as a side effect; restore it so this fixture
-        # cannot leak state into unrelated tests in the same worker.
-        prior_app_windows = token_auth._APP_WINDOW_EXCLUDED_PATHS
         _register_dist_static_routes(application, _make_dist(tmp_path))
-        try:
-            yield application
-        finally:
-            token_auth.register_app_window_paths(list(prior_app_windows))
+        yield application
 
     @pytest.mark.asyncio
     async def test_pna_preflight_grants_private_network(self, app) -> None:

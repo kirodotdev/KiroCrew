@@ -99,14 +99,24 @@ LABEL org.opencontainers.image.source="${SOURCE_REPO_URL}" \
 # findutils/procps-ng/tar/gzip/openssl, which Debian slim carried and the AL2023 base
 # does not. curl-minimal is already in the base and is named to keep this list
 # the whole runtime toolset.
+#
+# diffutils (diff, cmp), hostname and which: Debian slim carried them too, and the
+# read-only command list (security/readonly_bash.py) runs `diff`, `hostname` and
+# `which` without asking, so an agent shell must find them. The which package
+# also installs /etc/profile.d/which2.sh and which2.csh, which export `which` as a
+# shell function into every login and interactive shell; a gateway started from
+# such a shell refuses every name-based approval (name_grant's inherited-function
+# check), so both files are removed.
 RUN dnf install -y --setopt=install_weak_deps=False \
         python3.12 \
         python3.12-pip \
         ca-certificates \
         curl-minimal \
+        diffutils \
         findutils \
         git \
         gzip \
+        hostname \
         openssl \
         procps-ng \
         ripgrep \
@@ -114,7 +124,9 @@ RUN dnf install -y --setopt=install_weak_deps=False \
         tar \
         unzip \
         util-linux \
+        which \
     && dnf clean all \
+    && rm -f /etc/profile.d/which2.sh /etc/profile.d/which2.csh \
     && ln -sf /usr/bin/python3.12 /usr/local/bin/python3 \
     && ln -sf /usr/bin/python3.12 /usr/local/bin/python \
     && ln -sf /usr/bin/pip3.12 /usr/local/bin/pip
