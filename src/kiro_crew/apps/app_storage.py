@@ -24,6 +24,7 @@ from urllib.parse import quote, unquote
 
 from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 from kiro_crew.constants import WINDOWS_DEVICE_STEMS
+from kiro_crew.platform_compat import is_symlink_loop_error
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -331,7 +332,7 @@ class AppStorage:
                 if not stat.S_ISREG(path.stat().st_mode):
                     continue  # no value here: ``get`` reads only a regular file
             except OSError as exc:
-                if exc.errno in _NO_ENTRY_ERRNOS:
+                if exc.errno in _NO_ENTRY_ERRNOS or is_symlink_loop_error(exc):
                     continue  # nothing there for a read to open
                 # any other error: the entry's kind cannot be read, so its name is kept
             if _is_digest_stem(path.stem):

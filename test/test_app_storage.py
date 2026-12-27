@@ -5,6 +5,7 @@ Properties 18, 19: Storage key isolation and key validation.
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
 from pathlib import Path
@@ -780,6 +781,26 @@ class TestAppStorageListsOnlyFiles:
         _symlink_or_skip(tmp_path / "kv" / "probe.json", target)
         assert storage.get("probe") == {"v": "linked"}
         assert storage.list_keys() == ["probe", "real"]
+
+    def test_a_link_loop_as_windows_reports_it_is_not_listed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Windows answers a link that points at itself with error 1921, not ``ELOOP``."""
+        storage = AppStorage("test-app", tmp_path)
+        storage.set("real", {"ok": True})
+        probe = tmp_path / "kv" / "probe.json"
+        probe.write_text("{}", encoding="utf-8")
+        real_stat = Path.stat
+
+        def _stat(path: Path, **kwargs: bool) -> os.stat_result:
+            if path == probe:
+                loop = OSError(errno.EINVAL, "the name of the file cannot be resolved")
+                loop.winerror = 1921
+                raise loop
+            return real_stat(path, **kwargs)
+
+        monkeypatch.setattr(Path, "stat", _stat)
+        assert storage.list_keys() == ["real"]
 
     @pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="POSIX directory mode bits")
     def test_a_key_folder_that_cannot_be_searched_still_lists_its_names(
