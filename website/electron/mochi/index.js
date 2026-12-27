@@ -907,7 +907,7 @@ async function reconcileMochi() {
   } = require("./avatarWindow");
   const { hidePanelOnDisable, restorePanelOnEnable } = require("./panelWindow");
   const { closeSettingsWindow, setSettingsBaseUrl } = require("./settingsWindow");
-  const { unregisterMochiShortcuts, areMochiShortcutsRegistered } = require("./shortcuts");
+  const { releaseMochiShortcuts, areMochiShortcutsRegistered } = require("./shortcuts");
 
   // Keep the avatar module's gateway origin current every tick, so a user's
   // right-click > Avatars works even when the picker was never opened at
@@ -979,7 +979,11 @@ async function reconcileMochi() {
     resetAvatarChoiceGuard();
     // Drop the global shortcuts while disabled, and forget any hideAll toggle
     // state so a later enable starts from a clean (windows-shown) baseline.
-    if (areMochiShortcutsRegistered()) unregisterMochiShortcuts();
+    // The window host takes them over for a record it serves, so what the user chose
+    // since the shell started goes to it first. A copy that failed is tried again on
+    // the next tick.
+    handedToHost = state === "hosted" && (handedToHost || handOffToHost());
+    if (areMochiShortcutsRegistered()) releaseMochiShortcuts(shortcutsOf(machineStore));
     mochiWindowsHidden = false;
     // Re-arm the first-open chat panel for the next enable.
     mochiPanelAutoOpened = false;
@@ -990,6 +994,7 @@ async function reconcileMochi() {
     return RECONCILE_IDLE;
   }
 
+  handedToHost = false;
   // Past here the pet is alive: either the host's Mochi is on, or it is off and
   // the pet is being served by a remote that is still live and still has Mochi
   // enabled. Everything below addresses the SHOWN gateway, so both cases take
@@ -1467,6 +1472,29 @@ function startMochiWatcher() {
   app.on("before-quit", () => { if (timer) clearTimeout(timer); });
 }
 
+/** The desktop window host's gateway-choice and binding stores; see initMochi. */
+let hostStores = {};
+/** Whether the window host serves Mochi and has the user's choices. */
+let handedToHost = false;
+
+/** Copy the crew the pet shows and the user's rebinds into the window host's stores; false when a write failed. */
+function handOffToHost() {
+  try {
+    const written = require("./hostHandOff").seedHostMachinePrefs({
+      machineStore,
+      gatewayStore: hostStores.gatewayStore,
+      prefsStore: hostStores.prefsStore,
+      defaults: require("./shortcuts").ACCELERATORS,
+      log: glog,
+    });
+    if (written.length) glog(`mochi: handed ${written.join(", ")} to the desktop window host`);
+    return true;
+  } catch (error) {
+    glog("mochi: host hand-off failed: " + (error && error.message));
+    return false;
+  }
+}
+
 /**
  * Start the pet watcher. `backendUrl`/`fetchGatewayAuth`/`glog` are the
  * shell's own: the local gateway origin, a resolver that tries every gateway
@@ -1482,19 +1510,8 @@ function initMochi(deps) {
   fetchGatewayAuth = deps.fetchGatewayAuth;
   glog = deps.glog;
   for (const line of pendingGlogs.splice(0)) glog(line);
-  const hostStores = deps.hostStores || {};
-  try {
-    const written = require("./hostHandOff").seedHostMachinePrefs({
-      machineStore,
-      gatewayStore: hostStores.gatewayStore,
-      prefsStore: hostStores.prefsStore,
-      defaults: require("./shortcuts").ACCELERATORS,
-      log: glog,
-    });
-    if (written.length) glog(`mochi: handed ${written.join(", ")} to the desktop window host`);
-  } catch (error) {
-    glog("mochi: host hand-off failed: " + (error && error.message));
-  }
+  hostStores = deps.hostStores || {};
+  handOffToHost();
   try {
     require("./panelWindow").setMainWindowGetter(deps.getMainWindow);
   } catch {
