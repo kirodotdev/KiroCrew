@@ -841,7 +841,11 @@ def rebuild_agent_config(
         )
 
     from kiro_crew.mcp_cleanup import mcp_entry_is_muted
-    from kiro_crew.mcp_provenance import is_withheld_mute
+    from kiro_crew.mcp_provenance import (
+        is_missing_mute,
+        is_rebuild_mute,
+        mount_only_entry_names,
+    )
     from kiro_crew.mcp_utils import mcp_server_alias
 
     # Every server muted in the spec being rebuilt, read BEFORE resolution drops
@@ -855,7 +859,7 @@ def rebuild_agent_config(
     _muted_aliases = {
         mcp_server_alias(srv)
         for srv, spec in (_spec_servers if isinstance(_spec_servers, dict) else {}).items()
-        if mcp_entry_is_muted(spec) and not is_withheld_mute(spec)
+        if mcp_entry_is_muted(spec) and not is_rebuild_mute(spec)
     }
     resolved = mcp_sources.resolve_mcp_servers(config, sources, _resolve_command)
     # After resolution, so both entries carry the resolved command they are compared on.
@@ -866,6 +870,13 @@ def rebuild_agent_config(
     # These are explicitly installed by the user via AIM's installer or
     # manual mcp.json edits — unlike managed servers, they should always
     # be registered regardless of fresh/existing config state.
+    # A server a change card put on the MCP page is stamped mount-only there. Its
+    # mount alias counts too: an unstamped entry with the same launch collapses
+    # onto that alias (``mcp_aliases._norm_mcp_spec``), and withholding wins.
+    _stamped = mount_only_entry_names(
+        sources.kirocrew, sources.kiro_global, sources.provider_global
+    )
+    _mount_only |= _stamped | {mounted[n] for n in _stamped if n in mounted}
     mcp_sources.sync_shared_server_refs(config, sources, mounted, mount_only=_mount_only)
     managed_mcp.register_managed_refs(
         config, fresh_install=fresh_install, gated_off=gated_off, mounted_aliases=mounted
@@ -913,26 +924,39 @@ def rebuild_agent_config(
                 base_raw_out[0] if base_raw_out else None,
                 set_aside=bool(set_aside_out),
             )
-            default_spec_commit.write_default_spec(
-                path,
-                config,
-                clean=clean,
-                gated_off=gated_off,
-                sources=sources,
-                resolved=resolved,
-                app_owned_at_start=_app_owned_at_start,
-            )
+            from kiro_crew import host_import_ledger
+
+            with host_import_ledger.spec_imports(path, config):
+                default_spec_commit.write_default_spec(
+                    path,
+                    config,
+                    clean=clean,
+                    gated_off=gated_off,
+                    sources=sources,
+                    resolved=resolved,
+                    app_owned_at_start=_app_owned_at_start,
+                    mounted=mounted,
+                )
             from kiro_crew import mcp_dropped_servers
 
             # Keep the report ordered with spec writes; aliases can still be mounted.
-            # A muted server's missing command is not a drop (``_muted_aliases``).
+            # A muted server's missing command is not a drop (``_muted_aliases``);
+            # one kept only under the rebuild's own missing-program mute is, and is
+            # recorded under the name it is mounted at (a collision suffix included).
+            _drops: dict[str, str] = {}
+            _servers = config["mcpServers"]
+            for key, command in resolved.unresolved_commands.items():
+                alias = mcp_server_alias(key)
+                own = mounted.get(key) or key
+                if own in _servers:  # kept: only the rebuild's own mute is a drop
+                    if is_missing_mute(_servers[own]):
+                        _drops[own] = command
+                elif alias in _muted_aliases:
+                    continue
+                elif alias not in _servers or is_missing_mute(_servers[alias]):
+                    _drops.setdefault(key, command)
             mcp_dropped_servers.record_rebuild_drops(
-                {
-                    key: command
-                    for key, command in resolved.unresolved_commands.items()
-                    if mcp_server_alias(key) not in config["mcpServers"]
-                    and mcp_server_alias(key) not in _muted_aliases
-                },
+                _drops,
                 unused_own=mcp_sources.unused_own_entries(config, sources, mounted),
             )
         except (_AgentSpecUnreadable, CrewConfigUnreadable) as exc:
@@ -1364,15 +1388,24 @@ def ensure_agent_materialized(agent: str | None) -> bool:
         if agent_file.exists():
             from kiro_crew import mcp_dropped_servers
             from kiro_crew.env import expand_spec_args
+            from kiro_crew.mcp_rebuild_mutes import missing_entry_paths
             from kiro_crew.platform import operator_deny_grants
 
-            # The rebuild resolver's own expansion and search path, minus a
-            # server's ``env.PATH``: a program found here the rebuild finds too,
-            # so it mounts the server and clears the record, and this stops firing.
+            # The rebuild resolver's own expansion and search path, with the
+            # ``env.PATH`` of an entry kept under the missing mute (a dropped one
+            # left no PATH): a program found here the rebuild finds too, so it
+            # mounts the server and clears the record, and this stops firing.
+            dropped = mcp_dropped_servers.load_dropped()
+            kept = missing_entry_paths(agent_file) if dropped else {}
             found = [
                 name
-                for name, rec in mcp_dropped_servers.load_dropped().items()
-                if shutil.which(expand_spec_args([rec["command"]])[0], path=mcp_search_path(""))
+                for name, rec in dropped.items()
+                for env_path, written in (kept.get(name, ("", "")),)
+                if any(
+                    shutil.which(expand_spec_args([cmd])[0], path=mcp_search_path(env_path))
+                    for cmd in (rec["command"], written)
+                    if cmd
+                )
             ]
             last_read = _mcp_sources_read
             damaged = _set_aside_damaged_main_spec(agent_file)

@@ -143,7 +143,7 @@ class _Entry:
 
 def _expired_shell(snap: Snapshot) -> Snapshot:
     """*snap* without its tree, screenshot and selection: its age, window and budget only."""
-    return replace(snap, elements=(), image_jpeg=b"", selected_text="")
+    return replace(snap, elements=(), walked=(), image_jpeg=b"", selected_text="")
 
 
 class SnapshotIndex:
@@ -298,6 +298,7 @@ class SnapshotIndex:
                     replace(
                         snap,
                         elements=kept,
+                        walked=snap.walked or snap.elements,
                         narrowed=snap.narrowed or len(kept) < len(snap.elements),
                     )
                 )

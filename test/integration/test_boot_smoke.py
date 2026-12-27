@@ -23,6 +23,7 @@ from integration import conftest as harness
 
 from kiro_crew import identity_stores, onboarding_sources, safety_override
 from kiro_crew.agent_sdk import host_auth
+from kiro_crew.config import bots_missing
 from kiro_crew.dashboard.handlers import kiro_usage_api
 from kiro_crew.platform import governance
 from kiro_crew.slack.gateway import GatewayOrchestrator
@@ -99,6 +100,19 @@ def test_the_reset_forgets_the_confirm_tools_memo(monkeypatch: pytest.MonkeyPatc
     harness._reset_home_bound_globals()
     assert governance._CONFIRM_PATTERNS_MEMO is None
     assert harness.home_bound_globals_are_clear()
+
+
+def test_the_reset_forgets_the_bots_of_the_last_home() -> None:
+    """A boot's config watcher remembers the home's Bots. Kept, they would read as lost
+    Bots in the next home, and the watcher would not begin with that home's own."""
+    bots_missing.started(b'{"agents": {"a": {}, "b": {}}}')
+    harness._reset_home_bound_globals()
+    next_home = b'{"agents": {"c": {}}}'
+    bots_missing.started(next_home)
+    bots_missing.loaded(next_home, bots_missing.seen())
+    assert (bots_missing.loss(), bots_missing._seen) == (None, {"c": ""})
+    harness._reset_home_bound_globals()
+    assert (bots_missing._known, bots_missing._seen) == (None, None)
 
 
 def test_the_reset_forgets_the_memory_graphs(tmp_path: Path) -> None:

@@ -572,7 +572,8 @@ def _reset_kept_grants() -> None:
     if chat_trust_restart is not None:
         chat_trust_restart._reset_for_tests()
     for name in ("kiro_crew.dashboard.chat_yolo", "kiro_crew.dashboard.yolo_migration"):
-        if (module := sys.modules.get(name)) is not None:  # per-chat YOLO, _cached move
+        # Per-chat YOLO; the move's _cached record, _pressed, _generation, _skipped_mark.
+        if (module := sys.modules.get(name)) is not None:
             module._reset_for_tests()
 
 
@@ -1420,6 +1421,9 @@ def _reset_chromium_opt_in_record():
             record = getattr(module, name, None)
             if record is not None:
                 record.clear()
+        pages = sys.modules.get("kiro_crew.computer_use.chromium_page_macos")
+        if pages is not None:
+            pages._processes.clear()
 
     clear()
     try:

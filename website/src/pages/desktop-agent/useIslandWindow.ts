@@ -7,13 +7,51 @@
  * (`runtime/desktop-agent/panel-window.js`, `fitSize`); it never animates
  * itself, since the surface does.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import './desktopAgentIsland.css'
 
 /** The attribute on `<html>` that clears the document's background. index.html
  *  sets it, and holds the rule it selects, before the first paint. */
 export const ISLAND_DOCUMENT_ATTR = 'data-desktop-agent-island'
+
+/** The panel's window is a rectangle and its faces are round, so its corners are
+ *  clear, and macOS gives a click on them to this window all the same. While the
+ *  pointer is over one the app lets clicks through (`desktopAgentAPI.passClicks`),
+ *  and the moves still come here. Where the pointer is, the browser says: every
+ *  box from *frame* in has the face's round corners. It is asked again as the
+ *  face changes size under a pointer that rests. */
+export function useClearCorners(frame: RefObject<HTMLElement | null>, inView: boolean, passClicks: ((on: boolean) => void) | undefined): void {
+  useEffect(() => {
+    const el = frame.current
+    if (!el || !inView || !passClicks) return
+    let passing = false
+    let at: { x: number; y: number; held: boolean } | null = null
+    const tell = (on: boolean) => {
+      if (on === passing) return
+      passing = on
+      passClicks(on)
+    }
+    const move = (e: PointerEvent) => {
+      // What a button went down on has it until it comes up.
+      at = { x: e.clientX, y: e.clientY, held: e.buttons !== 0 }
+      if (!at.held) tell(!el.contains(e.target as Node))
+    }
+    const gone = () => { at = null; tell(false) }
+    const again = () => { if (at && !at.held) tell(!el.contains(document.elementFromPoint(at.x, at.y))) }
+    const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(again)
+    sizes?.observe(el)
+    const heard = ['pointermove', 'pointerdown', 'pointerup', 'pointercancel'] as const
+    for (const type of heard) window.addEventListener(type, move, true)
+    document.documentElement.addEventListener('pointerleave', gone)
+    return () => {
+      sizes?.disconnect()
+      for (const type of heard) window.removeEventListener(type, move, true)
+      document.documentElement.removeEventListener('pointerleave', gone)
+      tell(false)
+    }
+  }, [frame, inView, passClicks])
+}
 
 /** Marks the document as the island's while the page is mounted, which
  *  index.html already did for the panel's own path. */

@@ -115,7 +115,40 @@ def snapshot(p: Mapping[str, Any]) -> dict[str, Any]:
         for g in store.live()
         if g.get("app") == p["app"] and g.get("kind") == p["kind"]
     ]
-    return {"installed": manifest is not None, "label": label or str(p["app"]), "grants": live}
+    return {
+        "installed": manifest is not None,
+        "label": label or str(p["app"]),
+        "grants": live,
+        "machines": _matching_machines(p),
+    }
+
+
+#: The most matching machines a grant card names; the rest is a count.
+_MACHINES_SHOWN = 20
+
+
+def _matching_machines(p: Mapping[str, Any]) -> list[str] | None:
+    """The attached machines the destination glob of grant *p* matches now; ``None`` for a
+    grant with no destination, or when the records cannot be read. A detach grant covers
+    only the hosts of the app it is for. Blocking."""
+    from kiro_crew.apps.hosts_attach import attached_jobs
+    from kiro_crew.cloud.launch_job import LaunchJobStore
+    from kiro_crew.owner_actions.grants import destination_matches
+    from kiro_crew.owner_actions.request_kinds import shown
+
+    scope = p.get("scope")
+    scope = scope if isinstance(scope, Mapping) else {}
+    glob = str(scope.get("destination") or "")
+    if not glob:
+        return None
+    app = str(scope.get("for_app") or p["app"]) if p.get("kind") == "host.detach" else ""
+    try:
+        jobs = attached_jobs(LaunchJobStore().list(), app)
+    except Exception:  # noqa: BLE001 - an unread list names no machine, and refuses nothing
+        return None
+    return sorted(
+        {shown(j.label or j.profile) for j in jobs if destination_matches(glob, j.profile)}
+    )
 
 
 def _what(kind: str, scope: Mapping[str, Any]) -> str:
@@ -157,6 +190,16 @@ def build_grant_preview(p: dict[str, Any], snap: dict[str, Any], out: dict[str, 
         {"label": "Without asking", "after": _display(_what(p["kind"], p["scope"]))},
         {"label": "Lasts", "after": terms},
     ]
+    machines = snap.get("machines")
+    if machines is not None:
+        more = len(machines) - _MACHINES_SHOWN
+        names = [*machines[:_MACHINES_SHOWN], *([f"and {more} more"] if more > 0 else [])]
+        out["changes"].append(
+            {
+                "label": "Attached machines that match now",
+                "after": _display(", ".join(names) or "none"),
+            }
+        )
     out["risk"] = RISK_WIDEN
     body: dict[str, Any] = {
         "app": p["app"],

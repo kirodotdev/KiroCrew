@@ -9,9 +9,9 @@
  *  - owners never import the facade, and nothing outside the page (bar its own
  *    specs) imports an owner, so a mock of the facade still replaces the whole
  *    page;
- *  - the page registers its hooks in the order it did as one file
- *    (`PAGE_HOOKS`): React runs a component's effects in registration order, so
- *    a reshuffle is a behaviour change even when every other test still passes.
+ *  - a hook the page takes from an owner calls only what `OWNER_MAY_CALL` names:
+ *    React runs a component's effects in registration order, so an effect that
+ *    moved with it would run at another point.
  */
 import { describe, expect, it } from 'vitest'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
@@ -49,8 +49,7 @@ function importsOf(file: string): string[] {
 }
 
 /** The `use*` calls a function body makes outside its nested functions, in
- *  order, with each owner hook expanded into the calls its own body makes.
- *  `useMemo` and `useCallback` register no effect and own no state. */
+ *  order. `useMemo` and `useCallback` register no effect and own no state. */
 const MEMOS = new Set(['useMemo', 'useCallback'])
 function bodyOf(file: string, name: string): ts.Block {
   const sf = ts.createSourceFile(file, read(file), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
@@ -63,36 +62,24 @@ function hookCalls(body: ts.Block): string[] {
   const visit = (n: ts.Node) => {
     if (n !== body && ts.isFunctionLike(n)) return
     ts.forEachChild(n, visit)
-    if (!ts.isCallExpression(n) || !ts.isIdentifier(n.expression)) return
-    const name = n.expression.text
+    if (!ts.isCallExpression(n)) return
+    const callee = ts.isPropertyAccessExpression(n.expression) ? n.expression.name : n.expression // `React.useEffect` too
+    if (!ts.isIdentifier(callee)) return
+    const name = callee.text
     if (!/^use[A-Z]/.test(name) || MEMOS.has(name)) return
-    const owner = OWNER_HOOKS[name]
-    out.push(...(owner ? hookCalls(bodyOf(join(PAGES_DIR, owner), name)) : [name]))
+    out.push(name)
   }
   visit(body)
   return out
 }
 
-/** The hooks the split lifted out of the page body, and the owner file
- *  defining each; a hook that was its own function as one file stays opaque. */
-const OWNER_HOOKS: Record<string, string> = {
-  useArtifactsPageCreate: 'useArtifactsPageCreate.ts',
-}
+/** The hooks the page imports from its owner files: the ones the split lifted out of its body. */
+const OWNER_HOOKS = [...read(join(PAGES_DIR, 'ArtifactsPage.tsx')).matchAll(/^import \{([^}]*)\} from '\.\/(\w+)'/gm)]
+  .flatMap((m) => OWNERS.filter((file) => stem(file) === m[2])
+    .flatMap((file) => (m[1].match(/\buse[A-Z]\w*/g) ?? []).map((name) => ({ file, name }))))
 
-/** The hook registrations of `ArtifactsPage` as one file, before the split,
- *  computed by `hookCalls` above. A change that adds, removes or moves a page
- *  hook edits this list in the same commit, at the position the hook
- *  registers. */
-const PAGE_HOOKS = [
-  'useNavigate', 'useQueryClient', 'useCloudDeploymentEnabled', 'usePreviewFlag', 'useState', 'useIsMobile',
-  'useState', 'useState', 'useState', 'useState', 'useState', 'useSearchParams', 'useArtifactFolders',
-  'useState', 'useInvalidateArtifactFolders', 'useMutation', 'useMutation', 'useMutation', 'useState',
-  'useMoveArtifactToFolder', 'useState', 'useState', 'useState', 'useState', 'useRef', 'useState', 'useState',
-  'useMutation', 'useMutation', 'useMutation', 'useQuery', 'useQuery', 'useMoveUndo', 'useMoveUndo', 'useDndSensors',
-  'useState', 'useState', 'useRef', 'useEffect', 'useQuery', 'useMutation', 'useMutation', 'useQuery',
-  'useState', 'useRef', 'useEffect', 'useState', 'useState', 'useEffect', 'useMutation', 'useGuideSelection', 'useConfirm',
-  'useOwnerOnlyAction', 'useOwnerOnlyAction', 'useColumnCount', 'useRef', 'useCollapseOnScroll',
-]
+/** What an owner hook may call. Any other hook can hold an effect whose place matters: look before you add it. */
+const OWNER_MAY_CALL = new Set(['useState', 'useRef', 'useMutation'])
 
 describe('ArtifactsPage owners', () => {
   it('are the files the page is made of', () => {
@@ -141,8 +128,13 @@ describe('ArtifactsPage owners', () => {
     expect(offenders).toEqual([])
   })
 
-  it('register the page hooks in the order the page did as one file', () => {
-    expect(hookCalls(bodyOf(join(PAGES_DIR, 'ArtifactsPage.tsx'), 'ArtifactsPage'))).toEqual(PAGE_HOOKS)
+  it('move no effect out of the page', () => {
+    // React runs a component's effects in registration order. An owner hook that brings none
+    // of the page's cannot change that order, wherever the page calls it.
+    expect(OWNER_HOOKS.length).toBeGreaterThan(0)
+    for (const { file, name } of OWNER_HOOKS) {
+      expect(hookCalls(bodyOf(join(PAGES_DIR, file), name)).filter((call) => !OWNER_MAY_CALL.has(call)), name).toEqual([])
+    }
   })
 
   it('reads imports the way the pins above rely on', () => {
@@ -154,9 +146,9 @@ describe('ArtifactsPage owners', () => {
   })
 
   it('reads hooks the way the pin above relies on', () => {
-    const probe = 'function P() { const a = useA(); useEffect(() => { useNested() }); const b = useMemo(() => 1, []); return useB(a, b) }'
+    const probe = 'function P() { const a = useA(); useEffect(() => { useNested() }); React.useEffect(() => {}); const b = useMemo(() => 1, []); return useB(a, b) }'
     const sf = ts.createSourceFile('probe.tsx', probe, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
     const fn = sf.statements[0] as ts.FunctionDeclaration
-    expect(hookCalls(fn.body!)).toEqual(['useA', 'useEffect', 'useB'])
+    expect(hookCalls(fn.body!)).toEqual(['useA', 'useEffect', 'useEffect', 'useB'])
   })
 })

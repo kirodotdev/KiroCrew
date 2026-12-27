@@ -28,6 +28,7 @@ import SkillContextBudget from './SkillContextBudget'
 import InjectionRow from './SkillInjectionRow'
 import { SKILL_SORTS, pendingCreatedAt, siblingUpdates, sortByCreated, sortSkills, type SkillSort } from './skillSort'
 import { bestFilterMatch } from '../../utils/filterSelection'
+import { titleWords } from '../../utils/titleWords'
 import SimpleSelect from '../../components/SimpleSelect'
 import { useConfirm } from '../../components/ConfirmDialog'
 import { EMPTY_FORM, useSkillDraftGuard } from './useSkillDraftGuard'
@@ -58,7 +59,7 @@ const PANE_SHELL_CLASS = 'flex gap-3 -mx-2 md:mx-0 h-[calc(100vh-260px)] support
 const APPROVE_PENDING_KEY = ['skills-pending-approve'] as const
 
 /** Humanize a kebab/snake-case skill name for display. */
-const displayName = (s: Skill) => s.name.replace(/[-_]/g, ' ').replace(/\b\w/g, c => c.toUpperCase())
+const displayName = (s: Skill) => titleWords(s.name.replace(/[-_]/g, ' '))
 
 /** A list row's usage text, or null for a skill with no recorded use.
  *
@@ -371,10 +372,11 @@ export default function SkillsTab({ checkHours }: { checkHours?: number }) {
   })
 
   // Two groups: skills KiroCrew can edit (kirocrew + kiro-cli's own dirs) and
-  // read-only AIM-package skills.  The text filter is applied to both.
+  // read-only AIM-package skills.  The text filter is applied to both. It reads the
+  // shown name too: `Işık` in small letters is `işık`, not `ışık`.
   const { localSkills, packageSkills } = useMemo(() => {
     const q = skillFilter.toLowerCase()
-    const match = (s: Skill) => !q || (s.name + ' ' + s.key + ' ' + (s.description || '')).toLowerCase().includes(q)
+    const match = (s: Skill) => !q || (s.name + ' ' + s.key + ' ' + (s.description || '') + ' ' + displayName(s)).toLowerCase().includes(q)
     return {
       localSkills: sortSkills(skills.filter(s => s.source !== 'package').filter(match), skillSort),
       packageSkills: sortSkills(skills.filter(s => s.source === 'package').filter(match), skillSort),

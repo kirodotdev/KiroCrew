@@ -43,6 +43,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.updates_apply import _audit_restart_denied  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _busy_census  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _cron_claims_now  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_apply import _home_policy_refusal  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _quiescence_of  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _read_force_flag  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _read_update_request  # noqa: F401
@@ -51,6 +52,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.updates_apply import _restart_census  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _restart_gateway  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _restart_running  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_apply import _restore_pending_refusal  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _start_gateway_restart  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _update_record_busy  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _work_in_flight_response  # noqa: F401
@@ -219,6 +221,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.config.overlay_owners import OverlayPin  # noqa: F401
     from kiro_crew.config.overlay_owners import overlay_pin  # noqa: F401
     from kiro_crew.cron import stop_cron_before_restart  # noqa: F401
+    from kiro_crew.dashboard import interrupted_job_turns  # noqa: F401
     from kiro_crew.dashboard import kept_wake_marks  # noqa: F401
     from kiro_crew.dashboard import restart_resume  # noqa: F401
     from kiro_crew.dashboard.app_credential_cutoff import app_credential_issued_at  # noqa: F401

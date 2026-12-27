@@ -953,6 +953,26 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "harness gains or loses: the server is unusable either way, and the report "
         "already names it on every backend that sends the array"
     ),
+    "ACP_BACKENDS_MCP_SSE_RELAY": (
+        "whether a server that speaks only the older `sse` transport starts through "
+        "Crew's relay. A repair on the start path, not a capability a reader choosing a "
+        "harness gains or loses: the server's tools work on every backend that sends "
+        "the array"
+    ),
+    "ACP_BACKENDS_MCP_SSE_BY_TYPE": (
+        "whether Crew has to type such a server's element for the harness to connect to "
+        "it. The other half of the repair above, for a harness that has the transport"
+    ),
+    "ACP_BACKENDS_MCP_FAILURE_ENDS_START": (
+        "whether every server starts through Crew's relay, because the harness would "
+        "refuse the whole session over one that does not come up. A repair on the start "
+        "path: with it a broken server costs its own tools on every backend"
+    ),
+    "ACP_BACKENDS_MCP_SILENCE_HOLDS_START": (
+        "whether a server that failed its last status check starts through Crew's relay, "
+        "because the harness would wait for a silent one before the chat starts. The "
+        "same repair as the set above, for a harness that only waits"
+    ),
     "ACP_BACKENDS_HONOR_ZERO_TOOL_BAN": (
         "whether an agent spec's `\"tools\": []` holds against this backend's "
         "NATIVE tools too, or only narrows the MCP allowlist. Read by the "

@@ -762,6 +762,21 @@ async def _handle_restart(
         )
         await respond("⛔ The gateway is still starting. Try again in a moment.")
         return
+    if relaunched:
+        # The in-place restart below asks this itself; the exit asks it here.
+        from kiro_crew.dashboard.handlers.updates_apply import _resolve_restart_target
+
+        unusable = (await _resolve_restart_target(policy_only=True))[2]
+        if unusable is not None:
+            sel().log_tool_invocation(
+                session_key="",
+                source="slack",
+                tool_name="/kirocrew restart",
+                outcome="denied",
+                resources=f"user={caller_id},reason={unusable[0]}",
+            )
+            await respond(f"⛔ {unusable[1]}")
+            return
 
     # The successor reaps every app backend, and the exit can land between a cutover's
     # writes: refused while a removal lease is live or a cutover is in flight, and
@@ -825,6 +840,11 @@ async def _handle_restart(
                 except Exception:
                     logger.debug("Restart refusal notification failed", exc_info=True)
                 return
+        # The exit skips the gateway's _shutdown, which records these: done here, before
+        # the save below, which keeps the notice rows it writes.
+        from kiro_crew.dashboard import interrupted_job_turns
+
+        await interrupted_job_turns.record_stop(orch.dashboard_state, restart=True)
         try:
             if orch.dashboard_state and hasattr(orch.dashboard_state, "push_update_progress"):
                 # circular import: dashboard.chat imports events via orchestrator
@@ -881,6 +901,12 @@ async def _handle_restart(
         from kiro_crew.dashboard.chat_persistence import wait_for_unwinding_turns
 
         await wait_for_unwinding_turns(orch.dashboard_state)
+        # The exit below skips the shutdown tail that drains worker-report
+        # persistence, so drain it here, after cut turns recorded their reports.
+        if orch.dashboard_state is not None:
+            from kiro_crew.dashboard.mate_thread_wakes import drain_pending_writes
+
+            await drain_pending_writes(orch.dashboard_state)
         # close_all() leaves a sub-agent run on its parent's shared runtime running:
         # its tenancy refuses the kill. Stopped the way the gateway's shutdown stops
         # it; one under an open chat is left for the next start to resume.

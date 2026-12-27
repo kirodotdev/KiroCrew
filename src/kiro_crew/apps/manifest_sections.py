@@ -1027,7 +1027,10 @@ class Permissions:
         return list_grant_errors(self)
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> Permissions:
+    def from_dict(cls, data: dict[str, Any], app_name: str = "") -> Permissions:
+        # *app_name* is the manifest's own name, which ``chatLaunch.ownKey`` is judged
+        # against; without it such a declaration reads as nothing.
+        #
         # `is True`, not `bool(...)`, for every CAPABILITY GRANT below. `bool()` on a
         # JSON value that is not a boolean grants on anything truthy — and the
         # string `"false"` is truthy, so a manifest that writes `"spawn": "false"`
@@ -1079,7 +1082,7 @@ class Permissions:
             chatSlots=data.get("chatSlots") is True,  # noqa: N815
             sandboxedChildren=data.get("sandboxedChildren") is True,  # noqa: N815
             hiddenSessions=data.get("hiddenSessions") is True,  # noqa: N815
-            chatLaunch=parse_chat_launch(data.get("chatLaunch")),  # noqa: N815
+            chatLaunch=parse_chat_launch(data.get("chatLaunch"), app_name),  # noqa: N815
             workerAutoApprove=data.get("workerAutoApprove") is True,  # noqa: N815
             reachableByUserSessions=declared_verbs(data.get("reachableByUserSessions")),
             desktopCapabilities=declared_capabilities(data.get("desktopCapabilities")),

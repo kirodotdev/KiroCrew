@@ -281,7 +281,7 @@ test("the registrar's gate admits the panel while it is admitted, and no other w
 // --- the preload bridge -------------------------------------------------------
 
 const API_METHODS = [
-  "getConfig", "setConfig", "openAskApp", "onShortcut", "onSummon", "reportState", "hidePanel",
+  "getConfig", "setConfig", "openAskApp", "onShortcut", "onSummon", "reportState", "hidePanel", "passClicks",
   "getMicStatus", "askMic", "onShellStop", "onPanelHidden", "onPanelShown", "onFirstClick", "onStopOtherVoice", "claimMic",
   "setPanelSize", "openInApp",
 ];
@@ -340,6 +340,8 @@ test("the preload's calls carry only what the contract names", BOUNDED, async ()
   await api.reportState({ live: true, listening: false, tray: "done" });
   await api.reportState({ live: true, tray: 3 });
   api.hidePanel("extra");
+  api.passClicks(true);
+  api.passClicks("yes");
   await api.getMicStatus("extra");
   await api.askMic("extra");
   assert.equal(await api.openAskApp("/Applications/Other.app"), "answer:desktop-agent:open-ask-app");
@@ -360,6 +362,8 @@ test("the preload's calls carry only what the contract names", BOUNDED, async ()
     ["invoke", "desktop-agent:state", { live: true, listening: false, tray: "done" }],
     ["invoke", "desktop-agent:state", { live: true, listening: false }],
     ["send", "desktop-agent:hide"],
+    ["send", "desktop-agent:pass-clicks", true],
+    ["send", "desktop-agent:pass-clicks", false],
     ["invoke", "desktop-agent:mic-status"],
     ["invoke", "desktop-agent:ask-mic"],
     ["invoke", "desktop-agent:open-ask-app"],

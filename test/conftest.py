@@ -384,10 +384,12 @@ from conftest_resets_app_token_denials import (  # noqa: E402,F401 -- bound for 
     _forget_app_token_refusal_streaks,
 )
 from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_agent_copy_notifier,
     _forget_app_auto_update_state,
     _forget_crew_api_stops_in_memory,
     _forget_hook_load_backoff,
     _forget_host_exec_grant_cards,
+    _forget_open_tree_swap_trees,
     _forget_parsed_app_declarations,
 )
 from conftest_resets_artifacts import _forget_artifact_creation_marks  # noqa: E402,F401
@@ -416,6 +418,7 @@ from conftest_resets_computer_use import (  # noqa: E402,F401 -- bound for pytes
     _fresh_computer_use_warning,
     _fresh_macos_keyboard_layout,
     _fresh_windows_uia_client_facts,
+    _reset_skylight_binding,
 )
 from conftest_resets_config_history import _forget_config_history_failure  # noqa: E402,F401
 from conftest_resets_config_timezone import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -423,6 +426,9 @@ from conftest_resets_config_timezone import (  # noqa: E402,F401 -- bound for py
 )
 from conftest_resets_connect_card import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_connect_card_raise_records,
+)
+from conftest_resets_connect_rollback import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_first_connects,
 )
 from conftest_resets_connected_computers import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_connected_computers_state,
@@ -450,6 +456,7 @@ from conftest_resets_crewmate import (  # noqa: E402,F401 -- bound for pytest an
 from conftest_resets_cron import (  # noqa: E402,F401 -- bound for pytest and importers
     _drop_held_cron_output_pipes,
     _forget_cron_turn_agents,
+    _forget_pending_cron_effort_restores,
 )
 from conftest_resets_cron_auto_vouch import (  # noqa: E402,F401 -- bound for pytest and importers
     _isolate_cron_auto_vouch_state,
@@ -463,6 +470,7 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
     _forget_chat_list_event_books,
     _forget_chat_turn_event_writes,
     _forget_dashboard_plain_caches,
+    _forget_followed_crew_boards,
     _forget_inventory_gauges,
     _forget_open_mcp_questions,
     _forget_seen_notifications_file,
@@ -541,11 +549,14 @@ from conftest_resets_launcher import (  # noqa: E402,F401 -- bound for pytest an
     _undecided_opt2_launch,
 )
 from conftest_resets_lesson_triggers import _reset_lesson_triggers  # noqa: E402,F401
+from conftest_resets_lite_start_models import _forget_lite_start_models  # noqa: E402,F401
 from conftest_resets_managed_env import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_managed_env_shared_client,
 )
 from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and importers
     _cold_registry_loopback,
+    _forget_checked_transports,
+    _forget_mcp_store_checks,
     _fresh_backend_tmp_socket_room_warnings,
     _fresh_kas_env_left_out_marks,
     _no_backend_sandbox,
@@ -560,6 +571,7 @@ from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and imp
     _reset_mcp_folder_scope_folders,
     _reset_mcp_probe_same_process_locks,
     _reset_mcp_sources_read_snapshot,
+    _reset_noted_session_servers,
     _reset_operator_deny_unlisted_servers,
 )
 from conftest_resets_member_records import _isolate_member_records_seal  # noqa: E402,F401
@@ -598,6 +610,7 @@ from conftest_resets_reasoning_effort import _reset_reasoning_effort_globals  # 
 from conftest_resets_recall_pool import (  # noqa: E402,F401 -- bound for pytest and importers
     _drop_buffered_recall_uses,
 )
+from conftest_resets_redaction_load import _cold_redaction_load  # noqa: E402,F401
 from conftest_resets_relay_client import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_relay_host_credential_or_slack_route,
     _no_relay_service_handlers,
@@ -622,6 +635,7 @@ from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and
     _forget_hook_link_warnings,
     _forget_sandbox_exec_failure,
     _hide_host_session_bus_from_plans,
+    _no_unsealed_spawn_carried_over,
     _pin_scope_oom_policy_answer,
 )
 from conftest_resets_sandbox_git_control import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -634,6 +648,8 @@ from conftest_resets_scratch import (  # noqa: E402,F401 -- bound for pytest and
     _forget_unpersisted_scratch_refusals,
     _fresh_released_sessions_warning,
     _fresh_update_ownership,
+    _reset_kept_tree_warnings,
+    _reset_stripped_quarantine_trees,
 )
 from conftest_resets_search import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_moving_picture_reads,
@@ -656,6 +672,7 @@ from conftest_resets_session_search import (  # noqa: E402,F401 -- bound for pyt
 )
 from conftest_resets_session_usage import _forget_session_usage  # noqa: E402,F401
 from conftest_resets_shared_crew import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_shared_crew_access_set,
     _forget_unadmitted_turns,
     _reset_ssm_invite_store,
 )
@@ -898,6 +915,14 @@ def _empty_spawned_child_attribution(_floor_monkeypatch):
         _floor_monkeypatch.setattr(module, "_spawned_children", weakref.WeakKeyDictionary())
         _floor_monkeypatch.setattr(module, "_spawned_sessions", {})
         _floor_monkeypatch.setattr(module, "_spawned_job_roots", {})
+
+
+@per_test_guard
+def _no_cached_ssh_version(_floor_monkeypatch):
+    """Give each test no ssh client version another one's probe read."""
+    module = sys.modules.get("kiro_crew.cloud.ssh_pod_transport")
+    if module is not None and hasattr(module, "_versions"):
+        _floor_monkeypatch.setattr(module, "_versions", {})
 
 
 @per_test_guard

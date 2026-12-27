@@ -672,9 +672,17 @@ folder list shows: where the name-by-name walk misses before creating anything,
 folder path (compared segment by segment, case-insensitive), and the MCP folder
 tools' `_resolve_artifact_folder_id` takes the folder whose listed `path` has the
 same segments. The walk runs first, so a path that resolves name by name resolves
-the same way. `resolve_path` cuts each segment as a create cuts a name (100 characters);
-the MCP tools match the path as typed first and, only when that names no folder, again
-with each segment cut that way and only a sole match taken, so the path that created a folder names it. `POST /api/artifacts` with a `folder` path and `POST /api/artifact-folders`
+the same way. `resolve_path` cleans each segment as a create cleans a name (`clean_name`: NFC, cut at 100 characters);
+the MCP tools match the path as typed first, following every folder a segment names, and
+refuse with their ids a path whose walk reaches two or more folders, whose walk branched
+across same-named folders and another listed path also matches, or that the walk
+misses and two or more listed paths match: the list is sorted by depth and then by the
+sidebar's order, so its first folder is not one the caller chose. A walk that
+branched across same-named folders also counts the folders listed with that path, so
+one chain left there and a slash-named folder rendering the same path are refused
+together. Only when the path as
+typed names no folder do they match again
+with each segment cut that way and only a sole match taken, so the path that created a folder names it. A folder stored decomposed is found the same way; where a composed twin exists, a path keeps the twin. `POST /api/artifacts` with a `folder` path and `POST /api/artifact-folders`
 with a `parent` path refuse what their create would refuse before they mkdir -p, so
 a refused field, slug, color or depth leaves no folder behind (a slug that a concurrent
 save claims between the check and the create is refused after it): the save asks
@@ -1454,6 +1462,10 @@ A materialized document is both, so artifact rows whose slug already appears in
 the document list are dropped in favor of the path-aware row. The star means
 "keep in library" for either: a document with no slug materializes, everything
 else is a `pinned` flip.
+
+An artifact opened in the side panel gets its own tab, labelled with the
+artifact's `name` as read at that open (`usePanelDocumentActions.openArtifact`).
+The label is the slug when that read fails or gives no name.
 
 `?session=` is validated through the same grammar as a save's
 `origin_session_key`, but a validation **miss keeps the raw value** instead of
@@ -3496,6 +3508,18 @@ code block it reaches into comes with its fences (the block's `data-source-lines
 or the `data-sourcepos` of a fence the block assembler leaves to react-markdown),
 while a diagram or diff block, which marks no source lines, adds none of its own
 at either end of the selection. Copy still copies the rendered text.
+
+The artifact page's advice follows the kind (`ArtifactDetailPageBody.tsx`). Its tip
+asks to select text on `markdown` only. A `text` artifact has a button in that place
+which opens and closes the Comments panel, and every other kind gets the tip that
+names the panel and Agent chat. A closed panel stays mounted, hidden, and reopening it
+shows the text typed there, the submit bar's overall instruction too. With nothing to
+send the bar draws nothing and keeps its instruction. The empty Comments panel asks for
+a selection on `markdown`, `widget` and `html`, and otherwise says only that there
+are no comments (`CommentsSidebar`'s `selectable`, default true for its other
+hosts). A `text` body is drawn in a shadow root, which a selection does not reach;
+when the highlighter cannot start it is plain page text, and a selection still opens
+the composer there, though the page does not advise it.
 
 ## Not built
 

@@ -43,6 +43,7 @@ from kiro_crew.dashboard.handlers.usage import (
     _parse_row_ts,
     _shards_in_window,
     _usage_number,
+    usage_zone,
 )
 from kiro_crew.dashboard.handlers.usage_series import _add, _report_cell, _str_field
 from kiro_crew.jsonl_util import bounded_records
@@ -50,7 +51,8 @@ from kiro_crew.usage_rows import MAX_FIELD_CHARS, MAX_ROWS
 
 logger = logging.getLogger(__name__)
 
-#: The periods the section offers, in days; 1 is "Today", since local midnight.
+#: The periods the section offers, in days; 1 is "Today", since midnight in the usage
+#: zone (the configured ``timezone``, else the machine's).
 USAGE_PERIODS = (1, 7, 30)
 
 #: Row fields summed, by the name each figure has in the answer.
@@ -161,11 +163,16 @@ def _shard_rows(path: Path, window: set[str]) -> Iterator[tuple[Any, ...]]:
 
 
 def _period_start(days: int, now: float) -> float:
-    """The epoch the period starts at: local midnight for Today, else *days* back."""
+    """The epoch the period starts at: midnight for Today, else *days* back.
+
+    Today's midnight is the usage zone's (:func:`usage_zone`), the day the Daily History
+    files the same rows under."""
     if days == 1:
-        # Naive, so ``timestamp`` takes midnight's own offset on a DST-change day.
-        midnight = datetime.fromtimestamp(now)
-        return midnight.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+        # Naive with no zone set, and a zone-aware wall time otherwise, so ``timestamp``
+        # takes midnight's own offset on a DST-change day; fold 0 is a repeated
+        # midnight's first.
+        midnight = datetime.fromtimestamp(now, usage_zone())
+        return midnight.replace(hour=0, minute=0, second=0, microsecond=0, fold=0).timestamp()
     return now - days * 86400
 
 

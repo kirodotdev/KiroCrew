@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Container, Iterator, Mapping
 
 from kiro_crew import pinned_fs, platform_compat
+from kiro_crew.apps import agent_copies
 from kiro_crew.apps.agent_mcp_policy_entry import (
     AmbientMcpUnreadable,
     agent_entry,
@@ -929,10 +930,8 @@ def _preserve_user_agent_edits(
 #: package. It names a placeholder instead, and the gateway renders it.
 #:
 #: The values any app's template may name are the fixed host set of
-#: :mod:`kiro_crew.apps.agent_template_values`. A builtin may add its own through an
-#: ``agent_placeholders`` submodule whose ``placeholder_values()`` computes them; for a
-#: released name only the names outside the host set are taken from it
-#: (:func:`_placeholder_values`), and once the package is gone, from its pin row.
+#: :mod:`kiro_crew.apps.agent_template_values`, and the names a former built-in's pin row
+#: froze (:func:`_placeholder_values`).
 
 
 _TEMPLATE_PLACEHOLDER_RE = re.compile(r"\{[A-Z][A-Z0-9_]*\}")
@@ -955,17 +954,7 @@ def _placeholder_values(
     * the host set (:func:`~kiro_crew.apps.agent_template_values.host_placeholder_values`),
       for every app, from *app_root*, the root its agents register from (by default
       the one :func:`_registration_source` picks);
-    * for a package in ``BUILTIN_NAMES``, what its own shipped
-      ``agent_placeholders.placeholder_values()`` adds (only shipped package code, never
-      an installed app's). While the wheel copy is the one registering, all of it. For a
-      RELEASED name (``execution.shipped_builtin_app_root`` answers None) the wheel copy
-      must not register, serve or execute (app-kit-platform.md § 33), so the module is
-      consulted only when *named*, the placeholders the template names, holds one
-      outside the host set, and only those names are taken from it. A tree adopted at
-      an earlier pin names the built-in's own placeholders; a tree naming the host set
-      alone never imports the module, so it keeps registering once the package leaves
-      core;
-    * once the package has left core, for a record adopted under pin trust, each name
+    * for a former built-in, a record adopted under pin trust, each name
       outside the host set that the deleted copy's module added, rendered through the
       host set from the spelling its pin row froze
       (``builtin_adoption_baseline.no_copy_placeholder_values``), so a tree adopted at
@@ -973,66 +962,16 @@ def _placeholder_values(
       so it reaches nothing the host set does not.
 
     A placeholder none of these computes is left unrendered, and the agent naming it is
-    not registered (see :func:`_render_shipped_agent`): fail-closed. A builtin result that
-    is not a ``{"{NAME}": str}`` mapping is refused whole the same way.
+    not registered (see :func:`_render_shipped_agent`): fail-closed.
     """
     root = app_root if app_root is not None else _app_resource_root(app_name)
     host = host_placeholder_values(app_name, root)
     outside_host_set = named - frozenset(HOST_PLACEHOLDERS)
-    shipped = _shipped_builtin_placeholder_values(app_name, outside_host_set)
-    if shipped is None:
-        return {}
-    values = {**host, **shipped}
-    unresolved = outside_host_set - frozenset(values)
-    if unresolved:
-        from kiro_crew.apps.builtin_adoption_baseline import no_copy_placeholder_values
+    if not outside_host_set:
+        return host
+    from kiro_crew.apps.builtin_adoption_baseline import no_copy_placeholder_values
 
-        values.update(no_copy_placeholder_values(app_name, unresolved, host))
-    return values
-
-
-def _shipped_builtin_placeholder_values(
-    app_name: str, outside_host_set: frozenset[str] = frozenset()
-) -> dict[str, str] | None:
-    """A builtin's own ``agent_placeholders`` values: ``{}`` when it has none (or is not
-    a builtin), ``None`` when they are unusable.
-
-    For a released name, only the names in *outside_host_set*, and ``{}`` without an
-    import when that is empty.
-    """
-    import importlib
-
-    from kiro_crew.apps import builtins
-    from kiro_crew.apps.execution import shipped_builtin_app_root
-
-    package = app_name.replace("-", "_")
-    if package not in builtins.BUILTIN_NAMES:
-        return {}
-    # Looked for on disk first: a builtin with no placeholders is never imported here.
-    if not (Path(builtins.__file__).parent / package / "agent_placeholders.py").is_file():
-        return {}
-    # Released (adopted, or uninstalled after adoption): the agents register from the
-    # adopted tree, which the host set renders unless it names the built-in's own names.
-    released = shipped_builtin_app_root(app_name) is None
-    if released and not outside_host_set:
-        return {}
-    # Imported lazily and defensively: this is a builtin's own module, and a
-    # registration path must not fail because one app's package is unimportable.
-    try:
-        module = importlib.import_module(f"{builtins.__name__}.{package}.agent_placeholders")
-        values = module.placeholder_values()
-    except Exception:  # noqa: BLE001 - defensive: an unimportable package renders nothing
-        logger.warning("App %s: cannot resolve placeholder values", app_name)
-        return None
-    if not isinstance(values, dict) or not all(
-        isinstance(k, str) and _TEMPLATE_PLACEHOLDER_RE.fullmatch(k) and isinstance(v, str)
-        for k, v in values.items()
-    ):
-        logger.warning("App %s: placeholder values are malformed, none applied", app_name)
-        return None
-    if released:
-        return {k: v for k, v in values.items() if k in outside_host_set}
-    return values
+    return {**host, **no_copy_placeholder_values(app_name, outside_host_set, host)}
 
 
 def _render_shipped_agent(
@@ -1159,8 +1098,15 @@ def _register_agents(
 
     Returns list of registered agent names (namespaced).
     """
+    from kiro_crew.apps.bridges_agent_copies import (  # circular import
+        _agent_copy_for,
+        _copy_decides,
+        _finish_agent_copy,
+    )
+
     registered: list[str] = []
     dispatchable: set[str] = set()
+    source = agent_copies.installed_source_note(app_name)
 
     def skipped(entry: str, reason: str) -> None:
         if left_out is not None:
@@ -1277,6 +1223,11 @@ def _register_agents(
             # agents directory, which the sandbox seals read-only like the spec.
             record_path = link_path.with_suffix(_TEMPLATE_RECORD_SUFFIX)
             prior_record = _read_agent_config(record_path)
+            source = source or (prior_record or {}).get(agent_copies.SOURCE_KEY, "")
+            copied = _agent_copy_for(app_name, link_path, source)
+            use_copy = copied is not None and _copy_decides(copied, prior_on_disk, prior_record)
+            if copied is not None and use_copy:
+                prior_on_disk, prior_record = copied.spec, copied.record
 
             # Drop a legacy SYMLINK from an older Kiro Crew (which pointed at a file
             # inside the app) so the write below lands a real file at this path.
@@ -1321,6 +1272,8 @@ def _register_agents(
                 merged = _enforce_declared_mcp_tools(merged, manifest)
                 merged = _apply_agent_prompt(merged, agent_name, policy, app_name, app_root)
                 record = _template_record(merged, prior_on_disk, prior_record)
+                if source:
+                    record[agent_copies.SOURCE_KEY] = source
                 merged = _preserve_user_agent_edits(link_name, prior_on_disk, merged, prior_record)
                 # LAST governance pass, on the map that is about to be written. By this
                 # point `autoApprove` could have come from the app's own manifest, the
@@ -1371,7 +1324,11 @@ def _register_agents(
                 with _agent.agents_spec_lock(agents_dir):
                     if _agent._declined_foreign_spec_write(link_path):
                         continue
-                    atomic_write(link_path, json.dumps(merged, indent=2) + "\n")
+                    from kiro_crew.host_import_ledger import crew_written
+
+                    payload = (json.dumps(merged, indent=2) + "\n").encode("utf-8")
+                    with crew_written(link_path, merged.get("hooks"), payload=payload, copied=True):
+                        atomic_write(link_path, payload)
                     for granted_names, switched_off_names in applied:
                         record_policy_applied(
                             app_name,
@@ -1386,6 +1343,7 @@ def _register_agents(
                         # value this write took from a changed template reads as the
                         # user's next time and is kept.
                         logger.warning("Could not write %s: %s", record_path.name, exc)
+                    _finish_agent_copy(app_name, link_path, copied, used=use_copy, source=source)
                 _audit_declared_mcp_tools(app_name, agent_name, manifest, merged)
                 registered.append(_namespace(app_name, agent_name))
                 # The DECLARED name only — kiro-cli enumerates agents by their
@@ -1442,8 +1400,12 @@ def _owned_agents_dir(agents_dir: Path, has_candidates: Callable[[], bool]) -> I
         yield not _agent._declined_foreign_spec_removal(agents_dir / AGENT_FILENAME)
 
 
-def _deregister_agents(app_name: str) -> int:
-    """Remove all agent symlinks for an app from ~/.kiro/agents/."""
+def _deregister_agents(app_name: str, *, copy_edits: bool = False) -> int:
+    """Remove all agent symlinks for an app from ~/.kiro/agents/.
+
+    ``copy_edits`` is for a removal that only a failed read asks for: each spec is copied
+    first (:mod:`kiro_crew.apps.agent_copies`).
+    """
     prefix = _safe_link_name(app_name + "/")
     removed = 0
     agents_dir = _kiro_agents_dir()
@@ -1471,7 +1433,19 @@ def _deregister_agents(app_name: str) -> int:
     with _owned_agents_dir(agents_dir, has_candidates) as owned:
         if not owned:
             return 0
-        for entry in agents_dir.iterdir():
+        entries = list(agents_dir.iterdir())
+        if copy_edits:
+            from kiro_crew.apps.bridges_agent_copies import _copy_agents  # circular import
+
+            specs = [
+                entry
+                for entry in entries
+                if entry.name.startswith(prefix) and entry.name.endswith(".json")
+            ]
+            _copy_agents(app_name, specs)
+            # One that could only be kept under another name is removed already.
+            removed += sum(not os.path.lexists(spec) for spec in specs)
+        for entry in entries:
             if entry.name.startswith(prefix) and entry.name.endswith(".json"):
                 try:
                     entry.unlink()

@@ -116,6 +116,7 @@ export type {
   CrewTimelineLane,
   CrewTimelineMark,
   CrewTimelineSegment,
+  PersonAsk,
 } from './index.chat'
 export type {
   PullRequestCommit,

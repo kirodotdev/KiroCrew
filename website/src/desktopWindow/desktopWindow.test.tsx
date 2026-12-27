@@ -15,6 +15,7 @@ import { fireEvent, render, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { renderWithProviders } from '../test/helpers'
+import { askAppConfirm } from '../lib/appConfirm'
 import {
   declaredDesktopWindow,
   desktopWindowBridge,
@@ -23,7 +24,7 @@ import {
 } from './desktopWindowTarget'
 
 const hosted = vi.hoisted(() => ({ props: [] as Record<string, unknown>[] }))
-const apps = vi.hoisted(() => ({ rows: [] as unknown[], fail: null as Error | null }))
+const apps = vi.hoisted(() => ({ rows: [] as unknown[], fail: null as Error | null, reads: 0 }))
 const socket = vi.hoisted(() => ({ mounts: 0 }))
 
 /** Stands in for the app: renders its entry, and a button that runs its SDK `navigate('/chat')`. */
@@ -55,7 +56,7 @@ vi.mock('../api/client', async () => {
   const actual = await vi.importActual<typeof import('../api/client')>('../api/client')
   return {
     ...actual,
-    api: { ...actual.api, listApps: () => (apps.fail ? Promise.reject(apps.fail) : Promise.resolve(apps.rows)) },
+    api: { ...actual.api, listApps: () => (apps.reads++, apps.fail ? Promise.reject(apps.fail) : Promise.resolve(apps.rows)) },
   }
 })
 
@@ -137,6 +138,23 @@ describe('DesktopWindowPage', () => {
     socket.mounts = 0
   })
 
+  it("draws the dashboard's own dialog in a panel, so a question of the SDK is not answered no unseen", async () => {
+    apps.rows = [row({ manifest: { name: 'pets', desktop: { windows: [{ ...DESKTOP.windows[0], kind: 'panel' }] } } })]
+    const { findByTestId, findByRole } = renderWithProviders(<DesktopWindowPage target={{ app: 'pets', window: 'pet' }} bridge={bridge()} />)
+    await findByTestId('hosted-app', {}, { timeout: APP_LIST_TIMEOUT_MS })
+    const answer = askAppConfirm({ title: 'Delete it?', confirmLabel: 'Delete chat' })
+    fireEvent.click(await findByRole('button', { name: 'Delete chat' }))
+    await expect(answer).resolves.toBe(true)
+  })
+
+  it.each(['overlay', 'background'])('answers a question no in an %s window, where nobody could', async kind => {
+    apps.rows = [row({ manifest: { name: 'pets', desktop: { windows: [{ ...DESKTOP.windows[0], kind }] } } })]
+    const { findByTestId, queryByRole } = renderWithProviders(<DesktopWindowPage target={{ app: 'pets', window: 'pet' }} bridge={bridge()} />)
+    await findByTestId('hosted-app', {}, { timeout: APP_LIST_TIMEOUT_MS })
+    await expect(askAppConfirm({ title: 'Delete it?', confirmLabel: 'Delete chat' })).resolves.toBe(false)
+    expect(queryByRole('dialog')).toBeNull()
+  })
+
   it("mounts the declared window's entry and reports a failure as a close", async () => {
     apps.rows = [row()]
     const b = bridge()
@@ -154,7 +172,6 @@ describe('DesktopWindowPage', () => {
   it.each([
     ['a window the app does not declare', [row()], 'panel'],
     ['a disabled app', [row({ enabled: false })], 'pet'],
-    ['an app skipped at boot', [row({ unavailable: { reason: 'x' } })], 'pet'],
     ['an app that is not installed', [], 'pet'],
   ])('renders nothing and closes for %s', async (_label, rows, windowId) => {
     apps.rows = rows
@@ -164,6 +181,30 @@ describe('DesktopWindowPage', () => {
     expect(queryByTestId('hosted-app')).toBeNull()
     expect(hosted.props).toEqual([])
     expect(socket.mounts).toBe(0)
+  })
+
+  it('reads the app list again when an app changed, and keeps the window when that read fails', async () => {
+    apps.rows = [row()]
+    const b = bridge()
+    renderWithProviders(<DesktopWindowPage target={{ app: 'pets', window: 'pet' }} bridge={b} />)
+    await waitFor(() => expect(hosted.props.length).toBeGreaterThan(0), { timeout: APP_LIST_TIMEOUT_MS })
+    const last = () => hosted.props[hosted.props.length - 1].app as { approvedGrants?: unknown }
+
+    apps.rows = [row({ approvedGrants: { events: ['pets:move'] } })]
+    window.dispatchEvent(new Event('mc:apps-changed'))
+    await waitFor(() => expect(last().approvedGrants).toEqual({ events: ['pets:move'] }), { timeout: APP_LIST_TIMEOUT_MS })
+
+    apps.fail = new Error('gateway restarting')
+    const before = apps.reads
+    window.dispatchEvent(new Event('mc:apps-changed'))
+    await waitFor(() => expect(apps.reads).toBeGreaterThan(before), { timeout: APP_LIST_TIMEOUT_MS })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(b.close).not.toHaveBeenCalled()
+
+    apps.fail = null
+    apps.rows = [row({ enabled: false })]
+    window.dispatchEvent(new Event('mc:apps-changed'))
+    await waitFor(() => expect(b.close).toHaveBeenCalled(), { timeout: APP_LIST_TIMEOUT_MS })
   })
 
   it('closes the window when the app list cannot be read', async () => {

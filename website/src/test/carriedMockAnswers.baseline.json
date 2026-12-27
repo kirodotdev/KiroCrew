@@ -1128,14 +1128,6 @@
       "mocks.instancesApprovalState",
       "mocks.instancesCapabilities"
     ],
-    "src/test/CrewCompanionGallery.coverage.test.tsx": [
-      "api.petdexFetch"
-    ],
-    "src/test/CrewCompanionPackEditor.coverage.test.tsx": [
-      "api.galleryGetPackDetail",
-      "api.galleryImportFile",
-      "api.gallerySavePack"
-    ],
     "src/test/CrewEditorNextDialog.test.tsx": [
       "leaveSpy",
       "mockKit.get"

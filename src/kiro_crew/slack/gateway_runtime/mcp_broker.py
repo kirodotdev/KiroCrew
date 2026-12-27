@@ -729,11 +729,31 @@ def _mark_mcp_broker_ready(
             # The service's events become session wakes. Same task, so the
             # dispatcher exists only with the switch on and stops with the broker.
             dispatchers: list[ResourceWakeDispatcher] = []
+            window_secs = max(0.0, float(cfg_gw.resource_subscriptions.wake_window_secs))
+            wakes_per_day = max(0, int(cfg_gw.resource_subscriptions.wakes_per_day))
 
             def _wake_sink(service: ResourceSubscriptionService) -> EventSink:
-                dispatcher = ResourceWakeDispatcher(service, lambda: self.dashboard_state)
+                service.wakes_per_day = wakes_per_day
+                dispatcher = ResourceWakeDispatcher(
+                    service,
+                    lambda: self.dashboard_state,
+                    window_secs=window_secs,
+                    wakes_per_day=wakes_per_day,
+                )
                 dispatchers.append(dispatcher)
                 return dispatcher.handle
+
+            if cfg_gw.resource_subscriptions.event_service:
+                from kiro_crew.dashboard.resource_event_sink import through_events
+
+                # Wakes go to the chat's durable inbox through the Event service.
+                _wake_sink = await through_events(
+                    self,
+                    _wake_sink,
+                    dispatchers,
+                    window_secs=window_secs,
+                    wakes_per_day=wakes_per_day,
+                )
 
             async def _session_is_closed(session_key: str) -> bool:
                 from kiro_crew.dashboard.session_owners import session_closure_recorded
@@ -769,6 +789,12 @@ def _mark_mcp_broker_ready(
         self._mcp_resource_subscription_task = subscription_task
         self._background_tasks.add(subscription_task)
         subscription_task.add_done_callback(self._background_tasks.discard)
+    # Read leniently: a section built by hand (an older caller, a test double) has none.
+    if getattr(getattr(cfg_gw, "event_subscriptions", None), "enabled", False) is True:
+        from kiro_crew.dashboard.mcp_event_holding import hold_mcp_events
+
+        # Held as long as the broker: its holders run on this daemon.
+        hold_mcp_events(self, manager, stubs)
     # App installs and enables write agent specs after this rewrite; this is
     # how they reach the overlay without a restart. The hook lives exactly as
     # long as the broker: ``_stop_mcp_broker`` clears it.
@@ -974,6 +1000,13 @@ async def _stop_mcp_broker(self: GatewayOrchestrator) -> None:
     from kiro_crew.mcp_gateway.overlay_refresh import set_overlay_refresher
 
     set_overlay_refresher(None)
+    event_task = getattr(self, "_mcp_event_subscription_task", None)
+    self._mcp_event_subscription_task = None
+    if event_task is not None and not event_task.done():
+        # Its holders close in the task's own finally, before the daemon goes.
+        event_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await event_task
     subscription_task = getattr(self, "_mcp_resource_subscription_task", None)
     self._mcp_resource_subscription_task = None
     if subscription_task is not None:

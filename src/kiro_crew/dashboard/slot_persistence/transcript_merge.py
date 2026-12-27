@@ -17,10 +17,8 @@ New rules about what a save keeps from the file it replaces belong here.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
-import marshal
 import os
 import re
 from collections import deque
@@ -29,6 +27,7 @@ from typing import TYPE_CHECKING, Any, Callable, NamedTuple
 from kiro_crew.chat_attachments import same_text_modulo_images
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import display_verdicts
+from kiro_crew.dashboard.row_digests import is_written, of_written_row, row_digests
 from kiro_crew.dashboard.state import _TRANSIENT_ROLES, row_mid
 from kiro_crew.history import (
     _archive_lines,
@@ -1356,39 +1355,14 @@ def _scan_foreign(
     return (prefix, foreign, dedup_dropped)
 
 
-def _row_digest(m: dict) -> bytes:
-    """blake2b of *m*'s ``marshal`` bytes, or ``b""`` when it cannot be marshalled.
-
-    Version 0 writes no object references and no interning flags, so the bytes
-    depend only on the values, their types and the dicts' key order. A key-order
-    change reads as a change, which only costs a rebuild.
-    """
-    try:
-        # nosemgrep: python.lang.security.audit.marshal.marshal-usage -- dumps only, an in-process fingerprint; nothing is ever unmarshalled
-        raw = marshal.dumps(m, 0)
-    except ValueError:
-        return b""
-    return hashlib.blake2b(raw, digest_size=16).digest()
-
-
-def row_digests(window: list[dict]) -> list[bytes]:
-    """One digest per window message, over the raw message.
-
-    The next save compares these to tell an unchanged row apart without
-    rebuilding or redacting it, and the entry cache is keyed by them. Raw, not
-    the built entry: a message mutated in place changes its digest. A message
-    that cannot be marshalled gets ``b""``, which never matches or hits.
-    """
-    return [_row_digest(m) for m in window]
-
-
 def first_file_change_row(window: list[dict]) -> int:
-    """Index of the first window message carrying file changes, or ``len(window)``.
+    """How many written rows precede the first one with file changes (all, when none has).
 
     A trim that moves such a row into the prefix must take the full path: only a
     prefix read applies the file-change bound (:func:`_file_change_prefix_bound`).
     """
-    return next((i for i, m in enumerate(window) if _is_file_change_row(m)), len(window))
+    written = [m for m in window if is_written(m)]
+    return next((i for i, m in enumerate(written) if _is_file_change_row(m)), len(written))
 
 
 def file_identity(path: Path) -> tuple[int, int, int, int] | None:
@@ -1414,31 +1388,32 @@ def appendable_tail(
 ) -> list[str] | None:
     """The lines this save may append instead of rewriting the file, or None.
 
-    ``slot._append_basis`` records what the last committed save left on disk:
-    the file's identity, ``disk_older``, the metadata line and the window's
-    digests. When the file is still exactly that file (nobody else wrote it,
-    nothing tore it), the metadata line is unchanged, and every window row that
-    save wrote is still here unchanged -- a trim at the window cap only moves
-    rows without file changes into the prefix -- the file already holds this save's full payload
-    minus the new rows. Only those are built, redacted and serialized. Neither
-    the prefix nor the file is read. Any other case returns None and the save
-    takes the full rewrite, which also repairs a torn tail.
+    ``slot._append_basis`` records what the last committed save left on disk: the file's
+    identity, ``disk_older``, the metadata line and the window's digests. When the file is
+    still exactly that file (nobody else wrote it, nothing tore it), the metadata line is
+    unchanged, and every window row that save wrote is still here unchanged
+    -- a trim at the window cap only moves rows without file changes into the prefix -- the
+    file already holds this save's full payload minus the new rows. Only those are built and
+    serialized, and the file is not read. Rows no save writes are left out: a trim counts
+    file lines. Any other case takes the full rewrite, which also repairs a torn tail.
     """
     basis = slot._append_basis
     if basis is None or rewrite or retired_rows is not None:
         return None
-    where, identity, older, meta, old_digests, first_file_change = basis
+    where, identity, older, meta, saved, first_file_change = basis
     trimmed = disk_older - older
-    kept = len(old_digests) - trimmed
+    # By the digest, not the row again: the event loop may change a row meanwhile.
+    held = [d for d in saved if of_written_row(d)]
+    now = [(m, d) for m, d in zip(window, digests, strict=True) if of_written_row(d)]
+    kept = len(held) - trimmed
+    same = [d for _m, d in now[: max(kept, 0)]]
     if (
         where != str(path)
         or meta != meta_str
-        or trimmed < 0
-        or trimmed > first_file_change
+        or not 0 <= trimmed <= first_file_change
         or kept < 0
-        or len(window) < kept
-        or digests[:kept] != old_digests[trimmed:]
-        or b"" in digests[:kept]
+        or same != held[trimmed:]
+        or b"" in same
         or file_identity(path) != identity
     ):
         return None
@@ -1447,7 +1422,7 @@ def appendable_tail(
     attachments = (path.parent, path.stem)
     entries = [
         e
-        for m in window[kept:]
+        for m, _digest in now[kept:]
         if (e := cp._build_message_entry(m, attachments=attachments)) is not None
     ]
     lines = [json.dumps(e) + "\n" for e in entries]
