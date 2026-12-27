@@ -28,7 +28,7 @@ LEAVES_WORK: Final = frozenset(CHANNEL_AGENT_BLOCKED_DISPATCH_TOOLS) | frozenset
     " session_create session_fork session_send session_broadcast session_continue session_retry"
     " session_revive session_run_queued session_queue session_adopt session_handoff"
     " session_reload session_end_wait session_set_note work_dispatch work_report set_goal"
-    " set_check_ins".split()
+    " set_check_ins schedule".split()
 )
 
 
@@ -36,6 +36,20 @@ def is_turn(session_key: Any) -> bool:
     """Whether *session_key* (a session's or its slot's) is of such a turn: the whole name the
     turn route makes, since a person's chat may start with the same letters."""
     return _NAME.fullmatch(str(session_key or "").removeprefix("dashboard:")) is not None
+
+
+#: The slot names of the chats that run one API turn: ``POST /v1/responses`` and a
+#: schedule's run (``resp-``, ``resp-g-`` for a grant), a Bot's wake (``resp-w``,
+#: ``resp-g-w``) and ``POST /v1/chat/completions`` (``oai-chatcmpl-``), each with a hex id.
+#: The id is asked for because a person's own chat may start with the same letters.
+_ONE_TURN_NAME: Final = re.compile(r"(?:resp-(?:g-)?w?|oai-chatcmpl-)[0-9a-f]{8,}")
+
+
+def is_one_turn(session_key: str) -> bool:
+    """Whether *session_key* (a session's or its slot's) is of a chat that runs one API turn,
+    a remote credential's included. No later request gets the same key."""
+    name = session_key.removeprefix("dashboard:")
+    return _ONE_TURN_NAME.fullmatch(name) is not None or is_turn(name)
 
 
 def tool_refusal(name: str, session_key: str) -> str:

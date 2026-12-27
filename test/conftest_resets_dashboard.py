@@ -143,6 +143,7 @@ def _forget_chat_event_streams():
         if events is not None:
             for table in (events._CHATS, events._TURNS, events._SEEN, events._TURN_CHATS):
                 table.clear()
+            events._ENDED_AWAY.clear()
 
     clear()
     try:
@@ -271,7 +272,7 @@ _CLEARED_IN_PLACE = {
     _DASH + "warm_task_brief_inputs": ("_live_cache",),
     # The tool calls YOLO alone approved, which a timed grant's end stops, the calls put
     # to a card, which a YOLO switched on may answer, and whose YOLO holds each noted job.
-    _DASH + "background_tasks": ("_GRANT_CALLS", "_CARD_CALLS", "_NOTED_JOB_HOLDERS"),
+    _DASH + "background_tasks": ("_GRANT_CALLS", "_CARD_CALLS"),
     # Each test sees its own first scoped-hook miss logged.
     "kiro_crew.hook_scope": ("_LOGGED_MISSES",),
 }
@@ -342,6 +343,11 @@ def _forget_dashboard_plain_caches():
             module = sys.modules.get(name)
             for attr, empty in empties.items() if module is not None else ():
                 setattr(module, attr, empty() if callable(empty) else empty)
+        # A zone name's lookup, which a test that swaps the zone data would leave behind.
+        usage_rows = sys.modules.get("kiro_crew.usage_rows")
+        zone_clear = getattr(getattr(usage_rows, "_loaded_zone", None), "cache_clear", None)
+        if zone_clear is not None:
+            zone_clear()
 
     clear()
     try:
@@ -384,6 +390,19 @@ def _reset_crew_workers_cache():
     if mod is not None:
         mod._reset_for_tests()
     yield
+
+
+@per_test_guard
+def _forget_followed_crew_boards():
+    """Drop what ``dashboard.crew_work`` keeps of followed boards, their questions included.
+
+    Read from ``sys.modules``, so it never loads the module for a test.
+    """
+    mod = sys.modules.get("kiro_crew.dashboard.crew_work")
+    # ``getattr``: prove.py runs these tests against the base's module too.
+    for name in ("_asks", "_asks_only"):
+        if held := getattr(mod, name, None):
+            held.clear()
 
 
 @per_test_guard

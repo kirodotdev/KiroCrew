@@ -18,7 +18,8 @@ def array_spec_withheld(
     """``(server, reason code)`` for each server a *backend* session of *agent* on *spec*
     will not get, decided before any session starts (``acp.session_mcp_withheld.spec_withheld``).
     Empty for a backend other than Claude, Codex and OpenCode, which mounts by its own rule.
-    Codex alone withholds a server whole for a switched-off tool. Blocking."""
+    Codex alone withholds a server whole for a switched-off tool, and only for a pattern
+    Crew's relay cannot match. Blocking."""
     if backend not in (ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX, ACP_BACKEND_OPENCODE):
         return ()
     from kiro_crew.acp.session_mcp_withheld import spec_withheld

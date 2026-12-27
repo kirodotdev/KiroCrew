@@ -1,7 +1,7 @@
 """Symlink-resolution worker, run as a SCRIPT in its own interpreter.
 
 NOT PART OF THE POOL. This is :mod:`kiro_crew.subprocess_pool`'s first consumer:
-the pool is a general primitive for syscall-shaped work, and this file is the five
+the pool is a general primitive for syscall-shaped work, and this file is the six
 ops the sensitive-path resolver (:mod:`kiro_crew.security.paths_resolver`) asks of it.  It
 lives beside that resolver because the resolver is the only thing that knows what
 its answers mean.  Read the pool's own contract as the generic thing, and read this
@@ -19,16 +19,17 @@ from here, :func:`realpaths_sharing_folders`, :func:`realpaths_of_files_in_folde
 :func:`long_name_spelling`, :func:`has_short_name` and :func:`non_folders`, so a path resolved in the gateway
 and one resolved in the child are read the same way.
 
-It answers questions about where a path leads, in five shapes: "what are the
+It answers questions about where a path leads, in six shapes: "what are the
 symlink-resolved spellings of this path" (one candidate), those and the path normalized,
 with each Windows 8.3 short name spelled as its folder lists it (a deny-side candidate on
 WSL), "what is the ``realpath`` of each of these paths" (the anchor rebuild, a few hundred
 paths in one frame so the parent pays one round trip rather than one per anchor), and the
 same for files a loader opens as written (a named policy file), and "which of these
-paths name something that is not a folder" (a configured folder setting).  It does not
+paths name something that is not a folder" (a configured folder setting), and "do these two
+spellings name one folder" (a case- or Unicode-form-only difference).  It does not
 execute, compile, import or evaluate anything derived from the request; the only
 thing it does with the bytes it is handed is hand them to ``os.path.realpath``,
-``os.path.normpath``, ``os.path.isdir``, ``os.lstat``, ``pathlib.Path.resolve`` and, for a
+``os.path.normpath``, ``os.path.isdir``, ``os.lstat``, ``os.stat``, ``pathlib.Path.resolve`` and, for a
 short name, ``os.scandir`` of the folder that holds it.  That is the trust boundary: the child is
 strictly less capable than its parent, so a malicious path cannot do more here than it
 could in the thread this replaces.
@@ -60,6 +61,7 @@ OP_REALPATH_MANY = 2
 OP_REALPATH_FILE_IN_FOLDER = 3
 OP_LONG_NAME_SPELLINGS = 4
 OP_NON_FOLDERS = 5
+OP_SAME_FOLDER = 6
 
 STATUS_OK = 0
 STATUS_ERROR = 1
@@ -390,6 +392,41 @@ def non_folders(paths: list[str]) -> list[str | None]:
     return out
 
 
+def _stat_or_none(path: str) -> os.stat_result | None:
+    try:
+        return os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def same_folder(first: str, second: str) -> bool:
+    """Whether two spellings that differ only in case or Unicode form name one folder on disk.
+
+    When neither exists, the folders holding them decide: two distinct folders on a
+    case-sensitive volume hold distinct names. Once both spellings meet in one parent
+    the volume cannot be asked without writing to it, so they count as one (the callers
+    then refuse); any other failure to look one up counts as one too. A spelling missing
+    beside one that exists is looked up again, so a folder made between the two lookups
+    is compared instead of read as another folder."""
+    while True:
+        try:
+            one, other = _stat_or_none(first), _stat_or_none(second)
+            if one is None and other is not None:
+                one = _stat_or_none(first)
+            elif other is None and one is not None:
+                other = _stat_or_none(second)
+        except (OSError, ValueError):
+            return True
+        if one is not None and other is not None:
+            return os.path.samestat(one, other)
+        if one is not None or other is not None:
+            return False
+        up_first, up_second = os.path.dirname(first), os.path.dirname(second)
+        if up_first in (first, up_second) or up_second == second:
+            return True
+        first, second = up_first, up_second
+
+
 def _handle(body: bytes) -> bytes:
     """One response body for one request body.
 
@@ -421,6 +458,9 @@ def _handle(body: bytes) -> bytes:
         elif op == OP_NON_FOLDERS:
             found = non_folders([os.fsdecode(raw) for raw in _unpack_strings(payload)])
             answer = _pack_strings([os.fsencode(path) if path else b"" for path in found])
+        elif op == OP_SAME_FOLDER:
+            first, second = (os.fsdecode(raw) for raw in _unpack_strings(payload))
+            answer = b"1" if same_folder(first, second) else b"0"
         else:
             raise ValueError("unknown op")
     except BaseException as exc:  # noqa: BLE001 - a child that dies is a wedge

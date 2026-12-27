@@ -106,11 +106,9 @@ export interface CrewmateAppHost {
   onOpenApp?: (toolCallId: string) => void
 }
 
-function CrewmateMcpApp({ message, sessionKey, viewOnly, appInPanel, onOpenApp }: CrewmateAppHost & { message: ChatMessage; sessionKey: string; viewOnly: boolean }) {
+function CrewmateMcpApp({ message, sessionKey, appInPanel, onOpenApp }: CrewmateAppHost & { message: ChatMessage; sessionKey: string }) {
   const toolCallId = message.meta?.tool_call_id as string | undefined
-  // A running app calls its server and sends to the chat with no press, so a
-  // view-only row starts none, here or in the side panel: it draws the notice.
-  const payload = useAppSelector(s => (toolCallId && !viewOnly ? s.chat.mcpApps?.[mcpAppKey(sessionKey, toolCallId)] : undefined))
+  const payload = useAppSelector(s => (toolCallId ? s.chat.mcpApps?.[mcpAppKey(sessionKey, toolCallId)] : undefined))
   // An app whose tab is open stays there when the setting goes off: drawn here too, it would run twice.
   const tabOpen = useAllAppTabs().some(tab => tab.slot === sessionKey && tab.appToolCallId === toolCallId
     && (!tab.appSpoolId || tab.appSpoolId === payload?.spool_id))
@@ -150,15 +148,13 @@ export function withAgentCardRows(messages: ChatMessage[], runs: readonly Drivin
 }
 
 /** Draws the card rows and the app rows. A card is the turn's live card while
- *  the slot runs and no later turn has started. *viewOnly*: a read-only
- *  transcript's browser card (`BrowserLiveCardProps.viewOnly`), and no running
- *  app; the Computer Use card only reads already. */
-export function crewmateLiveCardRenderers(sessionKey: string, viewOnly = false, appHost: CrewmateAppHost = {}): MessageRenderer[] {
+ *  the slot runs and no later turn has started. */
+export function crewmateLiveCardRenderers(sessionKey: string, appHost: CrewmateAppHost = {}): MessageRenderer[] {
   return [
     {
       id: CREWMATE_MCP_APP_ROLE,
       roles: [CREWMATE_MCP_APP_ROLE],
-      render: (m, ctx) => ctx.row(<CrewmateMcpApp key={sessionKey} message={m} sessionKey={sessionKey} viewOnly={viewOnly} {...appHost} />),
+      render: (m, ctx) => ctx.row(<CrewmateMcpApp key={sessionKey} message={m} sessionKey={sessionKey} {...appHost} />),
     },
     {
       id: CREWMATE_BROWSER_ROLE,
@@ -166,7 +162,7 @@ export function crewmateLiveCardRenderers(sessionKey: string, viewOnly = false, 
       render: (m, ctx) => {
         const anchor = browserLiveAnchor(m)
         const running = ctx.running && !m.meta?.cardTurnOver
-        return ctx.row(<BrowserLiveCard sessionKey={sessionKey} anchorKey={anchor.key} anchorTs={anchor.ts} running={running} viewOnly={viewOnly} />)
+        return ctx.row(<BrowserLiveCard sessionKey={sessionKey} anchorKey={anchor.key} anchorTs={anchor.ts} running={running} />)
       },
     },
     {

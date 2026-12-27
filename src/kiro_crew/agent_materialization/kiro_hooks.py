@@ -98,8 +98,9 @@ def _validate_hook_command(command: str, event: str) -> str | None:
             agent_mod._hook_diagnostic(command),
         )
         return None
-    # ``resolve`` raises on a symlink loop, and on Python 3.12 — this project's
-    # floor — that is a ``RuntimeError`` rather than an ``OSError``. The command
+    # On Python 3.12 — this project's floor — ``resolve`` raises a ``RuntimeError``
+    # rather than an ``OSError`` on a symlink loop; 3.13+ returns the looping path,
+    # which the ``isfile`` check below refuses. The command
     # comes from an LLM-writable config and this validator runs inside the
     # agent-install pass, whose documented fallback re-enters the same call, so an
     # unguarded raise takes the whole rebuild down. A path that cannot be resolved
@@ -1072,14 +1073,18 @@ def _autoimport_kiro_hooks(hooks_dir: Path) -> dict[str, list[dict[str, str]]]:
     """
     result: dict[str, list[dict[str, str]]] = {}
     try:
-        resolved_hooks_dir = hooks_dir.resolve()
-    except (OSError, ValueError):
+        resolved_hooks_dir = platform_compat.resolve_refusing_loops(hooks_dir)
+    except (OSError, ValueError, RuntimeError) as exc:
         # OSError: ENAMETOOLONG, ELOOP, EACCES on a path component.
         # ValueError: null bytes (``"\x00"``) reject at Path construction.
+        # RuntimeError: a symlink loop, on every Python. A looping folder is a
+        # broken hooks folder the user must see, as the unreadable-folder warning
+        # below shows it, so it is logged as a warning.
         # Emit SEL audit so an auditor sees a distinct "hooks_dir
         # unresolvable" signal — same symmetry principle as the
         # per-entry ``cannot resolve entry`` branch below.
-        agent_mod.logger.debug(
+        log = agent_mod.logger.warning if isinstance(exc, RuntimeError) else agent_mod.logger.debug
+        log(
             "kiro_hooks_autoimport: cannot resolve %s, skipping",
             agent_mod._hook_diagnostic(hooks_dir),
             exc_info=True,
@@ -1542,6 +1547,9 @@ _WARNED_REJECTED_KIRO_HOOKS_DIR: str | None = None
 #: Why a setting with a ``..`` segment is rejected, and the fix, as the warning says it.
 _PARENT_SEGMENT_REJECTION = "it contains a '..' path segment; write the path without '..'"
 
+#: Why a setting is rejected when a folder comparison its rules need gets no answer in time.
+_PATH_RULES_UNCHECKED = "it could not be checked in time"
+
 
 def kiro_hooks_dir_within_path_rules(requested: Path) -> Path | None:
     """*requested* resolved, when it passes every rule of the setting but the sensitive one.
@@ -1550,10 +1558,11 @@ def kiro_hooks_dir_within_path_rules(requested: Path) -> Path | None:
     so the sandbox seal can apply them alone when that check stalls. ``None`` when the
     path has a ``..`` segment, cannot be resolved, is ``$HOME`` or outside it, is or holds
     a Kiro state folder, is, holds or sits inside the agent scratch folder, or names
-    something there that is not a folder.
+    something there that is not a folder. A rule whose folder comparison got no answer in
+    time counts as passed: the seal is the fail-closed side, so it seals that folder too.
     """
     resolved, failure = _kiro_hooks_dir_path_rules(requested)
-    return None if failure else resolved
+    return None if failure and failure != _PATH_RULES_UNCHECKED else resolved
 
 
 def _kiro_hooks_dir_path_rules(requested: Path) -> tuple[Path | None, str | None]:
@@ -1571,13 +1580,13 @@ def _kiro_hooks_dir_path_rules(requested: Path) -> tuple[Path | None, str | None
             return None, _PARENT_SEGMENT_REJECTION
         # Follow links only after the setting's text has passed the path rules.
         requested = kiro_hooks_dir_as_written(requested)
-        resolved = requested.resolve()
+        resolved = platform_compat.resolve_refusing_loops(requested)
         home = Path.home().resolve()
         state_roots = [root.resolve() for root in kiro_state_roots()]
         scratch_root = agent_scratch.scratch_root().resolve()
     except (OSError, ValueError, RuntimeError):
-        # OSError: ENAMETOOLONG, ELOOP (symlink loop), EACCES. RuntimeError: a symlink
-        # loop on Pythons whose non-strict resolve() raises it.
+        # OSError: ENAMETOOLONG, ELOOP, EACCES. RuntimeError: a symlink loop, which
+        # resolve_refusing_loops raises on every Python (3.13+ resolve() does not).
         # ValueError: Path() / resolve() reject strings with null bytes
         # (``"\x00"``) or similar malformed Unicode. An LLM-writable
         # ``kiro_hooks_dir: "\x00"`` would otherwise propagate ValueError up
@@ -1590,25 +1599,31 @@ def _kiro_hooks_dir_path_rules(requested: Path) -> tuple[Path | None, str | None
         return resolved, "it is the home folder itself"
     if home not in resolved.parents:
         return resolved, f"it resolves outside {home}"
-    # ``~/.kiro``, the data home or ``KIRO_HOME`` itself, or a folder holding one:
-    # sealing it read-only for the hooks would take the agent's own state with it.
-    if any(_at_or_under(root, resolved) for root in state_roots):
-        return resolved, "it is or holds a Kiro state folder"
-    # A session's scratch folder is remounted writable over every seal at its root when
-    # the session respawns, so a hooks folder there would lose its seal.
-    if _at_or_under(resolved, scratch_root):
-        return resolved, "it is or sits inside the agent scratch folder"
-    # A session's scratch folder is a folder the harness writes, which a seal over it
-    # would refuse to hand out.
-    if _at_or_under(scratch_root, resolved):
-        return resolved, "it holds the agent scratch folder"
     # The readers list a folder, so a file named here is no hooks folder, and sealing it
     # would only take that file from the agent. An absent folder is still accepted.
+    # Checked before the folder comparisons: one that stalls leaves the share alone.
     try:
         if resolved.exists() and not resolved.is_dir():
             return resolved, "it is not a folder"
     except OSError:
         return None, "it cannot be resolved"
+    # ``~/.kiro``, the data home or ``KIRO_HOME`` itself, or a folder holding one:
+    # sealing it read-only for the hooks would take the agent's own state with it.
+    from kiro_crew.security.paths_resolver import PathResolutionStalled
+
+    try:
+        if any(_at_or_under(root, resolved, candidate=False) for root in state_roots):
+            return resolved, "it is or holds a Kiro state folder"
+        # A session's scratch folder is remounted writable over every seal at its root
+        # when the session respawns, so a hooks folder there would lose its seal.
+        if _at_or_under(resolved, scratch_root, candidate=False):
+            return resolved, "it is or sits inside the agent scratch folder"
+        # A session's scratch folder is a folder the harness writes, which a seal over it
+        # would refuse to hand out.
+        if _at_or_under(scratch_root, resolved, candidate=False):
+            return resolved, "it holds the agent scratch folder"
+    except PathResolutionStalled:
+        return resolved, _PATH_RULES_UNCHECKED
     return resolved, None
 
 

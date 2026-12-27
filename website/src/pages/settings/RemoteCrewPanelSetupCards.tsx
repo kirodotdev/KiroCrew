@@ -8,7 +8,7 @@
  */
 import type { UseQueryResult } from '@tanstack/react-query'
 import { Trans } from 'react-i18next'
-import { AlertTriangle, Check, CheckCircle, ChevronDown, Copy, ExternalLink, RefreshCw, Rocket } from 'lucide-react'
+import { AlertTriangle, CheckCircle, ChevronDown, ExternalLink, RefreshCw, Rocket } from 'lucide-react'
 import { ApiError, type CloudIdentity, type CloudPreflight } from '../../api/client'
 import { Card, Btn } from '../../components/ui'
 import { useConnected, useGatewayConnecting } from '../../hooks/useConnected'
@@ -22,14 +22,18 @@ import { i18nT } from '../../i18n/t'
 import {
   awsCliRefusalCopy, awsCliRefusalReport, awsCredentialCauseCopy, credentialHelperMissingSentence, envCredentialsSentence, pluginLeftOffSentence, pluginMissingSteps, pluginRefusalCopy, pluginRefusalReport,
 } from './remoteCrewPluginRefusal'
-import { PRICE_REGION, PRICING_CALCULATOR_URL, SIZE_TIERS, X86_TIERS, type SizeTier } from './remoteCrewPanelModel'
-import { PrereqRow, SizeCard } from './RemoteCrewPanelLaunch'
+import { PRICE_REGION, PRICING_CALCULATOR_URL, SIZE_TIERS, X86_TIERS, type LauncherPolicy, type SizeTier } from './remoteCrewPanelModel'
+import { CopyPolicyAction, PrereqRow, SizeCard, type CopyAnswer } from './RemoteCrewPanelLaunch'
 import { CustomInstanceTypePicker } from './RemoteCrewPanelCustomType'
+
+/** The copy button pressed: a checklist row's, or the card's of the launch with that id. */
+export type CopyTarget = 'command' | 'policy' | `launch:${string}`
+export type CopyAnswers = Partial<Record<CopyTarget, CopyAnswer>>
 
 /** The AWS prerequisites card: profile and Region inputs, then the checklist they produce. */
 export function PrereqCard({
   profile, setProfile, region, setRegion, regionOk, runCheck, checkedProfile, checkedRegion, checkStale,
-  preflightQuery, errMsg, copyPolicy, copyCommand, copied, policyNotice, copyErr,
+  preflightQuery, errMsg, copyPolicy, copyCommand, copies,
 }: {
   profile: string
   setProfile: (v: string) => void
@@ -42,11 +46,9 @@ export function PrereqCard({
   checkStale: boolean
   preflightQuery: UseQueryResult<CloudPreflight>
   errMsg: (e: unknown, fallback: string) => string
-  copyPolicy: () => void
+  copyPolicy: (policy: LauncherPolicy) => void
   copyCommand: (command: string) => Promise<void>
-  copied: 'command' | 'policy' | null
-  policyNotice: string
-  copyErr: { target: 'command' | 'policy'; message: string } | null
+  copies: CopyAnswers
 }) {
   const preflight = preflightQuery.data
   // The gateway could not run the `aws` CLI at all: this host has no sandbox
@@ -238,7 +240,7 @@ export function PrereqCard({
             rechecking={preflightQuery.isFetching}
           />
           <PrereqRow {...serviceRow(preflight.ec2_reachable, 'ec2_reachable')} stale={checkStale} title={i18nT('pages.settings.remoteCrewPanel.prereq_ec2')} />
-          <PrereqRow {...cloudformationRow} stale={checkStale} title={i18nT('pages.settings.remoteCrewPanel.prereq_cloudformation')} extraAction={cloudformationRow.ok !== false ? undefined : <><Btn onClick={copyPolicy}>{copied === 'policy' ? <Check className="lucide-inline" /> : <Copy className="lucide-inline" />} {copied === 'policy' ? i18nT('pages.settings.remoteCrewPanel.copied') : i18nT('pages.settings.remoteCrewPanel.copy_policy_json')}</Btn>{policyNotice ? <span role="status" className="text-[12px] text-muted">{policyNotice}</span> : null}</>} error={copyErr?.target === 'policy' ? copyErr.message : undefined} />
+          <PrereqRow {...cloudformationRow} stale={checkStale} title={i18nT('pages.settings.remoteCrewPanel.prereq_cloudformation')} extraAction={cloudformationRow.ok !== false ? undefined : <CopyPolicyAction answer={copies.policy} onCopy={copyPolicy} />} error={copies.policy?.error} />
           <PrereqRow {...serviceRow(preflight.ssm_reachable, 'ssm_reachable')} stale={checkStale} title={i18nT('pages.settings.remoteCrewPanel.prereq_ssm')} />
           <PrereqRow
             ok={preflight.session_manager_plugin}
@@ -259,8 +261,8 @@ export function PrereqCard({
                 ? undefined
                 : () => { void copyCommand(preflight.session_manager_plugin_command as string) }
             }
-            copied={copied === 'command'}
-            error={copyErr?.target === 'command' ? copyErr.message : undefined}
+            copied={copies.command?.copied}
+            error={copies.command?.error}
             onRecheck={preflight.session_manager_plugin ? undefined : runCheck}
             rechecking={preflightQuery.isFetching}
           />

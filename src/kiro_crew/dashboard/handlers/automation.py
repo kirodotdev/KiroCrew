@@ -34,6 +34,7 @@ logger = logging.getLogger(__name__)
 _OPEN_CALL_LOOKS = 20
 _OPEN_CALL_LOOK_SECS = 0.05
 _OFF = "Schedules for this chat are off on this Kiro Crew."
+_EVENTS_OFF = "MCP event subscriptions are off on this Kiro Crew."
 _NOT_SAVED = (
     "This chat could not be saved, and a schedule finds only a saved chat. Nothing was set."
 )
@@ -65,7 +66,8 @@ def _when(body: dict[str, Any], now: float) -> dict[str, Any] | str:
         seconds = body["in_seconds"]
         if type(seconds) is not int:
             return "in_seconds must be a whole number."
-        due = now + seconds
+        # Bounded before it is added: a huge whole number does not fit a float.
+        due = now + max(-1, min(seconds, LATEST_SECS + 1))
     else:
         try:
             moment = datetime.fromisoformat(str(body["at"]).replace("Z", "+00:00"))
@@ -77,6 +79,17 @@ def _when(body: dict[str, Any], now: float) -> dict[str, Any] | str:
     if not SOONEST_SECS <= round(due - now) <= LATEST_SECS:
         return f"The time must be {SOONEST_SECS} seconds to 365 days from now."
     return {"at_ts": due}
+
+
+def _is_event_call(body: dict[str, Any]) -> bool:
+    """A call for MCP event rows (``dashboard.mcp_event_sink``), read without importing it
+    while MCP event subscriptions are off."""
+    op = body.get("op")
+    return (
+        op == "subscribe"
+        or (op == "list" and body.get("kind") in ("sources", "event", "subscriptions"))
+        or (op == "cancel" and str(body.get("id") or "").startswith("evs_"))
+    )
 
 
 def _line(row: dict[str, Any]) -> str:
@@ -130,7 +143,7 @@ async def _conversation(state: Any, slot: Any, op: object) -> Conversation | Non
     from kiro_crew.dashboard.chat_persistence import save_slot_off_loop
     from kiro_crew.scheduling.chat_wakes import conversation_of
 
-    if conversation_of(slot) is None and op == "schedule":
+    if conversation_of(slot) is None and op in ("schedule", "subscribe"):
         await save_slot_off_loop(state, slot, expected_slot_name=slot.key)
     return conversation_of(slot)
 
@@ -204,7 +217,8 @@ async def api_automation(request: web.Request) -> web.Response:
     if slot is not None and wakes is not None:
         chat = await _conversation(state, slot, op)
     if wakes is None:
-        text = _OFF
+        # No chat inbox on this gateway (``default_store.inbox``): no schedule, no event.
+        text = _EVENTS_OFF if _is_event_call({**args, "op": op}) else _OFF
     elif (
         slot is None
         or turn is None
@@ -216,9 +230,16 @@ async def api_automation(request: web.Request) -> web.Response:
         text = _NO_CHAT
     else:
         try:
-            text = await _answer(
-                wakes, chat, follows and wake_rights.setter_follows(slot), op, args
-            )
+            # The MCP event calls read the same one copy of the arguments.
+            call = {**args, "op": op}
+            if _is_event_call(call):
+                from kiro_crew.dashboard.mcp_event_sink import answer, binding_of
+
+                text = await answer(state, session_key, chat, call, binding=binding_of(slot))
+            else:
+                text = await _answer(
+                    wakes, chat, follows and wake_rights.setter_follows(slot), op, args
+                )
         except (Fault, OSError, sqlite3.Error) as exc:
             code = exc.code if isinstance(exc, Fault) else type(exc).__name__
             logger.warning("automation: a call of %s failed: %s", slot.key, code)

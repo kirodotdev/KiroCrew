@@ -134,4 +134,8 @@ async def test_an_official_entry_still_resolves_to_its_install_plan(monkeypatch)
 
     assert name == "example-mcp"
     assert transport == {"command": "uvx", "args": ["example-mcp"]}
-    assert origin == {"source": "registry", "registry_id": "example-mcp"}
+    assert origin == {
+        "source": "registry",
+        "registry_id": "example-mcp",
+        "registry_name": "MCP Registry",
+    }

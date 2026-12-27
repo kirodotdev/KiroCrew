@@ -60,6 +60,7 @@ from kiro_crew.dashboard.crew_api_conversations import (
     WORKSPACE_FIELD,
     Caller,
     ConversationStore,
+    whole,
 )
 from kiro_crew.dashboard.crew_api_grant_turn import GrantTurn
 from kiro_crew.dashboard.crew_api_models import usable_models_off_loop
@@ -76,6 +77,7 @@ from kiro_crew.dashboard.crew_api_responses import (
     _answer,
     _Answering,
     _continued,
+    _continued_prompt,
     _input_items,
     _note_turn,
     _record,
@@ -83,6 +85,7 @@ from kiro_crew.dashboard.crew_api_responses import (
     _unkeep,
     parse_request,
 )
+from kiro_crew.dashboard.crew_api_stream_pool import stream_write
 from kiro_crew.dashboard.state import MAX_LIVE_SLOTS
 from kiro_crew.dashboard.turn_dispatch import spawn_guarded_turn
 from kiro_crew.shared_crew import admission_gate
@@ -445,6 +448,8 @@ async def _turn(
     response_id = answering.response_id
     named = job.crew_api_conversation or None
     conversation_id: str | None = None
+    #: The conversation this run makes, from before its record is written.
+    made: str | None = None
     if named is not None:
         if not conversations.claim(named):
             raise Refusal(409, "response_in_progress", "the conversation has a turn running")
@@ -457,7 +462,7 @@ async def _turn(
         prompt = parsed.prompt
         if conversation_id is not None:
             try:
-                record = await asyncio.to_thread(conversations.load, conversation_id, caller)
+                record = await stream_write(conversations.load, conversation_id, caller)
                 if record is not None and WORKSPACE_FIELD in record:
                     # A run here binds no working directory, so it never continues
                     # one that was made with crew.
@@ -466,9 +471,10 @@ async def _turn(
                         "invalid_request",
                         "a conversation made with crew cannot run on a schedule",
                     )
-                prompt = await asyncio.to_thread(
+                messages = await stream_write(
                     _continued, parsed, conversation_id, conversations, store, caller
                 )
+                prompt = await asyncio.to_thread(_continued_prompt, parsed, messages)
             except OSError:
                 raise Refusal(503, "instance_unavailable", "the records cannot be read") from None
         if state.live_slot_count() >= MAX_LIVE_SLOTS:
@@ -514,13 +520,12 @@ async def _turn(
             new_id = "conv_" + uuid.uuid4().hex
             if conversations.claim(new_id):
                 conversation_id = new_id
+                made = new_id
                 try:
-                    await asyncio.to_thread(
-                        conversations.create, {}, caller, conversation_id=new_id
-                    )
+                    await conversations.create_whole(new_id, caller)
                 except Exception as exc:  # the record must never change the turn
                     conversations.release(new_id)
-                    conversation_id = None
+                    conversation_id = made = None
                     logger.warning(
                         "Crew API schedule run in no conversation: %s", type(exc).__name__
                     )
@@ -540,7 +545,7 @@ async def _turn(
         slot.append("user", prompt, "msg msg-u", meta=meta)
         if conversation_id is not None:
             stream_of_turn = _TurnStream(conversations.events, conversation_id, response_id)
-            await asyncio.shield(stream_of_turn.started())
+            await whole(stream_of_turn.started())
         # The governance and grant checks read together, in one hop off the loop.
         refused = await _grant_refusal_now(slot, job, grant, parsed, authority)
         if refused is not None:
@@ -615,6 +620,12 @@ async def _turn(
         )
         return final, kept, never_started
     finally:
+        cancelled: asyncio.CancelledError | None = None
+        if made is not None and task is None:
+            # Refused before its turn began: the conversation it made holds nothing.
+            gone, cancelled = await conversations.discard_unused(made, caller, store)
+            if gone:
+                stream_of_turn = None  # gone with it: no end is written to it
         if conversation_id is not None:
             conversations.release(conversation_id)
         running = store.live.pop(response_id, None)
@@ -638,6 +649,8 @@ async def _turn(
             # As ``crew_api_responses._run`` ends its turn: the session is not reset.
             if state._slots.pop(slot.key, None) is not None:
                 _sync_dashboard_slots(state)
+        if cancelled is not None:
+            raise cancelled
 
 
 def _still_runs(grant_id: str, model: str) -> bool:
@@ -1003,13 +1016,13 @@ async def fire(state: Any, job: Any, cron_svc: CronService | None = None) -> str
             def kept_turn() -> bool:
                 return runs.conversations.kept_turn(runs.store, response_id, caller) is not None
 
-            if await asyncio.to_thread(kept_turn):
+            if await stream_write(kept_turn):
                 return True
             reason = STOPPED if stopped else RUN_FAILED
             await runs._keep_unstarted(
                 response_id, caller, job.agent_id, job.message, reason, readable=readable_run(job)
             )
-            return await asyncio.to_thread(kept_turn)
+            return await stream_write(kept_turn)
 
         kept = False
         try:

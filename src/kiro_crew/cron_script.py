@@ -1434,6 +1434,7 @@ def run_command_sandboxed(
                         "status": "error",
                         "output": f"Error: Command timed out after {timeout}s",
                         "exit_code": -1,
+                        "timed_out": True,
                     }
                 output, stderr_out = exited
         finally:

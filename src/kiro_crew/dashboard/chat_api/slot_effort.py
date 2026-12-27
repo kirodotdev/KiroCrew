@@ -34,6 +34,7 @@ if TYPE_CHECKING:
         _replay_gap_open,
         _reset_slot_session,
         _reset_slot_session_or_warn,
+        _shared_crew_teammate,
         _slot_replaced_while_queued,
         _slot_switch_session_lock,
         _subagents_attached_response,
@@ -1031,6 +1032,12 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
             {"error": "enabled must be true or false", "code": "invalid_value"}, status=400
         )
     mode = APPROVE_FOR_ME_MODE
+    # A teammate's press is recorded under their own subject; the owner's keeps its label.
+    subject = str(request.get("user") or "teammate") if _shared_crew_teammate(request) else ""
+
+    def named(label: str) -> str:
+        return ":".join((label, subject)) if subject else label
+
     async with contextlib.AsyncExitStack() as _stack:
         await _stack.enter_async_context(slot._lock)
         if _slot_replaced_while_queued(state, slot, name, request, "chat.slot_approve_for_me"):
@@ -1039,6 +1046,11 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
         await _stack.enter_async_context(_slot_switch_session_lock(session_key))
         if _slot_replaced_while_queued(state, slot, name, request, "chat.slot_approve_for_me"):
             return slot_not_found()
+        from kiro_crew.dashboard.deny_override import teammate_access_ended, teammate_still_acting
+
+        if not teammate_still_acting(request):
+            # Admitted before the two locks above: a revoke meanwhile ends it.
+            return teammate_access_ended()
         provider = state.sessions.get_provider(session_key)
         if isinstance(provider, AcpProvider):
             backend = provider.capabilities.backend
@@ -1071,7 +1083,7 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
             # The policy does not permit the mode, or a governance profile binds the
             # session and may narrow it: the owner check would hold it off anyway.
             return _deny_approval_mode(
-                caller="dashboard:approve_for_me",
+                caller=named("dashboard:approve_for_me"),
                 operation=f"mode_change:{mode}",
                 mode=mode,
                 resource=slot.key,
@@ -1082,6 +1094,11 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
         loading = mode_scope.refuse_while_restoring(state)
         if loading is not None:
             return loading
+        # A teammate's admission, apart from the pick order: asked before the pick takes
+        # its place and once more at the write.
+        admitted = (lambda: teammate_still_acting(request)) if subject else None
+        if admitted is not None and not admitted():
+            return teammate_access_ended()
         # Before this pick's first write: an All chats press in flight yields to it.
         undo_pick = mode_scope.begin_pick(state, slot, own=enabled)
         keys = approve_for_me_keys(state)
@@ -1121,8 +1138,9 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
                 slot_key=slot.key,
                 request_app="",
                 cron_creator="",
-                audit_caller=lambda label: label,
+                audit_caller=named,
                 still_live=undo_pick.is_newest,
+                admitted=admitted,
             )
             if answer.status != 200:
                 undo_pick()
@@ -1133,6 +1151,9 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": "a newer pick decides", "code": "pick_superseded"}, status=409
             )
+        if admitted is not None and not admitted():
+            undo_pick()
+            return teammate_access_ended()
         if enabled:
             keys.add(session_key)
         else:
@@ -1149,7 +1170,7 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
             )
     try:
         sel().log_api_access(
-            caller="dashboard:approve_for_me",
+            caller=named("dashboard:approve_for_me"),
             operation=f"mode_change:{mode}",
             outcome="enabled" if enabled else "disabled",
             resources=slot.key,

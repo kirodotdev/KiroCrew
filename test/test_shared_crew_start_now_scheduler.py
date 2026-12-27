@@ -156,3 +156,36 @@ def test_a_held_ticket_marked_forced_counts_toward_the_cap(clock):
     held.forced = True
     s.hold(held)
     assert s.forced_in_use() == 1
+
+
+def test_apps_hold_one_forced_slot_while_the_owner_still_gets_the_other(clock):
+    s = FairScheduler(_limits(principal_active=1, crew_active=8), clock=clock.time)
+    _full(s, A, 1, "run")
+    for name in ("app1", "app2", "owner"):
+        s.submit(_t(name, A))
+    assert s.force_admit("app1", by_app=True).forced
+    refused = s.force_admit("app2", by_app=True)
+    assert (refused.decision, refused.reason) == (Decision.REJECTED, ReasonCode.START_NOW_LIMIT)
+    assert s.is_queued("app2")
+    assert s.force_admit("owner").forced
+    s.release("app1")
+    assert s.force_admit("app2", by_app=True).forced
+
+
+@pytest.mark.parametrize(
+    ("extra", "forced", "by_app"),
+    [
+        ({"forced": True, "forced_by": "app"}, True, True),
+        ({"forced": True, "forced_by": "dashboard"}, True, False),
+        ({"forced": True}, True, False),
+        ({"forced_by": "app"}, False, False),
+    ],
+)
+def test_a_restored_ticket_counts_toward_the_share_it_was_forced_under(
+    clock, extra, forced, by_app
+):
+    s = FairScheduler(_limits(), clock=clock.time)
+    held = _t("held", A)
+    held.restore_forced(extra)
+    s.hold(held)
+    assert (s.forced_in_use(), s.forced_in_use(by_app=True)) == (int(forced), int(by_app))

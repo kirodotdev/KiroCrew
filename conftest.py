@@ -104,8 +104,9 @@ sets a value a test can still override, and a test that sets its own
 
 Besides the floor, this file carries the two pieces of the Determinism contract
 (``docs/system-specs/common/testing-conventions.md``) that every testpath needs and
-that no test can import from ``test/``: the opt-in ``manual_clock``, ``seeded_rng``
-and ``local_tz`` fixtures (requested by name, never autouse), and the per-test
+that no test can import from ``test/``: the opt-in ``manual_clock``,
+``frozen_prompt_clock``, ``seeded_rng`` and ``local_tz`` fixtures (requested by name,
+never autouse), and the per-test
 publication of the running test's timeout to
 ``kiro_crew.testing.wait.runner_timeout_secs``, so a wait helper's default deadline is
 half of the timeout pytest-timeout enforces on that test.
@@ -312,6 +313,7 @@ from conftest_floor_determinism import (  # noqa: E402,F401 -- bound for pytest 
     _pool_activity,
     _process_zone,
     _runner_timeout_secs,
+    frozen_prompt_clock,
     local_tz,
     manual_clock,
     pytest_report_header,

@@ -8,8 +8,9 @@ What is pinned, each against a real ``git`` in ``tmp_path``:
   ``GIT_NO_LAZY_FETCH`` still runs no remote's ``uploadpack`` from a read;
 * the fill's fetch downloads no ``fetch.bundleURI`` feed the checkout configures;
 * a git too old to read ``GIT_NO_LAZY_FETCH`` still finds the versions a thin pack lacks;
-* a probe reply cut by its output cap, or a probe out of time, never counts a version
-  absent that it did not check;
+* a probe reply cut by its output cap, a probe out of time, or one that exits early for
+  any reason but that older git's refusal, never counts a version absent that it did not
+  check, and the note names and sizes the versions found absent apart from the rest;
 * a fill that times out is a note, and the bundle goes whole;
 * a listing over its cap is refused, never read as complete;
 * a long stderr never stalls a call, and its newest 8 KiB come back;
@@ -29,6 +30,7 @@ from typing import Any
 
 import pytest
 from host_pod_git_helpers import git as _git
+from host_pod_git_helpers import git_env
 
 from kiro_crew.cloud import host_pod_bundle as hb
 from kiro_crew.testing.wait import default_timeout
@@ -38,6 +40,9 @@ PUBLIC_URL = "https://github.com/kirodotdev/KiroCrew.git"
 _LAUNCHER = "import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:]))"
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups and sh")
+#: The cases that start ``sys.executable`` run on one worker, one after the other, so their
+#: cold interpreter starts never land on several workers at once (D8).
+interpreter_child = pytest.mark.xdist_group("host_pod_bundle_git_interpreter")
 
 
 @pytest.fixture()
@@ -103,6 +108,7 @@ def bare(tmp_path: Path, unsandboxed: None) -> tuple[Path, Path, str, str]:
 
 
 @posix_only
+@interpreter_child
 def test_an_overflowing_read_kills_the_git_a_launcher_forked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -142,6 +148,7 @@ _CHATTY = (
 )
 
 
+@interpreter_child
 def test_a_call_that_writes_a_long_stderr_first_answers_with_its_newest_stderr(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -280,6 +287,49 @@ def test_a_probe_reply_cut_by_its_cap_resumes_at_the_version_it_did_not_answer(
     assert hb.missing_bases(str(work), [base], head, hb.time.monotonic() + hb.BUILD_SECS) == []
 
 
+_ONE, _TWO = "1" * 40, "2" * 40
+
+
+def _probe_replying(monkeypatch: pytest.MonkeyPatch, reply: tuple[int, bytes, bytes]) -> list:
+    """Make every probe call answer *reply*; the list returned collects each call's stdin."""
+    asked: list = []
+
+    def _git(checkout: str, *args: str, **kwargs: Any) -> Any:
+        asked.append(kwargs["stdin"])
+        assert len(asked) == 1, "the probe asked again after a reply that settles nothing"
+        return reply
+
+    monkeypatch.setattr(hb, "_git", _git)
+    return asked
+
+
+def test_a_probe_reply_cut_before_its_first_whole_line_asks_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(hb, "_LISTING_BYTES", 10)
+    _probe_replying(monkeypatch, (0, b"x" * 11, b""))
+    sizes, unchecked = hb._present_sizes("/x", [_ONE, _TWO], hb.time.monotonic() + 60)
+    assert (sizes, unchecked) == ({}, {_ONE, _TWO})
+
+
+def test_a_probe_that_exits_early_for_another_reason_counts_nothing_absent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a refusal naming the unanswered version settles it as absent."""
+    _probe_replying(monkeypatch, (128, f"{_ONE} 5\n".encode(), b"fatal: out of memory"))
+    sizes, unchecked = hb._present_sizes("/x", [_ONE, _TWO], hb.time.monotonic() + 60)
+    assert (sizes, unchecked) == ({_ONE: 5}, {_TWO})
+
+
+def test_the_note_sizes_and_names_only_the_versions_found_absent() -> None:
+    absent = hb.MissingBase(_ONE, "found.txt", 1 << 20)
+    unchecked = hb.MissingBase(_TWO, "unchecked.txt", 50 << 20, checked=False)
+    note = hb._whole_note([absent, unchecked], "cmd", 1)
+    assert "about 1.0 MiB (51.0 MiB counting the 1 that could not be checked)" in note
+    assert "found.txt" in note and "unchecked.txt" not in note
+    assert "against (such as found.txt), and 1 more could not be checked." in note
+
+
 @pytest.fixture()
 def two_files(tmp_path: Path, unsandboxed: None) -> tuple[Path, Path, str, str]:
     """A partial clone whose ``head`` changes ``f.txt`` and ``g.txt`` on top of ``base``."""
@@ -312,6 +362,7 @@ def two_files(tmp_path: Path, unsandboxed: None) -> tuple[Path, Path, str, str]:
     return work, public, base, head
 
 
+@posix_only
 def test_a_probe_out_of_time_counts_no_version_it_did_not_check_as_absent(
     two_files, older_git: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -345,7 +396,7 @@ def test_a_probe_out_of_time_counts_no_version_it_did_not_check_as_absent(
     monkeypatch.setattr(hb, "time", real_time)
     monkeypatch.setattr(hb, "_git", real_git)
     note = hb._whole_note(missing, "cmd", 1)
-    assert "lacks 1 earlier file version(s)" in note and "1 more were not checked in time" in note
+    assert "lacks 1 earlier file version(s)" in note and "1 more could not be checked" in note
     unchecked_note = hb._whole_note([missing[1]], "cmd", 1)
     assert "makes the next one thin" not in unchecked_note
     assert "the next bundle checks them again" in unchecked_note
@@ -382,6 +433,7 @@ def test_a_fill_no_size_bounds_is_not_offered_again_in_the_note(
     assert bundle.pack == "whole" and "not fetched: no size was read" in bundle.note
 
 
+@posix_only
 def test_an_object_only_fill_downloads_no_configured_bundle_feed(
     bare, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -411,6 +463,7 @@ def test_an_object_only_fill_downloads_no_configured_bundle_feed(
     assert probe.returncode != 0
 
 
+@posix_only
 def test_a_fill_that_times_out_leaves_the_bundle_whole_with_a_note(
     bare, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -450,3 +503,123 @@ def test_a_listing_over_its_cap_is_refused_whatever_gits_exit_code(
     assert caught.value.code == "git_failed" and "over the listing cap" in caught.value.detail
     monkeypatch.setattr(hb, "_git", lambda *a, **k: (0, b"a" * 100, b""))
     assert hb._text("/nowhere", "rev-list", limit=100) == "a" * 100
+
+
+def _recording_threading(intervals: list, start: Any = None) -> Any:
+    """``threading`` as ``host_pod_bundle`` binds it, its ``Timer`` recorded (and *start* run)."""
+    from types import SimpleNamespace
+
+    class _Timer(threading.Timer):
+        def __init__(self, interval: float, function: Any) -> None:
+            intervals.append(interval)
+            super().__init__(interval, function)
+
+        def start(self) -> None:
+            if start is not None:
+                start()
+            super().start()
+
+    return SimpleNamespace(Timer=_Timer, Thread=threading.Thread, Event=threading.Event)
+
+
+def test_the_setup_before_git_starts_is_taken_from_its_deadline(
+    tmp_path: Path, unsandboxed: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The env and the sandbox take five seconds of a thirty-second deadline; the timer gets 25."""
+    real_time, real_env = hb.time, hb.git_command_env
+    jump = [0.0]
+
+    def _slow_env() -> Any:
+        jump[0] = 5.0
+        return real_env()
+
+    intervals: list = []
+    monkeypatch.setattr(hb, "git_command_env", _slow_env)
+    monkeypatch.setattr(hb, "threading", _recording_threading(intervals))
+    monkeypatch.setattr(
+        hb,
+        "time",
+        type("_Clock", (), {"monotonic": staticmethod(lambda: real_time.monotonic() + jump[0])}),
+    )
+    deadline = real_time.monotonic() + 30  # flake-ok: a fake clock jump is what is measured
+    answer = hb._git(str(tmp_path), "--version", deadline=deadline)  # flake-ok: no wait on it
+    assert answer[0] == 0
+    assert len(intervals) == 1 and intervals[0] <= 25.0
+
+
+#: A git that would run a minute; the test kills it, so nothing waits that long.
+_SLEEPER = "import time; time.sleep(60)"  # flake-ok: killed by the test, never awaited
+
+
+def test_a_timer_that_cannot_start_leaves_no_git_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import kiro_crew.sandbox as sandbox
+    import kiro_crew.sandbox_rlimit as rlimit
+
+    monkeypatch.setattr(
+        sandbox,
+        "sandboxed_spawn_argv",
+        lambda argv, mode, env=None: ([sys.executable, "-c", _SLEEPER], dict(env or {}), None),
+    )
+    started: list = []
+    real = rlimit.popen_limited
+    monkeypatch.setattr(
+        rlimit, "popen_limited", lambda argv, **kw: started.append(real(argv, **kw)) or started[-1]
+    )
+
+    def _no_thread() -> None:
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(hb, "threading", _recording_threading([], _no_thread))
+    try:
+        with pytest.raises(hb.BundleRefused) as caught:
+            hb._git(str(tmp_path), "x")
+        assert caught.value.code == "git_failed" and "can't start new thread" in caught.value.detail
+        assert started[0].poll() is not None, "the git it started is still running"
+    finally:
+        for proc in started:
+            hb.platform_compat.kill_popen_tree(proc)
+            proc.wait(default_timeout())
+
+
+@posix_only
+def test_a_checkout_whose_folder_name_ends_in_a_space_is_its_own_top_level(
+    tmp_path: Path, unsandboxed: None
+) -> None:
+    work = tmp_path / "work "
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    _git(work, "commit", "-q", "--allow-empty", "-m", "a")
+    assert hb.check_checkout(str(work), _git(work, "rev-parse", "HEAD")) == "main"
+
+
+def test_a_range_of_many_commits_with_few_boundaries_is_not_refused_for_its_length(
+    tmp_path: Path, unsandboxed: None
+) -> None:
+    """``rev-list --boundary`` names each commit too; only its boundary lines count to the cap."""
+    work = tmp_path / "work"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    _git(work, "commit", "-q", "--allow-empty", "-m", "base")
+    _git(work, "remote", "add", "origin", PUBLIC_URL)
+    _git(work, "update-ref", "refs/remotes/origin/main", "HEAD")
+    # Enough commits that their ids alone (41 bytes a line) are over the 1 MiB listing cap.
+    count = (1 << 20) // 41 + 100
+    stream = "".join(
+        f"commit refs/heads/main\ncommitter t <t@example.test> {n} +0000\ndata 0\n"
+        + ("from refs/heads/main^0\n" if n == 0 else "")
+        + "\n"
+        for n in range(count)
+    )
+    subprocess.run(
+        ["git", "fast-import", "--quiet"],
+        cwd=work,
+        input=stream.encode("ascii"),
+        env=git_env(),
+        check=True,
+        timeout=default_timeout(),
+    )
+    head = _git(work, "rev-parse", "main")
+    bundle = hb.build(str(work), head)
+    assert bundle.mode == "bundle" and bundle.data.startswith(b"# v2 git bundle\n-")

@@ -525,6 +525,9 @@ async def _on_permission_prompt(
     # docs/system-specs/modules/app-notifications.md, "Sound events" (permission row).
     from kiro_crew.computer_use.desktop_agent import approval_declined
 
+    # Before every check below, so each reads what is true now. Await nothing from here
+    # until a kept yes is used.
+    await deferred_approvals.drop_lapsed_answer(slot, _defer_key)
     _desktop_declined = approval_declined(session_key)
     # Imported here: this body runs on the chat runner module's globals.
     from kiro_crew.dashboard import background_tasks as _bg_tasks
@@ -533,8 +536,6 @@ async def _on_permission_prompt(
     # A job's wake turn in a Bot's chat asks nobody: its card is born declined, so it
     # is not mirrored, relayed or waited on, and the decline is named below.
     _wake_unasked = _bg_tasks.wake_asks_nobody(turn, slot)
-    # Before the check below: it reads a file, and a message can join the turn meanwhile.
-    await deferred_approvals.drop_lapsed_answer(slot, _defer_key)
     if _defer_key and not deferred_approvals.outlives_wait(slot, turn, event, _defer_key):
         # Another's message joined the turn while the card was prepared: the yes kept for
         # the call stays for a turn of its opener's, and this card keeps the plain window.
@@ -984,6 +985,22 @@ async def _on_permission_prompt(
                 ttl_s=deferred_approvals.CARD_NOTE_TTL_SECS if _defer_key else _approval_window,
                 crew_log_session=_crew_log_sid,
                 turn=_crew_log_turn_no,
+            )
+            # A turn a Slack channel message started tells its thread (one plain call).
+            from kiro_crew.channel_host import card_notice
+
+            # The tool's name, or the harness's own tool id (``claude#Edit``): never
+            # the title or input, which carry the call's arguments.
+            from kiro_crew.dashboard.state import row_mid
+
+            # Keyed by this card's own row: a second override card for the same call
+            # shares the request id and is a card of its own.
+            card_notice.note_card(
+                slot.key,
+                f"{event.request_id}:{row_mid(permission_row) or ''}",
+                card_notice.TOOL_APPROVAL,
+                event.tool_name
+                or str(getattr(event, "harness_tool_id", "") or "").rpartition("#")[2],
             )
             # The chat's own Crew API stream: ``approval.requested`` once the request
             # has its ``apr_`` id, and ``approval.decided`` once the index stored its

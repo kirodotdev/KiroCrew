@@ -37,6 +37,7 @@ from computer_use_fake_carbon import (
 from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture is requested by name
     _APP,
     fakes_fixture,
+    keys_fixture,
 )
 from test_computer_use_ffi import _Fakes
 from test_computer_use_menu_chords_macos import _active, _posted, _reads, _stage_textedit
@@ -510,6 +511,7 @@ def _keys_sent(fakes: _Fakes) -> list:
     return [keycode for _src, keycode, _down, _handle in downs]
 
 
+@pytest.mark.usefixtures("keys")
 class TestThroughTheDriver:
     def test_cmd_a_goes_on_the_azerty_a_key(self, fakes: _Fakes) -> None:
         _add(fakes, _FRENCH, _azerty_chars())

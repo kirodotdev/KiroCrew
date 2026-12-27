@@ -106,11 +106,17 @@ class RequestMarks(NamedTuple):
     unknown: bool = False
     #: A prompt or a steer in them is an app's that may not run again on this session.
     app: bool = False
+    #: The teammates whose words reached these rows' turn (``turn_sender.of_row``).
+    senders: tuple[str, ...] = ()
+    #: A row says a teammate's words reached it and nobody here can say whose.
+    unnamed: bool = False
 
     def above(self, older: RequestMarks) -> RequestMarks:
         """These, completed from the marks of the rows before them."""
         if self.opened:
             return self
+        from kiro_crew.shared_crew.turn_sender import merge
+
         return RequestMarks(
             self.card or older.card,
             older.outside if self.outside is None else self.outside,
@@ -118,6 +124,8 @@ class RequestMarks(NamedTuple):
             older.opened,
             older.unknown,
             self.app or older.app,
+            merge(self.senders, older.senders),
+            self.unnamed or older.unnamed,
         )
 
     def is_card(self) -> bool:
@@ -143,11 +151,17 @@ def request_marks(
     from kiro_crew.dashboard import outside_text
     from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
     from kiro_crew.dashboard.crew_api_app_turn import app_row_replay_refused
+    from kiro_crew.shared_crew import turn_sender
 
-    card = app = False
+    card = app = unnamed = False
     outside: bool | None = None
     crew: bool | None = None
+    senders: list[turn_sender.Senders] = []
     for row in rows:
+        # Who the row's turn rested on, as *slot* remembers it (``turn_sender.note_row``).
+        named = turn_sender.of_row(slot, row)
+        unnamed = unnamed or named is None
+        senders.append(named or ())
         user = row.get("role") == "user"
         if outside is None or (crew is None and not user):
             said = outside_text._said(row)
@@ -163,8 +177,12 @@ def request_marks(
         if is_opener_row(row):
             if outside is None:
                 outside = outside_text._another_persons_row(row, owner_id)
-            return RequestMarks(card, outside, crew, opened=True, app=app)
-    return RequestMarks(card, outside, crew, app=app)
+            return RequestMarks(
+                card, outside, crew, True, False, app, turn_sender.merge(*senders), unnamed
+            )
+    return RequestMarks(
+        card, outside, crew, False, False, app, turn_sender.merge(*senders), unnamed
+    )
 
 
 async def continued_request_marks(
@@ -310,9 +328,15 @@ def _marks_before(
     from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
     from kiro_crew.history_archive_tail import newest_first, other_role
     from kiro_crew.history_schema import CHANNEL_ORIGIN_META_KEY
+    from kiro_crew.shared_crew.turn_sender import TEAMMATE_WORDS_META_KEY
 
     user = frozenset({"user"})
-    marks_read = (OUTSIDE_TEXT_META_KEY, CHANNEL_ORIGIN_META_KEY, CARD_ORIGIN_META_KEY)
+    marks_read = (
+        OUTSIDE_TEXT_META_KEY,
+        CHANNEL_ORIGIN_META_KEY,
+        CARD_ORIGIN_META_KEY,
+        TEAMMATE_WORDS_META_KEY,
+    )
     says = tuple(f'"{name}"'.encode() for name in marks_read)
 
     def silent(raw: bytes) -> bool:

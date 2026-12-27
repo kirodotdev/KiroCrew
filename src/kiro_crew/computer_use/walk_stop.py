@@ -33,6 +33,12 @@ DEPTH = "depth"
 
 _NODES_NOTE = "[tree truncated at {count} nodes: the max_tree_nodes budget is full{remedy}]"
 _NODES_REMEDY = ". computer_get_state with a larger max_tree_nodes, up to {limit}, shows more"
+#: The remedy when the reply was full as well: a larger walk is cut to the same size, but
+#: it can reach a record that is shown ahead of the ones here.
+_NODES_REMEDY_CUT = (
+    ". A larger max_tree_nodes, up to {limit}, does not make the reply longer, but it can "
+    "reach the focus or content that is not here, which is then shown first"
+)
 _NOTES = {
     TIME: (
         "[tree truncated at {count} nodes: the app did not answer the walk within its "
@@ -90,15 +96,15 @@ def truncated_note(snap: Snapshot, *, response_cut: bool) -> str:
     """The line a truncated tree ends with, or ``""`` when another note says it.
 
     *response_cut* is true when the rendered rows already stop short of the walk to
-    fit the response size. A larger ``max_tree_nodes`` then shows nothing more, so the
-    node note names the budget without that remedy.
+    fit the response size. A larger ``max_tree_nodes`` then shows other rows and not more
+    of them, and the node note says so.
     """
     count = len(snap.elements)
     if snap.walk_stop == DEPTH:
         return ""
     if snap.walk_stop == NODES:
-        room = not response_cut and count < MAX_TREE_NODES_LIMIT
-        remedy = _NODES_REMEDY.format(limit=MAX_TREE_NODES_LIMIT) if room else ""
+        remedy = _NODES_REMEDY_CUT if response_cut else _NODES_REMEDY
+        remedy = remedy.format(limit=MAX_TREE_NODES_LIMIT) if count < MAX_TREE_NODES_LIMIT else ""
         return _NODES_NOTE.format(count=count, remedy=remedy)
     note = _NOTES.get(snap.walk_stop, TRUNCATED_NOTE)
     return note.format(count=count, pending=snap.walk_pending)

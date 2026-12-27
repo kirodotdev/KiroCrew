@@ -106,12 +106,14 @@ from kiro_crew.agent_sdk.backends import (
 from kiro_crew.agent_sdk.drivers import acp as acp_driver
 from kiro_crew.agent_sdk.tool_search import (
     custom_agent_never_defer_ids,
+    desktop_chat_tool_ids,
     job_tool_ids,
     kas_client_meta_settings,
     loaderless_never_defer_ids,
     spec_grants_tool_search,
     with_client_meta_settings,
 )
+from kiro_crew.computer_use.desktop_agent.identity import is_desktop_chat_key
 from kiro_crew.config.paths import data_home, kiro_agents_dir
 from kiro_crew.constants import (
     INITIALIZE_TIMEOUT_SECS,
@@ -1473,7 +1475,9 @@ async def _handshake_client_capabilities(self: AcpRuntime) -> dict[str, Any]:
     ``enabled`` alone would leave every MCP tool behind KAS's loader. A spec that
     grants the loader with Tool Search on is sent the spawn agent's declared job
     tools (``job_tool_ids``, a custom agent's own row), so the calls its prompt makes its
-    procedure cost no load round trip, and nothing when it declares none. An
+    procedure cost no load round trip, and nothing when it declares none. A process
+    started for a desktop agent chat also keeps that chat's tools loaded
+    (``desktop_chat_tool_ids``). An
     operator who set their own never-defer list (``operator_mandatory_mcps``)
     has decided what stays direct: Crew adds no job tool beside it.
     The spec judged is the one the KAS projection will PUT ON THE
@@ -1588,6 +1592,8 @@ async def _handshake_client_capabilities(self: AcpRuntime) -> dict[str, Any]:
             )
     elif operator_mandatory_mcps() is None:
         never_defer = job_tool_ids(self._agent, spec, custom=bool(added))
+    if operator_mandatory_mcps() is None and is_desktop_chat_key(self._founder_session_key):
+        never_defer = list(dict.fromkeys([*never_defer, *desktop_chat_tool_ids(spec)]))
     settings = kas_client_meta_settings(
         self._tool_search, loader_granted=loader_granted, never_defer=never_defer
     )

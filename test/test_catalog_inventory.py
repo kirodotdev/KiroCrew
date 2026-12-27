@@ -1519,7 +1519,7 @@ class TestAFailedInstallRestoresThePreviousCheckout:
         def boom(*a, **k):
             raise OSError("locked")
 
-        monkeypatch.setattr(pathlib.Path, "rename", boom)
+        monkeypatch.setattr(reg, "rename_with_retry", boom)
         logs: list[str] = []
         reg._restore_moved_aside(aside, pkg, logs, "the install step failed")
         assert (aside / "my-edit.py").exists(), "the copy must survive for manual recovery"

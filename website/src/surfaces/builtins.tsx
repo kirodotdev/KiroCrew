@@ -46,9 +46,11 @@ export const selectUnacknowledgedNotificationCount = createSelector(
   (s: RootState) => s.notifications.items,
   (s: RootState) => s.notifications.retiredApprovals,
   (s: RootState) => s.notifications.dismissFailed,
+  (s: RootState) => s.notifications.inboxDismissed,
+  (s: RootState) => s.notifications.remoteWaiting ?? 0,
   (_s: RootState, inputs: SurfaceCountInputs) => inputs.smartNotification,
-  (items, retiredApprovals, dismissFailed, inbox) => inbox
-    ? waitingNoteCount(items, { retiredApprovals, dismissFailed })
+  (items, retiredApprovals, dismissFailed, dismissed, remoteWaiting, inbox) => inbox
+    ? waitingNoteCount(items, { retiredApprovals, dismissFailed }, dismissed) + remoteWaiting
     : items.filter(n => noteCountsUnread(n, false)).length,
 )
 

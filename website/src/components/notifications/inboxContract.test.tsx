@@ -104,7 +104,7 @@ describe('the inbox contract fixture', () => {
     const { items, slots } = clientList()
     const inbox: NotificationInboxData = {
       items, extras: joinInboxExtras(items, ITEMS, new Map(slots.map(s => [s.key, s]))), loading: false, stale: false,
-      onQuestionDraftChange: () => {}, onQuestionSend: () => {}, questionDraft: () => undefined, restoredQuestionNotices: [], dismissRestoredQuestionNotice: () => {}, extrasFailed: false, settleNote: () => {}, settleFailed: {},
+      onQuestionDraftChange: () => {}, onQuestionSend: () => {}, questionDraft: () => undefined, crewGaps: [], restoredQuestionNotices: [], dismissRestoredQuestionNotice: () => {}, extrasFailed: false, settleNote: () => {}, settleFailed: {},
     }
     const { container } = render(<QueryClientProvider client={new QueryClient()}><Provider store={createTestStore({ dashboard: { slots } } as never)}><MemoryRouter>
       <InboxWithCard inbox={inbox} />

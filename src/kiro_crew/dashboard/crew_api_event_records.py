@@ -82,6 +82,9 @@ MESSAGE_CREATED: Final = "message.created"
 TURN_COMPLETED: Final = "turn.completed"
 APPROVAL_REQUESTED: Final = "approval.requested"
 APPROVAL_DECIDED: Final = "approval.decided"
+#: Written to a chat's stream and the owner's instance stream, never a conversation's.
+QUESTION_REQUESTED: Final = "question.requested"
+QUESTION_RESOLVED: Final = "question.resolved"
 TYPES: Final = (
     TURN_STARTED,
     MESSAGE_CREATED,
@@ -545,6 +548,7 @@ class EventLog:
             self._stale.discard(conversation_id)
             self._promised.discard(conversation_id)
             self._ends.pop(conversation_id, None)
+            self._turns.pop(conversation_id, None)
             self._path(conversation_id).unlink(missing_ok=True)
             self._marker_path(conversation_id).unlink(missing_ok=True)
             self._open_path(conversation_id).unlink(missing_ok=True)

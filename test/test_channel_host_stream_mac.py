@@ -8,8 +8,6 @@ stream's next one from the start that holds the secret is never acted on.
 from __future__ import annotations
 
 import contextlib
-import os
-import stat
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -17,7 +15,7 @@ from typing import Any
 import pytest
 
 from kiro_crew.channel_host import shim
-from kiro_crew.channel_host.settings import BotSpec, ServerSpec, speaks_events
+from kiro_crew.channel_host.settings import BotSpec, ServerSpec
 
 SECRET = b"s" * shim.SECRET_BYTES
 EVENT = "notifications/events/event"
@@ -229,26 +227,18 @@ def _spec(command: tuple[str, ...], env: dict[str, str] | None = None) -> Server
     return ServerSpec("slack", command, env or {}, "default", (BotSpec("momo", "s", ("alice",)),))
 
 
-def test_the_host_streams_the_python_slack_server_and_polls_the_rust_build(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from kirocrew_channel_slack import __main__ as launcher
+def test_every_slack_server_is_asked_its_stops_and_bot_messaging_is_not() -> None:
+    from kiro_crew.channel_host import bot_messaging
 
-    python = ("/usr/bin/python3", "-P", "-m", "kirocrew_channel_slack")
-    rust = {"SLACK_RUST_SERVER": "1"}
-    binary = tmp_path / "kirocrew-channel-slack"
-    monkeypatch.setattr(launcher, "BUNDLED_BINARY", binary)
-    assert speaks_events(_spec(python))
-    # Asked for, but not in this build: the module runs Python.
-    assert speaks_events(_spec(python, rust))
-    binary.write_bytes(b"#!/bin/sh\n")
-    binary.chmod(binary.stat().st_mode | stat.S_IXUSR)
-    # The module execs the Rust build, which serves the tool path until it moves.
-    assert speaks_events(_spec(python, rust)) is (os.name != "posix")
-    assert not speaks_events(_spec((str(binary),)))
-    assert not speaks_events(_spec(("/usr/bin/python3", "kirocrew_channel_slack")))
-    pushed = ServerSpec("bot_messaging", python, {}, "default", (), push_events=True)
-    assert speaks_events(pushed)
+    # One path for every server (the Python Slack server and its Rust build alike):
+    # the shim streams, and asks message.stop while a message is held.
+    for command in (
+        ("/usr/bin/python3", "-P", "-m", "kirocrew_channel_slack"),
+        ("/opt/kirocrew-channel-slack",),
+    ):
+        assert _spec(command).stops is True
+    assert bot_messaging.server_spec("/usr/bin/python3", {}).stops is False
+    assert shim.EventsShim("s", "b", lambda: "", "k", None, None).push is True  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(

@@ -52,6 +52,7 @@ from kiro_crew.notifications.bridge import BridgeDispatcher, composite_sink
 from kiro_crew.notifications.bridge_actions import BridgeActionRegistry
 from kiro_crew.notifications.bus import NotificationBus
 from kiro_crew.notifications.dnd import DoNotDisturb
+from kiro_crew.notifications.inbox_dismissed import InboxDismissed
 from kiro_crew.notifications.push_store import PushSubscriptionStore
 from kiro_crew.notifications.rate_limit import AppRateLimiter
 from kiro_crew.notifications.resource_pressure import ResourcePressureNotifier
@@ -190,6 +191,7 @@ class DashboardState:
     bridge_actions: BridgeActionRegistry
     notification_channel_settings: ChannelSettings
     notification_dnd: DoNotDisturb
+    inbox_dismissed: InboxDismissed
     resource_pressure_notifier: ResourcePressureNotifier
     repeated_failures_notifier: RepeatedFailuresNotifier
     file_indexes: FileIndexRegistry
@@ -427,6 +429,9 @@ class DashboardState:
         # entry path is protected, including task/workflow continuations.
         self.kiro_prerequisite_service: Any = None
         self.subagents = subagents
+        if subagents is not None:
+            # A queued run a restart left reads its chat here (``_take_spawn_senders``).
+            subagents.spawn_dashboard_state = self
         self.channel_manager: Any = None  # lazy-init in server.py
         # A gateway launch defers legacy channel-agent relaunch until memory
         # preparation settles. Standalone dashboard callers keep the immediate
@@ -721,6 +726,8 @@ class DashboardState:
         self.notification_channel_settings = ChannelSettings()
         # Gateway-wide timed Do Not Disturb, checked at the same delivery sink.
         self.notification_dnd = DoNotDisturb()
+        # Waits the person took off the Smart notification inbox without answering.
+        self.inbox_dismissed = InboxDismissed()
         # Resource-pressure producer: samples host posture (driven from the
         # event-loop heartbeat) and pushes episode-deduped notes to
         # system.resources. State-owned like the bus/limiter/settings so its

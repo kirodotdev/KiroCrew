@@ -865,6 +865,8 @@ class _GateMixin(ManagerComponent):
             "_agent_prevalidated": _agent_prevalidated,
             "_preassigned_id": agent_id,
         }
+        if not _from_queue:  # who it rests on, so a restart's leftover is told apart
+            self._manager.keep_queued_senders(agent_id)
         if _recovering_row:
             # The window's ``recovering`` mark (``WINDOW_ENTRY_RECOVERING``)
             # rides the round-trip like the id: a drained restart survivor
@@ -1801,6 +1803,9 @@ class _GateMixin(ManagerComponent):
         info._memory_mode_ready = not bool(conversation_key)
         info._taskq_generation = info._taskq_attempt = taskq_generation
         info._deny_follows_chat_mode = self._manager._take_spawn_follows(agent_id, _from_queue)
+        info._spawn_senders = self._manager._take_spawn_senders(
+            agent_id, _from_queue, conversation_key, _root_session_key or parent_session_key
+        )
         info._owner_grants_withheld = _owner_grants_withheld
         self._manager._agents[agent_id] = info
         # A member that waited in the queue gets the parent turn attempt its
@@ -1870,6 +1875,7 @@ class _GateMixin(ManagerComponent):
 
         # The ladder (YOLO, the spawn's own ``approval_mode="auto"``, a trusted parent,
         # ``hooks.auto_approve_subagent_spawn``) is shared with a workflow the model starts.
+        from kiro_crew.dashboard.answering_mode import run_follows
         from kiro_crew.subagent_manager.admission.start_rungs import admitting_rung
         from kiro_crew.subagent_manager.turn_session import job_mode_starts
 
@@ -1883,7 +1889,7 @@ class _GateMixin(ManagerComponent):
                 approval_mode,
                 # Rungs 1, 3 and 4 are the owner's grants (``messaging.owner_grants``).
                 owner_grants=not _owner_grants_withheld,
-                follows=info._deny_follows_chat_mode is True,
+                follows=run_follows(info),
                 job_answers=lambda: job_mode_starts(self._manager, info),
             )
         )
