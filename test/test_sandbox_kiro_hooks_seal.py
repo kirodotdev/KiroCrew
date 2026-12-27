@@ -184,6 +184,7 @@ def test_only_the_hooks_directory_consumers_read_the_config_key() -> None:
     allowed = {
         "agent_materialization/kiro_hooks.py": "the shared reader validates the setting",
         "sandbox_seals.py": "the launch seal snapshots the accepted folder",
+        "sandbox_roots_answer.py": "the spawn probe asks the folder as written, before any walk",
         "security/paths.py": "the file-tool fence snapshots the accepted folder",
     }
     found: set[str] = set()

@@ -1546,6 +1546,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _run_resolution_bounded,
         _running_event_loop,
         _same_folder_on_disk,
+        _sample_shows_filesystem_wait,
         _share_host_key,
         _short_names_open,
         _spelling_joins,

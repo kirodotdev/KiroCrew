@@ -600,6 +600,8 @@ class PathResolutionStalled(RuntimeError):
     ``cause`` names the branch that raised it (:class:`StallCause`) and ``stage`` what
     was being resolved (:class:`StallStage`). An anchor stall is raised again by the
     anchor set's own resolver, which keeps the inner ``cause`` and names its ``stage``.
+    ``sampled_in_filesystem`` is True only when this timeout read the child waiting in a
+    filesystem syscall; a ``FILESYSTEM_STALL`` charged with no such sample leaves it False.
     """
 
     def __init__(
@@ -609,6 +611,7 @@ class PathResolutionStalled(RuntimeError):
         *,
         cause: str = StallCause.UNCLASSIFIED,
         stage: str = StallStage.CANDIDATE,
+        sampled_in_filesystem: bool = False,
     ) -> None:
         super().__init__(
             f"symlink resolution of {path!r} is unavailable (stalled mount under {prefix!r})"
@@ -617,6 +620,7 @@ class PathResolutionStalled(RuntimeError):
         self.prefix = prefix
         self.cause = cause
         self.stage = stage
+        self.sampled_in_filesystem = sampled_in_filesystem
 
 
 # Tracebacks and logs name the class at the import path callers use.
@@ -690,6 +694,20 @@ def _stall_prefix(expanded: str) -> str:
     if len(parts) > keep and parts[keep - 1] == "home":
         keep += 1  # the container holds every user: key on the home beneath it
     return (drive + os.sep.join(parts[:keep])) or normalized
+
+
+def _sample_shows_filesystem_wait(sampled: bytes | None) -> bool:
+    """Whether *sampled* (the child's syscall at the deadline) is a mapped filesystem wait.
+
+    Unlike :func:`_child_blocked_in_filesystem`, no sample and an unmapped architecture
+    answer False: they are the absence of evidence, not evidence of a hung mount.
+    """
+    if sampled is None or sampled == b"running" or not _FS_BLOCKING_SYSCALLS:
+        return False
+    try:
+        return int(sampled) in _FS_BLOCKING_SYSCALLS
+    except ValueError:
+        return False
 
 
 def _child_blocked_in_filesystem(sampled: bytes | None) -> bool:
@@ -1439,7 +1457,12 @@ def _run_resolution_bounded(
             )
         _mark_stalled(prefix, budget, cause=cause)
         getattr(path_resolve_executor(), "note_filesystem_stall", lambda: None)()  # hold evidence
-        raise PathResolutionStalled(expanded, prefix, cause=cause) from None
+        raise PathResolutionStalled(
+            expanded,
+            prefix,
+            cause=cause,
+            sampled_in_filesystem=_sample_shows_filesystem_wait(sampled),
+        ) from None
     except PathResolutionStalled:
         # The worker itself refused (a transport fault to the child): fail-closed,
         # exactly like a stall, and never the lexical forms.
