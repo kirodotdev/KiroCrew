@@ -19,7 +19,7 @@
 ;
 ; Exit codes: 0 done, 2 not done, 3 --prepare at a folder that is not the
 ; registered per-user install, 5 not enough disk space. After 2 and 5 the version
-; that was there is still there.
+; that was there is still there, unless open files blocked the way back too (KiroStuck).
 ;
 ; The functions sit in customHeader because a function is compiled where it
 ; stands, and installer.nsh is included before the template's defines and plugins.
@@ -51,7 +51,7 @@ Var KiroFrom
 Var KiroTo
 Var KiroInside
 Var KiroBlocked
-Var KiroStuck     ; 1: a switch of this run could not be taken back, so the replaced version lies partly in one of our folders
+Var KiroStuck     ; the folder of ours the replaced version lies in since a switch of this run could not be taken back, "?" when it is spread over two, "" when there is none
 Var KiroWaited    ; 1: another run had the turn when this one asked for it (KiroTakeTurn)
 Var KiroStarted   ; when this installer was started (KiroNoteStart)
 Var KiroOpened    ; 1: at the last look the app itself ran, started after this installer: a person opened it
@@ -379,7 +379,7 @@ FunctionEnd
 ; Delete every folder of ours in $INSTDIR (.0x: one the app had begun to delete). None
 ; while one of them holds files of the only version there is (KiroStuck).
 Function KiroSweep
-  ${If} $KiroStuck = 1
+  ${If} $KiroStuck != ""
     Return
   ${EndIf}
   Push $0
@@ -824,7 +824,7 @@ Function KiroSwitch
     ${If} $KiroBlocked == ""
       !insertmacro KiroMoveAll "$KiroNew" "$INSTDIR"
       ${If} $KiroBlocked == ""
-        StrCpy $KiroStuck 0 ; a whole version is in place
+        StrCpy $KiroStuck "" ; a whole version is in place
         Push "switched at try $0"
         Call KiroSay
         RMDir "$KiroNew"
@@ -843,7 +843,11 @@ Function KiroSwitch
       ; Not even the way back is free, so both versions are spread over two folders.
       ; $KiroWhy = $KiroBlocked tells KiroNotInstalled.
       StrCpy $KiroWhy $KiroBlocked
-      StrCpy $KiroStuck 1
+      ${If} $KiroStuck == ""
+        StrCpy $KiroStuck $KiroOld
+      ${Else}
+        StrCpy $KiroStuck "?"
+      ${EndIf}
       Push "$KiroNew"
       Call KiroRemove
       StrCpy $KiroNew ""
@@ -902,6 +906,26 @@ Function KiroNotInstalled
     ; their folders, so they do not stop the next switch.
     Return
   ${EndIf}
+  ${If} $KiroStuck != ""
+    ; Nor did another new version get in. The file that blocked the way back may be free by
+    ; now: then the old version is whole again.
+    StrCpy $KiroBlocked $KiroStuck
+    ${If} ${FileExists} "$KiroStuck\*.*"
+      StrCpy $KiroInside 1
+      !insertmacro KiroMoveBack "$KiroStuck" "$INSTDIR"
+    ${EndIf}
+    ${If} $KiroBlocked == ""
+      Push "the old version is back"
+      Call KiroSay
+      RMDir "$KiroStuck"
+      StrCpy $KiroStuck ""
+    ${ElseIf} $KiroWhy == "space"
+      ; It cannot come back, and its folder has the room the new version needs. No app
+      ; starts until one of them is in, so the folder goes (KiroUnpack) for one more try.
+      StrCpy $KiroStuck ""
+      Return
+    ${EndIf}
+  ${EndIf}
   StrCpy $0 2
   ${If} $KiroWhy == "space"
     StrCpy $0 5
@@ -924,7 +948,7 @@ Function KiroNotInstalled
     ${EndIf}
     Call KiroSayWhy
     SetErrorLevel $0
-    ${If} $KiroStuck != 1
+    ${If} $KiroStuck == ""
       Call KiroEndUpdate
     ${EndIf}
     ; Stuck half way, and no second new version either. Start and delete nothing:
@@ -936,7 +960,7 @@ Function KiroNotInstalled
   ${Else}
     MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$1" /SD IDCANCEL IDRETRY again
   ${EndIf}
-  ${If} $KiroStuck != 1
+  ${If} $KiroStuck == ""
     Call KiroSweep
     RMDir "$INSTDIR"
   ${EndIf}
@@ -1076,7 +1100,7 @@ FunctionEnd
         Call KiroPrograms
         Pop $0
         ${If} $KiroOpened = 1
-        ${AndIf} $KiroStuck != 1
+        ${AndIf} $KiroStuck == ""
           Call KiroLeave
         ${EndIf}
         Push 0

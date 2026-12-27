@@ -140,7 +140,7 @@ describe("replacing an installed version", () => {
     // Between the unpacking and the first program that is ended.
     assert.match(
       replace,
-      /\$\{If\} \$KiroVisibleUpdate == 1\nPush \$INSTDIR\nPush 0\nCall KiroPrograms\nPop \$0\n\$\{If\} \$KiroOpened = 1\n\$\{AndIf\} \$KiroStuck != 1\nCall KiroLeave\n\$\{EndIf\}\nPush 0\nCall KiroEndPrograms\n/,
+      /\$\{If\} \$KiroVisibleUpdate == 1\nPush \$INSTDIR\nPush 0\nCall KiroPrograms\nPop \$0\n\$\{If\} \$KiroOpened = 1\n\$\{AndIf\} \$KiroStuck == ""\nCall KiroLeave\n\$\{EndIf\}\nPush 0\nCall KiroEndPrograms\n/,
     );
     // The new version stays for the next quit, or goes when it is one for all users.
     assert.match(
@@ -183,29 +183,35 @@ describe("replacing an installed version", () => {
     ]);
     // When the way back is blocked too, what is left of the new version is not used
     // again: another one is unpacked. Without one, nothing is started or deleted.
-    assert.match(change, /\$\{If\} \$KiroBlocked != ""\nStrCpy \$KiroWhy \$KiroBlocked\nStrCpy \$KiroStuck 1\nPush "\$KiroNew"\nCall KiroRemove\nStrCpy \$KiroNew ""\n\$\{ExitFor\}/);
+    assert.match(change, /\$\{If\} \$KiroBlocked != ""\nStrCpy \$KiroWhy \$KiroBlocked\n\$\{If\} \$KiroStuck == ""\nStrCpy \$KiroStuck \$KiroOld\n\$\{Else\}\nStrCpy \$KiroStuck "\?"\n\$\{EndIf\}\nPush "\$KiroNew"\nCall KiroRemove\nStrCpy \$KiroNew ""\n\$\{ExitFor\}/);
     // 30 s of tries, 250 ms apart, for the way back.
     assert.match(block("KiroMoveBack FROM TO"), /\$\{If\} \$KiroBlocked == ""\n\$\{OrIf\} \$1 >= 120\n\$\{ExitDo\}\n\$\{EndIf\}\nIntOp \$1 \$1 \+ 1\nSleep 250\n\$\{Loop\}/);
     const failed = block("KiroNotInstalled");
     assert.match(failed, /\$\{If\} \$KiroBlocked != ""\n\$\{AndIf\} \$KiroWhy == \$KiroBlocked\nReturn\n/);
-    assert.match(failed, /\$\{If\} \$KiroStuck != 1\nCall KiroEndUpdate\n\$\{EndIf\}\nQuit/);
-    assert.match(failed, /\$\{If\} \$KiroStuck != 1\nCall KiroSweep\nRMDir "\$INSTDIR"\n\$\{EndIf\}/);
+    assert.match(failed, /\$\{If\} \$KiroStuck == ""\nCall KiroEndUpdate\n\$\{EndIf\}\nQuit/);
+    assert.match(failed, /\$\{If\} \$KiroStuck == ""\nCall KiroSweep\nRMDir "\$INSTDIR"\n\$\{EndIf\}/);
   });
 
-  it("deletes no folder of its own from a switch it could not take back until a whole version is in", () => {
+  it("keeps the old version of a switch it could not take back while that version can still return", () => {
     // A later try blanks $KiroBlocked, and the unpacking before it sweeps when the disk is
     // full: the replaced version would go, with only a part of it in the install.
-    assert.ok(block("KiroSweep").startsWith("Function KiroSweep\n${If} $KiroStuck = 1\nReturn\n${EndIf}\n"));
+    assert.ok(block("KiroSweep").startsWith('Function KiroSweep\n${If} $KiroStuck != ""\nReturn\n${EndIf}\n'));
     const sets = code.split("\n").filter((line) => line.startsWith("StrCpy $KiroStuck")).map((line) => line.split(" ")[2]);
-    assert.deepEqual(sets, ["0", "1"]);
+    assert.deepEqual(sets, ['""', "$KiroOld", '"?"', '""', '""']);
     const change = block("KiroSwitch");
     assert.match(
       change,
-      /KiroMoveAll "\$KiroNew" "\$INSTDIR"\n\$\{If\} \$KiroBlocked == ""\nStrCpy \$KiroStuck 0[^\n]*\nPush "switched at try \$0"/,
+      /KiroMoveAll "\$KiroNew" "\$INSTDIR"\n\$\{If\} \$KiroBlocked == ""\nStrCpy \$KiroStuck ""[^\n]*\nPush "switched at try \$0"/,
     );
-    // Outside the switch, only the look at how this very try ended reads $KiroBlocked.
+    // Without a new version the old one gets another way back. Only when that is blocked
+    // still, and its folder has the room the new version lacks, may the folder go.
+    assert.match(
+      block("KiroNotInstalled"),
+      /Return\n\$\{EndIf\}\n\$\{If\} \$KiroStuck != ""\n(?:;[^\n]*\n)*StrCpy \$KiroBlocked \$KiroStuck\n\$\{If\} \$\{FileExists\} "\$KiroStuck\\\*\.\*"\nStrCpy \$KiroInside 1\n!insertmacro KiroMoveBack "\$KiroStuck" "\$INSTDIR"\n\$\{EndIf\}\n\$\{If\} \$KiroBlocked == ""\nPush "the old version is back"\nCall KiroSay\nRMDir "\$KiroStuck"\nStrCpy \$KiroStuck ""\n\$\{ElseIf\} \$KiroWhy == "space"\n(?:;[^\n]*\n)*StrCpy \$KiroStuck ""\nReturn\n\$\{EndIf\}\n\$\{EndIf\}\nStrCpy \$0 2\n/,
+    );
+    // Outside the switch, only the look at how a try or that way back ended reads $KiroBlocked.
     const reads = elsewhere(/\$\{(If|AndIf|OrIf)\} .*\$KiroBlocked/, ["KiroSwitch", "KiroMoveAll", "KiroMoveEntry", "KiroMoveBack FROM TO"]);
-    assert.deepEqual(reads, ['${If} $KiroBlocked != ""', "${AndIf} $KiroWhy == $KiroBlocked"]);
+    assert.deepEqual(reads, ['${If} $KiroBlocked != ""', "${AndIf} $KiroWhy == $KiroBlocked", '${If} $KiroBlocked == ""']);
   });
 
   it("asks nothing in an update, and lets a silent run answer every other box itself", () => {
