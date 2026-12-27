@@ -320,6 +320,10 @@ describe('a red row whose turn already recovered', () => {
     ['connection_lost_give_up', COPY.interrupted],
     ['transient_give_up', COPY.interrupted],
     ['transient_throttle_give_up', COPY.throttle_restored],
+    ['session_busy_give_up', GN.session_busy_recovered],
+    ['turn_stalled_give_up', GN.turn_stalled_recovered],
+    ['tool_stalled_give_up', GN.tool_stalled_recovered],
+    ['tools_not_ready', GN.tools_not_ready_recovered],
   ])('settles %s to a muted past-tense line once a later turn answers', (notice, text) => {
     const row = errorRow(notice)
     expect(resolveGatewayNotice(row, [row, resumed, answer], 0)).toEqual({ card: 'notice', text, tone: 'info' })
@@ -359,10 +363,10 @@ describe('a red row whose turn already recovered', () => {
     expect(resolveGatewayNotice(first, [first, press(), errorRow('turn_stalled_give_up'), press(), answer], 0)).toMatchObject({ card: 'error' })
   })
 
-  it.each(['session_stuck', 'session_busy_give_up', 'turn_stalled_give_up', 'tool_stalled_give_up', 'tools_not_ready'])(
+  it.each(['session_stuck'])(
     'leaves %s red after a Continue answered',
     notice => {
-      // session_stuck asks for a new chat; the four Resume-button give-ups wait for their own past-tense copy (#60458).
+      // session_stuck asks for a new chat, not a resume.
       const row = errorRow(notice)
       expect(resolveGatewayNotice(row, [row, resumed, answer], 0)).toMatchObject({ card: 'error' })
     },
@@ -494,6 +498,14 @@ describe('the recovery, cancelled-replay, end-of-turn and admission rows', () =>
       card: 'notice',
       text: 'The model sent nothing back for 60 s after the message was sent.',
       tone: 'info',
+    })
+    // The background task the memory guard stopped, its size in the reader's own digits.
+    expect(
+      resolveGatewayNotice(row('notice', 'background_job_memory_stopped', { description: 'build', mb: 1024 }), [], 0),
+    ).toEqual({
+      card: 'notice',
+      text: 'Memory is critically low, so Kiro Crew is stopping the background task "build" in this chat. Of the background tasks it could measure and stop, this one used the most memory (1,024 MB).',
+      tone: 'warn',
     })
     // Where a harness behind the Windows mask can write, said before its first card.
     expect(resolveGatewayNotice(row('notice', 'harness_write_limit', { harness: 'OpenCode' }), [], 0)).toEqual({
@@ -772,6 +784,17 @@ describe('the row for a webhook message that waits', () => {
     const tokened = msg('notice', { content: 'fallback prose', meta: { notice: 'webhook_message_waiting' } } as Partial<ChatMessage>)
     expect(resolveGatewayNotice(tokened, [], 0)).toEqual(drawn)
     expect(resolveGatewayNotice(msg('notice', { content: WAITING }), [], 0)).toEqual(drawn)
+  })
+})
+
+describe('the row for a queue removal that is not saved', () => {
+  const UNSAVED = 'A queued message was removed, but this is not saved yet. If it runs after a restart, stop it.'
+
+  it('is drawn from its token and from its words alone', () => {
+    const drawn = { card: 'notice', tone: 'warn', text: UNSAVED }
+    const tokened = msg('notice', { content: 'fallback prose', meta: { notice: 'queue_removal_unsaved' } } as Partial<ChatMessage>)
+    expect(resolveGatewayNotice(tokened, [], 0)).toEqual(drawn)
+    expect(resolveGatewayNotice(msg('notice', { content: UNSAVED }), [], 0)).toEqual(drawn)
   })
 })
 

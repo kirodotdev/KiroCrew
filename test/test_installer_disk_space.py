@@ -45,6 +45,20 @@ if [ "${1:-}" = "-m" ] && [ "${2:-}" = "venv" ]; then
   echo "Error: Command '['$3/bin/python3.12', '-m', 'ensurepip', '--upgrade', '--default-pip']' returned non-zero exit status 1." >&2
   exit 1
 fi
+# cli.sh's probe for the venv module; the host's Python may lack ensurepip.
+[ "${2:-}" != "import ensurepip, venv" ] || exit 0
+exec "$FAKE_REAL_PYTHON" "$@"
+"""
+
+# `python -m venv` under a user who presses Ctrl-C: a partial tree, SIGINT to the
+# installer's shell, then a wait that only the installer's own stop ends.
+_VENV_INTERRUPTED = """#!/bin/sh
+if [ "${1:-}" = "-m" ] && [ "${2:-}" = "venv" ]; then
+  mkdir -p "$3/bin"
+  kill -INT "$PPID"
+  exec sleep 30
+fi
+[ "${2:-}" != "import ensurepip, venv" ] || exit 0
 exec "$FAKE_REAL_PYTHON" "$@"
 """
 
@@ -75,7 +89,7 @@ def _run(
     key: SigningKey,
     *,
     fail_with: str | None = None,
-    venv_fails: bool = False,
+    venv_stub: str | None = None,
     env_extra: dict[str, str] | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
     """One venv-branch run with the df stub; returns the result and the run root."""
@@ -93,17 +107,19 @@ def _run(
     user_temp = run_root / "user-temp"
     user_temp.mkdir()
     env.update({"FAKE_REAL_MKTEMP": real_mktemp, "FAKE_USER_TEMP_DIR": str(user_temp)})
-    if venv_fails:
+    if venv_stub is not None:
         for name in ("python3.13", "python3.12", "python3"):
-            (stubs / name).write_text(_VENV_FAILS, encoding="utf-8")
+            (stubs / name).write_text(venv_stub, encoding="utf-8")
             (stubs / name).chmod(0o755)
     tmpdir = run_root / "tmp"
     tmpdir.mkdir()
     env["PATH"] = os.pathsep.join([str(stubs), env["PATH"]])
     env["TMPDIR"] = str(tmpdir)
+    # The host's own installer settings must not pick the interpreter or the feed.
+    argv += ["--no-kas", "--system-python", "--channel", "stable"]
     if env_extra:
         env.update(env_extra)
-    return run_bounded([*argv, "--no-kas"], env, cwd=str(run_root)), run_root
+    return run_bounded(argv, env, cwd=str(run_root), unblock_signals=True), run_root
 
 
 @pytest.mark.parametrize(
@@ -182,7 +198,7 @@ def test_a_first_install_that_fails_says_disk_full_and_removes_its_venv(
     """Both failing steps of a first install name the full disk, and the venv
     the run created from nothing is gone afterwards, so a re-run starts clean."""
     if step == "venv create":
-        result, run_root = _run(tmp_path / "case", signing_key, venv_fails=True)
+        result, run_root = _run(tmp_path / "case", signing_key, venv_stub=_VENV_FAILS)
     else:
         result, run_root = _run(tmp_path / "case", signing_key, fail_with=ENOSPC_LOG)
 
@@ -191,6 +207,21 @@ def test_a_first_install_that_fails_says_disk_full_and_removes_its_venv(
     assert message.format(venv=venv, root=run_root) in result.stderr
     assert "The previous install was restored" not in result.stderr
     assert not venv.exists()
+
+
+def test_an_interrupted_venv_step_says_so_and_names_no_full_disk(
+    tmp_path: Path, signing_key: SigningKey
+) -> None:
+    result, run_root = _run(tmp_path / "case", signing_key, venv_stub=_VENV_INTERRUPTED)
+
+    assert result.returncode == 1, result.stderr
+    assert "Creating virtual environment ... interrupted (SIGINT)" in result.stderr
+    assert result.stderr.endswith(
+        "kirocrew-install: the install was interrupted. "
+        "Run the same command again to install Kiro Crew.\n"
+    )
+    assert "disk full?" not in result.stderr
+    assert not (run_root / "data-home-venv").exists()
 
 
 def test_a_failed_install_keeps_a_venv_directory_it_did_not_create(

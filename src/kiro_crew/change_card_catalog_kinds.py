@@ -306,6 +306,7 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         "agent.completion_keep_chars",
         # Which notifications announce themselves: display only, never what a chat can reach.
         "dashboard.smart_notification",
+        "dashboard.smart_notification_remote_crews",
         # Whether a long call moves to a background job on its own: when a call
         # runs, never what a chat can reach.
         "agent.kas_auto_background",
@@ -1803,7 +1804,7 @@ def validate_params(kind: str, params: Any) -> dict[str, Any]:
         origin = p.get("origin")
         if not isinstance(origin, dict):
             raise _fail("invalid_param", "'origin' must be an object")
-        _only(origin, {"source", "registry_id"}, "origin")
+        _only(origin, {"source", "registry_id", "registry_name"}, "origin")
         source = origin.get("source")
         if source not in TEMPLATE_SERVER_SOURCES:
             raise _fail("invalid_param", "'origin.source' must be gateway or registry")
@@ -1812,11 +1813,13 @@ def validate_params(kind: str, params: Any) -> dict[str, Any]:
                 "source": source,
                 "registry_id": _clean_str(origin, "registry_id", max_len=200),
             }
+            if origin.get("registry_name"):
+                out_srv["origin"]["registry_name"] = _clean_str(origin, "registry_name", max_len=60)
         else:
-            if "registry_id" in origin:
+            if len(origin) > 1:
                 raise _fail(
                     "invalid_param",
-                    "'origin.registry_id' is only for a registry server",
+                    "'origin.registry_id' and 'origin.registry_name' are only for a registry server",
                 )
             out_srv["origin"] = {"source": source}
         return out_srv

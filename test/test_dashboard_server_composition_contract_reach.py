@@ -824,7 +824,7 @@ _DASHBOARD_BOOT = tuple("""
     _reserve_dashboard_port subprocess_executor init_hooks_system safe_context_call
     current_context _register_dist_static_routes _dist_file_handler _dist_file_handler
     _dist_file_handler _dist_file_handler _dist_file_handler discover_app_window_entries
-    register_app_window_paths _install_asset_cache_control_finalizer
+    _install_asset_cache_control_finalizer
     tailnet_effective_allowed_logins tailnet_identity_unknown degraded_config_files
     install_relay_ingress build_allowed_origins build_allowed_origins
     _make_host_validation_middleware _make_csrf_middleware

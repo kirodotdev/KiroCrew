@@ -1198,7 +1198,9 @@ host is left as it was found rather than carrying an orphaned userns permission.
 
 The one-line installer (`cli.sh`) reads the same sysctl. When it is `1` and
 `/etc/apparmor.d/kirocrew-userns` is not there, the installer says, before its
-next steps, that agents cannot run until this command installs the profile.
+next steps, that agents cannot run until this command installs the profile. Those
+steps then name `kirocrew service install` before `kirocrew gateway`: the install
+refuses while a gateway runs, and the service starts the dashboard itself.
 
 The installer skips the profile silently, with a reason it can print, when
 AppArmor is not an active LSM, when the sysctl is not `1`, when

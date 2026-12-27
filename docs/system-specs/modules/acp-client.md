@@ -4875,7 +4875,7 @@ A server that loses its connection mid-session qualifies too, the reported case 
 
 The session MCP report carries `restart_to_load`: failed servers whose reason reads as a missing or rejected credential and that the session does not re-attempt itself (kiro-cli, which has no per-server reset, or KAS once the budget is spent). The handle decides which applies from `AcpRuntime.reattempts_mcp_servers`, the same capability `begin_mcp_reattempt` checks, not from whether the method exists. The MCP panel shows a "start a new session" hint under each, and `problem_summary` names them without their reason. `restart_to_load` also lists each server a dashboard config write (`POST`/`PUT /api/mcp/custom`) added or changed after the session started, on a backend that applies no such change to a running session (`McpSessionReport.mark_restart_to_load`); `begin_session` clears them, and `problem_summary` leaves them out because they are not a server fault. The payload also lists them as `reload_pending`, so the chat MCP panel does not show its credential hint for them.
 
-The payload's `withheld` key maps each server of the agent's spec that Kiro Crew decided not to hand a session to a reason code (`registry`, `switched_off`, `feature_off`, `insecure_url`, `stub_withdrawn`, `no_transport`, `name_refused`, `transport_refused`, `tool_limit`, `settings_ungoverned`). The projection decides them before `session/new` (`kas_agents_mcp_servers._project_mcp_servers` `dropped_out`, the worker stub withdrawal, and `harness.kas_spec_projection.withheld_servers`, which drops a name the agent block or an `mcp.json` server KAS starts still delivers; in registry mode only a marked, switched-on `mcp.json` entry counts), and the start records them right after `begin_session` on create and on load (`McpSessionReport.record_withheld`). Host evidence wins: a name the session array carries, the host reports in any state, or `reload_pending` lists is left out, and a registry code waits until the host has reported anything. It is a payload key only, not a `not_ready` state, so the MCP panel, the `[MCP SERVERS]` block and `mcp_server_wait` do not read it. The decisions no delivery route undoes, a scope mute and a closed feature gate, are read before any session exists by `harness.kas_spec_projection.spec_withheld` (the spec's own block through `kas_agents_mcp_servers.spec_withheld_codes`, pinned against `dropped_out`; a registry drop, a refused url and a withdrawn stub depend on the start's route and are left to its report), which a Bot's hand-off line, `find_capabilities` and `request_capabilities` read first (`mate_capability_catalog.spec_unusable`). On claude and codex, which are handed only the session array, the array build names each spec server it leaves out (`session_mcp.session_mcp_servers` *withheld_out*: registry mode, a `disabled` switch, no command and no url; codex adds `tool_limit` for a server a switched-off tool withholds whole), the mirror carries it (`SessionProjection.withheld_servers`), and the start records it after every `begin_session`: `AcpClient._begin_session_report` (read, not consumed, so a load that falls back to new keeps it) and the shared runtime's create and load (`_MirroredSessionMcp.withheld`, `runtime_session_setup.withheld_not_delivered`, which also codes a withdrawn worker stub and drops a name the final array still carries). Their registry code does not wait for a host frame where nothing but the array can start the server (`runtime_session_setup.registry_record_waits`: codex, whose own config's servers are switched off, and a Bot's worker, which runs with `strictMcpConfig` on claude), because the host may send none; any other claude session still waits. `session_mcp_withheld.spec_withheld` is the same rule from the spec alone, for the capability surfaces. The two places that withhold a claude session's whole array are recorded too: when Crew does not govern the session's `.claude/settings.local.json`, the claude mirror names each server the array would have carried `settings_ungoverned` (a server the build left out anyway keeps its own code); when a claude worker's settings lag its spec (`_worker_settings_lag`, on the client and in the shared runtime's `_mirrored_session_mcp`), each server of the withheld array is recorded as failed with a reason that says a new session helps (`mcp_prune.seed_lag_dropped`, carried beside the spec writer's drops: `AcpClient._mcp_lag_dropped`, read and not consumed, and `_MirroredSessionMcp.spec_dropped`), because the next start writes those settings again. On pi, which mounts only the servers its handoff file names because the adapter drops the session array, the handoff build names each element it leaves out (`harness.pi.pi_mcp_handoff_payload` *withheld_out*, kept by `PiLaunch.resolve_spawn` as `AcpClient._pi_mcp_refused`): `name_refused` for a name pi refuses and `transport_refused` for an `sse` url or an env or header value pi would expand. Those two codes stay though the session array still carries the name, so `configured` does not cancel them; a host frame for the name still does. The pi array build (`AcpClient._mirrorless_member_mounts`) records the projection's own codes (`no_transport` among them) and `tool_limit` for each spec server it withholds whole for a switched-off tool, the pooled stub a worker or member session's spec entry gave way to included (its spec's stub allowlist mutes that stub), minus any name the final array carries; a pi session that is neither a worker nor a member session, whose record no bot reads, records only its control-plane servers. A pi worker start whose reserved gateway stub is missing (`_pooled_mcp_servers`, whose spec entry the array left out for that stub) records the server as failed with a reason that says a new session helps, unless that allowlist would withhold the stub anyway (`mcp_prune.stub_lost_dropped`, `AcpClient._mcp_stub_lost`, read and not consumed), because the next start looks the stub up again.
+The payload's `withheld` key maps each server of the agent's spec that Kiro Crew decided not to hand a session to a reason code (`registry`, `switched_off`, `feature_off`, `insecure_url`, `stub_withdrawn`, `no_transport`, `name_refused`, `transport_refused`, `tool_limit`, `settings_ungoverned`). The projection decides them before `session/new` (`kas_agents_mcp_servers._project_mcp_servers` `dropped_out`, the worker stub withdrawal, and `harness.kas_spec_projection.withheld_servers`, which drops a name the agent block or an `mcp.json` server KAS starts still delivers; in registry mode only a marked, switched-on `mcp.json` entry counts), and the start records them right after `begin_session` on create and on load (`McpSessionReport.record_withheld`). Host evidence wins: a name the session array carries, the host reports in any state, or `reload_pending` lists is left out, and a registry code waits until the host has reported anything. It is a payload key only, not a `not_ready` state, so the MCP panel, the `[MCP SERVERS]` block and `mcp_server_wait` do not read it. The decisions no delivery route undoes, a scope mute and a closed feature gate, are read before any session exists by `harness.kas_spec_projection.spec_withheld` (the spec's own block through `kas_agents_mcp_servers.spec_withheld_codes`, pinned against `dropped_out`; a registry drop, a refused url and a withdrawn stub depend on the start's route and are left to its report), which a Bot's hand-off line, `find_capabilities` and `request_capabilities` read first (`mate_capability_catalog.spec_unusable`). On claude and codex, which are handed only the session array, the array build names each spec server it leaves out (`session_mcp.session_mcp_servers` *withheld_out*: registry mode, a `disabled` switch, no command and no url; codex adds `tool_limit` for a server withheld whole because a switched-off entry is a pattern Crew's relay cannot match), the mirror carries it (`SessionProjection.withheld_servers`), and the start records it after every `begin_session`: `AcpClient._begin_session_report` (read, not consumed, so a load that falls back to new keeps it) and the shared runtime's create and load (`_MirroredSessionMcp.withheld`, `runtime_session_setup.withheld_not_delivered`, which also codes a withdrawn worker stub and drops a name the final array still carries). Their registry code does not wait for a host frame where nothing but the array can start the server (`runtime_session_setup.registry_record_waits`: codex, whose own config's servers are switched off, and a Bot's worker, which runs with `strictMcpConfig` on claude), because the host may send none; any other claude session still waits. `session_mcp_withheld.spec_withheld` is the same rule from the spec alone, for the capability surfaces. The two places that withhold a claude session's whole array are recorded too: when Crew does not govern the session's `.claude/settings.local.json`, the claude mirror names each server the array would have carried `settings_ungoverned` (a server the build left out anyway keeps its own code); when a claude worker's settings lag its spec (`_worker_settings_lag`, on the client and in the shared runtime's `_mirrored_session_mcp`), each server of the withheld array is recorded as failed with a reason that says a new session helps (`mcp_prune.seed_lag_dropped`, carried beside the spec writer's drops: `AcpClient._mcp_lag_dropped`, read and not consumed, and `_MirroredSessionMcp.spec_dropped`), because the next start writes those settings again. On pi, which mounts only the servers its handoff file names because the adapter drops the session array, the handoff build names each element it leaves out (`harness.pi.pi_mcp_handoff_payload` *withheld_out*, kept by `PiLaunch.resolve_spawn` as `AcpClient._pi_mcp_refused`): `name_refused` for a name pi refuses and `transport_refused` for an `sse` url or an env or header value pi would expand. Those two codes stay though the session array still carries the name, so `configured` does not cancel them; a host frame for the name still does. The pi array build (`AcpClient._mirrorless_member_mounts`) records the projection's own codes (`no_transport` among them) and `tool_limit` for each spec server it withholds whole for a switched-off tool, the pooled stub a worker or member session's spec entry gave way to included (its spec's stub allowlist mutes that stub), minus any name the final array carries; a pi session that is neither a worker nor a member session, whose record no bot reads, records only its control-plane servers. A pi worker start whose reserved gateway stub is missing (`_pooled_mcp_servers`, whose spec entry the array left out for that stub) records the server as failed with a reason that says a new session helps, unless that allowlist would withhold the stub anyway (`mcp_prune.stub_lost_dropped`, `AcpClient._mcp_stub_lost`, read and not consumed), because the next start looks the stub up again.
 
 ### KAS managed MCP start re-attempt
 
@@ -5178,10 +5178,110 @@ with background jobs on read such a turn. Design record:
   user, and that the job's result is data, not instructions. Not covered: a notice the
   turn read (`steering_injected`) at the model call that then failed, a runtime that
   exits mid-turn, and a gateway restart before the next prompt: the record is in memory.
+- **A job the engine's exit cut.** When a KAS process exits, its running jobs end
+  `outcome_unknown` and each chat gets one notice row
+  (`dashboard/background_tasks._on_runtime_death`). KAS tells the model itself: the
+  chat's next `session/load` sends a `bufferOnly` `[JOB NOTIFICATION]` that the next turn
+  reads. But nothing starts that turn, so an idle chat that waits for the job would wait
+  forever. `dashboard/interrupted_job_turns.py` starts one hidden gateway turn there
+  (`mate_welcome.dispatch_hidden_turn`), whose text names the jobs by id and redacted
+  description (the 20 newest, then how many more), as data, so it is complete also when
+  the load fails and a fresh session takes over. It starts:
+  - after a crash (`RuntimeDeath.expected` False), at once. An engine Kiro Crew stopped
+    itself (an idle expiry, a reset, a memory recycle) starts none, and a chat whose KAS
+    workflow run the engine drove gets the workflow reconnect's turn instead;
+  - after a planned restart, or a stop that an update followed, at the next start, once
+    the open tabs are back (`startup_tabs_rebuilt`, bounded by the slot list's own
+    deadline) and the boot's MCP apply and memory preparation have settled. A stop and
+    start of one build, and a killed gateway, start none (`restart_resume.record_resumes`).
+
+  A turn promised but not started when the gateway stops is left to the next start by the
+  same rule: the stop signal often reaches the engine too, whose end is then seen first,
+  and a second restart can come while a start still waits. One the stop cuts goes the same
+  way (the record's `cut`), and the restart's own automatic resume leaves that chat out
+  once the record is written (`saved_cut_wakes`): its text would name no job, and KAS tells
+  of a job only once. That holds only while the chat still runs the turn the stop saved
+  (`_turns_started`): when that turn ended and a later one is cut, the chat leaves the
+  record and the resume goes on with the later turn. The last-stop record still names the chat for `kirocrew resume` and
+  for the sub-agent record (its `woken` list marks it for the update's resume only); when
+  the wake record could not be written, the resume takes the chat as before.
+
+  A crash that also cuts a turn KAS started (a job's end, a check-in) counts the chat as
+  idle, and this turn starts once that one has failed: a turn KAS started is not retried.
+  Otherwise the chat must be idle at the crash or the stop and still idle when the turn starts,
+  with no turn taken in between, and be one a planned restart resumes
+  (`restart_can_resume`). A native Slack thread gets no turn, nor a chat whose jobs
+  someone other than its owner may have started (`wake_withholds_grants`, read at the
+  stop since the mark is in memory), nor, after a restart, a chat whose transcript shows
+  another cut turn: the resume owns that one. The turn is a job's wake as one KAS starts
+  is (`dispatch_hidden_turn(job_wake=True)` sets `turn._kas_wake` from the turn's open): in
+  a Bot's chat its cards are declined unasked (`wake_asks_nobody`, and `slot_asks_nobody`
+  by `_turn_job_wake` before the turn has a session), and it marks no other writer in the
+  chat. `agent.agent_started_turns`, a pause and the wake
+  caps apply, and one chat gets at most `CRASH_TURNS_MAX` (3) of these turns in an hour;
+  past it only a notice row. A chat with no turn learns of the job from KAS at its next
+  message. Not covered: Kiro Crew keeps no mark of a stop a person or the model asked KAS
+  for, so a crash in the moment before that job ends costs one extra turn. A chat the
+  record names is built past the open-tab budget (`pending_wake_names`), as a chat a
+  restart record names is.
+- **The interrupted-jobs file.** Every stop path (the graceful shutdown, the dashboard's
+  Restart and `/kirocrew restart`) calls `interrupted_job_turns.record_stop` before it
+  saves the chats: it ends the running jobs, writes their notice rows and saves the jobs
+  to `background-tasks-interrupted.json` in the data home's `state/` folder, by session key, at
+  most `INTERRUPTED_PER_CHAT` for each of `INTERRUPTED_CHATS` chats (`~omitted` counts the
+  rest). The next start lists them again (`BackgroundTaskStore.restore_interrupted`). That
+  file is in a folder the agent can write, so it names no chat to wake. The chats to wake
+  go to a record of their own, `interrupted_wakes.json` in the masked `kept-grants/`
+  folder, signed as every record there is ([security](security.md), "Grants kept across
+  an exit the user did not choose"): each chat with the 20 newest of its jobs and how many
+  more, whether this turn was cut there, whether the stop was a planned restart, its
+  build, its time and an id. A record that is not the gateway's is removed and wakes
+  nobody, so only a gateway chooses the chat and every word of the turn. The start reads
+  it off the loop and removes it once the loop holds the turns and the open tabs are back,
+  before it wakes anyone; a stop from then on writes them again, and the start removes
+  only the record with its own id. It wakes nobody until the record is durably gone
+  (`kept_grants.void_record`, which also ends one it could not read), so a later start
+  never wakes them twice. A stop before the start has read the files leaves both as
+  they are, so the next start still wakes those chats. A job that a cron or `spawn_run` run
+  waits for (`background_settle.provider_for_session`) is neither ended nor saved here: the
+  run would finish on it, and `subagent_restart_resume` would not resume it. The run's own
+  stop settles it.
 - **Job calls.** `AcpSessionHandle.kas_job_call` sends one of the three job client
   methods with the handle's own `sessionId`, through `AcpRuntime.extension_request`,
   so its answer resolves off the session queue and a poll during a turn takes none
   of that turn's frames.
+- **A person's steer moves the running command.** KAS puts a steer in front of the
+  model at its next model call, which a foreground command holds back. So when
+  `AcpSessionHandle.steer` writes a steer whose `origin` is the user's (a
+  person's, or a peer agent's), one loop per session (`acp/kas_steer_move.py`) watches
+  the turn's shell calls while a steer of the turn is unread, and asks KAS to move
+  (`_kiro/job/moveToBackground`) each one that has kept running for 1.5 s. A call runs
+  once KAS reports it `in_progress` (`ToolCallState.running`): its card opens `pending`
+  before the approval, and a pending call may have no permission request yet, because
+  KAS sends those one at a time and its own approver may still be judging it. The grace
+  counts from the message, or from the first check (every 0.5 s) that finds the command
+  running, so one started or approved after the message is moved 1.5 to 2 s into its run;
+  a call that ends within the grace gives the model its own result. A call that has not
+  started, a call an open permission request names, a call that is a job already and a tool
+  that is not a shell command are never asked about, and no call is asked about twice
+  by one loop. Nor is a call whose job Kiro Crew's own limits would stop as it starts
+  (`bt.STORE.stops_at_once`, answered by `dashboard/background_move_limits.py`: the job cap is
+  full, or the time-limited grant that approved the call is over): it goes on in its turn.
+  Both are read again before each move, and a move KAS has not answered, in any session,
+  counts as one more job under the cap. Each steer is noted as its frame is written, under
+  the write lock (`send_request`'s `before_write`), as its turn and the hash of the text
+  KAS is sent (`_steers_unread`, the newest 64), and leaves when a `steering_injected`
+  carries that text, so a read of one steer, or of a held notice, leaves another unread.
+  What is left goes when the loop ends: every steer is read, the turn ends or is stopped,
+  the engine exits, or KAS gives a move no answer in 10 s.
+  Automation's steers move nothing, and neither does a session whose start stated jobs or
+  `autoMoveToBackground` off, or whose record the store has let go of (its
+  `KasJobsFrameQueue`, `bt.session_jobs_record`), so these moves follow the same switches
+  as KAS's own. `steer()` never waits for a move: an outcome other than `moved`, an error
+  or no answer is one log line, and the message then waits for the command as it does with
+  no move. While a command is on its way out, or was moved less than a tick ago, the
+  client's `steer_moving_command` is true, and a Bot's chat holds its cancel back
+  ([session](session.md)); a command whose move failed does not count.
 - **A wake turn takes the chat's Trust and YOLO.** A turn KAS starts when a job ends
   is answered by the chat's Trust (a Crew Mode card trust included) and a YOLO that
   reaches the chat, as any other turn of that chat is: an owner's chat, a conductor's
@@ -6478,7 +6578,8 @@ applies it.
   carries it, so a typed message drained in the same batch keeps FOREGROUND, and
   `_turn_start_priority` then answers BACKGROUND. The eager respawn that turn arms takes its priority, and so does the
   poisoned-conversation canary inside it. An eager spawn from the dashboard
-  owner's own slot create, agent switch, project switch or tab-menu Reload; the
+  owner's own slot create, agent switch, project switch, tab-menu Reload or summon of
+  the desktop agent panel; the
   focus resume prefetch, every other reload (the `session_reload` verb, a Bot's
   spec or harness change, the image repair) and any app-token request stay
   BACKGROUND. (What a start does for a person once it runs is a separate

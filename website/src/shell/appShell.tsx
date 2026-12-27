@@ -7,6 +7,7 @@ import type { RootState } from '../store'
 import { fetchSlots, sseStatus, setEnabledAppIds } from '../store/dashboardSlice'
 import { isRelayCrewPane, isRelayCrewPaneHeader, isRelayCrewWindow, offlineCover, offlineReason } from '../utils/offlineReason'
 import { useHostOfflineCover } from './useHostOfflineCover'
+import { readsOffline } from '../lib/offlineReading'
 import { selectAllSurfacesAttention, surfaceLabel, surfaceMachineValue, useSurfaceCountInputs } from '../surfaces/registry'
 import { switchSlot, selectActiveSlotProject, stageToMainComposer, setPendingInput } from '../store/chatSlice'
 import { setNavIntentHandler as setArtifactNavIntentHandler } from '../utils/artifactPopout'
@@ -315,6 +316,9 @@ export function useAppShell() {
   const offlineCoverKind = useHostOfflineCover(offlineCover({
     connected, connecting: gatewayConnecting, authRequired, cause: offlineCause,
     relayCrewWindow, relayCrewPane, hostname: window.location.hostname,
+    // Only the chat reads offline; other routes (Settings) keep the cover, so no
+    // gateway write there can be queued and replayed on reconnect.
+    readingKept: readsOffline() && isChatRoute(location.pathname),
   }), connected)
   const relayRetrying = offlineCoverKind === 'relay'
   const contentCovered = offlineCoverKind !== null

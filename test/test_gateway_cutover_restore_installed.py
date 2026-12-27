@@ -322,6 +322,10 @@ async def test_a_base_unit_that_runs_a_checkout_is_unwound_before_the_restart(
     res = await restore_installed._restore_installed()
 
     assert res["ok"] is False and res["code"] == "restore_installed_is_a_checkout"
+    # A from-source install's unit runs its clone: name the way back that works there,
+    # not only the service install that would write the same unit again.
+    assert "Make live on the clone" in res["error"]
+    assert "Undo, when the checkout Undo names is the clone" in res["error"]
     assert res["rolled_back"] is True
     assert (ptr.read_text(), dropin.read_text()) == before
     assert not [c for c in calls if c[:1] == ["systemd-run"]]

@@ -255,6 +255,30 @@ async def test_a_pinned_host_with_no_record_is_refused(monkeypatch, host):
 
 
 @pytest.mark.asyncio
+async def test_a_source_install_is_told_its_way_back_to_the_clone(monkeypatch, host, tmp_path):
+    """install.sh builds the venv inside the clone, so the installer's launcher runs a
+    checkout: no record is kept, and the refusal names Make live on the clone (and Undo
+    only when Undo names the clone),
+    which work there, beside the service install that would only write it again."""
+    clone = tmp_path / "source-clone"
+    (clone / "src" / "kiro_crew").mkdir(parents=True)
+    (clone / ".git").mkdir()
+    kc = clone / ".venv" / "bin" / "kirocrew"
+    kc.parent.mkdir(parents=True)
+    kc.write_text("#!/bin/sh\n")
+    kc.chmod(0o755)
+    host["launcher"].write_text(render_live_program(str(kc)))
+    await _cutover(monkeypatch, host)
+    assert not host["record"].exists()
+    _launchctl(monkeypatch)
+    res = await restore_installed._restore_installed()
+    assert res["ok"] is False and res["code"] == "restore_no_installer_record"
+    assert "source install" in res["error"]
+    assert "Make live on the clone" in res["error"]
+    assert "Undo, when the checkout Undo names is the clone" in res["error"]
+
+
+@pytest.mark.asyncio
 async def test_a_pinned_pointer_over_the_installer_launcher_clears_only_the_pointer(
     monkeypatch, host
 ):
@@ -579,3 +603,83 @@ async def test_a_record_write_failure_still_cuts_over_and_restore_has_no_record(
     assert res["ok"] is False and res["code"] == "restore_no_installer_record"
     assert (host["pointer"].read_text(), host["launcher"].read_text()) == before
     assert not _kills(calls)
+
+
+@pytest.mark.asyncio
+async def test_a_record_write_failure_drops_an_older_record_so_restore_refuses(
+    monkeypatch, host, tmp_path
+):
+    """An older record names a launcher the installer has since replaced: a failed
+    write of the newer one must not leave it for Restore to write back."""
+    older = tmp_path / "older" / "kirocrew"
+    older.parent.mkdir()
+    older.write_text("#!/bin/sh\n")
+    older.chmod(0o755)
+    live_target.ensure_staging_dir()
+    host["record"].write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "live_program": str(host["launcher"]),
+                "content": render_live_program(str(older)),
+            }
+        )
+    )
+    host["record"].chmod(0o600)
+
+    def boom(*_a, **_k):
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(installer_launcher, "atomic_write", boom)
+    await _cutover(monkeypatch, host)
+    assert not host["record"].exists()
+
+    before = host["pointer"].read_text(), host["launcher"].read_text()
+    calls = _launchctl(monkeypatch)
+    res = await restore_installed._restore_installed()
+    assert res["ok"] is False and res["code"] == "restore_no_installer_record"
+    assert (host["pointer"].read_text(), host["launcher"].read_text()) == before
+    assert str(older) not in host["launcher"].read_text()
+    assert not _kills(calls)
+
+
+def test_a_refused_staging_directory_keeps_the_record(monkeypatch, host, tmp_path):
+    """The staging-directory check refusing is not a failed write: nothing is deleted
+    through the directory it refused."""
+    older = tmp_path / "older" / "kirocrew"
+    older.parent.mkdir()
+    older.write_text("#!/bin/sh\n")
+    older.chmod(0o755)
+    live_target.ensure_staging_dir()
+    host["record"].write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "live_program": str(host["launcher"]),
+                "content": render_live_program(str(older)),
+            }
+        )
+    )
+    host["record"].chmod(0o600)
+
+    def refuse():
+        raise OSError("the staging directory is not owner-only")
+
+    monkeypatch.setattr(live_target, "ensure_staging_dir", refuse)
+    with pytest.raises(OSError):
+        installer_launcher.record_first_cutover(host["launcher"], host["installer"])
+    assert host["record"].exists()
+
+
+def test_a_record_with_a_second_link_is_dropped(monkeypatch, host, tmp_path):
+    """The link check after the write routes through the same handler."""
+    real_atomic_write = installer_launcher.atomic_write
+
+    def write_then_link(dest, *args, **kwargs):
+        real_atomic_write(dest, *args, **kwargs)
+        os.link(dest, tmp_path / "second-link")
+
+    monkeypatch.setattr(installer_launcher, "atomic_write", write_then_link)
+    with pytest.raises(OSError):
+        installer_launcher.record_first_cutover(host["launcher"], host["installer"])
+    assert not host["record"].exists()

@@ -211,6 +211,10 @@ export interface LaunchJob {
    *  absent before. */
   removal_requested_at?: number
   removed_at?: number
+  /** Removals of an app's host that failed in a row; 0 or absent while none has. */
+  removal_failures?: number
+  /** One sentence naming the uploaded source archive a cleanup could not delete. */
+  source_left?: string
   created_at: number
   updated_at: number
 }

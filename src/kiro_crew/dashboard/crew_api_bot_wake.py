@@ -98,6 +98,7 @@ from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_responses import WAKE_SECS, _settled, _stop_took_effect
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY, LAST_CHECK_KEY
+from kiro_crew.dashboard.crew_api_stream_pool import StreamBusy, stream_ask, stream_write
 from kiro_crew.dashboard.handlers.members import WAKE_REF_CHARS, is_wake_ref
 from kiro_crew.dashboard.openai_compat import _TurnOutcome
 from kiro_crew.dashboard.state import MAX_LIVE_SLOTS
@@ -422,7 +423,12 @@ def _grant_stream_open(stream: str) -> bool | None:
     if stream == OWNER_STREAM:
         return True
     try:
-        return bool(local_authorization.gateway_local_authorization().works_now(stream))
+        grants = local_authorization.gateway_local_authorization()
+        if grants.revoke_asked(stream):
+            # Not stored yet: after a restart the grant may work again, so what is not
+            # written to it now is a loss, not an end.
+            return None
+        return bool(grants.works_now(stream))
     except Exception:  # noqa: BLE001 - an unreadable record requires resync, not silence
         # shortcut: if an unreadable record is revoked, the loss marker stays until
         # InstanceLog.remove_ended sweeps at startup; upgrade if reads fail in practice.
@@ -483,7 +489,7 @@ async def lose_running_wakes(app: web.Application) -> None:
     if not streams:
         return
     try:
-        await asyncio.to_thread(_lose, streams)
+        await stream_write(_lose, streams)
     except Exception as exc:  # noqa: BLE001 - the other shutdown steps still run
         logger.warning("Crew API wake streams not marked lost: %s", type(exc).__name__)
 
@@ -624,7 +630,7 @@ async def _drive(
             # Before the first await, so a driver cancelled from here on keeps the
             # turn's own result on the Bot page.
             wake_view.ended(held, result)
-            await asyncio.to_thread(_end, stream, current.bot, current.ref, result)
+            await stream_write(_end, stream, current.bot, current.ref, result)
             following = await _next_allowed(pair)
             # The next turn's session takes this one's place in one step of the loop,
             # so no wake is admitted into the session ceiling between the two.
@@ -652,7 +658,7 @@ async def _next_allowed(pair: _Pair) -> _Wake | None:
         following, pair.waiting = pair.waiting, None
         if following is None or await asyncio.to_thread(_still_allowed, following):
             return following
-        await asyncio.to_thread(_end_unrun, following)
+        await stream_write(_end_unrun, following)
 
 
 def _start(state: Any, wakes: Wakes, pair_key: tuple[str, str], wake: _Wake) -> None:
@@ -695,24 +701,19 @@ async def _wake(request: web.Request) -> web.StreamResponse:
         return _invalid(request_id, "the body holds ref alone: 1 to 64 of A-Z a-z 0-9 _ . : -")
     bot = request.match_info.get("bot_id", "")
 
-    def admit() -> str | None:
+    def mark_open() -> None:
         from kiro_crew.dashboard import crew_api_instance_events as instance_events
-        from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK
 
-        label = _admit(grant_id, bot)
-        if label is not None:
-            stream = grant_id or OWNER_STREAM
-            with RETENTION_LOCK:
-                works = _grant_stream_open(stream)
-                if works is None:
-                    raise _Unavailable("the grant record is unavailable")
-                if works is True:
-                    log = instance_events.gateway_instance_log()
-                    log.prepare_if_open((stream,))
-                    # A closed log is the stop step, which ``wakes.stopping`` refuses.
-                    if not log.closed and not log.prepared(stream):
-                        raise _Unmarked
-        return label
+        stream = grant_id or OWNER_STREAM
+        works = _grant_stream_open(stream)
+        if works is None:
+            raise _Unavailable("the grant record is unavailable")
+        if works is True:
+            log = instance_events.gateway_instance_log()
+            log.prepare_if_open((stream,))
+            # A closed log is the stop step, which ``wakes.stopping`` refuses.
+            if not log.closed and not log.prepared(stream):
+                raise _Unmarked
 
     if grant_id is not None:
         # Asked of every 4xx below: the 404 of a Bot taken away while the body arrived gets
@@ -720,7 +721,14 @@ async def _wake(request: web.Request) -> web.StreamResponse:
         # looked up.
         request[LAST_CHECK_KEY] = functools.partial(_bot_refusal, request, grant_id, bot)
     try:
-        label = await asyncio.to_thread(admit)
+        label = await asyncio.to_thread(_admit, grant_id, bot)
+        if label is not None:
+            await stream_ask(request, mark_open)
+    except StreamBusy:
+        logger.warning("Crew API wake: the event streams are busy")
+        return contract_error(
+            503, "instance_unavailable", "the event streams are busy; ask again", request_id
+        )
     except _Unmarked:
         logger.warning("Crew API wake: the caller's stream marker was not written")
         return contract_error(500, "internal_error", "the wake was not recorded", request_id)

@@ -770,7 +770,12 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # `loginctl show-user`, `sudo -n loginctl enable-linger` and the host's
         # `kirocrew pod` verbs. Every variable part is checked against a fixed pattern by the gateway
         # (`cloud/host_pod_scripts.py`) and again by the job, and no shell is used.
-        "cloud/host_pod_job.py::run",
+        # Every command of that program goes through this one bounded runner (the same fixed
+        # argvs), with its sibling's `ps` and `/bin/rm -rf` of a path under the job's own
+        # folder for a `down`.
+        "cloud/host_pod_job_env.py::run_bounded",
+        "cloud/host_pod_job_stop.py::_ps",
+        "cloud/host_pod_job_stop.py::remove",
         # The same program starting ITSELF (`sys.executable` and its own file, with a verb
         # and arguments it checked) as a detached job on a host not booted with systemd.
         "cloud/host_pod_job.py::launch",
@@ -1046,13 +1051,14 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # narrow the server's ``tools/list`` answers to that grant; it is not
         # sandboxed for the same reason as ``_fallback_spawn_child``: the stub
         # already runs in the session's own sandbox, and the server must keep the
-        # sidecar's env. The codex MCP tool relay (``acp/mcp_tool_relay.py``) runs
-        # through it too: codex starts the relay in place of a stdio server the
-        # session's agent spec mounts, and the child is that server's own command,
-        # args and env, unchanged, the argv codex would have started itself, from
-        # the operator's agent spec through ``acp/harness/codex.py``. Not sandboxed
-        # for the same reason: the relay already runs where codex runs the server.
-        "mcp_gateway/stub_fallback.py::_fallback_filtered_child",
+        # sidecar's env. The MCP relay (``acp/mcp_tool_relay.py``) runs through it
+        # too: a harness starts the relay in place of a stdio server the session's
+        # agent spec mounts, and the child is that server's own command, args and
+        # env, unchanged, the argv the harness would have started itself, from the
+        # operator's agent spec through ``acp/mcp_relay_launch.py`` (codex also
+        # through ``acp/harness/codex.py``). Not sandboxed for the same reason: the
+        # relay already runs where the harness runs the server.
+        "mcp_gateway/stub_fallback.py::_start_filtered_child",
         # The KAS MCP launcher's Windows branch, the same shape as the entry above:
         # the KAS engine (already inside Crew's sandbox) starts the launcher, which
         # runs the command and env the gateway recorded in an owner-only snapshot

@@ -475,7 +475,6 @@ from kiro_crew.dashboard.token_auth import (  # noqa: F401
     is_csrf_exempt,
     is_pane_relay_bypass,
     redact_capability_in_path,
-    register_app_window_paths,
     token_auth_middleware,
     token_embed_parent_port,
     warm_auth_singletons,
@@ -1837,6 +1836,14 @@ async def start_dashboard(
     _notice_task = asyncio.create_task(offer_upgrade_notices(state))
     state._background_tasks.add(_notice_task)
     _notice_task.add_done_callback(state._background_tasks.discard)
+
+    # The worker reports a busy, stopped or paused Bot had not been given before the
+    # last stop are delivered now, each once.
+    from kiro_crew.dashboard.mate_thread_wakes import restore_pending_reports
+
+    _reports_task = asyncio.create_task(restore_pending_reports(state))
+    state._background_tasks.add(_reports_task)
+    _reports_task.add_done_callback(state._background_tasks.discard)
 
     # Remove the hosts apps launched once their lifetime passes (``ctx.hosts``); the
     # first pass waits two minutes, off the boot path.

@@ -57,10 +57,18 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.sessions")
 
 
 async def api_session_delete(request: web.Request) -> web.Response:
-    """DELETE /api/sessions/{key} — permanently delete a history session."""
+    """DELETE /api/sessions/{key} — permanently delete a history session.
+
+    ``app_launch=<app>`` says an app's page asked the person for it, and holds it to the
+    chats that app declares (``app_chat_launch.app_delete_refusal``).
+    """
+    from kiro_crew.dashboard.app_chat_launch import app_delete_refusal
+
     state: DashboardState = request.app["state"]
     key = request.match_info["key"]
     refusal = await _app_transcript_refusal(request, state, key, "session_delete")
+    if refusal is None:
+        refusal = await app_delete_refusal(request, state, key)
     if refusal is not None:
         return refusal
     if not state.conversation_log:
@@ -171,6 +179,19 @@ async def _delete_claimed_session(
             await _rollback_ledger_exclusion(session_ledger, delete_claim, restore_carry=True)
         except session_ledger.LedgerExclusionError:
             return _ledger_rollback_refusal()
+        # A transcript that was never there is a finished delete. One that still is (its
+        # lock stayed held, or a file that goes with it could not) is a refusal, so no
+        # caller takes the 200 for a deleted chat.
+        if await asyncio.to_thread(state.conversation_log.has_log, key):
+            return web.json_response(
+                {
+                    "ok": False,
+                    "error": "This session's files are in use or could not be removed, so it "
+                    "was not deleted. Try again.",
+                    "code": "session_files_not_removed",
+                },
+                status=409,
+            )
 
     if ok:
         if request_app:

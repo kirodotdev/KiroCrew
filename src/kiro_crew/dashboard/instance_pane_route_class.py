@@ -249,6 +249,9 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         # OAuth client registration (returns/holds a client secret).
         ("PUT", "/api/connections/oauth-clients/{slug}"),
         ("DELETE", "/api/connections/oauth-clients/{slug}"),
+        # A personal access token a card connects with (takes a token, returns none).
+        ("POST", "/api/connections/{slug}/access-token"),
+        ("DELETE", "/api/connections/{slug}/access-token"),
         # OAuth grant relays.
         ("POST", "/api/mcp/oauth/relay"),
         ("POST", "/api/wakatime/oauth/authorize"),
@@ -262,6 +265,12 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         # secret store, clearing one removes it.
         ("POST", "/api/mcp/client-secret"),
         ("POST", "/api/mcp/client-secret/clear"),
+        # The MCP store's sources: a write takes the source's key and decides where
+        # installable servers come from, and the list names an organization's hosts.
+        ("GET", "/api/mcp/sources"),
+        ("POST", "/api/mcp/sources"),
+        ("PATCH", "/api/mcp/sources/{id}"),
+        ("DELETE", "/api/mcp/sources/{id}"),
         # Webhook bearer + signing secret.
         ("POST", "/api/webhooks/tokens"),
         ("PATCH", "/api/webhooks/tokens/{token_id}"),

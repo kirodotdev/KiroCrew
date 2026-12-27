@@ -164,7 +164,7 @@ _BASE_NAMES = frozenset("""
         port_resolution prune_synced_crewmates quote reclaim_stale_gateway_port
         record_boot_to_ready redact_credentials redact_exfiltration_urls
         refresh_config_meta_stamp refresh_materialized_agents register_all
-        register_app_window_paths register_builtin_apps register_skill_read_observer
+        register_builtin_apps register_skill_read_observer
         register_status_delta_sink release_site resolve_dashboard_host
         resolve_loop_stall_exit_after rotate_dumps run_marker safe_context_call
         safety_override sel sel_is_warm set_global_hook_store
@@ -302,7 +302,7 @@ def _global_names(code: types.CodeType):
 def test_every_name_the_facade_bound_at_the_base_still_resolves() -> None:
     """Tests and other modules read private names off the server as well as public
     ones, so every module-level binding survives the split."""
-    assert len(_BASE_NAMES) == 318
+    assert len(_BASE_NAMES) == 317
     assert sorted(name for name in _BASE_NAMES if not hasattr(server, name)) == []
 
 

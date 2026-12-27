@@ -71,6 +71,19 @@ def test_no_hint_outside_wsl(monkeypatch: pytest.MonkeyPatch) -> None:
     assert wsl_spelling_hint("D:\\work\\proj") == ""
 
 
+@pytest.mark.parametrize("distro", [None, ""])
+def test_share_gets_no_hint_without_wsl_distro_name(
+    wsl: None, monkeypatch: pytest.MonkeyPatch, distro: str | None
+) -> None:
+    if distro is None:
+        monkeypatch.delenv("WSL_DISTRO_NAME", raising=False)
+    else:
+        monkeypatch.setenv("WSL_DISTRO_NAME", distro)
+    assert wsl_spelling_hint("\\\\wsl.localhost\\Ubuntu\\home\\me\\proj") == ""
+    assert wsl_spelling_hint("\\\\wsl$\\Debian\\home\\me\\proj") == ""
+    assert wsl_spelling_hint("D:\\work\\proj").endswith("Linux spelling: /mnt/d/work/proj")
+
+
 @pytest.mark.parametrize(
     ("raw", "first"),
     [

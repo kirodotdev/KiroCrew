@@ -64,6 +64,7 @@ from kiro_crew.computer_use.types import (
     SnapshotRequest,
 )
 from kiro_crew.computer_use.windows_driver import SUPPORTED_ACTIONS, WindowsBackend
+from kiro_crew.testing.synthetic_credentials import B64, synth
 
 #: Every native call that acts on an element or sends input.
 _ACTING = (
@@ -305,7 +306,8 @@ class TestThroughTheDispatcher:
         out = _dispatch(TOOL_CLICK, app=_APP.name, element_index=index)
         assert out.startswith(ERROR_PREFIX), out
         assert f"element_index {index} changed since the last computer_get_state" in out
-        assert '(was Button "Save", now Button "Delete")' in out
+        assert '(was Button "Save", now another Button)' in out
+        assert '0 button "Delete"' in out
         assert acted == []
 
     def test_the_refusal_shows_and_caches_the_window_now(
@@ -317,6 +319,22 @@ class TestThroughTheDispatcher:
         out = _dispatch(TOOL_CLICK, app=_APP.name, element_index=index)
         assert "\n\nCurrent state:\n" in out
         assert _index_of("Delete") == index
+        assert acted == []
+
+    def test_the_refusal_does_not_say_what_the_tree_withholds(
+        self, windows: _Node, acted: list[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The control is now one line of a key, which only the rows around it tell."""
+        index = _index_of("Save")
+        line = synth(64, B64, 5)
+        dashes, kind = "-" * 5, "RSA PRIVATE" + " KEY"
+        windows.children[0].name = line
+        windows.children.insert(1, _Node("Text", f"{dashes}END {kind}{dashes}"))
+        monkeypatch.setattr(ffi, "window_text", lambda hwnd: f"{dashes}BEGIN {kind}{dashes}")
+        out = _dispatch(TOOL_CLICK, app=_APP.name, element_index=index)
+        assert out.startswith(ERROR_PREFIX), out
+        assert line[8:30] not in out
+        assert "now another Button)" in out
         assert acted == []
 
     def test_a_secure_field_that_drifted_gets_the_secure_refusal(

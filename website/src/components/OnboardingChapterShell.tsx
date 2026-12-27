@@ -339,7 +339,7 @@ export default function OnboardingChapterShell({
         // Sticky on narrow viewports so the step's navigation stays on screen
         // however tall the stacked aside + body grow; the bottom padding
         // clears the home indicator / floating browser toolbar.
-        <footer className={`${PINNED_FOOTER_CLASS} flex shrink-0 flex-wrap items-center justify-end gap-3 border-t border-border px-6 pt-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:border-t-0 sm:px-10 sm:pb-10`}>
+        <footer className={`${PINNED_FOOTER_CLASS} flex shrink-0 flex-wrap items-center justify-end gap-3 border-t border-border px-6 pt-4 pb-[max(1.5rem,var(--safe-area-bottom))] sm:border-t-0 sm:px-10 sm:pb-10`}>
           {footer}
         </footer>
       )}

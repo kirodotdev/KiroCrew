@@ -139,7 +139,6 @@ computer_use/index.py::_shared_index
 computer_use/macos_ffi_bind.py::_event_source
 computer_use/macos_ffi_bind.py::_libs
 computer_use/macos_ffi_bind.py::_type_ids
-computer_use/macos_skylight.py::_spi
 computer_use/overlay.py::_bound_loop
 computer_use/overlay.py::_shared_overlay
 computer_use/service.py::_shared_service
