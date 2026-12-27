@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import source_corpus
 
 from kiro_crew.dashboard.instance_pane_route_class import (
     _ALLOW,
@@ -819,6 +820,7 @@ def test_reader_expands_literal_union_parameter(
     } <= spa_call_sites(tmp_path)
 
 
+@pytest.mark.xdist_group(name="tree_scan_test_pane_route_class")
 @pytest.mark.asyncio
 async def test_every_spa_call_site_is_classified(tmp_path: Path, monkeypatch: Any) -> None:
     """Every HTTP call the SPA makes resolves to a live route classified ALLOW,
@@ -829,7 +831,8 @@ async def test_every_spa_call_site_is_classified(tmp_path: Path, monkeypatch: An
 
     from kiro_crew.dashboard.instance_pane_route_class import _resolve
 
-    locations = spa_call_site_lines()
+    with source_corpus.untraced():
+        locations = spa_call_site_lines()
     calls = set(locations)
     assert len(calls) > 300, "the SPA call-site reader found almost nothing"
     monkeypatch.delenv("KIROCREW_DEV_MODE", raising=False)
