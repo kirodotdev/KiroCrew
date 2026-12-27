@@ -1787,7 +1787,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _403_HTML,
         _403_SCRIPT,
         _403_SCRIPT_HASH,
-        _APP_WINDOW_EXCLUDED_PATHS,
         _APPS_SPA_EXCLUDED_RE,
         _BYPASS_EXACT_METHODS,
         _EMBED_DECISION_RE,
@@ -1820,7 +1819,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         is_embed_decision_request,
         is_spa_shell_path,
         redact_capability_in_path,
-        register_app_window_paths,
     )
     from kiro_crew.dashboard.token_auth_sessionless import (  # noqa: F401
         _MAX_TRACKED,

@@ -1,2 +1,2 @@
-#55519
-The chat slots' open takes sandbox, a creation-time immutable floor at least as strict as the gateway; an existing chat only accepts a request covered by its saved floor. Status reports sandbox_level, the live process's recorded tier (empty before launch, after exit or when unknown).
+#26967
+A fifth window in the manifest's desktop.windows, and the window level a desktop app announces on GET /api/apps (window_level), below which a newer desktop block is moved out of the row's manifest into desktopLeftOut.

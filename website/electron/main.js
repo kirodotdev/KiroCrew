@@ -81,22 +81,15 @@ const { initMochi, shutdownMochi, setMochiContentProtection } = require("./mochi
 const {
   borrowSessionToken, sessionCookieHeader, sessionPortShared, setSharedPortCheck,
 } = require("./gateway-session-token");
+const { sessionFetch } = require("./gateway-request");
 const { createAppWindowHost } = require("./app-window-host");
 const { clearCacheOnUpgrade } = require("./upgrade-cache");
 const { waitWhileGatewayStarts } = require("./gateway-wait");
 const {
-  initCrewCompanion,
-  shutdownCrewCompanion,
-  suspendCrewCompanion,
-  resumeCrewCompanion,
-  setCrewCompanionContentProtection,
-} = require("./crew-companion/index");
-const {
   dashboardWindowFor, hostsDashboard, openDashboardRoute, openDashboardSession,
 } = require("./dashboard-session");
-// A session opened from outside the dashboard (a Crew Companion notification, an
-// app window) is a user-intent show: unhide the app a fullscreen tray-close hid,
-// then bring it in front, as the summon hotkey does.
+// A session opened from an app's window is a user-intent show: unhide the app a
+// fullscreen tray-close hid, then bring it in front, as the summon hotkey does.
 const SURFACE_APP = {
   showApp: () => {
     if (process.platform === "darwin" && typeof app.show === "function") app.show();
@@ -108,19 +101,15 @@ const SURFACE_APP = {
 const { openExternalSafely } = require("./external-scheme");
 const { createDeepLinkHandler, installDeepLinks, installNavigateReady } = require("./deep-link-handler");
 
-// An update install stops the gateway and quits the app. Close the Crew
-// Companion overlay at dispatch so it does not float orphaned over the vanished
-// dashboard during the quit handoff, and reopen it if the install fails and the
-// gateway is restored. suspend/resume keep the companion's loop and IPC handlers
-// intact, so the failure path needs no re-init. Both are best-effort — a
-// companion teardown must never block an update or its recovery.
-// The same holds for the windows apps declare through the desktop window host.
-function closeCrewCompanionForUpdate() {
-  try { suspendCrewCompanion(); } catch { /* best effort */ }
+// An update install stops the gateway and quits the app. Close the windows apps declare
+// through the desktop window host at dispatch, so none floats orphaned over the vanished
+// dashboard during the quit handoff, and reopen them if the install fails and the
+// gateway is restored. Both are best-effort: they must never block an update or its
+// recovery.
+function closeAppWindowsForUpdate() {
   try { appWindowHost?.suspend(); } catch { /* best effort */ }
 }
-function reopenCrewCompanionAfterUpdate() {
-  try { resumeCrewCompanion(); } catch { /* best effort */ }
+function reopenAppWindowsAfterUpdate() {
   try { appWindowHost?.resume(); } catch { /* best effort */ }
 }
 /** The desktop windows and shortcuts apps declare in their manifest; see app-window-host.js. */
@@ -391,7 +380,7 @@ function mainDashboardContents() {
  * Deliver a resolved kirocrew:// route to the main window, the one connected
  * to this machine's gateway, which is where a slot key names a session. An
  * empty route only raises it. A session route is sent only while the view
- * serves the gateway's origin -- the Crew Companion's own routing check -- and
+ * serves the gateway's origin -- an app window's own routing check -- and
  * the window is raised only then, so an undeliverable link moves nothing and
  * stays held.
  */
@@ -776,7 +765,6 @@ windows = createWindowLifecycle({
 const petContentProtection = createPetContentProtection({
   store,
   apply: (on) => {
-    setCrewCompanionContentProtection(on);
     setMochiContentProtection(on);
     appWindowHost?.setOverlayContentProtection(on);
   },
@@ -791,8 +779,8 @@ const ipcRegistrar = createIpcRegistrar({
   windows,
   gateway,
   glog,
-  closeCrewCompanionForUpdate,
-  reopenCrewCompanionAfterUpdate,
+  closeAppWindowsForUpdate,
+  reopenAppWindowsAfterUpdate,
   crashScan: scanCrashArtifacts,
   nativeLoggingStatus: () => nativeLogging,
   downloadExpectations,
@@ -1305,8 +1293,8 @@ app.whenReady().then(async () => {
   } catch (error) {
     glog("app-window-prefs: store unavailable — " + (error && error.message));
   }
-  // Optional companion surfaces start only after the primary gateway handoff.
-  // Both are best-effort and must never block an otherwise usable dashboard.
+  // The desktop windows of apps start only after the primary gateway handoff. They
+  // are best-effort and must never block an otherwise usable dashboard.
   initMochi({
     backendUrl: BACKEND_URL,
     fetchGatewayAuth: resolveGatewayAuth,
@@ -1316,33 +1304,16 @@ app.whenReady().then(async () => {
     hostStores: { gatewayStore: store, prefsStore: appWindowPrefsStore },
   });
   const appWindowDisplays = path.join(app.getPath("userData"), "app-window-displays.json");
-  // Both app-list pollers keep every 5 s tick while a shell window is focused, so an
-  // app turned on from the dashboard shows at once, and slow down otherwise.
+  // The app-list poller keeps every 5 s tick while a shell window is focused, so an
+  // app turned on from the dashboard shows at once, and slows down otherwise.
   const shellWindowFocused = () => electron.BaseWindow.getFocusedWindow() !== null;
-  try {
-    initCrewCompanion({
-      backendUrl: BACKEND_URL,
-      // The same credential chain Mochi and the dashboard window use. The local
-      // mint alone refuses for a remote crew's port and for a gateway this app
-      // adopted rather than spawned, which left the companion unable to ever ask
-      // whether it was enabled.
-      fetchGatewayAuth: () => resolveGatewayAuth(BACKEND_URL),
-      glog,
-      getDashboardWindow: () => dashboardWindowFor(windows, BACKEND_URL),
-      surfaceApp: SURFACE_APP,
-      userDataDir: app.getPath("userData"),
-      displayMemoryPath: appWindowDisplays,
-      userActive: shellWindowFocused,
-    });
-  } catch (error) {
-    glog("crew-companion: init failed — " + (error && error.message));
-  }
   try {
     appWindowHost = createAppWindowHost({
       electron,
       backendUrl: BACKEND_URL,
       fetchGatewayAuth: () => resolveGatewayAuth(BACKEND_URL),
       cookieHeader: sessionCookieHeader,
+      cookieFetchImpl: sessionFetch(electron.net),
       portShared: sessionPortShared,
       preloadPath: path.join(__dirname, "app-window-preload.js"),
       log: glog,
@@ -1363,7 +1334,7 @@ app.whenReady().then(async () => {
   }
 
   // Preserve the historical registration point: the main window's activation
-  // starts being handled only after boot and optional companion initialization
+  // starts being handled only after boot and the app windows' initialization
   // finish. An Ask launch registered its handler when it built the window.
   if (!askLaunch) {
     app.on("activate", () => {
@@ -1405,11 +1376,6 @@ app.on("before-quit", () => {
   // prevent quit for diagnostics, but give an armed capture its chance to land.
   void windows.diagnostics.stopForQuit();
   shutdownMochi();
-  try {
-    shutdownCrewCompanion();
-  } catch {
-    // Best effort during quit.
-  }
   try {
     appWindowHost?.stop();
   } catch {

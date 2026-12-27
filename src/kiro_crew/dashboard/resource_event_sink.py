@@ -236,12 +236,13 @@ async def through_events(
     coming straight into the chat. The store is opened here, off the loop, before the
     holders restore. Each source started goes on *closers*, which the caller closes."""
     from kiro_crew.config.paths import data_home
-    from kiro_crew.scheduling.chat_wakes import entry_error
+    from kiro_crew.scheduling.default_store import events_inbox
 
-    entry = orch._cfg.channel_servers.wakes
-    if not entry or entry_error(entry):
+    no_crons = getattr(orch, "_no_crons", False)
+    if events_inbox(orch._cfg.channel_servers.wakes, no_crons=no_crons) is None:
         logger.warning(
-            "events: event_service is on but channel_servers.wakes is not usable; "
+            "events: event_service is on but the chat inbox does not start here "
+            "(channel_servers.wakes names no usable inbox, or KIROCREW_SCHEDULES is off); "
             "resource wakes go straight into the chat"
         )
         return direct

@@ -1548,17 +1548,18 @@ def kiro_hooks_dir_as_written(value: str | os.PathLike[str]) -> Path:
     return requested if requested.is_absolute() else Path(os.getcwd()) / requested
 
 
-def _same_folder(first: str, second: str) -> bool:
+def _same_folder(first: str, second: str, *, candidate: bool) -> bool:
     """Whether two spellings that differ only in case or Unicode form name one folder on disk.
 
     Asked of the sensitive-path resolver child within its deadline
     (``security._child_realpath.same_folder``), so a share that does not answer cannot
     stall the check; a folder that does not answer raises
-    ``security.paths_resolver.PathResolutionStalled``, which the callers refuse."""
+    ``security.paths_resolver.PathResolutionStalled``, which the callers refuse.
+    *candidate* is the caller's role (``_same_folder_on_disk``)."""
     # Call time: this module imports no ``kiro_crew`` package at load.
     from kiro_crew.security.paths_resolver import _same_folder_on_disk
 
-    return _same_folder_on_disk(first, second)
+    return _same_folder_on_disk(first, second, candidate=candidate)
 
 
 def _folded_name(name: str) -> str:
@@ -1567,12 +1568,15 @@ def _folded_name(name: str) -> str:
     return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", name).casefold())
 
 
-def at_or_under(path: str | os.PathLike[str], root: str | os.PathLike[str]) -> bool:
+def at_or_under(
+    path: str | os.PathLike[str], root: str | os.PathLike[str], *, candidate: bool
+) -> bool:
     """Whether *path* is *root* or sits inside it, comparing names as the volume does.
 
     A spelling that differs only in case or Unicode form is the same folder on a volume
     that ignores the difference and another folder on one that keeps it, so such a
-    spelling is asked of the disk (:func:`_same_folder`) instead of folded.
+    spelling is asked of the disk (:func:`_same_folder`) instead of folded. *candidate*
+    is true when *path* is the agent's path and false when both are configured folders.
     """
     parts = os.path.normpath(os.fspath(path)).split(os.sep)
     root_parts = os.path.normpath(os.fspath(root)).split(os.sep)
@@ -1585,7 +1589,9 @@ def at_or_under(path: str | os.PathLike[str], root: str | os.PathLike[str]) -> b
         return True
     if [_folded_name(p) for p in head] != [_folded_name(p) for p in root_parts]:
         return False
-    return _same_folder(os.sep.join(head) or os.sep, os.sep.join(root_parts) or os.sep)
+    return _same_folder(
+        os.sep.join(head) or os.sep, os.sep.join(root_parts) or os.sep, candidate=candidate
+    )
 
 
 def kiro_state_roots() -> list[Path]:

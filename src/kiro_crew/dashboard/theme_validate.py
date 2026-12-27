@@ -18,6 +18,15 @@ from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from kiro_crew.config.loader import config_dir
+from kiro_crew.dashboard.theme_css_layout import (  # noqa: F401 -- re-exported
+    _THEME_OVERLAY_MAX_ZINDEX,
+    _css_bad_token,
+    _css_comment_spans,
+    _css_external_image_set,
+    _css_strip_comments,
+    _decode_css_escapes,
+    _overrides_layout_violation,
+)
 from kiro_crew.hooks import safe_read_file_bytes_nolink
 from kiro_crew.platform_compat import is_link_or_junction
 from kiro_crew.slugs import slug_hash_fallback
@@ -386,26 +395,21 @@ _THEME_CSS_DENY_RE = re.compile(
 # just the minimal decode needed so the known evasion families can't hide the
 # tokens.
 _CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
-_CSS_ESCAPE_RE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})\s?|(.))", re.DOTALL)
 
 
-def _decode_css_escapes(s: str) -> str:
-    """Decode CSS escape sequences (``\\75`` → ``u``, ``\\.`` → the char) as a
-    browser tokenizer would, so the denylist sees the real tokens."""
-    def _repl(m: "re.Match[str]") -> str:
-        if m.group(1) is not None:
-            try:
-                return chr(int(m.group(1), 16))
-            except (ValueError, OverflowError):
-                return ""
-        return m.group(2) or ""
-    return _CSS_ESCAPE_RE.sub(_repl, s)
-
-
-def _css_denylist_normalize(s: str) -> str:
+def _css_denylist_normalize(s: str) -> tuple[str, str]:
     """Strip comments + decode escapes — the two browser-tokenizer steps a pack
-    could exploit to hide a denylisted token (external url(), expression(), …)."""
-    return _decode_css_escapes(_CSS_COMMENT_RE.sub("", s))
+    could exploit to hide a denylisted token (external url(), expression(), …).
+
+    Two readings, and the denylist runs on both. The string-aware strip is what
+    the browser reads: a quoted ``/*`` opens no comment, so it cannot swallow the
+    text up to a later real comment and hide an escaped token there. The plain
+    regex strip is the older, wider reading and stays as a second pass, so
+    nothing it refused passes now."""
+    return (
+        _decode_css_escapes(_css_strip_comments(s, "")),
+        _decode_css_escapes(_CSS_COMMENT_RE.sub("", s)),
+    )
 
 
 _THEME_CSS_FORBIDDEN = ("iframe", "script", "[data-auth]", ".token", ".credential", "#app-root")
@@ -439,7 +443,6 @@ _THEME_OVERLAY_ANIMATIONS = frozenset({"continuous", "once", "none"})
 _THEME_OVERLAY_TRIGGER_RE = re.compile(r"^(continuous|activate|idle-[0-9]{1,3}s)$")
 _THEME_OVERLAY_DEFAULT_POSITION = "fullscreen"
 _THEME_OVERLAY_DEFAULT_ZINDEX = 40
-_THEME_OVERLAY_MAX_ZINDEX = 9999
 _THEME_OVERLAY_DEFAULT_ANIMATION = "continuous"
 _THEME_OVERLAY_DEFAULT_TRIGGER = "continuous"
 # "behind" paints under the nav/chat/panels; it must be click-through because
@@ -654,18 +657,6 @@ def _theme_entry_hint(rel: str, is_dir: bool) -> str:
     return "" if f" in {rel.rpartition('/')[0]}/ " in where else where
 
 
-# overrides.css layout denylist (§4.2/§5.1). Decorative full-bleed pseudo-
-# elements are exempt from the interaction/viewport-cover rejections — this is
-# the decorative-scanline idiom (``body::before,body::after{position:fixed;
-# inset:0;pointer-events:none}``), inert decoration that MUST still validate.
-_THEME_DECORATIVE_PSEUDO = frozenset(
-    {"body::before", "body::after", "body:before", "body:after"}
-)
-_CSS_ZERO_VALUES = frozenset(
-    {"0", "0px", "0rem", "0em", "0%", "0vh", "0vw", "0vmin", "0vmax"}
-)
-
-
 def _css_skip_string(text: str, i: int) -> int:
     """Return the index just past a quoted string starting at ``text[i]``.
 
@@ -848,35 +839,103 @@ def _iter_css_rules(text: str):
     truncate a rule, and legit values containing braces are not false-rejected.
     At-rule groups whose body contains nested rules (``@media``) are flattened:
     their inner rules are yielded and the group prelude itself is not, so a
-    consumer only ever sees leaf rules.
+    consumer only ever sees leaf rules. A style rule that nests rules (CSS
+    Nesting) yields its own declarations, then each inner rule under the
+    selector the browser resolves it to.
     """
-    stripped = _CSS_COMMENT_RE.sub(" ", text)
+    stripped = _css_strip_comments(text)
     yield from _iter_css_rules_level(stripped)
 
 
-def _iter_css_rules_level(text: str, base: int = 0):
-    for prelude, body, body_start in _scan_css_blocks(text):
-        if _css_has_top_level_brace(body):
-            # At-rule group (e.g. @media): recurse into its nested rules and do
-            # not emit the group prelude, so a consumer only sees leaf rules.
-            yield from _iter_css_rules_level(body, base + body_start)
+# `! important` with whitespace between the two tokens is valid CSS priority.
+_CSS_IMPORTANT_RE = re.compile(r"!\s*important\s*$")
+
+
+def _css_parse_decls(body: str) -> list[tuple[str, str]]:
+    decls: list[tuple[str, str]] = []
+    for chunk in _css_split_top_level(body, ";"):
+        if ":" not in chunk:
             continue
-        selectors = [s.strip().lower() for s in _css_split_top_level(prelude, ",") if s.strip()]
+        prop, _, val = chunk.partition(":")
+        prop = prop.strip().lower()
+        val = _CSS_IMPORTANT_RE.sub("", val.strip().lower()).strip()
+        if prop and val:
+            decls.append((prop, val))
+    return decls
+
+
+def _css_own_decls(body: str) -> list[tuple[str, str]]:
+    """The declarations of a block that also holds blocks: the text outside them."""
+    own: list[str] = []
+    pos = 0
+    for _inner_prelude, inner_body, inner_start in _scan_css_blocks(body):
+        own.append(";".join(_css_split_top_level(body[pos:inner_start - 1], ";")[:-1]))
+        pos = inner_start + len(inner_body) + 1
+    own.append(body[pos:])
+    return _css_parse_decls(";".join(own))
+
+
+# Caps on what nested selectors resolve to: each level multiplies the list (comma
+# lists) and copies the parent once per `&`, so both the count and the total text
+# would otherwise grow per level past what a 100 KB file should cost. No legit
+# pack comes near either cap.
+_CSS_NESTED_SELECTOR_CAP = 256
+_CSS_NESTED_SELECTOR_TEXT_CAP = 16 * 1024
+
+
+class _CssNestingTooWide(ValueError):
+    """Nested selectors resolved past ``_CSS_NESTED_SELECTOR_CAP`` or its text cap."""
+
+
+def _css_resolve_nested(parents: list[str] | None, selectors: list[str]) -> list[str]:
+    """A CSS Nesting selector as the browser reads it: ``&`` is the parent, and an
+    inner selector without ``&`` is a descendant of it (``.x`` → ``parent .x``)."""
+    if not parents:
+        return selectors
+    if len(parents) * len(selectors) > _CSS_NESTED_SELECTOR_CAP:
+        raise _CssNestingTooWide("overrides.css nests selector lists too deeply")
+    # Projected size before any string is built.
+    total = sum(
+        len(s) + s.count("&") * (len(p) - 1) if "&" in s else len(p) + 1 + len(s)
+        for p in parents
+        for s in selectors
+    )
+    if total > _CSS_NESTED_SELECTOR_TEXT_CAP:
+        raise _CssNestingTooWide("overrides.css nests selector lists too deeply")
+    return [s.replace("&", p) if "&" in s else f"{p} {s}" for p in parents for s in selectors]
+
+
+def _iter_css_rules_level(text: str, base: int = 0, parents: list[str] | None = None):
+    for prelude, body, body_start in _scan_css_blocks(text):
+        head = _css_split_top_level(prelude, ";")[-1].lstrip()
+        offset = base + body_start - 1 - len(head)
+        nested = _css_has_top_level_brace(body)
+        if head.startswith("@"):
+            if parents:
+                # A conditional group straight inside a style rule holds the
+                # parent's own declarations (`.x { @media … { display:none } }`),
+                # beside any rules it nests.
+                yield parents, (_css_own_decls(body) if nested else _css_parse_decls(body)), offset, head
+            if nested:
+                # At-rule group (e.g. @media): recurse into its nested rules and do
+                # not emit the group prelude, so a consumer only sees leaf rules.
+                yield from _iter_css_rules_level(body, base + body_start, parents)
+            elif not parents:
+                at_sel = [s.strip().lower() for s in _css_split_top_level(head, ",") if s.strip()]
+                yield at_sel, _css_parse_decls(body), offset, head
+            continue
+        selectors = [s.strip().lower() for s in _css_split_top_level(head, ",") if s.strip()]
+        selectors = _css_resolve_nested(parents, selectors)
         if not selectors:
             continue
-        decls: list[tuple[str, str]] = []
-        for chunk in _css_split_top_level(body, ";"):
-            if ":" not in chunk:
-                continue
-            prop, _, val = chunk.partition(":")
-            prop = prop.strip().lower()
-            val = val.strip().lower()
-            if val.endswith("!important"):
-                val = val[: -len("!important")].strip()
-            if prop and val:
-                decls.append((prop, val))
-        head = _css_split_top_level(prelude, ";")[-1].lstrip()
-        yield selectors, decls, base + body_start - 1 - len(head), head
+        if not nested:
+            yield selectors, _css_parse_decls(body), offset, head
+            continue
+        # CSS Nesting: a style rule holding rules is still a style rule, and the
+        # browser applies its OWN declarations (the text outside the inner
+        # blocks) as well as the inner rules. Check both.
+        yield selectors, _css_own_decls(body), offset, head
+        yield from _iter_css_rules_level(body, base + body_start, selectors)
 
 
 def _refusal_excerpt(s: str) -> str:
@@ -886,60 +945,12 @@ def _refusal_excerpt(s: str) -> str:
 
 
 def _css_line_of(text: str, offset: int) -> int:
-    """1-based line of ``text`` at ``offset`` of ``_CSS_COMMENT_RE.sub(" ", text)``."""
-    for m in _CSS_COMMENT_RE.finditer(text):
-        if m.start() >= offset:
+    """1-based line of ``text`` at ``offset`` of ``_css_strip_comments(text)``."""
+    for start, end in _css_comment_spans(text):
+        if start >= offset:
             break
-        offset += len(m.group(0)) - 1  # the comment was replaced by one space
+        offset += end - start - 1  # the comment was replaced by one space
     return text.count("\n", 0, offset) + 1
-
-
-def _css_len_ge(val: str, unit: str, threshold: float) -> bool:
-    """True if ``val`` is ``<n><unit>`` with ``n >= threshold`` (e.g. 50vw)."""
-    m = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)" + unit, val.strip())
-    return m is not None and float(m.group(1)) >= threshold
-
-
-def _overrides_layout_violation(
-    selectors: list[str], decls: list[tuple[str, str]]
-) -> str | None:
-    """Return an error if a single overrides.css rule breaks the layout denylist.
-
-    A rule whose selector group is ENTIRELY decorative pseudo-elements
-    (``body::before`` / ``body::after``) is exempt from the pointer-events:none
-    and viewport-covering position:fixed rejections.
-    """
-    decorative = all(s in _THEME_DECORATIVE_PSEUDO for s in selectors)
-    d: dict[str, str] = {}
-    for prop, val in decls:
-        d[prop] = val  # last-wins within a block, mirroring the CSS cascade
-    if "z-index" in d:
-        m = re.search(r"-?[0-9]+", d["z-index"])
-        if m and int(m.group(0)) > _THEME_OVERLAY_MAX_ZINDEX:
-            return f"overrides.css sets z-index above {_THEME_OVERLAY_MAX_ZINDEX}"
-    if d.get("display") == "none":
-        return "overrides.css uses display:none (hides functional elements)"
-    if d.get("pointer-events") == "none" and not decorative:
-        return "overrides.css uses pointer-events:none on a non-decorative selector"
-    if d.get("position") == "fixed":
-        covers = False
-        if "inset" in d and all(tok in _CSS_ZERO_VALUES for tok in d["inset"].split()):
-            covers = True
-        elif all(k in d and d[k] in _CSS_ZERO_VALUES for k in ("top", "right", "bottom", "left")):
-            covers = True
-        elif _css_len_ge(d.get("width", ""), "vw", 50):
-            covers = True
-        elif _css_len_ge(d.get("height", ""), "vh", 50):
-            covers = True
-        # A viewport-covering fixed layer is only permitted as an INERT decorative
-        # pseudo-element — i.e. decorative AND pointer-events:none (the scanline
-        # idiom). A decorative body::before/::after WITHOUT pointer-events:none
-        # would be a full-viewport CLICK-INTERCEPTOR in the main (non-sandboxed,
-        # non-consent-gated) document — the UI-redress vector the exemption must
-        # not open. Non-decorative viewport-covering fixed stays rejected too.
-        if covers and not (decorative and d.get("pointer-events") == "none"):
-            return "overrides.css uses a viewport-covering position:fixed rule"
-    return None
 
 
 def _overrides_font_violation(
@@ -1018,11 +1029,26 @@ def _validate_overrides_css(text: str, *, enforce_font_pins: bool = False) -> st
         line = text.count("\n", 0, m.start()) + 1
         found = _refusal_excerpt(m.group(0))
         return f"overrides.css uses a forbidden pattern on line {line}: {found}"
-    m = _THEME_CSS_DENY_RE.search(_css_denylist_normalize(text))
+    m = next(
+        filter(None, (_THEME_CSS_DENY_RE.search(n) for n in _css_denylist_normalize(text))),
+        None,
+    )
     if m:
         return (
             "overrides.css uses a forbidden pattern written with CSS comments or "
             f"escapes: {_refusal_excerpt(m.group(0))}"
+        )
+    # String boundaries are read on the raw (comment-stripped) text, so an escaped
+    # quote cannot move them; a function name written with escapes is refused.
+    stripped = _css_strip_comments(text)
+    bad = _css_bad_token(stripped)
+    if bad:
+        return f"overrides.css holds {bad}; the browser would read it differently"
+    image_found = _css_external_image_set(stripped)
+    if image_found:
+        return (
+            "overrides.css loads an image through image-set() it cannot check: "
+            f"{_refusal_excerpt(image_found)}"
         )
     low = text.lower()
     for sel in _THEME_CSS_FORBIDDEN:
@@ -1030,13 +1056,16 @@ def _validate_overrides_css(text: str, *, enforce_font_pins: bool = False) -> st
         if at != -1:
             line = low.count("\n", 0, at) + 1
             return f"overrides.css targets a forbidden selector on line {line}: {sel}"
-    for selectors, decls, offset, head in _iter_css_rules(text):
-        violation = _overrides_layout_violation(selectors, decls)
-        if not violation and enforce_font_pins:
-            violation = _overrides_font_violation(selectors, decls)
-        if violation:
-            rule = _refusal_excerpt(head)
-            return f"{violation}, in '{rule}' on line {_css_line_of(text, offset)}"
+    try:
+        for selectors, decls, offset, head in _iter_css_rules(text):
+            violation = _overrides_layout_violation(selectors, decls)
+            if not violation and enforce_font_pins:
+                violation = _overrides_font_violation(selectors, decls)
+            if violation:
+                rule = _refusal_excerpt(head)
+                return f"{violation}, in '{rule}' on line {_css_line_of(text, offset)}"
+    except _CssNestingTooWide as exc:
+        return str(exc)
     return None
 
 

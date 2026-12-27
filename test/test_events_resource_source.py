@@ -26,9 +26,9 @@ class Clock:
     def __call__(self) -> float:
         return self.now
 
-    #: Set by the rig: whether updates taken are still being stored. A window lasts far
+    #: Set by the rig: the tasks still storing updates taken. A window lasts far
     #: longer than storing one, so the fake time moves only once they are stored.
-    busy: Any = staticmethod(lambda: False)
+    busy: Any = staticmethod(lambda: [])
 
     async def tick(self, secs: float) -> None:
         """A wait inside the intake itself, which must not wait for the intake."""
@@ -36,8 +36,10 @@ class Clock:
         await asyncio.sleep(0)
 
     async def sleep(self, secs: float) -> None:
-        while self.busy():
-            await asyncio.sleep(0)
+        # Awaited, not polled: a sleep(0) loop starves the store's worker thread of the
+        # GIL, and under coverage a flood then outlives the test timeout.
+        while tasks := self.busy():
+            await asyncio.wait(tasks)
         self.now += secs
         await asyncio.sleep(0)
 
@@ -97,7 +99,7 @@ class Rig:
         self.path = tmp_path / "events.db"
         self.limit = limit
         self.source = self.new_source()
-        self.clock.busy = lambda: bool(self.source._drainers)
+        self.clock.busy = lambda: list(self.source._drainers.values())
 
     def new_source(self, sleep: Any = None) -> ResourceSource:
         async def address_of(session_key: str) -> str | None:
@@ -330,9 +332,14 @@ async def test_a_wake_waits_while_the_holders_are_still_loading(tmp_path: Path) 
 
 
 @pytest.mark.asyncio
-async def test_a_flood_of_updates_is_bounded_and_says_some_were_lost(tmp_path: Path) -> None:
+async def test_a_flood_of_updates_is_bounded_and_says_some_were_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from kiro_crew.events import resource_source
 
+    # A small bound proves the same rule. At 256, each update is stored while the fake
+    # clock's sleep spins the loop, so the test ran 37 s to past 120 s on a busy host.
+    monkeypatch.setattr(resource_source, "INTAKE_MAX", 8)
     rig = Rig(tmp_path)
     rig.holders.hold("chat-1", "files", "file:///a", "rs1")
     for n in range(resource_source.INTAKE_MAX + 10):
@@ -341,6 +348,9 @@ async def test_a_flood_of_updates_is_bounded_and_says_some_were_lost(tmp_path: P
     await rig.settle()
     texts = [e["data"]["text"] for e in rig.drain()]
     assert texts and texts[-1].startswith("rs1 file:///a may ")
+    # Only the updates within the bound are sent; the 10 past it are not.
+    sent = "|".join(t.split(" ", 3)[3] for t in texts).split("|")
+    assert sent == [f"t{n}" for n in range(resource_source.INTAKE_MAX)]
     await rig.source.close()
 
 
@@ -655,9 +665,9 @@ async def test_a_wake_armed_before_recovery_reads_the_store_is_charged_once(
     loop = asyncio.get_running_loop()
     pending_ids = rig.source._events.pending_ids
 
-    def looked() -> list[str]:
+    def looked(source: str) -> list[str]:
         loop.call_soon_threadsafe(armed.set)
-        return pending_ids()
+        return pending_ids(source)
 
     rig.source._events.pending_ids = looked  # type: ignore[method-assign]
     await rig.source.start()

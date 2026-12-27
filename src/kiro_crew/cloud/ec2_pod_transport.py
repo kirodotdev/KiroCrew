@@ -28,6 +28,9 @@ from kiro_crew.platform.interfaces_pods import PodRunResult, PodTransportError
 #: Seconds between reads of a script's result: a verb is usually done in a few seconds, and
 #: each read is one ``get-command-invocation``.
 POLL_SECS = 1.0
+#: Seconds before the end of a call's wait by which its command must have started: what
+#: started then has that long to take the pod's lock on the host before the call gives up.
+START_MARGIN_SECS = 30
 #: The interface a forward's local end is on.
 LOOPBACK = "127.0.0.1"
 
@@ -62,6 +65,9 @@ class Ec2PodTransport:
             self.region,
             total_wait=int(timeout_secs),
             poll_secs=POLL_SECS,
+            # Never runs once this call stopped waiting: a late `down` could otherwise
+            # remove a pod an `up` started since (SSM drops a command not started by then).
+            start_within=max(30, int(timeout_secs) - START_MARGIN_SECS),
         )
         return PodRunResult(
             exit_code=result.exit_code,
@@ -79,9 +85,14 @@ class Ec2PodTransport:
             self.region,
             capture_stdout=True,
         )
-        ready = ssm.wait_for_local_port(
-            local_port, LOOPBACK, timeout=ready_secs, proc=proc, opened=port_opened(proc)
-        )
+        try:
+            ready = ssm.wait_for_local_port(
+                local_port, LOOPBACK, timeout=ready_secs, proc=proc, opened=port_opened(proc)
+            )
+        except BaseException:
+            # The forward is no one's yet: a failed wait must not leave it running.
+            ssm.kill_port_forward(proc)
+            raise
         if not ready or proc.poll() is not None:
             ssm.kill_port_forward(proc)
             raise PodTransportError("the SSM port forward did not open")

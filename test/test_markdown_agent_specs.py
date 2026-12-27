@@ -422,8 +422,9 @@ class TestRoster:
         assert list_agents(agents_dir=agents_dir)[0].description == "v1"
 
         path.write_text(_md("bot", description="v2"), encoding="utf-8")
+        # Two seconds: a volume with coarse stamps stores a smaller step as the stamp it had.
         st = path.stat()
-        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000))
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
 
         assert list_agents(agents_dir=agents_dir)[0].description == "v2"
 

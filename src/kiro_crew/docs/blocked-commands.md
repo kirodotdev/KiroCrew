@@ -35,10 +35,11 @@ Whether your setup reaches the agent depends on what its chat can see:
 from such a floor, and your settings do not lower a floor. Something outside
 Kiro Crew can hide your AWS files too, such as a sandbox the host runs agents
 in. When `aws` in a chat finds no credentials, or says a profile could not be
-found, the agent is told not to retry that command: a
+found, and the chat can see your AWS files (as on the `standard` tier), the
+agent is told to refresh the credentials with your own credential command and
+run `aws` again. Where your files are hidden, it is told not to retry that command: a
 profile flag does not help there, and neither does a credential command run in
-the chat's shell (such as `ada`), which cannot reach your files or sign-in from
-there.
+the chat's shell, which cannot reach your files or sign-in from there.
 
 The agent can then ask Kiro Crew for access instead, with the `aws_access`
 tool. It does not matter what hides the files: a sandbox tier of Kiro Crew's,
@@ -75,12 +76,13 @@ administrator set up. You get no AWS confirm card for it.
 
 Each chat is also told the first steps once, before any refusal, in an
 `[AWS ACCESS]` note on its first turn and again after a compaction: run `aws`
-plainly, do not retry it, and ask once with `aws_access`. When that tool gives
-no access, its answer says what can hide your AWS files. An agent that does not
+plainly, refresh with your own credential command where the chat can see your
+AWS files, and otherwise do not retry it but ask once with `aws_access`. When
+that tool gives no access, its answer says what can hide your AWS files. An agent that does not
 have the tool is told all of this in the note. A Bot's own chat is told that
 its worker does AWS work. A dispatch-only conductor's chat (the goal, pipeline
 and security conductors) is told AWS work is a work item, with the plain-`aws`,
-profile, no-retry, `aws_access` and `aws login` rules.
+profile, own-credential-command, no-retry, `aws_access` and `aws login` rules.
 
 AWS keys set in the environment the gateway runs in are not passed to agents:
 the key id, the secret key, the session token and the older security token

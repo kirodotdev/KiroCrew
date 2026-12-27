@@ -119,6 +119,7 @@ module imports the ACP layer. The rest lives in one owner per responsibility, lo
 | Owner | Owns |
 |---|---|
 | `config/loader_credentials.py` | Credential keys (`CRED_*`, `CREDENTIAL_KEYS`, named by [code-style](../common/code-style.md)), the `.env` reader and its decoder, `secret://` env resolution, the `kiro-cli` API-key injection, the dashboard port. |
+| `config/launch_cred_keys.py` | The `.env` credential names a container launch wrote (`.env-launch-keys`, names only), kept across starts so a launch hand-over never sends such a line; Kiro Crew's own `.env` writer drops a name it writes. |
 | `config/loader_locations.py` | The data-home and workspace path helpers (`config_path`, `config_local_path`, the per-feature state paths, `workspace_root`, `pending_saved_workspace_root` (the gateway boot's "saved root not there yet" check, see [Workspace Root](#workspace-root)), `workspace_dir_from_entry`, `usable_workspace_dir_from_entry` (the base workspace folder instead of one that is missing, sensitive, or exactly the filesystem root, the owner's home folder or the data home (`_is_broad_root`), for a cron fire and a Slack channel turn; a folder it keeps comes back as the realpath it judged, and one with a link that appeared on it since is refused), `materialize_workspace_dir`), `read_local_secret`, and `read_merged_config_files`, the raw read for a reader that stays off the dataclass graph: it merges `config.local.json` over `config.json` as whole documents, as the loader does, before any section is read. |
 | `config/bot_loss.py` | `holdings`: the Bots and named memory stores of a document, names only; `bot_loss` / `bot_loss_refusal`: whether a `config.json` write would drop every Bot or every named memory store |
 | `config/config_history.py` | The kept earlier versions of `config.json`: which there are (`copies`), keeping one (`keep`), and why the last one could not be kept (`failure`). See "Earlier versions" below. |
@@ -429,8 +430,9 @@ load), the
 heartbeat, lite, knowledge, guest and dashboard-manager specs, their `cc_model` sidecars and
 the knowledge pool's model
 keep what the spec already carries (`_model_kept_while_torn`), which covers a process that
-started on such a file and has no earlier settings. A main spec that parses is refreshed
-without `agent.json`, so a torn `agent.json` does not hold it; a FIFO or folder in its place,
+started on such a file and has no earlier settings. A main spec that parses takes
+only its model from `agent.json` on a refresh, and a torn `agent.json` leaves that model as it
+is and does not hold the refresh; a FIFO or folder in its place,
 or a link whose target is gone, raises rather than blocking or reading as absent. Each spec
 built from `agent.json` then fails and is kept: a main spec rebuilt from defaults holds, and
 `rebuild_agent_config` ends that cycle the way it ends one whose main spec cannot be
@@ -2355,10 +2357,10 @@ made; the dashboard's Replace confirmation says so.
 `config/sections_shared_crew.py` owns the section. Every integer is clamped to
 `SHARED_CREW_BOUNDS` and a wrong-typed value reads as its default, so an edit can
 narrow or widen a limit but never remove one. The exposure switches `tailnet_direct` and `ssm`
-read fail-narrow: each turns on only for a literal `true`. `ssm_port` is 1024 to 65535. Its one runtime reader, `load_shared_crew_config`, answers every
+read fail-narrow: each turns on only for a literal `true`. `ssm_port` is 1024 to 65535. `tailnet_direct_https_port` is `0` (off) or 1024 to 65535; any other value leaves the HTTPS listener off at start, with a warning. Its one runtime reader, `load_shared_crew_config`, answers every
 value as its default until Shared Crew is turned on in Feature Previews
 (`shared_crew.preview`), and every help text says so; the listener fields
-(`tailnet_direct`, `ssm`, `ssm_port`) and `typing_idle_seconds` are marked
+(`tailnet_direct`, `tailnet_direct_https_port`, `ssm`, `ssm_port`) and `typing_idle_seconds` are marked
 `restart=True`. `effective_limits`
 resolves `0` (auto) values against a caller-supplied automatic Crew width and caps
 per-person limits at the Crew's. Every switch that changes behaviour is off by
@@ -3731,9 +3733,10 @@ name:
   seeds managed-state on a fresh/clean install (never clobbering a frozen pick).
 - `_refresh_dynamic_fields()` sources managed-state from the sidecar and strips
   any stray `model_managed`/`cc_model` from the spec (steady-state self-heal).
-  A **managed** spec's `model` is set on every refresh to the shipped default,
-  or to the `"auto"` sentinel when the shipped template pins none — never left
-  as-is. That is what makes the global `agent.model` reversible: the global is
+  A **managed** spec's `model` is set on every refresh to the one in the
+  operator's `agent.json` (`"auto"` there counts; a fork skips this step), else to the shipped default,
+  else to the `"auto"` sentinel — left as-is only while `agent.json` or the
+  sidecar cannot be read. That is what makes the global `agent.model` reversible: the global is
   propagated into the spec when it is a concrete pick, and because a spec pin
   outranks the global in `resolve_effective_model`, returning the global to
   `"auto"` must take the pin back off or `"auto"` is unreachable from the
@@ -4355,7 +4358,30 @@ are reconciled (`dashboard/server_runtime/config_watch.py` `_apply_default_model
 The `agent.role_models.background` applier raises on a failed or unwritten rebuild,
 a shared-home refusal (`wrote=False`) included, so the watcher keeps it stale and
 retries it, the same contract as the `agent.model` applier above, without a
-dashboard notification (`_apply_background_model`).
+dashboard notification (`_apply_background_model`). After a rebuild that wrote, it
+resets the open `_bg` and `_consolidate` sessions, which keep the model they
+started on across conversations, through `SessionManager.reset_after_turns`: an
+idle one at once, one a turn holds when that turn ends, so no running turn is cut.
+An idle one leaves the registry before its shutdown starts, so that shutdown runs as a
+task the manager owns and finishes even when the watcher's bound cancels the applier.
+A job that claims the session between that turn's end and the deferred reset still
+runs on the old model. An `agent.env` change resets the same two sessions the same way
+(`SessionManager._on_config_change`), since a process reads its environment only at
+spawn, and so does a change of `templates.kirocrew-lite.model`, the pin these sessions
+start on when it is set. The reset misses a start still in flight, so `background_turn`
+also keeps the model it named for each `_consolidate` session it started, with that
+session's generation (`_lite_start_models`). Once the session has started, that job
+compares it with the model it reads (`background_session_model`), for a save that lands
+during the start: that one job runs on the old model and the session is reset as it
+ends. The next job on that session compares it again before it takes the session, and
+first asks to reset a session started on another model, a reset that waits for a turn
+holding the session, as above. Every claim of the session moves its
+generation, so the record serves those two checks only; a job cancelled during the first
+one leaves it to the second. `_bg` is started by the shared start path (`_ensure_background`), which does not
+take that model, so it has no such check: a `_bg` start in flight during a save of
+either model leaves `_bg` on the old one until its next reset. A start of either
+session in flight during an `agent.env` change keeps the environment it spawned with
+until the next reset.
 A failed heartbeat spec install is held like a conductor spec, so the hourly maintenance
 wake (`retry_held_conductor_specs`) re-runs the rebuild until the heartbeat spec carries
 the new model.
@@ -4631,7 +4657,7 @@ class AgentConfig:
     soft_stop_budget_secs: float = 10.0  # seconds to wait for cooperative cancel before hard kill [0.5, 60.0]
     dangerously_skip_permissions: bool = False  # persistent all-tool approval; restart required
     yolo_duration: str = "6h"      # duration for ad-hoc auto-approval; 30m|1h|6h|12h|24h|until_shutdown
-    kas_auto_background: bool = True  # a KAS chat's start and resume state autoMoveToBackground from this (acp/kas_background_jobs.auto_background_on); false keeps a long call in its turn until the person moves it. A cron run or a spawn_run sub-agent that reads its own jobs keeps it on. Stored false only turns it off; unreadable is on. Settings: Chat → Advanced → Move long commands to the background automatically
+    kas_auto_background: bool = True  # a KAS chat's start and resume state autoMoveToBackground from this (acp/kas_background_jobs.auto_background_on); false keeps a long call in its turn until the person moves it, and a message sent into the turn moves none then (acp/kas_steer_move). A cron run or a spawn_run sub-agent that reads its own jobs keeps it on. Stored false only turns it off; unreadable is on. Settings: Chat → Advanced → Move long commands to the background automatically
     agent_started_turns: bool = True  # a turn the agent starts on its own between a dashboard chat's prompts (claude only) shows as its own reply with its permission cards; read by each turn when it registers its session's watch (chat_turn/agent_started._watch_agent_turns), so a change applies from the next turn with no restart mark and no applier. false = no watch, the client's idle reader never starts, and such a reply shows under the next message as before. See claude-code-provider.md "A turn Claude Code starts on its own"
     max_subagents: int = 0         # 0 = auto: the subagent_auto_max ceiling (3 when host memory cannot be read); memory bounds starts beneath it (spawn_min_memory_gb). With spawn_min_memory_gb <= 0 the floor is off and auto is sized from memory (compute_memory_sized_parallel_cap). Fixed pins load in [3, 64]
     subagent_auto_max: int = 32    # the count ceiling when max_subagents=0 (provider concurrency / fd / PID stand-in; not sized from memory while the spawn floor is on, and capping the memory-sized figure when spawn_min_memory_gb <= 0 disables it); also caps the TaskRunner's memory-sized auto value. Load-time clamped to [3, 64]

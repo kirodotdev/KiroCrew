@@ -64,6 +64,10 @@ from kiro_crew import _facade_mirror
 # catches an omission.
 NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
     {
+        # An owner question's name with invisible characters is redacted before they are
+        # escaped, since the escaped form of a split credential would pass the display
+        # redactor. It returns the text to the card's facts; each carrier redacts and sends.
+        "owner_actions/request_kinds.py",
         # The cut a channel's inbound text takes: `row_cut.py` redacts it by the
         # transcript's own rule to find where a cut parts a credential, and
         # `channel_host/deliver.py` does the same for an event's JSON, each string
@@ -1443,6 +1447,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # flat sentence that quotes the desktop): the same pass on desktop content on
         # its way into the model's context, shown on the same transcript.
         "computer_use/tools_shape.py",
+        # The same pass on the same window, as the rows a fast desktop run reads: on their
+        # way to the decision gate, whose own scrub runs before anything is sent, and into
+        # the chat's last line, which is a registered sink.
+        "computer_use/structured.py",
         # The desktop agent's ask runs the same pass on the front app's desktop-supplied
         # name and window title as it builds the request context it seats on the
         # desktop chat: the way into the model's context, never a transcript row; the

@@ -84,7 +84,17 @@ async fn waiting_questions(crew: &Crew) -> Result<Vec<types::OwnerQuestion>, Err
         ..Default::default()
     };
     loop {
-        let page = api::list_owner_questions(crew, &params).await?;
+        let page = match api::list_owner_questions(crew, &params).await {
+            // The question in `after` ended: start again.
+            Err(Error::Api(err))
+                if params.after.is_some() && err.code.as_deref() == Some("invalid_request") =>
+            {
+                found.clear();
+                params.after = None;
+                continue;
+            }
+            page => page?,
+        };
         params.after = page.data.last().map(|question| question.id.clone());
         found.extend(page.data);
         if !page.has_more {
@@ -117,7 +127,7 @@ loop {
 such as `q1`. A `form` takes `content` instead, and a `link` takes neither.
 `409 question_already_resolved` means the question has already ended. If the
 question in `after` ends between two pages, the next page is
-`400 invalid_request`: read again from the start.
+`400 invalid_request`, and the loop reads again from the start.
 
 While the client keeps reading, a question card can open with no dashboard open;
 when it stops, one can still open for up to 60 seconds, and an open one waits

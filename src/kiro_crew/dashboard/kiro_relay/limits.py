@@ -14,8 +14,9 @@ place:
   app registration, a built-in app's own credential mints (its host grants'
   ``relay_credential_paths``) and the webhook bearers (each
   hands back a credential that outlives the relay session), the
-  local-secret CLI routes and the secrets vault, whose values would otherwise cross
-  the relay in plaintext, and the relay viewer's routes under ``/api/relay-viewer``;
+  local-secret CLI routes, the secrets vault and the redacted-value reveal, whose
+  values would otherwise cross the relay in plaintext, and the relay viewer's routes
+  under ``/api/relay-viewer``;
 * shutdown;
 * a path not in canonical form, which a later hop could read as another path.
 """
@@ -92,6 +93,10 @@ _LOCAL_CREDENTIAL_EXACT = frozenset(
         "/api/update/revalidate",
         # The secrets vault.
         "/api/secrets",
+        # Reveals the original credential behind a redacted chat value. The
+        # relayed-pane table denies it for the same reason
+        # (``instance_pane_route_class``).
+        "/api/security/redacted-value",
         # External app registration: writes an app secret and returns it.
         "/api/apps/register",
         # Mints a webhook bearer and signing secret that invoke an agent on their

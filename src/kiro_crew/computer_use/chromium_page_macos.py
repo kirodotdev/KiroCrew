@@ -27,7 +27,7 @@ import time
 from collections import OrderedDict
 from typing import Any, Final
 
-from kiro_crew.computer_use import macos_ffi, snapshot_macos, stuck_windows
+from kiro_crew.computer_use import macos_ffi, snapshot_macos, structured, stuck_windows
 from kiro_crew.computer_use.types import AX_PRESS_ACTION, AppRef
 
 #: Every element of a Chromium page answers it, and no element of another engine does.
@@ -130,7 +130,8 @@ def ready(app: AppRef, element: Any) -> None:
         ends = time.monotonic() + SWITCH_SECS
         while time.monotonic() < ends:
             time.sleep(_POLL_SECS)
-            if takes_presses(app, element):
+            # A fast run that is over presses nothing any more, and nothing waits for it.
+            if not structured.may_go_on() or takes_presses(app, element):
                 return
         process.unconfirmed = _reads_on(app)
 

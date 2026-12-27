@@ -280,7 +280,8 @@ def _stop(store: la.LocalAuthorization, grant_id: str, how: str) -> None:
 
 @pytest.mark.parametrize("fails", ["audit", "write"])
 @pytest.mark.parametrize("how", ["revoke", "pause"])
-def test_a_stop_that_was_not_written_stops_nothing(store, clock, audit, monkeypatch, how, fails):
+def test_a_stop_that_was_not_written_stores_nothing(store, clock, audit, monkeypatch, how, fails):
+    """A pause then stops nothing; a revoke the owner asked for keeps the grant refused."""
     tokens = _tokens(store, clock)
     with monkeypatch.context() as patch:
         if fails == "audit":
@@ -289,8 +290,12 @@ def test_a_stop_that_was_not_written_stops_nothing(store, clock, audit, monkeypa
             patch.setattr(la, "atomic_write", Mock(side_effect=OSError("the disk is full")))
         with pytest.raises(OSError):
             _stop(store, tokens["grant_id"], how)
-    assert store.grant(tokens["grant_id"])["status"] == "active"
+    assert store._load()["grants"][tokens["grant_id"]]["status"] == "active"
     credential = store.verify(tokens["access_token"])
+    if how == "revoke":
+        assert credential is None
+        assert store.in_memory_stop(tokens["grant_id"]) == la.STOP_PENDING
+        return
     assert credential is not None and credential.paused is False
     assert store.stopped_in_memory(tokens["grant_id"]) is False
 

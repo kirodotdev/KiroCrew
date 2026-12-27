@@ -20,9 +20,10 @@ const AT_REST_MS = 1200
 /** How long the typing face holds, its field with the keys. */
 const OPEN_MS = 1500
 
-/** The empty field loses the keys, as to another app: the face folds to the orb. */
+/** The window loses the keys to another app: the face closes to the icon. */
 async function keysLeave(page, viewIs) {
-  await page.getByTestId('desktop-agent-field').blur()
+  await page.mouse.move(300, 300)
+  await page.evaluate(() => dispatchEvent(new Event('blur')))
   await viewIs(page, 'orb')
 }
 
@@ -36,11 +37,8 @@ async function orbAlone(page, assert, label) {
 export async function restOrbVideos({ record, save, assert, viewIs, agentState }) {
   for (const theme of ['light', 'dark']) {
     const name = theme === 'light' ? 'rest-orb' : 'rest-orb-dark'
-    const rec = await record({ state: agentState(), input: 'typing', view0: 'pill' }, theme)
+    const rec = await record({ state: agentState(), input: 'typing', unattended: true, view0: 'orb' }, theme)
     const { page, hold, settle, press } = rec
-    // The panel comes to rest before the video starts.
-    await page.getByTestId('desktop-agent-field').focus()
-    await keysLeave(page, viewIs)
     await settle(0)
     await orbAlone(page, assert, `${name} at the start`)
     await page.evaluate(() => { window.__daFrames.done = true })

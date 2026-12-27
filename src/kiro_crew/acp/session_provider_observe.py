@@ -1,7 +1,8 @@
 """The session verbs only Kiro Agent (KAS) answers, forwarded to the session handle.
 
 An observed turn (one the engine started on a chat's session by itself), the rewind
-of an unanswered prompt, and a person's ``/context``, ``/knowledge`` and ``/code``.
+of an unanswered prompt, a person's ``/context``, ``/knowledge`` and ``/code``, and the
+job calls with what a steer's move does.
 
 Each function here whose first parameter is ``self`` is an ``AcpSessionProvider``
 method: the class binds it by name, so it reads and writes the provider's own
@@ -18,6 +19,7 @@ from collections.abc import AsyncIterator
 from contextlib import aclosing
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.acp import kas_steer_move
 from kiro_crew.acp.client import AcpError
 from kiro_crew.acp.runtime import AcpRuntimeDead, AcpRuntimeError
 
@@ -85,3 +87,12 @@ async def kas_job_call(
     if call is None:
         return None
     return await self._guarded(call(method, params, timeout))
+
+
+def steer_moving_command(self: AcpSessionProvider) -> bool:
+    """Whether a command is on its way to the background, out of an unread steer's way.
+
+    A caller must not cancel the turn over that steer then (the Bot chat's steer grace);
+    see :func:`~kiro_crew.acp.kas_steer_move.steer_moving_command`.
+    """
+    return kas_steer_move.steer_moving_command(self._handle)
