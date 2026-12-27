@@ -776,6 +776,18 @@ def wake_held(state: Any, key: str, slot: Any) -> bool:
     )
 
 
+def forget_reports_of(state: Any, slug: str) -> list[str]:
+    """Drop the reports held for every thread of Bot *slug* and have the record
+    rewritten; the thread keys dropped. A batch in delivery is left to its turn."""
+    gone = [key for key in _pending(state) if members_mod.slug_from_dm_slot_key(key) == slug]
+    for key in gone:
+        _pending(state).pop(key, None)
+    if gone:
+        mate_pending_writer.changed(state)
+        logger.info("dropped the worker reports of removed Bot %r (%d thread(s))", slug, len(gone))
+    return gone
+
+
 def has_pending_report(state: Any, key: str) -> bool:
     """Whether a worker report waits for thread *key* or is being removed."""
     return bool(_pending(state).get(key) or _delivering(state).get(key))

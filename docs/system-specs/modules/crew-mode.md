@@ -6947,7 +6947,12 @@ restart. A kept report whose thread had no slot at read-back is scheduled when
 `rehydrate_slot_from_history_async` publishes that slot, whether the user opens
 it, a check-in loads it, or the deferred-slot retry builds it. A restored parked
 send that is still held does not hold the reports back, so they can be delivered
-before it. A missing or closed slot leaves the report pending. The same flush delivers the refs an installed app sent
+before it. A missing or closed slot leaves the report pending. Deleting a Bot drops the reports
+held for its threads once its workers have closed (`crew_removal._forget_reports`,
+the `worker report` rows of the delete's report), and a start drops the kept reports of
+a thread whose slug no crew on disk derives (`mate_pending_writer._claimed_threads`, for
+a delete no gateway saw). Both keep every report while another live crew derives the
+slug or the roster cannot be read whole (`member_roster.roster_slugs`). The same flush delivers the refs an installed app sent
 the Bot (`app_wakes`, written by `dashboard/app_bot_wake.py`, see
 [app-kit-platform](app-kit-platform.md) §32c) as one turn with crew-log actor
 `app`, after an owed upgrade notice and after the reports. The refs of the machine

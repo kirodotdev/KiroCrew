@@ -10625,6 +10625,8 @@
         "throttle_resuming": "Se están limitando las solicitudes — terminando esta respuesta…"
       },
       "gatewayNotice": {
+        "context_overflow_compacting": "Este chat es demasiado grande para enviarlo. Se compacta para continuar.",
+        "context_overflow_removing_images": "Este chat es demasiado grande para enviarlo. Se quitan las imágenes para continuar.",
         "terminal_output_not_read": "El agente no puede ver la salida de este comando. Pégala en tu mensaje si el agente la necesita.",
         "terminal_output_waiting": "El agente recibirá la salida de este comando con tu próximo mensaje.",
         "turn_limit_minutes_many": "{{count}} minutos",

@@ -213,15 +213,19 @@ def _append_chained_locked(self: SecurityEventLog, events: list[SecurityEvent]) 
 def _chain_locked(self: SecurityEventLog, events: list[SecurityEvent]) -> list[str]:
     """Stamp the HMAC chain onto *events* and return their JSONL lines.
 
-    Advances ``_last_hash`` per event. Caller holds ``_lock`` and is
-    responsible for rolling the tip back if the write does not land.
+    Advances ``_last_hash`` to the last event's hash once every line is built,
+    so an event the hash step cannot take (metadata json cannot write) leaves
+    the tip on the last record written, not on a hash of this batch that never
+    reaches the file. Caller holds ``_lock`` and is responsible for rolling
+    the tip back if the write does not land.
     """
     lines: list[str] = []
+    tip = self._last_hash
     for event in events:
-        event.prev_hash = self._last_hash
-        event.entry_hash = self._compute_hash(event)
+        event.prev_hash = tip
+        event.entry_hash = tip = self._compute_hash(event)
         lines.append(json.dumps(asdict(event)) + "\n")
-        self._last_hash = event.entry_hash
+    self._last_hash = tip
     return lines
 
 
