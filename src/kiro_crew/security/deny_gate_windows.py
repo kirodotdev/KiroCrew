@@ -97,6 +97,8 @@ _ENV_REF_RE = re.compile(
 )
 # After ``$env:X``: a plain ``=`` (not ``==``) makes it the target of an assignment.
 _ASSIGNED_RE = re.compile(r"[ \t]*=(?!=)")
+# What may stand before a statement's first word.
+_STATEMENT_START_BEFORE = ";&|(\n{"
 # The ``env:`` drive with nothing after it lists every variable, as ``env`` does.
 _ENV_DRIVE_LIST_RE = re.compile(r"(?<![\w$:-])env:(?=[\s|;&)\"']|\Z)")
 # ``env:PATH`` reads one named variable: not a dump, so its ``env`` is not a dump word.
@@ -151,8 +153,10 @@ def _pipeline_end(lower: str, start: int) -> int:
 _COMMENT_START_BEFORE = " \t\n;|&({"
 
 
-def _literal(lower: str) -> list[bool]:
+def _literal(lower: str, doubled: "list[bool] | None" = None) -> list[bool]:
     """For each character of *lower*, whether PowerShell takes it as plain text.
+
+    *doubled*, when given, is set True for each character inside a ``"..."`` string.
 
     True inside a ``'...'`` string (``''`` is a quote inside it) and for the character a
     backtick escapes outside one (`` `$env:X `` is text); a ``'`` inside a ``"..."``
@@ -179,6 +183,9 @@ def _literal(lower: str) -> list[bool]:
             i += 1
         elif ch == '"':
             state = "" if state == '"' else '"'
+        elif state == '"':
+            if doubled is not None:
+                doubled[i] = True
         elif ch == "'" and state == "":
             inside[i], state = True, "'"
         elif ch == "#" and state == "" and (i == 0 or lower[i - 1] in _COMMENT_START_BEFORE):
@@ -193,8 +200,8 @@ def env_read_view(lower: str) -> str:
     PowerShell reads a variable as ``$env:NAME`` or ``${env:NAME}`` and cmd as ``%NAME%``;
     ``$env:NAME`` and ``%NAME%`` are read as ``$NAME`` and ``${env:NAME}`` as ``${NAME}``,
     so a row written for ``echo $AWS_SECRET…`` judges ``echo $env:AWS_SECRET…`` the same
-    and each braced spelling as its braced POSIX twin. A ``$env:NAME = v`` assignment sets
-    the variable and stays as written. ``Get-ChildItem Env:`` lists every variable, as
+    and each braced spelling as its braced POSIX twin. A ``$env:NAME = v`` assignment, where a
+    statement starts and outside ``"..."``, sets the variable and stays as written. ``Get-ChildItem Env:`` lists every variable, as
     ``env`` does, and when such a lister or cmd's ``set`` is piped on, ``findstr`` /
     ``Select-String`` / ``sls`` filter as ``grep`` does, so
     ``Get-ChildItem Env: | Select-String AWS_SECRET`` and ``set | findstr AWS_SECRET`` read
@@ -219,10 +226,20 @@ def env_read_view(lower: str) -> str:
         view += lower[at : listing.end()] + _WIN_FILTER_RE.sub("grep", lower[listing.end() : stop])
         at = stop
     view += lower[at:]
-    quoted = _literal(view)
+    doubled = [False] * len(view)
+    quoted = _literal(view, doubled)
+
+    def _assigned(m: "re.Match[str]") -> bool:
+        # A target is where a statement starts, outside ``"..."``, with a single ``=`` after.
+        if doubled[m.start()] or not _ASSIGNED_RE.match(view, m.end()):
+            return False
+        j = m.start() - 1
+        while j >= 0 and view[j] in " \t":
+            j -= 1
+        return j < 0 or view[j] in _STATEMENT_START_BEFORE
 
     def _read(m: "re.Match[str]") -> str:
-        if m.group(3) is None and (quoted[m.start()] or _ASSIGNED_RE.match(view, m.end())):
+        if m.group(3) is None and (quoted[m.start()] or _assigned(m)):
             return m.group(0)  # ``'$env:X'`` is text, ``$env:X = v`` sets it: no read
         if m.group(1):
             return "${" + m.group(1) + "}"  # judged as POSIX ``${X}`` is
