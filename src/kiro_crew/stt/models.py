@@ -68,7 +68,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Callable, Iterable
 
-from kiro_crew import asset_downloader, platform_compat
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config.paths import config_dir
 from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE
@@ -731,6 +731,10 @@ def stream_pinned_payload(
         # The pin bounds what we accept, but plaintext would still leak which
         # artifact an operator uses and let a network attacker waste the transfer.
         raise ModelDownloadError(f"{label}: refusing a non-https URL: {url}")
+    # Imported here: config load reads this module's catalog in every helper, and
+    # the downloader pulls in urllib.request, http.client and email.
+    from kiro_crew import asset_downloader
+
     digest = hashlib.sha256()
     written = 0
     with (
@@ -784,6 +788,8 @@ def remove_stale_staging(folder: Path, names: Iterable[str], suffix: str) -> Non
     one of *names*, a dot, mkstemp's eight random characters, *suffix* -- so no target can
     match.
     """
+    from kiro_crew import asset_downloader
+
     pattern = re.compile(
         "(?:" + "|".join(map(re.escape, names)) + r")\.[a-z0-9_]{8}" + re.escape(suffix)
     )
