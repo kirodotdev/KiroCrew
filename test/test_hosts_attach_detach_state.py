@@ -22,6 +22,7 @@ from test_hosts_attach import world as _world_fixture
 from kiro_crew.apps import host_pods_sdk as hp
 from kiro_crew.apps import hosts_attach as ha
 from kiro_crew.apps import hosts_sdk as hosts
+from kiro_crew.cloud import attach_engine as ae
 from kiro_crew.cloud import host_pod_scripts as hps
 from kiro_crew.cloud import ssh_pod_transport as st
 from kiro_crew.platform.interfaces_pods import PodRunResult
@@ -174,6 +175,30 @@ def test_a_clean_that_got_no_answer_says_the_folder_may_remain(world, monkeypatc
     _updated, info = _run(ha.detach(world.state, job, clean=True))
     assert info["cleaned"] is False and info["left_behind"].startswith(ha.UNSURE_TEXT)
     assert "stays on the host" not in info["left_behind"]
+
+
+@pytest.mark.parametrize("answered", [True, False], ids=["clean-failed", "no-answer"])
+def test_a_clean_that_did_not_succeed_releases_the_folders_claim(
+    world, monkeypatch, answered
+) -> None:
+    """The folder stays, so its claim must not: the next attachment would be refused."""
+    job = _with_pod(world)
+    owner = world.host.home / FOLDER / ae.OWNER_FILE  # the detach's ``down`` claims it
+    if answered:
+        # A unit file the clean script cannot remove: it answers ``clean_failed``.
+        (world.host.home / ".config" / "systemd" / "user" / "kchp-pod@.service").mkdir(parents=True)
+    else:
+        run = st.SshPodTransport.run
+
+        def timed_out(self: Any, script: str, *, timeout_secs: float) -> Any:
+            if script.endswith(hps.CLEAN_SCRIPT):
+                return PodRunResult(-1, "", "", timed_out=True)
+            return run(self, script, timeout_secs=timeout_secs)
+
+        monkeypatch.setattr(st.SshPodTransport, "run", timed_out)
+    _updated, info = _run(ha.detach(world.state, job, clean=True))
+    assert info["cleaned"] is False and info["pods_left"] == []
+    assert (world.host.home / FOLDER).is_dir() and not owner.exists()
 
 
 def test_a_pod_that_could_not_be_stopped_keeps_the_unit_note(world, monkeypatch) -> None:

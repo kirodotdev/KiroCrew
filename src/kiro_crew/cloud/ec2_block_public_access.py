@@ -84,7 +84,8 @@ def cut_off_nat_subnets(
     ``describe-subnets`` rows already read; a gateway subnet missing from them is
     read once more. A route names a NAT gateway of its own VPC, so with *whole_vpc*
     (the rows are every subnet of the VPC) and no row reading ``block-bidirectional``
-    nothing more is read.
+    nothing more is read. A lookup that fails counts as not cut off, as a row with no
+    state does: a participant in a shared VPC cannot describe its NAT gateways.
     """
     gateways = {sid: nid for sid, nid in nat_ids.items() if nid.startswith("nat-")}
     if not gateways:
@@ -92,24 +93,31 @@ def cut_off_nat_subnets(
     rows = {str(s.get("SubnetId", "")): s for s in subnet_rows}
     if whole_vpc and not any(_mode(s) == _BIDIRECTIONAL for s in rows.values()):
         return set()
-    data = aws.checked_json(
-        ["ec2", "describe-nat-gateways", "--nat-gateway-ids", *sorted(set(gateways.values()))],
-        profile,
-        region,
-        action="ec2:DescribeNatGateways",
-    )
-    found = data.get("NatGateways", []) if isinstance(data, dict) else []
-    home = {str(g.get("NatGatewayId", "")): str(g.get("SubnetId", "")) for g in found}
-    missing = sorted({h for h in home.values() if h and h not in rows})
-    if missing:
-        more = aws.checked_json(
-            ["ec2", "describe-subnets", "--subnet-ids", *missing],
+    try:
+        data = aws.checked_json(
+            ["ec2", "describe-nat-gateways", "--nat-gateway-ids", *sorted(set(gateways.values()))],
             profile,
             region,
-            action="ec2:DescribeSubnets",
+            action="ec2:DescribeNatGateways",
         )
-        for s in more.get("Subnets", []) if isinstance(more, dict) else []:
-            rows[str(s.get("SubnetId", ""))] = s
+        found = data.get("NatGateways", []) if isinstance(data, dict) else []
+        home = {str(g.get("NatGatewayId", "")): str(g.get("SubnetId", "")) for g in found}
+        missing = sorted({h for h in home.values() if h and h not in rows})
+        if missing:
+            more = aws.checked_json(
+                ["ec2", "describe-subnets", "--subnet-ids", *missing],
+                profile,
+                region,
+                action="ec2:DescribeSubnets",
+            )
+            for s in more.get("Subnets", []) if isinstance(more, dict) else []:
+                rows[str(s.get("SubnetId", ""))] = s
+    except aws.AWSError:
+        logger.info(
+            "cannot look up the NAT gateways' subnets; choosing a subnet without them",
+            exc_info=True,
+        )
+        return set()
     return {
         sid
         for sid, nid in gateways.items()

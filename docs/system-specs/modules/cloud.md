@@ -297,8 +297,10 @@ subnets". Discovery makes the call only when a subnet of the VPC reads
 `block-bidirectional` (a route names a NAT gateway of its own VPC, so the rows it has
 already show the mode). A `--subnet` pin to such a NAT subnet reads the gateway and its
 subnet and is refused the same way ("subnet <id>'s NAT gateway"). A route to a network
-interface (a NAT instance) is not looked up. `ec2:DescribeNatGateways` is inside the
-launcher policy's `ec2:Describe*`, so the policy needs nothing new.
+interface (a NAT instance) is not looked up. A lookup that fails counts as not cut off, as a
+row with no state does: a participant in a shared VPC cannot describe its NAT gateways.
+`ec2:DescribeNatGateways` is inside the launcher policy's `ec2:Describe*`, so the policy needs
+nothing new.
 
 With no default VPC, discovery falls back to the Region's only VPC (none, or two
 or more, is the "no default VPC" error, which gives the Region and the count of
@@ -1971,7 +1973,9 @@ shared clone's lock, which another pod's fetch can hold for minutes, has stopped
 pod stopped. The script deletes only the pod unit files `UNIT_FILES` names (the template
 and the pod CLI's own drop-in, a drop-in folder only once empty, so the owner's overrides
 stay), then `~/kirocrew-host-pods`; it refuses a symlink or any other non-folder there and answers `clean_failed` (not
-cleaned) when any removal fails. Then it ends the shared connection and marks the record
+cleaned) when any removal fails. When every pod stopped and no clean succeeded (none asked, or
+one that failed or gave no answer), it removes the folder's claim file (`RELEASE_SCRIPT`), so
+the next attachment can claim the folder. Then it ends the shared connection and marks the record
 removed. A pod it could not stop is named in `pods_left`, and `left_behind` gives the
 command that stops it there: the host job's own `down` from the newest
 `~/kirocrew-host-pods/job-*` folder that holds the job (`hosts_attach.recover_down`; a host the

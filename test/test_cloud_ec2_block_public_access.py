@@ -197,6 +197,30 @@ def test_an_explicit_nat_subnet_whose_gateway_subnet_allows_egress_is_kept(monke
     assert ec2.resolve_explicit_subnet("subnet-nat", "dev", "us-east-1")[2] == "nat"
 
 
+@pytest.mark.parametrize("refused", ["describe-nat-gateways", "describe-subnets"])
+def test_a_refused_nat_lookup_counts_as_not_cut_off(monkeypatch, refused):
+    # A participant in a shared VPC cannot describe the owner's NAT gateway.
+    _nat_fake(monkeypatch, "block-bidirectional")
+    real = aws.checked_json
+    asked: list = []
+
+    def fake_json(args, profile="", region="", *, action, timeout=aws.DEFAULT_TIMEOUT):
+        if args[1] == refused and (refused == "describe-nat-gateways" or "--subnet-ids" in args):
+            if args[-1] != "subnet-nat":
+                asked.append(args[1])
+                raise aws.AWSError(f"{action} failed: UnauthorizedOperation", action=action)
+        out = real(args, profile, region, action=action, timeout=timeout)
+        if args[1] == "describe-nat-gateways":
+            # A gateway subnet the rows lack, so its own read is asked for too.
+            out = {"NatGateways": [{"NatGatewayId": "nat-1", "SubnetId": "subnet-far"}]}
+        return out
+
+    monkeypatch.setattr(aws, "checked_json", fake_json)
+    assert ec2.resolve_explicit_subnet("subnet-nat", "dev", "us-east-1")[2] == "nat"
+    assert ec2.discover_network("dev", "us-east-1") == ("vpc-1", "subnet-nat", "nat")
+    assert asked == [refused, refused]
+
+
 def test_the_default_vpcs_own_subnet_comes_before_a_nat_subnet(monkeypatch):
     # A NAT subnet someone added to the default VPC is not the owner's choice.
     _fake(monkeypatch, mode="off", nat=True, default=True)

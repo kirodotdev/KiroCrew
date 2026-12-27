@@ -117,13 +117,13 @@ def test_the_terminal_save_holds_the_lock_from_its_first_read_to_its_rollback(
 
 def test_the_pod_key_save_holds_the_same_lock(home, monkeypatch) -> None:
     seen: list = []
-    _spy(monkeypatch, pod_routes, "_saved_pods", seen, home)
+    _spy(monkeypatch, pod_key_seam, "_read_saved_mode", seen, home)
     _spy(monkeypatch, pod_routes, "_write_pods", seen, home)
     _spy(monkeypatch, messaging, "_write_env_updates", seen, home, fail=True)
     _spy(monkeypatch, pod_routes, "_restore_pods", seen, home)
     assert pod_key_seam.save_pod_key_here(KEY, "api_key")[0] == "env_write_failed"
     assert [n for n, _ in seen] == [
-        "_saved_pods",
+        "_read_saved_mode",
         "_write_pods",
         "_write_env_updates",
         "_restore_pods",

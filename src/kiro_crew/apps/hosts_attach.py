@@ -678,8 +678,9 @@ async def _detach(state: Any, job: Any, wish: Any) -> tuple[Any, dict]:
             cleaned, unsure = (reply or {}).get("ok") is True, reply is None
         except Exception:  # noqa: BLE001 - the detach stands; the answer says not cleaned
             unsure = True
-    if not wish.clean and made and not left and reachable:
-        # Every pod stopped: the folder names this attachment no more, for the next one.
+    if not cleaned and made and not left and reachable:
+        # Every pod stopped and the folder stays, a clean that failed or gave no answer
+        # included: it names this attachment no more, for the next one.
         await asyncio.to_thread(_release, transport)
     await asyncio.to_thread(transport.close_shared)
     if cleaned and key_left:
