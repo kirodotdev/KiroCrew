@@ -1876,6 +1876,7 @@
         "chat_launch_memory_persistent": "kalıcı",
         "chat_launch_memory_temporary": "geçici (bellek okuma veya yazma yok)",
         "chat_launch_scope": "Sohbet anahtarlarının öneki: {{keyPrefix}}. Bellek: {{memoryModes}}.",
+        "chat_launch_scope_own_key": "Sohbet anahtarı {{ownKey}} veya öneki {{keyPrefix}}. Bellek: {{memoryModes}}.",
         "chat_slots_desc": "Kendisine ait, kenar çubuğunda uygulamanın altında listelenen sohbetler başlatabilir, onlara iş gönderebilir, onları durdurabilir veya arşivleyebilir ve bir zamanlayıcıyla çalışır durumda tutabilir. Sizin sohbetleriniz asla. Araç çağrıları, bu uygulama için onay kurallarınıza uyar.",
         "chat_slots_heading": "Bu uygulama ayrıca kendi sohbet oturumlarını çalıştırır",
         "confirm": "Bu uygulamaya güven ve etkinleştir",

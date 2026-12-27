@@ -2265,6 +2265,7 @@
         "chat_launch_desc": "Elle peut démarrer ou rouvrir un chat avec {{agents}}, rangé dans le dossier {{folder}}. Le chat t'appartient et suit tes règles d'approbation. Jamais tes autres chats.",
         "chat_launch_desc_unfiled": "Elle peut démarrer ou rouvrir un chat avec {{agents}}. Le chat t'appartient et suit tes règles d'approbation. Jamais tes autres chats.",
         "chat_launch_scope": "Les clés de chat commencent par {{keyPrefix}}. Mémoire : {{memoryModes}}.",
+        "chat_launch_scope_own_key": "La clé de chat est {{ownKey}} ou commence par {{keyPrefix}}. Mémoire : {{memoryModes}}.",
         "chat_launch_memory_persistent": "persistante",
         "chat_launch_memory_incognito": "incognito (aucune écriture en mémoire)",
         "chat_launch_memory_temporary": "temporaire (aucune lecture ni écriture en mémoire)",

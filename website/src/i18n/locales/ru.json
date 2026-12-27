@@ -2304,6 +2304,7 @@
         "chat_launch_desc": "Оно может начать или снова открыть чат с {{agents}} в папке {{folder}}. Чат твой и подчиняется твоим правилам одобрения. Никогда не другие твои чаты.",
         "chat_launch_desc_unfiled": "Оно может начать или снова открыть чат с {{agents}}. Чат твой и подчиняется твоим правилам одобрения. Никогда не другие твои чаты.",
         "chat_launch_scope": "Ключи чатов начинаются с {{keyPrefix}}. Память: {{memoryModes}}.",
+        "chat_launch_scope_own_key": "Ключ чата: {{ownKey}} или начинается с {{keyPrefix}}. Память: {{memoryModes}}.",
         "chat_launch_memory_persistent": "постоянная",
         "chat_launch_memory_incognito": "инкогнито (без записи в память)",
         "chat_launch_memory_temporary": "временная (без чтения и записи памяти)",

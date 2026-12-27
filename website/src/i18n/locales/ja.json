@@ -2124,6 +2124,7 @@
         "chat_launch_desc": "{{agents}} とのチャットを開始または再開し、{{folder}} フォルダーに入れることができます。チャットはあなたのもので、あなたの承認ルールに従います。あなたの他のチャットは対象外です。",
         "chat_launch_desc_unfiled": "{{agents}} とのチャットを開始または再開できます。チャットはあなたのもので、あなたの承認ルールに従います。あなたの他のチャットは対象外です。",
         "chat_launch_scope": "チャットのキーは {{keyPrefix}} で始まります。メモリ：{{memoryModes}}。",
+        "chat_launch_scope_own_key": "チャットのキーは {{ownKey}}、または {{keyPrefix}} で始まります。メモリ：{{memoryModes}}。",
         "chat_launch_memory_persistent": "永続",
         "chat_launch_memory_incognito": "シークレット（メモリへの書き込みなし）",
         "chat_launch_memory_temporary": "一時（メモリの読み書きなし）",

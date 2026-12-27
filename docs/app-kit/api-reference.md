@@ -4194,7 +4194,7 @@ prepared = await ctx.chat_launch.prepare(f"notes-followup-{run_id}", resume=done
 # which sends them to createChat({ slotKey, agent, folderId, resume }).
 ```
 
-It checks the key as the create does (your `keyPrefix`, slot-key form, held by no other
+It checks the key as the create does (your `keyPrefix`, or your app's name with `ownKey`, slot-key form, held by no other
 app), finds or makes your declared `folder` (never one in a Bot's home), and with `resume`
 checks that the id names a turn the gateway recorded for your app, of one of your declared
 agents, whose transcript is still on disk, and that the key holds nothing: no chat, saved

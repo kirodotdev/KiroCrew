@@ -2265,6 +2265,7 @@
         "chat_launch_desc": "Puede iniciar o reabrir un chat con {{agents}}, guardado en la carpeta {{folder}}. El chat es tuyo y sigue tus reglas de aprobación. Nunca tus otros chats.",
         "chat_launch_desc_unfiled": "Puede iniciar o reabrir un chat con {{agents}}. El chat es tuyo y sigue tus reglas de aprobación. Nunca tus otros chats.",
         "chat_launch_scope": "Las claves de chat empiezan por {{keyPrefix}}. Memoria: {{memoryModes}}.",
+        "chat_launch_scope_own_key": "La clave de chat es {{ownKey}} o empieza por {{keyPrefix}}. Memoria: {{memoryModes}}.",
         "chat_launch_memory_persistent": "persistente",
         "chat_launch_memory_incognito": "incógnito (sin escrituras en memoria)",
         "chat_launch_memory_temporary": "temporal (sin lecturas ni escrituras en memoria)",

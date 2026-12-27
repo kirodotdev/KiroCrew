@@ -1324,6 +1324,7 @@
         "chat_launch_desc": "It can start or reopen a chat with {{agents}}, filed in the {{folder}} folder. The chat is yours and follows your approval rules. Never your other chats.",
         "chat_launch_desc_unfiled": "It can start or reopen a chat with {{agents}}. The chat is yours and follows your approval rules. Never your other chats.",
         "chat_launch_scope": "Chat keys start with {{keyPrefix}}. Memory: {{memoryModes}}.",
+        "chat_launch_scope_own_key": "The chat key is {{ownKey}}, or starts with {{keyPrefix}}. Memory: {{memoryModes}}.",
         "chat_launch_memory_persistent": "persistent",
         "chat_launch_memory_incognito": "incognito (no memory writes)",
         "chat_launch_memory_temporary": "temporary (no memory reads or writes)",
