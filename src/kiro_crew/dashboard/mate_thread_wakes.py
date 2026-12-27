@@ -834,6 +834,7 @@ async def _flush(state: Any, key: str) -> bool:
         hidden_turn_language,
         with_language,
     )
+    from kiro_crew.dashboard.state import is_turn_interrupted, load_window_off_loop
 
     while True:
         # Every turn below but the app wake carries the language sentence of
@@ -995,6 +996,16 @@ async def _flush(state: Any, key: str) -> bool:
             # The saved copy must merge before a new report can be removed. The
             # merge schedules every key after startup has taken the record back.
             return False
+        if reports and not held and _idle(slot) and mate_pending_writer.all_from_record(reports):
+            # Off the loop: a thread rebuilt at a start has not read its rows yet.
+            await load_window_off_loop(slot)
+            if _idle(slot) and is_turn_interrupted(getattr(slot, "messages", [])):
+                # The stop cut this thread's own turn. The restart's resume continues it,
+                # or the person does, and that turn's end schedules this again. A report's
+                # turn in front of it would leave the cut turn without an answer and take
+                # its Resume away. News of this process, a report or an app's wake, starts
+                # a turn here as it does without a kept report, and brings that one along.
+                return _fenced(state, key, slot)
         # The Dashboard line reads the page store: off the loop, before the idle check.
         slug = (members_mod.slug_from_dm_slot_key(key) or "") if reports else ""
         page = await asyncio.to_thread(page_line, slug) if slug else ""

@@ -2098,7 +2098,11 @@ conversation; its stopped workers are still continued. A drop that cannot be sav
 refuses the Fresh start with nothing cleared (`pause_file_unsaved`), and a clear that
 stays queued puts the turn back (`crew_pause.rehold`). A restart keeps the
 record, the queued messages, the owed turns and the waiting worker reports the
-`worker-reports` member record holds, which Resume delivers. It drops the app
+`worker-reports` member record holds, which Resume delivers. A report kept over a
+restart also waits while the thread shows a turn that the stop cut
+(`is_turn_interrupted`): the restart's resume, or the person, continues that turn
+first, and its end delivers the report. A new report or wake starts a turn there as
+it does without a kept one, and brings the kept one along. The restart drops the app
 wakes and notes that waited in memory, and a report the record had no room for.
 
 **Several Bots at once** (decision 2026-12-03). The Bots page count line carries one

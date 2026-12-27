@@ -23,7 +23,9 @@ Pending = dict[str, dict[str, dict[str, Any]]]
 
 _DURABLE = "_durable"
 _DURABLE_COPY = "_durable_copy"
-_INTERNAL_FIELDS = {_DURABLE, _DURABLE_COPY}
+#: The report came from the record: an earlier process held it, not this one.
+_FROM_RECORD = "_from_record"
+_INTERNAL_FIELDS = {_DURABLE, _DURABLE_COPY, _FROM_RECORD}
 
 
 def _plain(entry: dict[str, Any]) -> dict[str, Any]:
@@ -60,6 +62,11 @@ def _with_delivering(state: Any, snapshot: Pending) -> Pending:
             reservation = f"{key}\0{worker}"
             snapshot[reservation] = {worker: entry}
     return snapshot
+
+
+def all_from_record(reports: dict[str, dict[str, Any]]) -> bool:
+    """Whether every one of *reports* was held by an earlier process."""
+    return bool(reports) and all(entry.get(_FROM_RECORD) is True for entry in reports.values())
 
 
 def carry_durable(entry: dict[str, Any], prior: dict[str, Any]) -> bool:
@@ -134,6 +141,7 @@ def _merge_loaded(state: Any, loaded: Pending) -> None:
             if current is None:
                 current = in_delivery.get(worker)
             if current is None:
+                entry[_FROM_RECORD] = True
                 held[worker] = entry
             else:
                 current["turns"] += entry["turns"]
