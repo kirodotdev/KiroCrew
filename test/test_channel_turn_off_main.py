@@ -104,11 +104,11 @@ def test_off_a_turn_with_still_due_iterates_mains_continue_timed_out_calls(monke
     assert dispatch.continue_timed_out_calls is real  # the same object off
     calls: list[str] = []
 
-    def _main(open_prompt, message):
+    def _main(open_prompt, message, **named):
         import sys
 
         calls.append(sys._getframe(1).f_code.co_name)  # main's caller, not resend_events
-        return real(open_prompt, message)
+        return real(open_prompt, message, **named)
 
     # ``_drive`` binds it from the dispatch facade at each turn.
     monkeypatch.setattr(dispatch, "continue_timed_out_calls", _main)

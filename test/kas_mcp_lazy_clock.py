@@ -55,7 +55,7 @@ class Stdin:
 
 lazy.LazyServer = Clocked
 sys.stdin = types.SimpleNamespace(buffer=Stdin(sys.stdin.buffer))
-sys.exit(lazy.main())
+lazy.os._exit(lazy.main())  # as the file run as a script does
 """
 
 

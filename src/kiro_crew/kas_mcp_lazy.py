@@ -1577,4 +1577,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # As the launcher's other exits: a normal one aborts while a daemon thread is still
+    # inside a write to stdout. Every write is flushed where it is made.
+    os._exit(main())

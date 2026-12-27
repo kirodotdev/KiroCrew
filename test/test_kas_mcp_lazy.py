@@ -643,3 +643,27 @@ def test_a_session_start_with_no_running_launcher_keeps_the_recorded_generation(
     out_agents, servers = asyncio.run(kas_mcp_list_ask.current_lists(agents, [declared, remote]))
     assert servers == [declared, remote]
     assert out_agents == agents
+
+
+def test_the_launcher_ends_cleanly_while_a_thread_is_inside_a_write_to_its_client():
+    """A client that stopped reading leaves a daemon thread inside a write to stdout. The
+    launcher still ends with its own status, not with an interpreter abort."""
+    child = (
+        "import runpy, sys, threading\n"
+        "path = sys.argv.pop(1)\n"
+        "write = lambda: sys.stdout.buffer.write(b'x' * (1 << 22))\n"
+        "threading.Thread(target=write, daemon=True).start()\n"
+        "runpy.run_path(path, run_name='__main__')\n"
+    )
+    argv = [sys.executable, "-I", "-S", "-c", child, kas_mcp_lazy.__file__, "--", "unstarted"]
+    proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        assert proc.stdin is not None and proc.stdout is not None
+        assert os.read(proc.stdout.fileno(), 1) == b"x"  # the thread is inside its write
+        proc.stdin.close()
+        assert proc.wait(timeout=_WAIT) == 0
+    finally:
+        proc.kill()
+        proc.wait(timeout=_WAIT)
+        assert proc.stdout is not None
+        proc.stdout.close()
