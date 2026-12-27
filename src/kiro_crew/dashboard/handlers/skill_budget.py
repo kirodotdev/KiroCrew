@@ -30,6 +30,7 @@ from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.executors import discovery_executor
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.skill_usage import SkillUsageLedger
+from kiro_crew.skills_builtin_provenance import _APP_SKILL_COPY_MARKER, in_app_skill_copy
 from kiro_crew.skills_discovery import _within_any
 from kiro_crew.skills_selection import _SHIPPED_ROOT_MEMO_MAX
 
@@ -89,7 +90,8 @@ def _origin(
     The loader's own ``_is_user_authored`` decides the user's skills from the
     rest, so the tag never disagrees with it. Of the rest, a skill resolving
     into ``<data home>/apps`` was registered by an app the user installed, not
-    shipped with Kiro Crew, so it gets its own answer instead of "builtin".
+    shipped with Kiro Crew, so it gets its own answer instead of "builtin", and so
+    does an app skill registration copied in because the data home holds no links.
 
     *fingerprint* is the file's stat in the spelling ``list_skills()`` rows
     carry. With it, ``_is_user_authored`` answers from the loader's ``(path,
@@ -105,6 +107,8 @@ def _origin(
         row["fingerprint"] = fingerprint
     if skills_loader._is_user_authored(row):
         return "user"
+    if os.path.lexists(os.path.join(os.path.dirname(str(skill_file)), _APP_SKILL_COPY_MARKER)):
+        return "app"  # copied in from the app where the data home holds no links
     if apps_root is None:
         apps_root = _apps_root()
         if apps_root is None:
@@ -257,7 +261,9 @@ def _compute_budget(
 
         # Determine source
         try:
-            owned = skills_loader._owned_hint(skill_file)
+            owned = skills_loader._owned_hint(skill_file) and not in_app_skill_copy(
+                skill_file, skills_loader._dir
+            )
         except Exception:
             owned = False
         source = "kirocrew" if owned else "external"

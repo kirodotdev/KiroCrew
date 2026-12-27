@@ -412,7 +412,10 @@ def list_skills(
                 # record it), else ``None``. Never the file's mtime: an edit,
                 # copy or restore moves that, so an old skill would sort as new.
                 "created_at": loader._auto_created_ts(meta) or None,
-                "owned": owned_under_root(skill_file),
+                # An app skill copied in where the data home holds no links is
+                # replaced at every registration, so it is not the user's to edit.
+                "owned": owned_under_root(skill_file)
+                and not _in_app_skill_copy(skill_file, loader._dir),
             }
         )
     assembled = time.monotonic()
@@ -433,6 +436,14 @@ def list_skills(
         skill_reads,
     )
     return skills
+
+
+def _in_app_skill_copy(skill_file: Path, root: Path) -> bool:
+    """``skills_builtin_provenance.in_app_skill_copy``, imported late (that module imports this
+    package)."""
+    from kiro_crew.skills_builtin_provenance import in_app_skill_copy as check
+
+    return check(skill_file, root)
 
 
 def _owned_hint(loader: SkillsLoader, skill_file: Path) -> bool:
