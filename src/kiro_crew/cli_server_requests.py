@@ -390,9 +390,6 @@ def _emit_session_urls(port: int, token: str) -> None:
             if state.published is True:
                 print()
                 print(f"{tailnet_url}/?token={token}")
-                if state.funnel is True:
-                    # Warn only: refusing the link on Funnel is a product decision.
-                    print(f"⚠  {tailnet_serve.ServeState.FUNNEL_DETAIL}", file=sys.stderr)
             else:
                 print()
                 print(
@@ -403,16 +400,6 @@ def _emit_session_urls(port: int, token: str) -> None:
                     "`kirocrew tailnet up` to publish this dashboard, then re-run.",
                     file=sys.stderr,
                 )
-        elif tailnet_url:
-            # The tailnet origin IS dashboard.url, whose link is already printed above,
-            # so no second link. Its mount can still be on Funnel: ask, and add the one
-            # warning only when it is. A failure to tell adds nothing.
-            try:
-                same = tailnet_serve.serve_state(port, https_port=https_port)
-            except Exception:  # noqa: BLE001 -- a best-effort notice; the link is out
-                same = None
-            if same is not None and same.funnel is True:
-                print(f"⚠  {tailnet_serve.ServeState.FUNNEL_DETAIL}", file=sys.stderr)
         elif not tailnet_url:
             # Say why rather than printing nothing: from the operator's side "the
             # tailnet line is missing" and "my tailnet name does not resolve" look
