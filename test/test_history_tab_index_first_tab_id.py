@@ -16,7 +16,7 @@ import random
 import pytest
 
 from kiro_crew import history as history_mod
-from kiro_crew import history_projection_reads as hpr
+from kiro_crew import history_projection_reads_fabric as hprf
 from kiro_crew.history import ConversationLog
 
 # The in-place index is Runtime Fabric behaviour.
@@ -25,13 +25,13 @@ pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 def _counting_rebuilds(monkeypatch) -> list[int]:
     count = [0]
-    real = hpr.TranscriptReadProjection._rebuild_tab_id_index
+    real = hprf.rebuild_tab_id_index
 
-    def counting(self):
+    def counting(proj):
         count[0] += 1
-        return real(self)
+        return real(proj)
 
-    monkeypatch.setattr(hpr.TranscriptReadProjection, "_rebuild_tab_id_index", counting)
+    monkeypatch.setattr(hprf, "rebuild_tab_id_index", counting)
     return count
 
 

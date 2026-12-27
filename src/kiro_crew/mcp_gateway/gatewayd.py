@@ -1525,10 +1525,11 @@ async def _acquire_backend(
 
     async def _spawn_admitted() -> Backend:
         spawn_env = dict(env)
-        if runtime_fabric_on() and per_chat is not None:
+        if runtime_fabric_on():
             from kiro_crew.mcp_gateway import gatewayd_fabric  # noqa: PLC0415 -- on only
 
-            spawn_env = gatewayd_fabric.copy_env(per_chat)
+            if per_chat is not None:
+                spawn_env = gatewayd_fabric.copy_env(per_chat)
         owner_port = 0
         # Cold-spawn only (never per request), and entirely off the event loop:
         # the flag check reads config and the sidecar read touches the
@@ -1592,8 +1593,6 @@ async def _acquire_backend(
             accepted_set = set(accepted_checked) | secret_temp_keys
             accepted_temp_keys = tuple(key for key in CANONICAL_TEMP_KEYS if key in accepted_set)
             if refused and runtime_fabric_on() and per_chat is not None:
-                from kiro_crew.mcp_gateway import gatewayd_fabric  # noqa: PLC0415 -- on only
-
                 accepted_temp_keys = ()
                 declared = gatewayd_fabric.copy_temp_refused(
                     pool_key, refused, failure, declared, logger, redact
@@ -1652,8 +1651,6 @@ async def _acquire_backend(
         # The sidecar on disk retains the raw URI template; resolution happens
         # at spawn time so values are always fresh from the vault.
         if runtime_fabric_on() and per_chat is not None:
-            from kiro_crew.mcp_gateway import gatewayd_fabric  # noqa: PLC0415 -- on only
-
             _secret_keys = gatewayd_fabric.refuse_copy_secrets(pool_key, spawn_env, _TargetUnknown)
         else:
             spawn_env, _secret_keys = await asyncio.to_thread(
@@ -1787,8 +1784,6 @@ async def _acquire_backend(
         backend.owner_port = owner_port
         backend.launch_env_hash = launch_env_hash
         if runtime_fabric_on():
-            from kiro_crew.mcp_gateway import gatewayd_fabric  # noqa: PLC0415 -- on only
-
             env_keys = [*spawn_env, *_secret_keys]
             gatewayd_fabric.note_launch(backend, per_chat, [command, *args], env_keys)
         # Start the stdout pump immediately so replies to the first

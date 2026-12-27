@@ -679,7 +679,7 @@ async def _open_chat(request: web.Request, cfg: Any, slug: str, bot: str) -> str
     """The slot key of *bot*'s own chat, opened when it is not open, or the refusal."""
     from kiro_crew.dashboard.goal_reminder import _load_thread
     from kiro_crew.dashboard.handlers.members import open_member_thread
-    from kiro_crew.dashboard.state import MAX_LIVE_SLOTS, SlotOrigin
+    from kiro_crew.dashboard.state import MAX_LIVE_SLOTS, SlotOrigin, live_slot_cap
 
     state = request.app["state"]
     other = _error(request, 409, "member_pin_mismatch", "this slug's chat belongs to another Bot")
@@ -689,10 +689,12 @@ async def _open_chat(request: web.Request, cfg: Any, slug: str, bot: str) -> str
 
     def full() -> bool:
         # With no key the open below refuses with the store's own reason.
-        return bool(key) and not state.get_slot(key) and state.live_slot_count() >= MAX_LIVE_SLOTS
+        if not key or state.get_slot(key):
+            return False
+        return state.live_slot_count() >= live_slot_cap(MAX_LIVE_SLOTS)
 
     def refuse_new() -> web.Response | None:
-        if state.live_slot_count() < MAX_LIVE_SLOTS:
+        if state.live_slot_count() < live_slot_cap(MAX_LIVE_SLOTS):
             return None
         return _too_many(request, "concurrency_limit", "too many sessions are live", "turns", 5)
 

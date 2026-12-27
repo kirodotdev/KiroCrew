@@ -4,9 +4,7 @@ With the fabric off every write that names a tab id drops the transcript tab-id 
 and the next chained read rebuilds it, as on main. With it on, a write that only
 ADDS a key to a chain (a new transcript, a key's first tab id, a save naming a tab
 id the index lacks a file for) joins the built index in place, and a tab id that did
-not change keeps it. Only the seams in ``history_projection_reads``,
-``history_projection`` and ``history_append`` call here, each after reading the
-switch.
+not change keeps it. Only the seams in ``history``, ``history_projection`` and ``history_append`` call here, each after reading the switch.
 
 The gateway's one log (``DashboardState.conversation_log``) writes every tab id, and an
 existing file's first one is minted at that write, so a file the index covers holds no
@@ -151,9 +149,7 @@ def note_created(proj: "TranscriptReadProjection", key: str, tab_id: str | None)
         proj.invalidate_tab_id_cache()
 
 
-def joins_as_only_new_file(
-    proj: "TranscriptReadProjection", index: dict[str, list[str]], key: str, tab_id: str
-) -> bool:
+def joins_as_only_new_file(proj: "TranscriptReadProjection", key: str, tab_id: str | None) -> bool:
     """Start *tab_id*'s chain with *key* when its file is the one the index lacks.
 
     A slot save writes its transcript itself, so a new chat's first save names a tab
@@ -162,17 +158,21 @@ def joins_as_only_new_file(
     the gateway's GIL over 2000 sessions). One listing of the directory proves the
     rest: when no transcript besides this key's own is missing from the names the
     index covers, and no chain holds this key, no other file can carry *tab_id*.
-    Anything else is a rebuild. Holds the lock.
+    Anything else, a stale index and a key no index holds included, is main's to answer.
     """
     log = proj._log
-    if tab_id in index or not _only_new_file(log, key):
-        return False
     facade = _facade()
-    chained = facade._index_key_for_stem(facade.transcript_stem(key))
-    if any(chained in keys for keys in index.values()):
+    if not tab_id or not facade.can_hold_tab_id_index_entry(key):
         return False
-    index[tab_id] = [chained]
-    getattr(log, _NAMES).add(facade.transcript_stem(key) + ".jsonl")
+    with log._lock:
+        index = log._tab_id_index
+        if index is None or tab_id in index or not _only_new_file(log, key):
+            return False
+        chained = facade._index_key_for_stem(facade.transcript_stem(key))
+        if any(chained in keys for keys in index.values()):
+            return False
+        index[tab_id] = [chained]
+        getattr(log, _NAMES).add(facade.transcript_stem(key) + ".jsonl")
     return True
 
 

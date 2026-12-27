@@ -4,7 +4,7 @@ Each runs in a fresh interpreter, so ``sys.modules`` shows what the seam importe
 with the runtime fabric off it loads no fabric module and gives main's answer
 (MAIN_BASE), with it on the fabric module is loaded.
 
-- ``TranscriptReadProjection.note_tab_id`` and ``._rebuild_tab_id_index``: a key
+- ``ConversationLog.note_tab_id`` and ``._rebuild_tab_id_index``: a key
   whose file joins as the only new one after the index was built. Off the index is
   dropped, as on main; on it joins in place.
 - ``session._stateless_keys``: ``consolidation_gate`` stays unloaded off.
@@ -37,7 +37,7 @@ _TAB_INDEX = """
     assert log.read_messages_chained("dashboard:chat-a-1")
     log.append("dashboard:chat-n-1", "user", "new")
     assert log._tab_id_index is not None
-    log._read_projection.note_tab_id("dashboard:chat-n-1", "tab-n")
+    log.note_tab_id("dashboard:chat-n-1", "tab-n")
     idx = log._tab_id_index
     answer = {
         "index": None if idx is None else {k: sorted(v) for k, v in idx.items()},

@@ -183,11 +183,11 @@ async def _resolve_slot(state: DashboardState, target: dict[str, str], label: st
     if kind == TARGET_BOT:
         return await _open_bot(state, target_id)
     if kind == TARGET_NEW:
-        from kiro_crew.dashboard.state import MAX_LIVE_SLOTS
+        from kiro_crew.dashboard.state import MAX_LIVE_SLOTS, live_slot_cap
 
         refusal = await asyncio.to_thread(_agent_refusal, target_id)
         # No await between the count and the create, so two messages cannot share the last place.
-        if not refusal and state.live_slot_count() >= MAX_LIVE_SLOTS:
+        if not refusal and state.live_slot_count() >= live_slot_cap(MAX_LIVE_SLOTS):
             refusal = CHAT_LIMIT
         return (None, refusal) if refusal else (_new_chat(state, target_id, label), "")
     # A target this build does not know (a newer one wrote it) delivers nowhere.

@@ -331,7 +331,7 @@ the chained page read only when that file holds fewer than *limit* rows and the
 chain has other members. The open-tab restore reads a sidebar row's tail through
 it, so a row's boot cost follows the tail rather than the transcript.
 
-With the runtime fabric off, every write naming a tab id drops the tab-id chain index and the next chained read rebuilds it. With it on (`history_projection_reads_fabric`, called from one seam per write path) the index (`TranscriptReadProjection._rebuild_tab_id_index`) globs and
+With the runtime fabric off, every write naming a tab id drops the tab-id chain index and the next chained read rebuilds it. With it on (`history_projection_reads_fabric`, called from one seam per write path) the index (`ConversationLog._rebuild_tab_id_index`) globs and
 stats every `dashboard_chat-*` transcript, so it is kept and amended rather than
 dropped. A slot save writes its transcript itself and then names its tab id
 (`note_tab_id`); a tab id the built index has no chain for starts one with that key

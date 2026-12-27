@@ -66,6 +66,7 @@ from kiro_crew.consolidation_marker_keys import (  # noqa: F401 - facade re-expo
 # Every ``memory_mode`` a transcript header may record, least strict first. The one
 # allowlist lives in `execution_context`, whose order `stricter_memory_mode` reads;
 # re-exported here for the header parse and the dashboard's ``VALID_MEMORY_MODES``.
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.execution_context import MEMORY_MODES  # noqa: F401 - facade re-export
 from kiro_crew.executors import run_in_embed_pool  # noqa: F401 - facade re-export
 from kiro_crew.frontmatter import (  # noqa: F401 - facade re-exports
@@ -980,12 +981,21 @@ class ConversationLog:
                 (files.discard if undo else files.add)(file)
 
     def _rebuild_tab_id_index(self) -> None:
+        if runtime_fabric_on():
+            from kiro_crew.history_projection_reads_fabric import rebuild_tab_id_index
+
+            return rebuild_tab_id_index(self._read_projection)
         self._read_projection._rebuild_tab_id_index()
 
     def invalidate_tab_id_cache(self) -> None:
         self._read_projection.invalidate_tab_id_cache()
 
     def note_tab_id(self, key: str, tab_id: str | None) -> None:
+        if runtime_fabric_on():
+            from kiro_crew.history_projection_reads_fabric import joins_as_only_new_file
+
+            if joins_as_only_new_file(self._read_projection, key, tab_id):
+                return
         self._read_projection.note_tab_id(key, tab_id)
 
     @overload

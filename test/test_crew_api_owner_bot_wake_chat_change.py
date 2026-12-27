@@ -133,6 +133,18 @@ async def test_the_limit_is_asked_about_the_chat_the_open_would_use(world, monke
 
 
 @pytest.mark.asyncio
+async def test_with_the_live_session_ceiling_lifted_a_wake_opens_the_moved_chat_past_it(
+    world, monkeypatch, runtime_fabric_on
+) -> None:
+    await world.open()
+    monkeypatch.setattr("kiro_crew.dashboard.state.MAX_LIVE_SLOTS", 1)
+    _move_store()
+    assert (await world.wake())[0] == 202
+    await world.started()
+    assert _key() in world.state._slots and _key() != world.key
+
+
+@pytest.mark.asyncio
 async def test_a_store_that_moves_after_the_limit_check_opens_no_session_past_it(
     world, monkeypatch
 ) -> None:
