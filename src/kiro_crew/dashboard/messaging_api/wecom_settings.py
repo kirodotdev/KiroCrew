@@ -305,9 +305,45 @@ async def _wecom_config_save_locked(request: web.Request) -> web.Response:
 
     # 409, nothing written, when config.local.json sets a key this save changes
     # to another value: the overlay would keep its own in force.
-    from kiro_crew.dashboard.channel_overlay import overlay_owned_key, overlay_owned_response
+    from kiro_crew.dashboard.channel_overlay import (
+        overlay_owned_key,
+        overlay_owned_response,
+        overlay_value,
+    )
 
-    owned = await asyncio.to_thread(overlay_owned_key, "wecom", staged)
+    def _check_overlay_owned() -> str:
+        # Compare allowed_users by userid only — the same projection GET sends
+        # back — so an overlay entry with a display name (or missing/extra keys)
+        # doesn't look different from the {userid, name: ""} built from config.json.
+        owned_key = overlay_owned_key(
+            "wecom",
+            {key: value for key, value in staged.items() if key != "allowed_users"},
+        )
+        if owned_key or "allowed_users" not in staged:
+            return owned_key
+        sets, ov = overlay_value("wecom", "allowed_users")
+        if not sets:
+            return ""
+
+        def _userids(value: object) -> list[str]:
+            if not isinstance(value, list):
+                return []
+            return [
+                str(u.get("userid")) for u in value if isinstance(u, dict) and u.get("userid")
+            ]
+
+        staged_ids = _userids(staged["allowed_users"])
+        if staged_ids == _userids(ov):
+            return ""
+        from kiro_crew.config.loader import build_config, read_config_document
+
+        try:
+            in_force_ids = _userids(build_config(read_config_document()).wecom.allowed_users)
+        except RecursionError:
+            return ""
+        return "allowed_users" if staged_ids != in_force_ids else ""
+
+    owned = await asyncio.to_thread(_check_overlay_owned)
     if owned:
         _sel().log_api_access(
             caller=caller,
