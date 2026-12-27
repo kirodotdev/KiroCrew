@@ -254,11 +254,12 @@ function EntryEditor({
     const nextOrigin = urlOrigin(nextUrl)
     setPresetId(p.id)
     if (p.id === CUSTOM_PRESET_ID) return
-    // Switching to a preset on a different origin must never carry the previous
-    // host's vault key or secret-header references to the new vendor (vault items stay).
-    const switchingHost = (entry !== null && urlOrigin(entry.base_url) !== nextOrigin)
-      || (urlOrigin(baseUrl) !== '' && urlOrigin(baseUrl) !== nextOrigin)
-    if (switchingHost) {
+    // Switching to a preset must never carry another host's vault key or secret-header
+    // references to the new vendor unless the origin already matches (vault items stay).
+    const sameOrigin = nextOrigin !== ''
+      && urlOrigin(baseUrl) === nextOrigin
+      && (entry === null || urlOrigin(entry.base_url) === nextOrigin)
+    if (!sameOrigin) {
       setKeyDetached(true)
       setKeyCleared(false)
       setKeyDraft('')
@@ -335,6 +336,7 @@ function EntryEditor({
     && baseUrl.trim() === entry.base_url
     && !keyDraft.trim()
     && !keyCleared
+    && !keyDetached
     // The saved headers go on the request too: any header edit must be saved first.
     && headerRows.length === Object.keys(entry.headers).length
     && headerRows.every(row => !!row.ref && entry.headers[row.name] === row.ref && !row.draft)
