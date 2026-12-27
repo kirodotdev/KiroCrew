@@ -4493,9 +4493,11 @@ browser card is not part of this, and ends with its display turn): the walk goes
 row, and stops at the row that opened the work (`opensRunTurn`) and at the row an earlier
 turn ended with (`endsRunTurn`). The end is `final` at the row the gateway marked
 (`meta.turn_end`), whatever its kind, and at a Stop that ended the turn:
-`queue_drain._mark_turn_end` puts the mark on the newest row as a turn ends, but not while the
+the gateway puts the mark on the newest row as a turn ends, but not while the
 turn's own recovery heads the queue, also when it is held there for a sign-in: the mark then
-comes with the turn that takes over. An open page reads it in the refresh that `chat_done`
+comes with the turn that takes over. A turn that lands is marked before its closing save
+(`turn_marker.land_turn_end`), and the mark is taken back when a Stop hook then continues the
+turn (`reopen_turn_end`); any other end is marked by `queue_drain._mark_turn_end`. An open page reads it in the refresh that `chat_done`
 starts; when another turn follows with no `chat_done` (a waiting queue, the sub-agents'
 synthesis), the gateway sends it as a `chat_message_update`. A reply the page built from
 chunks has no id until a refresh, so such a patch that finds no row goes to the page's
