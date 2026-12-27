@@ -289,6 +289,8 @@ class PlanHost:
     operator_readonly_probes: tuple[CarveoutProbe, ...] = ()
     #: The operator's ``agent.sandbox_readonly_exceptions``, probed the same way.
     operator_exception_probes: tuple[CarveoutProbe, ...] = ()
+    #: The installed apps' ``data/`` folders (canonical); see :attr:`ConfinementPlan.app_data_open`.
+    app_data_dirs: tuple[str, ...] = ()
     #: Namespace only: for each operator read-only entry, by its canonical spelling, the
     #: parents this uid could rename. The plan pins those of the entries it ACCEPTS, so
     #: an entry it refuses pins nothing.
@@ -506,6 +508,8 @@ class ConfinementPlan:
     operator_readonly: tuple[str, ...] = ()
     #: The operator's write exceptions, each inside one of :attr:`operator_readonly`.
     operator_writable: tuple[str, ...] = ()
+    #: The :attr:`operator_writable` app ``data/`` folders, whose sub-mounts stay as they were.
+    app_data_open: tuple[str, ...] = ()
     #: Seatbelt only: each operator read-only directory and its ancestors, denied as
     #: literal writes so a rename of a parent cannot move the tree out from under its
     #: path-based rule. On Linux a bind mount moves with its directory, and the parents
@@ -1033,6 +1037,43 @@ def path_ancestor_guards(paths: Iterable[str]) -> list[str]:
     return list(guards)
 
 
+def _outside_app_data(paths: Iterable[str], app_data_dirs: tuple[str, ...]) -> list[str]:
+    """*paths* less those strictly inside an app's ``data/``: only that app's own leaf sits
+    there (``app_tree_layer``), and both renderers apply it after the operator layer.
+    """
+    return [p for p in paths if not any(p != d and path_within(p, d) for d in app_data_dirs)]
+
+
+def accepted_readonly_probes(
+    readonly_probes: Iterable[CarveoutProbe], protected_roots: Iterable[str]
+) -> tuple[list[CarveoutProbe], list[Refusal]]:
+    """The read-only entries :func:`operator_readonly_layer` applies, and its refusals."""
+    accepted: list[CarveoutProbe] = []
+    refusals: list[Refusal] = []
+    roots = [os.path.normpath(root) for root in protected_roots]
+    for probe in readonly_probes:
+        if not probe.raw or not os.path.isabs(probe.lexical):
+            refusals.append(Refusal("operator", OPERATOR_READONLY_NOT_ABSOLUTE, (probe.raw,)))
+            continue
+        if not probe.is_dir:
+            refusals.append(Refusal("operator", OPERATOR_READONLY_NOT_A_DIRECTORY, (probe.raw,)))
+            continue
+        refusal: str | None = None
+        for spelling in dict.fromkeys((probe.lexical, probe.canonical)):
+            if spelling == os.sep:
+                refusal = "the whole filesystem cannot be made read-only; name a narrower directory"
+                break
+            held = next((root for root in roots if path_within(root, spelling)), None)
+            if held is not None:
+                refusal = f"it holds {held!r}, where the sandbox places its masks"
+                break
+        if refusal:
+            refusals.append(Refusal("operator", OPERATOR_READONLY_REFUSED, (probe.raw, refusal)))
+            continue
+        accepted.append(probe)
+    return accepted, refusals
+
+
 def operator_readonly_layer(
     readonly_probes: tuple[CarveoutProbe, ...],
     exception_probes: tuple[CarveoutProbe, ...],
@@ -1070,34 +1111,13 @@ def operator_readonly_layer(
     matches paths, so it keeps both spellings. Returns ``(readonly, writable,
     refusals)``.
     """
+    accepted, refusals = accepted_readonly_probes(readonly_probes, protected_roots)
     readonly: list[str] = []
     validated: list[str] = []
-    accepted: list[CarveoutProbe] = []
-    refusals: list[Refusal] = []
-    roots = [os.path.normpath(root) for root in protected_roots]
-    for probe in readonly_probes:
-        if not probe.raw or not os.path.isabs(probe.lexical):
-            refusals.append(Refusal("operator", OPERATOR_READONLY_NOT_ABSOLUTE, (probe.raw,)))
-            continue
-        if not probe.is_dir:
-            refusals.append(Refusal("operator", OPERATOR_READONLY_NOT_A_DIRECTORY, (probe.raw,)))
-            continue
+    for probe in accepted:
         spellings = list(dict.fromkeys((probe.lexical, probe.canonical)))
-        refusal: str | None = None
-        for spelling in spellings:
-            if spelling == os.sep:
-                refusal = "the whole filesystem cannot be made read-only; name a narrower directory"
-                break
-            held = next((root for root in roots if path_within(root, spelling)), None)
-            if held is not None:
-                refusal = f"it holds {held!r}, where the sandbox places its masks"
-                break
-        if refusal:
-            refusals.append(Refusal("operator", OPERATOR_READONLY_REFUSED, (probe.raw, refusal)))
-            continue
         readonly.extend([probe.canonical] if canonical_only else spellings)
         validated.extend(spellings)
-        accepted.append(probe)
     readonly = list(dict.fromkeys(readonly))
     guards = {os.path.normpath(path) for path in crew_subtree_guards}
     carveable = [path for path in dict.fromkeys(validated) if path not in guards]
@@ -1434,8 +1454,10 @@ def _namespace_plan(
     operator_readonly, operator_writable, operator_refusals = operator_readonly_layer(
         host.operator_readonly_probes,
         host.operator_exception_probes,
-        crew_subtree_guards=[path for path in kept + unhidden if path not in unguarded]
-        + exception_guards
+        crew_subtree_guards=_outside_app_data(
+            [path for path in kept + unhidden if path not in unguarded] + exception_guards,
+            host.app_data_dirs,
+        )
         + ([os.path.join(home, ".ssh")] if hide_ssh else []),
         crew_literal_guards=tier_files,
         protected_roots=stand_in_roots(host.uid),
@@ -1578,6 +1600,7 @@ def _namespace_plan(
         config_file_display=host.config_file_display,
         operator_readonly=tuple(operator_readonly),
         operator_writable=tuple(operator_writable),
+        app_data_open=tuple(d for d in operator_writable if d in host.app_data_dirs),
         mask_parent_pins=host.mask_parent_pins,
         bus_sockets=tuple(dict.fromkeys(host.session_bus_sockets)),
         session_services_kept=host.session_services_kept,
@@ -1796,12 +1819,19 @@ def _seatbelt_plan(
     operator_readonly, operator_writable, operator_refusals = operator_readonly_layer(
         host.operator_readonly_probes,
         host.operator_exception_probes,
-        crew_subtree_guards=[t for t in masked_targets if t not in host.moved_store_dirs]
-        + exception_guards
+        crew_subtree_guards=_outside_app_data(
+            [t for t in masked_targets if t not in host.moved_store_dirs] + exception_guards,
+            host.app_data_dirs,
+        )
         + [path for path in caller_targets if path not in sealed_files]
         + runtime_parents
         + ([ssh_dir] if hide_ssh else []),
-        crew_literal_guards=operator_ancestor_guards + home_files,
+        # A mask's ancestor at or inside an app's ``data/`` is rendered after the layer too.
+        crew_literal_guards=[
+            g
+            for g in operator_ancestor_guards + home_files
+            if not any(path_within(g, d) for d in host.app_data_dirs)
+        ],
         protected_roots=[],
         canonical_only=False,
     )
@@ -1838,6 +1868,7 @@ def _seatbelt_plan(
         sealed_socket_patterns=host.sealed_socket_patterns,
         operator_readonly=tuple(operator_readonly),
         operator_writable=tuple(operator_writable),
+        app_data_open=tuple(d for d in operator_writable if d in host.app_data_dirs),
         operator_ancestor_guards=tuple(path_ancestor_guards(operator_readonly)),
     )
 
@@ -1952,6 +1983,8 @@ def namespace_payload(plan: ConfinementPlan) -> dict[str, Any]:
         payload["operator_readonly_dirs"] = list(plan.operator_readonly)
     if plan.operator_writable:
         payload["operator_writable_dirs"] = list(plan.operator_writable)
+    if plan.app_data_open:
+        payload["app_data_open"] = list(plan.app_data_open)
     # Only on a host with a session bus to hide, so a host without one renders the
     # launcher it rendered before, byte for byte.
     if plan.bus_sockets:

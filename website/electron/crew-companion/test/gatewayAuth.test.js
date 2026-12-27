@@ -199,7 +199,7 @@ test("main.js hands the companion the full credential chain, not the bare local 
 });
 
 test("the session cookie header names the stated port and declines without one", () => {
-  const { sessionCookieHeader } = require("../../mochi-session-token");
+  const { sessionCookieHeader } = require("../../gateway-session-token");
   assert.equal(sessionCookieHeader("http://localhost:5476", "v"), "mc_token_5476=v");
   assert.equal(sessionCookieHeader("http://localhost", "v"), "", "no guessed default port");
   assert.equal(sessionCookieHeader("not a url", "v"), "");

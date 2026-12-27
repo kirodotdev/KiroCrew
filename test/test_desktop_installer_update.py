@@ -414,6 +414,64 @@ class TestVerification:
         assert target.read_bytes() == b"MZinstaller"
         assert target not in unlinked
 
+    def _refuse_renames_onto(self, monkeypatch, target: Path, held) -> list[Path]:
+        # Windows refuses a rename onto a file another stager holds open to check it.
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        # No wait budget: the rename after this stager's own check is the one that counts.
+        monkeypatch.setattr(desktop, "_SIGNATURE_TIMEOUT_SECS", 0.0)
+        real_replace = os.replace
+        refused: list[Path] = []
+
+        def replace(src, dst):
+            if Path(dst) == target and held():
+                refused.append(Path(src))
+                raise PermissionError(13, "The file is in use", str(dst))
+            real_replace(src, dst)
+
+        monkeypatch.setattr(os, "replace", replace)
+        return refused
+
+    def test_a_rename_refused_while_a_bad_leftover_is_checked_is_tried_after_the_check(
+        self, headless, monkeypatch
+    ):
+        release = self._release()
+        target = desktop.staged_path(release)
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"MZinstallez")
+        checks: list[Path] = []
+        real_verify_digest = desktop.verify_digest
+
+        def verify_digest(path, feed_release):
+            if Path(path) == target:
+                checks.append(Path(path))
+            return real_verify_digest(path, feed_release)
+
+        monkeypatch.setattr(desktop, "verify_digest", verify_digest)
+        # The sibling lets go of the leftover only once this stager has checked it again.
+        refused = self._refuse_renames_onto(monkeypatch, target, held=lambda: len(checks) < 2)
+        try:
+            staged = self._stage(release, b"MZinstaller")
+        except desktop.DesktopUpdateError as exc:
+            pytest.fail(f"the verified download was dropped for the bad leftover: {exc}")
+        assert staged == target
+        assert refused
+        assert target.read_bytes() == b"MZinstaller"
+        assert list(desktop.staging_dir().iterdir()) == [target]
+
+    def test_a_rename_refused_past_the_check_over_a_bad_leftover_fails_and_drops_the_part(
+        self, headless, monkeypatch
+    ):
+        release = self._release()
+        target = desktop.staged_path(release)
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"MZinstallez")
+        refused = self._refuse_renames_onto(monkeypatch, target, held=lambda: True)
+        with pytest.raises(desktop.DesktopUpdateError, match="could not be staged"):
+            self._stage(release, b"MZinstaller")
+        assert refused
+        assert target.read_bytes() == b"MZinstallez"
+        assert list(desktop.staging_dir().iterdir()) == [target]
+
     def test_pruning_keeps_the_live_parts_of_the_release_it_keeps(self, headless):
         keep = desktop.staged_path(self._release())
         keep.parent.mkdir(parents=True)

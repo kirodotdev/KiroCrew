@@ -222,6 +222,59 @@ try {
 }
 ```
 
+## Waiting questions
+
+A client with the machine owner's credential can show the questions that chats
+wait on, and answer them. Read the whole list, with `limit` 100 and no
+`chat` filter, every 20 to 30 seconds:
+
+```js
+import { answerOwnerQuestion, createCrew, listOwnerQuestions, unwrap } from '@aws/kiro-crew';
+
+const { client } = createCrew({ baseUrl, token: ownerToken });
+
+async function waitingQuestions() {
+  const found = [];
+  let after;
+  for (;;) {
+    const page = unwrap(await listOwnerQuestions({ client, query: { after, limit: 100 } }));
+    found.push(...page.data);
+    if (!page.has_more) return found;
+    after = page.data.at(-1).id;
+  }
+}
+
+// Your UI calls this when the person chooses.
+async function answer(question, answers) {
+  unwrap(await answerOwnerQuestion({
+    client, path: { question_id: question.id }, body: { action: 'accept', answers },
+  }));
+}
+
+for (;;) {
+  // `show` is your UI; it returns at once, so the reads go on.
+  for (const question of await waitingQuestions()) show(question);
+  await new Promise((done) => setTimeout(done, 25_000));
+}
+```
+
+`answers` has one text per entry of `question.questions`, keyed by its `id`:
+`{ q1: 'Yes' }`. A `form` takes `content` instead, and a `link` takes neither.
+`409 question_already_resolved` means the question has already ended. If the
+question in `after` ends between two pages, the next page is
+`400 invalid_request`: read again from the start.
+
+While the client keeps reading, a question card can open with no dashboard open;
+when it stops, one can still open for up to 60 seconds, and an open one waits
+until it is answered or expires. `question.requested` on the event stream says
+when to read sooner, but following the stream does not count as reading.
+
+Only a read that returns the whole list at once counts, which is why the loop
+asks for 100, the most one answer holds. While more than 100 questions wait, no
+read counts and soon no new question card opens without a dashboard: the
+agent's tool is told at once that nobody can answer. The questions already
+waiting stay, and the loop still reads them page by page.
+
 ## Errors
 
 Each generated function returns `{ data, error, response }` and never throws

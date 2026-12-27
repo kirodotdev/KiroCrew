@@ -81,6 +81,12 @@ components:
               type: object
               description: 'Only on approval_already_resolved: the final result.'
               additionalProperties: true
+            state:
+              type: string
+              description: 'Only on question_already_resolved: the state the question ended in.'
+            ended_reason:
+              type: string
+              description: 'Only on question_already_resolved: why it ended; left out when it was answered.'
     ErrorType:
       type: string
       description: 'Open enum: clients must accept unknown values. The examples are the known values, not all of
@@ -106,6 +112,7 @@ components:
       pattern: ^[a-z][a-z0-9_]*$
       examples:
       - invalid_request
+      - invalid_answer
       - unsupported_parameter
       - unsupported_tool_type
       - invalid_scope
@@ -128,6 +135,7 @@ components:
       - chat_busy
       - chat_read_only
       - approval_already_resolved
+      - question_already_resolved
       - grant_request_already_resolved
       - resync_required
       - payload_too_large
@@ -1256,6 +1264,9 @@ components:
               type: boolean
             mid_turn_question:
               type: boolean
+              description: 'Amendment, 2026-12-23, proposed: whether the questions a chat waits on can be read
+                and answered at /v1/crew/owner/questions. False to an app credential: only the machine owner
+                answers them.'
             instance_events:
               type: boolean
             webhooks:
@@ -1423,6 +1434,8 @@ components:
           - chat.updated
           - chat.closed
           - chat.turn.started
+          - question.requested
+          - question.resolved
           - response.completed
           - response.failed
           - response.incomplete
@@ -1666,6 +1679,48 @@ components:
               turn:
                 type: integer
                 description: The number chat.turn.completed carries for the same turn.
+        question.requested:
+          stream: the machine owner's instance stream, and the chat's own stream (proposed amendment, 2026-12-23)
+          data:
+            type: object
+            properties:
+              chat:
+                type: string
+                pattern: ^chat_
+                description: On the instance stream only.
+              question_id:
+                type: string
+                pattern: ^que_
+              kind:
+                type: string
+                description: choice, form or link; read the question at GET /v1/crew/owner/questions/{question_id}.
+              turn:
+                type: integer
+                description: On the chat's stream only, while a turn runs.
+        question.resolved:
+          stream: the machine owner's instance stream, and the chat's own stream (proposed amendment, 2026-12-23)
+          data:
+            type: object
+            properties:
+              chat:
+                type: string
+                pattern: ^chat_
+                description: On the instance stream only.
+              question_id:
+                type: string
+                pattern: ^que_
+              state:
+                enum:
+                - answered
+                - declined
+                - expired
+                - withdrawn
+              ended_reason:
+                type: string
+                description: Why it ended; left out when it was answered.
+              turn:
+                type: integer
+                description: On the chat's stream only, while a turn runs.
         grant.revoked:
           stream: instance stream, only to the revoked grant and to the owner (proposed in the instance stream
             amendments, 2026-12-04)

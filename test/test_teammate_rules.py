@@ -217,6 +217,24 @@ def test_every_row_the_gate_refuses_has_its_own_case_here() -> None:
         assert rule is not None and rule.action == action
 
 
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "/v1/crew/owner/questions"),
+        ("HEAD", "/v1/crew/owner/questions"),
+        ("GET", "/v1/crew/owner/questions/que_1"),
+        ("HEAD", "/v1/crew/owner/questions/que_1"),
+        ("POST", "/v1/crew/owner/questions/que_1/answer"),
+    ],
+)
+def test_the_questions_of_a_chat_have_a_row_their_handler_holds(method: str, path: str) -> None:
+    """The refusal itself: ``test_crew_api_questions.py``, for every kind of teammate."""
+    rule = owner_rule_for(method, path)
+    assert rule is not None and rule.action == "chat_questions.answer"
+    assert rule.held_in == "kiro_crew.dashboard.crew_api_questions"
+    assert rule.action in owner_only_actions()
+
+
 def test_a_method_nobody_registered_is_a_write() -> None:
     rule = owner_rule_for("PURGE", "/api/webhooks/switch")
     assert rule is not None and rule.methods == WRITES

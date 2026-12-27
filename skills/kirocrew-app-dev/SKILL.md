@@ -906,8 +906,8 @@ and use `position: absolute; inset: 0` for the overlay.
 
 Kiro Crew accepts no new built-in app: an app that proves out stays in its own
 repository and reaches users through the official catalog (see Publishing to App
-Store above). Never port it under `src/kiro_crew/apps/builtins/`, add it to
-`BUILTIN_NAMES`, or give it a page under `website/src/apps/`. A capability an app
+Store above). Never port it under `src/kiro_crew/apps/builtins/`
+or give it a page under `website/src/apps/`. A capability an app
 cannot get from outside core is an App Kit seam gap, fixed with a generic seam.
 Rule and seams: the "No built-in apps" section of the repository's `AGENTS.md`,
 the [decision](../../docs/decisions/2026-11-01-kiro-crew-accepts-no-new-built-in-apps.md)

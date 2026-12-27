@@ -36,12 +36,13 @@ import posixpath
 import time
 from dataclasses import dataclass, replace
 from itertools import takewhile
+from math import ceil, floor
 from typing import Final, Iterable
 
 from kiro_crew.computer_use import macos_ffi, macos_keyboard_layout, point_guard_macos
 from kiro_crew.computer_use.annotation_proc import WINDOW_LEVEL
 from kiro_crew.computer_use.desktop_agent.hold import TAKEOVER_EVENT_TYPES
-from kiro_crew.computer_use.drawing_items import KIND_GHOST, Mark, Rect, covers, overlap
+from kiro_crew.computer_use.drawing_items import KIND_GHOST, MARGIN, Mark, Rect, covers, overlap
 from kiro_crew.computer_use.settings_window_macos import SETTINGS_BUNDLE_PATHS
 
 #: The parts of the desktop itself. Their windows are always there, often as large as a
@@ -115,7 +116,8 @@ WHY_SECURE: Final = (
 )
 WHY_PROMPT: Final = "a macOS security or permission window is open, and nothing is drawn beside one"
 WHY_SETTINGS: Final = (
-    "text is never written over System Settings; draw a ring or an arrow, and say the rest"
+    "System Settings is open there, perhaps behind other windows, and no text is written over it "
+    "(a ring or an arrow may be drawn); close it, or write in another place"
 )
 WHY_WINDOW: Final = "its window moved, closed or is hidden"
 WHY_COVERED: Final = "another window covers that place"
@@ -223,6 +225,34 @@ def why_not(mark: Mark, window: "WindowAt | None", screen: Screen) -> str:
         if now is None or now.pid != window.pid or not _same(now.bounds, window.bounds):
             return WHY_WINDOW
     return WHY_COVERED if any(covers(b, mark) for b in above(window, screen)) else ""
+
+
+def free_of_settings(text: Rect, display: Rect, screen: Screen) -> str:
+    """Where a text of *text*'s size can stand on *display* clear of System Settings, in the
+    arguments of the draw tool, or ``""``: any point in the largest side it fits in."""
+    x, y, width, height = display
+    there = [b for b in screen.settings if overlap(b, display)]
+    if not there:
+        return ""
+    left, top = min(b[0] for b in there) - x, min(b[1] for b in there) - y
+    right, foot = max(b[0] + b[2] for b in there) - x, max(b[1] + b[3] for b in there) - y
+    sides = ((0, 0, left, height), (right, 0, width, height), (0, 0, width, top))
+    places: list[tuple[float, Rect]] = []
+    for a, b, c, d in (*sides, (0, foot, width, height)):
+        # Rounded inward, with a margin on each side of the text.
+        x0, y0 = ceil((a + MARGIN) / width * 100), ceil((b + MARGIN) / height * 100)
+        x1 = floor((c - MARGIN - text[2]) / width * 100)
+        y1 = floor((d - MARGIN - text[3]) / height * 100)
+        if x0 <= x1 and y0 <= y1:
+            places.append(((c - a) * (d - b), (x0 / 100, x1 / 100, y0 / 100, y1 / 100)))
+    if not places:
+        return ""
+    _size, (left, right, top, foot) = max(places)
+    number = screen.displays.index(display) + 1
+    return (
+        f'; it fits with display {number}, in "display" and its point at x {left:g} to {right:g} '
+        f"and y {top:g} to {foot:g}"
+    )
 
 
 def above(window: "WindowAt | None", screen: Screen) -> tuple[Rect, ...]:

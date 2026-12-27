@@ -6,6 +6,7 @@ import { test } from 'node:test';
 
 import * as sdk from '../src/index.js';
 import { createChat, createChatMessage, createCrew, createInboundWebhook, CrewApiError, getConversation, listModels, StreamClosedError, unwrap } from '../src/index.js';
+import type { Error as CrewErrorBody, OwnerQuestion } from '../src/index.js';
 
 // Compiled to dist/test/, so the spec is three levels up.
 const spec = JSON.parse(
@@ -31,7 +32,7 @@ test('one generated function per available spec operation', () => {
   for (const op of ops) {
     assert.equal(op['x-crew-status'], 'available');
     const id = op.operationId ?? '';
-    assert.match(id, /^(list|get|create|update|delete|decide|renew|revoke|cancel|resume|run|search|rotate|close|reopen)[A-Z][A-Za-z]+$/);
+    assert.match(id, /^(list|get|create|update|delete|decide|answer|renew|revoke|cancel|resume|run|search|rotate|close|reopen)[A-Z][A-Za-z]+$/);
     assert.equal(typeof (sdk as Record<string, unknown>)[id], 'function', `no function for ${id}`);
   }
 });
@@ -363,6 +364,189 @@ test("a Responses stream's error event is yielded, not thrown", async () => {
     events.map((e) => e.type),
     ['error'],
   );
+});
+
+const QUESTION_ID = `que_${'0'.repeat(32)}`;
+// Typed literals: a field the generated type does not declare fails the build.
+const question: OwnerQuestion = {
+  id: QUESTION_ID, object: 'question', kind: 'choice', state: 'pending', ended_reason: null,
+  chat: 'chat_1', created_at: 1, expires_at: 2, ended_at: null,
+};
+const choice: OwnerQuestion = {
+  ...question,
+  background: 'What led here', why_you: 'Only you know',
+  questions: [{
+    id: 'q1', question: 'Which one?', header: 'Pick', multi_select: true,
+    recommended: 'A', recommended_reason: 'It is safe',
+    options: [{ label: 'A', description: 'the first', consequence: 'It stays' }, { label: 'B', description: 'the second' }],
+  }],
+};
+const form: OwnerQuestion = {
+  ...question,
+  kind: 'form', message: 'From the server', mcp_server: 'files', tool_name: 'open', tool_call_id: 'call_1',
+  fields: [
+    {
+      name: 'size', kind: 'number', required: true, title: 'Size', description: 'How big',
+      default: 1.5, minimum: 0.5, maximum: 9.5,
+    },
+    { name: 'mail', kind: 'string', required: false, min_length: 3, max_length: 40, format: 'email' },
+    {
+      name: 'tags', kind: 'multi_enum', required: false, options: [{ value: 'a', label: 'Tag A' }],
+      default: ['a'], min_items: 1, max_items: 2,
+    },
+  ],
+};
+const link: OwnerQuestion = {
+  ...question,
+  kind: 'link', message: 'From the server', mcp_server: 'files', tool_name: 'open', tool_call_id: 'call_1',
+  url: 'https://example.invalid/sign-in',
+};
+
+test('streamEvents sends since only when given', async () => {
+  const cases: [Parameters<sdk.Crew['streamEvents']>[0], string][] = [
+    [{ since: undefined }, ''],
+    [{ since: 42 }, '?since=42'],
+    [{ chat: 'chat_1', since: 42 }, '?chat=chat_1&since=42'],
+  ];
+  const { seen, fetch } = fake(() => new Response('', { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+  const crew = createCrew({ baseUrl: 'http://crew.test', token: 'tok-1', fetch });
+  for (const [options] of cases) {
+    for await (const _ of crew.streamEvents(options)) void _;
+  }
+  assert.deepEqual(
+    seen.map((request) => request.url),
+    cases.map(([, query]) => `http://crew.test/v1/crew/events${query}`),
+  );
+});
+
+test('streamEvents yields question events and a type it does not know', async () => {
+  // The owner's stream names the chat; a chat's own stream names the turn.
+  for (const [options, place] of [[{}, { chat: 'chat_1' }], [{ chat: 'chat_1' }, { turn: 3 }]] as const) {
+    const sent = [
+      ['question.requested', { ...place, question_id: QUESTION_ID, kind: 'choice' }],
+      ['some.future_event', { new: [1] }],
+      ['question.resolved', { ...place, question_id: QUESTION_ID, state: 'expired', ended_reason: 'timeout' }],
+    ] as const;
+    const text = sent
+      .map(([type, data], i) =>
+        `event: ${type}\ndata: ${JSON.stringify({ seq: i + 1, event_id: `evt_${i + 1}`, type, created_at: 1, data })}\n\n`)
+      .join('');
+    const { fetch } = fake(() => new Response(text, { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+    const crew = createCrew({ baseUrl: 'http://crew.test', token: 'tok-1', fetch });
+    const events: unknown[] = [];
+    for await (const event of crew.streamEvents(options)) events.push([event.type, event.data]);
+    assert.deepEqual(events, sent);
+  }
+});
+
+test('a refused answer throws a typed error that says how the question ended', async () => {
+  const cases: [number, string, { state?: string; ended_reason?: string }][] = [
+    [409, 'question_already_resolved', { state: 'expired', ended_reason: 'timeout' }],
+    [409, 'some_future_code', {}],
+    [422, 'some_future_code', {}],
+  ];
+  for (const [status, code, ended] of cases) {
+    const body = { error: { type: 'conflict_error', code, message: 'no', param: null, request_id: 'req_1', ...ended } };
+    const { fetch } = fake(() => json(status, body));
+    const crew = createCrew({ baseUrl: 'http://crew.test', token: 'tok-1', fetch });
+    const result = await sdk.answerOwnerQuestion({
+      client: crew.client, path: { question_id: QUESTION_ID }, body: { action: 'decline' },
+    });
+    assert.throws(
+      () => unwrap(result),
+      (error: unknown) => {
+        assert.ok(error instanceof CrewApiError);
+        assert.deepEqual([error.status, error.code], [status, code]);
+        const inner = (error.body as CrewErrorBody).error;
+        assert.deepEqual([inner.state, inner.ended_reason], [ended.state, ended.ended_reason]);
+        return true;
+      },
+    );
+  }
+});
+
+test('the owner question operations send their method, path, query and body', async () => {
+  const { seen, fetch } = fake((request) =>
+    json(200, new URL(request.url).pathname.endsWith('/questions') ? { object: 'list', data: [choice], has_more: false } : choice));
+  const { client } = createCrew({ baseUrl: 'http://crew.test', token: 'tok-1', fetch });
+  const path = { question_id: QUESTION_ID };
+  const answers: sdk.OwnerQuestionAnswer[] = [
+    { action: 'accept', answers: { q1: 'A, B' } },
+    { action: 'accept', content: { size: 2.5, tags: ['a'] } },
+    { action: 'cancel' },
+  ];
+  unwrap(await sdk.listOwnerQuestions({ client }));
+  unwrap(await sdk.listOwnerQuestions({ client, query: { state: 'expired', chat: 'chat_1', after: QUESTION_ID, limit: 5 } }));
+  unwrap(await sdk.getOwnerQuestion({ client, path }));
+  for (const body of answers) unwrap(await sdk.answerOwnerQuestion({ client, path, body }));
+
+  const root = 'http://crew.test/v1/crew/owner/questions';
+  const sent = [];
+  for (const request of seen) {
+    const text = await request.text();
+    sent.push([request.method, request.url, text === '' ? undefined : (JSON.parse(text) as unknown)]);
+  }
+  assert.deepEqual(sent, [
+    ['GET', root, undefined],
+    ['GET', `${root}?state=expired&chat=chat_1&after=${QUESTION_ID}&limit=5`, undefined],
+    ['GET', `${root}/${QUESTION_ID}`, undefined],
+    ...answers.map((body) => ['POST', `${root}/${QUESTION_ID}/answer`, body]),
+  ]);
+});
+
+test('every page of the waiting questions is read and one is answered', async () => {
+  const second: OwnerQuestion = { ...choice, id: `que_${'1'.repeat(32)}` };
+  const { seen, fetch } = fake((request) => {
+    if (request.method === 'POST') return json(200, second);
+    const last = new URL(request.url).searchParams.has('after');
+    return json(200, { object: 'list', data: [last ? second : choice], has_more: !last });
+  });
+  const { client } = createCrew({ baseUrl: 'http://crew.test', token: 'tok-1', fetch });
+
+  // The loop of the README's "Waiting questions".
+  const found: OwnerQuestion[] = [];
+  let after: string | undefined;
+  for (;;) {
+    const page = unwrap(await sdk.listOwnerQuestions({ client, query: { after, limit: 100 } }));
+    found.push(...page.data);
+    if (!page.has_more) break;
+    after = page.data.at(-1)!.id;
+  }
+  assert.deepEqual(found, [choice, second]);
+  const body: sdk.OwnerQuestionAnswer = { action: 'accept', answers: { q1: 'A' } };
+  unwrap(await sdk.answerOwnerQuestion({ client, path: { question_id: found[1]!.id }, body }));
+
+  // Whole URLs, so a `chat` filter on any request fails here.
+  const root = 'http://crew.test/v1/crew/owner/questions';
+  assert.deepEqual(
+    seen.map((request) => [request.method, request.url]),
+    [
+      ['GET', `${root}?limit=100`],
+      ['GET', `${root}?after=${QUESTION_ID}&limit=100`],
+      ['POST', `${root}/${second.id}/answer`],
+    ],
+  );
+  assert.deepEqual(await seen[2]!.json(), body);
+});
+
+test('an owner question keeps every field of its kind, and an unknown kind and state', async () => {
+  const unknown = {
+    ...question, kind: 'some_future_kind', state: 'some_future_state', ended_reason: 'some_future_reason', ended_at: 2,
+  };
+  for (const body of [choice, form, link, unknown]) {
+    const { fetch } = fake(() => json(200, body));
+    const { client } = createCrew({ baseUrl: 'http://crew.test', token: 'tok-1', fetch });
+    const read = unwrap(await sdk.getOwnerQuestion({ client, path: { question_id: QUESTION_ID } }));
+    assert.deepEqual(read, body);
+  }
+});
+
+test('the capabilities say whether questions can be answered', async () => {
+  for (const offered of [true, false, undefined]) {
+    const { fetch } = fake(() => json(200, { api_version: { current: '1.0' }, features: { mid_turn_question: offered } }));
+    const { client } = createCrew({ baseUrl: 'http://crew.test', token: 'tok-1', fetch });
+    assert.equal(unwrap(await sdk.getCapabilities({ client })).features.mid_turn_question, offered);
+  }
 });
 
 test('openaiOptions change only the address and the key', async () => {
