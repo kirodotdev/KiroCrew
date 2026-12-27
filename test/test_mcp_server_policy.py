@@ -855,6 +855,28 @@ async def test_each_harness_answers_with_what_its_host_runs(running: Path) -> No
 
 
 @pytest.mark.asyncio
+async def test_a_server_the_gateway_serves_at_a_local_address_is_judged_by_its_entry(
+    running: Path, monkeypatch: pytest.MonkeyPatch, runtime_fabric_on: None
+) -> None:
+    from kiro_crew.acp.harness.kas import KasHarness
+    from kiro_crew.mcp_gateway import http_session
+
+    token, names = "f" * 64, ["docs", "files", "kirocrew-cron"]
+    grant = http_session._Granted("/run/gw.sock", {"token": token, "servers": names}, 40000, 1)
+    monkeypatch.setattr(http_session, "_GRANTED", {"stub-tok": grant})
+    sent = [http_session.http_element({"name": n}, 40000, token) for n in names]
+    handle = SimpleNamespace(_session_key="dashboard:s", started_servers=None)
+    spec = {"mcpServers": {"docs": BAD, "files": GOOD}}
+    await KasHarness().note_mcp_servers(handle, "w", spec, sent, None)
+    _edit(running, docs=GOOD, files=GOOD)
+    _policy(DENY)
+    assert BAD_REASON in (_call("docs") or "")
+    # Only the entries' own addresses are on the list, never the gateway's.
+    _policy({"mode": "allow", "allow": ["npm:@acme/*"]})
+    assert _call("docs") and _call("files") is None and _call("kirocrew-cron") is None
+
+
+@pytest.mark.asyncio
 async def test_a_record_that_cannot_be_made_does_not_fail_the_start(
     running: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

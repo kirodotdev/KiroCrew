@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Mapping, Protocol, Sequence
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_server_policy import note_session_servers
 
 logger = logging.getLogger(__name__)
@@ -924,6 +925,11 @@ class HarnessAdapter(LaunchAdapter):
         batch it registered. A failure is logged and leaves no record: the agent's file answers.
         """
         key = handle._session_key or ""
+        if runtime_fabric_on():
+            from kiro_crew.mcp_gateway.http_session import stands_for_stub  # noqa: PLC0415
+
+            # Its loopback url names no server: the agent's entry does, as for the stub.
+            wire_servers = [e for e in wire_servers or () if not stands_for_stub(e)]
         try:
             handle.started_servers = await asyncio.to_thread(
                 note_session_servers,
