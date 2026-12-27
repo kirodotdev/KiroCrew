@@ -32,7 +32,12 @@ HOME_PIN_PROBE = (
     "sys.exit('KIROCREW_HOME' not in c.environment_vars(c.PodConfig.load()))"
 )
 HOME_PIN_LACK = "no KIROCREW_HOME in its pod service's environment"
-PIDFD_PROBE = "import os, signal; signal.pidfd_send_signal(os.pidfd_open(os.getpid()), 0)"
+#: Asks the kernel by syscall number (the same on every Linux architecture): some Python
+#: builds lack ``os.pidfd_open`` on a kernel that has it, and the pod runner calls it so.
+PIDFD_PROBE = (
+    "import ctypes, os; call = ctypes.CDLL(None).syscall; fd = call(434, os.getpid(), 0); "
+    "raise SystemExit(fd < 0 or call(424, fd, 0, None, 0) != 0)"
+)
 
 
 def able(j: Any, launcher: str, runner: str) -> str:

@@ -178,6 +178,17 @@ def test_the_pidfd_probe_passes_on_this_kernel() -> None:
     assert done.returncode == 0
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="detached pods are Linux only")
+@pytest.mark.skipif(not _process_group_supervisor.can_reap(), reason="needs a kernel with pidfd")
+def test_the_pidfd_probe_passes_on_a_python_without_the_pidfd_functions() -> None:
+    """Some Python builds lack them on a kernel that has pidfd, and pods run there."""
+    strip = "import os, signal; vars(os).pop('pidfd_open', None); "
+    strip += "vars(signal).pop('pidfd_send_signal', None)\n"
+    probe = [sys.executable, "-c", strip + job_up.PIDFD_PROBE]
+    done = subprocess.run(probe, timeout=30)  # flake-ok: a bound on one short child
+    assert done.returncode == 0
+
+
 @pytest.mark.parametrize(("selected", "lack"), [(1, job_up.DETACHED_LACK), (0, "")])
 def test_a_forced_detached_runner_on_systemd_takes_a_driver_only_if_it_runs_detached(
     tmp_path, monkeypatch, selected, lack

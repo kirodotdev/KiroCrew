@@ -254,13 +254,12 @@ class FakeHost:
 _PROBE_SHIM = (
     "try:\n"
     '    with open("/proc/self/cmdline", "rb") as handle:\n'
-    '        probe = b"pidfd_send_signal(os.pidfd_open" in handle.read()\n'
+    '        probe = b"call(434, os.getpid()" in handle.read()\n'
     "except OSError:\n"
     "    probe = False\n"
     "if probe:\n"
-    "    import os, signal\n"
-    "    os.pidfd_open = lambda pid, flags=0: 0\n"
-    "    signal.pidfd_send_signal = lambda *args: None\n"
+    "    import os\n"
+    "    os._exit(0)\n"
 )
 
 
