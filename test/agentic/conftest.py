@@ -5,6 +5,7 @@ Off, as it is today, nothing here is run or imported. Each file gives one quick 
 
 import ast
 import re
+import warnings
 
 import pytest
 
@@ -14,8 +15,13 @@ FORM = 1  # the form of these files
 def is_on(config):
     """On only when a tester that reads this form is installed, and this pytest call asks for it."""
     tester = config.pluginmanager.getplugin("kiroagentic")
-    asked = getattr(tester, "asked", None)
-    return bool(asked) and getattr(tester, "FORM", None) == FORM and asked(config)
+    if getattr(tester, "FORM", None) != FORM:
+        return False
+    try:
+        return bool(tester.asked(config))
+    except Exception as exc:  # noqa: BLE001 - a broken tester must not break this suite
+        warnings.warn(f"[kiroagentic] failed, the stories stay off: {exc!r}", stacklevel=1)
+        return False
 
 
 def pytest_pycollect_makemodule(module_path, parent):

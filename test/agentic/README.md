@@ -1,22 +1,17 @@
 # Stories for an AI tester
 
 Each file here is one thing a person does with Kiro Crew: the steps, what must then be true, and what to
-look out for. An AI tester reads it, plays it on a clean machine in a real browser and terminal, and says
-for each line if it held.
+look out for. It is written for an AI tester, which plays it on a clean machine in a real browser and terminal
+and says for each line if it held.
 
-## Stages
+**The stories are off.** pytest reads each file and checks its form, in under a second for all of them. It
+imports and plays nothing.
 
-1. **Today: the stories are here, and they are off.** pytest reads each file and checks its form, in under a second
-   for all of them. It imports and plays nothing.
-2. **Later: an AI tester plays them, and they only report.** None of them can block a pull request or a release.
-3. **At the end: a few may block,** when the owner of Kiro Crew and the maintainers agree on each one.
+The switch is in `conftest.py`. It turns on only when a tester is installed that reads this form, and the pytest
+call asks for it. A tester that is broken leaves it off, with a warning.
 
-The switch is in `conftest.py`. It turns on when the tester is installed and the call asks for it:
-
-    pytest test/agentic/getting_started/install/test_cli_sh_local.py --agentic-play
-
-The tester is not public yet. These files import it as `kiroagentic`. **Do not install a package of that name from
-PyPI or anywhere else: until this page links to it, it is not ours.**
+The tester is not public. These files import it as `kiroagentic`. **Do not install a package of that name from
+PyPI or anywhere else: it is not ours.**
 
 **Play these only on a throwaway machine or account.** Many steps change or delete what a real user has: chats,
 settings, the whole installation.
