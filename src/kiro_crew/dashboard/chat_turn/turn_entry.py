@@ -1023,6 +1023,11 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # refused one — both carry the same trusted tool identity.
     _terminal_directive_tcids: set[str] = set()
     turn._terminal_directive_tcids = _terminal_directive_tcids
+    # (ts, mid) of the quiet-end rows THIS turn stamped ``meta.ends_turn`` on.
+    # The settle path's ``meta.quiet_end_settled`` mark patches only these rows
+    # -- never a scan backwards to an earlier turn's quiet-end row.
+    _quiet_end_row_keys: list[tuple[str, str]] = []
+    turn._quiet_end_row_keys = _quiet_end_row_keys
     # Model activity (text or a tool call) observed AFTER the terminal directive
     # applied: a turn-end contract violation. Only counted, then reported once
     # at turn end — it never fails the turn and never re-arms recovery.

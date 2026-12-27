@@ -443,6 +443,7 @@ class _ChatTurn:
     _terminal_directive_refused: "bool"
     _terminal_directive_text: "str"
     _terminal_directive_tcids: "set[str]"
+    _quiet_end_row_keys: "list[tuple[str, str]]"
     _terminal_synthetic: "bool"
     _thinkred: "StreamRedactor"
     _slash_withholds_mirror: "bool"

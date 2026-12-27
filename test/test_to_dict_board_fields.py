@@ -779,6 +779,203 @@ def test_a_quiet_end_followed_by_more_tool_work_does_not_close_the_turn():
     assert s.to_dict()["interrupted"] is True
 
 
+def test_a_settled_quiet_end_followed_by_more_tool_work_is_not_interrupted():
+    # Same contract violation, but this turn settled normally: the clean settle
+    # path stamped `meta.quiet_end_settled` on the quiet-end row
+    # (`turn_settle._mark_quiet_end_settled`) with this turn's newest tool row's
+    # own ts. The turn is over, so Resume is not offered.
+    s = _slot(
+        {"role": "user", "content": "patrol", "ts": "t1"},
+        {
+            "role": "tool",
+            "content": "🔧 @kirocrew-core/nothing_to_do",
+            "ts": "t2",
+            "meta": {
+                **_QUIET_META,
+                "ends_turn": True,
+                "quiet_end_settled": True,
+                "quiet_end_settled_ts": "t3",
+            },
+        },
+        {
+            "role": "tool",
+            "content": "🔧 gh pr view",
+            "ts": "t3",
+            "meta": {"tool_call_id": "c"},
+        },
+    )
+    assert s.to_dict()["interrupted"] is False
+
+
+def test_a_settled_quiet_end_does_not_settle_a_later_turn_cut_off():
+    # Turn N settled on its quiet-end row naming its newest tool row (ts "t4").
+    # Turn N+1 reuses the queued user row, runs its own tool and is cut off.
+    # Its tool row reuses the provider's call id "c" (DeepSeek numbers calls
+    # ``call_0``, ``call_1`` again per turn), so only the row's own ts can tell
+    # it from the older one: the newest tool row is "t5", not "t4", the mark
+    # cannot settle the cut-off turn, and Resume stays offered.
+    s = _slot(
+        {"role": "user", "content": "patrol", "ts": "t1"},
+        {"role": "user", "content": "queued", "ts": "t2"},
+        {
+            "role": "tool",
+            "content": "🔧 @kirocrew-core/nothing_to_do",
+            "ts": "t3",
+            "meta": {
+                **_QUIET_META,
+                "ends_turn": True,
+                "quiet_end_settled": True,
+                "quiet_end_settled_ts": "t4",
+            },
+        },
+        {"role": "tool", "content": "🔧 gh pr view", "ts": "t4", "meta": {"tool_call_id": "c"}},
+        {"role": "tool", "content": "🔧 edit", "ts": "t5", "meta": {"tool_call_id": "c"}},
+    )
+    assert s.to_dict()["interrupted"] is True
+
+
+def test_a_quiet_end_cut_off_by_closing_the_chat_stays_interrupted():
+    # Closing the chat during the later tool work stamps `meta.turn_end` on the
+    # newest row (`_mark_turn_end`), but never `quiet_end_settled`: the close
+    # cut the turn off, so Resume stays offered.
+    s = _slot(
+        {"role": "user", "content": "patrol", "ts": "t1"},
+        {
+            "role": "tool",
+            "content": "🔧 @kirocrew-core/nothing_to_do",
+            "ts": "t2",
+            "meta": {**_QUIET_META, "ends_turn": True},
+        },
+        {
+            "role": "tool",
+            "content": "🔧 gh pr view",
+            "ts": "t3",
+            "meta": {"tool_call_id": "c", "turn_end": True},
+        },
+    )
+    assert s.to_dict()["interrupted"] is True
+
+
+def test_a_failed_turn_marked_turn_end_stays_interrupted():
+    # `_mark_turn_end` stamps the error row too when a turn fails; an error is
+    # not a settled end, so Resume stays offered.
+    s = _slot(
+        {"role": "user", "content": "do the thing", "ts": "t1"},
+        {"role": "assistant", "content": "starting…", "ts": "t2"},
+        {
+            "role": "error",
+            "content": "The model failed to generate a response",
+            "ts": "t3",
+            "meta": {"turn_end": True},
+        },
+    )
+    assert s.to_dict()["interrupted"] is True
+
+
+def test_a_failed_turn_with_a_flushed_file_change_row_marked_turn_end_stays_interrupted():
+    # A failed turn with file changes: the flush appends a content-less
+    # assistant row after the error, and `_mark_turn_end` stamps that newest
+    # row. The mark must not hide the error row below it.
+    s = _slot(
+        {"role": "user", "content": "edit the file", "ts": "t1"},
+        {"role": "assistant", "content": "starting…", "ts": "t2"},
+        {"role": "error", "content": "The model failed to generate a response", "ts": "t3"},
+        {
+            "role": "assistant",
+            "content": "",
+            "ts": "t4",
+            "meta": {"turn_end": True, "file_changes": []},
+        },
+    )
+    assert s.to_dict()["interrupted"] is True
+
+
+def test_a_failed_turn_after_a_quiet_end_and_later_tool_work_stays_interrupted():
+    # Quiet end, later tool work, then the turn fails before any reply text:
+    # the flush appends a content-less assistant row after the error and the
+    # runner stamps it. The error must still decide the turn.
+    s = _slot(
+        {"role": "user", "content": "patrol", "ts": "t1"},
+        {
+            "role": "tool",
+            "content": "🔧 @kirocrew-core/nothing_to_do",
+            "ts": "t2",
+            "meta": {
+                **_QUIET_META,
+                "ends_turn": True,
+                "quiet_end_settled": True,
+                "quiet_end_settled_ts": "t3",
+            },
+        },
+        {"role": "tool", "content": "🔧 edit", "ts": "t3", "meta": {"tool_call_id": "c"}},
+        {"role": "error", "content": "The model failed to generate a response", "ts": "t4"},
+        {
+            "role": "assistant",
+            "content": "",
+            "ts": "t5",
+            "meta": {"turn_end": True, "file_changes": []},
+        },
+    )
+    assert s.to_dict()["interrupted"] is True
+
+
+def test_a_previous_settled_heartbeats_mark_does_not_settle_the_next_failed_one():
+    # A heartbeat that settled on its quiet-end row carries `quiet_end_settled`.
+    # The next heartbeat starts with no opener row, runs a tool and fails: the
+    # older mark is behind a tool row, so it cannot settle the newer turn.
+    s = _slot(
+        {"role": "user", "content": "patrol", "ts": "t1"},
+        {
+            "role": "tool",
+            "content": "🔧 @kirocrew-core/nothing_to_do",
+            "ts": "t2",
+            "meta": {
+                **_QUIET_META,
+                "ends_turn": True,
+                "quiet_end_settled": True,
+                "quiet_end_settled_ts": "t3",
+            },
+        },
+        {"role": "tool", "content": "🔧 edit", "ts": "t3", "meta": {"tool_call_id": "c"}},
+        {
+            "role": "error",
+            "content": "The model failed to generate a response",
+            "ts": "t4",
+            "meta": {"turn_end": True},
+        },
+    )
+    assert s.to_dict()["interrupted"] is True
+
+
+def test_a_failed_turn_opened_by_a_subagent_after_a_settled_turn_stays_interrupted():
+    # The previous turn settled after a quiet end and later tool work; a
+    # drained sub-agent completion then opens the next turn, and that turn
+    # fails before any reply. The older mark must not settle the newer turn.
+    s = _slot(
+        {"role": "user", "content": "first", "ts": "t1"},
+        {
+            "role": "tool",
+            "content": "🔧 @kirocrew-core/nothing_to_do",
+            "ts": "t2",
+            "meta": {
+                **_QUIET_META,
+                "ends_turn": True,
+                "quiet_end_settled": True,
+                "quiet_end_settled_ts": "t3",
+            },
+        },
+        {"role": "tool", "content": "🔧 gh pr view", "ts": "t3", "meta": {"tool_call_id": "c"}},
+        {"role": "subagent", "content": "sub-agent finished", "ts": "t4"},
+        {
+            "role": "error",
+            "content": "The model failed to generate a response",
+            "ts": "t5",
+            "meta": {"turn_end": True},
+        },
+    )
+    assert s.to_dict()["interrupted"] is True
+
+
 def test_quiet_end_needs_the_trusted_identity_not_the_title():
     # A shell row whose TITLE names the tool has no `_meta.kiro` identity and
     # must not close the turn.

@@ -366,6 +366,86 @@ def _classify_turn_banner(turn: _ChatTurn) -> int:
     return len(raw_assistant_text)
 
 
+def _mark_quiet_end_settled(turn: _ChatTurn) -> None:
+    """Stamp the quiet-end row as the settled end of this turn.
+
+    The page's interruption scan lets a quiet end close the turn after later
+    tool work only when this mark is on the quiet-end row (``quiet_end_settled``,
+    read by ``is_turn_interrupted`` and ``selectTurnInterrupted``).
+    ``_mark_turn_end``'s ``meta.turn_end`` is written on every exit, a turn cut
+    off by closing its chat included, so it cannot say the quiet end was the
+    turn's real end; this mark is written only here, on the clean settle path
+    after the contract violation was logged.
+
+    Only the row THIS turn stamped ``ends_turn`` on is patched (its (ts, mid)
+    was recorded in ``_quiet_end_row_keys``); with no such row -- the directive
+    applied but its row was never marked -- an earlier turn's row is left
+    untouched. The mark carries ``quiet_end_settled_ts``: the ts of this turn's
+    newest tool row, so the scans accept the mark only when that row is the
+    newest tool row they meet. The row's own ts is its identity -- a provider
+    may reuse a tool_call_id across calls, and the lazy tail keeps ts on every
+    row it projects.
+    """
+    from kiro_crew.dashboard.state import is_quiet_end_row, row_mid
+
+    slot = turn.slot
+    keys = set(getattr(turn, "_quiet_end_row_keys", None) or ())
+    if not keys:
+        return
+    rows = slot.messages
+    quiet_idx = None
+    for idx in range(len(rows) - 1, -1, -1):
+        m = rows[idx]
+        if not is_quiet_end_row(m):
+            continue
+        if (str(m.get("ts") or ""), row_mid(m) or "") in keys:
+            quiet_idx = idx
+            break
+    if quiet_idx is None:
+        return
+    rows_before = getattr(turn, "_rows_before_turn", None) or frozenset()
+    last_ts = ""
+    for m in reversed(rows[quiet_idx + 1 :]):
+        if not isinstance(m, dict) or m.get("role") != "tool":
+            continue
+        ts = m.get("ts")
+        if isinstance(ts, str) and ts and ts not in rows_before:
+            last_ts = ts
+        break
+    if not last_ts:
+        return
+    quiet = rows[quiet_idx]
+    meta = quiet.setdefault("meta", {})
+    if meta.get("quiet_end_settled") is True and meta.get("quiet_end_settled_ts") == last_ts:
+        return
+    meta["quiet_end_settled"] = True
+    meta["quiet_end_settled_ts"] = last_ts
+    slot._dirty = True
+    patch = {
+        "slot": slot.key,
+        "ts": str(quiet.get("ts") or ""),
+        "mid": meta.get("mid") or "",
+    }
+    if patch["ts"] or patch["mid"]:
+        try:
+            turn.state.broadcast_ws(
+                "chat_message_update",
+                {
+                    **patch,
+                    "meta": {
+                        "quiet_end_settled": True,
+                        "quiet_end_settled_ts": last_ts,
+                    },
+                },
+            )
+        except Exception:
+            logger.debug(
+                "the quiet end's settle mark was not sent for slot %s",
+                slot.key,
+                exc_info=True,
+            )
+
+
 def _settle_provider_budget_banner(turn: _ChatTurn) -> None:
     """The banner-only turn's recovery: one continuation, then a notice.
 
@@ -549,6 +629,7 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
             _activity_after_terminal,
             turn._terminal_directive_kind,
         )
+        _mark_quiet_end_settled(turn)
 
     if _branch_answer_text:
         _flush_text_stream(turn)

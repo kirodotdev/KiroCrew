@@ -853,6 +853,9 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
                     # Resume until its next transcript fetch.
                     _meta["ends_turn"] = True
                     _ends_ts = str(m.get("ts") or "")
+                    _quiet_end_row_keys = getattr(turn, "_quiet_end_row_keys", None)
+                    if _quiet_end_row_keys is not None:
+                        _quiet_end_row_keys.append((_ends_ts, row_mid(m) or ""))
                     if _ends_ts:
                         try:
                             state.broadcast_ws(

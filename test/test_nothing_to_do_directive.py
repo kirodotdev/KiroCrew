@@ -1013,10 +1013,63 @@ class TestDashboardRunnerHonoursTheSignal:
             if m.get("role") == "tool" and (m.get("meta") or {}).get("tool_name") == "nothing_to_do"
         ]
         assert rows and rows[-1]["meta"].get("ends_turn") is True
+        # No tool work followed the quiet end, so no settle mark is needed or
+        # written: the quiet-end row is the turn's last tool row.
+        assert rows[-1]["meta"].get("quiet_end_settled") is None
         violations = [r for r in caplog.records if "Turn-end contract violation" in r.getMessage()]
         assert len(violations) == 1
         assert "2 model event(s)" in violations[0].getMessage()
         assert "No assistant response" not in violations[0].getMessage()
+
+    @pytest.mark.asyncio
+    async def test_a_settled_quiet_end_names_the_turns_newest_tool_row(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        """A quiet end the model followed with tool work settles cleanly: the
+        settle path stamps the quiet-end row with the newest tool row's own ts,
+        so the interruption scan can tell this turn's settled quiet end from an
+        older turn's."""
+        state = _stub_state(tmp_path)
+        slot = state.get_or_create_slot("settled-quiet")
+        slot._titled = True
+        events = [
+            _core_call("nothing_to_do", "tc-quiet"),
+            _result(
+                session_directive.encode("nothing_to_do", {}, "Quiet end requested."), "tc-quiet"
+            ),
+            AcpEvent(
+                kind=EVENT_TOOL_CALL,
+                tool_call_id="tc-late",
+                title="Running: gh pr view",
+                is_shell=True,
+            ),
+            AcpEvent(
+                kind=EVENT_TOOL_RESULT,
+                tool_call_id="tc-late",
+                tool_output="no new activity",
+                tool_final=True,
+            ),
+            AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
+        ]
+        with caplog.at_level("WARNING", logger="kiro_crew.dashboard.chat_runner"):
+            queue_calls = await _drive_turn(state, slot, events, monkeypatch)
+        assert queue_calls == []
+        quiet = [
+            m
+            for m in slot.messages
+            if m.get("role") == "tool" and (m.get("meta") or {}).get("tool_name") == "nothing_to_do"
+        ]
+        assert quiet, slot.messages
+        later = [m for m in slot.messages if m.get("role") == "tool"][-1]
+        assert later["meta"].get("tool_call_id") == "tc-late"
+        assert quiet[-1]["meta"].get("quiet_end_settled") is True
+        # The mark names the row's OWN ts -- the identity a reused provider
+        # call id cannot supply -- and that row is the newest tool row.
+        assert quiet[-1]["meta"].get("quiet_end_settled_ts") == later["ts"]
+        assert later["ts"]
+        from kiro_crew.dashboard.state import is_turn_interrupted
+
+        assert is_turn_interrupted(slot.messages) is False
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

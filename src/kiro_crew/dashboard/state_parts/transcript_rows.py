@@ -441,6 +441,14 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
     # act and must not close it -- a gateway that died in that later work
     # would otherwise hide behind it.
     saw_later_tool = False
+    # ts of the newest (first met) non-quiet-end tool row the scan passed.
+    # The settle mark is accepted only when it names this row, so an older
+    # turn's settled quiet-end row cannot close a newer turn whose own tool
+    # work the scan met first. A row's own ts -- never the provider's
+    # tool_call_id, which a provider may reuse across calls, and which the
+    # lazy tail does not carry -- is the identity both scans compare.
+    saw_newest_tool = False
+    newest_tool_ts = ""
     # A drained sub-agent completion (role ``subagent``) opens a turn of its own,
     # so a refused-model card older than it settles only its own turn.
     saw_later_opener = False
@@ -462,13 +470,33 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
             return False
         # A quiet end (``nothing_to_do``) is the turn's deliberate ending too:
         # same reasoning as the Stop card, same position in the scan. Only the
-        # newest turn's row reaches here, for the same reason -- and only when
-        # it IS the turn's last tool row.
+        # newest turn's row reaches here, for the same reason -- and it closes
+        # the turn when it IS the turn's last tool row. When the model kept
+        # working after it (a contract violation the runner logs and settles
+        # normally: ``turn_settle._turn_settle_answer``), the clean settle path
+        # stamps ``meta.quiet_end_settled`` on this row; that mark -- not
+        # ``meta.turn_end``, which ``_mark_turn_end`` writes on every exit, a
+        # turn cut off by closing its chat included -- is what says the quiet
+        # end was the turn's real end; the mark also names the turn's newest
+        # tool row (``quiet_end_settled_ts``: that row's own ts) and is
+        # accepted only when that is the newest tool row this scan met. A
+        # newer opener, a trailing error, or a mark on an older turn's row
+        # leaves the newer turn interrupted.
         if is_quiet_end_row(m):
-            if not saw_later_tool:
+            if not saw_later_tool or (
+                meta.get("quiet_end_settled") is True
+                and newest_tool_ts
+                and meta.get("quiet_end_settled_ts") == newest_tool_ts
+                and not saw_later_opener
+                and not saw_trailing_error
+            ):
                 return False
         elif role == "tool":
             saw_later_tool = True
+            if not saw_newest_tool:
+                saw_newest_tool = True
+                _ts = m.get("ts")
+                newest_tool_ts = _ts if isinstance(_ts, str) else ""
         if is_system_notice(role, meta):
             # Remember a compaction RESULT row on the newest turn. Skipping the
             # row is still right in general (an auto-compaction notice inside

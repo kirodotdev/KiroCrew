@@ -384,6 +384,11 @@ export const selectTurnInterrupted = (state: RootState, slot?: string | null): b
   let sawTrailingError = false
   let sawCompactionResult = false
   let sawLaterTool = false
+  // ts of the newest (first met) non-quiet-end tool row the scan passed; the
+  // settle mark is accepted only when it names this row (a row's own ts, not
+  // the provider's tool_call_id, which a provider may reuse).
+  let sawNewestTool = false
+  let newestToolTs = ''
   // A drained sub-agent completion (role `subagent`) opens a turn of its own,
   // so a refused-model card older than it settles only its own turn.
   let sawLaterOpener = false
@@ -392,7 +397,6 @@ export const selectTurnInterrupted = (state: RootState, slot?: string | null): b
   let sawAdvisory = false
   for (let i = msgs.length - 1; i >= 0; i--) {
     const m = msgs[i]
-    if (m.role === 'subagent') sawLaterOpener = true
     // A deliberate Stop ENDS the turn; it does not interrupt it. This must be
     // tested before the user/assistant check, because pressing Stop before the
     // reply produced any text leaves `[user, stop_event]` — shape-identical to
@@ -405,11 +409,34 @@ export const selectTurnInterrupted = (state: RootState, slot?: string | null): b
     // card deeper in history is never scanned, because a later user/inject/
     // assistant row returns first.
     if (isStopEvent(m)) return false
+    if (m.role === 'subagent') sawLaterOpener = true
     // A quiet end (`nothing_to_do`) is the turn's deliberate ending too, when it
     // is the turn's last tool row (a later tool row means the model kept working
-    // past it; mirrors `saw_later_tool` in state_parts/transcript_rows.py).
-    if (isQuietEndRow(m)) { if (!sawLaterTool) return false }
-    else if (m.role === 'tool') sawLaterTool = true
+    // past it; mirrors `saw_later_tool` in state_parts/transcript_rows.py). When
+    // the model kept working after it, the clean settle path
+    // (`turn_settle._turn_settle_answer`) stamps `meta.quiet_end_settled` on this
+    // row; that mark — not `meta.turn_end`, which `_mark_turn_end` writes on
+    // every exit, a turn cut off by closing its chat included — is what says the
+    // quiet end was the turn's real end; the mark also names the turn's newest
+    // tool row (`quiet_end_settled_ts`: that row's own ts) and is accepted only
+    // when that is the newest tool row this scan met. A newer opener, a
+    // trailing error, or a mark on an older turn's row leaves the newer turn
+    // interrupted. Mirrors `is_turn_interrupted` in state_parts/transcript_rows.py.
+    if (isQuietEndRow(m)) {
+      const quietMeta = m.meta as { quiet_end_settled?: unknown; quiet_end_settled_ts?: unknown } | undefined
+      const settled =
+        quietMeta?.quiet_end_settled === true &&
+        !!newestToolTs &&
+        quietMeta.quiet_end_settled_ts === newestToolTs
+      if (!sawLaterTool || (settled && !sawLaterOpener && !sawTrailingError)) return false
+    }
+    else if (m.role === 'tool') {
+      sawLaterTool = true
+      if (!sawNewestTool) {
+        sawNewestTool = true
+        newestToolTs = typeof m.ts === 'string' ? m.ts : ''
+      }
+    }
     // The card a refused model's spent ladder ends on settles the turn, like a
     // Stop: Resume would send it to the same refused model again. Mirrors
     // `is_model_unavailable_row` in state_parts/transcript_rows.py.

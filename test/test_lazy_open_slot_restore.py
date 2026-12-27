@@ -1057,6 +1057,39 @@ def test_a_pending_rows_tail_keeps_a_legacy_trust_rows_mode():
     assert is_restart_notice(row["role"], row["meta"])
 
 
+def test_a_pending_rows_tail_keeps_the_quiet_end_settled_mark():
+    # A restored sidebar row reads the tail, not the window: the clean settle
+    # path's `meta.quiet_end_settled` mark (and the ts of the newest tool row it
+    # names) must survive the projection or the row would offer Resume for a
+    # turn that settled. The named row's ts is kept by the tail already, so both
+    # sides of the scan's comparison survive together.
+    rows = cp._display_tail(
+        [
+            {
+                "role": "tool",
+                "content": "🔧 @kirocrew-core/nothing_to_do",
+                "ts": "t2",
+                "meta": {
+                    "ends_turn": True,
+                    "quiet_end_settled": True,
+                    "quiet_end_settled_ts": "t3",
+                },
+            },
+            {"role": "tool", "content": "🔧 gh pr view", "ts": "t3"},
+        ]
+    )
+    assert rows[0]["meta"] == {
+        "ends_turn": True,
+        "quiet_end_settled": True,
+        "quiet_end_settled_ts": "t3",
+    }
+    assert rows[0]["ts"] == "t2"
+    assert rows[1]["ts"] == "t3"
+    from kiro_crew.dashboard.state import is_turn_interrupted
+
+    assert is_turn_interrupted([{"role": "user", "content": "patrol", "ts": "t1"}, *rows]) is False
+
+
 def test_a_pending_row_with_a_legacy_trust_row_keeps_its_times(seeded):
     # The transcript's newest rows are a boot's: one legacy kept row (no `kind`)
     # and one tagged. The sidebar row, built from the tail alone, keeps the times
