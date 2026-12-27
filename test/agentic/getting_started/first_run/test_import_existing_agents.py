@@ -15,8 +15,11 @@ from kiroagentic import agentic
 @agentic.variant(
     "nothing-to-import",
     change="""
-        Leave out the first step, so that no other agent is set up on the machine. The first-run
-        screens must go on by themselves without an import. Leave out what is about imported items.
+        Leave out the first step, so that no other agent is set up on the machine. Open the
+        dashboard, sign in to Kiro and finish the first-run screens with the defaults. The import
+        screen may show while it looks for other agents, but the next screen must then come with
+        nothing pressed. After the last first-run screen the story ends: leave out the other steps
+        and all checks below.
     """,
 )
 @agentic.variant(

@@ -51,7 +51,8 @@ class Form(pytest.Item):
         assert not bare, f"a mark is called, with brackets: {bare[0]}"
         assert any(m.startswith("agentic.story(") for m in marks), "agentic.story is missing"
         varied = any(m.startswith("agentic.variant(") for m in marks)
-        assert varied or not any("variants_only" in m for m in marks), "there is no variant to play"
+        only = any("variants_only=True" in m for m in marks)
+        assert varied or not only, "there is no variant to play"
         assert ast.unparse(test.args) == "tester", "a story takes the tester and nothing else"
         lines = test.body[1:] if ast.get_docstring(test) else test.body
         words = {spoken(line): ast.unparse(line)[:80] for line in lines}

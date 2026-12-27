@@ -9,8 +9,10 @@ from kiroagentic import agentic
     "distro-node-18",
     change="""
         Install the distro's own Node.js 18 (`sudo apt install nodejs npm`) and no other one. The
-        build must either bring in a newer Node by itself, or stop and say which Node it needs. It
-        must never report success while the dashboard is missing.
+        build must either bring in a newer Node by itself and finish, or stop because of the old
+        Node and say which one it needs. When it stops for that reason, the story ends there: leave
+        out each step after the build, and the check on the dashboard and the reply. When it
+        finishes, go on as written. It must never report success while the dashboard is missing.
     """,
     machines=["ubuntu-24.04-desktop"],
     known_issues="#29814",

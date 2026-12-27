@@ -33,9 +33,10 @@ def read_form():
     return lambda path: switch.Form.runtest(SimpleNamespace(path=path))
 
 
-def test_a_whole_story_passes(read_form, tmp_path):
+@pytest.mark.parametrize("said", ['priority="P2"', "variants_only=False"])
+def test_a_whole_story_passes(read_form, tmp_path, said):
     story = tmp_path / "test_story.py"
-    story.write_text(STORY, encoding="utf-8")
+    story.write_text(STORY.replace('priority="P2"', said), encoding="utf-8")
     read_form(story)
 
 
