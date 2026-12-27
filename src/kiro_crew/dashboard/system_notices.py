@@ -31,6 +31,7 @@ from kiro_crew.system_notice_kinds import (  # noqa: F401 -- the notices' import
     SESSION_SWITCH_KIND,
     SYSTEM_NOTICE_KINDS,
     TASKRUNNER_NOTICE_KIND,
+    is_session_boundary_notice,
     is_system_notice,
 )
 

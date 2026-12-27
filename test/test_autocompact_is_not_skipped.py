@@ -60,6 +60,15 @@ def _settled(mgr, key):
     return lambda: key not in mgr._compaction.state.compacting
 
 
+def _end_cooldown(mgr, key, session) -> None:
+    """Run the retry armed for *key* now, as its timer does once the cooldown is over."""
+    retry = mgr._compaction.retry
+    assert retry.pending(key)
+    retry.cancel(key)
+    mgr._compaction.state.cooldown_until[key] = 0.0
+    retry._fire(key, session)
+
+
 # ── A compaction ends on the harness's own signal ─────────────────────────────
 
 
@@ -171,16 +180,19 @@ async def test_a_failed_compaction_is_retried_once_when_the_cooldown_ends():
 
 @pytest.mark.asyncio
 async def test_a_retry_that_fails_is_not_retried():
-    mgr, key, session, notices = await _claude(cooldown=COOLDOWN)
+    mgr, key, session, notices = await _claude()
     session.provider.compact = AsyncMock(side_effect=RuntimeError("overloaded"))
     mgr.check_context_usage(key, session.provider)
-    await async_wait_until(lambda: len(notices) == 2)
     await async_wait_until(_settled(mgr, key))
+    _end_cooldown(mgr, key, session)
+    await async_wait_until(_settled(mgr, key))
+    assert len(notices) == 2
     assert not mgr._compaction.retry.pending(key)
     # The next turn's end starts over.
-    await async_wait_until(lambda: mgr._compaction.state.cooldown_until[key] < time.monotonic())
+    mgr._compaction.state.cooldown_until[key] = 0.0
     mgr.check_context_usage(key, session.provider)
-    await async_wait_until(lambda: len(notices) == 3)
+    await async_wait_until(_settled(mgr, key))
+    assert len(notices) == 3
     assert mgr._compaction.retry.pending(key)
     await mgr.close_all()
 
@@ -189,10 +201,11 @@ async def test_a_retry_that_fails_is_not_retried():
 async def test_a_turn_ending_inside_the_cooldown_is_compacted_when_it_ends():
     mgr, key, session, notices = await _claude()
     session.provider.compact = AsyncMock()
-    mgr._compaction.state.cooldown_until[key] = time.monotonic() + COOLDOWN
+    mgr._compaction.state.cooldown_until[key] = time.monotonic() + 60.0
     mgr.check_context_usage(key, session.provider)
-    session.provider.compact.assert_not_awaited()
-    await async_wait_until(lambda: bool(notices))
+    assert key not in mgr._compaction.state.compacting
+    _end_cooldown(mgr, key, session)
+    await async_wait_until(_settled(mgr, key))
     assert notices == [(True, "compacted")]
     await mgr.close_all()
 
@@ -228,7 +241,7 @@ async def test_a_retry_sends_nothing_once_the_gateway_is_stopping():
 
 @pytest.mark.asyncio
 async def test_a_stopped_compaction_is_not_retried():
-    mgr, key, session, notices = await _claude(cooldown=COOLDOWN)
+    mgr, key, session, notices = await _claude()
 
     async def _stopped():
         mgr.note_stop(key)

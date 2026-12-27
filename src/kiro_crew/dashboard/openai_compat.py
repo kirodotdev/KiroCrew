@@ -1135,6 +1135,8 @@ async def _stream_response(
                 # Stream assistant and chunk roles (token-level streaming)
                 if msg.get("role") not in ("assistant", "chunk"):
                     continue
+                if is_system_notice(msg.get("role"), msg.get("meta")):
+                    continue  # the gateway's words, not the model's
                 content = msg.get("content") or ""
                 if not content:
                     continue
@@ -1247,6 +1249,8 @@ async def _blocking_response(
                             },
                         }
                     )
+                if is_system_notice(msg.get("role"), msg.get("meta")):
+                    continue  # the gateway's words, not the model's
                 if msg.get("role") == "chunk":
                     collected.append(msg.get("content", ""))
                 elif msg.get("role") == "assistant" and not collected:

@@ -200,6 +200,24 @@
       "expected": true
     },
     {
+      "name": "an agent switch after the error",
+      "rows": [
+        { "role": "user", "content": "hello" },
+        { "role": "error", "content": "Not signed in to Kiro.", "meta": { "kind": "auth_required" } },
+        { "role": "assistant", "content": "Switched to agent reviewer.", "meta": { "kind": "session_switch" } }
+      ],
+      "expected": false
+    },
+    {
+      "name": "a session reload after the error",
+      "rows": [
+        { "role": "user", "content": "hello" },
+        { "role": "error", "content": "Not signed in to Kiro.", "meta": { "kind": "auth_required" } },
+        { "role": "assistant", "content": "The reloaded agent is ready.", "meta": { "kind": "session_reload" } }
+      ],
+      "expected": false
+    },
+    {
       "name": "no error at all",
       "rows": [
         { "role": "user", "content": "hello" },

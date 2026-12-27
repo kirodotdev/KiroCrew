@@ -2718,7 +2718,10 @@ against sweep completeness, and are torn down at `close_all`.
   wait behind a summary. The compaction line then follows the turn's error row, so a
   reader of how the turn ended looks through system notices
   (`system_notice_kinds.is_system_notice`): the failed turn still reads as
-  failed, and its error card keeps its own remedy. The chat channels ask on a completed turn only.
+  failed, and its error card keeps its own remedy, until a notice says the session
+  was replaced (`is_session_boundary_notice`: an agent, model, effort or workspace
+  switch, or a reload). An API completion never sends a notice as reply text
+  (`openai_compat`). The chat channels ask on a completed turn only.
   There is no prompt-count fallback on this path — the 40-prompt blind backstop
   belongs to `recycle_background()` alone (see "Context Overflow Protection").
 - **Compaction method** (`session.compaction_method`, default `native`): the
