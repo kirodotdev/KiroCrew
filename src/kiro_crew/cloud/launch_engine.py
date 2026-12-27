@@ -499,6 +499,15 @@ class RealLaunchEngine:
         ec2.destroy(tag, profile, region, wait=False, stack_id=stack_id)
         return bool(ec2.wait_for_delete(tag, profile, region, **ec2.by_id(stack_id)))
 
+    def discard_source(self, *, tag: str, profile: str, region: str) -> str:
+        """Delete the source archive uploaded for this launch, once its stack is gone.
+
+        ``""``, or one sentence naming what could not be deleted (``source.discard_source``).
+        """
+        from kiro_crew.cloud import source as source_mod
+
+        return source_mod.discard_source(tag, profile, region)
+
     def pod_transport(self, *, instance_id: str, tag: str, profile: str, region: str) -> Any:
         """The ``PodTransport`` ``ctx.hosts.pod`` uses on a host this lane launched.
 
