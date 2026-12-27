@@ -362,10 +362,41 @@ def test_a_page_and_its_outbox_are_taken_in_one_step(tmp_path: Path, inbox: Any)
     assert events.get("sub1")["state"] == {"cursor": "c1"}
     seq, body = events.outbox_head("sub1")  # type: ignore[misc]
     assert body == {"n": 1} and events.outbox_size("sub1") == 2  # A key goes in once.
-    events.outbox_done("sub1", seq, {"cursor": "c1", "count": 1})
+    events.outbox_done("sub1", seq, wake=("k", "2026-12-26"))
     assert events.outbox_head("sub1")[1] == {"n": 2}  # type: ignore[index]
     assert events.outbox_rows() == ["sub1"]
     assert events.take("nobody", state={}, entries=[("e:x", {})]) is False
     assert events.outbox_size("nobody") == 0
     events.delete(id="sub1")
     assert events.outbox_size("sub1") == 0
+
+
+def test_a_wake_count_outlives_its_row_until_the_day_ends(tmp_path: Path, inbox: Any) -> None:
+    address = inbox.ensure(key="chat-1")["address"]
+    events = _events(tmp_path, Flaky(inbox), Clock())
+    events.put(subscription=_row("sub1", address))
+    events.take("sub1", state={}, entries=[("e:a", {}), ("e:b", {})])
+    for _ in range(2):
+        seq, _body = events.outbox_head("sub1")  # type: ignore[misc]
+        events.outbox_done("sub1", seq, wake=("k", "2026-12-26"))
+    events.delete(id="sub1")
+    assert events.wakes(["k", "other"], "2026-12-26") == {"k": 2}
+    assert events.wakes(["k"], "2026-12-27") == {}
+    events.drop_old_wakes("2026-12-27")
+    assert events.wakes(["k"], "2026-12-26") == {}
+
+
+def test_a_page_filters_by_inbox_and_kind_before_its_limit(
+    tmp_path: Path, inbox: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import kiro_crew.events.local as local
+
+    monkeypatch.setattr(local, "PAGE_ROWS", 2)
+    events = _events(tmp_path, Flaky(inbox), Clock())
+    for n in range(3):
+        events.put(subscription=_row(f"a{n}", "inbox:other"))
+    events.put(subscription=_row("b0", "inbox:mine"))
+    mcp = {**_row("b1", "inbox:mine"), "source": {"kind": "mcp", "server": "files"}}
+    events.put(subscription=mcp)
+    page = events.page(owner="chat-1", to="inbox:mine", kind="resource")
+    assert [r["id"] for r in page["rows"]] == ["b0"] and page["next"] is None

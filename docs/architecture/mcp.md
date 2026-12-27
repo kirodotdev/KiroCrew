@@ -4693,7 +4693,10 @@ answers `tools/list` from):
   entry. A cancel deletes the row and its outbox, so nothing more from it wakes the
   chat. So a restart of the harness, the server or the gateway wakes the chat once
   per event. 20 live rows per session beside 20 resource rows (an ended row counts
-  toward neither), 48 wakes per row per UTC day. A wake is signed as
+  toward neither), 48 wakes per subscription key (session, server, event, arguments)
+  per UTC day, counted in table `wakes` only for an event the inbox stored and kept
+  after a cancel until the day ends; a repeated subscribe on a paused row says until
+  when. A wake is signed as
   never following the chat's mode, so it is an untrusted turn held under YOLO and
   Trust; the `mcp` ceiling for the server, with the chat's own agent and app, is asked
   before discovery and before each request a holder sends for a row (reused for 30 s):

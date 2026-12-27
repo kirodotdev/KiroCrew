@@ -69,6 +69,11 @@ CREATE TABLE IF NOT EXISTS outbox(
   body TEXT NOT NULL,
   UNIQUE(row_id, key)
 );
+CREATE TABLE IF NOT EXISTS wakes(
+  key TEXT PRIMARY KEY,
+  day TEXT NOT NULL,
+  count INTEGER NOT NULL
+);
 """
 
 
@@ -257,15 +262,33 @@ class LocalEvents:
             ).fetchone()
         return (raw["seq"], json.loads(raw["body"])) if raw else None
 
-    def outbox_done(self, id: str, seq: int, state: dict[str, Any] | None = None) -> None:
-        """Remove send *seq* of row *id*, with the row's new *state* in the same step."""
+    def outbox_done(self, id: str, seq: int, *, wake: tuple[str, str] | None = None) -> None:
+        """Remove send *seq* of row *id*; with *wake* ``(key, day)``, count one wake of
+        that key on that UTC day in the same step."""
         with self._db() as db:
             db.execute("DELETE FROM outbox WHERE row_id=? AND seq=?", (id, seq))
-            if state is not None:
+            if wake is not None:
                 db.execute(
-                    "UPDATE subscription SET state=? WHERE id=?",
-                    (json.dumps(state, sort_keys=True), id),
+                    """INSERT INTO wakes(key, day, count) VALUES(?,?,1) ON CONFLICT(key)
+                       DO UPDATE SET count=CASE WHEN day=excluded.day THEN count+1 ELSE 1 END,
+                         day=excluded.day""",
+                    wake,
                 )
+
+    def wakes(self, keys: list[str], day: str) -> dict[str, int]:
+        """How many wakes each of *keys* sent on UTC *day*. A key outlives its row, so
+        a cancel does not reset its count."""
+        with self._db() as db:
+            raws = db.execute(
+                f"SELECT key, count FROM wakes WHERE day=? AND key IN ({','.join('?' * len(keys))})",
+                (day, *keys),
+            ).fetchall()
+        return {raw["key"]: raw["count"] for raw in raws}
+
+    def drop_old_wakes(self, day: str) -> None:
+        """Forget the wake counts of every day but UTC *day*."""
+        with self._db() as db:
+            db.execute("DELETE FROM wakes WHERE day!=?", (day,))
 
     def outbox_size(self, id: str) -> int:
         with self._db() as db:
@@ -284,13 +307,22 @@ class LocalEvents:
             raw = db.execute("SELECT * FROM subscription WHERE id=?", (id,)).fetchone()
         return _row(raw) if raw else None
 
-    def page(self, *, owner: str, after: str | None = None) -> dict[str, Any]:
-        """``{rows, next}``: *owner*'s rows by id; pass ``next`` as *after*."""
+    def page(
+        self,
+        *,
+        owner: str,
+        after: str | None = None,
+        to: str | None = None,
+        kind: str | None = None,
+    ) -> dict[str, Any]:
+        """``{rows, next}``: *owner*'s rows by id, only those sending to *to* and of
+        source *kind* when given; pass ``next`` as *after*."""
         with self._db() as db:
             raws = db.execute(
                 """SELECT * FROM subscription WHERE made_by=? AND (? IS NULL OR id>?)
+                   AND (? IS NULL OR to_address=?) AND (? IS NULL OR source_key LIKE ?)
                    ORDER BY id LIMIT ?""",
-                (owner, after, after, PAGE_ROWS + 1),
+                (owner, after, after, to, to, kind, f"{kind}:%", PAGE_ROWS + 1),
             ).fetchall()
         rows = [_row(raw) for raw in raws[:PAGE_ROWS]]
         return {"rows": rows, "next": rows[-1]["id"] if len(raws) > PAGE_ROWS else None}

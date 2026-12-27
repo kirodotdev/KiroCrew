@@ -1021,3 +1021,100 @@ async def test_one_broken_server_marks_only_its_own_rows(tmp_path: Path) -> None
     assert "ended" in inbox.events[-1]["data"]["text"]
     assert bad_id not in bad.polls and good_id in good.polls
     await source.close()
+
+
+@pytest.mark.asyncio
+async def test_a_cached_grant_still_asks_the_outbox(tmp_path: Path) -> None:
+    inbox = _Inbox()
+    source = _source(
+        tmp_path, inbox, _Holders({"fake": _Holder(LISTED)}), sleep=_halt, clock=lambda: 0.0
+    )
+    row_id = await _subscribe(source)
+    assert await source.may_poll(row_id) is True  # The grant is cached now.
+    inbox.down = True
+    assert await source.on_page(row_id, _page("e1"), "c1", False) == STORED
+    await _sent(source)
+    assert await source.may_poll(row_id) is False
+    await source.close()
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_does_not_reset_the_days_wakes(tmp_path: Path) -> None:
+    inbox = _Inbox()
+    source = _source(
+        tmp_path, inbox, _Holders({"fake": _Holder(LISTED)}), wakes_per_day=1, sleep=_halt
+    )
+    row_id = await _subscribe(source)
+    assert await source.on_page(row_id, _page("e1"), "c1", False) == STORED
+    await _sent(source)
+    assert await source.cancel(SESSION, ADDRESS, row_id) is True
+    assert await _subscribe(source) == row_id
+    assert await source.on_page(row_id, _page("e2"), "c2", False) == STORED
+    await _sent(source)
+    assert [e["id"] for e in inbox.events] == _ids(inbox, row_id, "e1")
+    listed = await source.rows(SESSION, ADDRESS)
+    assert listed["rows"][0]["health"] == "paused" and listed["rows"][0]["wakes_today"] == 1
+    await source.close()
+
+
+@pytest.mark.asyncio
+async def test_a_refused_entry_is_no_wake(tmp_path: Path) -> None:
+    from kiro_crew.portable_events.api import Fault
+
+    class _Picky(_Inbox):
+        def send(self, *, address: str, event: dict) -> dict:
+            if event["id"].endswith(occurrence_of("big")):
+                raise Fault("too_large")
+            return super().send(address=address, event=event)
+
+    inbox = _Picky()
+    source = _source(tmp_path, inbox, _Holders({"fake": _Holder(LISTED)}), wakes_per_day=1)
+    row_id = await _subscribe(source)
+    assert await source.on_page(row_id, _page("big", "e2"), "c2", False) == STORED
+    await _sent(source)
+    assert [e["id"] for e in inbox.events] == _ids(inbox, row_id, "e2")
+    assert (await source.rows(SESSION, ADDRESS))["rows"][0]["wakes_today"] == 1
+    await source.close()
+
+
+@pytest.mark.asyncio
+async def test_a_chats_rows_are_listed_past_another_chats(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import kiro_crew.events.local as local
+
+    monkeypatch.setattr(local, "PAGE_ROWS", 1)
+    source = _source(tmp_path, _Inbox(), _Holders({"fake": _Holder(LISTED)}))
+    for topic in ("a", "b"):
+        await source.subscribe(
+            SESSION, "inbox:other", "fake", "thing.happened", {"topic": topic}, "X."
+        )
+    row_id = await _subscribe(source)
+    listed = await source.rows(SESSION, ADDRESS)
+    assert [r["id"] for r in listed["rows"]] == [row_id] and listed["next"] is None
+    await source.close()
+
+
+@pytest.mark.asyncio
+async def test_a_repeated_subscribe_on_a_paused_row_says_until_when(tmp_path: Path) -> None:
+    source = _source(
+        tmp_path, _Inbox(), _Holders({"fake": _Holder(LISTED)}), wakes_per_day=1, sleep=_halt
+    )
+    row_id = await _subscribe(source)
+    assert await source.on_page(row_id, _page("e1", "e2"), "c2", False) == STORED
+    await _sent(source)
+    held = await source.subscribe(SESSION, ADDRESS, "fake", "thing.happened", {"topic": "a"}, "X.")
+    assert held["paused"].startswith("until 2026-12-27 00:00 UTC (1 wakes today")
+    await source.close()
+
+
+@pytest.mark.asyncio
+async def test_an_id_twice_in_one_page_is_sent_once(tmp_path: Path) -> None:
+    inbox = _Inbox()
+    source = _source(tmp_path, inbox, _Holders({"fake": _Holder(LISTED)}))
+    row_id = await _subscribe(source)
+    assert await source.on_page(row_id, _page("e1", "e1", "e2"), "c2", False) == STORED
+    await _sent(source)
+    assert [e["id"] for e in inbox.events] == _ids(inbox, row_id, "e1", "e2")
+    assert source._senders == {}  # A finished sender is not kept.
+    await source.close()

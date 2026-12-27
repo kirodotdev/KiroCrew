@@ -26,6 +26,7 @@ import json
 import logging
 import time
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timezone
 from typing import Any, Optional, Protocol
 
 from kiro_crew.events.api import (
@@ -411,6 +412,9 @@ class McpSource:
         self._senders[row_id] = task
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        task.add_done_callback(
+            lambda t: self._senders.get(row_id) is t and self._senders.pop(row_id)
+        )
 
     async def _sender(self, row_id: str) -> None:
         """Send *row_id*'s outbox in order, each entry removed only on the inbox's answer.
@@ -428,9 +432,8 @@ class McpSource:
                             await asyncio.to_thread(self._events.set_health, row_id, HEALTH_OK)
                         return
                     seq, body = head
-                    state = dict(row["state"])
-                    day = utc_day(self._now())
-                    count = int(state.get("count") or 0) if state.get("day") == day else 0
+                    day, key = utc_day(self._now()), _wake_key(row)
+                    count = (await asyncio.to_thread(self._events.wakes, [key], day)).get(key, 0)
                     if "notice" not in body and self._limit and count >= self._limit:
                         if row["health"] != HEALTH_PAUSED and not _terminal(row):
                             await asyncio.to_thread(
@@ -443,9 +446,11 @@ class McpSource:
                     else:
                         wait = None
                         refused = await self._send_one(row, seq, body)
-                        if "notice" not in body:
-                            state.update(day=day, count=count + 1)
-                        await asyncio.to_thread(self._events.outbox_done, row_id, seq, state)
+                        # A wake counts only once the inbox stored it.
+                        wake = (key, day) if "notice" not in body and not refused else None
+                        await asyncio.to_thread(
+                            functools.partial(self._events.outbox_done, row_id, seq, wake=wake)
+                        )
                         if refused or row["health"] in (HEALTH_PAUSED, HEALTH_RETRYING):
                             if not _terminal(row):
                                 await asyncio.to_thread(
@@ -462,6 +467,7 @@ class McpSource:
 
     async def start(self) -> None:
         """After a restart: send what each outbox holds, then poll every live row again."""
+        await asyncio.to_thread(self._events.drop_old_wakes, utc_day(self._now()))
         owing = set(await asyncio.to_thread(self._events.outbox_rows))
         by_holder: dict[tuple[str, str], list[dict[str, Any]]] = {}
         for row in await asyncio.to_thread(self._events.rows_of_kind, SOURCE_MCP):
@@ -746,19 +752,17 @@ class McpSource:
             if kept is None or _terminal(kept):
                 # New, or an ended one made again: it reads from now, and what the ended
                 # one still owed (its events, its notice) is dropped with it.
-                state = {
-                    "cursor": None,
-                    "seen": list(state.get("seen") or []),
-                    "day": state.get("day"),
-                    "count": state.get("count", 0),
-                }
+                state = {"cursor": None, "seen": list(state.get("seen") or [])}
                 await asyncio.to_thread(
                     functools.partial(
                         self._events.take, row_id, state=state, health=HEALTH_OK, clear=True
                     )
                 )
             self._checked.pop(row_id, None)
-            if state.get("cursor") is None:
+            paused = (
+                kept["reason"] if kept is not None and kept["health"] == HEALTH_PAUSED else None
+            )
+            if state.get("cursor") is None and paused is None:
                 # Waiting before the poll starts: a refusal of the first poll is then this
                 # call's answer, never a second notice in the chat.
                 self._awaiting.add(row_id)
@@ -812,13 +816,23 @@ class McpSource:
             "mode": "poll",
             "started": started,
         }
+        if paused is not None:
+            until = datetime.fromtimestamp(_next_day_starts(utc_day(self._now())), timezone.utc)
+            answer["paused"] = f"until {until:%Y-%m-%d %H:%M} UTC ({paused})"
         if not started and now_row is not None and now_row["reason"]:
             answer["server_said"] = now_row["reason"]
         return answer
 
     async def rows(self, session_key: str, to: str, after: Optional[str] = None) -> dict[str, Any]:
         """A page of this session's event rows that send to *to*, with their health."""
-        page = await asyncio.to_thread(self._events.page, owner=session_key, after=after)
+        page = await asyncio.to_thread(
+            functools.partial(
+                self._events.page, owner=session_key, after=after, to=to, kind=SOURCE_MCP
+            )
+        )
+        day = utc_day(self._now())
+        keys = [_wake_key(row) for row in page["rows"]]
+        wakes = await asyncio.to_thread(self._events.wakes, keys, day) if keys else {}
         rows = [
             {
                 "id": row["id"],
@@ -826,14 +840,9 @@ class McpSource:
                 "event": row["source"].get("event"),
                 "health": row["health"],
                 "reason": row["reason"],
-                "wakes_today": (
-                    row["state"].get("count", 0)
-                    if row["state"].get("day") == utc_day(self._now())
-                    else 0
-                ),
+                "wakes_today": wakes.get(_wake_key(row), 0),
             }
             for row in page["rows"]
-            if row["source"].get("kind") == SOURCE_MCP and row["to"] == to
         ]
         return {"rows": rows, "next": page["next"]}
 
@@ -869,7 +878,8 @@ class McpSource:
         waits."""
         checked = self._checked.get(row_id)
         if not fresh and checked is not None and self._clock() - checked[0] < CHECK_SECS:
-            return checked[1] is True
+            # Only the policy answer is cached: the outbox is asked every time.
+            return checked[1] is True and not await self._owes(row_id)
         row = await asyncio.to_thread(self._events.get, row_id)
         if row is None or _terminal(row):
             if self.holders is not None:
@@ -879,7 +889,7 @@ class McpSource:
             logger.info("events: the chat of %s is gone; the row ends", row_id)
             await self._end(row)
             return False
-        if await asyncio.to_thread(self._events.outbox_size, row_id):
+        if await self._owes(row_id):
             # A page still being sent: the next is read only after it, so an outbox
             # holds at most one page.
             return False
@@ -904,6 +914,9 @@ class McpSource:
         self._checked[row_id] = (self._clock(), allowed)
         return allowed is True
 
+    async def _owes(self, row_id: str) -> bool:
+        return bool(await asyncio.to_thread(self._events.outbox_size, row_id))
+
     async def on_page(
         self, row_id: str, events: list[dict[str, Any]], cursor: Optional[str], truncated: bool
     ) -> str:
@@ -919,11 +932,13 @@ class McpSource:
                 return STOP
             state = dict(row["state"])
             seen = list(state.get("seen") or [])
+            known = set(seen)
             skipped = truncated or bool(state.get("skipped"))
             entries: list[tuple[str, dict[str, Any]]] = []
             for event in events:
-                if event["eventId"] in seen:
+                if event["eventId"] in known:
                     continue
+                known.add(event["eventId"])
                 seen.append(event["eventId"])
                 entries.append(("e:" + event["eventId"], {"event": event, "skipped": skipped}))
                 skipped = False
@@ -1031,3 +1046,10 @@ class McpSource:
             self._spawn(
                 holders.release(row["made_by"], row["source"]["server"]), "events-mcp-release"
             )
+
+
+def _wake_key(row: dict[str, Any]) -> str:
+    """The key a row's daily wakes count under: its session, server, event and
+    arguments (rfc-mcp-events.md, Budget). It outlives the row until the UTC day ends."""
+    source = row["source"]
+    return json.dumps([row["made_by"], source["server"], source["event"], source["digest"]])

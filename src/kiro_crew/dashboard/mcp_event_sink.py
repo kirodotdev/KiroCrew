@@ -299,9 +299,13 @@ async def _subscribe(
         session_key, chat.inbox, server, event, arguments, text, binding=binding
     )
     since = (
-        "from now on"
-        if held["started"]
-        else "from its first stored poll on; the server has not answered one yet"
+        "once its pause ends"
+        if held.get("paused")
+        else (
+            "from now on"
+            if held["started"]
+            else "from its first stored poll on; the server has not answered one yet"
+        )
     )
     text = (
         f"Subscribed. Each {event!r} event of {server!r} wakes this chat once, {since}, as "
