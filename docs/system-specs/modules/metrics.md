@@ -2157,8 +2157,10 @@ carried the key keeps no title. Only an explicit metadata title counts: `list_se
 would answer with the first user message and then with the session key, which
 turns a ranking label into prompt text and leaves no way to tell a named
 conversation from an unnamed one. A row with neither source reports an absent
-title rather than its key. Both sources pass the same two scanners on the way
-out, so where a title came from cannot change what leaves the endpoint.
+title rather than its key. A titled row whose session no open chat has carries
+`closed: true`, and the page shows its title as plain text, because `?sid=` opens
+only an open chat. Both sources pass the same two scanners on the way out, so
+where a title came from cannot change what leaves the endpoint.
 
 **The growth slope is fitted per segment, never across the window.** Occupancy
 is a sawtooth: a compaction drops it back toward empty, and 7 of the 8

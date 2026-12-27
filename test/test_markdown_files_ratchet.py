@@ -61,6 +61,7 @@ MARKDOWN_PER_DIR: dict[str, int] = {
     "temp-screenshots/16114-session-link-button": 1,
     "temp-screenshots/error-card-proxy-challenge": 1,
     "test": 1,
+    "test/agentic": 1,
     "test/gui_user": 1,
     "test/scale_budget": 1,
     "test/security_line_budget": 1,

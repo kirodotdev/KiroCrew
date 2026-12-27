@@ -110,6 +110,8 @@ async def _receive(
     crew: bool = False,
     tab: str = "",
     is_for: Callable[[Any], bool] | None = None,
+    turn_ids: tuple[str, ...] = (),
+    admit_also: Callable[[Any], bool] | None = None,
 ) -> NotNow | None:
     """Start a turn with *message* in *session_key*, or say why it must wait.
 
@@ -165,11 +167,13 @@ async def _receive(
                 and _turns_admitted(state)
                 # A turn of the crew's own follows the grant, so it need not wait for its end.
                 and (crew or not _grant_holds(orch, taker))
+                and (admit_also is None or admit_also(taker))
             ),
             delivery_id=message.delivery_id,
             trusted=crew,
             crew=crew,
             tab=tab,
+            turn_ids=turn_ids,
         ):
             return None
     except (OSError, sqlite3.Error) as exc:
@@ -215,9 +219,12 @@ async def pump(
     open_port: Callable[[], Port],
     receive: Receiver,
     idle: Callable[[Port], Awaitable[bool]],
+    *,
+    dispatch: Callable[[Port, str, Receiver], Awaitable[bool | None]] = dispatch_one,
 ) -> None:
     """Hand the rows of *address* to *receive*, one by one. With none left, *idle* waits
-    for the next look, or answers False to end this."""
+    for the next look, or answers False to end this. *dispatch* hands rows over as
+    ``worker.dispatch_one`` does, and answers as it does."""
     from kiro_crew.channel_host.boot import running_turn
 
     port: Port | None = None
@@ -230,7 +237,7 @@ async def pump(
             turn = running_turn(orch, session_key)
             if port is None:
                 port = await asyncio.to_thread(open_port)
-            left = await dispatch_one(port, address, receive)
+            left = await dispatch(port, address, receive)
             if left is None and not await idle(port):
                 return
         except Exception as exc:  # noqa: BLE001 - one inbox must not stop another

@@ -690,8 +690,10 @@ is not the owner) has a dashboard socket open, or work charged to an invited per
 or anyone `whois` named on the direct listener is queued or running. The existing
 `power.SleepInhibitor` holds the host awake (`caffeinate -i -w <gateway pid>`,
 `systemd-inhibit --what=idle:sleep`, `SetThreadExecutionState`), each helper
-resolved from a fixed system path, and releases it when that stops. Nothing is
-installed.
+resolved from a fixed system path, and releases it when that stops. On Linux the
+paths of `systemd-inhibit` and `sleep` are built from the shared trusted folders
+(`platform_compat._TRUSTED_SYSTEM_BIN_DIRS`), which include NixOS's
+`/run/current-system/sw/bin`; `PATH` is never searched. Nothing is installed.
 
 **Storage.** `<data_home>/.vault/shared-crew-tailscale/access.json` (0600), beside
 the invite records, masked from every sandbox mode. A file that cannot be parsed

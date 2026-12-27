@@ -18,7 +18,7 @@
  */
 
 const { linkTokenIsStale } = require("../../link-token-age");
-const { sessionPortShared } = require("../../mochi-session-token");
+const { sessionPortShared } = require("../../gateway-session-token");
 
 const DEFAULT_TIMEOUT_MS = 3000;
 
