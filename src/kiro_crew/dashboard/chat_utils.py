@@ -587,8 +587,9 @@ def _validate_tool_name(tool_name: str, *, is_shell: bool = False, canonical_nam
     commands on every engine migration or tool rename.
 
     ``canonical_name`` is the adapter-authored tool identity that travelled
-    beside the title (``AcpEvent.tool_name``, read from the harness's own
-    ``_meta`` channel, never from the title or the model's ``description``).
+    beside the title: ``AcpEvent.tool_name``, else ``harness_tool_id``
+    (claude-agent-acp names a built-in like ``Grep`` only there). Neither is
+    ever the model's ``description``.
     The length cap protects the case where the title IS the only identity a
     hook can match on; when a canonical identity is present the title is
     content (a ``read`` title embeds the paths it reads, exactly as a shell
