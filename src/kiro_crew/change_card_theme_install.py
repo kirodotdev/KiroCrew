@@ -1,17 +1,61 @@
-"""The ``theme.install`` change card's parameter checks.
+"""The ``theme.install`` change card's kind row, parameter checks and stored failure field.
 
 The card installs a theme pack from a local folder through the dashboard's own
 Install Theme route. :func:`clean_params` keeps the proposal's path exactly as
 that route reads it; :func:`kiro_crew.change_card_catalog_kinds.validate_params`
-calls it for the kind.
+calls it for the kind, and the catalog's kind table reads :func:`row`.
 
-This module is pure: it validates parameters only.
+This module is pure: it reads no file and imports the catalog lazily.
 """
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
+
+#: Install a theme pack from a local folder. The card's apply step is the
+#: dashboard's own Install Theme route; an agent never gets an install route or
+#: a token of its own. GitHub and ZIP installs stay in Settings.
+KIND_THEME_INSTALL = "theme.install"
+
+# The ``theme.json`` fields a validation message can lead with. A theme card's
+# failed press stores only one of these names, never the message, which can quote
+# the pack's own text (a variables key, a file name).
+_MESSAGE_FIELDS = frozenset({"name", "emoji", "dark", "light", "overlays", "topbar", "loaderIcons"})
+_MESSAGE_FIELD_RE = re.compile(r"(?:theme\.json )?'?([A-Za-z]+)'?[\s:]")
+
+
+def row() -> tuple[str, str, dict[str, Any], tuple[str, ...]]:
+    """``(id, summary, params_schema, editable)`` for the catalog's kind table."""
+    source = {
+        "type": "object",
+        "properties": {"type": {"type": "string", "enum": ["local"]}, "path": {"type": "string"}},
+        "required": ["type", "path"],
+        "additionalProperties": False,
+    }
+    schema = {
+        "type": "object",
+        "properties": {"source": source},
+        "required": ["source"],
+        "additionalProperties": False,
+    }
+    return (
+        KIND_THEME_INSTALL,
+        "Install or update a theme pack from a local folder. The card shows "
+        "the manifest identity and declared level; Settings validates the full "
+        "pack when the user presses the button. Nothing is installed until then. "
+        "`source` is {type: 'local', path}, with an absolute path or one that starts with ~/. "
+        "GitHub and ZIP installs remain available in Settings.",
+        schema,
+        (),
+    )
+
+
+def message_field(message: str) -> str | None:
+    """The known ``theme.json`` field a validation *message* leads with, else ``None``."""
+    match = _MESSAGE_FIELD_RE.match(message)
+    return match.group(1) if match and match.group(1) in _MESSAGE_FIELDS else None
 
 
 def clean_params(params: dict[str, Any]) -> dict[str, Any]:

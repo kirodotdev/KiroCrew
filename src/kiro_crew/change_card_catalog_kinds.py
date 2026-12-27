@@ -89,10 +89,8 @@ KIND_FOLDER_STEERING = "folder.steering"
 KIND_WORKFLOW_SAVE = "workflow.save"
 KIND_WORKFLOW_UPDATE = "workflow.update"
 WORKFLOW_KINDS = frozenset({KIND_WORKFLOW_SAVE, KIND_WORKFLOW_UPDATE})
-#: Install a theme pack from a local folder. The card's apply step is the
-#: dashboard's own Install Theme route; an agent never gets an install route or
-#: a token of its own. GitHub and ZIP installs stay in Settings.
-KIND_THEME_INSTALL = "theme.install"
+#: Install a theme pack from a local folder (:mod:`kiro_crew.change_card_theme_install`).
+KIND_THEME_INSTALL = _theme_install_kind.KIND_THEME_INSTALL
 #: One crewmate from a ``.crewmate`` file
 #: (``docs/request-for-change/rfc-crewmate-share.md``). The owner raises it from
 #: the crewmate dropdown (``POST /api/members/import``); an agent never can, so
@@ -865,29 +863,7 @@ KINDS: dict[str, KindDef] = {
             ),
             (),
         ),
-        KindDef(
-            KIND_THEME_INSTALL,
-            "Install or update a theme pack from a local folder. The card shows "
-            "the manifest identity and declared level; Settings validates the full "
-            "pack when the user presses the button. Nothing is installed until then. "
-            "`source` is {type: 'local', path}, with an absolute path or one that starts with ~/. GitHub and ZIP installs remain "
-            "available in Settings.",
-            _obj(
-                {
-                    "source": {
-                        "type": "object",
-                        "properties": {
-                            "type": {"type": "string", "enum": ["local"]},
-                            "path": _STR,
-                        },
-                        "required": ["type", "path"],
-                        "additionalProperties": False,
-                    },
-                },
-                ["source"],
-            ),
-            (),
-        ),
+        KindDef(*_theme_install_kind.row()),
         KindDef(
             KIND_CONNECTION_CONNECT,
             "Connect an account (OAuth) from the Connections registry by slug. Propose it "

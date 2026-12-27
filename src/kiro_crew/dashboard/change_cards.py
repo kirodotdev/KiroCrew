@@ -1184,7 +1184,7 @@ class CardStore:
         if rec["kind"] == catalog.KIND_THEME_INSTALL:
             # The install route's text can quote the pack (a variables key, a file
             # name): a theme card keeps the code and the theme.json field it names.
-            from kiro_crew.dashboard.theme_validate import message_field
+            from kiro_crew.change_card_theme_install import message_field
 
             error = body.get("error") if isinstance(body, dict) else None
             field = message_field(error) if isinstance(error, str) else None

@@ -192,19 +192,6 @@ def _validate_theme_data(data: dict) -> str | None:
     return None
 
 
-# The ``theme.json`` fields a validation message can lead with. A theme card's
-# failed press stores only one of these names, never the message, which can quote
-# the pack's own text (a variables key, a file name).
-_MESSAGE_FIELDS = frozenset({"name", "emoji", "dark", "light", "overlays", "topbar", "loaderIcons"})
-_MESSAGE_FIELD_RE = re.compile(r"(?:theme\.json )?'?([A-Za-z]+)'?[\s:]")
-
-
-def message_field(message: str) -> str | None:
-    """The known ``theme.json`` field a validation *message* leads with, else ``None``."""
-    match = _MESSAGE_FIELD_RE.match(message)
-    return match.group(1) if match and match.group(1) in _MESSAGE_FIELDS else None
-
-
 def _strip_to_allowed_vars(mode_data: dict[str, str]) -> dict[str, str]:
     """Return only the allowed CSS vars with sanitized values.
 
@@ -243,9 +230,7 @@ def _theme_slug_ascii_part(name: str) -> str:
 
 def _slugify_theme_name(name: str) -> str:
     """Convert a theme name to a filesystem-safe slug."""
-    return _theme_slug_ascii_part(name) or slug_hash_fallback(
-        name, _THEME_LEGACY_SLUG
-    )
+    return _theme_slug_ascii_part(name) or slug_hash_fallback(name, _THEME_LEGACY_SLUG)
 
 
 def _theme_identity_source(manifest: dict[str, Any]) -> str:
@@ -395,8 +380,7 @@ _THEME_FILE_CAPS = {
 # applied at runtime scoping; install rejects the dangerous patterns + the
 # explicitly forbidden selectors.
 _THEME_CSS_DENY_RE = re.compile(
-    r"@import|expression\s*\(|javascript:|-moz-binding|"
-    r"url\s*\(\s*['\"]?\s*(?:https?:)?//",
+    r"@import|expression\s*\(|javascript:|-moz-binding|" r"url\s*\(\s*['\"]?\s*(?:https?:)?//",
     re.IGNORECASE,
 )
 # Evasion normalization for the denylist: a hand-rolled
@@ -447,9 +431,16 @@ _THEME_OVERLAY_ID_RE = re.compile(r"^[a-z0-9-]{1,64}$")
 # Closed position enum (LOCKED — doc gives examples only).
 _THEME_OVERLAY_POSITIONS = frozenset(
     {
-        "top", "bottom", "left", "right",
-        "top-left", "top-right", "bottom-left", "bottom-right",
-        "center", "fullscreen",
+        "top",
+        "bottom",
+        "left",
+        "right",
+        "top-left",
+        "top-right",
+        "bottom-left",
+        "bottom-right",
+        "center",
+        "fullscreen",
     }
 )
 _THEME_OVERLAY_ANIMATIONS = frozenset({"continuous", "once", "none"})
@@ -732,7 +723,7 @@ def _css_read_block_body(text: str, i: int) -> tuple[str, int]:
         if c in "\"'":
             i = _css_skip_string(text, i)
             continue
-        if (c in "uU") and text[i:i + 4].lower() == "url(":
+        if (c in "uU") and text[i : i + 4].lower() == "url(":
             i = _css_skip_url(text, i)
             continue
         if c == "{":
@@ -762,7 +753,7 @@ def _scan_css_blocks(text: str):
         if c in "\"'":
             i = _css_skip_string(text, i)
             continue
-        if (c in "uU") and text[i:i + 4].lower() == "url(":
+        if (c in "uU") and text[i : i + 4].lower() == "url(":
             i = _css_skip_url(text, i)
             continue
         if c == "{":
@@ -789,7 +780,7 @@ def _css_has_top_level_brace(text: str) -> bool:
         if c in "\"'":
             i = _css_skip_string(text, i)
             continue
-        if (c in "uU") and text[i:i + 4].lower() == "url(":
+        if (c in "uU") and text[i : i + 4].lower() == "url(":
             i = _css_skip_url(text, i)
             continue
         if c == "{":
@@ -816,7 +807,7 @@ def _css_split_top_level(text: str, sep: str) -> list[str]:
         if c in "\"'":
             i = _css_skip_string(text, i)
             continue
-        if (c in "uU") and text[i:i + 4].lower() == "url(":
+        if (c in "uU") and text[i : i + 4].lower() == "url(":
             i = _css_skip_url(text, i)
             continue
         if c in "{[(":
@@ -884,7 +875,7 @@ def _css_own_decls(body: str) -> list[tuple[str, str]]:
     own: list[str] = []
     pos = 0
     for _inner_prelude, inner_body, inner_start in _scan_css_blocks(body):
-        own.append(";".join(_css_split_top_level(body[pos:inner_start - 1], ";")[:-1]))
+        own.append(";".join(_css_split_top_level(body[pos : inner_start - 1], ";")[:-1]))
         pos = inner_start + len(inner_body) + 1
     own.append(body[pos:])
     return _css_parse_decls(";".join(own))
@@ -930,7 +921,9 @@ def _iter_css_rules_level(text: str, base: int = 0, parents: list[str] | None = 
                 # A conditional group straight inside a style rule holds the
                 # parent's own declarations (`.x { @media … { display:none } }`),
                 # beside any rules it nests.
-                yield parents, (_css_own_decls(body) if nested else _css_parse_decls(body)), offset, head
+                yield parents, (
+                    _css_own_decls(body) if nested else _css_parse_decls(body)
+                ), offset, head
             if nested:
                 # At-rule group (e.g. @media): recurse into its nested rules and do
                 # not emit the group prelude, so a consumer only sees leaf rules.
@@ -968,9 +961,7 @@ def _css_line_of(text: str, offset: int) -> int:
     return text.count("\n", 0, offset) + 1
 
 
-def _overrides_font_violation(
-    selectors: list[str], decls: list[tuple[str, str]]
-) -> str | None:
+def _overrides_font_violation(selectors: list[str], decls: list[tuple[str, str]]) -> str | None:
     """Return an error if an overrides.css rule pins the UI font.
 
     Fonts are declared in theme.json's role-tagged ``fonts`` list, which routes a
@@ -1006,7 +997,7 @@ def _overrides_font_violation(
             # recognized as the broad surface they are. The pseudo strip only
             # applies when something remains in front of it — otherwise it would
             # consume a bare `:root`, which IS one of the broad surfaces.
-            base = re.sub(r'^(?:html)?\s*\[data-theme[^\]]*\]\s*', "", sel_decoded).strip()
+            base = re.sub(r"^(?:html)?\s*\[data-theme[^\]]*\]\s*", "", sel_decoded).strip()
             without_pseudo = re.sub(r"::?[a-z-]+(?:\([^)]*\))?$", "", base).strip()
             if without_pseudo:
                 base = without_pseudo
@@ -1208,7 +1199,11 @@ def _validate_overlay_decls(manifest: dict[str, Any], theme_dir: Path) -> str | 
         if not isinstance(pos, str) or pos not in _THEME_OVERLAY_POSITIONS:
             return f"overlay '{oid}' has invalid position: {pos!r}"
         z = entry.get("zIndex", _THEME_OVERLAY_DEFAULT_ZINDEX)
-        if not isinstance(z, int) or isinstance(z, bool) or not (0 <= z <= _THEME_OVERLAY_MAX_ZINDEX):
+        if (
+            not isinstance(z, int)
+            or isinstance(z, bool)
+            or not (0 <= z <= _THEME_OVERLAY_MAX_ZINDEX)
+        ):
             return f"overlay '{oid}' zIndex must be an int 0..{_THEME_OVERLAY_MAX_ZINDEX}"
         pe = entry.get("pointerEvents", False)
         if not isinstance(pe, bool):
@@ -1401,8 +1396,7 @@ def _validate_loader_images(theme_dir: Path) -> str | None:
     names = _loader_image_names(theme_dir)
     if len(names) > _THEME_LOADER_IMAGE_MAX:
         return (
-            f"loader/ must contain at most {_THEME_LOADER_IMAGE_MAX} "
-            ".png/.webp/.gif/.svg images"
+            f"loader/ must contain at most {_THEME_LOADER_IMAGE_MAX} " ".png/.webp/.gif/.svg images"
         )
     return None
 
@@ -1762,7 +1756,11 @@ def _theme_asset_descriptor(
             if not (theme_dir / rel).is_file():
                 continue
             weight = f.get("weight", 400)
-            if not isinstance(weight, int) or isinstance(weight, bool) or not (100 <= weight <= 900):
+            if (
+                not isinstance(weight, int)
+                or isinstance(weight, bool)
+                or not (100 <= weight <= 900)
+            ):
                 weight = 400
             style = f.get("style") if f.get("style") in ("normal", "italic") else "normal"
             font_role = f.get("role")
@@ -1792,8 +1790,7 @@ def _theme_asset_descriptor(
     loader_icons = manifest.get("loaderIcons")
     if isinstance(loader_icons, list):
         resolved_loader_icons = [
-            icon for icon in loader_icons
-            if isinstance(icon, str) and icon in _THEME_LOADER_ICONS
+            icon for icon in loader_icons if isinstance(icon, str) and icon in _THEME_LOADER_ICONS
         ]
         if len(resolved_loader_icons) >= _THEME_LOADER_ICONS_MIN:
             desc["loaderIcons"] = resolved_loader_icons[:_THEME_LOADER_ICONS_MAX]
@@ -1837,27 +1834,32 @@ def _theme_asset_descriptor(
                     {
                         "id": oid,
                         "position": (
-                            pos if pos in _THEME_OVERLAY_POSITIONS
+                            pos
+                            if pos in _THEME_OVERLAY_POSITIONS
                             else _THEME_OVERLAY_DEFAULT_POSITION
                         ),
                         "zIndex": (
-                            z if isinstance(z, int) and not isinstance(z, bool)
+                            z
+                            if isinstance(z, int)
+                            and not isinstance(z, bool)
                             and 0 <= z <= _THEME_OVERLAY_MAX_ZINDEX
                             else _THEME_OVERLAY_DEFAULT_ZINDEX
                         ),
                         "pointerEvents": bool(entry.get("pointerEvents", False)),
                         "layer": (
-                            "behind" if entry.get("layer") == "behind"
+                            "behind"
+                            if entry.get("layer") == "behind"
                             and not entry.get("pointerEvents", False)
                             else _THEME_OVERLAY_DEFAULT_LAYER
                         ),
                         "animation": (
-                            anim if anim in _THEME_OVERLAY_ANIMATIONS
+                            anim
+                            if anim in _THEME_OVERLAY_ANIMATIONS
                             else _THEME_OVERLAY_DEFAULT_ANIMATION
                         ),
                         "trigger": (
-                            trig if isinstance(trig, str)
-                            and _THEME_OVERLAY_TRIGGER_RE.fullmatch(trig)
+                            trig
+                            if isinstance(trig, str) and _THEME_OVERLAY_TRIGGER_RE.fullmatch(trig)
                             else _THEME_OVERLAY_DEFAULT_TRIGGER
                         ),
                     }
@@ -1925,9 +1927,7 @@ def _theme_asset_descriptor(
             # rejects sensitive paths — returning None on any of those, in which
             # case personaInfo is simply not surfaced (consent can't be keyed, so
             # no persona is injected: fail-safe).
-            _pbytes = safe_read_file_bytes_nolink(
-                str(persona_path), within_root=str(theme_dir)
-            )
+            _pbytes = safe_read_file_bytes_nolink(str(persona_path), within_root=str(theme_dir))
             # A UTF-16/UTF-32 file never reaches here from an install (refused
             # by _read_pack_text); one placed on disk by hand is not surfaced.
             # Line endings fold as the injector's safe_read_file folds them, so
