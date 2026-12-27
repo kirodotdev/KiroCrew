@@ -283,7 +283,7 @@ def _reopened(chat: str, *, already: bool) -> web.Response:
 async def _reopen(request: web.Request) -> web.StreamResponse:
     from kiro_crew.dashboard.chat_handlers import ResumeRefusal, resume_slot_from_history
     from kiro_crew.dashboard.crew_api_chats import _Context
-    from kiro_crew.dashboard.crew_api_closed_chats import listable
+    from kiro_crew.dashboard.crew_api_closed_chats import copy_that_may_hold_more, listable
     from kiro_crew.dashboard.crew_api_conversations import audit
     from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 
@@ -312,14 +312,19 @@ async def _reopen(request: web.Request) -> web.StreamResponse:
     unread = ResumeRefusal("the saved chat could not be read", "saved_chat_unreadable", 503)
 
     async def line_still_listed(_slot: Any) -> ResumeRefusal | None:
-        meta, readable = await asyncio.to_thread(
-            state.conversation_log.get_metadata_status, closed.stem
-        )
-        if not readable:
-            return unread
-        line = {**meta, "closed": closed.marked}
-        kept = bool(meta) and listable(closed.stem, line, ctx) == closed.identity
-        return None if kept else gone
+        # The line of an old copy must still pass too, while the copy is there.
+        for stem in filter(None, (closed.stem, closed.copy)):
+            meta, readable = await asyncio.to_thread(
+                state.conversation_log.get_metadata_status, stem
+            )
+            if not readable:
+                return unread
+            if stem == closed.copy and not meta:
+                continue
+            line = {**meta, "closed": closed.marked}
+            if not meta or listable(closed.stem, line, ctx) != closed.identity:
+                return gone
+        return None
 
     def built_as_listed(slot: Any) -> ResumeRefusal | None:
         row = state.serialize_slot(slot)
@@ -329,6 +334,19 @@ async def _reopen(request: web.Request) -> web.StreamResponse:
         return None if kept else gone
 
     try:
+        if closed.copy != "" and (
+            apart := await asyncio.to_thread(
+                copy_that_may_hold_more, state.conversation_log, closed
+            )
+        ):
+            # Opening either file could hide what only the other holds, and the next save
+            # would make that lasting. Both stay as they are.
+            two = (
+                "the chat has a second saved history that is not the same, so it stays closed "
+                f"and nothing was changed; to open it, move {apart}.jsonl out of the "
+                "sessions folder, keep it, and try again"
+            )
+            return _refused(request, ResumeRefusal(two, "two_histories", 409))
         outcome = await resume_slot_from_history(
             state,
             name=name,
