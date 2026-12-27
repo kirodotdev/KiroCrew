@@ -12261,7 +12261,11 @@ on this computer's gateway only from a crew (below). It opens each `openOnEnable
 window, registers each shortcut, and closes and releases everything for an app that is
 disabled, gone, or whose declaration changed. A cached link token is re-resolved
 once it is 240 s old, before the gateway's 300 s link window refuses it
-(`website/electron/link-token-age.js`); a borrowed session cookie is never aged out.
+(`website/electron/link-token-age.js`); a borrowed session cookie is never aged out, and a
+request that carries one goes over Electron's own network stack
+(`website/electron/gateway-request.js`): the gateway pins a session to the loopback address
+the window signed in from, and Node can resolve `localhost` to the other one. A sign-in the
+gateway refuses twice in one tick is named in the log once.
 A probe that is refused is still re-resolved once; one that cannot be answered leaves
 every window and shortcut as it is.
 Every probe makes the gateway rebuild every app's row, so while none of the shell's
@@ -12671,6 +12675,7 @@ Writers: `apps/desktop_manifest.py`, `apps/desktop_capabilities.py`, `apps/manif
 `website/electron/mochi/hostHandOff.js`,
 `website/electron/dashboard-session.js`, `website/electron/main.js`, `scripts/adoption_pin.py`,
 `website/electron/mochi/index.js`, `website/electron/mochi/instanceGate.js`,
+`website/electron/gateway-request.js`,
 `website/src/desktopWindow/desktopWindowTarget.ts`,
 `apps/routes_listing.py`,
 `website/src/desktopWindow/DesktopWindowRoot.tsx`, `website/src/components/AppHost.tsx`,
@@ -12685,6 +12690,7 @@ Tests: `test/test_app_manifest_desktop.py`, `test/test_app_desktop_capabilities.
 `website/electron/test/app-local-files.test.js`,
 `website/electron/test/app-window-gateways.test.js`,
 `website/electron/test/app-window-host.test.js`,
+`website/electron/test/gateway-request.test.js`,
 `website/electron/test/app-window-host-span.test.js`,
 `website/electron/test/app-window-host-prefs.test.js`,
 `website/electron/mochi/test/hostHandOff.test.js`,

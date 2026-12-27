@@ -18,6 +18,7 @@ const { seedRenamedStore } = require("../store-rename");
 const { STORE_FILE_MODE, tightenStoreFileMode } = require("../store-file-mode");
 const { openLocalImage } = require("../app-local-files");
 const { sessionCookieHeader, sessionPortShared } = require("../gateway-session-token");
+const { requestGateway } = require("../gateway-request");
 const { APP_LIST_PATH } = require("../app-window-host-rules");
 const { linkTokenIsStale } = require("../link-token-age");
 const {
@@ -241,7 +242,7 @@ function connectInstance(instanceId, auth, { timeoutMs = 15000 } = {}) {
       `${BACKEND_URL}/api/instances/${encodeURIComponent(instanceId)}/connect`,
       auth,
     );
-    const req = http.request(
+    const req = requestGateway(
       url,
       { method: "POST", timeout: timeoutMs, headers },
       (res) => {
@@ -437,7 +438,7 @@ async function probeAllLiveInstancesEnabled() {
 function fetchInstances(auth) {
   return new Promise((resolve) => {
     const { url, headers } = withGatewayAuth(`${BACKEND_URL}/api/instances`, auth);
-    const req = http.request(
+    const req = requestGateway(
       url,
       { method: "GET", timeout: 5000, headers },
       (res) => {
@@ -618,7 +619,7 @@ async function mochiEnabledState() {
     // Delivered as `?token=` or as the `mc_token_<port>` cookie depending on
     // where gatewayToken()'s answer came from — see withGatewayAuth().
     const { url, headers } = withGatewayAuth(`${BACKEND_URL}${APP_LIST_PATH}`, auth);
-    const req = http.request(
+    const req = requestGateway(
       url,
       { method: "GET", timeout: 5000, headers },
       (res) => {
@@ -737,7 +738,7 @@ async function mochiSettings() {
   if (!auth.value) return null;
   return new Promise((resolve) => {
     const { url, headers } = withGatewayAuth(`${BACKEND_URL}/api/apps/mochi/settings`, auth);
-    const req = http.request(
+    const req = requestGateway(
       url,
       { method: "GET", timeout: 5000, headers },
       (res) => {
