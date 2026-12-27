@@ -569,16 +569,16 @@ def _owner_delete(state: Any, job: lj.LaunchJob) -> dict:  # noqa: F811
     )
 
 
-def test_the_owners_delete_leaves_a_stack_rebuilt_under_the_same_name(
+def test_the_owners_delete_reaches_a_crew_rebuilt_under_the_same_name(
     state, cloud  # noqa: F811
 ) -> None:
+    """A crew deleted and launched again by the CLI writes no job: the older job's id
+    must not decide which stack the owner's Delete names."""
     job = _owners_crew(state, cloud)
     rebuilt = _rebuild_by_hand(cloud, job)
     out = _owner_delete(state, job)
-    assert out["already_absent"] is True and cloud.deleted == []
-    assert cloud.stacks[rebuilt]["status"] == "CREATE_COMPLETE"
-    # The old crew's row goes; the source under the tag may be the new stack's: kept.
-    assert cloud.unregistered == [INSTANCE] and cloud.sources_deleted == []
+    assert not out.get("already_absent") and cloud.deleted
+    assert cloud.stacks[rebuilt]["status"] != "CREATE_COMPLETE"
 
 
 def test_the_owners_delete_of_its_live_stack_goes_by_id_and_drops_the_source(

@@ -298,6 +298,14 @@ def _built_in_jobs(
     ]
 
 
+def _rebuilt_since(stack_id: str, now: Optional[dict]) -> bool:
+    """Whether *now*, the stack the name resolves to, is a later one than *stack_id* in
+    the same account and Region. A crew deleted and launched again under its tag by the
+    CLI writes no job, so the older job's id names a stack that is gone."""
+    live = str((now or {}).get("StackId") or "")
+    return bool(live) and live != stack_id and live.split(":")[:5] == stack_id.split(":")[:5]
+
+
 def _keep_source_left(state: "DashboardState", jobs: Sequence[lj.LaunchJob]):
     """A callback that writes an undeleted archive's sentence on *jobs* (``source_left``)."""
 
@@ -349,7 +357,8 @@ def destroy_crew(
     profile now names. An app's host passes its own; with none passed (the owner's
     delete) it is the id kept by the one launch job for *tag* in the asked place, and
     the answer then names that job's ``profile`` and ``region``. A crew with no such id
-    is deleted by name.
+    is deleted by name, and so is one whose name now resolves to a later stack in the
+    same account and Region (:func:`_rebuilt_since`).
 
     A stack found already gone is cleaned up before this returns; else the cleanup
     waits off the caller's thread for the delete to confirm.
@@ -399,9 +408,16 @@ def destroy_crew(
         found_jobs = _built_in_jobs(jobs, tag, profile, region)
         if len(found_jobs) == 1:
             owned = found_jobs[0]
-            stack_id = owned.stack_id
-            if stack_id:
+            if owned.stack_id:
                 profile, region = profile or owned.profile, region or owned.region
+                try:
+                    now = hc.ec2.find_stack(tag, profile, region)
+                except hc.AWSError:
+                    now = None  # the lookup by id below says what is wrong
+                if _rebuilt_since(owned.stack_id, now):
+                    owned = None  # the job is of an earlier crew: delete by name
+                else:
+                    stack_id = owned.stack_id
     by_id = hc.ec2.by_id(stack_id)
     iid = ""
     status = ""
