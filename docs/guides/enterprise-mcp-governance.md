@@ -632,7 +632,13 @@ unknown governed key, and with `boot.fail_closed` set they do not start.
 
 `security_policy.json` is Kiro Crew's **enterprise ceiling**: the trust-root
 document that denies tools, commands, filesystem paths and MCP calls at Kiro
-Crew's own gate, and that the agent can neither read nor rewrite. It is a
+Crew's own gate, and that the agent can neither read nor rewrite. Its
+`filesystem.read` and `filesystem.write` rules bind the file read and edit
+tools, and a tool call with no kind that carries a path and no command; a
+shell command is a `commands` item: the `commands` rules judge it, and the
+`filesystem.*` rules are not asked about the paths it names
+([Scope boundaries](../system-specs/modules/governance.md#scope-boundaries-documented-not-gaps)).
+It is a
 different mechanism from the MCP registry above — it governs Kiro Crew rather
 than what `kiro-cli` will connect to — and it needs no enterprise Kiro account.
 
