@@ -62,8 +62,6 @@ _CHECK_IN_INFIX = "-check-in-"
 ORIGIN_JOB_END = "job_end"
 ORIGIN_CHECK_IN = "check_in"
 
-MAX_RUNNING_JOBS = bt.MAX_RUNNING_JOBS
-
 _KAS_STATUS = {
     "running": bt.STATUS_RUNNING,
     "completed": bt.STATUS_COMPLETED,
@@ -547,7 +545,6 @@ def _card_update(session_id: str, update: dict[str, Any], runtime_tag: str) -> b
 
 __all__ = [
     "JOB_CLIENT_METHODS",
-    "MAX_RUNNING_JOBS",
     "METHOD_JOB_CANCEL",
     "METHOD_JOB_MOVE",
     "METHOD_JOB_OUTPUT",

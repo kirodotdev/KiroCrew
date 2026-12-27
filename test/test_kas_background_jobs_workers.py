@@ -331,18 +331,18 @@ def test_a_gateway_pause_past_a_thread_overshoot_ends_once_the_window_is_under_t
     assert dash_bt.wake_allowed(state, "chat-x") is True
 
 
-def test_ten_workers_reach_the_running_job_cap(monkeypatch, conductors):
+def test_many_workers_run_many_jobs_and_none_is_stopped_for_the_count(monkeypatch, conductors):
     stopped: list[str] = []
     monkeypatch.setattr(
         dash_bt, "crew_stop", lambda _s, sid, task, reason, _n: stopped.append(sid) or True
     )
     monkeypatch.setattr(dash_bt, "_timed_grant_active", lambda: False)
     bt.STORE.add_global_listener(dash_bt._on_any_change(_State([])))
-    for n in range(bt.MAX_RUNNING_JOBS + 1):
+    for n in range(60):
         sid = f"sid-w{n % 10}-{n}"
         bt.STORE.bind(sid, f"dashboard:chat-w{n % 10}", None)
         bt.STORE.upsert(sid, bt.BACKEND_KAS, f"j{n}", status=bt.STATUS_RUNNING)
-    assert stopped == [f"sid-w{bt.MAX_RUNNING_JOBS % 10}-{bt.MAX_RUNNING_JOBS}"]
+    assert stopped == []
     assert jobs.chat_gets_jobs("dashboard:chat-w0", "kirocrew-worker") is True
 
 

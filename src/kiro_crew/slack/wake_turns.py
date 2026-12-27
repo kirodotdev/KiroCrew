@@ -957,6 +957,29 @@ async def _recover_unacked_cancel(turn: Any, event: Any) -> None:
         logger.debug("Failed to reset %s after an unacked cancel", turn.session_key, exc_info=True)
 
 
+async def post_thread_notice(session_key: str, text: str) -> bool:
+    """Post *text*, a fixed Kiro Crew notice, into the native thread of *session_key*.
+
+    For a stop Kiro Crew makes of a job there (``dashboard.background_tasks.crew_stop``):
+    a native thread has no chat slot to write a notice row in. False when no watch
+    remembers the thread, the gateway publishes no Slack connection, or the channel
+    holds replies now (:func:`_hold_now`: its policy refuses, or it is in Review or
+    Off). Never raises.
+    """
+    thread = _WATCHED.get(session_key)
+    if thread is None:
+        return False
+    try:
+        slack = await _live_slack(thread.slack)
+        if slack is None or await _hold_now(thread.channel):
+            return False
+        await _post_notice(slack, thread.channel, text, thread.reply_ts)
+    except Exception:  # noqa: BLE001 -- the job's record keeps the notice
+        logger.debug("job notice not posted to the Slack thread", exc_info=True)
+        return False
+    return True
+
+
 async def _post_notice(slack: Any, channel: str, text: str, thread_ts: str | None) -> None:
     """Post one of this module's fixed notices (never model text) into the thread."""
     await slack.post_message(channel, text, thread_ts)

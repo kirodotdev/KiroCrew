@@ -32,6 +32,7 @@ const STATUSES: ReadonlySet<string> = new Set<BackgroundTaskStatus>([
 ])
 const STOP_REASONS: ReadonlySet<string> = new Set<BackgroundTaskStopReason>([
   'user', 'model', 'session_close', 'shutdown', 'memory_watchdog', 'trust_expired',
+  'job_cap', 'job_time_limit', 'run_deadline',
 ])
 const KINDS: ReadonlySet<string> = new Set(['shell', 'subagent', 'tool'])
 

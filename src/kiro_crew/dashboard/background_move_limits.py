@@ -14,17 +14,14 @@ from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.dashboard import background_tasks as limits
 
 
-def stops_at_once(state: Any) -> Callable[[str, str, int], bool]:
+def stops_at_once(state: Any) -> Callable[[str, str], bool]:
     """``bt.STORE.stops_at_once``: the stops of ``limits._on_any_change``, for a call.
 
-    The job cap is full once the *coming* jobs run, or the time-limited grant that
-    approved the call (or, for a cron run or a sub-agent, may have) is over. A call left
-    in its turn goes on.
+    The time-limited grant that approved the call (or, for a cron run or a sub-agent,
+    may have) is over. A call left in its turn goes on.
     """
 
-    def stops(session_id: str, tool_call_id: str, coming: int) -> bool:
-        if bt.STORE.running_count(bt.BACKEND_KAS) + coming >= bt.MAX_RUNNING_JOBS:
-            return True
+    def stops(session_id: str, tool_call_id: str) -> bool:
         noted = limits._GRANT_CALLS.get(tool_call_id)
         card = limits._CARD_CALLS.get(tool_call_id)
         if noted is None and card is not None:

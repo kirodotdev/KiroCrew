@@ -30,7 +30,7 @@ from kiro_crew.dashboard import background_tasks as dash_bt
 from kiro_crew.dashboard.ws_event_scope import _SLOT_SCOPED_EVENTS
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.synthetic_credentials import github_classic
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.testing.wait import DEFAULT_INTERVAL_SECS, async_wait_until, await_until
 
 _CAPS = {"_meta": {"kiro": {"extensionMethods": list(bt.JOB_CLIENT_METHODS) + ["_kiro/x"]}}}
 
@@ -353,6 +353,74 @@ def test_the_record_is_bounded_and_drops_ended_tasks_first():
         store.upsert("s", bt.BACKEND_KAS, f"done-{n}", status=bt.STATUS_COMPLETED)
     ids = {t.id for t in store.tasks("s")}
     assert len(ids) == bt.MAX_TASKS_PER_SESSION and "live" in ids
+
+
+def test_live_tasks_stay_visible_past_the_history_bound():
+    store = _store()
+    live_ids = {f"live-{n}" for n in range(bt.MAX_TASKS_PER_SESSION + 1)}
+    for task_id in live_ids:
+        store.upsert("s", bt.BACKEND_KAS, task_id, status=bt.STATUS_RUNNING)
+
+    assert {task.id for task in store.tasks("s")} == live_ids
+    store.upsert("s", bt.BACKEND_KAS, "done", status=bt.STATUS_COMPLETED)
+    assert {task.id for task in store.tasks("s")} == live_ids
+
+
+def test_upsert_trims_history_when_overflowing_live_tasks_end():
+    store = _store()
+    task_ids = [f"job-{n}" for n in range(bt.MAX_TASKS_PER_SESSION + 1)]
+    for task_id in task_ids:
+        store.upsert("s", bt.BACKEND_KAS, task_id, status=bt.STATUS_RUNNING)
+
+    for task_id in task_ids:
+        store.upsert("s", bt.BACKEND_KAS, task_id, status=bt.STATUS_COMPLETED)
+
+    tasks = store.tasks("s")
+    assert len(tasks) == bt.MAX_TASKS_PER_SESSION
+    assert all(not task.live for task in tasks)
+
+
+def test_end_running_trims_history_after_ending_an_overflowing_batch():
+    store = _store()
+    for n in range(bt.MAX_TASKS_PER_SESSION + 1):
+        store.upsert("s", bt.BACKEND_KAS, f"job-{n}", status=bt.STATUS_RUNNING)
+
+    ended = store.end_running("s", bt.STATUS_COMPLETED)
+
+    assert len(ended) == bt.MAX_TASKS_PER_SESSION + 1
+    tasks = store.tasks("s")
+    assert len(tasks) == bt.MAX_TASKS_PER_SESSION
+    assert all(not task.live for task in tasks)
+
+
+def test_live_sessions_stay_visible_past_the_session_history_bound():
+    store = _store()
+    store.upsert("s-0", bt.BACKEND_CLAUDE, "job", status=bt.STATUS_LAUNCHED)
+    for n in range(1, bt.MAX_SESSIONS + 1):
+        store.upsert(f"s-{n}", bt.BACKEND_KAS, "job", status=bt.STATUS_RUNNING)
+
+    expected = {f"s-{n}" for n in range(bt.MAX_SESSIONS + 1)}
+    assert store.live_session_ids() == expected
+    store.upsert("s-0", bt.BACKEND_CLAUDE, "job", status=bt.STATUS_COMPLETED)
+    store.upsert("new", bt.BACKEND_KAS, "job", status=bt.STATUS_RUNNING)
+    assert store.live_session_ids() == expected - {"s-0"} | {"new"}
+    assert len(store._records) == bt.MAX_SESSIONS + 1
+
+
+def test_session_trim_keeps_a_running_wake_when_every_other_session_is_live(monkeypatch):
+    monkeypatch.setattr(bt, "MAX_SESSIONS", 3)
+    store = _store()
+    for session_id in ("live-a", "live-b"):
+        store.upsert(session_id, bt.BACKEND_KAS, "job", status=bt.STATUS_RUNNING)
+    store.upsert("waking", bt.BACKEND_KAS, "done", status=bt.STATUS_COMPLETED)
+    store.bind("waking", "slack:1.5", None)
+    store.note_wake_running("waking", True)
+
+    store.upsert("new", bt.BACKEND_KAS, "job", status=bt.STATUS_RUNNING)
+
+    assert len(store._records) == bt.MAX_SESSIONS + 1
+    assert store.session_key_of("waking") == "slack:1.5"
+    assert "slack:1.5" in store.unattended_wake_keys()
 
 
 def test_wake_origin_names_the_job_whose_notification_came_before_the_wake():
@@ -993,7 +1061,7 @@ def test_rss_relief_stops_the_oldest_job_when_no_job_could_be_measured(monkeypat
     assert relief("dashboard:other", 6000, 4000) is False
 
 
-def test_the_running_job_cap_stops_the_job_past_it(monkeypatch, _fresh_store):
+def test_the_number_of_running_jobs_is_not_limited(monkeypatch, _fresh_store):
     slot = _slot()
     state = _State(slot)
     stopped: list[str] = []
@@ -1002,9 +1070,10 @@ def test_the_running_job_cap_stops_the_job_past_it(monkeypatch, _fresh_store):
     )
     monkeypatch.setattr(dash_bt, "_timed_grant_active", lambda: False)
     _fresh_store.add_global_listener(dash_bt._on_any_change(state))
-    for n in range(bt.MAX_RUNNING_JOBS + 1):
+    for n in range(60):
         _fresh_store.upsert(f"s{n}", bt.BACKEND_KAS, f"j{n}", status=bt.STATUS_RUNNING)
-    assert stopped == [bt.STOP_JOB_CAP]
+    assert stopped == []
+    assert _fresh_store.running_count(bt.BACKEND_KAS) == 60
 
 
 def test_a_job_under_a_timed_grant_stops_when_the_grant_ends(monkeypatch, _fresh_store):
@@ -1102,7 +1171,7 @@ def test_a_stop_that_fails_puts_the_job_back_in_every_limit(monkeypatch, _fresh_
     task = _fresh_store.get("sid-1", "j")
 
     async def scenario() -> None:
-        assert dash_bt.crew_stop(state, "sid-1", task, bt.STOP_JOB_CAP, "stopping it") is True
+        assert dash_bt.crew_stop(state, "sid-1", task, bt.STOP_TIME_LIMIT, "stopping it") is True
         assert _fresh_store.running_count(bt.BACKEND_KAS) == 0
         await asyncio.gather(*list(state._background_tasks))
 
@@ -1112,32 +1181,33 @@ def test_a_stop_that_fails_puts_the_job_back_in_every_limit(monkeypatch, _fresh_
     assert len(notices) == 2 and "could not stop" in notices[1]
 
 
-def test_a_failed_cap_stop_is_not_retried_by_its_own_rollback(monkeypatch, _fresh_store):
+def test_a_failed_time_limit_stop_is_not_retried_by_its_own_rollback(monkeypatch, _fresh_store):
     slot = _slot()
     state = _State(slot)
     calls: list[str] = []
     monkeypatch.setattr(dash_bt, "_notice", lambda *_a: None)
     monkeypatch.setattr(dash_bt, "_provider_for", lambda _s, _sid: object())
-    monkeypatch.setattr(dash_bt, "_timed_grant_active", lambda: False)
 
     async def refused(_provider: Any, task_id: str) -> Any:
         calls.append(task_id)
         raise bt.JobCallError("The engine refused it.")
 
     monkeypatch.setattr(dash_bt, "cancel_job", refused)
-    _fresh_store.add_global_listener(dash_bt._on_any_change(state))
 
     async def scenario() -> None:
-        for n in range(bt.MAX_RUNNING_JOBS + 1):
-            _fresh_store.upsert(f"s{n}", bt.BACKEND_KAS, f"j{n}", status=bt.STATUS_RUNNING)
+        _fresh_store.upsert("s0", bt.BACKEND_KAS, "j0", status=bt.STATUS_RUNNING)
+        late = _fresh_store.get("s0", "j0").started_awake + bt.MAX_JOB_RUN_SECS
+        assert dash_bt._time_limit_stop(state, late) == 1
         for _ in range(20):
             await asyncio.sleep(0)
             pending = [t for t in state._background_tasks if not t.done()]
             if pending:
                 await asyncio.gather(*pending)
+        # The refused stop rolled back; no look asks for it again.
+        assert dash_bt._time_limit_stop(state, late + 3600) == 0
 
     asyncio.run(scenario())
-    assert calls == [f"j{bt.MAX_RUNNING_JOBS}"]
+    assert calls == ["j0"]
 
 
 def test_rss_relief_gives_way_to_the_recycle_after_a_failed_stop_or_past_the_hard_bound(
@@ -1158,20 +1228,92 @@ def test_rss_relief_gives_way_to_the_recycle_after_a_failed_stop_or_past_the_har
     assert relief("dashboard:chat-1", 6000, 4000) is False
 
 
-def test_the_cap_stops_the_job_that_crossed_it(monkeypatch, _fresh_store):
-    # Judged once, by the crossing upsert itself: no clock, so tied start times
-    # cannot make it stop another job.
-    slot = _slot()
-    state = _State(slot)
-    stopped: list[str] = []
+def _limit_state(monkeypatch):
+    state = _State(_slot())
+    stopped: list[tuple[str, str, str]] = []
     monkeypatch.setattr(
-        dash_bt, "crew_stop", lambda _s, _sid, task, _r, _n: stopped.append(task.id) or True
+        dash_bt,
+        "crew_stop",
+        lambda _s, sid, task, reason, notice: stopped.append((sid, task.id, reason)) or True,
     )
-    monkeypatch.setattr(dash_bt, "_timed_grant_active", lambda: False)
-    _fresh_store.add_global_listener(dash_bt._on_any_change(state))
-    for n in range(bt.MAX_RUNNING_JOBS + 1):
-        _fresh_store.upsert(f"s{n}", bt.BACKEND_KAS, f"j{n}", status=bt.STATUS_RUNNING)
-    assert stopped == [f"j{bt.MAX_RUNNING_JOBS}"]
+    return state, stopped
+
+
+def test_a_job_is_stopped_at_two_hours_and_not_before(monkeypatch, _fresh_store):
+    state, stopped = _limit_state(monkeypatch)
+    _fresh_store.upsert("s0", bt.BACKEND_KAS, "j0", status=bt.STATUS_RUNNING)
+    start = _fresh_store.get("s0", "j0").started_awake
+    assert bt.MAX_JOB_RUN_SECS == 7200
+    assert dash_bt._time_limit_stop(state, start + bt.MAX_JOB_RUN_SECS - 1) == 0
+    assert stopped == []
+    assert dash_bt._time_limit_stop(state, start + bt.MAX_JOB_RUN_SECS) == 1
+    assert stopped == [("s0", "j0", bt.STOP_TIME_LIMIT)]
+
+
+def test_the_time_limit_leaves_a_job_already_stopped_or_not_kas(monkeypatch, _fresh_store):
+    state, stopped = _limit_state(monkeypatch)
+    _fresh_store.upsert("s0", bt.BACKEND_KAS, "j0", status=bt.STATUS_RUNNING)
+    _fresh_store.upsert("s1", bt.BACKEND_KAS, "j1", status=bt.STATUS_RUNNING)
+    _fresh_store.upsert("s2", bt.BACKEND_CLAUDE, "j2", status=bt.STATUS_RUNNING)
+    _fresh_store.mark_crew_stop("s0", "j0", bt.STOP_MEMORY_WATCHDOG, "stopping")
+    _fresh_store.get("s1", "j1").stop_failed = True
+    late = _fresh_store.get("s2", "j2").started_awake + bt.MAX_JOB_RUN_SECS * 2
+    assert dash_bt._time_limit_stop(state, late) == 0
+    assert stopped == []
+
+
+def test_a_resumed_job_starts_its_time_again(monkeypatch, _fresh_store):
+    clock = iter((100.0, 900.0))
+    monkeypatch.setattr(bt, "awake_now", lambda: next(clock))
+    _fresh_store.upsert("s0", bt.BACKEND_KAS, "j0", status=bt.STATUS_RUNNING)
+    assert _fresh_store.get("s0", "j0").started_awake == 100.0
+    _fresh_store.upsert("s0", bt.BACKEND_KAS, "j0", status=bt.STATUS_CANCELLED)
+    _fresh_store.upsert("s0", bt.BACKEND_KAS, "j0", status=bt.STATUS_RUNNING, resumed=True)
+    assert _fresh_store.get("s0", "j0").started_awake == 900.0
+
+
+def test_a_job_that_hit_the_limit_keeps_its_reason_over_kas_naming_the_user(_fresh_store):
+    _fresh_store.upsert("s0", bt.BACKEND_KAS, "j0", status=bt.STATUS_RUNNING)
+    _fresh_store.mark_crew_stop("s0", "j0", bt.STOP_TIME_LIMIT, "Stopped at 2 hours.")
+    _fresh_store.upsert("s0", bt.BACKEND_KAS, "j0", status=bt.STATUS_CANCELLED, stop_reason="user")
+    task = _fresh_store.get("s0", "j0")
+    assert task.status == bt.STATUS_CANCELLED and task.stop_reason == bt.STOP_TIME_LIMIT
+
+
+def test_a_retired_job_cap_record_still_loads(_fresh_store):
+    _fresh_store.upsert("s0", bt.BACKEND_KAS, "j0", status=bt.STATUS_RUNNING)
+    _fresh_store.mark_crew_stop("s0", "j0", bt.STOP_JOB_CAP, "old")
+    assert _fresh_store.get("s0", "j0").stop_reason == "job_cap"
+    assert "job_cap" in bt.STOP_REASONS
+
+
+def test_install_starts_the_time_limit_sweep_and_uninstall_cancels_it(monkeypatch, _fresh_store):
+    state = _State(_slot())
+    seen: list[Any] = []
+
+    def record_sweep(current_state: Any) -> int:
+        seen.append(current_state)
+        return 0
+
+    monkeypatch.setattr(dash_bt, "_time_limit_stop", record_sweep)
+    monkeypatch.setattr(dash_bt, "_TIME_LIMIT_SWEEP_SECS", DEFAULT_INTERVAL_SECS)
+
+    async def scenario() -> None:
+        before = asyncio.all_tasks()
+        dash_bt.install(state)
+        sweep: asyncio.Task[Any] | None = None
+        try:
+            created = asyncio.all_tasks() - before
+            assert len(created) == 1
+            sweep = created.pop()
+            await async_wait_until(lambda: seen, describe=lambda: "the sweep did not run")
+        finally:
+            dash_bt.uninstall()
+        assert sweep is not None
+        await async_wait_until(sweep.done, describe=lambda: "the sweep did not stop")
+        assert sweep.cancelled()
+
+    asyncio.run(scenario())
 
 
 def test_a_running_job_holds_its_chat(monkeypatch, _fresh_store):
@@ -1516,7 +1658,8 @@ def test_crew_stop_asks_kas_and_a_failed_stop_puts_the_job_back(monkeypatch, _fr
     assert _fresh_store.get("sid-1", "ok").stop_reason == bt.STOP_TRUST_EXPIRED
     assert _fresh_store.get("sid-1", "bad").stop_reason is None  # it counts again
     assert rows[:2] == ["stop ok", "stop bad"] and "could not stop" in rows[2]
-    state._slots.clear()  # the chat is gone: nothing to ask
+    state._slots.clear()
+    state.provider = None  # neither the closed chat nor its bound session has a provider
     assert dash_bt.crew_stop(state, "sid-1", _fresh_store.get("sid-1", "ok"), "x", "y") is False
 
 

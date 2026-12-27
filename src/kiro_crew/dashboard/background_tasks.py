@@ -9,8 +9,9 @@ adapters). This module ties it to chat slots:
   watch.
 * :func:`install` (once per gateway) makes a chat with a running KAS job busy: the
   session manager's idle hold names it, and the RSS recycle stops one of its jobs
-  instead of recycling it (:func:`_rss_relief`). It caps running KAS jobs per gateway
-  (:data:`kas_background_jobs.MAX_RUNNING_JOBS`), ends a crashed engine's jobs as
+  instead of recycling it (:func:`_rss_relief`). It stops a KAS job that has run
+  :data:`bt.MAX_JOB_RUN_SECS` (:func:`_time_limit_sweep`; the number of running jobs is
+  not limited, memory is the backstop), ends a crashed engine's jobs as
   ``outcome_unknown`` with one notice per chat (and one turn in an idle one,
   :mod:`kiro_crew.dashboard.interrupted_job_turns`), and stops a job whose call ran under a
   time-limited Trust grant when that grant ends (:func:`on_timed_grant_expired`).
@@ -59,9 +60,10 @@ NOTICE_KIND = "background_tasks"
 #: How long a job cancel Crew sends on its own waits for KAS's answer.
 _CANCEL_TIMEOUT_SECS = 60.0
 
-_JOB_CAP_NOTICE = (
-    "⚠ Kiro Crew is stopping a background job in this chat: {count} jobs already run "
-    "on this computer, the most it runs at once. Stop one, then ask again."
+_TIME_LIMIT_NOTICE = (
+    '⚠ Kiro Crew stopped the background job "{description}" in this chat: a background '
+    "job runs for at most 2 hours, a server included. Ask the agent to start it again "
+    "if it still needs to run."
 )
 _MEMORY_NOTICE = (
     '⚠ Kiro Crew is stopping the background job "{description}" in this chat to free '
@@ -229,13 +231,38 @@ def _provider_for(state: Any, session_id: str) -> Any:
         # A cron run's or a sub-agent's session has no chat slot; the run holds it.
         from kiro_crew.agent_sdk.background_settle import provider_for_session
 
-        return provider_for_session(session_id)
+        provider = provider_for_session(session_id)
+        return provider if provider is not None else _thread_provider(state, session_id)
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
     try:
         return state.sessions.get_provider(effective_session_key(slot))
     except Exception:  # noqa: BLE001
         return None
+
+
+def _thread_provider(state: Any, session_id: str) -> Any:
+    """A native Slack thread's provider for *session_id*, or None.
+
+    ``slack.wake_turns.watch`` binds the thread's session key in the store and adds no
+    chat slot; the session manager holds the thread's provider under that key
+    (as ``slack.thread_jobs`` reads it). Only a ``slack:`` key is read, so a closed
+    dashboard chat's session is not reached this way, and only a provider whose
+    ACP session is still *session_id* is returned, so a replaced session's job never
+    reaches its successor.
+    """
+    from kiro_crew.constants import SLACK_NAMESPACE
+
+    session_key = bt.STORE.session_key_of(session_id)
+    if session_key.partition(":")[0] != SLACK_NAMESPACE:
+        return None
+    try:
+        provider = state.sessions.get_provider(session_key)
+    except Exception:  # noqa: BLE001
+        return None
+    if provider is None or bt.provider_session(provider)[0] != session_id:
+        return None
+    return provider
 
 
 def _spawn(state: Any, coro: Any) -> None:
@@ -251,6 +278,26 @@ async def cancel_job(provider: Any, task_id: str) -> dict[str, Any] | None:
     return await bt.provider_job_call(
         provider, bt.METHOD_JOB_CANCEL, {"jobId": task_id}, _CANCEL_TIMEOUT_SECS
     )
+
+
+async def _tell_thread(session_id: str, text: str) -> None:
+    """A native Slack thread has no chat slot: say *text* in the thread. Best-effort.
+
+    *text* carries the job's description, which the agent wrote, so it passes the
+    shared outbound display redaction (credentials, exfiltration URLs, mentions) first.
+    """
+    try:
+        session_key = bt.STORE.session_key_of(session_id)
+        if not session_key:
+            return
+        from kiro_crew.messaging.renderer import display_safe
+
+        # circular import: the Slack handler imports this module
+        from kiro_crew.slack import wake_turns
+
+        await wake_turns.post_thread_notice(session_key, display_safe(text))
+    except Exception:  # noqa: BLE001 -- the job's record keeps the notice
+        logger.debug("background job notice not posted to a thread", exc_info=True)
 
 
 def crew_stop(
@@ -274,6 +321,8 @@ def crew_stop(
     bt.STORE.mark_crew_stop(session_id, task.id, reason, notice)
     slot_key = _registry(state)["slot_by_sid"].get(session_id, "")
     _notice(state, slot_key, notice, notice_meta)
+    if not slot_key:
+        _spawn(state, _tell_thread(session_id, notice))
 
     async def _go() -> None:
         failed = False
@@ -289,9 +338,10 @@ def crew_stop(
             # limit asks to stop it again (the RSS recycle then runs), and the chat
             # is told.
             bt.STORE.clear_crew_stop(session_id, task.id)
-            _notice(
-                state, slot_key, _STOP_FAILED_NOTICE.format(description=task.description or task.id)
-            )
+            failed_notice = _STOP_FAILED_NOTICE.format(description=task.description or task.id)
+            _notice(state, slot_key, failed_notice)
+            if not slot_key:
+                await _tell_thread(session_id, failed_notice)
 
     _spawn(state, _go())
     return True
@@ -339,22 +389,42 @@ def _on_any_change(state: Any) -> bt.Listener:
                 # time during the run.
                 notice = _TRUST_NOTICE.format(description=task.description or task.id)
                 crew_stop(state, session_id, task, bt.STOP_TRUST_EXPIRED, notice)
-        if not bt.STORE.first_running(session_id, task.id):
-            return
-        if bt.STORE.running_count(bt.BACKEND_KAS) <= bt.MAX_RUNNING_JOBS:
-            return
-        # The job that just crossed the cap stops, never one admitted before it.
-        current = bt.STORE.get(session_id, task.id)
-        if current is not None:
-            crew_stop(
-                state,
-                session_id,
-                current,
-                bt.STOP_JOB_CAP,
-                _JOB_CAP_NOTICE.format(count=bt.MAX_RUNNING_JOBS),
-            )
+        # Judged once: the Trust check above runs on a job's first running frame only.
+        bt.STORE.first_running(session_id, task.id)
 
     return heard
+
+
+#: How often the time limit looks at the running jobs.
+_TIME_LIMIT_SWEEP_SECS = 30.0
+
+
+def _time_limit_stop(state: Any, now: float | None = None) -> int:
+    """Stop each running KAS job that ran :data:`bt.MAX_JOB_RUN_SECS`; how many stops began.
+
+    Counted on the awake clock, so a host sleep does not use a job's time up. A job
+    already being stopped, or one whose stop failed, is left (``running_tasks``); a
+    stop with no session to ask is tried again at the next look.
+    """
+    now = bt.awake_now() if now is None else now
+    started = 0
+    for session_id, task in bt.STORE.running_tasks(bt.BACKEND_KAS):
+        if now - task.started_awake < bt.MAX_JOB_RUN_SECS:
+            continue
+        notice = _TIME_LIMIT_NOTICE.format(description=task.description or task.id)
+        if crew_stop(state, session_id, task, bt.STOP_TIME_LIMIT, notice):
+            started += 1
+    return started
+
+
+async def _time_limit_sweep(state: Any) -> None:
+    """Look at the running jobs every :data:`_TIME_LIMIT_SWEEP_SECS` until cancelled."""
+    while True:
+        await asyncio.sleep(_TIME_LIMIT_SWEEP_SECS)
+        try:
+            _time_limit_stop(state)
+        except Exception:  # noqa: BLE001 -- the next look tries again
+            logger.warning("background jobs: the time limit's look failed", exc_info=True)
 
 
 def _run_started(state: Any, session_id: str) -> float | None:
@@ -863,7 +933,7 @@ _UNINSTALL: list[Callable[[], None]] = []
 
 
 def install(state: Any) -> None:
-    """Hold busy chats, cap running jobs, end a crashed engine's jobs. Replaces an earlier install."""
+    """Hold busy chats, stop a job at its time limit, end a crashed engine's jobs. Replaces an earlier install."""
     from kiro_crew import runtime_death
     from kiro_crew.dashboard import background_move_limits
 
@@ -878,6 +948,12 @@ def install(state: Any) -> None:
     except RuntimeError:  # installed off a loop: no job stop to schedule on
         loop = None
     if loop is not None:
+        sweep = loop.create_task(_time_limit_sweep(state))
+
+        def _stop_sweep() -> None:
+            sweep.cancel()
+
+        _UNINSTALL.append(_stop_sweep)
 
         def _yolo_changed() -> None:
             # From any thread, maybe under chat_yolo's lock: the stop runs on the loop.

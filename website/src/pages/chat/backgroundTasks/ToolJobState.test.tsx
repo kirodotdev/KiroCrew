@@ -86,6 +86,13 @@ describe('ToolJobLine', () => {
   })
 })
 
+describe('a job stopped at its time limit', () => {
+  it('names the limit as the cause', () => {
+    mount(<ToolJobLine slot={SLOT} task={task({ status: 'cancelled', stop_reason: 'job_time_limit', can_cancel: false, can_read_output: false })} />)
+    expect(screen.getByTestId('tool-job-cause').textContent).toContain('2 hours')
+  })
+})
+
 describe('MoveToBackgroundBtn', () => {
   it('keeps the button after a moved answer and sends the call id', async () => {
     vi.mocked(api.backgroundTaskMove).mockResolvedValue({ outcome: 'moved', task_id: 'toolu_1' })

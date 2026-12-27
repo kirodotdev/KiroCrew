@@ -34,6 +34,12 @@ describe('parseBackgroundTask', () => {
     expect(parseBackgroundTask(rec({ status: 'cancelled', stop_reason: 'memory_watchdog' }))?.stop_reason).toBe('memory_watchdog')
     expect(parseBackgroundTask(rec({ status: 'cancelled', stop_reason: 'gremlins' }))?.stop_reason).toBeNull()
   })
+
+  it('keeps the stops Kiro Crew makes of a job past its time or its run', () => {
+    for (const reason of ['job_time_limit', 'job_cap', 'run_deadline']) {
+      expect(parseBackgroundTask(rec({ status: 'cancelled', stop_reason: reason }))?.stop_reason).toBe(reason)
+    }
+  })
 })
 
 describe('parseBackgroundTaskList', () => {

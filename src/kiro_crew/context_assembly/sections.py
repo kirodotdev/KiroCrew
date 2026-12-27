@@ -1129,7 +1129,10 @@ _JOBS_RULE_HEAD = (
     "searches the first one's log file (its start result names it) every second, prints a "
     "line each minute and ends when it finds that line, for at most 30 minutes. Then go on "
     "or end your turn: the second job's end brings you the line. For the next such line, "
-    "start it again from the line after"
+    "start it again from the line after. A job runs for at most 2 hours, a server "
+    "included: Kiro Crew then stops it, and its result reads as cancelled by a person. "
+    "The limit stopped it, so never report that anyone stopped it; start the work again "
+    "if it still needs doing, and split work that takes longer"
 )
 JOBS_RUNTIME_PROCESS_RULE = (
     f"{_JOBS_RULE_HEAD}. When you start a job, say so in one line. When nothing is left to "

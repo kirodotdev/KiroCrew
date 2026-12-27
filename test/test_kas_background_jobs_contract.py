@@ -482,3 +482,12 @@ def test_a_compaction_after_a_load_follows_what_the_load_stated(setting, tmp_pat
     setting(False)
     _start("dashboard:chat-1")  # the load
     assert not _has_job_text(block(False))
+
+
+def test_the_jobs_rule_tells_the_agent_the_two_hour_limit_and_who_stops_it():
+    from kiro_crew.agent_sdk import background_tasks as bt
+
+    assert bt.MAX_JOB_RUN_SECS == 2 * 60 * 60
+    for rule in (sections.JOBS_RUNTIME_PROCESS_RULE, sections.JOBS_RUN_RUNTIME_PROCESS_RULE):
+        assert "at most 2 hours" in rule
+        assert "never report that anyone stopped it" in rule

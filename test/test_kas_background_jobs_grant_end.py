@@ -51,7 +51,7 @@ def _stops(monkeypatch) -> list[tuple[str, str]]:
 def _move_to_background(state: Any, stopped: list, job: str, call: str, chat: str = "") -> None:
     """KAS's order: the job's first update, then the card that names its call. What
     ``stops_at_once`` says of the call before is what happens to its job."""
-    stops = background_move_limits.stops_at_once(state)("s", call, 0)
+    stops = background_move_limits.stops_at_once(state)("s", call)
     bt.STORE.upsert("s", bt.BACKEND_KAS, job, status=bt.STATUS_RUNNING)
     if chat:
         bt.STORE.bind("s", chat, None)
