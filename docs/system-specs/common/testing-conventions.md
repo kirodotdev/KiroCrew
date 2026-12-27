@@ -3336,6 +3336,11 @@ tests; the classes below are what the rest was made of.
   worker reads the home off each wake and folds each home's share through it, and the
   crew-log cold-cell prime (`crew_log.slot_prime`) resolves it in `schedule` on the
   caller's thread and submits `_run` through it (#41332).
+  The Crew API streams' pool does the same for every piece of work it takes
+  (`executors.submit_crew_stream` resolves the home as it is called): a cancel ends
+  only the caller's wait, and the startup stream sweep of one
+  test's app, run late on that pool, read the next test's grant record, so a credential
+  that test never stored read as revoked.
   The `mc-maint` pool is the gateway's own, so `_join_test_loop_executor` (which joins
   the TEST LOOP's default executor at teardown) cannot reach it; the caller-resolves rule
   is the fix there. The loop's executor is covered: a cache write-through in
