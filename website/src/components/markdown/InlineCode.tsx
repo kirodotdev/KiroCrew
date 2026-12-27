@@ -247,6 +247,14 @@ function revealHintFor(isDir: boolean, platform: GatewayPlatform, canReveal: boo
  * activation is spent by then (`utils/clipboard.ts`), and the chip's name says
  * "Copy".
  */
+/**
+ * The copy chips this module rendered. A reply's HTML can carry
+ * `data-chip-action="copy"` on any element the sanitizer keeps, so a reader
+ * that walks a reply for its copy chips (`useReplyActionShortcut`) keeps only
+ * the elements in this set.
+ */
+export const renderedCopyChips = new WeakSet<HTMLElement>()
+
 function CopyableCode({ className, safeProps, text, children, onIntent }: {
   className: string
   safeProps: Record<string, unknown>
@@ -268,6 +276,7 @@ function CopyableCode({ className, safeProps, text, children, onIntent }: {
   return (
     <>
       <code
+        ref={el => { if (el) renderedCopyChips.add(el) }}
         className={`${className} cursor-copy underline decoration-dotted decoration-muted underline-offset-2`}
         // Inbound props first, so a `<code>` arriving from raw HTML cannot
         // overwrite the role, the name or the handlers that make this honest.

@@ -14,8 +14,10 @@ import {
   loadPanelToggleOverrides,
   matchPanelToggleEvent,
   requestRecentFilter,
+  requestReplyAction,
   requestStopTurn,
   RECENT_FILTER_SHORTCUT_WINDOWS,
+  REPLY_ACTION_SHORTCUTS,
   PANEL_TOGGLE_SHORTCUTS_EVENT,
   PANEL_TOGGLE_SHORTCUTS_KEY,
   PANEL_TOGGLES_SKIPPING_SHELL,
@@ -866,6 +868,11 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     'recent-day': undefined,
     'recent-week': undefined,
     'recent-off': undefined,
+    // Asked of the open main chat's latest reply through `requestReplyAction` below.
+    'quote-last-reply': undefined,
+    'copy-last-reply-markdown': undefined,
+    'copy-last-reply-rich': undefined,
+    'copy-last-reply-command': undefined,
     // Handled by the focused terminal (TERMINAL_FOCUS_PANEL_TOGGLE_IDS), never here.
     'terminal-clear': undefined,
   }), [onToggleLeftSidebar, onToggleSessionPanel, onToggleSidePanel, onToggleTerminal, onNewTerminal, onCloseTerminalTab, onPrevTerminalTab, onNextTerminalTab, onToggleSideTerminal])
@@ -1043,6 +1050,15 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     if (panelToggle && panelToggle in RECENT_FILTER_SHORTCUT_WINDOWS && enabled && !disabled
         && !e.defaultPrevented && !isTerminalTarget(e.target)
         && requestRecentFilter(RECENT_FILTER_SHORTCUT_WINDOWS[panelToggle] ?? null)) {
+      e.preventDefault()
+      return
+    }
+    // The reply keys are claimed only when the open main chat's latest finished
+    // reply answers; otherwise they fall through. They yield to a terminal and to
+    // a crew window, as the stop key does.
+    const replyAction = panelToggle ? REPLY_ACTION_SHORTCUTS[panelToggle] : undefined
+    if (replyAction && enabled && !disabled && !e.defaultPrevented
+        && !isTerminalTarget(e.target) && !crewWindowShown() && requestReplyAction(replyAction, e.repeat)) {
       e.preventDefault()
       return
     }

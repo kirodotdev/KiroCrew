@@ -343,6 +343,10 @@ export const PANEL_TOGGLE_LABEL_KEY: Record<PanelToggleId, string> = {
   'recent-day': 'hooks.useKeyboardShortcuts.recent_filter_day',
   'recent-week': 'hooks.useKeyboardShortcuts.recent_filter_week',
   'recent-off': 'hooks.useKeyboardShortcuts.recent_filter_off',
+  'quote-last-reply': 'hooks.useKeyboardShortcuts.quote_last_reply',
+  'copy-last-reply-markdown': 'hooks.useKeyboardShortcuts.copy_last_reply_markdown',
+  'copy-last-reply-rich': 'hooks.useKeyboardShortcuts.copy_last_reply_rich',
+  'copy-last-reply-command': 'hooks.useKeyboardShortcuts.copy_last_reply_command',
   'terminal-clear': 'hooks.useKeyboardShortcuts.clear_terminal',
 }
 
