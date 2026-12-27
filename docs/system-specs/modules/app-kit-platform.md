@@ -2792,6 +2792,22 @@ surface that constructs an app context MUST pass a real broadcaster.
 
 Writer: `apps/lifecycle.py`; consumer: an app's `publish`/`_broadcast`.
 
+The dashboard delivers the frame to the app's own pages (level 124). `EventBus` sends one
+`app_event` frame that names the publisher; `useWebSocket` hands it to
+`utils/appEvents.ts`, which calls the `useAppEvents` listeners of that app and event and of
+no other app, as `ws_event_scope` does for an app's token. Each frame asks the shared `['apps']` list
+whether the app is on and its approved `permissions.events` hold the event
+(`grantedEvents`). An app page reads its own app once; the list is read again on each
+`app_state` frame, which an enable, a disable and an approval send, by the shell and by a
+desktop window for itself (`DesktopWindowRoot`), and once after each reconnect
+(`runReconnectCatchUp`), for the frames a gap lost. An update sends `app_reload`, which reloads
+the page. Of the window events `mc:app:<name>` only `slots` reaches an app: another name can
+carry another app's data (`mc:app:badge`). The payload is handed over as data. A page that is hidden but mounted hears its events; one that is not mounted, or whose
+socket is down, misses them and gets no replay. Both hosts of app code
+(`AppHost`, `SessionControlHost`) subscribe through `subscribeAppEvent`. A desktop window
+runs the same socket, so it hears them too. `useWebSocket.appEvents.test.tsx` checks the
+way from the frame to the listener.
+
 ## 8a. `ctx.crewmate` proposes; only the owner's press creates
 
 `build_app_context` builds `ctx.crewmate` (`apps/crewmate_sdk.py::CrewmateSDK`) only when `crewmate_sdk.PREVIEW_ENABLED` is on (off until the owner view below ships), the manifest's `permissions.proposeCrewmate` is literally `true` and the builder passed the gateway's Application as `crewmate_host`. Both builders pass it (`hooks_integration._build_app_context_from_info`, `LifecycleDispatcher._build_context`), whatever the app's `routes` hook says, because the SDK never hands the Application to the app.

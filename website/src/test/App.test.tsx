@@ -13,7 +13,7 @@ import { LAZY_ROUTE_CHUNK } from './lazyRouteChunk'
 import { readIndexCss } from './indexCssSource'
 import App, { NavBadge } from '../App'
 import { api } from '../api/client'
-import { sseConnected, sseDisconnected, markSlotUnread } from '../store/dashboardSlice'
+import { sseDisconnected, markSlotUnread } from '../store/dashboardSlice'
 import { openActivityPanel, sseSubagentQueued } from '../store/chatSlice'
 import { SHORTCUTS_ENABLED_KEY } from '../hooks/useKeyboardShortcuts'
 import SegmentedControl from '../components/SegmentedControl'
@@ -869,17 +869,12 @@ describe('App routing', () => {
     ;(api.listApps as ReturnType<typeof vi.fn>)
       .mockResolvedValueOnce([])        // mount: gateway not ready, empty list
       .mockResolvedValueOnce([lateApp]) // after reconnect: app is now listed
-    const store = createTestStore()
-    renderWithProviders(<App />, { route: '/chat', store })
+    renderWithProviders(<App />, { route: '/chat' })
     // Let the (empty) mount fetch settle; the app is absent.
     await waitFor(() => expect(screen.getByText('Sessions')).toBeInTheDocument())
     expect(screen.queryByText('Late App')).not.toBeInTheDocument()
-    // Simulate a `kirocrew update` restart: the WS connects, drops, reconnects.
-    // Only the reconnect (after a drop) refetches the Apps nav — the rail
-    // self-heals without a manual reload.
-    act(() => { store.dispatch(sseConnected()) })
-    act(() => { store.dispatch(sseDisconnected()) })
-    act(() => { store.dispatch(sseConnected()) })
+    // What the socket's reconnect catch-up sends (useWebSocket.appEvents.test.tsx).
+    act(() => { window.dispatchEvent(new Event('mc:apps-changed')) })
     expect(await screen.findByText('Late App')).toBeInTheDocument()
   })
 

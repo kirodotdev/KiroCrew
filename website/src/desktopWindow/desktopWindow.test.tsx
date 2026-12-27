@@ -24,7 +24,7 @@ import {
 } from './desktopWindowTarget'
 
 const hosted = vi.hoisted(() => ({ props: [] as Record<string, unknown>[] }))
-const apps = vi.hoisted(() => ({ rows: [] as unknown[], fail: null as Error | null }))
+const apps = vi.hoisted(() => ({ rows: [] as unknown[], fail: null as Error | null, reads: 0 }))
 const socket = vi.hoisted(() => ({ mounts: 0 }))
 
 /** Stands in for the app: renders its entry, and a button that runs its SDK `navigate('/chat')`. */
@@ -56,7 +56,7 @@ vi.mock('../api/client', async () => {
   const actual = await vi.importActual<typeof import('../api/client')>('../api/client')
   return {
     ...actual,
-    api: { ...actual.api, listApps: () => (apps.fail ? Promise.reject(apps.fail) : Promise.resolve(apps.rows)) },
+    api: { ...actual.api, listApps: () => (apps.reads++, apps.fail ? Promise.reject(apps.fail) : Promise.resolve(apps.rows)) },
   }
 })
 
@@ -181,6 +181,30 @@ describe('DesktopWindowPage', () => {
     expect(queryByTestId('hosted-app')).toBeNull()
     expect(hosted.props).toEqual([])
     expect(socket.mounts).toBe(0)
+  })
+
+  it('reads the app list again when an app changed, and keeps the window when that read fails', async () => {
+    apps.rows = [row()]
+    const b = bridge()
+    renderWithProviders(<DesktopWindowPage target={{ app: 'pets', window: 'pet' }} bridge={b} />)
+    await waitFor(() => expect(hosted.props.length).toBeGreaterThan(0), { timeout: APP_LIST_TIMEOUT_MS })
+    const last = () => hosted.props[hosted.props.length - 1].app as { approvedGrants?: unknown }
+
+    apps.rows = [row({ approvedGrants: { events: ['pets:move'] } })]
+    window.dispatchEvent(new Event('mc:apps-changed'))
+    await waitFor(() => expect(last().approvedGrants).toEqual({ events: ['pets:move'] }), { timeout: APP_LIST_TIMEOUT_MS })
+
+    apps.fail = new Error('gateway restarting')
+    const before = apps.reads
+    window.dispatchEvent(new Event('mc:apps-changed'))
+    await waitFor(() => expect(apps.reads).toBeGreaterThan(before), { timeout: APP_LIST_TIMEOUT_MS })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(b.close).not.toHaveBeenCalled()
+
+    apps.fail = null
+    apps.rows = [row({ enabled: false })]
+    window.dispatchEvent(new Event('mc:apps-changed'))
+    await waitFor(() => expect(b.close).toHaveBeenCalled(), { timeout: APP_LIST_TIMEOUT_MS })
   })
 
   it('closes the window when the app list cannot be read', async () => {
