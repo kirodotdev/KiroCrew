@@ -4,14 +4,18 @@
 but only code that has that lock takes it. A gateway started before the lock
 existed, and still running after the package was upgraded, writes the registry
 with its thread lock alone, so a CLI write interleaved with its hint write is
-lost. A gateway that does take the lock says so here: at boot it writes
+lost. A gateway that does take the lock says so here: once it is ready it writes
 ``run/gateway-<port>.registry-lock`` naming its own pid and start identity
 (:func:`write_record`). The CLI writes the registry only when every live gateway
 of this data home carries such a record (:func:`gateways_without_lock`).
 
 The record is bound to the process by the same start identity the pid sidecar
 carries (``run_marker.pid_start_token``), so a record a crashed gateway left
-behind never vouches for a later process on the same pid. It lives in the
+behind never vouches for a later process on the same pid. A live pid whose
+sidecar has no start identity counts as a gateway without the lock unless it
+wrote a token-less record itself, because a gateway from before the ``.start``
+sidecar looks exactly like that. Until a booting gateway writes its record, a
+CLI write is refused, which is the safe side. The record lives in the
 owner-only ``run/`` directory beside the pid sidecar it is read against.
 """
 
@@ -21,6 +25,7 @@ import logging
 import os
 from pathlib import Path
 
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 from kiro_crew.config.paths import config_dir
 from kiro_crew.instances import run_marker
@@ -44,15 +49,14 @@ def _record_for(pid: int, token: str) -> str:
 def write_record(port: int) -> None:
     """Best-effort: record that this process takes the registry file lock.
 
-    Called by the gateway at boot, beside its pid record. A failure only means
+    Called by the gateway after READY, beside its run-marker. A failure only means
     the CLI refuses registry writes until the gateway restarts, so it is logged
     and never raised.
     """
     pid = os.getpid()
+    # "" on a host that cannot read its own start identity; the pid sidecar then
+    # carries none either, and the reader matches the two the same way.
     token = run_marker.pid_start_token(pid)
-    if not token:
-        logger.info("No start identity for pid %s: not writing the registry-lock record", pid)
-        return
     try:
         atomic_write(record_path(port), _record_for(pid, token), mode=0o600)
     except Exception as exc:  # best-effort, like the pid record beside it
@@ -71,8 +75,8 @@ def gateways_without_lock() -> list[int]:
     """Pids of the live gateways of this data home that do not take the file lock.
 
     A gateway is live when its pid sidecar's start identity still matches the
-    process holding that pid. A sidecar with no start identity cannot be proven
-    live and is skipped, as every other reader of it does.
+    process holding that pid. A sidecar with no start identity counts when its
+    pid exists, because it cannot be told from a gateway older than the lock.
     """
     run_dir = config_dir() / run_marker.RUN_DIR_NAME
     try:
@@ -89,7 +93,16 @@ def gateways_without_lock() -> list[int]:
         if record is None:
             continue
         pid, token = record
-        if not token or run_marker.pid_start_token(pid) != token:
+        if not token:
+            # No start identity: a gateway from before the ``.start`` sidecar, or
+            # one on a host that cannot read it. Only a gone pid is skipped; a
+            # live one counts unless it wrote its own token-less record.
+            if platform_compat.pid_exists(pid) and _read_record(int(port_text)) != _record_for(
+                pid, ""
+            ):
+                stale.append(pid)
+            continue
+        if run_marker.pid_start_token(pid) != token:
             continue
         if _read_record(int(port_text)) != _record_for(pid, token):
             stale.append(pid)

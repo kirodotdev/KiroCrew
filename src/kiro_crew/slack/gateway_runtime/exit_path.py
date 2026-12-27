@@ -601,6 +601,11 @@ def _write_marker_worker(self: GatewayOrchestrator, run_marker: Any, port: int) 
         # A test-mode gateway is a throwaway on a temp data home: its pointer would
         # land in the real home's run dir, and a killed one would leave it stale.
         run_marker.write_marker(port, publish_pointer=not getattr(self, "_test_mode", False))
+        # After READY, off the boot path: until it lands, a CLI registry write
+        # is refused, which is the safe side. Best-effort, it never raises.
+        from kiro_crew.instances import registry_lock_peer
+
+        registry_lock_peer.write_record(port)
     finally:
         if self._marker_clear_pending.is_set():
             try:

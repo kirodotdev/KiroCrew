@@ -396,6 +396,23 @@ class TestLockPeer:
         (run_dir / "gateway-5476.registry-lock").write_text(f"{os.getpid()} older-start\n")
         assert registry_lock_peer.gateways_without_lock() == [os.getpid()]
 
+    def test_a_live_pid_with_no_start_identity_counts(self, run_dir, monkeypatch) -> None:
+        from kiro_crew.instances import registry_lock_peer
+
+        # A gateway from before the .start sidecar: a pid file and nothing else.
+        (run_dir / "gateway-5476.pid").write_text(f"{os.getpid()}\n")
+        assert registry_lock_peer.gateways_without_lock() == [os.getpid()]
+        # A gateway on a host with no start identity writes a token-less record.
+        (run_dir / "gateway-5476.registry-lock").write_text(f"{os.getpid()} \n")
+        assert registry_lock_peer.gateways_without_lock() == []
+
+    def test_a_gone_pid_with_no_start_identity_is_ignored(self, run_dir, monkeypatch) -> None:
+        from kiro_crew.instances import registry_lock_peer
+
+        (run_dir / "gateway-5476.pid").write_text("4242\n")
+        monkeypatch.setattr(registry_lock_peer.platform_compat, "pid_exists", lambda _pid: False)
+        assert registry_lock_peer.gateways_without_lock() == []
+
     def test_add_and_update_refuse_while_one_runs(
         self, registry, audits, monkeypatch, capsys
     ) -> None:
