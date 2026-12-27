@@ -18,10 +18,11 @@ arithmetic. A comparison whose left side it cannot read as a span gets a second 
 (``wide``) that also follows a helper the same file defines (``_gate_seconds(cmd) <
 2.0``, ``_, cost = _thread_cpu(run)``), a list the span was appended to, a list
 literal or comprehension, the calls in :data:`_FOLDS`, and a span with a constant
-added. So the second pass only adds sites. In it a limit excuses the comparison as a
-ratio only when every argument of a fold is a span. The detector takes the ratchet's parsed module (``tree``, ``asserts``,
-``calls``, ``stdlib_of``, ``enclosing_function``); the ratchet owns counting and runs
-the cases kept here.
+added. So the second pass only adds sites, and only against a limit that is certainly
+a fixed amount (:func:`_absolute`): a limit that could hold a timing reading, or that
+it cannot resolve, is not counted. The detector takes the ratchet's parsed module
+(``tree``, ``asserts``, ``calls``, ``stdlib_of``, ``enclosing_function``); the ratchet
+owns counting and runs the cases kept here.
 """
 
 from __future__ import annotations
@@ -373,9 +374,38 @@ def _by_name(name: str) -> int:
     return 0 if _CONSTANT.match(name) or not _DELTA_NAMES.search(name) else _STRONG
 
 
-def _returned(
-    clocks: _Clocks, call: ast.AST, position: int | None, seen: frozenset, every: bool
-) -> int:
+def _absolute(clocks: _Clocks, fn: ast.AST | None, node: ast.AST, seen=frozenset()) -> bool:
+    """*node* is certainly a fixed amount: literals, constants, and locals assigned
+    nothing else. Anything that could hold a timing reading is not."""
+    if isinstance(node, ast.BinOp):
+        return all(_absolute(clocks, fn, side, seen) for side in (node.left, node.right))
+    if isinstance(node, ast.UnaryOp):
+        return _absolute(clocks, fn, node.operand, seen)
+    if isinstance(node, ast.IfExp):
+        return all(_absolute(clocks, fn, side, seen) for side in (node.body, node.orelse))
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+        if node.func.id in {"float", "int"}:
+            return all(isinstance(arg, ast.Constant) for arg in node.args)
+        if node.func.id in {"min", "max"}:
+            return all(_absolute(clocks, fn, arg, seen) for arg in node.args)
+    if _constant(node):
+        return True
+    if not isinstance(node, ast.Name) or fn is None or node.id in seen:
+        return False
+    values = clocks.values(fn, node.id)
+    stores = sum(
+        isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) and n.id == node.id
+        for n in ast.walk(fn)
+    )
+    # A store that is not a plain assignment (``+=``, a loop or tuple target) is unknown.
+    return (
+        bool(values)
+        and stores == len(values)
+        and all(_absolute(clocks, fn, value, seen | {node.id}) for value in values)
+    )
+
+
+def _returned(clocks: _Clocks, call: ast.AST, position: int | None, seen: frozenset) -> int:
     """The strongest span a helper *call* hands back, or in tuple slot *position*.
     A returned cutoff (``time.time() - 86400``) is not a span."""
     found = 0
@@ -393,18 +423,15 @@ def _returned(
                     continue
                 value = value.elts[position]
             if not _cutoff(clocks, value):
-                found = max(found, _span(clocks, helper, value, entered, True, every))
+                found = max(found, _span(clocks, helper, value, entered, True))
     return found
 
 
-def _wide_span(
-    clocks: _Clocks, fn: ast.AST | None, node: ast.AST, seen: frozenset, every: bool
-) -> int | None:
+def _wide_span(clocks: _Clocks, fn: ast.AST | None, node: ast.AST, seen: frozenset) -> int | None:
     """The shapes only the wide pass follows; None leaves *node* to the shared rules."""
 
     def combined(items: list[ast.AST]) -> int:
-        found = [_span(clocks, fn, item, seen, True, every) for item in items]
-        return (min if every else max)(found, default=0)
+        return max((_span(clocks, fn, item, seen, True) for item in items), default=0)
 
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
         # A span with slack added (``small * 8 + 0.05``) is still a span.
@@ -413,8 +440,8 @@ def _wide_span(
                 return combined([side])
         return 0
     if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Div, ast.FloorDiv)):
-        # One span over another is a ratio, not a duration.
-        return 0 if _span(clocks, fn, node.right, seen, True, every) else None
+        # A span over anything but a fixed amount may be a ratio, not a duration.
+        return None if _absolute(clocks, fn, node.right) else 0
     if isinstance(node, (ast.ListComp, ast.GeneratorExp)):
         # An element built from the loop's own names is data, not a reading taken here,
         # unless it is a call to a helper of this file.
@@ -432,22 +459,22 @@ def _wide_span(
     if isinstance(node, (ast.List, ast.Tuple)):
         return combined(node.elts)
     if isinstance(node, ast.Await):
-        return _returned(clocks, node, None, seen, every)
+        return _returned(clocks, node, None, seen)
     if isinstance(node, ast.Call):
         if clocks.kind(node):
             return None
         name = _dotted(node.func).rsplit(".", 1)[-1]
         if name not in _FOLDS:
-            return _returned(clocks, node, None, seen, every)
+            return _returned(clocks, node, None, seen)
         return combined(node.args[:1] if name in {"round", "sorted"} else node.args)
     base = node.value if isinstance(node, ast.Subscript) else node
     if isinstance(base, ast.Name) and base.id not in seen:
         inner = seen | {base.id}
         for owner, item in clocks.appends(fn, base.id):
-            if _span(clocks, owner, item, inner, True, every) == _STRONG:
+            if _span(clocks, owner, item, inner, True) == _STRONG:
                 return _STRONG
     if isinstance(node, ast.Subscript) and isinstance(node.value, (ast.Call, ast.Name)):
-        return _span(clocks, fn, node.value, seen, True, every) or None
+        return _span(clocks, fn, node.value, seen, True) or None
     return None
 
 
@@ -457,18 +484,17 @@ def _span(
     node: ast.AST,
     seen: frozenset = frozenset(),
     wide: bool = False,
-    every: bool = False,
 ) -> int:
     """:data:`_STRONG` for a span read off the real clock or named like one, else
     :data:`_WEAK` (a delta-named attribute) or 0. *wide* follows helpers, lists and
-    folds too; *every* then needs all of a fold's arguments to be spans."""
+    folds too."""
     if wide:
-        followed = _wide_span(clocks, fn, node, seen, every)
+        followed = _wide_span(clocks, fn, node, seen)
         if followed is not None:
             return followed
     if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Mult, ast.Div, ast.FloorDiv)):
         sides = (node.left, node.right) if isinstance(node.op, ast.Mult) else (node.left,)
-        return max(_span(clocks, fn, side, seen, wide, every) for side in sides)
+        return max(_span(clocks, fn, side, seen, wide) for side in sides)
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Sub):
         # The clock on the left: time since a stamp. On the right it is time remaining.
         kind = clocks.kind(node.left)
@@ -491,14 +517,14 @@ def _span(
             if wide and node.id not in seen:
                 inner = seen | {node.id}
                 for value, index in clocks.unpacked(fn, node.id):
-                    if _returned(clocks, value, index, inner, every) == _STRONG:
+                    if _returned(clocks, value, index, inner) == _STRONG:
                         return _STRONG
             return _by_name(node.id)
         if node.id in seen:
             return 0
         inner = seen | {node.id}
         found = max(
-            0 if _cutoff(clocks, value) else _span(clocks, fn, value, inner, wide, every)
+            0 if _cutoff(clocks, value) else _span(clocks, fn, value, inner, wide)
             for value in values
         )
         if all(_opaque(clocks, value) for value in values):
@@ -511,10 +537,12 @@ def _span(
 
 def _bounds(clocks: _Clocks, fn: ast.AST | None, span: ast.AST, limit: ast.AST) -> bool:
     found = _span(clocks, fn, span)
-    wide = not found
-    if wide:
+    if not found:
+        # The wide pass counts only against a limit that is certainly a fixed amount.
         found = _span(clocks, fn, span, wide=True)
-    if found and _span(clocks, fn, limit, wide=wide, every=wide):
+        if not _absolute(clocks, fn, limit):
+            return False
+    elif _span(clocks, fn, limit):
         # Span against span (``elapsed >= min_duration``, ``again < waited / 4``): a
         # floor or a ratio of two readings of the same host, not a budget.
         return False
@@ -655,9 +683,10 @@ K8_CASES: tuple[tuple[str, ...], str] = (
         _SECS + "def test_x():\n    assert max(secs(c) for c in cmds) < 2.0\n",
         _SECS + "def test_x():\n    xs = [secs(), secs()]\n    assert sorted(xs)[0] < 2.0\n",
         _SECS + "def test_x():\n    assert 0.1 + round(secs(), 2) < 2.0\n",
-        # A limit that only mentions a span is still a budget.
+        # A fixed amount held in a local.
+        _SECS + "def test_x():\n    cap = 2 * 5\n    assert secs() < cap\n",
+        # A limit the first pass counts stays counted when it mentions a span.
         _SECS + "def test_x():\n    small = secs()\n" "    assert elapsed < max(30.0, small * 8)\n",
-        _SECS + "def test_x():\n    small = secs()\n" "    assert secs() < max(30.0, small * 8)\n",
         "def budget():\n    return wall_budget\ndef test_x():\n    assert elapsed < budget()\n",
         "def test_x():\n    caps = []\n    caps.append(max_duration)\n"
         "    assert elapsed < caps[0]\n",
@@ -701,6 +730,19 @@ K8_CASES: tuple[tuple[str, ...], str] = (
     # A baseline taken over a helper's readings makes a ratio.
     "    assert secs() < min(secs(c) for c in cmds) * 4\n"
     "    xs = [secs(c) for c in cmds]\n    assert secs() < min(xs) * 4\n"
+    "    b = min(secs(c) for c in cmds)\n    assert secs() < b * 4\n"
+    "    assert large < b * 4\n"
+    # The second pass counts nothing against a limit that may hold a reading.
+    "    assert secs() < max(30.0, small * 8)\n"
+    "    assert secs() < min(round(secs(c), 3) for c in cmds) * 4\n"
+    "    assert secs() < min(secs(c) * 1000 for c in cmds) * 4\n"
+    "def best_of(n):\n    best = float('inf')\n    for _ in range(3):\n"
+    "        t = time.perf_counter()\n        run(n)\n"
+    "        best = min(best, time.perf_counter() - t)\n    return best\n"
+    "def test_j():\n    assert best_of(8) < best_of(1) * 10\n"
+    "    base = best_of(1)\n    assert best_of(8) < base * 10\n"
+    "    total = 0.0\n    for c in cmds:\n        total += best_of(c)\n"
+    "    assert best_of(8) < total\n    assert secs() / best_of(1) < 8.0\n"
     "def cut():\n    return time.time() - 86400\n"
     "def test_l():\n    assert st.st_mtime > cut()\n"
     "class A:\n    def get(self):\n        t = time.monotonic()\n"

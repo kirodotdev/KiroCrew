@@ -124,9 +124,10 @@ promise-sleep, `waitForTimeout`); a deliberate one says why with
   only adds sites, follows a helper the same file defines (`_gate_seconds(cmd) < 2.0`,
   `_, cost = _thread_cpu(run)`), a list the span is appended to (`elapsed[0] < 5.0`), a
   list literal or comprehension, `min` / `max` / `sum` / `round` / `sorted` / `median` /
-  `mean` of those, and a span with a constant added. There a fold on the limit side
-  excuses a ratio only when all its arguments are spans (`max(30.0, small * 8)` is a
-  30 s budget). A helper imported from another file is not followed. A loop is `loop`,
+  `mean` of those, and a span with a constant added. It counts such a span only against a
+  limit that is certainly a fixed amount (a literal, a constant, or a local assigned
+  nothing else), so a limit that may hold a timing reading is left alone. A helper
+  imported from another file is not followed. A loop is `loop`,
   `self._loop`, pytest-asyncio's `event_loop`, a getter's result or a name bound from
   one, not any name ending in `_loop`. It exempts a span off a clock the test drives
   (`clock.monotonic() - t0` where `clock` is a fixture, `vclock.time() - 5`), time
