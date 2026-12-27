@@ -7040,7 +7040,8 @@ Ownership names every user. Each process that mounts a tree it did not allocate
 ADDS itself to the tree's `.owner` marker once live (`agent_scratch.adopt_owner`;
 one pid per line, read-modify-write under a process-wide lock, dead pids pruned
 on the way, and `sweep_dead_scratch` keeps a directory while ANY named pgroup
-lives). Naming only one side is wrong whichever process dies first: a parent
+lives, asked before it walks the tree and again after the walk).
+Naming only one side is wrong whichever process dies first: a parent
 that crashes under running dedicated children, or a successor that fails beside
 its draining predecessor, would leave a dead-only marker over a live user and
 the sweep reads dead-plus-idle as reclaimable. Outcomes: `"refused"` (a link
