@@ -4380,7 +4380,7 @@ never consults PATH.
 On macOS, `service install` and that repair also name a program in the
 installer's fixed venv (`crew-venv`) through `crew-venv-current`
 (`macos._legacy_through_link`) when the link resolves to a tree of the managed
-layout holding the same executable: an in-app update installs beside that venv
+layout holding the same executable and its `bin/python3`: an in-app update installs beside that venv
 and repoints only the link, so a launcher naming the venv itself would keep
 starting the installer's version. With no link, a real directory at its name, a
 cyclic link, a link leaving the layout, or `KIROCREW_SERVICE_BIN` set, the path
@@ -4401,8 +4401,11 @@ the installer's fixed `crew-venv` launcher through `crew-venv-current` itself
 layout holding the launcher, and when the userns AppArmor profile will be
 attached but cannot also cover the update trees ([security](security.md), "The
 service attachment follows updates"). The SELinux context keeps the resolver's own path. On macOS, gateway start also rewrites a plain launcher that still execs a
-Toolbox version folder to the Toolbox launcher; a Dev Fleet cutover, a hand-edited
-launcher and a target outside a version folder are left alone. This repoint runs on
+Toolbox version folder to the Toolbox launcher, and one that execs the installer's
+`crew-venv/bin/kirocrew`, as a service installed by an older version does, to `crew-venv-current`
+under the same conditions as `service install`. Its path is compared as text, so a start
+looks into no other folder. A Dev Fleet cutover, a hand-edited
+launcher and any other target are left alone. This repoint runs on
 the desktop bundle's interpreter too, which is what a Toolbox install on macOS
 runs, so opening the app or starting a gateway by hand after an update heals the
 service; the bundle never restores a missing launcher, since that launcher would
@@ -4411,7 +4414,7 @@ Once the version folder is gone launchd never starts such a gateway, so
 `kirocrew restart` on the default data home runs the same repoint before its
 kickstart (`service.macos.repair_dead_launcher`, from
 `controller.restart_service`): only for a plain, non-symlinked launcher whose
-absolute program cannot be executed, never creating one, and a failure is logged
+absolute program cannot be executed or is `crew-venv/bin/kirocrew`, never creating one, and a failure is logged
 while the restart goes on.
 `kirocrew doctor`'s `service runs:` row names such a launcher as written rather than
 the dispatcher it resolves to, and marks a program that is no longer there
