@@ -52,6 +52,7 @@ Var KiroTo
 Var KiroInside
 Var KiroBlocked
 Var KiroStuck     ; the folder of ours the replaced version lies in since a switch of this run could not be taken back, "?" when it is spread over two, "" when there is none
+Var KiroGone      ; 1: that folder had to make room (KiroNotInstalled), and no whole version is in place yet
 Var KiroWaited    ; 1: another run had the turn when this one asked for it (KiroTakeTurn)
 Var KiroStarted   ; when this installer was started (KiroNoteStart)
 Var KiroOpened    ; 1: at the last look the app itself ran, started after this installer: a person opened it
@@ -825,6 +826,7 @@ Function KiroSwitch
       !insertmacro KiroMoveAll "$KiroNew" "$INSTDIR"
       ${If} $KiroBlocked == ""
         StrCpy $KiroStuck "" ; a whole version is in place
+        StrCpy $KiroGone ""
         Push "switched at try $0"
         Call KiroSay
         RMDir "$KiroNew"
@@ -923,6 +925,7 @@ Function KiroNotInstalled
       ; It cannot come back, and its folder has the room the new version needs. No app
       ; starts until one of them is in, so the folder goes (KiroUnpack) for one more try.
       StrCpy $KiroStuck ""
+      StrCpy $KiroGone 1
       Return
     ${EndIf}
   ${EndIf}
@@ -949,6 +952,7 @@ Function KiroNotInstalled
     Call KiroSayWhy
     SetErrorLevel $0
     ${If} $KiroStuck == ""
+    ${AndIf} $KiroGone == ""
       Call KiroEndUpdate
     ${EndIf}
     ; Stuck half way, and no second new version either. Start and delete nothing:

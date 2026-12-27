@@ -188,7 +188,7 @@ describe("replacing an installed version", () => {
     assert.match(block("KiroMoveBack FROM TO"), /\$\{If\} \$KiroBlocked == ""\n\$\{OrIf\} \$1 >= 120\n\$\{ExitDo\}\n\$\{EndIf\}\nIntOp \$1 \$1 \+ 1\nSleep 250\n\$\{Loop\}/);
     const failed = block("KiroNotInstalled");
     assert.match(failed, /\$\{If\} \$KiroBlocked != ""\n\$\{AndIf\} \$KiroWhy == \$KiroBlocked\nReturn\n/);
-    assert.match(failed, /\$\{If\} \$KiroStuck == ""\nCall KiroEndUpdate\n\$\{EndIf\}\nQuit/);
+    assert.match(failed, /\$\{If\} \$KiroStuck == ""\n\$\{AndIf\} \$KiroGone == ""\nCall KiroEndUpdate\n\$\{EndIf\}\nQuit/);
     assert.match(failed, /\$\{If\} \$KiroStuck == ""\nCall KiroSweep\nRMDir "\$INSTDIR"\n\$\{EndIf\}/);
   });
 
@@ -201,13 +201,13 @@ describe("replacing an installed version", () => {
     const change = block("KiroSwitch");
     assert.match(
       change,
-      /KiroMoveAll "\$KiroNew" "\$INSTDIR"\n\$\{If\} \$KiroBlocked == ""\nStrCpy \$KiroStuck ""[^\n]*\nPush "switched at try \$0"/,
+      /KiroMoveAll "\$KiroNew" "\$INSTDIR"\n\$\{If\} \$KiroBlocked == ""\nStrCpy \$KiroStuck ""[^\n]*\nStrCpy \$KiroGone ""\nPush "switched at try \$0"/,
     );
     // Without a new version the old one gets another way back. Only when that is blocked
     // still, and its folder has the room the new version lacks, may the folder go.
     assert.match(
       block("KiroNotInstalled"),
-      /Return\n\$\{EndIf\}\n\$\{If\} \$KiroStuck != ""\n(?:;[^\n]*\n)*StrCpy \$KiroBlocked \$KiroStuck\n\$\{If\} \$\{FileExists\} "\$KiroStuck\\\*\.\*"\nStrCpy \$KiroInside 1\n!insertmacro KiroMoveBack "\$KiroStuck" "\$INSTDIR"\n\$\{EndIf\}\n\$\{If\} \$KiroBlocked == ""\nPush "the old version is back"\nCall KiroSay\nRMDir "\$KiroStuck"\nStrCpy \$KiroStuck ""\n\$\{ElseIf\} \$KiroWhy == "space"\n(?:;[^\n]*\n)*StrCpy \$KiroStuck ""\nReturn\n\$\{EndIf\}\n\$\{EndIf\}\nStrCpy \$0 2\n/,
+      /Return\n\$\{EndIf\}\n\$\{If\} \$KiroStuck != ""\n(?:;[^\n]*\n)*StrCpy \$KiroBlocked \$KiroStuck\n\$\{If\} \$\{FileExists\} "\$KiroStuck\\\*\.\*"\nStrCpy \$KiroInside 1\n!insertmacro KiroMoveBack "\$KiroStuck" "\$INSTDIR"\n\$\{EndIf\}\n\$\{If\} \$KiroBlocked == ""\nPush "the old version is back"\nCall KiroSay\nRMDir "\$KiroStuck"\nStrCpy \$KiroStuck ""\n\$\{ElseIf\} \$KiroWhy == "space"\n(?:;[^\n]*\n)*StrCpy \$KiroStuck ""\nStrCpy \$KiroGone 1\nReturn\n\$\{EndIf\}\n\$\{EndIf\}\nStrCpy \$0 2\n/,
     );
     // Outside the switch, only the look at how a try or that way back ended reads $KiroBlocked.
     const reads = elsewhere(/\$\{(If|AndIf|OrIf)\} .*\$KiroBlocked/, ["KiroSwitch", "KiroMoveAll", "KiroMoveEntry", "KiroMoveBack FROM TO"]);
