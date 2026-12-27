@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 
 import pytest
+from real_data_home import refuse_real_home
 
 from kiro_crew import agent as agent_mod
 from kiro_crew.acp import session_mcp
@@ -63,7 +64,9 @@ def write_stub_roster(names) -> None:
     """
     from kiro_crew.config.loader import config_path
 
+    refuse_real_home()
     path = config_path()
+    refuse_real_home(path)  # what is written, when a test patched the resolver
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"mcp_gateway": {"stub_servers": sorted(names)}}), "utf-8")
 
