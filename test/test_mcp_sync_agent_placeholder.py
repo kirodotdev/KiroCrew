@@ -156,3 +156,38 @@ def test_enabling_a_card_added_server_mounts_it_without_the_grant(
     cfg = _load(placeholder_env)
     assert "@notes-mcp" in cfg["tools"]
     assert "@notes-mcp" not in cfg["allowedTools"]
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
+def test_enabling_a_merged_row_keeps_the_mounted_entrys_mount_only_stamp(
+    placeholder_env, tmp_path, monkeypatch, batch
+):
+    """Two store rows with one launch share one stamped mount; Enable grants it nothing.
+
+    The rebuild merges ``ns/notes`` (stamped) and ``ns-notes`` (unstamped) onto one
+    ``ns-notes`` mount that keeps the stamp. Enabling the unstamped row reads that
+    mount, so it mounts without the whole-server grant, as the rebuild does.
+    """
+    from kiro_crew.mcp_provenance import MOUNT_ONLY_KEY
+
+    launch = {"command": "ns-notes-mcp"}
+    store = tmp_path / "crew" / "mcp.json"
+    store.parent.mkdir()
+    store.write_text(
+        json.dumps(
+            {"mcpServers": {"ns/notes": {**launch, MOUNT_ONLY_KEY: True}, "ns-notes": launch}}
+        )
+    )
+    monkeypatch.setattr(mcp_mod, "_KIROCREW_MCP_JSON", store)
+    cfg = _load(placeholder_env)
+    cfg["mcpServers"]["ns-notes"] = {**launch, MOUNT_ONLY_KEY: True, "disabled": True}
+    cfg["tools"].append("@ns-notes")
+    placeholder_env.write_text(json.dumps(cfg))
+
+    if batch:
+        mcp_mod._sync_mcp_to_agent_batch(["ns-notes"], enabled=True)
+    else:
+        mcp_mod._sync_mcp_to_agent("ns-notes", enabled=True)
+    cfg = _load(placeholder_env)
+    assert "@ns-notes" in cfg["tools"]
+    assert "@ns-notes" not in cfg["allowedTools"]
