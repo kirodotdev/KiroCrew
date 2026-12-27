@@ -3093,7 +3093,10 @@ what an app is. It shows until the viewer answers: ✕ closes this page's guide 
 good, **Turn off page guides** those of every page, one added later included.
 The first button (**Set one up in chat** on Schedule, **Try one in chat** on
 Discover) opens a new chat with a message in the message box, not sent, and
-leaves the guide as it is. With the preview off nothing is read or stored.
+leaves the guide as it is. While the gateway is away that button is off, as the
+sidebar's New chat is: Tab still reaches it, its tip says why, and so does a
+press, in a notice that goes once the gateway is back. The closing buttons stay
+on. With the preview off nothing is read or stored.
 
 A visit is one mount of the page (`hooks/usePageIntro.ts`); Discover's two tabs
 are one visit. Whether the guide
