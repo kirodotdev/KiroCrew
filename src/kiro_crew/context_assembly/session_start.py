@@ -422,6 +422,16 @@ def build_session_context(
     elif tool_names:
         append_required(tool_names)
 
+    # A chat Kiro Crew gave the two worker tools, while it is bound: what to call
+    # first and when to report (``worker_tools``). Required, for the reason the
+    # tool names are: without it the agent may never report. Empty for every
+    # other session, and while ``work_ledger.mount_worker_tools`` is off.
+    from kiro_crew.worker_tools import work_item_note
+
+    work_item = work_item_note(session_key, agent)
+    if work_item:
+        append_required(work_item)
+
     # The model serving the session, on a harness whose own prompt names none.
     # Required, not budgeted: it is the one grounded answer to "which model are
     # you?", and without it the model answers from training priors.

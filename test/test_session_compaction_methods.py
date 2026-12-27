@@ -238,6 +238,7 @@ _APPEND_CLASSIFICATIONS = {
         ("append_required", "required_skill", 1),
         ("append_required", "rules", 1),
         ("append_required", "tool_names", 1),
+        ("append_required", "work_item", 1),
         ("blocks.charge_held", "rules", 1),
         ("blocks.charge_held", "tool_names", 1),
         ("parts.append", "part", 1),

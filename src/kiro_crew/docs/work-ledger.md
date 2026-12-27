@@ -545,6 +545,35 @@ An explicit model pick on the worker file is the one thing carried across.
 permission to say it is blocked will not say it, and an unattended dispatch is
 exactly the case the ledger exists for.
 
+## Worker tools for a dispatched agent
+
+A conductor can dispatch any agent, but only an
+agent whose own spec mounts `kirocrew-work` can call `work_brief` and
+`work_report`. With `work_ledger.mount_worker_tools` on (default `false`), Kiro
+Crew mounts that server for one session, without editing the agent file, when
+the session is bound to a work item or was created by a session that held a
+work ledger:
+
+- Only `work_brief` and `work_report` are listed and run there, on every
+  harness. Every conductor route (`work_ledger_record`, `work_ledger_read`,
+  `work_ledger_rebuild`, `work_ask_record`, `accept_eval`) answers
+  `worker_tools_only`.
+- A spec that declares `kirocrew-work` in any shape keeps its own entry and
+  grants; a spec that withholds it whole, a `disabled` server or a
+  `disabledTools` entry on it gets no mount.
+- A Bot's thread and a channel session never get it.
+- While the session is bound, its session-start context carries a `[WORK ITEM]`
+  note: call `work_brief` first, report at milestones and before stopping.
+- On KAS the two tools are granted through `allowedTools`, under the
+  governance ceiling. On the other hosts that take the mount (Claude Code, Codex,
+  OpenCode, MiMo Code, Goose, DeepSeek, Pi) a call is asked as any mounted tool
+  is, under the session's approval mode.
+- strands, Copilot and Antigravity take no session-level mount; a worker there
+  keeps the transcript fallback.
+
+The design and its decisions are in
+[rfc-dispatched-agent-worker-tools](../../../docs/request-for-change/rfc-dispatched-agent-worker-tools.md).
+
 ## Crew board
 
 The work ledger is storage the agents read and write, and the dashboard shows it

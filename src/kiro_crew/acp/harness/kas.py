@@ -130,6 +130,7 @@ from kiro_crew.acp.types import (
     METHOD_SESSION_NEW,
     PROVIDER_LABEL_KAS,
 )
+from kiro_crew.acp.worker_tools_mount import with_worker_tools
 from kiro_crew.agent import ForkGovernanceUnresolved
 from kiro_crew.agent_files import LITE_AGENT_FILENAME
 from kiro_crew.agent_sdk import kas_machine
@@ -798,6 +799,8 @@ class KasHarness(MembershipHarness):
             spec = with_kas_steering(spec, steering_dir)
             # A Bot's own chat on an agent of the user's: goals are set there.
             spec = with_member_goal_tools(spec, agent, session_key)
+            # A conductor-created chat whose agent lacks the worker tools.
+            spec = with_worker_tools(spec, agent, session_key)
             # And the default agent does not start kirocrew-mate on a session no tool
             # of it answers: only a Bot's own thread (``session_uses_mate_tools``).
             # Dropped from the spec here, before the projection, so neither the

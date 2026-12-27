@@ -1,10 +1,10 @@
 ---
 title: Worker tools for a dispatched agent — mount work_brief and work_report on a conductor's chat whatever agent it runs
-status: accepted
+status: in-progress
 author: abhiravg (drafted with an agent session)
 created: 2026-12-23
 last-audited: 2026-12-27
-audited-at: c92187c3d8
+audited-at: e5d517bf50
 doc-pr: 58001
 implementation-prs: []
 tracking-issues: [54823]
@@ -17,10 +17,25 @@ superseded-by: []
 Status: accepted 2026-12-25 by maintainer bolichen97, on `04c2287f1b`, with
 the default answer written for each of the five open questions
 ([sign-off on #58001](https://github.com/kirodotdev/KiroCrew/pull/58001#issuecomment-8057592063)). The
-answers are recorded as decided in §10. Nothing is built, and this document
-changes no code. It answers
+answers are recorded as decided in §10. It answers
 [#54823](https://github.com/kirodotdev/KiroCrew/issues/54823). Code read at
 `c92187c3d8`.
+
+Phase 1 is built in its implementation PR, against main `e5d517bf50`:
+`work_ledger.mount_worker_tools` (off), the selection in `worker_tools.py`, the
+mount in `acp/worker_tools_mount.py`, the `include` narrowing, the second-line
+refusal (`worker_tools_only` from every conductor route) and the `[WORK ITEM]`
+note. Two parts of §5 landed narrower than written:
+
+- **§5.4, the grant.** On KAS the two tools are granted through `allowedTools`,
+  as decision 5 says. On the array hosts the element is mounted with no grant of
+  its own, as the Bot goal mount is: a call is asked as any mounted tool is,
+  under the session's approval mode (a conductor's child inherits its creator's
+  posture at create). No spec-level MCP grant reaches those hosts' gate today.
+- **§5.5, never-defer.** Not built. KAS computes `neverDefer` once per agent at
+  spawn (`agent_sdk/tool_search.job_tool_ids`, which never reads the session),
+  so a per-session mount cannot join it without breaking that rule. A deferred
+  worker tool is loaded as the `[TOOL NAMES]` block says.
 
 ## 1. Summary
 

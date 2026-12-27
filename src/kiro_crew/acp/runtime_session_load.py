@@ -115,6 +115,7 @@ from kiro_crew.acp.types import (
     METHOD_SET_MODE,
     JsonRpcMessage,
 )
+from kiro_crew.acp.worker_tools_mount import mount_worker_tools
 from kiro_crew.acp.workflow_sink import routes_runs
 from kiro_crew.agent_files import kas_wire_agent_id
 from kiro_crew.agent_sdk import host_auth
@@ -467,6 +468,17 @@ async def load_session(
             session_work_dir=session_work_dir,
             stub_token=stub_token,
         )
+    # A conductor-created chat whose agent lacks the worker tools (any session, not
+    # only a Bot's): a comparison first, so a backend outside the set and KAS reach
+    # no suspension point here (H13).
+    mcp_servers = await mount_worker_tools(
+        self,
+        mcp_servers,
+        session_key=session_key or "",
+        agent_name=active_agent,
+        session_work_dir=session_work_dir,
+        stub_token=stub_token,
+    )
     _add_start_phase(compose_steps, "session_load.compose.mcp", compose_mcp_t0)
     mirror_used = mirrored is not None
     if mirrored is not None:

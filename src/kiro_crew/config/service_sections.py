@@ -557,6 +557,19 @@ class WorkLedgerConfig:
             "request, so no restart is needed.",
         ),
     )
+    mount_worker_tools: bool = field(
+        default=False,
+        metadata=_meta(
+            "Worker tools for dispatched agents",
+            "When true, a chat a work-ledger conductor created, or one bound to a work "
+            "item, gets work_brief and work_report even when its agent's own spec "
+            "does not mount kirocrew-work. Only those two tools are listed there, "
+            "and the conductor tools are refused. A spec that declares or withholds "
+            "kirocrew-work keeps its own answer. Off (the default): nothing is "
+            "mounted. Read on every session start, so no restart is needed "
+            "(rfc-dispatched-agent-worker-tools.md).",
+        ),
+    )
     # Measured defaults (RFC wave 6; method and numbers in
     # docs/system-specs/modules/session-control.md, "Wave 6: estimate defaults").
     remote_dispatch_memory_gb: float = field(

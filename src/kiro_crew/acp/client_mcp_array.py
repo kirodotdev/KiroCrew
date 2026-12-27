@@ -85,6 +85,7 @@ from kiro_crew.acp.types import (
     METHOD_MCP_SERVER_INITIALIZED,
     overlay_project_scope,
 )
+from kiro_crew.acp.worker_tools_mount import append_worker_tools_server
 from kiro_crew.agent_discovery import _read_agent_spec
 from kiro_crew.agent_discovery import spec_is_toolless as spec_is_toolless
 from kiro_crew.agent_sdk.backends import (
@@ -582,6 +583,13 @@ def _resolve_session_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
         projection.restricted_servers,
         projection.disabled_servers,
     )
+    composed = append_worker_tools_server(
+        self,
+        composed,
+        projection.agent_spec,
+        projection.restricted_servers,
+        projection.disabled_servers,
+    )
     if mounted and not self._member_dispatch_mounted:
         # A withhold above took away the mount this start decided on, so the spec this
         # session consumes is projected again with no conducting kit. The kit changes
@@ -823,6 +831,7 @@ def _mirrorless_member_mounts(self: AcpClient, stubbed: Collection[str]) -> list
         narrowed,
         disabled,
     )
+    members = append_worker_tools_server(self, members, projection.agent_spec, narrowed, disabled)
     if mounted and not self._member_dispatch_mounted and records_zero_tools:
         # A withhold above took away the mount this start decided on, so the spec this
         # session consumes is projected again with no conducting kit; the kit changes

@@ -208,6 +208,9 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # The remote-dispatch preview switch (Settings → Developer → Feature previews,
     # rfc-conductor-remote-dispatch.md). Read on every call, so no restart.
     "work_ledger.remote_dispatch": {"type": "bool"},
+    # Worker tools on conductor-created chats (rfc-dispatched-agent-worker-tools.md).
+    # Read on every session start, so no restart.
+    "work_ledger.mount_worker_tools": {"type": "bool"},
     # Task Runner's switch (Settings > Display > Sidebar). Every start reads it, so no restart.
     "taskrunner.enabled": {"type": "bool"},
     # Default model for new sessions. Membership can NOT be validated against a

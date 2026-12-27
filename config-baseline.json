@@ -9059,6 +9059,7 @@
       "defaultValue": {
         "max_depth": 2,
         "remote_dispatch": false,
+        "mount_worker_tools": false,
         "remote_dispatch_memory_gb": 5.0,
         "remote_dispatch_disk_gb": 5.0,
         "remote_dispatch_retire_minutes": 30.0,
@@ -9089,6 +9090,20 @@
       "tags": [],
       "label": "Remote dispatch (preview)",
       "help": "Preview: lets a conductor on another machine place work items on this crew. When true, GET /api/chat/headroom answers this machine's free memory, CPU load and free scratch disk to the owner, and an owner session create that carries a work item is refused as crew_busy when one of them is short. Off (the default): the route answers 404 and no create is checked. Read on every request, so no restart is needed.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "work_ledger.mount_worker_tools",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Worker tools for dispatched agents",
+      "help": "When true, a chat a work-ledger conductor created, or one bound to a work item, gets work_brief and work_report even when its agent's own spec does not mount kirocrew-work. Only those two tools are listed there, and the conductor tools are refused. A spec that declares or withholds kirocrew-work keeps its own answer. Off (the default): nothing is mounted. Read on every session start, so no restart is needed (rfc-dispatched-agent-worker-tools.md).",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false

@@ -61,6 +61,7 @@ from kiro_crew.acp.mcp_relay_note import record_stand_ins
 from kiro_crew.acp.mcp_startable import PrunedServer
 from kiro_crew.acp.member_goal_mount import mount_member_goal_tools
 from kiro_crew.acp.runtime_models import _substitute_model_from_advisory
+from kiro_crew.acp.runtime_session_mcp_settle import _log_mcp_settle_times  # noqa: F401
 from kiro_crew.acp.runtime_session_setup import (
     _as_sent,
     _disable_check_scope,
@@ -95,6 +96,7 @@ from kiro_crew.acp.types import (
     METHOD_SESSION_NEW,
     JsonRpcMessage,
 )
+from kiro_crew.acp.worker_tools_mount import mount_worker_tools
 from kiro_crew.acp.workflow_sink import routes_runs
 from kiro_crew.agent_files import kas_wire_agent_id
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_NATIVE_WORKFLOWS
@@ -107,7 +109,6 @@ from kiro_crew.bot_chat_ending_fence import (
 )
 from kiro_crew.config import live
 from kiro_crew.dashboard.side_readonly_spec import kas_offered, unavailable_mode_explanation
-from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 from kiro_crew.mcp_gateway.session_servers import attach_stub_start_priority
 from kiro_crew.providers.mirrors.registry import has_mirror
 from kiro_crew.start_priority import START_QUEUE_SESSION_NEW, StartPriority, notify_start_queue
@@ -181,40 +182,6 @@ def _merge_start_phases(phases: dict[str, float] | None, steps: dict[str, float]
     if phases is not None:
         for name, ms in steps.items():
             phases[name] = phases.get(name, 0.0) + ms
-
-
-def _log_mcp_settle_times(runtime: AcpRuntime, session_id: str, sent_at: float) -> None:
-    """Log, once the session is ready, how long its MCP servers took to report.
-
-    One INFO line for every session with a report, even one where nothing reported:
-    the time from the ``session/new`` request, or a resume's ``session/load`` or
-    ``session/resume`` (*sent_at*, ``time.monotonic``), to the ready session;
-    ``servers=``, how many servers finished initializing, up or failed
-    (``McpSessionReport.settled_at``; not one that only asked for sign-in); how many
-    declared ones are still starting (they may settle after this line); the five
-    slowest, each to the frame that first reported it up or failed; ``crew=``, Kiro
-    Crew's own servers the session was sent or declares; and ``not_ready=``, each of
-    those in a ``McpSessionReport.not_ready`` state, with that state. Like the start's
-    other structured lines it names no session.
-    """
-    report = runtime._mcp_reports().get(session_id)
-    if report is None:
-        return
-    starting = report.still_starting(report.declared)
-    slowest = sorted(report.settled_at.items(), key=lambda item: item[1], reverse=True)[:5]
-    sent = {*report.configured, *report.declared}
-    crew = [name for name in KIROCREW_BIN_MCP_SERVERS if name in sent]
-    state_of = {name: state for state, names in report.not_ready().items() for name in names}
-    logger.info(
-        "acp_session_mcp_init ready_ms=%.0f servers=%d starting=%d slowest=%s"
-        " crew=%s not_ready=%s",
-        (time.monotonic() - sent_at) * 1000.0,
-        len(report.settled_at),
-        len(starting),
-        ",".join(f"{name}:{(at - sent_at) * 1000.0:.0f}" for name, at in slowest),
-        ",".join(crew),
-        ",".join(f"{name}:{state_of[name]}" for name in crew if name in state_of),
-    )
 
 
 async def _kept_to_its_end(
@@ -600,6 +567,17 @@ async def create_session(
             session_work_dir=session_work_dir,
             stub_token=stub_token,
         )
+    # A conductor-created chat whose agent lacks the worker tools (any session, not
+    # only a Bot's): a comparison first, so a backend outside the set and KAS reach
+    # no suspension point here (H13).
+    mcp_servers = await mount_worker_tools(
+        self,
+        mcp_servers,
+        session_key=session_key or "",
+        agent_name=agent or self._agent,
+        session_work_dir=session_work_dir,
+        stub_token=stub_token,
+    )
     _add_start_phase(compose_steps, "session_new.compose.mcp", compose_mcp_t0)
     mirror_used = mirrored is not None
     if mirrored is not None:

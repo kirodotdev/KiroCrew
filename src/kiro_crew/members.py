@@ -110,6 +110,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         note_session_backend_pick,
         select_provider_backend,
         session_backend_pick,
+        worker_tools_session_server,
     )
     from kiro_crew.members_parts.member_space import (  # noqa: F401
         _CREW_ID_BASE_MAX_CHARS,

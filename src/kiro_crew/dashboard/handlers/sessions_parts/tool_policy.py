@@ -782,6 +782,11 @@ async def api_session_tool_policy(request: web.Request) -> web.Response:
         from kiro_crew.dashboard.crew_api_structured_output import with_result_tool
 
         policy = with_result_tool(policy, state.get_slot(session_key[len("dashboard:") :]))
+    # A conductor-created chat Kiro Crew gave ``kirocrew-work``: that server lists and
+    # runs only ``work_brief`` and ``work_report`` (``worker_tools``), on every harness.
+    from kiro_crew.worker_tools import with_worker_tools_include
+
+    policy = await asyncio.to_thread(with_worker_tools_include, policy, session_key, agent_name)
     # The desktop agent's chat lists its session tools (``desktop_agent_sessions``), and no
     # other session does, whatever its agent's file says.
     policy = with_desktop_tools(policy, desktop)
