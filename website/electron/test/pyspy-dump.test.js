@@ -183,8 +183,15 @@ test("backstop is cleared when py-spy answers normally (no late timeout)", async
   assert.strictEqual(cleared, true);
 });
 
-test("resolvePySpy never probes ~/.cargo/bin (#59499: agent-writable, run unsandboxed)", () => {
-  const cargo = path.join(os.homedir(), ".cargo", "bin", "py-spy");
-  assert.ok(!PYSPY_CANDIDATES.includes(cargo));
-  assert.strictEqual(resolvePySpy((p) => p === cargo, "linux"), "py-spy");
+test("resolvePySpy never probes a home folder (#59499: agent-writable, run unsandboxed)", () => {
+  assert.deepStrictEqual(PYSPY_CANDIDATES, ["/opt/homebrew/bin/py-spy", "/usr/local/bin/py-spy"]);
+  for (const folder of [".cargo", ".local"]) {
+    const planted = path.join(os.homedir(), folder, "bin", "py-spy");
+    assert.strictEqual(resolvePySpy((p) => p === planted, "linux"), "py-spy");
+  }
+});
+
+test("resolvePySpy still finds /usr/local/bin as before", () => {
+  const hit = "/usr/local/bin/py-spy";
+  assert.strictEqual(resolvePySpy((p) => p === hit, "linux"), hit);
 });

@@ -338,27 +338,15 @@ def sanitize_profile(text: str) -> str:
     return cleaned
 
 
-def _home_dir() -> Path:
-    """Return the user's home directory.
-
-    A one-line indirection purely so tests can simulate an unresolvable home
-    without monkeypatching ``pathlib.Path.home`` itself. Patching that class
-    attribute mutates pathlib process-wide for the duration of the test, which
-    breaks unrelated code calling ``Path.home()`` and corrupted ``WindowsPath``
-    internals on the Windows CI shard.
-    """
-    return Path.home()
-
-
 def pyspy_candidates() -> tuple[Path, ...]:
     """Explicit install locations to probe before falling back to ``PATH``.
 
     Mirrors ``website/electron/pyspy-dump.js``, which learned this the hard way:
     a process launched by the desktop app (or by launchd) gets a minimal ``PATH``
-    with no shell profile sourced, so a py-spy installed by homebrew or
-    ``pip --user`` is present on disk but invisible to a ``PATH`` lookup. Probing
-    the known locations first is what stops the attach path reporting itself
-    unavailable on a machine that has py-spy.
+    with no shell profile sourced, so a py-spy installed by homebrew is present
+    on disk but invisible to a ``PATH`` lookup. Probing the known locations first
+    is what stops the attach path reporting itself unavailable on a machine that
+    has py-spy.
 
     Kept in sync with that module's ``PYSPY_CANDIDATES`` list.
 
@@ -370,24 +358,14 @@ def pyspy_candidates() -> tuple[Path, ...]:
     """
     if platform_compat.IS_WINDOWS:
         return ()
-    absolute = (
+    # No home-folder entries (``~/.cargo/bin``, ``~/.local/bin``): the owner runs
+    # what this returns outside the sandbox (``kirocrew perf``, the desktop's
+    # wedge dump), and an agent can write under the home (#59499). A py-spy
+    # there is still found when its folder is on PATH.
+    return (
         Path("/opt/homebrew/bin/py-spy"),
         Path("/usr/local/bin/py-spy"),
     )
-    try:
-        home = _home_dir()
-    except (RuntimeError, OSError):
-        # Path.home() raises when the home directory cannot be resolved -- e.g. a
-        # systemd unit or container with no HOME and no passwd entry. The
-        # home-relative candidates are simply unavailable there; the absolute ones
-        # and the PATH fallback still work, so degrade rather than raise out of a
-        # discovery helper.
-        return absolute
-    # No ``~/.cargo/bin``: the owner runs what this returns outside the sandbox
-    # (``kirocrew perf``, the desktop's wedge dump), and an agent can write there
-    # (#59499). A cargo install is still found through PATH.
-    # ``~/.local/bin`` (pip's user scripts folder) stays for now: see #59499.
-    return absolute + (home / ".local" / "bin" / "py-spy",)
 
 
 def pyspy_path() -> str | None:
