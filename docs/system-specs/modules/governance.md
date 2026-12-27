@@ -3520,15 +3520,16 @@ denials leave the same forensic trail.
   A shell command (`cat`, `type` or `Get-Content` inside a Bash tool) arrives
   as `tool_kind == "execute"` and is governed by the **`commands`** scope (the
   command body), not `filesystem.*`: the paths its text names are never read
-  as `filesystem.*` items, so a `filesystem.read` deny on a folder refuses the
-  read tool there and is not asked about a shell command that names the same
-  folder. This is the plane split of the egress bullet above (a shell command
-  is a `commands` item, never re-parsed into its sub-effects). A policy that
-  wants to bound what a shell reads or writes denies the relevant `commands`
-  patterns, as defense-in-depth and not a bounded guarantee: a `commands`
-  deny list is a finite set of known patterns, not an allow-shaped ceiling.
-  What a shell process can reach at runtime rests on the OS sandbox, where
-  one applies, and the sandbox reads no `filesystem.*` rule.
+  as `filesystem.*` items, so a `filesystem.read` deny refuses a read-tool
+  call whose path matches one of its patterns and is not asked about a shell
+  command that names the same path. This is the plane split of the egress
+  bullet above (a shell command is a `commands` item, never re-parsed into
+  its sub-effects). A policy that wants to bound what a shell reads or writes
+  denies the relevant `commands` patterns, as defense-in-depth and not a
+  bounded guarantee: a `commands` deny list is a finite set of known
+  patterns, not an allow-shaped ceiling. What a shell process can reach at
+  runtime rests on the OS sandbox, where one applies, and the sandbox reads
+  no `filesystem.*` rule.
 - **Per-app profile binding via MCP chokepoints is best-effort.** The managed
   `kirocrew-core` MCP server is spawned by kiro-cli, not by an app backend, so
   `KIROCREW_APP_NAME` is absent there — `learn_add`/`send_message` resolve the
