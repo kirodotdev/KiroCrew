@@ -1772,7 +1772,9 @@ also read for some twenty apps on ordinary desktops.
   that names it is refused with that reason (`ERR_APP_SILENT`). One whose windows all have a
   refused title is on no list, and a call that names it hears that (`ERR_APP_REFUSED`), without
   the title. `resolve_app` ranks all of them together, so that Notes is never answered with
-  Goodnotes. An app answers with the first allowed window, and nothing is read after it. On the screen such a window still stands for its whole process.
+  Goodnotes. It ranks by name before it asks, since no answer changes a name, and then asks only
+  the apps of the closest match, or none when one of those is on the screen: an app that hangs
+  on another desktop delays the calls that name it and the list, and no others. An app answers with the first allowed window, and nothing is read after it. On the screen such a window still stands for its whole process.
 - **The title is read again where it counts.** A window keeps its id when it shows another
   tab. So `other_space_macos.may_drive` reads the title of the very window that is walked or
   gets the keys, on any Space: in `snapshot_macos._frontmost_window` before each walk (a
