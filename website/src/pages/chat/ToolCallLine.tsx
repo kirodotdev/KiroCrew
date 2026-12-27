@@ -527,8 +527,10 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
   // lead row names its spool record (`meta.mcp_app_ref`) and the payload is
   // asked for once per mount. Once, not on every miss, because the store keeps a
   // bounded number of payloads per slot and an evicted row asking again would
-  // evict another. shortcut: asks on mount, not when the row scrolls into view;
-  // switch to an IntersectionObserver if a chat with many app rows shows the cost.
+  // evict another. shortcut: asks on mount, not when the row scrolls into view
+  // (RFC D4(a)); switch to an IntersectionObserver (D4(b)) when one opening of a
+  // chat, read from the browser's network log, sends more than 8 rebuild
+  // requests or receives more than 16 MiB of rebuilt payload in total.
   const rebuildSpool = isFirstRowForCall && hadMcpApp ? rebuildableAppSpool(message) : ''
   const rowMid = typeof message.meta?.mid === 'string' ? message.meta.mid : ''
   const rowSubAgent = typeof message.meta?.sub_agent === 'string' ? message.meta.sub_agent : ''

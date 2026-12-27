@@ -32,6 +32,8 @@ from test_mcp_app_absence_marked import (
 from kiro_crew import mcp_apps_render
 from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.dashboard.handlers import mcp_apps as mcp_apps_handlers
+from kiro_crew.dashboard.instance_pane_relay_route import _pane_route_class
+from kiro_crew.dashboard.instance_pane_route_class import PaneRouteClass
 from kiro_crew.mcp_gateway.backend import MCP_APPS_ENV_FLAG
 
 REF_KEY = "mcp_app_ref"
@@ -258,6 +260,34 @@ class TestTheRebuildRoute:
                 json={"spool_id": sid, "mid": "m-1"},
             )
             assert resp.status == 403
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("caller", ["app_token", "guest", "restricted", "relayed_pane"])
+    async def test_a_refused_caller_gets_no_secret(self, rebuild_client, spool, caller):
+        """RFC D2(a): the secret rides only an owner-authenticated reply. An app token,
+        a guest, a restricted session and a relayed remote pane each get a refusal
+        whose body carries no ``callback_secret``."""
+        sid = _claimed(spool)
+        body = {"spool_id": sid, "mid": "m-1"}
+        async with rebuild_client() as client:
+            if caller == "relayed_pane":
+                # The relay refuses before the handler: its own route class for the
+                # path is a credential deny, answered with a bare 404 and no body.
+                cls = _pane_route_class(client.app.router, "POST", "api/mcp-apps/rebuild")
+                assert cls is PaneRouteClass.DENY_CREDENTIAL
+                return
+            headers = {
+                "app_token": {"X-Test-App": "some-app", **_OWNER},
+                "guest": {"X-Test-User": "guest-visitor", **_OWNER},
+                "restricted": _OWNER,
+            }[caller]
+            if caller == "restricted":
+                client.app["state"]._restricted_keys = {"dashboard:s1"}
+            resp = await client.post("/api/mcp-apps/rebuild", headers=headers, json=body)
+            text = await resp.text()
+            assert resp.status == 403
+            assert "s" * 32 not in text
+            assert "callback_secret" not in text
 
     @pytest.mark.asyncio
     async def test_another_session_is_refused(self, rebuild_client, spool):
