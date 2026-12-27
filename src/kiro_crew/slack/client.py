@@ -20,7 +20,7 @@ from slack_sdk.http_retry.response import HttpResponse
 from slack_sdk.http_retry.state import RetryState
 from slack_sdk.web.async_client import AsyncWebClient
 
-from kiro_crew.http_proxy import ProxyUnavailable, resolve_proxy
+from kiro_crew.http_proxy import resolve_proxy
 from kiro_crew.slack.agent_sessions.fence import note_message, turn_muted
 from kiro_crew.slack.channel_policy import require_channel
 from kiro_crew.slack.team_ids import use_channel_team_store
@@ -1551,28 +1551,7 @@ class RealSlackClient(SlackClientOps):
         scope instead of saving the page as the file. Mirrors
         ``discord/client.py::download_attachment``, which guards its
         (credential-free) CDN fetch the same way.
-
-        A failed fetch is a ``ValueError`` naming the status or the error class
-        only: the shared ingest logs it and shows it in the chat, and aiohttp's
-        own text for both holds the file's URL.
         """
-        try:
-            await self._fetch_file(url, dest)
-        except aiohttp.ClientConnectorCertificateError:
-            raise  # as before: its text names the host, the port and the certificate fault
-        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-            if not isinstance(exc, aiohttp.ClientError) and exc.errno is not None:
-                raise  # as before: the operating system timed out (the temp file), not the fetch
-            # A connect error and an unusable proxy name only a host, a port and the
-            # cause: log those here, since the reason below is also shown in the chat.
-            if isinstance(exc, (aiohttp.ClientConnectorError, ProxyUnavailable)):
-                logger.warning("Slack file download could not connect: %s", exc)
-            raise ValueError(
-                f"Slack file download transport error ({type(exc).__name__})"
-            ) from None
-
-    async def _fetch_file(self, url: str, dest: str) -> None:
-        """:meth:`download_file`'s fetch, raising aiohttp's own errors."""
         if getattr(self, "_relay", False):
             # The token here is the relay host token, which must never reach
             # Slack's file host; relay mode carries no files.
@@ -1604,10 +1583,7 @@ class RealSlackClient(SlackClientOps):
                         )
                         redirected = True
                         continue
-                    if resp.status >= 400:
-                        # Status only: aiohttp's ClientResponseError puts the whole
-                        # URL of this hop in its str().
-                        raise ValueError(f"Slack file download failed (status {resp.status})")
+                    resp.raise_for_status()
                     if redirected and resp.content_type == "text/html":
                         logger.warning(
                             "Slack file download was redirected to an HTML page;"
