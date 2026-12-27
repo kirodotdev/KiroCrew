@@ -11383,7 +11383,7 @@ frozen-copy tests above; row 8 reads no wheel file; row 10 is no limit.
 | 3 | the `agentTools` ceiling (`app_agent_tools.adopted_first_party_apps`, `_within_wheel_copy`) | **handled**: the frozen `agentTools` is the ceiling and stays in the deny universe; a row without it lists nothing, and a call is refused as `unknown_tool` (`dashboard/handlers/app_agent_tools.py`, `mcp_tools/app_tools.py`) | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 4 | the gate's `app-own-tools` row (`own_agent_tools.gate_grants`: the wheel agent map and the wheel `agentTools`) | **handled** through the frozen `agentNames` (frozen beside a server or a tool) and row 3; a row without their frozen inputs approves nothing, so the app's own agent's calls to its own tools ask | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 5 | the built-in seam providers (a deleted copy's `builtins/<package>/seams.py`) | a worker slot mode is **handled**: the row's frozen `workerSlotModes` is registered in its place ("The row carries the copy's worker slot mode" above), so design-critique's, frozen in its row, stays in `chat_handlers._CREATABLE_MODES`; a row without it leaves the mode out, so unless the app may hide sessions (section 23a) `POST /api/chat/slots` refuses it and a send that recreates the slot drops it to `""`. A provider is **handled from level 33** for a record adopted under pin trust whose tree ships the `backend.seams:register` hook (§30, "An adopted tree whose wheel copy is gone"); without such a record or hook it answers None, so its core callers degrade. The pinned aws-control tree's hook registers nothing: the tree registers `aws_account_policy` through `ctx.seams` (level 66) while the app is enabled, so while the app is off the consent card degrades and the project pill reads the profile's settings itself. Releases 0.1.2 and 0.1.8, which a host may have adopted, register it from the hook, so there it answers whether or not the app is enabled. No core caller asks `crew_runtime`. `transfer_staging` needs no provider since level 33 (§51) | fail-closed only past the frozen mode (worker slot mode); breaks, fail-closed, without a pin-trusted tree that ships the hook (providers) | none: no copy that ships registers a provider |
-| 6 | the built-in host grants (`builtin_host_grants.builtin_host_grants` imports `builtins/<package>/host_grants.py` only) | **handled**: the row's frozen `hostGrants` stands in (`builtin_host_grants.frozen_host_grants`, § 34): its relay credential paths stay in `kiro_relay.limits`' relay refusal whatever the record (read on each request; while that read raises, every path a frozen row could name is refused), and its strict internal paths, BUILD rlimit and forwarded variables apply only to a record adopted under pin trust; a row without it grants nothing, so dev-fleet's two pod-token mint routes would leave the relay refusal, which `adoption_pin.py verify` refuses for a copy that shipped grants | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
+| 6 | the built-in host grants (a copy's `builtins/<package>/host_grants.py`) | **handled**: the row's frozen `hostGrants` stands in (`builtin_host_grants.frozen_host_grants`, § 34): its relay credential paths stay in `kiro_relay.limits`' relay refusal whatever the record (read on each request; while that read raises, every path a frozen row could name is refused), and its strict internal paths, BUILD rlimit and forwarded variables apply only to a record adopted under pin trust; a row without it grants nothing, so dev-fleet's two pod-token mint routes would leave the relay refusal, which `adoption_pin.py verify` refuses for a copy that shipped grants | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 7 | the record's `app.json` copy and approved grants, which `register_builtin_apps` rewrites from the wheel at every start | **handled**: both stay as the host's last release left them, so E9 and the swap read the row's `deletedCopy` instead (`builtin_adoption_baseline.no_copy_baseline`, "The row freezes the deleted copy for E9" above): the host adopts with the grants the last copy's registration would have stored; a row without one vouches for nothing, so any declared grant is `permission_widening` | fail-closed only past the frozen copy | none once the deletion PR freezes the copy (`adoption_pin.py freeze`) |
 | 8 | not a wheel read: `registry_pipeline/install._adoption_pending` with `builtin_adoption.pending_install_refusal` | when STAGE is refused (rows 1 and 7), the builtin-owned record runs no code and an App Store install is refused `adoption_pending` with a message saying the app "stays a built-in app", which no longer holds: a dead end | fail-closed, no way out | the apps of rows 1 and 7 |
 | 9 | the built-in leg of `credential_masks` (`_builtin_manifests`) and `agent_readonly_dirs` | **handled**: the frozen `credentialMasks` and `agentReadOnlyDirs` stay in the built-in leg (`_frozen_builtin_declarations`); a row without them narrows to the installed leg (the record's `app.json`), so an adopted record keeps its own masks and read-only dirs | narrows to the installed declaration only without the frozen copy | none once the deletion PR freezes the copy |
@@ -12091,8 +12091,8 @@ through one seam that is empty by default (the one stated exception, core's own 
 of a built-in's state out of a layout core created, is a core row keyed on the app: § 33,
 "A legacy state move holds the swap"):
 
-- **Host grants** (`apps/builtin_host_grants.py`). A package in `BUILTIN_NAMES` may ship
-  a `host_grants.py` data module holding one `HOST_GRANTS` mapping: `build_rlimit` (the
+- **Host grants** (`apps/builtin_host_grants.py`). A former built-in's pin row may hold
+  one `deletedCopy.hostGrants` mapping: `build_rlimit` (the
   backend spawns with `RLIMIT_PROFILE_BUILD`), `backend_env_names` / `backend_env_prefixes`
   (operator-set `KIROCREW_*` variables `apps/backend.py` forwards to every backend),
   `config_top_keys` (`config/validation._APP_OWNED_TOP_KEYS`), `strict_internal_paths`
@@ -12102,26 +12102,20 @@ of a built-in's state out of a layout core created, is a core row keyed on the a
   nothing: exact `permissions.api` entries of the app's own copy (`=` and a path in its
   own namespace) that the owner approves and the shipping does not
   (`manager.builtin_approved_grants`, as for `pods`), each carried held by an adoption
-  (`builtin_adoption_checks.held_outside_carried`, from `owner_held_api_entries` while the
-  copy ships and from the frozen row's object once it is gone). The app-token scope check
+  (`builtin_adoption_checks.held_outside_carried`, from the row's object). The app-token scope check
   refuses each to the app's token ahead of its own-namespace admit until the allowlist
   read shows the owner's approval, and refuses it when that read fails
   (`token_auth_app_scope.app_token_path_allowed`, reading `builtin_host_grants.held_api_entries`:
-  the shipped row's, or a pin row's once no wheel copy ships, whatever the record, since it
-  only refuses). While the frozen read raises, it cannot say which entries a pin row holds,
+  the pin row's, whatever the record, since it only refuses). While the frozen read raises, it cannot say which entries a pin row holds,
   so for an app a pin row could name (`_could_be_frozen`, the relay's test below) the check
   refuses every path below that app's own namespace root (`in_own_namespace`) the approved
-  allowlist does not name, as the relay refuses them then; a shipped copy keeps its row's
-  holds alone. The loader looks for the file on disk
-  before importing, so a built-in that grants nothing is never imported, and it reads
-  the rows once per process. A row may grant only its own app (`app` must be the
-  package's installed name), every path must sit under that app's own
+  allowlist does not name, as the relay refuses them then. A row may grant only its own app (`app` must be the
+  row's name), every path must sit under that app's own
   `/api/apps/<app>/` or `/apps/<app>/` namespace and not end in `/` (the strict tier
   also admits an entry's children, so a row names leaf verbs), and a forwarded variable must be a
-  `KIROCREW_*` name; a malformed row raises at load, so a grant cannot silently stop
-  applying. Only `BUILTIN_NAMES` is read: an installed or registry app can claim none
-  of this, whatever its manifest says. Once a release deletes a copy, its grants come
-  from its pin row instead (§ 33 row 6): the deletion's `adoption_pin.py freeze` reads the
+  `KIROCREW_*` name. Only the pin table is read: an installed or registry app can claim
+  none of this, whatever its manifest says. The row was written when the copy was deleted
+  (§ 33 row 6): the deletion's `adoption_pin.py freeze` reads the
   copy's `host_grants.py` from source, never importing it
   (`builtin_host_grants.freeze_copy_host_grants`, its top-level `HOST_GRANTS` literal under
   the same rules for the copy's manifest name), into `deletedCopy.hostGrants`
@@ -12130,7 +12124,7 @@ of a built-in's state out of a layout core created, is a core row keyed on the a
   to the deleted copy. The loader holds the object to the same rules for the row's own
   name (`frozen_host_grants_error`: lists, its own namespace, `KIROCREW_*` variables, at
   least one field) and drops the row otherwise. `frozen_host_grants` reads a pinned app
-  with no `app.json` under its package directory and no shipped row (`_shipped_copies`, listed from the tree, so a name a request carries is only compared), and
+  with no `app.json` under its package directory (`_shipped_copies`, listed from the tree, so a name a request carries is only compared), and
   only when the pin table's text names the key (`_pin_table_may_freeze`, the raw read
   `credential_masks.pin_table_may_freeze` makes, in the standard library alone, so the
   config loader and an MCP server's listing load no module for it). It caches a read
@@ -12147,8 +12141,7 @@ of a built-in's state out of a layout core created, is a core row keyed on the a
   so the shared `/api/apps/<segment>` routes' segments are never refused for it), as
   `relay_local_credential` with the ingress's own denial row. A core route, a namespace root and a shipped copy's
   namespace are not refused for it, as no frozen row is read beside a shipped copy,
-  unless whether the copy ships cannot be told either; a shipped row's own paths stay
-  refused. A Shared Crew teammate is held to the same set, since `teammate_access` reads
+  unless whether the copy ships cannot be told either. A Shared Crew teammate is held to the same set, since `teammate_access` reads
   `remote_route_limit`. `strict_internal_paths`, `build_rlimit` and the forwarded variables apply
   only while the record is the former built-in adopted under pin trust
   (`builtin_adoption_gate.adopted_under_pin_trust`), read on every backend spawn and
