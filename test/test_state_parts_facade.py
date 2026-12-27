@@ -768,6 +768,8 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_deny_waivers": ("value", "set()"),
     "_session_approvals": ("value", "set()"),
     "_turn_admission_reserved": ("value", "False"),
+    "_desktop_ask": ("value", "None"),
+    "_desktop_stopping": ("value", "False"),
     "_turn_channel_narrowed": ("value", "False"),
     "_turn_out_of_memory": ("value", "False"),
     "_turn_foreign_steered": ("value", "False"),

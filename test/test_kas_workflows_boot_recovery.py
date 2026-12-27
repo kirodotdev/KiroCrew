@@ -265,9 +265,10 @@ async def test_the_gateway_waits_out_kas_abandonment_then_reconnects(monkeypatch
     seen: dict[str, Any] = {}
 
     class _Router:
-        async def recover_on_boot(self, chat_exists, reconnect, *, folders):
+        async def recover_on_boot(self, chat_exists, reconnect, *, folders, channel_tabs):
             seen["exists"] = chat_exists("chat-1"), chat_exists("chat-x")
             seen["folders"] = list(folders)
+            seen["channel_tabs"] = channel_tabs
             seen["sent"] = await reconnect("chat-1"), await reconnect("chat-x")
             return [("w1", "chat-1", "reattached")]
 
@@ -291,7 +292,12 @@ async def test_the_gateway_waits_out_kas_abandonment_then_reconnects(monkeypatch
     assert slept == [router_mod.OWNER_ABANDON_SECS + router_mod.BOOT_RECOVERY_SLACK_SECS]
     assert router_mod.OWNER_ABANDON_SECS == 135.0  # KAS STALE_AFTER_MS, 4.5 x 30s beats
     # The open chats' folders go to the router, a chat with no project left out.
-    assert seen == {"exists": (True, False), "folders": ["/work/app"], "sent": (True, False)}
+    assert seen == {
+        "exists": (True, False),
+        "folders": ["/work/app"],
+        "channel_tabs": {},
+        "sent": (True, False),
+    }
     assert len(started) == 1 and router_mod.KasWorkflowRouter.reconnect_token(started[0])
 
 
@@ -299,7 +305,7 @@ async def test_a_busy_chat_is_left_to_its_own_turn(monkeypatch):
     from kiro_crew.dashboard.handlers import kas_workflows as handlers
 
     class _Router:
-        async def recover_on_boot(self, chat_exists, reconnect, *, folders):
+        async def recover_on_boot(self, chat_exists, reconnect, *, folders, channel_tabs):
             return [("w1", "chat-1", str(await reconnect("chat-1")))]
 
     async def sleep(_secs: float) -> None:
@@ -348,7 +354,7 @@ async def test_a_turn_started_while_a_cold_chat_reads_its_window_is_left_to_itse
     # Given: a chat restored at gateway start, in which the person starts a turn
     # while the boot pass reads its transcript window
     class _Router:
-        async def recover_on_boot(self, chat_exists, reconnect, *, folders):
+        async def recover_on_boot(self, chat_exists, reconnect, *, folders, channel_tabs):
             return [("w1", "chat-1", str(await reconnect("chat-1")))]
 
     async def sleep(_secs: float) -> None:
@@ -421,3 +427,17 @@ async def test_a_failed_boot_recovery_ends_its_task_without_raising(monkeypatch)
 
     # Then: the task ended without raising, so the failure stops nothing else at startup
     assert task.done() and not task.cancelled() and task.exception() is None
+
+
+def test_only_a_tab_bound_to_its_channel_session_is_passed_to_recovery():
+    from kiro_crew.dashboard.channel_slots import channel_slot_name
+    from kiro_crew.dashboard.handlers import kas_workflows as handlers
+
+    thread = "slack:1785370133.085469"
+    bound = SimpleNamespace(key=channel_slot_name(thread), linked_session_key=thread)
+    other = "slack:1785370999.000001"
+    # Carries the channel-shaped name but runs on its own dashboard session.
+    named_only = SimpleNamespace(key=channel_slot_name(other), linked_session_key="")
+    dashboard = SimpleNamespace(key="chat-1", linked_session_key="")
+    state = SimpleNamespace(_slots={s.key: s for s in (bound, named_only, dashboard)})
+    assert handlers._bound_channel_tabs(state) == {thread: bound.key}

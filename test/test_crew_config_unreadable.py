@@ -29,6 +29,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+import source_corpus
 from agent_helpers import _pinned_kiro_cli_version  # noqa: F401
 from hook_root_helpers import admitted_tmp_path_fixture, hook_plant_root_fixture  # noqa: F401
 from mcp_merge_helpers import DEFAULT_MANAGED_MCPS as _DEFAULT_MANAGED_MCPS
@@ -84,9 +85,10 @@ def _raw_config_readers() -> set[tuple[str, str]]:
     without ``strict=True``. ``_load_crew_config``, the reader that raises, is the fix.
     """
     found: set[tuple[str, str]] = set()
-    for path in sorted((_REPO / "src" / "kiro_crew").rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        rel = path.relative_to(_REPO / "src" / "kiro_crew").as_posix()
+    for path, _text, tree in source_corpus.parsed_candidates(
+        require_any=("_load_json", "read_merged_config_files"), skip_syntax_errors=False
+    ):
+        rel = path.relative_to(source_corpus.src_root()).as_posix()
         for function in ast.walk(tree):
             if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
