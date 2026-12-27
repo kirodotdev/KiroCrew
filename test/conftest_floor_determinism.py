@@ -489,6 +489,18 @@ class _AuditState:
         # the events it raises.
         self.thread: int | None = None
 
+    def judged_as_a_write(self, event: str, args: tuple) -> bool:
+        """Whether *event* is one of ``_WRITE_EVENTS``, which only the settings refusal
+        reads; raises when it is a write to the operator's own settings."""
+        if event not in _WRITE_EVENTS:
+            return False
+        _refuse_real_settings_write(event, args, self)
+        return True
+
+    def settings_write_error(self, seen: "dict[tuple[str, str], int]") -> "AssertionError | None":
+        """:func:`_settings_write_error` for the test this state names."""
+        return _settings_write_error(seen, self.nodeid)
+
 
 _AUDITED_EVENTS = frozenset(
     {
