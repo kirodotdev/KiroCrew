@@ -9,6 +9,11 @@ from collections.abc import Callable
 from typing import Any
 
 from kiro_crew.constants import DENY_CAUSE_APPROVAL_TIMEOUT
+from kiro_crew.dashboard.crew_api_question_index import (
+    card_ended,
+    card_opened,
+    owner_read_covers,
+)
 from kiro_crew.shared_crew.collab import DecisionKind, DecisionState
 from kiro_crew.shared_crew.collaborators import (
     broadcast_to_collaborators,
@@ -858,6 +863,7 @@ class QuestionCoordinator:
 
         window = timeout if timeout is not None else state._QUESTION_TIMEOUT_DEFAULT
         window = max(1, min(int(window), state._QUESTION_TIMEOUT_MAX))
+        card_opened(state, payload, time.time() + window, future)
         terminal_reason = "withdrawn"
         try:
             answers = await asyncio.wait_for(future, timeout=window)
@@ -875,6 +881,10 @@ class QuestionCoordinator:
         finally:
             state._pending_questions.pop(ask_id, None)
             state._question_futures.pop(ask_id, None)
+            # Ended already unless nobody settled it: its window ran out or its caller left.
+            card_ended(
+                state, ask_id, "expired" if terminal_reason == "expired" else "tool_cancelled"
+            )
             settle_after_wait(
                 state,
                 decision_id,
@@ -954,6 +964,7 @@ class QuestionCoordinator:
             ask["reason"] = terminal_reason
         QuestionCoordinator._record_resolution(state, ask_id, terminal_reason)
         future.set_result(answers)
+        card_ended(state, ask_id, terminal_reason)
         if responder is None:
             # No verified responder: an expiry or withdrawal closes the decision,
             # any other ending resolves it with an Unknown responder.
@@ -1039,7 +1050,9 @@ class QuestionCoordinator:
         Zero clients means nobody can answer. The ask is then torn down at once so
         the caller can fall back instead of blocking on a card no one sees, unless it
         was already settled during the send, whose outcome is kept for collection, or
-        an app embed is polling the slot's cards (counted as one client).
+        an app embed is polling the slot's cards or the machine owner read the whole
+        list of waiting questions lately (``owner_read_covers``, never for a card that
+        approves a browser step), each counted as one client.
         An ask withdrawn while the send was still awaiting its sockets also yields 0.
         ``None``
         means only live asks occupy the retention cap, so this ask was not registered.
@@ -1079,7 +1092,13 @@ class QuestionCoordinator:
             # The tool gave up while this send was awaiting a slow socket, and its
             # withdrawal already retired the card: nothing is left to watch.
             return 0
-        if clients == 0 and not future.done() and not _embed_is_polling(state, slot_key):
+        unseen = clients == 0 and not future.done() and not _embed_is_polling(state, slot_key)
+        if unseen:
+            unseen = not await owner_read_covers(state, slot_key, safe_questions)
+            if state._agent_asks.get(ask_id) is not retained:
+                # Withdrawn while the owner's chat list was read.
+                return 0
+        if unseen and not future.done():
             QuestionCoordinator.resolve(state, ask_id, None, reason="no_client")
             state._agent_asks.pop(ask_id, None)
             return 0
@@ -1087,6 +1106,10 @@ class QuestionCoordinator:
         # awaiting the sockets in its snapshot. That outcome was already accepted, so
         # keep it for the tool to collect even when the send itself reached nobody.
         clients = max(clients, 1)
+        card_opened(state, payload, time.time() + retained["deadline"] - _monotonic())
+        if future.done():
+            # Settled during the awaits above, when there was no question to end yet.
+            card_ended(state, ask_id, retained["reason"])
         retained["watcher"] = asyncio.create_task(
             QuestionCoordinator._watch_agent_ask(state, ask_id, state._AGENT_ASK_STALE_SECS)
         )
@@ -1156,6 +1179,9 @@ class QuestionCoordinator:
         ask = state._agent_asks.get(ask_id)
         if ask is None or ask["session_key"] != session_key:
             return False
+        if not ask["future"].done():
+            # The index tells a withdrawn tool call from a stopped turn; the card does not.
+            card_ended(state, ask_id, "tool_cancelled")
         QuestionCoordinator.resolve(state, ask_id, None, reason="withdrawn")
         state._agent_asks.pop(ask_id, None)
         return True

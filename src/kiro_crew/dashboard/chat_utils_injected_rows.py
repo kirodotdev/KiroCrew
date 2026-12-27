@@ -521,6 +521,8 @@ TERMINAL_RUN_KIND = "terminal_run"
 #: by the gateway, so an ``inject`` row (``injectKind: webhook``) named by its
 #: ``webhookLabel``, never the person's bubble.
 WEBHOOK_MESSAGE_KIND = "webhook_message"
+#: Set on such an entry while its connection cannot be read (``webhook_queue.hold_unread``).
+WEBHOOK_UNREAD_KEY = "_webhook_unread"
 
 #: ``source`` of the pending-context entry holding what that command printed
 #: (``terminal_run_output``).
@@ -1052,7 +1054,7 @@ def released_by_hold(item: dict, *, system_only: bool = False) -> bool:
         return False
     # A steer that fell back to the queue passes the user hold, but not
     # while the person has its card's editor open.
-    if edit_held(item):
+    if edit_held(item) or item.get(WEBHOOK_UNREAD_KEY):
         return False
     release = is_system_injection_item if system_only else releases_past_subagent_hold
     return release(item)

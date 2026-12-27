@@ -1534,6 +1534,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ResolvedT,
         _run_resolution_bounded,
         _running_event_loop,
+        _same_folder_on_disk,
         _share_host_key,
         _short_names_open,
         _spelling_joins,
@@ -1554,6 +1555,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _HOME_TARGETS_TTL_COST_RATIO,
         _HOME_TARGETS_TTL_MAX_SECS,
         _HOME_TARGETS_TTL_SECS,
+        _NAMES_OPEN_IN_EITHER_UNICODE_FORM,
         _OVERRIDE_ROOT_ENVS,
         _PROFILE_FOLDER_ENVS,
         _TTL_COST_RATIO_DEFAULT,
@@ -1585,6 +1587,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _rebuild_targets_bounded,
         _report_expiry_pin,
         _resolved_root_key,
+        _with_both_unicode_forms,
         caller_canonicalised,
     )
     from kiro_crew.security.paths_wsl_profiles import (  # noqa: F401
@@ -1646,6 +1649,7 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
         OP_REALPATH_FILE_IN_FOLDER,
         OP_REALPATH_MANY,
         OP_REALPATH_SPELLINGS,
+        OP_SAME_FOLDER,
         SubprocessPoolTimeout,
         SubprocessPoolUnavailable,
         pack_strings,

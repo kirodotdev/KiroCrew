@@ -298,7 +298,7 @@ _CREW_SECRET_LEAVES: list[str] = [
     # stub before linking it into place. Classified as the whole DIRECTORY so the
     # in-flight temp is never a visible, linkable name: a second hard link to that
     # inode would be an unmasked path to the bytes the gateway executes. Only the
-    # gateway process writes here.
+    # gateway process writes here; the restore also keeps its launchd launcher record here.
     "live-target-staging",
     # The AWS Control app's data directory. ``backup.json`` in here holds
     # ``nightly``, the bit that AUTHORIZES the app's startup loop to upload the
@@ -848,6 +848,8 @@ _CREW_SECRET_LEAVES: list[str] = [
     "webhooks",
     # Holder records carry server-defined URIs and choose restored session/server pairs.
     "mcp-resource-subscriptions",
+    # Event rows choose restored session/server holders; holder Registers carry launch env.
+    "events",
     # The retired installer-provenance record: nothing in the tree reads or writes
     # it. A build that reads it lets it authorize an executable to receive staged
     # Kiro identity credentials, so the file tools neither read a copy a backup

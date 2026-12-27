@@ -296,9 +296,12 @@ def answer_text(
         return (
             f"{APPROVAL_ANSWERED_RECOVERY_PREFIX}\n"
             f"{said}\n{named}\n\n"
-            "It has not run. If you have not made it again since, make the same call now, "
-            "with exactly the same arguments, then finish the work that waited for it. If "
-            "it already ran, do not run it again."
+            "The waiting call itself did not run. Do one of three things. If nothing it does "
+            "is left to do, do not run it again. If you already did one of its steps in "
+            "another call and that step must not run twice, make one call for only the steps "
+            "that are left. In every other case make the same call now, with exactly the same "
+            "arguments: a changed call can need a new approval. Then finish the work that "
+            "waited for it."
         )
     if expired:
         return (

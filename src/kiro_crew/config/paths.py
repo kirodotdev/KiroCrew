@@ -1551,27 +1551,14 @@ def kiro_hooks_dir_as_written(value: str | os.PathLike[str]) -> Path:
 def _same_folder(first: str, second: str) -> bool:
     """Whether two spellings that differ only in case or Unicode form name one folder on disk.
 
-    When neither exists, the folders holding them decide: two distinct folders on a
-    case-sensitive volume hold distinct names. Once both spellings meet in one parent
-    the volume cannot be asked without writing to it, so they count as one (the callers
-    then refuse); any other failure to look one up counts as one too."""
-    found: list[os.stat_result | None] = []
-    for name in (first, second):
-        try:
-            found.append(os.stat(name))
-        except (FileNotFoundError, NotADirectoryError):
-            found.append(None)
-        except OSError:
-            return True
-    one, other = found
-    if one is not None and other is not None:
-        return os.path.samestat(one, other)
-    if one is not None or other is not None:
-        return False
-    up_first, up_second = os.path.dirname(first), os.path.dirname(second)
-    if up_first in (first, up_second) or up_second == second:
-        return True
-    return _same_folder(up_first, up_second)
+    Asked of the sensitive-path resolver child within its deadline
+    (``security._child_realpath.same_folder``), so a share that does not answer cannot
+    stall the check; a folder that does not answer raises
+    ``security.paths_resolver.PathResolutionStalled``, which the callers refuse."""
+    # Call time: this module imports no ``kiro_crew`` package at load.
+    from kiro_crew.security.paths_resolver import _same_folder_on_disk
+
+    return _same_folder_on_disk(first, second)
 
 
 def _folded_name(name: str) -> str:

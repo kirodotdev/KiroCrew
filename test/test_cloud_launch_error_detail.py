@@ -23,16 +23,30 @@ _DENIAL = (
 )
 
 
-def _deploy_error(err: str, failures=None) -> aws.AWSError:
+def _deploy_error(err: str, failures=None, host_policies=()) -> aws.AWSError:
     return ec2_failure.deploy_error(
         rc=255,
         err=err,
         failures=failures or [],
         tier=sizes.default_tier(),
-        extra_managed_policy_arns=(),
+        extra_managed_policy_arns=host_policies,
         capacity_zones=[],
         explicit_subnet=False,
     )
+
+
+_ACTION = "cloudformation:CreateChangeSet"
+
+
+def _denied(action: str, resource: str) -> str:
+    return f"AccessDenied: User: u is not authorized to perform: {action} on resource: {resource}"
+
+
+def _event(reason: str) -> dict[str, str]:
+    return {"resource": "R", "reason": reason}
+
+
+_ROLE_EVENT = _event(_denied("iam:CreateRole", "role kirocrew-x"))
 
 
 class TestAWSErrorSplit:
@@ -217,6 +231,104 @@ class TestLaunchJobError:
         back = lj.LaunchJobStore(root=store.root).get(job.id)
         assert back.error_detail == out.error_detail
         assert back.to_dict()["error_detail"] == out.error_detail
+
+    @pytest.mark.parametrize(
+        ("exc", "expected"),
+        [
+            pytest.param(_deploy_error(_DENIAL), _ACTION, id="missing-grant"),
+            pytest.param(
+                _deploy_error(f"{_DENIAL} because no identity-based policy allows the call"),
+                _ACTION,
+                id="no-identity-policy",
+            ),
+            pytest.param(
+                _deploy_error(f"{_DENIAL} because no service control policy allows it"),
+                "",
+                id="organization-policy",
+            ),
+            pytest.param(
+                _deploy_error(f"{_DENIAL} because no permissions boundary allows it"),
+                "",
+                id="permissions-boundary",
+            ),
+            pytest.param(
+                _deploy_error(f"{_DENIAL} with an explicit deny in a policy"),
+                "",
+                id="deny-statement",
+            ),
+            pytest.param(
+                _deploy_error(_denied("kms:GenerateDataKey", "arn:aws:kms:us-east-1::key/k")),
+                "",
+                id="action-outside-the-policy",
+            ),
+            pytest.param(
+                _deploy_error(_denied("s3:PutObject", '"arn:aws:s3:::other-bucket/a.tgz"')),
+                "",
+                id="resource-outside-the-policy",
+            ),
+            pytest.param(
+                _deploy_error(_denied("s3:PutObject", '"arn:aws:s3:::kirocrew-src-x/a.tgz"')),
+                "s3:PutObject",
+                id="quoted-resource-in-the-policy",
+            ),
+            pytest.param(
+                _deploy_error(_denied("iam:CreatePolicy", "policy kirocrew-ec2-boundary")),
+                "iam:CreatePolicy",
+                id="resource-without-an-arn",
+            ),
+            pytest.param(
+                _deploy_error("Failed", [_ROLE_EVENT, _event(f"{_DENIAL} with an explicit deny")]),
+                "iam:CreateRole",
+                id="another-event-is-a-deny-statement",
+            ),
+            pytest.param(
+                _deploy_error("Failed", [_event(f"{_DENIAL} with an explicit deny"), _ROLE_EVENT]),
+                "iam:CreateRole",
+                id="behind-a-deny-statement",
+            ),
+            pytest.param(
+                _deploy_error(
+                    "Failed",
+                    [
+                        _event(f"{_DENIAL} because no service control policy allows it"),
+                        _event(_denied("kms:GenerateDataKey", "arn:aws:kms:us-east-1::key/k")),
+                        {"resource": "WaitCondition", "reason": _denied("ec2:RunInstances", "i")},
+                        _ROLE_EVENT,
+                    ],
+                ),
+                "iam:CreateRole",
+                id="behind-other-refusals-passed-over",
+            ),
+            pytest.param(
+                _deploy_error(
+                    "Failed",
+                    [_event(_denied("iam:AttachRolePolicy", "role kirocrew-x"))],
+                    host_policies=("arn:aws:iam::aws:policy/Host",),
+                ),
+                "",
+                id="attach-of-a-host-policy",
+            ),
+            pytest.param(
+                _deploy_error("Failed", [_event("creation cancelled")] * 4 + [_ROLE_EVENT]),
+                "iam:CreateRole",
+                id="event-past-the-ones-the-detail-keeps",
+            ),
+            pytest.param(
+                aws.AWSError("x", missing_action="iam:GetPolicy", stderr="(AccessDenied) Denied"),
+                "",
+                id="action-aws-did-not-name",
+            ),
+            pytest.param(_deploy_error("aws: [ERROR]: Failed"), "", id="no-denial"),
+            pytest.param(RuntimeError("boom"), "", id="not-an-aws-error"),
+        ],
+    )
+    def test_only_a_missing_grant_keeps_its_action(self, tmp_path, exc, expected):
+        store = lj.LaunchJobStore(root=tmp_path / "launch-jobs")
+        job = store.create(profile="dev", region="us-east-1", size_key="balanced")
+        assert lj.run_launch(job, store, _DeniedEngine(exc)).status == lj.FAILED
+        back = lj.LaunchJobStore(root=store.root).get(job.id)
+        assert back.missing_action == expected
+        assert back.to_dict()["missing_action"] == expected
 
     def test_a_long_raw_text_survives_whole(self, tmp_path):
         store = lj.LaunchJobStore(root=tmp_path / "launch-jobs")

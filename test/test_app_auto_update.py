@@ -826,6 +826,24 @@ class TestUpdateOne:
         assert not auto_update.already_settled(auto_update.read_ledger(), _CAND)
 
     @pytest.mark.asyncio
+    async def test_a_version_that_landed_and_then_failed_is_noted_as_installed(
+        self, ledger_home, apply
+    ):
+        from kiro_crew.testing.synthetic_credentials import github_classic
+
+        _, answers = apply
+        secret = github_classic()
+        error = f"no space left {secret}"
+        answers.append((400, {"ok": False, "error": error, "version_landed": True}))
+        state = _State()
+        assert await auto_update.update_one(state, _CAND) == auto_update.OUTCOME_UPDATED
+        ((title, _channel, note),) = state.notes
+        assert title == "my-app updated to 1.1.0, but its setup did not finish"
+        assert note["body"].startswith("Updated automatically from 1.0.0. Error: no space left")
+        assert secret not in note["body"]
+        assert auto_update.read_ledger()["my-app"] == {"version": "1.1.0", "outcome": "updated"}
+
+    @pytest.mark.asyncio
     async def test_a_failure_note_is_redacted(self, ledger_home, apply):
         from kiro_crew.testing.synthetic_credentials import github_classic
 

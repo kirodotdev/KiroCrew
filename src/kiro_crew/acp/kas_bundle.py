@@ -1376,6 +1376,26 @@ def engine_roots() -> tuple[Path, Path, Path | None]:
     return packaged_kas_root(), kas_engines_root(), bundled_kas_root()
 
 
+def _looks_whole(acp_server: Path, node_bin: Path) -> bool:
+    """Whether the engine's two files can be what they claim: neither is empty, and on
+    Windows a ``.exe`` Node starts with the ``MZ`` header every Windows program has.
+
+    An empty file or a ``node.exe`` that is not a program (a cut-off copy, a
+    quarantined file) cannot start, so it reads as incomplete rather than installed,
+    and the next root is asked. Raises ``OSError`` for a file that cannot be stat'd.
+    """
+    if acp_server.stat().st_size == 0 or node_bin.stat().st_size == 0:
+        return False
+    if platform_compat.IS_WINDOWS and node_bin.suffix.lower() == ".exe":
+        try:
+            with open(node_bin, "rb") as head:
+                return head.read(2) == b"MZ"
+        except OSError:
+            # Execute without read (an ACL, a scanner holding it): judged as on main.
+            return True
+    return True
+
+
 def _stays_inside(rel: str) -> bool:
     """Whether the record entry *rel*, joined onto its version directory, stays in it.
 
@@ -1411,7 +1431,11 @@ def _read_installed(
             return None
         acp_server = home / acp_rel
         node_bin = home / node_rel
-        if not acp_server.is_file() or not platform_compat.is_executable_file(node_bin):
+        if (
+            not acp_server.is_file()
+            or not platform_compat.is_executable_file(node_bin)
+            or not _looks_whole(acp_server, node_bin)
+        ):
             logger.warning("KAS bundle %s at %s is incomplete; ignoring it", version, home)
             return None
         return InstalledKasBundle(

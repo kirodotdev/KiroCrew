@@ -496,13 +496,21 @@ def set_up_alike(mine: Any, theirs: Any, read: Callable[[Any], Any] = lambda ent
     entry matches only *theirs* whole. *read* narrows both sides to the keys that
     count before they are compared; every other key must be equal.
     """
-    from kiro_crew.mcp_provenance import COPIED_KEY, DERIVED_KEY, SOURCE_KEY, source_view
+    from kiro_crew.mcp_provenance import (
+        COPIED_KEY,
+        DERIVED_KEY,
+        MOUNT_ONLY_KEY,
+        SOURCE_KEY,
+        source_view,
+    )
 
     if not isinstance(mine, dict) or not isinstance(theirs, dict):
         return False
-    # The app-source stamp records who declared the entry, not what it launches.
-    mine = {k: v for k, v in mine.items() if k != SOURCE_KEY}
-    theirs = {k: v for k, v in theirs.items() if k != SOURCE_KEY}
+    # The app-source stamp records who declared the entry, and the mount-only
+    # stamp that a change card added it, not what it launches.
+    stamps = (SOURCE_KEY, MOUNT_ONLY_KEY)
+    mine = {k: v for k, v in mine.items() if k not in stamps}
+    theirs = {k: v for k, v in theirs.items() if k not in stamps}
     if DERIVED_KEY in mine:
         return _same(read(mine), read(theirs))
     stored = {k: v for k, v in theirs.items() if k not in (DERIVED_KEY, COPIED_KEY)}

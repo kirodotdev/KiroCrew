@@ -4855,9 +4855,9 @@ use it.
 
 | Round | When | What the lane reads | What can block |
 |---|---|---|---|
-| First | no earlier completed review is on record, or nothing is open and the goal changed | the whole diff. GPT makes eight discovery passes with four different lenses (`gpt-discovery.sh`), then one falsification pass. Opus makes its two passes, and neither one caps the list | every item that passes the BLOCK BAR |
+| First | no earlier completed review is on record | the whole diff. GPT makes eight discovery passes with four different lenses (`gpt-discovery.sh`), then one falsification pass. Opus makes its two passes, and neither one caps the list | every item that passes the BLOCK BAR |
 | Later | the pull request's own patch changed, or an item is open | the open items, and what the author changed since the last review | an open item that still fails; a new item within 10 lines of a line the author changed; a new item in a dangerous class anywhere |
-| Carried | nothing is open, and neither the patch nor the goal changed (a rebase) | nothing, no model runs | nothing, the earlier verdict stands |
+| Carried | nothing is open, and the patch is the same (a rebase) | nothing, no model runs | nothing, the earlier verdict stands |
 
 - **What the author changed** is what git finds (`round_delta` in `review-round.sh`). It
   merges the change the last review read onto the current base (`git merge-tree`), then
@@ -4866,8 +4866,9 @@ use it.
   leaves no markers, such as a file the base deleted, cannot be compared, and the lane
   reviews the whole diff. The merge starts at the fork point that review recorded, so a
   pull request that moves to another target branch shows the commits this adds.
-- **The goal** is the title, and the description above its `## What changed` heading. What
-  stands below that heading says how, and an author updates it with every fix.
+- **An edit of the title or the description** starts nothing over. The code is the one the
+  lane read, and a second full reading of it only draws a new sample. A stacked pull
+  request names its parent's commit in the description and edits it with every push.
 - **A later push with more than 300 changed lines** gets GPT's eight passes too, because
   what one pass misses in new code would count as reviewed from then on.
 - **A new item on unchanged code** moves to a `Later` list at the end of the comment. It
@@ -4903,7 +4904,8 @@ use it.
 **Design and First Principles give one verdict**, so they keep the head they passed. A
 later push keeps the pass, and no model runs, until one of these is true:
 
-- The goal changed.
+- The goal changed: the title, or the description above its `## What changed` heading.
+  What stands below that heading says how, and an author updates it with every fix.
 - The author changed more than 100 lines **and** more than half as many lines as the
   judged patch has (`STAY_LINES`, `STAY_SHARE`). The count runs from the head that was
   judged, not from the last push, so many small pushes add up. A changed binary file has
