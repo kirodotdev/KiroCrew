@@ -17,6 +17,7 @@ import WeekGrid from '../components/WeekGrid'
 import TimezoneSelect from '../components/TimezoneSelect'
 import JobForm from '../components/JobForm'
 import JobLogsView from '../components/JobLogsView'
+import { JobApprovalsError } from '../components/JobApproval'
 import ErrorNotice, { HiddenWhileWaiting } from '../components/ErrorNotice'
 import { usePublishNavigationStake, useRegisterNavigationLeaveGuard } from '../components/NavigationLeaveGuard'
 import { crewDisplayName, type KiroCrewAgent } from '../components/AgentSelector'
@@ -991,6 +992,8 @@ export default function SchedulePage() {
                 view switcher next to it says which of the three views is on —
                 a "Jobs" heading between them would restate both. */}
             <Card className="p-3 mb-0 overflow-x-auto">
+            {/* Not behind the job dialog: its Logs tab shows the same notice, and its Details tab may hold a draft. */}
+            <JobApprovalsError running={!detailDialogOpen && jobs.some(j => j.is_running && runWaitingUntil(j) === null)} />
             {/* askAgent on: the jobs a batch move touches are already persisted,
                 and the failed ids stay selected across the hand-off's return. */}
             {actionError?.id === 'batch-move' && (
