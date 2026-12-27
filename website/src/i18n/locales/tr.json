@@ -11479,6 +11479,8 @@
         "tools_not_ready": "Yerleşik araçları zamanında hazır olmadığı için ajan başlatılamadı. Mesajınız hâlâ burada. Biraz sonra yeniden deneyin. Sorun sürerse ayrıntılar ağ geçidi günlüğünde.",
         "turn_failed_before_start": "Bu mesaj başlamadan önce başarısız oldu. Ayrıntılar ağ geçidi günlüğünde.",
         "turn_interrupted_close": "Bu tur, sohbeti kapatıldığında yarıda kesildi. Yukarıdaki kısmi çıktıyı inceleyin, ardından devam etmek için sürdürün.",
+        "turn_interrupted_restart_recovered": "Bu tur, uygulama yeniden başlatıldığında yarıda kesildi.",
+        "turn_interrupted_close_recovered": "Bu tur, sohbeti kapatıldığında yarıda kesildi.",
         "turn_interrupted_restart": "Bu tur, uygulama yeniden başlatıldığında yarıda kesildi. Yukarıdaki kısmi çıktıyı inceleyin, ardından devam etmek için sürdürün.",
         "turn_limit_hours_one": "{{count}} saatlik",
         "turn_limit_hours_other": "{{count}} saatlik",

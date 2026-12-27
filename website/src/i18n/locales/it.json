@@ -10891,6 +10891,8 @@
         "crew_turn_no_permit": "Il turno di questo team non è mai iniziato: ha atteso uno slot di turno in background e ha rinunciato. Non è stato eseguito nulla e nulla è stato annullato. Il team riceve un altro turno al suo prossimo segnale o ciclo di inattività; aumenta `dashboard.max_background_turns` se la flotta si accoda al limite.",
         "turn_interrupted_restart": "Questo turno è stato interrotto al riavvio dell'app. Rivedi l'output parziale qui sopra, poi riprendi per continuare.",
         "turn_interrupted_close": "Questo turno è stato interrotto alla chiusura della sua chat. Rivedi l'output parziale qui sopra, poi riprendi per continuare.",
+        "turn_interrupted_restart_recovered": "Questo turno è stato interrotto al riavvio dell'app.",
+        "turn_interrupted_close_recovered": "Questo turno è stato interrotto alla chiusura della sua chat.",
         "capability_tool_limits_unsupported": "{{setting}} non può applicare i limiti degli strumenti di questo Bot. Nelle impostazioni di questo Bot, scegli un altro harness dell’agente, poi invia di nuovo il messaggio.",
         "capability_tool_limits_unsupported_named": "{{setting}} non può applicare i limiti degli strumenti di questo Bot. Nelle impostazioni di questo Bot, scegli {{harnesses}}, poi invia di nuovo il messaggio.",
         "capability_tool_limits_unsupported_picked": "{{setting}} non può applicare i limiti degli strumenti di questo Bot. Scegli un altro harness dell’agente, poi avvia una nuova chat.",
