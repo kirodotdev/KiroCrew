@@ -3132,6 +3132,43 @@ The cost is Chrome's, not Computer Use's: every renderer in that process builds 
 updates its accessibility tree on each page change, which uses more CPU and memory
 and can slow heavy pages, until the browser quits.
 
+**A page drops a press until the complete mode is on.** A page that is in the tree need
+not take an action. In the basic mode Chromium turns on for any client that reads, no
+element has a default action (`AXObject::Serialize` leaves it out without
+`kExtendedProperties`), so `AXPress` returns at once and macOS still answers success.
+Measured on macOS 26 with Chrome 159 and Electron 44, on a button, a check box and a
+link: no press reached the page, in front or behind, and all did once
+`AXEnhancedUserInterface` was set and four seconds had passed. Safari needs none of this.
+So `chromium_page_macos.ready` runs before a press, by `computer_click` or by
+`computer_perform_action`, on an element that answers `ChromeAXNodeId`, which only
+Chromium's pages do:
+
+- **The live element says whether its page takes a press** (`takes_presses`). It answers
+  `AXLanguage` in the complete mode only, in Chrome and in Electron, also on a page that
+  names no language: Chromium writes it under the same `kExtendedProperties`. In Chrome a
+  control also lists `AXPress` in that mode only; Electron lists it in both, so its list
+  proves nothing. When the page takes none, the attribute is set and the call waits for up
+  to `SWITCH_SECS`. The write answers an error (-25208) and works all the same, so its answer
+  is not read. A second press meanwhile waits for the same switch.
+- **After the wait the element is looked up again**: its fingerprint and `AXEnabled` count
+  as they are then, since the page went on for seconds.
+- A press is sent only when the live element lists it. Else the enclosing control that
+  lists one is pressed, or the call refuses with nothing sent and names `sky_click`. No
+  second route is tried by itself: a page that is only slow would then be pressed twice.
+- An app that never confirms it is pressed, and the result says that the delivery is not
+  confirmed and to check before anything is tried again. Its wait is not repeated while the
+  switch reads as on. An element that does not answer `ChromeAXNodeId` in time refuses as not
+  responding; only one without that attribute is no page of Chromium's.
+- **The mode stays on until the app quits**, or until something sets the attribute back
+  or toggles VoiceOver, and then the next press turns it on again. Setting it back after each
+  press would cost the wait again every time, and could take the mode from a screen reader
+  that asked for it too. While it is on, the browser keeps every open page's tree up to date,
+  which costs it CPU and memory on heavy pages. Reading a page that is in the tree does not
+  turn it on. Reading a Chrome window without one does, as described above.
+
+Measured in both modes, typed text, `computer_set_value` and `AXScrollToVisible` reach a page.
+`test_computer_use_chromium_page_macos.py` pins this.
+
 **3. `pgrep` is the wrong way to resolve an app to a pid.**
 `pgrep -n "Google Chrome"` returned 47492 — a short-lived helper that vanished
 seconds later and answered `-25204` to everything — while the real browser was
@@ -11611,6 +11648,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/macos_keyboard_layout.py` | The current macOS keyboard layout as a `LayoutTable` (`current_table()`, read through Carbon's Text Input Sources and `UCKeyTranslate` under one lock, cached per input source id), and the key a character goes on: `parse_key()` for `press_key`, `shortcut_key()` for a menu item's character; `secure_entry()`, whether secure keyboard entry is on, for the drawing rule; fails closed with `ComputerUseError` |
 | `computer_use/menu_bar_macos.py` | The one reader of a macOS app's `AXMenuBar`: which menu item a Cmd chord reaches (`find_menu_item`, `item_chord`, skipping the Apple menu and bounded in items, depth and time), whether a browser or an Electron app keeps the key route (`keeps_key_route`), and the refusal for a background native app's menu shortcut (`background_chord_refusal`) `macos_driver.press_key` asks before a Cmd chord is sent |
 | `computer_use/point_guard_macos.py` | The real-pointer confinement verdict for `global` (`point_verdict`): one window-list snapshot per gesture without the agent cursor's own window (`on_screen_windows`), read again with the button state once accessibility has answered, the walk with its single look past the identified Dock backing window and its award to the target window, never to the window-sharing indicator (`sharing_indicator_ids`, which `apps_macos.list_apps` also reads), the accessibility hit test that must agree, and the held-button and display-corner refusals; and, for `app_post`, whether another window of the app covers a point above the target (`window_above_target`) |
+| `computer_use/chromium_page_macos.py` | Makes a page in a Chromium browser or an Electron app take a press: the switch to the complete accessibility mode before the first one, and whether a live element lists it |
 | `computer_use/snapshot_macos.py` | Iterative AX walk, `AXManualAccessibility` and Chromium `AXEnhancedUserInterface` retries, secure detection |
 | `computer_use/capture_macos.py` | In-process capture between two reads of its window + ImageIO encode (`capture_window_frame`, in memory) + `0o700` persistence + ring trim |
 | `computer_use/live_capture_macos.py` | The macOS source of the owner's live stream: the lock read, one in-memory capture through `capture_window_frame` between two walks (`floors.capture_between_walks`, the walk before kept from the last frame by `floors.LiveWalks` when it still serves), and `MacOSLiveFrame`, the `live_frame` verb and `live_capture_needs_consent` flag `MacOSBackend` inherits |
