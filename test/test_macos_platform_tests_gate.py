@@ -278,6 +278,7 @@ class TestTheMovedLaneIsTheSameLane:
         )
         for node_id in (
             "test/test_socketsec.py::test_macos_check_matches_a_socket_we_connected_to_ourselves",
+            "test/test_sandbox_plan.py::test_the_kernel_refuses_the_launchd_ssh_agent_only_on_strict_without_the_forward",
             "test/test_terminal_handler.py",
             "test/test_app_backend_sdk_hide_kiro_home.py::test_a_real_child_reads_the_ceilings_and_leaves_the_machine_unchanged",
         ):
