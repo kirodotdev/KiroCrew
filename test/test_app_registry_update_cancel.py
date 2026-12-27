@@ -30,6 +30,8 @@ from apps_registry_helpers import CommunicatedProc
 
 from kiro_crew.apps import manager, registry
 from kiro_crew.apps.manager import AppResult
+from kiro_crew.apps.registry_pipeline import install_clone
+from kiro_crew.atomic_write import on_event_loop
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 _URL = "https://example.com/demo.git"
@@ -287,6 +289,59 @@ def test_source_and_record_agree_wherever_it_is_cancelled(world: _World, failing
                 if source != record and (installed or record is not None):
                     apart.append((installed, cancel_at, (source, record)))
     assert not apart, "(was installed, cancelled at, (source, record))"
+
+
+def test_a_cancel_puts_the_old_checkout_back_when_the_loop_cannot_rename(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows refuses the rename while a cancelled read still holds a file in the new
+    clone, and retries it only off the loop, so the put-back runs in a worker."""
+    start = world.starting_home(True)
+    world.home(start)
+    _result, waits = world.install()
+    real_rename = os.rename
+
+    def held_on_the_loop(src: Any, dst: Any) -> None:
+        if Path(src) == registry.app_source_dir("demo") and on_event_loop():
+            raise PermissionError(13, "in use", str(src))
+        real_rename(src, dst)
+
+    monkeypatch.setattr(os, "rename", held_on_the_loop)
+    apart = []
+    for at in range(waits):
+        world.home(start)
+        world.install(at)
+        if len(set(world.versions())) != 1:
+            apart.append((at, world.versions()))
+    assert not apart, "(cancelled at, (source, record))"
+
+
+def test_a_cancel_held_by_the_put_back_is_not_lost_behind_an_error(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The build raised, and the update was cancelled while the old checkout went back."""
+    world.starting_home(True)
+    tasks: list[asyncio.Task] = []
+    real_restore = install_clone._restore_moved_aside
+
+    async def crashed(*_args: Any, **_kwargs: Any) -> dict:
+        await asyncio.sleep(0)
+        raise OSError("build crashed")
+
+    def cancelled_meanwhile(*args: Any) -> None:
+        tasks[0].get_loop().call_soon_threadsafe(tasks[0].cancel)
+        real_restore(*args)
+
+    monkeypatch.setattr(registry, "_run_app_build", crashed)
+    monkeypatch.setattr(install_clone, "_restore_moved_aside", cancelled_meanwhile)
+
+    async def main() -> None:
+        tasks.append(asyncio.create_task(registry.install_from_registry("demo")))
+        await asyncio.wait(tasks, timeout=_WAIT)
+        assert tasks[0].cancelled()
+
+    asyncio.run(main())
+    assert world.versions() == (_OLD, _OLD)
 
 
 @pytest.mark.parametrize("failing", ["", "refused"], ids=["written", "refused"])

@@ -272,24 +272,32 @@ async def _clone_build_app(
             restorable_stale=restorable_stale,
             verb=verb,
         )
-    except BaseException:
+    except BaseException as exc:
         # Cancellation and exceptions never reach the stamping line below, so the
         # caller's `finally` would see no state and the user's moved-aside checkout
         # would go to the retention sweep. There is no result dict to carry it on
         # this path, so restore HERE, where both the state and the destination are
         # known. `BaseException` on purpose: `CancelledError` is the reported case.
         #
-        # SYNCHRONOUS, and that is the point: `await` during cancellation re-enters a
-        # loop that is being torn down, which surfaces as `RuntimeError: Event loop is
-        # closed` -- a failure this handler caused on three CI platforms at once. The
-        # work is a rmtree plus a rename, so it never needed the loop.
+        # In a worker, as the caller's `finally` restores: on the loop, Windows does
+        # not retry a rename a reader still holding a file in the new clone refuses,
+        # and the `finally`, which cannot see this state, then sets that clone aside
+        # and leaves no checkout at all. A loop that is being torn down (`RuntimeError:
+        # Event loop is closed`) runs it synchronously instead.
+        cancelled = False
         if restorable_stale:
-            _restore_moved_aside(
-                restorable_stale[0],
-                app_source_dir(app_name),
-                log_lines,
-                "the build was interrupted",
-            )
+            moved_aside = restorable_stale[0]
+
+            def restore(slot: Path) -> list[str]:
+                messages: list[str] = []
+                _restore_moved_aside(moved_aside, slot, messages, "the build was interrupted")
+                return messages
+
+            try:
+                messages, cancelled = await _probe_settled(restore, app_source_dir(app_name))
+            except RuntimeError:
+                messages = restore(app_source_dir(app_name))
+            log_lines.extend(messages)
         # The restore above puts back the same-origin subset; the NON-restorable
         # move-asides (origin-mismatch tree-asides, deliberately kept) are left on
         # disk as `.stale-*` siblings. On this exception path there is no result
@@ -300,8 +308,7 @@ async def _clone_build_app(
         # can never drift apart. `filter_restorable=True` skips the same-origin
         # subset the restore above just put back, matching the finally's
         # post-restore call. Synchronous: the reporter only appends to a list and
-        # logs, so it needs no loop (awaiting during cancellation re-enters a
-        # closing loop -- see the SYNCHRONOUS note above).
+        # logs, so it needs no loop.
         _report_retained_stale_checkouts(
             {
                 "_pending_stale_cleanup": pending_cleanup,
@@ -310,6 +317,9 @@ async def _clone_build_app(
             log_lines,
             filter_restorable=True,
         )
+        if cancelled and isinstance(exc, Exception):
+            # A cancel held while the restore ran is passed on, not lost behind the error.
+            raise asyncio.CancelledError() from exc
         raise
     if isinstance(result, dict):
         # Stamp the FULL move-aside state on EVERY dict result crossing this
