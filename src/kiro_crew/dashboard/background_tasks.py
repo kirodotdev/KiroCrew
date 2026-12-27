@@ -865,9 +865,11 @@ _UNINSTALL: list[Callable[[], None]] = []
 def install(state: Any) -> None:
     """Hold busy chats, cap running jobs, end a crashed engine's jobs. Replaces an earlier install."""
     from kiro_crew import runtime_death
+    from kiro_crew.dashboard import background_move_limits
 
     uninstall()
     _UNINSTALL.append(bt.STORE.add_global_listener(_on_any_change(state)))
+    _UNINSTALL.append(background_move_limits.install(state))
     _UNINSTALL.append(runtime_death.subscribe(_on_runtime_death(state)))
     from kiro_crew.dashboard import chat_yolo
 
