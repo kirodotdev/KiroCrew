@@ -51,6 +51,7 @@ Var KiroFrom
 Var KiroTo
 Var KiroInside
 Var KiroBlocked
+Var KiroStuck     ; 1: a switch of this run could not be taken back, so the replaced version lies partly in one of our folders
 Var KiroWaited    ; 1: another run had the turn when this one asked for it (KiroTakeTurn)
 Var KiroStarted   ; when this installer was started (KiroNoteStart)
 Var KiroOpened    ; 1: at the last look the app itself ran, started after this installer: a person opened it
@@ -375,8 +376,12 @@ Function KiroRemove
   Pop $0
 FunctionEnd
 
-; Delete every folder of ours in $INSTDIR (.0x: one the app had begun to delete).
+; Delete every folder of ours in $INSTDIR (.0x: one the app had begun to delete). None
+; while one of them holds files of the only version there is (KiroStuck).
 Function KiroSweep
+  ${If} $KiroStuck = 1
+    Return
+  ${EndIf}
   Push $0
   ${For} $0 0 9
     ${If} ${FileExists} "$INSTDIR\.$0\*.*"
@@ -819,6 +824,7 @@ Function KiroSwitch
     ${If} $KiroBlocked == ""
       !insertmacro KiroMoveAll "$KiroNew" "$INSTDIR"
       ${If} $KiroBlocked == ""
+        StrCpy $KiroStuck 0 ; a whole version is in place
         Push "switched at try $0"
         Call KiroSay
         RMDir "$KiroNew"
@@ -837,6 +843,7 @@ Function KiroSwitch
       ; Not even the way back is free, so both versions are spread over two folders.
       ; $KiroWhy = $KiroBlocked tells KiroNotInstalled.
       StrCpy $KiroWhy $KiroBlocked
+      StrCpy $KiroStuck 1
       Push "$KiroNew"
       Call KiroRemove
       StrCpy $KiroNew ""
@@ -917,7 +924,7 @@ Function KiroNotInstalled
     ${EndIf}
     Call KiroSayWhy
     SetErrorLevel $0
-    ${If} $KiroBlocked == ""
+    ${If} $KiroStuck != 1
       Call KiroEndUpdate
     ${EndIf}
     ; Stuck half way, and no second new version either. Start and delete nothing:
@@ -929,7 +936,7 @@ Function KiroNotInstalled
   ${Else}
     MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$1" /SD IDCANCEL IDRETRY again
   ${EndIf}
-  ${If} $KiroBlocked == ""
+  ${If} $KiroStuck != 1
     Call KiroSweep
     RMDir "$INSTDIR"
   ${EndIf}
@@ -1069,7 +1076,7 @@ FunctionEnd
         Call KiroPrograms
         Pop $0
         ${If} $KiroOpened = 1
-        ${AndIf} $KiroBlocked == ""
+        ${AndIf} $KiroStuck != 1
           Call KiroLeave
         ${EndIf}
         Push 0
