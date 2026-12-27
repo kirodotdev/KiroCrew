@@ -2348,6 +2348,7 @@
       "discard_and_close_terminals_title": "Scartare le modifiche e chiudere i terminali?",
       "fixed_views_stay_open": "Le viste Modifiche, Artefatti e File restano aperte",
       "last_copy_files_lost": "Questi file non sono su disco; chiuderli elimina la loro unica copia rimasta.",
+      "unsaved_comments_lost": "Questi file hanno commenti non salvati; chiuderli scarta quei commenti.",
       "unread_files_error": "Impossibile leggere questi file dal disco: le schede aperte potrebbero contenerne l’unica copia.",
       "unsaved_files_lost": "Questi file contengono modifiche non salvate che andranno perse."
     },

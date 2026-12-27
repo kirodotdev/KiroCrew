@@ -2256,6 +2256,7 @@
       "discard_and_close_terminals_title": "放弃编辑并关闭终端？",
       "fixed_views_stay_open": "“更改”“产物”和“文件”视图保持打开",
       "last_copy_files_lost": "这些文件已不在磁盘上，关闭它们会丢弃其仅存的副本。",
+      "unsaved_comments_lost": "这些文件有未保存的评论；关闭它们会丢弃这些评论。",
       "unread_files_error": "无法从磁盘读取这些文件，打开的标签页可能是它们仅剩的副本。",
       "unsaved_files_lost": "以下文件中未保存的更改将会丢失。"
     },

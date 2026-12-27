@@ -2348,6 +2348,7 @@
       "discard_and_close_terminals_title": "¿Descartar los cambios y cerrar los terminales?",
       "fixed_views_stay_open": "Las vistas Cambios, Artefactos y Archivos siguen abiertas",
       "last_copy_files_lost": "Estos archivos no están en el disco; cerrarlos descarta su única copia restante.",
+      "unsaved_comments_lost": "Estos archivos tienen comentarios sin guardar; al cerrarlos se descartan esos comentarios.",
       "unread_files_error": "No se pudieron leer estos archivos del disco, así que sus pestañas abiertas pueden tener la única copia.",
       "unsaved_files_lost": "Estos archivos tienen cambios sin guardar que se perderán."
     },

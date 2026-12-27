@@ -2256,6 +2256,7 @@
       "discard_and_close_terminals_title": "편집 내용을 버리고 터미널을 닫으시겠습니까?",
       "fixed_views_stay_open": "변경 사항, 아티팩트, 파일 보기는 열린 채로 유지됩니다",
       "last_copy_files_lost": "이 파일은 디스크에 없습니다. 닫으면 남은 유일한 사본이 사라집니다.",
+      "unsaved_comments_lost": "이 파일들에는 저장되지 않은 댓글이 있습니다. 닫으면 해당 댓글이 삭제됩니다.",
       "unread_files_error": "디스크에서 이 파일을 읽지 못했습니다. 열린 탭에만 사본이 남아 있을 수 있습니다.",
       "unsaved_files_lost": "다음 파일의 저장하지 않은 변경 사항이 사라집니다."
     },
