@@ -633,8 +633,6 @@ session_scope_reap.py::_SCOPE_ERRORS_WARNED
 session_storage_parts/store_inventory.py::_cotenant_cache
 session_storage_parts/store_inventory.py::_scan_cache
 shared_crew/access.py::_tailnet_answer
-shared_crew/access_set.py::_SEED_LIMIT
-shared_crew/access_set.py::_STATE
 shared_crew/admission_gate.py::_ticker
 shared_crew/containment.py::_ACTIVE_SLICES
 shared_crew/containment.py::_HARD_MODE_REPORT

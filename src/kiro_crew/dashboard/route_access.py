@@ -29,7 +29,6 @@ __all__ = [
     "TIERS",
     "UNSTABLE",
     "RouteAccess",
-    "builtin_labels",
 ]
 
 # Request and response shapes only gain fields.
@@ -442,6 +441,16 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/v1/crew/owner/cards"): RouteAccess("crew_api.owner_cards.list", PREVIEW),
     ("POST", "/v1/crew/owner/cards/{card_id}/decision"): RouteAccess(
         "crew_api.owner_cards.decide", PREVIEW
+    ),
+    # Owner gate, then the machine owner alone (crew_api_questions): the questions the
+    # owner's chats wait on, and the owner's answer to one.
+    # Contract test: test_crew_api_questions.py.
+    ("GET", "/v1/crew/owner/questions"): RouteAccess("crew_api.questions.list", PREVIEW),
+    ("GET", "/v1/crew/owner/questions/{question_id}"): RouteAccess(
+        "crew_api.questions.read", PREVIEW
+    ),
+    ("POST", "/v1/crew/owner/questions/{question_id}/answer"): RouteAccess(
+        "crew_api.questions.answer", PREVIEW
     ),
     # Owner gate, then the machine owner alone (crew_api_owner_bot_config): the twins of
     # the Bot profile's /api/members and /api/agents routes, same handlers. The Crew API
@@ -1041,6 +1050,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/gateway/live-target/cutover"): RouteAccess(
         "gateway.live_target.cutover", UNSTABLE
     ),
+    # The same gate: the way back to the installed build. Clears the pointer and the
+    # service definition and restarts the gateway.
+    ("POST", "/api/gateway/live-target/restore"): RouteAccess(
+        "gateway.live_target.restore", UNSTABLE
+    ),
     # Only an app token whose app holds the route's exact permissions.api entry
     # (handlers/gateway_cutover.py). Reads the pointer state and the gateway's service
     # facts; writes nothing.
@@ -1100,6 +1114,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # gives each source to the callers its own read gives it. It first marks read the
     # notes whose wait has ended elsewhere (inbox_settle.settle_ended_waits).
     ("GET", "/api/notifications/inbox"): RouteAccess("notifications.inbox.refresh", UNSTABLE),
+    # Takes waits off that list without answering them (messaging_api/notifications.py):
+    # the owner or a teammate, as every other feed write.
+    ("POST", "/api/notifications/inbox/dismiss"): RouteAccess(
+        "notifications.inbox.dismiss", UNSTABLE
+    ),
     # Gateway auth middleware; an app token is answered 404 and SEL-audited, as the
     # usage series read (handlers/usage_wrapped.py). Reads the usage shards only.
     ("GET", "/api/usage/wrapped"): RouteAccess("usage.wrapped.read", UNSTABLE),
@@ -1114,28 +1133,3 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Reads whether that link has been opened; mints and writes nothing.
     ("POST", "/api/auth/mobile-link/status"): RouteAccess("mobile_link.status", UNSTABLE),
 }
-
-
-def builtin_labels() -> dict[tuple[str, str], RouteAccess]:
-    """The labels each built-in app gives its own in-gateway routes.
-
-    A built-in that registers routes in the gateway may label them in its own
-    ``gateway_routes.ROUTE_ACCESS``, a dict shaped like :data:`ROUTES`, so this core
-    table names no app. Read by the label test only; importing the route modules
-    costs what the gateway's own ``register_routes`` loop pays.
-    """
-    import importlib
-
-    from kiro_crew.apps.builtins import BUILTIN_NAMES
-
-    labels: dict[tuple[str, str], RouteAccess] = {}
-    for name in BUILTIN_NAMES:
-        module_name = f"kiro_crew.apps.builtins.{name}.gateway_routes"
-        try:
-            module = importlib.import_module(module_name)
-        except ModuleNotFoundError as exc:
-            if exc.name != module_name:
-                raise
-            continue
-        labels.update(getattr(module, "ROUTE_ACCESS", {}))
-    return labels

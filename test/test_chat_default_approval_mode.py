@@ -375,11 +375,13 @@ async def test_a_seed_by_default_never_writes_the_owner_marker(state, cfg, sel) 
 
 
 @pytest.mark.asyncio
-async def test_a_teammate_cannot_set_the_owners_start_mode(
+async def test_a_caller_the_gate_passes_but_no_admitted_teammate_cannot_set_the_start_mode(
     tmp_path, sel, _floor_monkeypatch
 ) -> None:
-    """A Shared Crew teammate passes the owner gate but may not choose the owner's
-    start mode, so config.json never takes it from them."""
+    """A caller the owner gate passes who is no admitted teammate (no live invite behind
+    them), and a relayed pane, may not choose the start mode, so config.json never takes
+    it from them; the owner's save lands. An admitted teammate's save is pinned in
+    ``test_teammate_crew_wide_writes``."""
     from unittest.mock import patch
 
     from kiro_crew.dashboard.handlers import files as files_mod

@@ -22,8 +22,10 @@
 * :func:`chat_yolo_pick`: ``POST /api/chat/mode`` with ``yolo`` on a named chat
   while the scope is per chat arms that chat's own YOLO (``chat_yolo``).
 
-All three are the machine owner's own: an app token, an internal caller, a
-Shared Crew teammate and a relayed pane are refused.
+The YOLO scope is the machine owner's own. All chats is the owner's and an admitted
+Shared Crew teammate's (the owner-only table, ``shared_crew.teammate_rules``, has no
+row for it), audited under the teammate's own name. An app token, an internal caller
+and a relayed pane are refused.
 """
 
 from __future__ import annotations
@@ -36,6 +38,7 @@ from aiohttp import web
 
 from kiro_crew.config.sections_dashboard import ALL_CHATS_OFF, all_chats_stored
 from kiro_crew.dashboard import answering_mode, chat_yolo
+from kiro_crew.dashboard.teammate_writes import teammate_admission, teammate_caller
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
@@ -48,8 +51,9 @@ ALL_CHATS_MODES = ("normal", "trust_reads", "approve_for_me", "trust")
 _SEL_CALLER = "dashboard:all_chats"
 
 
-def _owner_only(request: web.Request, code: str) -> web.Response | None:
-    """403 unless the machine owner's own dashboard sent *request*."""
+def _owner_only(request: web.Request, code: str, *, teammate: bool = False) -> web.Response | None:
+    """403 unless the machine owner's own dashboard sent *request*, or *teammate* says the
+    caller already read an admitted Shared Crew teammate's check (:func:`teammate_admission`)."""
     from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
     from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
 
@@ -58,7 +62,7 @@ def _owner_only(request: web.Request, code: str) -> web.Response | None:
         or request.get("internal_auth") is True
         or request.headers.get("X-Internal-Secret") is not None
         or relayed_by_pane(request)
-        or not is_host_owner_dashboard_request(request)
+        or not (is_host_owner_dashboard_request(request) or teammate)
     ):
         return web.json_response(
             {"ok": False, "error": "only the machine owner can change this", "code": code},
@@ -201,6 +205,7 @@ async def save_widening(
         # The pick is refused by policy before any write: nothing to save first.
         return True
     from kiro_crew.dashboard.chat_trust_restart import propose
+    from kiro_crew.dashboard.chat_utils_awaits import drained_to_thread
 
     release = await asyncio.to_thread(
         propose,
@@ -214,11 +219,12 @@ async def save_widening(
     if release is None:
         return False
     if pick is not None and not pick.is_newest():
-        # A newer pick in the chat began while this one saved: it decides the mode.
-        release()
+        # A newer pick in the chat began while this one saved: it decides the mode. Off
+        # the loop: a release that narrows the record unlinks it.
+        await drained_to_thread(release)
         return False
     if pick is None or pick is _NO_PICK:
-        release()
+        await drained_to_thread(release)
     else:
         pick._saved.append(release)
     return True
@@ -390,7 +396,10 @@ def all_chats_targets(
 
 
 async def _write_default(
-    mode: str, still: Callable[[], bool] | None = None, expected: str | None = None
+    mode: str,
+    still: Callable[[], bool] | None = None,
+    expected: str | None = None,
+    audit: Callable[[], None] | None = None,
 ) -> bool | None:
     """Write the All chats default. Returns whether its directory sync was confirmed.
 
@@ -404,8 +413,12 @@ async def _write_default(
     landed while the write waited for the lock cancels the default too.
     *expected*, when given, is the All chats mode the press saw: a file that holds
     another one under the config lock (a Settings save since) answers None too.
+    *audit*, when given, records the write in the worker once the file is replaced, so a
+    cancel of the waiting caller still leaves the record of what landed; the worker is
+    waited out on a cancel (``drained_to_thread``).
     """
     from kiro_crew.config.loader import update_config_locked
+    from kiro_crew.dashboard.chat_utils_awaits import drained_to_thread
     from kiro_crew.dashboard.handlers.agents import _get_config_lock
 
     superseded = False
@@ -441,6 +454,8 @@ async def _write_default(
         update_config_locked(mutate=_mutate, fsync=True)
         if superseded:
             return None
+        if audit is not None:
+            audit()
         try:
             fsync_dir(_lock_target(config_path()).parent)
         except OSError:
@@ -449,7 +464,7 @@ async def _write_default(
         return True
 
     async with _get_config_lock():
-        return await asyncio.to_thread(_write_durably)
+        return await drained_to_thread(_write_durably)
 
 
 async def approve_for_me_eligible(state: DashboardState, slot: Any) -> bool:
@@ -603,6 +618,7 @@ async def apply_all_chats(
     plan: list[tuple[Any, int]] | None = None,
     saved_keys: set[str] | None = None,
     still: Callable[[], bool] | None = None,
+    caller: str = _SEL_CALLER,
 ) -> int:
     """Put every chat All chats reaches on *mode*. Returns how many changed.
 
@@ -676,7 +692,7 @@ async def apply_all_chats(
                 slot_key=slot.key,
                 request_app="",
                 cron_creator="",
-                audit_caller=lambda _label: _SEL_CALLER,
+                audit_caller=lambda _label: caller,
                 still_live=_still_follows,
                 owner_set=True,
             )
@@ -706,7 +722,9 @@ async def apply_all_chats(
             note_own_pick(state, slot, False)
         applied += 1
     if saved is not None:
-        saved.release()
+        from kiro_crew.dashboard.chat_utils_awaits import drained_to_thread
+
+        await drained_to_thread(saved.release)  # off the loop, as every press release
     note_trust_changed()
     # Written before the press is answered, as a pick in one chat is (``after_pick``).
     await record_or_notify(state, yolo_saved.ok)
@@ -736,9 +754,13 @@ async def api_all_chats_mode(request: web.Request) -> web.Response:
     from kiro_crew.approval_mode_policy import session_mode_permitted
     from kiro_crew.dashboard.chat_handlers import read_bounded_json
 
-    denied = _owner_only(request, "all_chats_owner_only")
+    # Read once: a second read after a removal would answer None, the owner's no-fence.
+    still = teammate_admission(request)
+    denied = _owner_only(request, "all_chats_owner_only", teammate=still is not None)
     if denied is not None:
         return denied
+    # A teammate's press is rechecked at each write, under that write's own lock.
+    press = _Press(still, teammate_caller(_SEL_CALLER, request))
     state: DashboardState = request.app["state"]
     body, err = await read_bounded_json(request)
     if err is not None:
@@ -794,9 +816,114 @@ async def api_all_chats_mode(request: web.Request) -> web.Response:
             if shown != current:
                 return await _changed_response(current)
         expected = shown if isinstance(shown, str) else None
-        if mode == ALL_CHATS_OFF:
-            return await _press_off(state, pressed, expected)
-        return await _press_all_chats(state, mode, pressed, seen, expected)
+        from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
+
+        try:
+            # Whole, from the drop through the chats: a cancel waits for it, so the
+            # saved default, the record and the live chats never part.
+            if mode == ALL_CHATS_OFF:
+                return await run_to_completion(_press_off(state, pressed, expected, press))
+            return await run_to_completion(
+                _press_all_chats(state, mode, pressed, seen, expected, press)
+            )
+        finally:
+            if press.undo and not press.landed:
+                # A drop of the old-YOLO move whose default never landed is put back.
+                await _restore_move(state, press.undo)
+
+
+def _access_ended() -> web.Response:
+    """``deny_override.teammate_access_ended``."""
+    from kiro_crew.dashboard.deny_override import teammate_access_ended
+
+    return teammate_access_ended()
+
+
+class _Press:
+    """Who pressed All chats and what the press dropped: :meth:`check` rechecks a
+    teammate's admission at each write, *caller* names them in the audit, *undo* is what
+    the drop of the old-YOLO move changed, and *landed* is filled once the default is
+    written."""
+
+    def __init__(self, still: Callable[[], bool] | None = None, caller: str = _SEL_CALLER) -> None:
+        self._still, self.caller = still, caller
+        self.undo: list[Any] = []
+        self.landed: list[bool] = []
+        self._ended = False
+
+    @property
+    def still(self) -> Callable[[], bool] | None:
+        """The check each write asks, or ``None`` for the owner's press."""
+        return None if self._still is None else self.check
+
+    def check(self) -> bool:
+        """The teammate's admission now; a no is kept, so the write it refused reads as
+        refused for lost access even if they are admitted again a moment later."""
+        if self._still is not None and not self._still():
+            self._ended = True
+        return not self._ended
+
+    def ended(self) -> bool:
+        """Whether a write of this press was refused because the teammate's access ended."""
+        return self._ended
+
+    def audit(self, operation: str, outcome: str, pressed: Any) -> Callable[[], None]:
+        """The press's SEL record, made by the worker once the default is written."""
+
+        def record() -> None:
+            self.landed.append(True)
+            from kiro_crew.sel import sel
+
+            try:
+                sel().log_api_access(
+                    caller=self.caller,
+                    operation=operation,
+                    outcome=outcome,
+                    resources=getattr(pressed, "key", ""),
+                )
+            except Exception:
+                logger.warning("SEL audit failed for %s", operation, exc_info=True)
+
+        return record
+
+
+_MOVE_RERUN_ATTR = "_yolo_move_reruns"
+
+
+async def _restore_move(state: Any, undo: list[Any]) -> None:
+    """Put back an old-YOLO move dropped for a write that did not land. Never raises.
+
+    A move put back after the boot already looked for one still runs this boot: its
+    run is started here and waits for the All chats lock the caller holds."""
+    from kiro_crew import kept_grants
+    from kiro_crew.dashboard import yolo_migration
+    from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
+
+    def _put_back() -> tuple[bool | None, bool]:
+        back = yolo_migration.restore(undo)
+        return back, bool(back) and yolo_migration.pending()
+
+    async def _whole() -> None:
+        back, owed = await asyncio.to_thread(_put_back)
+        if back is False:  # None: superseded
+            state.notify(
+                "safety", "An approval-mode change may not be saved to disk", kept_grants.NOT_SAVED
+            )
+        elif owed:
+            runs = getattr(state, _MOVE_RERUN_ATTR, None)
+            if not isinstance(runs, set):
+                runs = set()
+                setattr(state, _MOVE_RERUN_ATTR, runs)
+            run = asyncio.ensure_future(yolo_migration.apply_pending(state))
+            runs.add(run)
+            run.add_done_callback(runs.discard)
+
+    try:
+        # One task, waited out whole: a cancel cannot fall between the put-back and the
+        # run it owes this boot.
+        await run_to_completion(_whole())
+    except Exception:
+        logger.warning("Could not put the old YOLO's move back", exc_info=True)
 
 
 def _all_chats_in(data: dict) -> str:
@@ -839,26 +966,30 @@ async def _changed_response(current: str | None = None) -> web.Response:
 
 
 async def _press_off(
-    state: DashboardState, pressed: Any, expected: str | None = None
+    state: DashboardState, pressed: Any, expected: str | None = None, press: _Press | None = None
 ) -> web.Response:
     """The lit pill pressed again: All chats off; new chats open on Normal, no chat changes."""
     from kiro_crew import kept_grants
     from kiro_crew.dashboard import yolo_migration
-    from kiro_crew.sel import sel
+    from kiro_crew.dashboard.chat_utils_awaits import drained_to_thread
 
+    press = press or _Press()
     # Newer than an old-YOLO move still waiting for the chats: it never runs. A drop
     # the disk refused would let a restart turn All chats back on as Trust after
     # this Off was answered, so the Off is refused and nothing is written.
-    if not await asyncio.to_thread(yolo_migration.cancel):
+    if not await drained_to_thread(yolo_migration.cancel, press.undo):
         return not_saved_response()
     try:
         # False: the file is replaced (Off is in force) but its directory sync was
         # refused, so the answer says it may not be saved.
-        wrote = await (
-            _write_default(ALL_CHATS_OFF, expected=expected)
-            if expected is not None
-            else _write_default(ALL_CHATS_OFF)
+        wrote = await _write_default(
+            ALL_CHATS_OFF,
+            still=press.still,
+            expected=expected,
+            audit=press.audit(f"all_chats_mode:{ALL_CHATS_OFF}", "disabled", pressed),
         )
+        if wrote is None and press.ended():
+            return _access_ended()
         if wrote is None and expected is not None:
             return await _changed_response()
         saved = bool(wrote)
@@ -872,15 +1003,6 @@ async def _press_off(
             {"ok": False, "error": "could not save", "code": "all_chats_write_failed"},
             status=500,
         )
-    try:
-        sel().log_api_access(
-            caller=_SEL_CALLER,
-            operation=f"all_chats_mode:{ALL_CHATS_OFF}",
-            outcome="disabled",
-            resources=getattr(pressed, "key", ""),
-        )
-    except Exception:
-        logger.warning("SEL audit failed for turning All chats off", exc_info=True)
     return web.json_response({"ok": True, "mode": ALL_CHATS_OFF, "applied": 0, "saved": saved})
 
 
@@ -890,29 +1012,35 @@ async def _press_all_chats(
     pressed: Any,
     pressed_seen: int | None,
     expected: str | None = None,
+    press: _Press | None = None,
 ) -> web.Response:
     from kiro_crew.dashboard import yolo_migration
+    from kiro_crew.dashboard.chat_utils_awaits import drained_to_thread
 
+    press = press or _Press()
     # Newer than an old-YOLO move still waiting for the chats: it never runs. A drop
     # the disk refused would let a restart move every chat to Trust over this press,
     # so the press is refused, as Off is, before anything is saved or written.
-    if not await asyncio.to_thread(yolo_migration.cancel):
+    if not await drained_to_thread(yolo_migration.cancel, press.undo):
         return not_saved_response()
     plan = await all_chats_plan(state, pressed, pressed_seen)
-    saved = plan_pick(state, plan)
+    saved = plan_pick(state, plan, also=press.still)
     keeps = [slot for slot, _ in plan]
     if mode == "approve_for_me":
         # Only the chats that can hold it: every other one falls back to Normal.
         keeps = [slot for slot in keeps if await approve_for_me_eligible(state, slot)]
     if not await save_widening(state, keeps, mode, owner_set=True, pick=saved, own_pick=False):
+        if press.still is not None and not press.check():
+            return _access_ended()
         # Saved before it takes effect: nothing is written while the disk refuses.
         return not_saved_response()
     try:
         return await _press_saved(
-            state, mode, pressed, plan, saved, {slot.key for slot in keeps}, expected
+            state, mode, pressed, plan, saved, {slot.key for slot in keeps}, expected, press
         )
     finally:
-        saved.release()
+        # Off the loop: a release that narrows the record unlinks it.
+        await drained_to_thread(saved.release)
 
 
 async def _press_saved(
@@ -923,20 +1051,27 @@ async def _press_saved(
     saved: Pick,
     saved_keys: set[str],
     expected: str | None = None,
+    press: _Press | None = None,
 ) -> web.Response:
-    from kiro_crew.sel import sel
+    from kiro_crew.dashboard.chat_utils_awaits import drained_to_thread
 
+    press = press or _Press()
     try:
         # False: the mode is in force but its directory sync was refused.
-        wrote = await (
-            _write_default(mode, expected=expected)
-            if expected is not None
-            else _write_default(mode)
+        wrote = await _write_default(
+            mode,
+            still=press.still,
+            expected=expected,
+            audit=press.audit(f"all_chats_mode:{mode}", "enabled", pressed),
         )
+        if wrote is None and press.ended():
+            await drained_to_thread(saved.release)
+            await record_or_notify(state)
+            return _access_ended()
         if wrote is None and expected is not None:
             # A Settings save changed All chats after the press read it: no chat
             # takes this press, and the record drops the entries it saved now.
-            saved.release()
+            await drained_to_thread(saved.release)
             await record_or_notify(state)
             return await _changed_response()
         written = bool(wrote)
@@ -952,17 +1087,15 @@ async def _press_saved(
             {"ok": False, "error": "could not save", "code": "all_chats_write_failed"},
             status=500,
         )
-    try:
-        sel().log_api_access(
-            caller=_SEL_CALLER,
-            operation=f"all_chats_mode:{mode}",
-            outcome="enabled",
-            resources=getattr(pressed, "key", ""),
-        )
-    except Exception:
-        logger.warning("SEL audit failed for the All chats mode", exc_info=True)
     applied = await apply_all_chats(
-        state, mode, pressed, saved=saved, plan=plan, saved_keys=saved_keys
+        state,
+        mode,
+        pressed,
+        saved=saved,
+        plan=plan,
+        saved_keys=saved_keys,
+        still=press.still,
+        caller=press.caller,
     )
     return web.json_response({"ok": True, "mode": mode, "applied": applied, "saved": written})
 

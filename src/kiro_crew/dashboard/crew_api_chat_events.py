@@ -17,13 +17,15 @@ the frame for the same fact, so the two have one order:
   (``chat_turn/permission_prompt.py``), with the ``apr_`` id the Owner approval routes
   give it (:func:`approval_raised`); ``approval.decided`` once the approval index has
   stored how it ended.
+* ``question.requested`` and ``question.resolved``: where the question's wait begins
+  and ends (``crew_api_question_index``), with its ``que_`` id.
 * ``message.created`` and ``turn.completed``: beside the instance stream's
   ``chat.turn.completed`` (``chat_turn/queue_cycle.py``), ``message.created`` first
   when the turn wrote a reply.
 
 Every event carries ``turn``, the crew-log turn number the instance stream's chat
-turn events carry, but ``approval.decided`` and a ``plan.updated`` sent while no turn
-runs.
+turn events carry, but ``approval.decided`` and a ``plan.updated`` or a question event
+sent while no turn runs.
 
 Nothing is written for a chat whose stream nobody opened: before any other work each
 event asks whether the chat is in :class:`_Chats`'s ``opened``, which holds the chats
@@ -365,6 +367,16 @@ def on_frame(state: Any, msg_type: str, data: Any) -> None:
         logger.warning("Crew API chat frame not read: %s", type(exc).__name__)
 
 
+def question_event(state: Any, slot: Any, event: str, /, **data: Any) -> None:
+    """A question *slot*'s chat waits on began or ended (``crew_api_question_index``).
+    An MCP App view's question can come while no turn runs, and carries no ``turn``.
+    On the loop; never raises."""
+    turn = None
+    with contextlib.suppress(TypeError):
+        turn = _TURNS.get(slot)
+    _publish(state, slot, event, **data, **({} if turn is None else {"turn": turn}))
+
+
 def _feed_stream(state: Any, msg_type: str, data: Any) -> None:
     """Hand a ``tool_call`` or ``tool_result`` frame to the running turn's live
     stream record (``crew_api_chat_stream``). Never raises."""
@@ -527,16 +539,19 @@ async def _decided_once_stored(slot: Any, index: Any, asked: _Asked) -> None:
 
 def unfinished_chats(state: Any = None) -> frozenset[str]:
     """The chats whose stream must keep its marker through a clean shutdown: every
-    open stream of *state* while any of its turns still runs or once shutdown dropped
-    one of its events, since a turn's end (and an approval it waits on) is then never
-    written. Otherwise the chats whose turn wrote an event and has not ended. On the
-    loop."""
+    open stream of *state* while any of its turns still runs, while a question its
+    reader may know has no written end, or once shutdown dropped one of its events,
+    since a turn's end (and an approval it waits on) is then never written. Otherwise
+    the chats whose turn wrote an event and has not ended. On the loop."""
+    from kiro_crew.dashboard import crew_api_question_index
+
     chats = None if state is None else _CHATS.get(state)
     running = frozenset(_TURN_CHATS.values())
     if chats is None:
         return running
     slots = getattr(state, "_slots", None) or {}
-    busy = chats.dropped
+    # A question can wait with no turn (an MCP App view's).
+    busy = chats.dropped or crew_api_question_index.unfinished(state)
     with contextlib.suppress(TypeError):
         busy = busy or any(slot in _TURNS for slot in list(slots.values()))
     if not busy:
@@ -564,6 +579,7 @@ __all__ = [
     "on_frame",
     "open_chat_event_streams",
     "opened",
+    "question_event",
     "turn_ended",
     "turn_started",
 ]

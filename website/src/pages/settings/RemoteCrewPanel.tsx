@@ -105,13 +105,13 @@ import {
   DEFAULT_REGION, launchGuardKey, isTerminal, isRemoving, isRegistered, needsSignin, hostIsGoing, type SizeTier, SIZE_TIERS, X86_TIERS,
   type SigninNotice, cancelledRowShown,
   LAUNCH_CARD_SHOWN_MS, launchCardClosable, launchCardDismissable, readDismissedLaunches, writeDismissedLaunches,
-  readLaunchesClosedBefore, writeLaunchesClosedBefore,
+  readLaunchesClosedBefore, writeLaunchesClosedBefore, type LauncherPolicy,
 } from './remoteCrewPanelModel'
 import {
-  ProvisionerCard, SettingUpRow, LaunchProgressCard,
+  CopyPolicyAction, ProvisionerCard, SettingUpRow, LaunchProgressCard, type CopyAnswer,
 } from './RemoteCrewPanelLaunch'
 import { CREW_SWITCH_HINT_ID, CrewRow } from './RemoteCrewPanelCrewRow'
-import { LaunchFormCard, PrereqCard, type StartUrlProblem } from './RemoteCrewPanelSetupCards'
+import { LaunchFormCard, PrereqCard, type CopyAnswers, type CopyTarget, type StartUrlProblem } from './RemoteCrewPanelSetupCards'
 import { AddCrewModal, CrewSection, RemoteCrewSettingsSection, type AddCrewMode } from './RemoteCrewPanelSections'
 export { TurnUrlField } from './RemoteCrewPanelCrewRow'
 
@@ -189,7 +189,8 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   // The provisioner the setup tab draws. '' means "not chosen yet", which resolves
   // to the first renderable row below.
   const [persistedProvisioner, setProvisionerId] = usePersistedString(CLOUD_PROVISIONER_KEY, '')
-  const [copied, setCopied] = useState<'command' | 'policy' | null>(null)
+  /** What each copy button answered; a press replaces its own answer alone. */
+  const [copies, setCopies] = useState<CopyAnswers>({})
   // The Kiro identity the crew signs in as. Preselected from the launching
   // machine's own sign-in (an Identity Center user gets their organization's
   // portal, not the Builder ID one) and overridable; the server re-validates.
@@ -325,10 +326,6 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   const loginTargetBody = identityMode === 'identity_center'
     ? { login_target: { license: 'pro', start_url: identityStartUrl.trim(), region: identityRegion.trim() } }
     : {}
-  /** A failed copy, pinned to the checklist row whose button was pressed. */
-  const [copyErr, setCopyErr] = useState<{ target: 'command' | 'policy'; message: string } | null>(null)
-  // The gateway's note that a second launcher policy is needed; status, not an error.
-  const [policyNotice, setPolicyNotice] = useState('')
   const [activeLaunchId, setActiveLaunchId] = useState<string | null>(null)
   const [confirmDeleteTag, setConfirmDeleteTag] = useState<string | null>(null)
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null)
@@ -1056,8 +1053,13 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   // is keyed to its own button so it renders beside it (the checklist sits well
   // below the page-level notices), and the two messages differ because the
   // command IS on screen to select by hand while the policy JSON never is.
+  const answerCopy = useCallback((target: CopyTarget, answer: CopyAnswer) => {
+    setCopies(all => ({ ...all, [target]: answer }))
+    // Only this answer's "Copied" ends: a later press has an answer of its own.
+    if (answer.copied) setTimeout(() => setCopies(all => all[target] === answer ? { ...all, [target]: { ...answer, copied: false } } : all), 1500)
+  }, [])
   const copyCommand = useCallback(async (command: string) => {
-    setCopyErr(null)
+    answerCopy('command', {})
     // try/catch as well as the boolean: the helper resolves `false` when the
     // `execCommand` fallback reports failure, but REJECTS when that fallback
     // throws, and this callback is fire-and-forget at its call site — an
@@ -1069,37 +1071,31 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
       ok = false
     }
     if (!ok) {
-      setCopyErr({ target: 'command', message: i18nT('pages.settings.remoteCrewPanel.copy_failed') })
+      answerCopy('command', { error: i18nT('pages.settings.remoteCrewPanel.copy_failed') })
       return
     }
-    setCopied('command')
-    setTimeout(() => setCopied(null), 1500)
-  }, [])
-  const copyPolicy = useCallback(async () => {
-    setCopyErr(null)
-    setPolicyNotice('')
+    answerCopy('command', { copied: true })
+  }, [answerCopy])
+  const copyPolicy = useCallback(async (target: CopyTarget, {
+    policy,
+    host_policies_notice: hostPoliciesNotice,
+    host_policies_error: hostPoliciesError,
+  }: LauncherPolicy) => {
+    answerCopy(target, {})
     try {
-      const {
-        policy,
-        host_policies_notice: hostPoliciesNotice,
-        host_policies_error: hostPoliciesError,
-      } = await api.cloudIamPolicy()
       if (!(await copyToClipboard(policy))) {
-        setCopyErr({ target: 'policy', message: i18nT('pages.settings.remoteCrewPanel.copy_policy_failed') })
+        answerCopy(target, { error: i18nT('pages.settings.remoteCrewPanel.copy_policy_failed') })
         return
       }
-      setCopied('policy')
-      setTimeout(() => setCopied(null), 1500)
       // An edition that attaches host policies needs a second launcher policy the
       // main one has no room for. The gateway's line saying how to get it is
       // status text beside the button; a second policy it could not build is an
       // error.
-      if (hostPoliciesError) setCopyErr({ target: 'policy', message: hostPoliciesError })
-      setPolicyNotice(hostPoliciesNotice ?? '')
+      answerCopy(target, { copied: true, error: hostPoliciesError, notice: hostPoliciesNotice })
     } catch (e) {
-      setCopyErr({ target: 'policy', message: errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')) })
+      answerCopy(target, { error: errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')) })
     }
-  }, [errMsg])
+  }, [answerCopy, errMsg])
 
   const preflight: CloudPreflight | undefined = preflightQuery.data
   // The platform signal can be missing (still loading, or an older gateway), so
@@ -1447,8 +1443,8 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
         <PrereqCard
           profile={profile} setProfile={setProfile} region={region} setRegion={setRegion} regionOk={regionOk}
           runCheck={runCheck} checkedProfile={checkedProfile} checkedRegion={checkedRegion} checkStale={checkStale}
-          preflightQuery={preflightQuery} errMsg={errMsg} copyPolicy={copyPolicy} copyCommand={copyCommand}
-          copied={copied} policyNotice={policyNotice} copyErr={copyErr}
+          preflightQuery={preflightQuery} errMsg={errMsg} copyPolicy={policy => copyPolicy('policy', policy)} copyCommand={copyCommand}
+          copies={copies}
         />
 
         <LaunchFormCard
@@ -1525,6 +1521,18 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
             signinNotice={signinNotice && signinNotice.jobId === cardJob.id ? signinNotice : null}
             onSkipSignin={id => signinSkipMutation.mutate(id)}
             skippingSignin={signinSkipMutation.isPending}
+            // A gateway that cannot launch refuses the policy read as well.
+            policyHelp={launcherNeedsPosix ? undefined : (
+              <div className="mt-3">
+                <p className="m-0 text-[13px] text-text">{i18nT('pages.settings.remoteCrewPanel.launch_denied_policy', { profile: cardJob.profile || i18nT('pages.settings.instancesPanel.default_credential_chain') })}</p>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <CopyPolicyAction answer={copies[`launch:${cardJob.id}`]} onCopy={policy => copyPolicy(`launch:${cardJob.id}`, policy)} />
+                </div>
+                {/* No hand-off: like the card's own error, it sits beside the live
+                    launch form (profile, size, subnet), which navigating away discards. */}
+                <ErrorNotice variant="inline" className="mt-1.5" message={copies[`launch:${cardJob.id}`]?.error} />
+              </div>
+            )}
           />
         )}
       </div>

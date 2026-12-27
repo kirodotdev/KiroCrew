@@ -819,8 +819,10 @@ class LocalAuthorization:
 
         Last, with :data:`_LOCK` let go, the instance stream of each grant the change
         revoked or its write dropped as expired is removed (:meth:`_remove_streams`). That
-        waits for the streams' lock; with *tidy* false it is left to the startup sweep."""
-        events = self._instance_events
+        waits for the streams' lock; with *tidy* false it is left to the startup sweep. A
+        change refused before it held :func:`_one_writer` wrote nothing and removes nothing,
+        so it answers without waiting for :data:`_LOCK`, which that writer can hold."""
+        events, held = self._instance_events, False
         revoked: list[str] = []
         if events is None:
             with _one_writer(self._path):
@@ -829,17 +831,19 @@ class LocalAuthorization:
         try:
             if not announce:
                 with _one_writer(self._path):
+                    held = True
                     yield revoked
             else:
                 with events.change():
                     try:
                         with _one_writer(self._path):
+                            held = True
                             yield revoked
                     finally:
                         for grant_id in revoked:
                             events.announce(GRANT_REVOKED, None, grant_id=grant_id)
         finally:
-            if tidy:
+            if tidy and held:
                 self._remove_streams(events, revoked)
 
     def _remove_streams(self, events: InstanceLog, revoked: list[str]) -> None:

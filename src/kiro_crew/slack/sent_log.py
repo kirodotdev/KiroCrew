@@ -68,8 +68,19 @@ MAX_PENDING_WRITES = 256
 #: Longest channel, ts, thread or file id kept on a row; Slack's are under 30.
 _MAX_FIELD_CHARS = 64
 
-#: Longest sender kept on a row. Session keys and cron keys are far shorter.
-_MAX_SENDER_CHARS = 200
+#: Longest sender kept on a row, written and read: the longest dashboard session
+#: key, a slot key (``dashboard.slot_buffers.MAX_SLOT_KEY_CHARS``) behind its
+#: ``dashboard:`` prefix, so two sessions never share a sender. Spelled out, not
+#: imported: that module loads the dashboard's state. Cron and Bot keys are shorter.
+_MAX_SENDER_CHARS = len("dashboard:") + 255 - len(".jsonl")
+
+#: Furthest a Slack ts may sit from the local clock and still date its row. A ts
+#: is Slack's clock at the post, so it dates the post better than the moment the
+#: answer arrived; past this the local clock dates the row instead. Within it, a
+#: local clock behind Slack's can file a post made near UTC midnight under a day the
+#: local clock has not reached, so ``kirocrew slack-posts`` lists it only once the
+#: local date catches up.
+_MAX_TS_SKEW = timedelta(hours=1)
 
 _SENDER: ContextVar[str] = ContextVar("slack_post_sender", default="")
 
@@ -187,7 +198,8 @@ def append(row: dict[str, Any]) -> bool:
             _full_reported.add(key)
         if first:
             logger.warning(
-                "slack posts: %s reached %d bytes; later posts today are not recorded",
+                "slack posts: a post was not recorded because its row would take %s past"
+                " the %d-byte daily limit",
                 path.name,
                 MAX_FILE_BYTES,
             )
@@ -251,9 +263,11 @@ def record_off_loop(
     if held >= MAX_PENDING_WRITES:
         logger.warning("slack posts: %d writes are pending; a %s post is not recorded", held, kind)
         return
-    # Timed here, when Slack accepted the post, not when the writer gets to it: a
-    # queue that waits past UTC midnight must not move the row to the next day.
-    accepted = _now()
+    # Timed here, not when the writer gets to it: a queue that waits past UTC
+    # midnight must not move the row to the next day. A message or stream is timed
+    # by its own ts, so a post made just before midnight whose answer arrives after
+    # it stays in its own day; an upload has no ts and keeps the time it arrived.
+    accepted = _ts_time(ts) or _now()
     row = build_row(
         kind, channel, ts, thread_ts=thread_ts, file_id=file_id, sender=sender, at=accepted
     )
@@ -297,6 +311,27 @@ def record_off_loop(
         # accepted still returns to its caller, without its row.
         _drop_one()
         logger.warning("slack posts: could not start a %s post's write", kind, exc_info=True)
+
+
+def _ts_seconds(ts: str) -> float | None:
+    """A Slack ts as seconds since the epoch, or ``None`` when it is not one."""
+    try:
+        seconds = float(ts)
+    except ValueError:
+        return None
+    return seconds if seconds == seconds else None  # NaN is not a time
+
+
+def _ts_time(ts: str) -> datetime | None:
+    """The UTC time a Slack *ts* names, when it is within :data:`_MAX_TS_SKEW` of now."""
+    seconds = _ts_seconds(ts)
+    if seconds is None:
+        return None
+    try:
+        when = datetime.fromtimestamp(seconds, timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return None
+    return when if abs(when - _now()) <= _MAX_TS_SKEW else None
 
 
 def _write_next() -> None:
@@ -437,12 +472,22 @@ def sweep_expired(today: date | None = None) -> int:
                     stamped = _day_of(entry.name)
                     if stamped is None or stamped >= cutoff:
                         continue
-                    if not stat.S_ISREG(entry.stat(follow_symlinks=False).st_mode):
+                    # One file that cannot go (on Windows, one held open without
+                    # delete sharing) is skipped, and the rest are still swept.
+                    try:
+                        if not stat.S_ISREG(entry.stat(follow_symlinks=False).st_mode):
+                            continue
+                        if dir_fd is not None:
+                            os.unlink(entry.name, dir_fd=dir_fd)
+                        else:  # pragma: no cover - Windows
+                            os.unlink(entry.path)
+                    except OSError as exc:
+                        logger.debug(
+                            "slack posts: could not delete %s (%s)",
+                            entry.name,
+                            type(exc).__name__,
+                        )
                         continue
-                    if dir_fd is not None:
-                        os.unlink(entry.name, dir_fd=dir_fd)
-                    else:  # pragma: no cover - Windows
-                        os.unlink(entry.path)
                     removed += 1
     except Exception as exc:
         logger.debug("slack posts: sweep skipped (%s)", type(exc).__name__)
@@ -478,16 +523,23 @@ def _read_day_file(name: str, dir_fd: int | None, directory: Path) -> tuple[str,
             # The open itself refuses a reparse point at the name, so a link swapped
             # in after any check is never followed (ELOOP, as on POSIX).
             fd = platform_compat.open_file_no_reparse(directory / name, nonblocking=True)
-    except FileNotFoundError:
+    except (FileNotFoundError, IsADirectoryError):  # Windows refuses to open a folder
         return "", False
     except OSError as exc:
         if exc.errno == errno.ELOOP:  # a link under the day-file's name
             return "", False
         raise
+    # Checked on the bare descriptor: fdopen refuses a folder with an error, and a
+    # folder under a day-file's name is skipped like any other non-file.
+    try:
+        info = os.fstat(fd)
+    except BaseException:
+        os.close(fd)
+        raise
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        os.close(fd)
+        return "", False
     with os.fdopen(fd, "rb") as handle:
-        info = os.fstat(handle.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            return "", False
         data = bounded_read(handle, MAX_FILE_BYTES + 1)
     cut = len(data) > MAX_FILE_BYTES
     return data[:MAX_FILE_BYTES].decode("utf-8", errors="replace"), cut
@@ -573,7 +625,16 @@ def read_rows(
         return []
     if seen > MAX_LISTED_ROWS:
         _note(f"{seen} matching posts in the window; showing the newest {MAX_LISTED_ROWS}")
-    return list(rows)
+    # Rows land in the order their answers arrived, which two posts made at once
+    # can swap; listed by time and then ts, they read in the order Slack took them.
+    return sorted(rows, key=_listing_order)
+
+
+def _listing_order(row: dict[str, str]) -> tuple[str, float]:
+    """A row's place in the listing: its time, then its ts; an upload, which has
+    no ts, after the posts of the same second."""
+    seconds = _ts_seconds(row.get("ts", ""))
+    return row.get("time", ""), float("inf") if seconds is None else seconds
 
 
 def _note(text: str) -> None:
@@ -594,7 +655,11 @@ def run_command(*, days: int, channel: str = "", sender: str = "", as_json: bool
         print(json.dumps(rows, ensure_ascii=True, indent=2))
         return
     if not rows:
-        print(f"No Slack posts recorded in the last {days} day{'s' if days != 1 else ''}.")
+        window = f"in the last {days} day{'s' if days != 1 else ''}"
+        if channel or sender:
+            print(f"No matching Slack posts {window}.")
+        else:
+            print(f"No Slack posts recorded {window}.")
         return
     from kiro_crew.terminal_safe import safe_terminal_line
 

@@ -58,6 +58,18 @@ async def test_identity_refusal_deletes_fresh_clone(monkeypatch, tmp_path):
     assert not src.exists()
 
 
+def _install_recording(provenance: dict[str, object]):
+    """An ``install_app`` double that keeps the source its record would name."""
+
+    def install(_path, **_kwargs):
+        from kiro_crew.apps.manager import _REGISTRY_SOURCE_REPOSITORY
+
+        provenance.update(_REGISTRY_SOURCE_REPOSITORY.get() or {})
+        return MagicMock(ok=True, name="demoapp", message="done", error="")
+
+    return install
+
+
 @pytest.mark.asyncio
 async def test_provenance_signer_comes_from_cloned_manifest(monkeypatch, tmp_path):
     """The signer persisted as provenance is computed from the identity-checked
@@ -82,16 +94,8 @@ async def test_provenance_signer_comes_from_cloned_manifest(monkeypatch, tmp_pat
 
     provenance: dict[str, object] = {}
 
-    def _fake_set_provenance(name, **kwargs):
-        provenance.update(kwargs, name=name)
-
-    monkeypatch.setattr(registry, "set_app_provenance", _fake_set_provenance)
     monkeypatch.setattr(registry, "get_app", lambda n: None)
-    monkeypatch.setattr(
-        registry,
-        "install_app",
-        lambda path, **kwargs: MagicMock(ok=True, name="demoapp", message="done", error=""),
-    )
+    monkeypatch.setattr(registry, "install_app", _install_recording(provenance))
 
     result = await registry.install_from_registry("demoapp")
 
@@ -99,8 +103,8 @@ async def test_provenance_signer_comes_from_cloned_manifest(monkeypatch, tmp_pat
     # Exactly one signer computation, and it saw the CLONED manifest.
     assert len(signer_calls) == 1
     assert getattr(signer_calls[0], "version", "") == "9.9.9"
-    assert provenance["signer"] == "cloned-signer"
-    assert provenance["commit"] == "a" * 40
+    assert provenance["sourceSigner"] == "cloned-signer"
+    assert provenance["sourceCommit"] == "a" * 40
 
 
 @pytest.mark.asyncio
@@ -128,23 +132,22 @@ async def test_install_persists_credential_free_source_provenance(monkeypatch, t
         # held-grant, hosts and owner-action consent; the safe server-resolved coordinate
         # crosses the to_thread boundary in a task-local context rather
         # than in app-controlled manifest data.
-        from kiro_crew.apps.manager import _effective_source_repository
+        from kiro_crew.apps.manager import (
+            _REGISTRY_SOURCE_REPOSITORY,
+            _effective_source_repository,
+        )
 
         installed["source_repository"] = _effective_source_repository("")
+        provenance.update(_REGISTRY_SOURCE_REPOSITORY.get() or {})
         return MagicMock(ok=True, name="demoapp", message="done", error="")
 
     monkeypatch.setattr(registry, "install_app", _install)
-    monkeypatch.setattr(
-        registry,
-        "set_app_provenance",
-        lambda name, **kwargs: provenance.update(kwargs, name=name),
-    )
 
     result = await registry.install_from_registry("demoapp")
 
     assert result["ok"] is True
     assert installed["source_repository"] == public_url
-    assert provenance["url"] == public_url
+    assert provenance["sourceUrl"] == public_url
     assert secret not in str({"installed": installed, "provenance": provenance})
 
 
@@ -276,7 +279,6 @@ async def test_an_update_takes_the_app_down_only_to_copy_its_files(monkeypatch, 
     monkeypatch.setattr(registry, "get_app", lambda _name: {"name": "demoapp", "version": "1.0.0"})
     monkeypatch.setattr(registry, "_resolved_clone_commit", lambda root: "a" * 40)
     monkeypatch.setattr(registry, "verified_signer", lambda manifest: "")
-    monkeypatch.setattr(registry, "set_app_provenance", lambda name, **kwargs: None)
     calls: list[str] = []
     harness_build = registry._clone_build_app
 
@@ -336,7 +338,6 @@ async def test_a_self_managed_update_asks_activation_off_the_loop(monkeypatch, t
     monkeypatch.setattr(registry, "get_app", lambda _name: {"name": "demoapp", "version": "1.0.0"})
     monkeypatch.setattr(registry, "_resolved_clone_commit", lambda root: "a" * 40)
     monkeypatch.setattr(registry, "verified_signer", lambda manifest: "")
-    monkeypatch.setattr(registry, "set_app_provenance", lambda name, **kwargs: None)
 
     from kiro_crew.apps import admission, hooks_integration, manager
 
@@ -642,7 +643,6 @@ async def test_a_bom_manifest_passes_the_post_build_and_post_script_passes(monke
         return built
 
     monkeypatch.setattr(registry, "_clone_build_app", _bom_build)
-    monkeypatch.setattr(registry, "set_app_provenance", lambda name, **kwargs: None)
     monkeypatch.setattr(registry, "get_app", lambda n: None)
     monkeypatch.setattr(
         registry,
@@ -730,27 +730,18 @@ async def test_provenance_signer_uses_post_script_manifest(monkeypatch, tmp_path
     monkeypatch.setattr(registry, "verified_signer", _signer_by_version)
 
     provenance: dict[str, object] = {}
-    monkeypatch.setattr(
-        registry,
-        "set_app_provenance",
-        lambda name, **kwargs: provenance.update(kwargs, name=name),
-    )
     monkeypatch.setattr(registry, "get_app", lambda n: None)
-    monkeypatch.setattr(
-        registry,
-        "install_app",
-        lambda path, **kwargs: MagicMock(ok=True, name="demoapp", message="done", error=""),
-    )
+    monkeypatch.setattr(registry, "install_app", _install_recording(provenance))
 
     result = await registry.install_from_registry("demoapp")
 
     assert result["ok"] is True
     # The script swapped in v2.0.0; the signer must be v2's, not v1's.
-    assert provenance["signer"] == "signer-of-2.0.0"
+    assert provenance["sourceSigner"] == "signer-of-2.0.0"
     # And the commit is resolved exactly once, post-script — never a stale
     # pre-script read.
     assert len(commit_reads) == 1
-    assert provenance["commit"] == "c" * 40
+    assert provenance["sourceCommit"] == "c" * 40
 
 
 @pytest.mark.asyncio

@@ -549,7 +549,6 @@ class TestTheLinksFollowTheRecord:
             opened.set()
 
         orch._auto_open_dashboard = _open
-        monkeypatch.setenv("NoDefaultCurrentDirectoryInExePath", "1")
         monkeypatch.delenv("SSH_CONNECTION", raising=False)
         monkeypatch.delenv("SSH_CLIENT", raising=False)
         _record(6779, "127.0.0.1")
@@ -586,7 +585,12 @@ class TestTheLinksFollowTheRecord:
             )
             stack.enter_context(patch.object(stdout, "isatty", return_value=True))
             stack.enter_context(patch("sys.stdout", stdout))
-            browser = stack.enter_context(patch("webbrowser.open", side_effect=TimeoutError))
+            browser = stack.enter_context(
+                patch(
+                    "kiro_crew.platform_compat.browser_open_with_user_lookup",
+                    side_effect=TimeoutError,
+                )
+            )
             stack.enter_context(
                 patch("kiro_crew.slack.gateway.subprocess_executor", return_value=None)
             )
@@ -595,7 +599,7 @@ class TestTheLinksFollowTheRecord:
 
         printed = stdout.getvalue()
         assert printed.count(f"   http://{link_host}:6779?token=") == 2, printed
-        assert browser.call_args.args[0].startswith(f"http://{link_host}:6779?token=")
+        assert browser.call_args.args[1].startswith(f"http://{link_host}:6779?token=")
 
 
 class TestTheHeldLiteralIsServedWhereItWasSent:

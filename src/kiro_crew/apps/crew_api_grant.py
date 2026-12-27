@@ -39,7 +39,7 @@ import json
 import logging
 import threading
 from collections.abc import Iterable, Iterator, Mapping
-from contextlib import AsyncExitStack, contextmanager
+from contextlib import contextmanager
 from types import MappingProxyType
 from typing import Any, Final, NamedTuple
 
@@ -558,7 +558,7 @@ def after_uninstall(name: str) -> None:
     It is audited. The token is refused anyway, because the owner-enable marker the
     uninstall removed is read on every request; the App's next install gets a new grant
     (``turn_on`` never keeps an earlier install's); and the next gateway start revokes it
-    (:func:`reconcile_at_start`)."""
+    (:func:`reconcile_after_listen`)."""
     note_record_write(name)
     _end_grant(name)
 
@@ -578,53 +578,52 @@ def _end_grant(name: str, *, other_than: str | None = None) -> bool:
 
 
 async def reconcile_after_listen() -> None:
-    """Run :func:`reconcile_at_start` after the listener serves, off the event loop.
+    """After the listener serves, off the event loop: revoke the installed grants whose App
+    is gone or was reinstalled, pause those whose App is off, and narrow the others to what
+    is approved: what an uninstall, a disable or an update could not write. It never makes
+    or resumes a grant, so it runs whatever the preview says.
 
-    It holds every listed App's ``app_lifecycle_lock`` while it reads and writes, so an
-    enable, disable or uninstall made in the first moments after the bind cannot be
-    overtaken by a pause or revoke read before it. Nothing waits on it: ``verify``
-    already refuses an App that is off, removed or reinstalled. Never raises.
+    The Apps that have a grant are judged one at a time (:func:`reconcile_app`), each under
+    its own ``app_lifecycle_lock``, let go before the next: an enable, disable or uninstall
+    made in the first moments after the bind cannot be overtaken by a pause or revoke read
+    before it, and one of another App does not wait for this one's own locks. Nothing waits
+    on it: ``verify`` already refuses an App that is off, removed or reinstalled. Never raises.
     """
-    from kiro_crew.apps.manager import app_lifecycle_lock, list_apps  # noqa: PLC0415
-
-    try:
-        apps = await asyncio.to_thread(list_apps)
-        async with AsyncExitStack() as held:
-            for name in sorted({str(app.get("name", "")) for app in apps} - {""}):
-                await held.enter_async_context(app_lifecycle_lock(name))
-            await asyncio.to_thread(reconcile_at_start)
-    except Exception as exc:  # noqa: BLE001 - verify refuses an App with no enable marker
-        logger.warning("could not reconcile installed Crew API grants (%s)", type(exc).__name__)
-
-
-def reconcile_at_start() -> None:
-    """At gateway start: revoke the installed grants whose App is gone or was
-    reinstalled, pause those whose App is off, and narrow the others to what is approved:
-    what an uninstall, a disable or an update could not write. Never makes or resumes a
-    grant, so it runs whatever the preview says. Blocking."""
-    from kiro_crew.apps.manager import app_record_lock  # noqa: PLC0415
+    from kiro_crew.apps.manager import app_lifecycle_lock  # noqa: PLC0415
     from kiro_crew.dashboard import local_authorization_installed as installed
 
     try:
-        names = installed.apps_with_grant(_store())
+        names = await asyncio.to_thread(lambda: installed.apps_with_grant(_store()))
     except Exception as exc:  # noqa: BLE001 - verify refuses an App with no enable marker
         logger.warning("could not reconcile installed Crew API grants (%s)", type(exc).__name__)
         return
-    # Each on its own, so one that fails stops no other. The App's record lock, taken
-    # before the grant record's as an enable does, covers both what is read of the App
-    # and the write: a change another process makes in between would be undone. It is not
-    # waited for: its holder is changing the App now, and until a later start the checks of
-    # each request refuse an App that is gone or off and bound the others by the approval.
     for name in names:
-        try:
-            with app_record_lock(name, timeout=0):
-                _reconcile_app(name)
-        except Exception as exc:  # noqa: BLE001 - see above
-            logger.warning("left %s's Crew API grant as it is (%s)", name, type(exc).__name__)
+        async with app_lifecycle_lock(name):
+            await asyncio.to_thread(reconcile_app, name)
+
+
+def reconcile_app(name: str) -> None:
+    """Judge *name*'s grant at the start (:func:`reconcile_after_listen`). Blocking. Never
+    raises, so an App that fails stops no other.
+
+    The App's record lock, taken before the grant record's as an enable does, covers both
+    what is read of the App and the write: a change another process makes in between would
+    be undone. It is waited for as long as a change waits for the grant record's
+    (``RECORD_LOCK_SECS``): some holders change no grant. When one keeps it longer, the
+    grant is left to the App's next record write or a later start: until then the checks of
+    each request refuse an App that is gone or off and bound the others by the approval."""
+    from kiro_crew.apps.manager import app_record_lock  # noqa: PLC0415
+    from kiro_crew.dashboard import local_authorization as la
+
+    try:
+        with app_record_lock(name, timeout=la.RECORD_LOCK_SECS):
+            _reconcile_app(name)
+    except Exception as exc:  # noqa: BLE001 - see above
+        logger.warning("left %s's Crew API grant as it is (%s)", name, type(exc).__name__)
 
 
 def _reconcile_app(name: str) -> None:
-    """:func:`reconcile_at_start` for *name*, whose record lock the caller holds."""
+    """:func:`reconcile_app` for *name*, whose record lock the caller holds."""
     from kiro_crew.apps.host_exec_grants import host_exec_granted
     from kiro_crew.apps.manager import _read_installed  # noqa: PLC0415
 
@@ -707,7 +706,8 @@ __all__ = [
     "same_install",
     "same_install_digest",
     "installed_scopes",
-    "reconcile_at_start",
+    "reconcile_after_listen",
+    "reconcile_app",
     "note_record_write",
     "record_writer_active",
     "record_writer_began",

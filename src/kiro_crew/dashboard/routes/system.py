@@ -9,14 +9,10 @@ swallow it, so neither the lines within this function nor the order in which
 
 from __future__ import annotations
 
-import importlib
-import logging
 import os
 
 from aiohttp import web
 
-from kiro_crew.apps.builtin_unavailable import record_unavailable_builtin
-from kiro_crew.apps.builtins import BUILTIN_NAMES
 from kiro_crew.apps.routes import register_app_routes
 from kiro_crew.constants import env_flag_enabled
 from kiro_crew.dashboard import app_token_denials, handlers, handlers_hosts_attach
@@ -41,14 +37,6 @@ from kiro_crew.dashboard.handlers.soft_confirm_rows import (
 from kiro_crew.dashboard.handlers.tunnel import api_tunnel_status
 from kiro_crew.dashboard.token_auth_paths import AGENT_HOOK_STATUS_PATH, SEND_HOOK_PATH
 from kiro_crew.edition_locks import local_enable_locked
-
-_log = logging.getLogger(__name__)
-
-#: The ``BUILTIN_NAMES`` packages whose wheel copy is released on this boot
-#: (``builtin_adoption.released_builtin_packages``). ``start_dashboard`` sets it
-#: off the event loop, after APPLY and before ``register_all``; absent, every
-#: package registers as before.
-RELEASED_BUILTIN_PACKAGES = web.AppKey("released_builtin_packages", frozenset)
 
 
 async def _desktop_agent_opened(request: web.Request) -> web.StreamResponse:
@@ -123,6 +111,7 @@ def register(app: web.Application) -> None:
     # Smart notification's waiting list for a phone or another device: a literal
     # path, so it needs no place before a pattern.
     app.router.add_get(NOTIFICATION_INBOX_PATH, _lazy_notification_inbox)
+    app.router.add_post("/api/notifications/inbox/dismiss", handlers.api_notification_inbox_dismiss)
     # Web Push (dashboard-user): browser subscription lifecycle + VAPID key.
     app.router.add_get("/api/notifications/push/vapid-public-key", handlers.api_vapid_public_key)
     app.router.add_post("/api/notifications/push/subscribe", handlers.api_push_subscribe)
@@ -449,45 +438,6 @@ def register(app: web.Application) -> None:
 
     # App Platform
     register_app_routes(app)
-
-    # Built-in app routes — register at startup (handlers check enabled state).
-    # A released package (its app adopted from its own repository, or uninstalled
-    # after that) registers nothing: its routes, and its on_startup/on_cleanup
-    # callbacks, would otherwise serve beside the app that owns the name.
-    _released = app.get(RELEASED_BUILTIN_PACKAGES, frozenset())
-    for _builtin_name in BUILTIN_NAMES:
-        if _builtin_name in _released:
-            continue
-        try:
-            _mod = importlib.import_module(f"kiro_crew.apps.builtins.{_builtin_name}")
-            # A package may serve ``register_routes`` through a lazy module
-            # ``__getattr__`` that imports its routes file on first access, so the
-            # lookup reads files too and belongs inside the same guard.
-            _register = getattr(_mod, "register_routes", None)
-        except ModuleNotFoundError as exc:
-            if exc.name != f"kiro_crew.apps.builtins.{_builtin_name}":
-                raise
-            continue
-        except OSError as exc:
-            # One optional app whose files cannot be READ -- an endpoint security
-            # agent denying a path, a damaged install -- must not take the gateway,
-            # the dashboard and every session down with it. Its routes stay
-            # unregistered and the reason is logged; every other app still loads.
-            # Only the import and the ``register_routes`` lookup are guarded: an
-            # error while registering routes would leave the app half-registered,
-            # so it still aborts boot.
-            _log.warning(
-                "built-in app %r is unavailable: reading it failed (%s: %s); its routes "
-                "are not registered and the gateway continues without it",
-                _builtin_name,
-                type(exc).__name__,
-                exc,
-            )
-            # The App Store reads this to show the app as unavailable, with why.
-            record_unavailable_builtin(app, _builtin_name, exc)
-            continue
-        if _register is not None:
-            _register(app)
 
     # App token exchange (App Kit §5.1 — must be before auth middleware bypass)
     app.router.add_post("/api/apps/{name}/token", handlers.api_app_token)

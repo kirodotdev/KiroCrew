@@ -37,6 +37,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sys
 from dataclasses import dataclass
 from typing import Any
 
@@ -316,13 +317,21 @@ def _unsupervised_reason() -> str | None:
     """Why this gateway is not a supervisor's child, or ``None`` when it is.
 
     ``service`` when a generated unit or plist launched it: the service manager
-    restarts it, and the CLI restarts the service. Otherwise the shape this
+    restarts it, and the CLI restarts the service. ``restore_pending`` after a restore
+    cleared the pointer this image booted from. Otherwise the shape this
     process runs in (:func:`kiro_crew.platform_compat.supervision_shape_failure`):
     ``terminal`` for a terminal on stdin, ``own_group`` for a gateway that leads
     its process group or whose parent is outside it.
     """
     if launched_as_managed_service():
         return "service"
+    # A restore cleared the pointer while this image still runs a worktree's
+    # interpreter, and an exec in place would start that interpreter again. The CLI's
+    # stop and spawn starts the build the caller's shell runs instead. Read off the
+    # loaded module only: a gateway that never restored has not imported it.
+    restore = sys.modules.get("kiro_crew.gateway_cutover.cutover")
+    if restore is not None and getattr(restore, "_RESTORE_RESTART_PENDING", False):
+        return "restore_pending"
     return platform_compat.supervision_shape_failure()
 
 

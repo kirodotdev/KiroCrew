@@ -29,11 +29,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, NamedTuple, Sequence
 
 from kiro_crew import member_records
-from kiro_crew.apps import (
-    agent_readonly_dirs,
-    credential_masks,
-    protected_app_state,
-)
+from kiro_crew.apps import protected_app_state
 from kiro_crew.apps.execution import APP_NAME_RE
 from kiro_crew.apps.host_exec_grants import revoke_host_exec
 from kiro_crew.apps.manifest import AppManifest, Permissions
@@ -831,9 +827,15 @@ def app_token_iat_floor(name: str) -> float:
 
 
 def _write_installed(
-    name: str, meta: InstalledApp, *, session_approval_consent: bool = False
+    name: str,
+    meta: InstalledApp,
+    *,
+    session_approval_consent: bool = False,
+    on_written: Callable[[], None] = lambda: None,
 ) -> None:
     """Write credential-free installed.json metadata for an app.
+
+    *on_written* is called once the file is replaced: a later step here can still raise.
 
     ``session_approval_consent`` is True only on the write that records the
     owner's consent (``enable_app``). Without it, a record that has no consent
@@ -885,6 +887,7 @@ def _write_installed(
             protected_app_state.set_owner_disabled(name, True)
         meta_path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write(meta_path, json.dumps(body, indent=2) + "\n", fsync=turning_off)
+        on_written()
         # A record written into an existing entry does not move the apps folder's
         # mtime, which is what other processes key their listing on. Cached scans
         # here go stale but keep their names (see _recorded_app_names).
@@ -900,16 +903,10 @@ def _write_installed(
                 "could not touch %s; other processes may list stale apps", meta_path.parent.parent
             )
         # The credential masks the manifest declares must outlive it beside the data
-        # (apps.credential_masks). Best-effort here: the update and the uninstall
-        # refresh the record again, strictly, before they move the manifest or the data.
-        try:
-            credential_masks.remember_declaration(name)
-        except OSError:
-            logger.warning("could not record %s's credential masks", name, exc_info=True)
-        try:
-            agent_readonly_dirs.remember_declaration(name)
-        except OSError:
-            logger.warning("could not record %s's agent read-only dirs", name, exc_info=True)
+        # (apps.credential_masks).
+        from kiro_crew.apps.recorded_outcome import keep_declarations  # noqa: PLC0415
+
+        keep_declarations(name)
         # REVOKE-ONLY: drop any host-exec grant whenever a write leaves the app
         # disabled, so no disable path (disable, widen-until-consent, update) can leave
         # a stale grant that still starts a pod. Deliberately never GRANTS here: this
@@ -1452,6 +1449,8 @@ def _widening_entries(
 #: root entries while it moves them out, and those entries once all are out.
 UPDATE_TREE_PHASES = ("new", "out", "old")
 
+UPDATE_STAGING_DIRNAME = ".kirocrew-update"  #: holds those trees; sealed for every sandboxed spawn
+
 
 def _update_tree_prefix(name: str, phase: str) -> str:
     """Name prefix of *name*'s ``update_app`` sibling tree in *phase*."""
@@ -1482,6 +1481,8 @@ _tree_swaps_active: dict[str, int] = {}
 
 _tree_swap_last: OrderedDict[str, int] = OrderedDict()
 
+_tree_swap_trees: dict[str, list[tuple[Path, ...]]] = {}  # open swaps' trees: all the seal trusts
+
 
 def _tree_swap_mark(name: str, delta: int) -> None:
     """Record a swap start (+1) or end (-1) for *name*; caller holds the guard."""
@@ -1499,14 +1500,26 @@ def _tree_swap_mark(name: str, delta: int) -> None:
 
 
 @contextmanager
-def _tree_swap(name: str) -> Iterator[None]:
+def _tree_swap(name: str, trees: tuple[Path, ...] = ()) -> Iterator[None]:
     with _tree_swap_guard:
         _tree_swap_mark(name, 1)
+        _tree_swap_trees.setdefault(name, []).append(trees)
     try:
         yield
     finally:
         with _tree_swap_guard:
             _tree_swap_mark(name, -1)
+            held = _tree_swap_trees.get(name, [])
+            if trees in held:
+                held.remove(trees)
+            if not held:
+                _tree_swap_trees.pop(name, None)
+
+
+def _tree_swap_paths(name: str) -> tuple[Path, ...]:
+    """Staging trees this process's open swaps of *name* made, never one found on disk."""
+    with _tree_swap_guard:
+        return tuple(p for trees in _tree_swap_trees.get(name, ()) for p in trees)
 
 
 def _tree_swap_state(name: str) -> _SwapState:
@@ -1884,6 +1897,8 @@ class AppResult:
     #: ignored. Not serialized here: the dashboard route that ran the operation adds
     #: each to its own ``warnings`` list, which the dashboard and the CLI show.
     warnings: tuple[str, ...] = ()
+    #: The record this install, update or registration wrote is on disk, also when it failed later.
+    record_written: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {"ok": self.ok, "name": self.name}

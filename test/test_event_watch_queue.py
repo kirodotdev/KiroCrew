@@ -2,18 +2,16 @@
 
 from __future__ import annotations
 
-import time
 from typing import Any
 
 import pytest
-from webhook_connection_helpers import CHAT, desk_fixture, wired_fixture
+from webhook_connection_helpers import CHAT, desk_fixture, retry_at_once, wired_fixture
 
 from kiro_crew import webhook_connections as connections
+from kiro_crew.dashboard import webhook_queue
 from kiro_crew.dashboard.handlers import event_watches as W
 from kiro_crew.dashboard.webhook_queue import drop_connections, read_connections
-from kiro_crew.event_watch.engine import news_rows
 from kiro_crew.event_watch.service import WatchService
-from kiro_crew.event_watch.sources import WatchItem
 from kiro_crew.event_watch.store import WatchStore
 from kiro_crew.testing.wait import async_wait_until
 
@@ -44,9 +42,10 @@ async def _queued_watch(desk) -> tuple[Any, WatchStore, dict[str, Any]]:
     store = WatchStore()
     row = _watch(store)
     taken = await WatchService(desk.state, store)._wake(
-        row, news_rows([], [WatchItem("a", "1", "found text")]), time.time()
+        row, {"text": "found text", "items": 1}, 0.0
     )
     assert taken.status == "queued"
+    assert taken.queue_id == slot._queue[-1]["id"]
     assert len(_queued(slot)) == 1 and "found text" in _queued(slot)[0]
     return slot, store, row
 
@@ -66,7 +65,7 @@ async def test_the_drain_runs_a_queued_message_only_while_its_watch_is_on(desk, 
         store.delete(row["id"])
     elif ended_by == "its failures":
         store.pause_failed(row, "auth")
-    live = (await read_connections(slot))[row["id"]] is not None
+    live = list((await read_connections(slot)).values()) != [None]
     assert live is (ended_by not in ("turned off", "deleted"))
     desk.agent.release.set()
     await desk.quiet(slot)
@@ -75,18 +74,27 @@ async def test_the_drain_runs_a_queued_message_only_while_its_watch_is_on(desk, 
 
 
 @pytest.mark.asyncio
-async def test_a_connections_message_outlives_an_unreadable_watch_file(desk) -> None:
+async def test_an_unreadable_watch_file_holds_only_the_watches_messages(desk, monkeypatch) -> None:
+    retry_at_once(monkeypatch)
     desk.open_chat()
     made = await desk.connect()
     slot, store, row = await _queued_watch(desk)
     status, _ = await desk.send(made["token"], "kept text")
     assert status < 300
+    readable = store.path.read_text(encoding="utf-8")
     store.path.write_text("{", encoding="utf-8")
-    assert (await read_connections(slot))[row["id"]] is None
+    read = await read_connections(slot)
+    assert [entry is webhook_queue.UNREAD for entry in read.values()].count(True) == 1
     desk.agent.release.set()
-    await desk.quiet(slot)
-    assert any("kept text" in prompt for prompt in desk.agent.prompts)
+    # The connection's message came second and runs first.
+    await async_wait_until(lambda: any("kept text" in p for p in desk.agent.prompts))
+    await async_wait_until(lambda: not slot.running)
     assert not any("found text" in prompt for prompt in desk.agent.prompts)
+    [held] = _queued(slot)
+    assert "found text" in held
+    store.path.write_text(readable, encoding="utf-8")
+    await desk.quiet(slot)
+    assert sum("found text" in prompt for prompt in desk.agent.prompts) == 1
 
 
 @pytest.mark.asyncio

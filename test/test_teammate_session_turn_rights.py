@@ -897,7 +897,7 @@ async def test_a_teammates_all_chats_press_revoked_while_it_waits_writes_nothing
     monkeypatch.setattr(mode_scope.chat_yolo, "scope", lambda: mode_scope.chat_yolo.SCOPE_OFF)
     monkeypatch.setattr("kiro_crew.approval_mode_policy.session_mode_permitted", lambda _m: True)
     monkeypatch.setattr("kiro_crew.config.loader.overlay_pins", lambda *_a: False)
-    monkeypatch.setattr(yolo_migration, "cancel", lambda **_k: True)
+    monkeypatch.setattr(yolo_migration, "cancel", lambda *_a, **_k: True)
     monkeypatch.setattr(mode_scope, "_write_default", _write)
     lock = mode_scope._all_chats_lock(state)
     await lock.acquire()

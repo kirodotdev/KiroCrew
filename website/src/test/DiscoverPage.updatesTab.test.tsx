@@ -450,7 +450,6 @@ describe('Updates sub-page — permissions waiting', () => {
         waiting(),
         waiting({ name: 'maps', displayName: 'Maps', enabled: false }),
         waiting({ name: 'clock', displayName: 'Clock', approvedGrants: { api: ['/api/sessions', '/api/chat'] } }),
-        waiting({ name: 'radio', displayName: 'Radio', unavailable: { reason: 'missing' } }),
       ],
       installedApps: [], updatables: [],
     }))
@@ -458,7 +457,7 @@ describe('Updates sub-page — permissions waiting', () => {
     expect(screen.getByTestId('empty-state-title')).toHaveTextContent('pages.discoverPage.updates_empty')
     const list = screen.getByRole('region', { name: 'app.app_permissions_waiting' })
     const open = within(list).getAllByRole('button')
-    // Only the enabled app with an entry waiting: not the disabled, approved or unavailable one.
+    // Only the enabled app with an entry waiting: not the disabled or approved one.
     // Its button reads the bell note's words, named with the row's app.
     expect(open).toHaveLength(1)
     expect(open[0]).toHaveAccessibleName('components.notifications.systemNote.app_permissions_waiting_link Weather')

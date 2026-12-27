@@ -211,7 +211,13 @@ def bot_sessions(state: Any, configured: list[str]) -> dict[str, tuple[str, str,
 
 
 def mcp_server_permitted(
-    session_key: str, agent: str, server: str, *, audit: bool = False, app: str = ""
+    session_key: str,
+    agent: str,
+    server: str,
+    *,
+    audit: bool = False,
+    app: str = "",
+    tool_name: str = "auto_events_shim",
 ) -> bool:
     """Whether the governance ceiling in force for the session (POLICY ∩ PROFILE)
     permits ``@<server>`` in the ``mcp`` scope, as the PreToolUse gate asks for each
@@ -226,7 +232,7 @@ def mcp_server_permitted(
                 "mcp",
                 f"@{server}",
                 session_key=session_key,
-                tool_name="auto_events_shim",
+                tool_name=tool_name,
                 agent=agent,
                 app=app,
                 log_warning=False,
