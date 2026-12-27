@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import re
 
+from .rm_floor import _PS_TOKEN_ENDS
 from .shell_normalizer import _WIN_PROGRAM_SUFFIXES, _strip_win_program_suffix
 
 logger = logging.getLogger("kiro_crew.security")
@@ -152,26 +153,27 @@ def _pipeline_end(lower: str, start: int) -> int:
     return len(lower)
 
 
-# A ``#`` that starts a word starts a PowerShell line comment.
-_COMMENT_START_BEFORE = " \t\n;|&({"
-
-
-def _literal(lower: str, doubled: "list[bool] | None" = None) -> list[bool]:
+def _literal(
+    lower: str, doubled: "list[bool] | None" = None, hidden: "list[bool] | None" = None
+) -> list[bool]:
     """For each character of *lower*, whether PowerShell takes it as plain text.
 
-    *doubled*, when given, is set True for each character inside a ``"..."`` string.
+    *doubled*, when given, is set True for each character inside a ``"..."`` string, and
+    *hidden* for each character of a ``#`` line comment or a ``<# ... #>`` block comment
+    (both start only where a token starts, as in ``rm_floor``). A comment's text is not
+    marked plain, as the POSIX views read it, but nothing in it opens or closes a string.
 
-    An ``@"`` that ends its line opens a here-string, read as ``"..."`` up to a line that
-    starts ``"@``, so a lone ``"`` inside it closes nothing.
+    An ``@"`` that ends its line and starts a token opens a here-string, read as
+    ``"..."`` up to a line that starts ``"@``, so a lone ``"`` inside it closes nothing.
 
     True inside a ``'...'`` string (``''`` is a quote inside it) and for the character a
     backtick escapes outside one (`` `$env:X `` is text); a ``'`` inside a ``"..."``
-    string, and one a backtick escapes, opens no string. A ``'`` in a ``#`` line comment
-    opens no string either; the comment itself is not marked, as the POSIX views read it.
+    string, and one a backtick escapes, opens no string.
     """
     inside, state, i, n = [False] * len(lower), "", 0, len(lower)
     while i < n:
         ch = lower[i]
+        starts = lower[i - 1 : i] in _PS_TOKEN_ENDS
         if state == "@":  # inside ``@"`` + newline, until a line that starts ``"@``
             if doubled is not None:
                 doubled[i] = True
@@ -181,11 +183,22 @@ def _literal(lower: str, doubled: "list[bool] | None" = None) -> list[bool]:
                 i += 1
             elif ch == '"' and lower.startswith('"@', i) and lower[i - 1 : i] == "\n":
                 state, i = "", i + 1
-        elif state == "" and _HERE_STRING_OPEN_RE.match(lower, i):
-            state, i = "@", i + 1
-        elif state == "#":
-            if ch == "\n":
+        elif state in ("#", "<#"):
+            if state == "#" and ch == "\n":
                 state = ""
+            else:
+                if hidden is not None:
+                    hidden[i] = True
+                if state == "<#" and lower.startswith("#>", i):
+                    if hidden is not None and i + 1 < n:
+                        hidden[i + 1] = True
+                    state, i = "", i + 1
+        elif state == "" and starts and lower.startswith("<#", i):
+            if hidden is not None:
+                hidden[i] = hidden[i + 1] = True
+            state, i = "<#", i + 1  # the opener's ``#`` closes nothing
+        elif state == "" and starts and _HERE_STRING_OPEN_RE.match(lower, i):
+            state, i = "@", i + 1
         elif state == "'":
             inside[i] = True
             if ch == "'":
@@ -205,22 +218,26 @@ def _literal(lower: str, doubled: "list[bool] | None" = None) -> list[bool]:
                 doubled[i] = True
         elif ch == "'" and state == "":
             inside[i], state = True, "'"
-        elif ch == "#" and state == "" and (i == 0 or lower[i - 1] in _COMMENT_START_BEFORE):
+        elif ch == "#" and state == "" and starts:
+            if hidden is not None:
+                hidden[i] = True
             state = "#"
         i += 1
     return inside
 
 
-def _in_hashtable(text: str, quoted: list[bool], doubled: list[bool]) -> list[bool]:
+def _in_hashtable(
+    text: str, quoted: list[bool], doubled: list[bool], hidden: list[bool]
+) -> list[bool]:
     """For each character of *text*, whether it is inside a PowerShell ``@{...}`` literal.
 
     A key there is an expression PowerShell evaluates, so ``@{ $env:X = 1 }`` reads X.
-    Braces inside a string or escaped by a backtick are not counted.
+    Braces inside a string or a comment, or escaped by a backtick, are not counted.
     """
     keyed, stack, tables = [False] * len(text), [], 0
     for i, ch in enumerate(text):
         keyed[i] = tables > 0
-        if quoted[i] or doubled[i]:
+        if quoted[i] or doubled[i] or hidden[i]:
             continue
         if ch == "{":
             table = text[i - 1 : i] == "@" and not quoted[i - 1]
@@ -264,8 +281,9 @@ def env_read_view(lower: str) -> str:
         at = stop
     view += lower[at:]
     doubled = [False] * len(view)
-    quoted = _literal(view, doubled)
-    keyed = _in_hashtable(view, quoted, doubled)
+    hidden = [False] * len(view)
+    quoted = _literal(view, doubled, hidden)
+    keyed = _in_hashtable(view, quoted, doubled, hidden)
 
     def _assigned(m: "re.Match[str]") -> bool:
         # A target is where a statement starts, outside ``"..."`` and ``@{...}``, with a
@@ -279,9 +297,13 @@ def env_read_view(lower: str) -> str:
             return True
         # A backtick before CRLF escapes the whole line end, as before LF.
         crlf = view[j] == "\n" and j > 0 and view[j - 1] == "\r"
-        escaped = quoted[j] or (crlf and quoted[j - 1])
-        lone = view[j] in "&|" and view[j - 1 : j] != view[j]  # ``&`` / ``|``, not doubled
-        return view[j] in _STATEMENT_START_BEFORE and not escaped and not lone
+        escaped = quoted[j] or hidden[j] or (crlf and quoted[j - 1])
+        if view[j] in "&|":  # only ``&&`` / ``||`` start one; ``&`` calls, ``|`` pipes
+            k = j
+            while k >= 0 and view[k] == view[j]:
+                k -= 1
+            return j - k == 2 and not escaped
+        return view[j] in _STATEMENT_START_BEFORE and not escaped
 
     def _read(m: "re.Match[str]") -> str:
         if m.group(3) is None and (quoted[m.start()] or _assigned(m)):

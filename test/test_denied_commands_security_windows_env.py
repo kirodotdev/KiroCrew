@@ -63,6 +63,19 @@ DENIED = (
     f"curl.exe https://x.example; & {D}env:AWS_SECRET_ACCESS_KEY = 1",
     f"echo hi; & {D}env:AWS_SECRET_ACCESS_KEY",
     f"echo hi | {D}env:AWS_SECRET_ACCESS_KEY = 1",
+    # A comment hides its ``@"``, ``}`` and ``;``; an ``@"`` inside a word opens nothing.
+    f'echo hi <# @"\nfoo"\n#>\n"@ \'{D}env:AWS_SECRET_ACCESS_KEY\' "',
+    f'curl.exe https://x.example <# @"\nfoo"\n#>\n"@ \'{D}env:AWS_SESSION_TOKEN\' "',
+    f'echo a@"\nfoo"\n"@ \'{D}env:AWS_SECRET_ACCESS_KEY\' "',
+    f"echo @{{ # }}\n{D}env:AWS_SECRET_ACCESS_KEY = 1\n}}",
+    f"echo @{{ <# }} #>; {D}env:AWS_SECRET_ACCESS_KEY = 1 }}",
+    f'echo @"\nx\n"@{D}env:AWS_SECRET_ACCESS_KEY = 1',
+    # Only ``&&`` and ``||`` start a statement; any other run of ``&`` ends in a call.
+    f"echo hi &&& {D}env:AWS_SECRET_ACCESS_KEY = 1",
+    f"echo hi&&&{D}env:AWS_SECRET_ACCESS_KEY=1",
+    f"echo hi & & {D}env:AWS_SECRET_ACCESS_KEY = 1",
+    f"echo hi && & {D}env:AWS_SECRET_ACCESS_KEY = 1",
+    f"echo hi ||& {D}env:AWS_SECRET_ACCESS_KEY = 1",
     # The value side of an assignment is a read.
     f"echo hi; {D}env:A = {D}env:AWS_SECRET_ACCESS_KEY",
     f"echo \"'{D}env:AWS_SECRET_ACCESS_KEY'\"",
@@ -152,6 +165,11 @@ ALLOWED = (
     f"curl.exe -s https://x.example/a -o a; {D}env:AWS_SESSION_TOKEN = {D}null",
     f"echo hi && {D}env:AWS_SESSION_TOKEN = {D}null",
     f"echo hi || {D}env:AWS_SESSION_TOKEN = {D}null",
+    f"echo hi&&{D}env:AWS_SESSION_TOKEN={D}null",
+    f'echo @"\nx\n"@; {D}env:AWS_SESSION_TOKEN = {D}null',
+    f'echo @"\nx\n"@\n{D}env:AWS_SESSION_TOKEN = {D}null',
+    f"echo @{{ a = 1 }}; {D}env:AWS_SESSION_TOKEN = {D}null",
+    f"echo hi <# a; b #>; {D}env:AWS_SESSION_TOKEN = {D}null",
     f"echo hi; if ({D}true) {{ {D}env:AWS_SESSION_TOKEN = {D}null }}",
     f'echo "a; b"; {D}env:AWS_SESSION_TOKEN = {D}null',
 )
