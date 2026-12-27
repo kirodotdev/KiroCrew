@@ -7332,8 +7332,10 @@ the `learn_list` wording. The `semantic_similarity` and `higher_authority_overla
 replies, whose winner outranks the write, never suggest removing the protected lesson;
 the `higher_authority_overlap` and `stored_clause_kept` replies name it as the lesson kept,
 since a keyword match can say the opposite of the submission. The `learn add` CLI prints no
-winner text; for those two reasons it says the stored lesson was kept, not that one covers
-the submission. The `learn_add` tool's `stored_clause_kept` reply says the lesson was kept,
+winner text and no reason code, only where the lesson is (`kirocrew learn list`); while a
+memory provider is in use its answer can carry both. For those two reasons the CLI says the
+stored lesson was kept, not that one covers the submission.
+The `learn_add` tool's `stored_clause_kept` reply says the lesson was kept,
 NOT-clause included, and not to remove or replace it on the user's behalf; it does not
 coach the remove-and-re-add path the reply names for a covering lesson
 (`substring_covered`). For `stored_clause_kept` the Memory page's lesson adds, which have
@@ -8392,7 +8394,7 @@ spawned before a switch keeps what it was sent until it restarts.
 | Dashboard editors, records, bulk, promote, retired restore, seed | 409 `memory_provider_active` (Crew's memory stays readable) |
 | Change-card history line, built-in app episode import | skipped with a log line (`resolver.note_skip`) |
 | Task-runner lessons, onboarding import | provider `put` |
-| CLI `learn` | through the gateway's `/api/lessons`, after the same lesson origin gate the builtin path runs for a call from an agent's shell; gateway down is exit 2. A call the gateway does not answer within 30 s is exit 2 too, reported busy rather than down (`loopback_http.deadline_expired`), and an add or remove names `learn list` before a retry. An add the provider declines as covered (`deduped`) prints Crew's own `Not saved` line and the stored lesson the route names as `winner`, exit 0. `learn list` reads the route's windows back to its `total` and prints them oldest first, reading them again when a lesson changes between two calls and saying so on stderr when it still differs after three walks; an answer with no lesson list prints its reason on stderr, exit 1. `memory migrate`/`carve`/`dream`/`import`/`forget`/`restore` and `memory retired --restore` refuse when a provider replaces the store the verb names (`--store`, else the global store) |
+| CLI `learn` | through the gateway's `/api/lessons`, after the same lesson origin gate the builtin path runs for a call from an agent's shell; gateway down is exit 2. A call the gateway does not answer within 30 s is exit 2 too, reported busy rather than down (`loopback_http.deadline_expired`), and an add or remove names `learn list` before a retry. An add the provider declines as covered (`deduped`) prints `Not saved` with the provider's reason and the stored lesson the route names as `winner`, exit 0. `learn list` reads the route's windows back to its `total` and prints them oldest first, reading them again when a lesson changes between two calls and saying so on stderr when it still differs after three walks; an answer with no lesson list prints its reason on stderr, exit 1. `memory migrate`/`carve`/`dream`/`import`/`forget`/`restore` and `memory retired --restore` refuse when a provider replaces the store the verb names (`--store`, else the global store) |
 | Embedding repair, Dreaming, migration and backfill, V1 history prune | paused (`builtin_background_allowed`); embedding repair and Dreaming ask per store, so a store pinned to `provider_mode: builtin` keeps both |
 | Backups, snapshot, portability | Crew's own data only; the UI says the provider backs up its own |
 
