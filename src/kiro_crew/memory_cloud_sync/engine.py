@@ -49,6 +49,9 @@ most half of what was sent, and an item the owner deletes here settles its own.
 The owner's action names the batch it was shown (:func:`held_batch`), so removals
 held since are not applied with it.
 
+A cleared document or history day keeps its id, and text saved there afterwards is
+a new memory. Its removal is therefore saved as applied before the pass goes on: a
+pass that stopped with it unsaved would clear the new text on its next run.
 
 The pass saves its state after the pull and as it pushes. It stops at the first
 answer that says nothing more will be taken now (:data:`.cloud.STOPPING_KINDS`) and
@@ -63,7 +66,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 
-from kiro_crew.memory_cloud_sync import records
+from kiro_crew.memory_cloud_sync import kinds, records
 from kiro_crew.memory_cloud_sync.cloud import (
     KIND_CONFLICT,
     KIND_GONE,
@@ -148,6 +151,11 @@ def held_batch(state: SyncState) -> str:
     """
     ids = sorted(row.record_id for row in _held_rows(state))
     return hashlib.sha256("\n".join(ids).encode("utf-8")).hexdigest()[:32] if ids else ""
+
+
+def _keeps_its_id(entry: LocalItem) -> bool:
+    """Whether a delete leaves the item's id in use: a document or a history day."""
+    return kinds.classify(entry.item.kind, entry.item.id) in kinds.MARKDOWN
 
 
 class _Pass:
@@ -277,7 +285,7 @@ class _Pass:
             self.result.removed_here += 1
             self._drop(row.local_id)
         self.state.put(Row(row.record_id, DEAD, origin_id=row.origin_id, generation=row.generation))
-        await self._save()
+        await self._save(force=entry is not None and _keeps_its_id(entry))
 
     # ── push ─────────────────────────────────────────────────────────────────
 
@@ -470,6 +478,8 @@ async def apply_held_removals(local: LocalMemory, state: SyncState) -> int:
                 continue
             state.put(Row(row.record_id, DEAD, origin_id=row.origin_id, generation=row.generation))
             applied += 1
+            if _keeps_its_id(entry):
+                await asyncio.to_thread(state.save)
     finally:
         await asyncio.shield(asyncio.to_thread(state.save))
     return applied

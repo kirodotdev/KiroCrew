@@ -425,6 +425,46 @@ def test_a_document_written_again_after_its_delete_is_a_new_memory(home) -> None
     assert records.generation_of(entry["memoryId"]) == 1 and "Prefers spaces" in entry["content"]
 
 
+def test_a_pass_killed_after_clearing_a_document_never_clears_text_saved_afterwards(
+    home, monkeypatch
+) -> None:
+    """The removal is on disk as applied before the pass goes on to send.
+
+    A pass killed while it sends leaves the state file as it was last saved. Were the
+    cleared document's removal still pending in it, the next pass would clear the
+    preferences the owner saved in between.
+    """
+    from kiro_crew.memory_cloud_sync import engine, service
+
+    home.run()
+    (record_id,) = [
+        rid
+        for rid, entry in home.bff.live(home.namespace).items()
+        if entry["metadata"]["crew.id"] == "doc:preferences"
+        and entry["metadata"]["crew.store"] == "global"
+    ]
+    home.bff.records[home.namespace][record_id]["retired"] = True
+    home.bff.log[home.namespace].append(("remove", record_id))
+    state_file = service._dir() / f"{home.namespace}.json"  # noqa: SLF001
+    left_on_disk: list[bytes] = []
+    push = engine._Pass.push  # noqa: SLF001
+
+    async def killed_here(self) -> None:
+        left_on_disk.append(state_file.read_bytes())
+        await push(self)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(engine._Pass, "push", killed_here)  # noqa: SLF001
+        assert home.run()["removed_here"] == 1
+
+    state_file.write_bytes(left_on_disk[0])
+    home.memories[""].write_preferences("# User Preferences\n\n- Prefers spaces.\n")
+    after = home.run()
+
+    assert after["removed_here"] == 0
+    assert "Prefers spaces" in home.memories[""].read_preferences()
+
+
 def test_a_delete_of_a_document_the_owner_already_emptied_never_reaches_later_text(home) -> None:
     home.run()
     (record_id,) = [

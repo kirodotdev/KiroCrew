@@ -8691,7 +8691,9 @@ automatic local delete runs until the whole batch has been checked. Held
 items are not sent back. A Crew that has sent fewer than 20 records is under the bound
 and applies every removal at once. A pass makes at most
 500 cloud writes, 0.2 s apart; the rest wait (`pending`). The state is saved after the
-pull, every 50 steps, and before any failure is raised, off the event loop.
+pull, every 50 steps, and before any failure is raised, off the event loop. A cleared
+document or history day keeps its id, so its removal is saved as applied at once: a
+pass killed with it unsaved would clear the text saved there afterwards on its next run.
 
 **What the owner does about held removals.** The round records the count in
 `status.json` (`pass.removals_held`). Settings → Memory shows it under the **Sync memory

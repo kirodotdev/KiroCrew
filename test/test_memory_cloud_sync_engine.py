@@ -995,6 +995,31 @@ def test_the_owner_applies_held_removals_without_a_request_to_the_account(a, bff
     assert after.pushed == 0 and after.pushed_removed == 0 and after.deletions_held == 0
 
 
+def test_applying_saves_a_cleared_document_before_the_next_delete(a, bff) -> None:
+    """A cleared document keeps its id, so its removal is on disk before the apply goes on."""
+    total = engine.MASS_DELETE_MIN + 2
+    document = a.memory.save(NewItem(kind="document", text="# Preferences\n", title="preferences"))
+    saved = [document, *_facts(a, total)]
+    a.sync()
+    for entry in saved:
+        bff.user_deletes(NAMESPACE, entry.item.text)
+    assert a.sync().removals_held == len(saved)
+    state = a.state()
+    record_id = state.for_local(document.local_id).record_id
+    on_disk_at_each_delete = []
+    delete = a.memory.delete
+
+    async def watched(entry) -> bool:
+        if document.local_id not in a.memory.held:
+            on_disk_at_each_delete.append(a.state().get(record_id).status)
+        return await delete(entry)
+
+    a.memory.delete = watched
+
+    assert asyncio.run(engine.apply_held_removals(a.memory, state)) == len(saved)
+    assert on_disk_at_each_delete and set(on_disk_at_each_delete) == {sync_state.DEAD}
+
+
 def test_applying_keeps_the_pairing_of_an_item_the_store_refuses_to_delete(a, bff) -> None:
     total = engine.MASS_DELETE_MIN + 2
     saved = _facts(a, total)
