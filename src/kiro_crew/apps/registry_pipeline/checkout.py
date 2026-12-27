@@ -423,7 +423,7 @@ async def _clone_origin_url(dest: Path) -> str | None:
             cwd=str(dest),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
-            env=anonymous_git_env(),
+            env=_with_safe_directory(anonymous_git_env(), dest),
             start_new_session=platform_compat.IS_POSIX,
             creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
         )
@@ -513,6 +513,24 @@ def _append_git_config_pairs(env: dict[str, str], pairs: list[tuple[str, str]]) 
         count += 1
     out["GIT_CONFIG_COUNT"] = str(count)
     return out
+
+
+def _with_safe_directory(env: dict[str, str], dest: Path) -> dict[str, str]:
+    """*env* plus command-scope ``safe.directory`` naming exactly *dest*.
+
+    A registry checkout lives under the gateway's own app-sources directory and
+    is created by the gateway, but on a filesystem without ownership (exFAT)
+    git's dubious-ownership check rejects it anyway, and the masked global
+    config (:func:`anonymous_git_env`, :func:`_git_network_env`) leaves the
+    operator no ``safe.directory`` of their own to add -- every install,
+    update and sync then fails as ``unreadable_clone_origin``. Naming the one
+    checkout this spawn is about to read or fill, at command scope, trusts no
+    other folder; a user's own repository keeps git's refusal and the choice
+    stays theirs (``kiro_crew.git_dubious_ownership``). Command scope through
+    the env pairs, like every other gateway-supplied config here, so the path
+    stays out of the argv.
+    """
+    return _append_git_config_pairs(env, [("safe.directory", str(dest))])
 
 
 def _read_owner_transfer_config(
@@ -686,7 +704,7 @@ async def _local_checkout(
         _prepare=wrap_argv,
     )
     sandboxed = cgroup_scope_argv(sandboxed)
-    env = {**clone_env, "LC_ALL": _GIT_CLONE_LOCALE}
+    env = _with_safe_directory({**clone_env, "LC_ALL": _GIT_CLONE_LOCALE}, dest)
     # The LFS smudge may authenticate over ssh through the agent. When the wrap
     # actually kept the forward, point SSH_AUTH_SOCK at the same live socket the
     # transfer step uses (only the socket: no transfer credential or config is
@@ -958,6 +976,9 @@ async def _git_fetch_ref(
             )
         else:
             process_env = clone_env
+        # Every step works on *dest* itself (init, remote add, fetch, checkout),
+        # so each names it as its one safe.directory (see _with_safe_directory).
+        process_env = _with_safe_directory(process_env, dest)
         # The local init/checkout steps keep *clone_env*, HOME included, so an install
         # still resolves the operator's filter drivers and Git LFS.
         with contextlib.ExitStack() as home_stack:
@@ -1778,6 +1799,7 @@ async def _git_clone_or_pull(
         # so a ``store`` helper or ``.netrc`` still authenticates. A fresh ``git
         # clone`` writes the checkout's config itself, so there is no reused config
         # file to read here.
+        transport_env = _with_safe_directory(transport_env, dest)
         with contextlib.ExitStack() as home_stack:
             transport_env = {
                 **transport_env,
