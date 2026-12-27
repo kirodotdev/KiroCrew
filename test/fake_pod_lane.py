@@ -252,15 +252,15 @@ class FakeHost:
 #: A fake host's pods are fakes, so the driver's kernel probe passes on a test runner
 #: whose kernel has no pidfd. Only the probe's own process is changed.
 _PROBE_SHIM = (
-    'try:\n'
+    "try:\n"
     '    with open("/proc/self/cmdline", "rb") as handle:\n'
     '        probe = b"pidfd_send_signal(os.pidfd_open" in handle.read()\n'
-    'except OSError:\n'
-    '    probe = False\n'
-    'if probe:\n'
-    '    import os, signal\n'
-    '    os.pidfd_open = lambda pid, flags=0: 0\n'
-    '    signal.pidfd_send_signal = lambda *args: None\n'
+    "except OSError:\n"
+    "    probe = False\n"
+    "if probe:\n"
+    "    import os, signal\n"
+    "    os.pidfd_open = lambda pid, flags=0: 0\n"
+    "    signal.pidfd_send_signal = lambda *args: None\n"
 )
 
 
