@@ -12,7 +12,7 @@ and a patch of the method on the class or on an instance reaches every caller. M
 names this code reads are patched through ``kiro_crew.sel``, which reaches every member
 of the family that binds them (``kiro_crew._facade_mirror``).
 
-Instance fields written: ``_last_hash``, ``_live_seen``, ``_tip_unknown``.
+Instance fields written: ``_last_hash``, ``_live_seen``, ``_own_end``, ``_tip_unknown``.
 
 Instance fields read: ``_path``.
 """
@@ -296,8 +296,13 @@ def _append_lines_locked(
         # truncate the corrupt fragment: the SEL log is append-only
         # forensic evidence, and the fragment is preserved as its
         # own (skipped) line.
+        #
+        # A log that is as this instance's own last append left it ends in the
+        # newline that append wrote, so its last byte is not read: on Windows
+        # every open after a write is a new antivirus scan of the whole log.
         text = "".join(lines)
-        if self._ends_without_newline():
+        untouched = bool(actual.st_ino) and self._own_end == _end_identity(actual)
+        if not untouched and self._ends_without_newline():
             text = "\n" + text
         # A full disk keeps the bytes a failed write already accepted, and the
         # caller reports the batch as failed (critical deny / best-effort drop).
@@ -311,8 +316,9 @@ def _append_lines_locked(
         # ``\n`` as ``os.linesep``); raw ``os.write`` avoids a buffered wrapper
         # whose close retries a failed flush after we would have truncated.
         size = actual.st_size
+        data = text_bytes(text)
         try:
-            _write_all(fd, text_bytes(text), self._path)
+            _write_all(fd, data, self._path)
         except BaseException:
             try:
                 os.ftruncate(fd, size)
@@ -329,6 +335,13 @@ def _append_lines_locked(
     finally:
         os.close(fd)
     self._live_seen = (written.st_dev, written.st_ino, written.st_size)
+    self._own_end = _end_identity(written) if written.st_size == size + len(data) else None
+
+
+def _end_identity(info: os.stat_result) -> tuple[int, int, int, int]:
+    """What says the log still ends as an append left it: the file, its size and its write
+    time. A byte changed in place moves the time alone."""
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
 
 
 def _live_size(self: SecurityEventLog) -> int:

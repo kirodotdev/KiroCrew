@@ -5195,13 +5195,17 @@ with background jobs on read such a turn. Design record:
     itself (an idle expiry, a reset, a memory recycle) starts none, and a chat whose KAS
     workflow run the engine drove gets the workflow reconnect's turn instead;
   - after a planned restart, or a stop that an update followed, at the next start, once
-    the open tabs are back (`startup_tabs_rebuilt`, bounded by the slot list's own
-    deadline) and the boot's MCP apply and memory preparation have settled. A stop and
+    the open tabs are back (`startup_tabs_rebuilt`, and for each chat to wake
+    `owed_tabs.until_settled`, which reads one that gave no answer once more; both bounded
+    by the slot list's own deadline) and the boot's MCP apply and memory preparation have settled. A stop and
     start of one build, and a killed gateway, start none (`restart_resume.record_resumes`).
 
   A turn promised but not started when the gateway stops is left to the next start by the
   same rule: the stop signal often reaches the engine too, whose end is then seen first,
-  and a second restart can come while a start still waits. One the stop cuts goes the same
+  and a second restart can come while a start still waits. One that an earlier stop had left
+  to this start is judged by that stop (its time, `Owed.since`, stays in the record): a stop
+  while the saved chats come back leaves it to the next start on any build, for the 30
+  minutes from the first stop. One the stop cuts goes the same
   way (the record's `cut`), and the restart's own automatic resume leaves that chat out
   once the record is written (`saved_cut_wakes`): its text would name no job, and KAS tells
   of a job only once. That holds only while the chat still runs the turn the stop saved
@@ -5249,7 +5253,8 @@ with background jobs on read such a turn. Design record:
   before it wakes anyone; a stop from then on writes them again, and the start removes
   only the record with its own id. It wakes nobody until the record is durably gone
   (`kept_grants.void_record`, which also ends one it could not read), so a later start
-  never wakes them twice. A stop before the start has read the files leaves both as
+  never wakes them twice. A stop before the start has read the files, also one that comes
+  before that step has begun (`_last_stop_unread`), leaves both as
   they are, so the next start still wakes those chats. A job that a cron or `spawn_run` run
   waits for (`background_settle.provider_for_session`) is neither ended nor saved here: the
   run would finish on it, and `subagent_restart_resume` would not resume it. The run's own

@@ -18,6 +18,7 @@ import type { SocketConnection } from './connection'
 import type { StreamBuffers } from './streamBuffers'
 import { newestServerRowTs } from '../../lib/slotReadRelay'
 import { replaySlotFrames, subagentReplaySlots } from '../../lib/subagentReplayScope'
+import { askShortListAgain } from '../../store/shortList'
 
 export interface CatchUpContext {
   dispatch: AppDispatch
@@ -48,8 +49,8 @@ export interface ReconnectSnapshotWait {
   /** A reconnect opened: hold the window open until its snapshot. */
   arm(): void
   /** The first connect opened: ask the socket for a list if none has come after the
-   *  same wait. The page reads its list over HTTP on mount, so nothing is read here
-   *  and no window opens. */
+   *  same wait. The page reads a list over HTTP by itself when none comes
+   *  (`armSlotListFallback`), so nothing is read here and no window opens. */
   armFirst(): void
   /** A `slots` frame of the live socket, after its rows were applied. The first
    *  one after `arm` ends the window. An empty list is read once more over HTTP
@@ -114,8 +115,12 @@ export function createReconnectSnapshotWait(
       const gen = waiting
       if (!gen) {
         clearTimeout(timer)
+        const empty = first && Array.isArray(rows) && rows.length === 0
+        // While the gateway restores its chats an empty list only says that none is back
+        // yet: the first list is still to come.
+        if (empty && store.getState().dashboard.slotsRestoring != null) return
         // An empty first list counts only once a read confirms it, as after a reconnect.
-        if (first && Array.isArray(rows) && rows.length === 0) void dispatch(fetchSlots())
+        if (empty) void dispatch(fetchSlots())
         first = false
         return
       }
@@ -151,12 +156,10 @@ export function runFirstConnect(ws: WebSocket, ctx: CatchUpContext): void {
   socket.wasConnectedRef.current = true
   ctx.reconnectSnapshot.armFirst()
   markGatewayConnected(dispatch)
+  askShortListAgain()
   ctx.seedAutomations()
-  // FIRST connect only: App's mount effect already dispatched fetchSlots,
-  // and the socket's open handler fires strictly after it, so repeating it
-  // here is a redundant round-trip at the worst possible moment. The
-  // reconnect catch-up reads no list either: the socket's connect snapshot
-  // carries it (`createReconnectSnapshotWait`). fetchNotifications is the opposite: THIS is its authoritative
+  // No full list is read here: the socket's connect snapshot carries it
+  // (`createReconnectSnapshotWait`). fetchNotifications is the opposite: THIS is its authoritative
   // boot dispatch (#765). The snapshot must be taken after the socket is
   // registered, or a notification created between an earlier snapshot and
   // registration is pushed to nobody and stays invisible until a reconnect

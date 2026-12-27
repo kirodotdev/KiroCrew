@@ -1049,10 +1049,6 @@ describe('App routing', () => {
 
     renderWithProviders(<App />, { route: '/chat', store })
 
-    // Seed AFTER the mount fetch settles. `fetchSlots.fulfilled` is an
-    // authoritative slot-list writer, so queued-subagent state for a slot the
-    // fetched list does not name is residue and is evicted — seeding before the
-    // fetch would have this test depend on that eviction not happening.
     expect(await screen.findByLabelText('Sessions')).toBeInTheDocument()
     act(() => { store.dispatch(sseSubagentQueued({ slot: 'background', queued: 2 })) })
 
@@ -1082,9 +1078,6 @@ describe('App routing', () => {
     // The chord's presence is the precondition: with shortcuts off there is
     // nothing for the badge to cover and the rest of this would pass vacuously.
     const chord = await screen.findByTestId('nav-shortcut-chat')
-    // Seed the unread AFTER the mount slot fetch settles — `fetchSlots.fulfilled`
-    // drains unread keys naming no live slot, so seeding earlier would race it.
-    await waitFor(() => expect(store.getState().dashboard.slotsLoaded).toBe(true))
     act(() => { store.dispatch(markSlotUnread({ slot: 'background', ts: '2026-01-01T00:00:05Z' })) })
 
     const badge = await screen.findByLabelText('1 unread conversation')
@@ -1128,7 +1121,7 @@ describe('App routing', () => {
 
     renderWithProviders(<App />, { route: '/chat', store })
 
-    await waitFor(() => expect(store.getState().dashboard.slotsLoaded).toBe(true))
+    expect(await screen.findByLabelText('Sessions')).toBeInTheDocument()
     act(() => { store.dispatch(markSlotUnread({ slot: 'background', ts: '2026-01-01T00:00:05Z' })) })
     act(() => { store.dispatch(sseSubagentQueued({ slot: 'background', queued: 2 })) })
 

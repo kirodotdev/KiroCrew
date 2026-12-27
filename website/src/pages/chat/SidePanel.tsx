@@ -452,7 +452,7 @@ export default function SidePanel({
   // would close.
   const { data: summaryMeta } = useQuery({
     queryKey: ['session-summary', slot],
-    queryFn: () => api.sessionSummary(slot),
+    queryFn: ({ signal }) => api.sessionSummary(slot, signal),
     // No slot (a host whose thread is not confirmed yet) ⇒ nothing to ask about.
     enabled: !!slot,
     staleTime: Infinity,

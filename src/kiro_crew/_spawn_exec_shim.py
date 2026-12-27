@@ -3,7 +3,8 @@
 Spawned as::
 
     <interpreter> -I -S -c <this file's source> [--rlimits=SPEC] [--oom-bias]
-        [--nice=N] [--chdir-fd=N] [--ctty-fd=N] [--group-anchor-fd=N] -- argv...
+        [--nice=N] [--chdir-fd=N] [--ctty-fd=N] [--group-anchor-fd=N]
+        [--start-fd=N] -- argv...
 
 and replaces itself with ``argv`` via ``execv``, so the PID, process group,
 session, inherited fds, and exit status the caller observes are all the child's
@@ -61,6 +62,7 @@ _NICE_FLAG = "--nice="
 _CHDIR_FD_FLAG = "--chdir-fd="
 _CTTY_FD_FLAG = "--ctty-fd="
 _GROUP_ANCHOR_FD_FLAG = "--group-anchor-fd="
+_START_FD_FLAG = "--start-fd="
 # The anchor's reader. The caller writes lines on the anchor's pipe: a probe is an
 # empty line, which the loop skips, and the line ``release``, written once the run
 # sends no more signals, makes it leave quietly. End of file with no release line
@@ -260,6 +262,25 @@ def _acquire_controlling_tty(fd: int) -> bool:
     return True
 
 
+def _wait_for_start(fd: int) -> bool:
+    """Hold the command until the caller lets it run. False when it never will.
+
+    *fd* is the read end of a pipe whose write end the caller alone keeps. One
+    byte says the caller has this process on record. End of file says the caller
+    let go of it, or died, before that: nothing would ever stop the command then,
+    so it is not started.
+    """
+    try:
+        go = os.read(fd, 1)
+    except OSError:
+        go = b""
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+    return bool(go)
+
+
 def _close_inherited_fds() -> None:
     """Close every descriptor above stderr, as ``Popen(close_fds=True)`` would.
 
@@ -433,6 +454,7 @@ def main(argv: list[str] | None = None) -> int:
     chdir_fd: int | None = None
     ctty_fd: int | None = None
     anchor_fd: int | None = None
+    start_fd: int | None = None
     want_setsid = False
     chdir_path: str | None = None
     want_close_fds = False
@@ -480,6 +502,15 @@ def main(argv: list[str] | None = None) -> int:
             if anchor_fd < 0:
                 sys.stderr.write(f"spawn shim: bad {_GROUP_ANCHOR_FD_FLAG}{raw_fd!r}\n")
                 return _EXEC_FAILED
+        elif item.startswith(_START_FD_FLAG):
+            raw_fd = item[len(_START_FD_FLAG) :]
+            try:
+                start_fd = int(raw_fd)
+            except ValueError:
+                start_fd = -1
+            if start_fd < 0:
+                sys.stderr.write(f"spawn shim: bad {_START_FD_FLAG}{raw_fd!r}\n")
+                return _EXEC_FAILED
         elif item.startswith(_CHDIR_FD_FLAG):
             raw_fd = item[len(_CHDIR_FD_FLAG) :]
             try:
@@ -514,6 +545,9 @@ def main(argv: list[str] | None = None) -> int:
         encoded = [os.fsencode(item) for item in args]
     except (UnicodeEncodeError, ValueError):
         sys.stderr.write("spawn shim: command argv is not encodable\n")
+        return _EXEC_FAILED
+
+    if start_fd is not None and not _wait_for_start(start_fd):
         return _EXEC_FAILED
 
     # The posix_spawn start's stand-ins for Popen's child-side setup, in Popen's

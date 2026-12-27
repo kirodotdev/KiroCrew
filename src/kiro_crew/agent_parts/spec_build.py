@@ -125,11 +125,9 @@ def _background_agent_model() -> str:
     back to ``"auto"``.
     """
     try:
-        from kiro_crew.config import live
+        from kiro_crew.build_reuse import settings_in_force
 
-        # The settings in force, not a fresh load: a config.json torn mid-save loads
-        # as defaults, which would write "auto" over a saved pin.
-        return live.load_last_valid(live.snapshot()).agent.resolve_model("background")
+        return settings_in_force().agent.resolve_model("background")
     except Exception:
         logger.debug("background model resolve failed; using 'auto'", exc_info=True)
         return "auto"
@@ -146,10 +144,11 @@ def _config_settings_unknown() -> bool:
     (:func:`kiro_crew.config.live.load_last_valid` answers the loader's defaults), so a
     model pin read from them is not the one the person saved.
     """
+    from kiro_crew.build_reuse import settings_in_force
     from kiro_crew.config import live
 
     try:
-        cfg = live.load_last_valid(live.snapshot())
+        cfg = settings_in_force()
         return bool(
             cfg._base_unreadable or cfg._overlay_unreadable or live.ConfigWatch._document_is_torn()
         )
@@ -697,6 +696,9 @@ def build_agent_config(*, gated_off: "frozenset[str] | None" = None) -> dict:
             caller's snapshot so one rebuild's emit path and its withhold audit
             agree; omitted, it is evaluated here.
     """
+    from kiro_crew.build_reuse import drop_if_moved  # noqa: PLC0415 - rebuild path
+
+    drop_if_moved()
     config = _load_json(_shipped_defaults())
     # The operator's overrides, read as strictly as config.json: an agent.json that is
     # there but cannot be read or parsed raises, so no spec is written without it.

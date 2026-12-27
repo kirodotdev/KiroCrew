@@ -107,9 +107,9 @@ function createSuccessorHandoff({
    * says, because a gateway too old to serve the readiness endpoint is still a
    * gateway holding the port. So an occupied port abandons the handoff with this
    * instance untouched, and only a port that nothing answered on can confirm
-   * one. An answer on such a port means the successor booted, ran its
-   * supervisor, and started a serving backend. A 503 "starting" counts too: the
-   * successor's gateway is bound and only still restoring sessions.
+   * one. "Ready" on such a port means the successor booted, ran its supervisor,
+   * and its backend finished its start. A 503 "starting" does not count: a gateway
+   * answers it before it has loaded most of itself, and can still fail.
    *
    * What remains is a bind between the check and the successor's own bind. That
    * window is the spawn itself, plus the loader repaint before it mid-session,
@@ -295,7 +295,7 @@ function createSuccessorHandoff({
       sendStatus(restartingStatus);
       const readiness = await fetchGatewayReadiness(readyUrl);
       if (settled) return;
-      if (readiness === "ready" || readiness === "starting") {
+      if (readiness === "ready") {
         const verdict = await successorOwnsPort();
         if (settled) return;
         if (verdict === "confirm") { confirm(); return; }
@@ -382,20 +382,22 @@ function createSuccessorHandoff({
 
   // /api/status and /api/health remain 200 while a gateway drains. /api/ready
   // is the only probe that prevents adopting a process which is about to exit.
-  function fetchGatewayReadiness(readyUrl = `${BACKEND_URL}${READY_PATH}`) {
+  // `noAnswer` is the reading for a gateway that accepts and then says nothing in time,
+  // `refused` for one that takes no connection or drops it.
+  function fetchGatewayReadiness(readyUrl = `${BACKEND_URL}${READY_PATH}`, { noAnswer = "unknown", refused = "unknown" } = {}) {
     return new Promise((resolve) => {
       const req = http.get(readyUrl, { timeout: 2000 }, (res) => {
         let body = "";
         res.on("data", (chunk) => { body += chunk; });
-        res.on("error", () => resolve("unknown"));
+        res.on("error", () => resolve(refused));
         res.on("end", () => {
           let payload = null;
           try { payload = JSON.parse(body); } catch { /* classify on status alone */ }
           resolve(classifyGatewayReadiness(res.statusCode, payload));
         });
       });
-      req.on("error", () => resolve("unknown"));
-      req.on("timeout", () => { req.destroy(); resolve("unknown"); });
+      req.on("error", () => resolve(refused));
+      req.on("timeout", () => { req.destroy(); resolve(noAnswer); });
     });
   }
 

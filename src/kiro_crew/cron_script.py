@@ -1557,6 +1557,8 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _ACCOUNT_RESOURCE_RE,
         _BOT_CRON_SESSION_HINT,
         _CFN_PHYSICAL_NAME_RE,
+        _CHATS_POLL_SECS,
+        _CHATS_WAIT_SECS,
         _COULD_CARRY_DATA_OUT,
         _READS_AS_CREDENTIAL,
         _READS_AS_CREDENTIAL_BESIDE_ITS_NAME,

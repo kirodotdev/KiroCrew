@@ -59,7 +59,8 @@ export default function TaskDetailPanel({ task, allTasks = [], onClose, onRetry,
   const saveError = saveFailed !== null && (saveFailed === task.index || !smartNotificationOn())
     ? i18nT('pages.aidlc.taskDetailPanel.save_failed_try_again') : '';
 
-  useEffect(() => {
+  // Before the browser paints: run later, it would take back what is typed at once.
+  useLayoutEffect(() => {
     const p = pendingEdits[task.index];
     setEditTitle(p?.title ?? task.title);
     setEditDesc(p?.description ?? task.description);

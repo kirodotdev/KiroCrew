@@ -360,6 +360,7 @@ _SHIM_ARGV_SEPARATOR = "--"
 _SHIM_CHDIR_FD_FLAG = "--chdir-fd="
 _SHIM_CTTY_FD_FLAG = "--ctty-fd="
 _SHIM_GROUP_ANCHOR_FD_FLAG = "--group-anchor-fd="
+_SHIM_START_FD_FLAG = "--start-fd="
 _SHIM_NICE_FLAG = "--nice="
 _SHIM_SETSID_FLAG = "--setsid"
 _SHIM_CHDIR_FLAG = "--chdir="
@@ -912,7 +913,11 @@ async def create_subprocess_limited(
 
 
 def _prepare_limited_spawn(
-    argv: "Sequence[str]", profile: str, kwargs: "dict[str, Any]", caller: str
+    argv: "Sequence[str]",
+    profile: str,
+    kwargs: "dict[str, Any]",
+    caller: str,
+    start_fd: int | None = None,
 ) -> "tuple[list[str] | WindowsCommandLine, Callable[[], None] | None]":
     """Resolve *argv* into the command to spawn plus the ``preexec_fn`` to pass.
 
@@ -953,6 +958,9 @@ def _prepare_limited_spawn(
         # (``shell_quoting.windows_batch_command_line``) and is spawned as written.
         spawn = argv if isinstance(argv, WindowsCommandLine) else list(argv)
         return spawn, _preexec_for_profile(profile)
+    if start_fd is not None:
+        prefix = (*prefix[:-1], f"{_SHIM_START_FD_FLAG}{start_fd}", prefix[-1])
+        kwargs["pass_fds"] = _pass_fds_including(kwargs.get("pass_fds"), start_fd)
     if not _needs_path_search(argv):
         # Explicit path: exec resolves it, so stat-ing it here would only
         # pre-empt a failure exec reports anyway.
@@ -1157,6 +1165,7 @@ def popen_limited(
     *,
     profile: str = RLIMIT_PROFILE_TOOL,
     abort_retry: "Callable[[], bool] | None" = None,
+    start_fd: int | None = None,
     **kwargs: "Any",
 ) -> "subprocess.Popen[Any]":
     """``subprocess.Popen`` with resource limits applied AFTER ``exec``.
@@ -1195,10 +1204,16 @@ def popen_limited(
     Auto-Improvement app's agent runner, which terminates the handle's process
     group) loses nothing by omitting it: the stop is observed after the
     spawn returns and the child is signalled then.
+
+    ``start_fd`` is the read end of a pipe whose write end the caller keeps: the
+    shim runs the command only once the caller writes a byte to it, and never when
+    that end closes first, the caller's death included. So a caller can put the
+    child on record before the command exists. It needs the shim; without one the
+    command starts at once, which the caller sees as a pipe that nothing reads.
     """
     from kiro_crew.shell_quoting import WindowsCommandLine
 
-    cmd, preexec = _prepare_limited_spawn(argv, profile, kwargs, "popen_limited")
+    cmd, preexec = _prepare_limited_spawn(argv, profile, kwargs, "popen_limited", start_fd)
     for delay in _INTERPRETER_ENOENT_DELAYS:
         try:
             _fail_as_a_removed_interpreter(cmd)

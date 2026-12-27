@@ -724,9 +724,10 @@ def _poll_until_serving(
     A boot-time update apply binds nothing, so a long one reads as a hang. While
     the process *apply_pid* names reports applying, the deadline moves to the end
     of the apply bound plus *extension* (the readiness window that follows it),
-    with one line saying so. The clock and the sleep are this module's ``time``,
-    read at call time, so a test that drives it through the facade drives both
-    waiters.
+    with one line saying so. An apply seen earlier in this wait that has ended keeps
+    that window, counted from when it was last seen. The clock and the sleep are this
+    module's ``time``, read at call time, so a test that drives it through the facade
+    drives both waiters.
     """
     start = time.monotonic()
     started_wall = update_next_start.wall_clock()
@@ -734,6 +735,7 @@ def _poll_until_serving(
     checkpoint = start + _RESTART_READY_SOFT_CHECKPOINT
     checkpoint_printed = False
     applying_printed = False
+    applied_at: float | None = None
     exec_hands_off = platform_compat.IS_WINDOWS
     exec_status: int | None = None
     while True:
@@ -755,6 +757,14 @@ def _poll_until_serving(
         if not checkpoint_printed and checkpoint <= now < deadline:
             _print_still_starting(now - start)
             checkpoint_printed = True
+        # By pid, or by a record written since this wait began: a replacement
+        # started through a launcher shim has a pid of its own.
+        pid = apply_pid()
+        applying = update_next_start.applying_started(pid) if pid is not None else None
+        if applying is None:
+            applying = update_next_start.applying_started(None, since=started_wall)
+        if applying is not None:
+            applied_at = now
         if now >= deadline:
             if exited is not None:
                 status = exited()
@@ -764,12 +774,6 @@ def _poll_until_serving(
                     if status != 0 or not exec_hands_off:
                         return _POLL_EXITED, status, 0
                     exited, exec_status = None, status
-            pid = apply_pid()
-            # By pid, or by a record written since this wait began: a replacement
-            # started through a launcher shim has a pid of its own.
-            applying = update_next_start.applying_started(pid) if pid is not None else None
-            if applying is None:
-                applying = update_next_start.applying_started(None, since=started_wall)
             if applying is not None:
                 left = max(0.0, update_next_start.APPLY_BOUND_SECS - (time.time() - applying))
                 extended = now + left + extension
@@ -780,6 +784,10 @@ def _poll_until_serving(
                     deadline = extended
                     time.sleep(_RESTART_READY_POLL_INTERVAL)
                     continue
+            elif applied_at is not None and now < applied_at + extension:
+                deadline = applied_at + extension
+                time.sleep(_RESTART_READY_POLL_INTERVAL)
+                continue
             # The seconds waited: a slow last pass ends the wait past the deadline.
             return _POLL_EXPIRED, exec_status, int(now - start)
         time.sleep(_RESTART_READY_POLL_INTERVAL)
@@ -835,7 +843,7 @@ def _died_replacement_message(pid: int, exit_status: int | None, port: int) -> s
 def _signing_key_refusal_lines() -> list[str]:
     """Repair steps to print when a gateway that just failed to start sits on a truncated key.
 
-    The gateway's own refusal (``slack.gateway.signing_key_preflight``) prints these
+    The gateway's own refusal (``kiro_crew.signing_key_preflight``) prints these
     steps to its stderr, which a detached or service-managed gateway sends to a log
     the person running ``kirocrew restart`` has not opened. Repeating them here puts
     the fix in the terminal that asked for the restart.
@@ -1107,9 +1115,15 @@ def _restart(cli_port: int | None = None) -> None:
     It resumes nothing itself: a stop may have been the way to end those
     turns, so resuming them is the operator's call.
     """
+    # The start this waits for may install an armed update, which can remove the folder
+    # this command runs from. So what it needs from that folder afterwards is read here.
+    from kiro_crew import port_resolution, sock_diag  # noqa: F401
     from kiro_crew.cli_restart_headless import live_gateway_headless
     from kiro_crew.cli_restart_in_place import restart_in_place
+    from kiro_crew.dashboard import restart_resume, urls  # noqa: F401
     from kiro_crew.dashboard.headless import print_client_access
+
+    port_resolution._gateway_module_roots()  # kept for the life of this process
 
     port = resolve_client_port(cli_port)
     started = _now()

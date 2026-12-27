@@ -10,6 +10,7 @@ import {
   type McpManagedServer,
   type McpMeasureProgress,
 } from '../../api/client'
+import { frontUntilRead } from '../../api/readGate'
 import {
   Tabs,
   TabsContent,
@@ -186,12 +187,12 @@ export function McpManagement({
   const reviewAsked = searchParams.get(REVIEW_PARAM) === '1'
   const statusQ = useQuery<GatewayStatus>({
     queryKey: ['mcpGatewayStatus'],
-    queryFn: () => api.mcpGatewayStatus(),
+    queryFn: ctx => frontUntilRead(ctx, () => api.mcpGatewayStatus()),
     ...(reviewAsked ? { refetchOnMount: 'always' as const } : {}),
   })
   const serversQ = useQuery<{ servers: McpManagedServer[] }>({
     queryKey: ['mcpGatewayServers'],
-    queryFn: () => api.mcpGatewayServers(),
+    queryFn: ctx => frontUntilRead(ctx, () => api.mcpGatewayServers()),
     ...(reviewAsked ? { refetchOnMount: 'always' as const } : {}),
   })
 

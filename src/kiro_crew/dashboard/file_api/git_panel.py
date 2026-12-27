@@ -1418,6 +1418,11 @@ async def api_project_git_repos(request: web.Request) -> web.Response:
     key = request.query.get("slot", "").strip()
     if not key:
         return web.json_response({"error": "slot required", "code": "slot_required"}, status=400)
+    # Imported here: this module's text runs on the facade's globals.
+    from kiro_crew.dashboard import tab_waits
+
+    if (loading := await tab_waits.hold_for_chat(request, key)) is not None:
+        return loading
     slot = state.get_slot(key)
     # An app token reaches only a slot it owns, on its own session and
     # transcript (the transcript seeds the list); every refusal is the

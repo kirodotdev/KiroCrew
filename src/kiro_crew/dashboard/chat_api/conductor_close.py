@@ -69,6 +69,25 @@ def _conductor_line(
         return None
 
 
+async def _whole_conductor_line(
+    state: DashboardState, key: str
+) -> "tuple[frozenset[str], frozenset[str]] | None":
+    """:func:`_conductor_line`, once every worker a restart cut off is back.
+
+    A conductor closed before that would leave the later ones open with nobody to steer
+    them. Only a conductor waits; ``owed_tabs.ChatStillLoading`` when it takes too long,
+    before anything is closed.
+    """
+    from kiro_crew.dashboard import owed_tabs
+
+    line = _conductor_line(state, key)
+    if line is None or owed_tabs.over(state):
+        return line
+    if not await owed_tabs.wait_for_all(state, owed_tabs.CHANGE_WAIT_SECONDS):
+        raise owed_tabs.ChatStillLoading()
+    return _conductor_line(state, key)
+
+
 def _managed_layer(
     slots: "Iterable[Any]",
     line: "tuple[frozenset[str], frozenset[str]]",
@@ -179,7 +198,8 @@ async def close_as_person(
 ) -> "tuple[list[str], list[str]]":
     """Close live *slot* the way the person's tab ✕ does, and what it manages.
 
-    Reads the conductor line while the slot is still live, closes it with
+    Reads the conductor line while the slot is still live
+    (:func:`_whole_conductor_line`), closes it with
     :func:`close_slot`, records the person's close for a cron tab set to start
     fresh, then closes the sessions the slot still manages. Raises
     ``SlotCloseError`` when the slot itself stays open. Returns the
@@ -188,7 +208,7 @@ async def close_as_person(
     """
     from kiro_crew.dashboard.cron_inject import note_cron_tab_closed_by_person
 
-    line = _conductor_line(state, name)
+    line = await _whole_conductor_line(state, name)
     await close_slot(state, slot, name, pre_pop_check=pre_pop_check)
     await note_cron_tab_closed_by_person(state, slot)
     return await _close_managed(state, name, line) if line else ([], [])
@@ -221,5 +241,6 @@ async def api_chat_slot_close_preview(request: web.Request) -> web.Response:
         return web.json_response({"workers": 0})
     await asyncio.to_thread(session_managers.load)
     chain_on = await asyncio.to_thread(manager_chain_enabled)
+    await _whole_conductor_line(state, name)
     # A close during those reads leaves no slot, answered as 0.
     return web.json_response({"workers": len(_close_preview(state, name, chain_on))})

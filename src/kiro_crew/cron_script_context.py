@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -43,6 +44,10 @@ if TYPE_CHECKING:
     from kiro_crew.cron import CronJob
 
 logger = logging.getLogger("kiro_crew.cron_script")
+
+#: How long a call is asked again while the gateway still brings back the chats it needs.
+_CHATS_WAIT_SECS = 60.0
+_CHATS_POLL_SECS = 1.0
 
 #: Said after a session call's ``member_scope_denied`` refusal, whose own text names no
 #: call a script has: what a cron bound to a Bot uses instead of the session calls.
@@ -520,8 +525,23 @@ class ScriptContext:
             headers["X-Session-Token"] = self._session_token
         return headers
 
+    @classmethod
+    def _exchange(cls, req: urllib.request.Request) -> Any:
+        """:meth:`_send`, again while the answer is ``session_loading``.
+
+        A run a person starts right after the gateway can need chats that are not back yet.
+        The answer says that they are there and that nothing was done.
+        """
+        until = time.monotonic() + _CHATS_WAIT_SECS
+        while True:
+            answer = cls._send(req)
+            loading = isinstance(answer, dict) and answer.get("code") == "session_loading"
+            if not loading or time.monotonic() >= until:
+                return answer
+            time.sleep(_CHATS_POLL_SECS)
+
     @staticmethod
-    def _exchange(req: urllib.request.Request) -> Any:
+    def _send(req: urllib.request.Request) -> Any:
         """Send one built loopback request; decoded JSON, or ``{"error": ...}``.
 
         An HTTP refusal keeps the gateway's own reason, redacted, because

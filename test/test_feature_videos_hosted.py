@@ -798,7 +798,7 @@ class TestManifestOnDisk:
 
     @pytest.mark.skipif(sys.platform.startswith("win"), reason="symlink creation needs privilege")
     def test_a_symlinked_release_folder_is_refused_and_nothing_lands_outside(
-        self, signing_key: Path, tmp_path: Path
+        self, signing_key: Path, tmp_path: Path, umask_022
     ) -> None:
         """The write path holds the containment the serving route already proves.
 
@@ -819,7 +819,7 @@ class TestManifestOnDisk:
 
     @pytest.mark.skipif(sys.platform.startswith("win"), reason="symlink creation needs privilege")
     def test_a_link_planted_after_the_check_is_not_chmodded_through(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, umask_022
     ) -> None:
         """The race the by-name ``chmod`` lost: the release name passes the link check,
         then becomes a link to a folder outside the cache before the tighten. The
@@ -847,7 +847,7 @@ class TestManifestOnDisk:
 
     @pytest.mark.skipif(sys.platform.startswith("win"), reason="symlink creation needs privilege")
     def test_a_root_swapped_for_a_link_after_the_check_creates_nothing_outside(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, umask_022
     ) -> None:
         """The root passes its by-name check, then becomes a link to a folder outside
         the cache. The root is opened no-follow and must prove its real path BEFORE

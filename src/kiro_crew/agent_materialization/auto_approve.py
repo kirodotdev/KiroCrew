@@ -27,6 +27,7 @@ from typing import Any, Callable, Mapping
 
 from kiro_crew import agent as agent_mod
 from kiro_crew.agent_files import AGENT_FILENAME
+from kiro_crew.build_reuse import drop_if_moved, reuse
 from kiro_crew.mcp_utils import mcp_server_alias
 from kiro_crew.platform.governance import may_skip_gate_now, strip_ungoverned_auto_approve
 from kiro_crew.platform.operator_deny_grants import sibling_tool_grants, stand_in_note
@@ -116,8 +117,15 @@ def _spec_permissions_accepted() -> bool:
     Function-local imports on a boot path, and routed through the agent-sdk
     boundary: ``drivers.acp`` is the one layer permitted to import
     ``kiro_crew.acp``.
+
+    Answered once per rebuild (``spec_rebuild_memo.QUESTIONS``): every spec of one
+    rebuild is written for the same installed engine.
     """
-    return _bundled_engine_accepts_permissions()
+    return reuse(
+        ("agent.spec_permissions_accepted",),
+        _bundled_engine_accepts_permissions,
+        weight=lambda _: 1,
+    )
 
 
 def _write_derived_permissions(
@@ -245,6 +253,7 @@ def govern_spec(
             f"kas_policy 'none' is for a spec that mounts nothing, and {agent_filename} "
             "mounts or grants tools"
         )
+    drop_if_moved()
     inherited = config.get("permissions")
     config.pop("useLegacyMcpJson", None)
     config["includeMcpJson"] = False
@@ -552,6 +561,7 @@ def final_ceiling_pass(config: dict) -> None:
     # ceiling is silent about is kept (the predicate returns True), and an
     # ungoverned host keeps everything. `tools` is deliberately left intact —
     # mounting a tool is not auto-approving it.
+    drop_if_moved()
     allowed = config.get("allowedTools")
     if isinstance(allowed, list):
         kept: list[str] = []

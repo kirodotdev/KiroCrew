@@ -715,6 +715,11 @@ PEEK_CALLERS: "dict[str, str]" = {
         "non-standalone host that never booted, or install a process-wide "
         "default context from a write path."
     ),
+    "staged_start.py::fits": (
+        "no-context answer is 'not a plain start': the gateway then loads everything "
+        "before its listener opens, as every edition start does. It must peek: "
+        "composing a default here would hide that the boot's own composition failed."
+    ),
     "speech_providers.py::_installed_speech": (
         "no-context answer is 'no registered speech providers and no edition "
         "default', which is the standalone answer: the built-in STT and TTS sets. "

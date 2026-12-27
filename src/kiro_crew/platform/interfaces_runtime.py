@@ -1265,7 +1265,13 @@ class DashboardContributor(Protocol):
         ...
 
     async def start_services(self, app: "web.Application") -> None:
-        """Start edition background services (Default: no-op)."""
+        """Start edition background services (Default: no-op).
+
+        Awaited before the whole application answers, so its work delays every start.
+        Every enabled app is still owed its start here (``apps.boot_start``), and none
+        starts before this has returned: a wait for an app here that has no bound would
+        stop the start for good. Do that in a task this starts.
+        """
         ...
 
     async def stop_services(self, app: "web.Application") -> None:

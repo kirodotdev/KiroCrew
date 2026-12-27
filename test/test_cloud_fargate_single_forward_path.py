@@ -146,12 +146,13 @@ def test_the_argv_builder_has_exactly_the_known_callers():
     }
 
 
-def test_only_three_modules_spell_the_port_forward_document():
+def test_no_other_module_spells_the_port_forward_document():
     """A module naming the document itself is composing a forward by hand.
 
-    ``cloud/ssm.py`` defines it, ``cloud/iam.py`` authorises it in a policy
-    document, and the instances forwarder names it in prose. Anything else is a
-    fourth place that decides what a forward looks like.
+    ``dashboard/urls.py`` defines it, because a start prints it before it has loaded the
+    cloud lane, ``cloud/iam.py`` authorises it in a policy document, and ``cloud/ssm.py``
+    and the instances forwarder name it in prose. Anything else is one more place that
+    decides what a forward looks like.
     """
     spelled = {
         _rel(path)
@@ -163,6 +164,7 @@ def test_only_three_modules_spell_the_port_forward_document():
     assert spelled == {
         "cloud/ssm.py",
         "cloud/iam.py",
+        "dashboard/urls.py",
         "instances/ssh_tunnel_manager.py",
     }
 

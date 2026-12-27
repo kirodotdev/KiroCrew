@@ -30,7 +30,12 @@ from kiro_crew import (
     work_holders,
 )
 from kiro_crew.cron import stop_cron_before_restart
-from kiro_crew.dashboard import interrupted_job_turns, kept_wake_marks, restart_resume
+from kiro_crew.dashboard import (
+    interrupted_job_turns,
+    kept_wake_marks,
+    restart_resume,
+    tab_restore,
+)
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.handlers.updates_check import _do_update_check
 from kiro_crew.dashboard.state import DashboardState
@@ -289,6 +294,8 @@ async def _restart_gateway(
             # Logged as each step starts, so a restart that stalls names its step.
             logger.info("Gateway restart: %s (+%.1fs)", name, loop.time() - started)
 
+        # A chat built after the records and the save below would miss them.
+        await tab_restore.stop(state)
         # The exec skips the gateway's _shutdown, which records these: done here, before
         # the save, which keeps the notice rows it writes.
         step("recording background jobs")
@@ -416,15 +423,21 @@ async def _restart_gateway(
         # which a failed exec's exit below still logs through. Looked up, not
         # imported: the update may have removed the install tree this image
         # imports from, and only the CLI starts that listener.
-        cli_module = sys.modules.get("kiro_crew.cli")
-        if cli_module is not None:
-            await cli_module.flush_log_queue_before_exec()
+        cli_logging = sys.modules.get("kiro_crew.cli_logging")
+        if cli_logging is not None:
+            await cli_logging.flush_log_queue_before_exec()
         # The exec skips the orderly exit that marks the crash dump clean, so it
         # is marked here, with only one bounded write left before the exec.
         from kiro_crew.dashboard import crash_dump_store
 
         await crash_dump_store.mark_clean_exit()
         await kept_wake_marks.save_at_exit(state)
+        # A stop that came during this restart wins: the shutdown it started runs on this
+        # loop and ends the process. A new image would know nothing of the stop, and the
+        # desktop app that asked for it has quit.
+        if shutdown_event.is_set() or getattr(state, "_shutdown_accepted", False) is True:
+            logger.info("Gateway restart: a stop was asked for meanwhile; not starting again")
+            return False
         try:
             if launcher is not None:
                 reexec_launcher(launcher, sys.argv[1:])

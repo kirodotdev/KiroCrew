@@ -109,7 +109,13 @@ PREDICATE_SITES = {
     # A Bot's chat app tokens are written from the gateway's own machine only, as
     # every channel settings save is; runs inside token auth.
     "dashboard/handlers/bot_channels.py": 1,
-    "dashboard/handlers/core.py": 2,
+    "dashboard/handlers/core.py": 1,
+    # The second is ``/api/ready``'s ``page_ready``: the SSM listener admits or refuses
+    # every path before the probe bypass, so its mark is set by then.
+    "dashboard/liveness.py": 2,
+    # Before the SSM gate exists. A start that configures it is never a staged one, and
+    # the stage answers by its own token check like the whole application.
+    "dashboard/first_stage.py": 1,
     "dashboard/handlers/external_terminal.py": 1,
     "dashboard/handlers/knowledge_sources.py": 1,
     "dashboard/handlers/secrets.py": 1,
@@ -151,8 +157,8 @@ RAW_LOOPBACK_SITES = {
     # ``ctx.is_local_internal_caller``: ``internal_auth`` decides, an SSM-admitted
     # request is refused, and loopback only narrows a verified caller further.
     "apps/local_caller_sdk.py": 1,
-    "dashboard/handlers/core.py": 2,
-    "dashboard/handlers/core_local_token.py": 1,
+    "dashboard/handlers/core.py": 1,
+    "dashboard/local_secret_routes.py": 2,
     "dashboard/handlers/external_terminal.py": 1,
     "dashboard/handlers/relay_viewer.py": 1,
     "dashboard/handlers/search_segment.py": 1,
@@ -209,7 +215,7 @@ def test_the_raw_sites_that_grant_something_read_the_marker_or_a_secret() -> Non
     needs_secret_or_marker = {
         "apps/local_caller_sdk.py",
         "dashboard/handlers/core.py",
-        "dashboard/handlers/core_local_token.py",
+        "dashboard/local_secret_routes.py",
         "dashboard/handlers/external_terminal.py",
         "dashboard/handlers/relay_viewer.py",
         "dashboard/handlers/search_segment.py",

@@ -50,12 +50,12 @@ export function noteReadMs(id: string, ms: number) {
 }
 
 /** Read the list, waiting for a free slot when the cap is full; times the answer. */
-export async function readCrewWorkers(root: string) {
+export async function readCrewWorkers(root: string, signal?: AbortSignal) {
   const takenIn = resets
   await acquire()
   const t0 = Date.now()
   try {
-    return await api.crewWorkers(root, closedLimits.get(root))
+    return await api.crewWorkers(root, closedLimits.get(root), signal)
   } finally {
     if (takenIn === resets) release()
     noteReadMs(root, Date.now() - t0)

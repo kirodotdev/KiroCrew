@@ -210,6 +210,7 @@ if TYPE_CHECKING:
         _clear_history_rows,
         _clearable_history_keys,
         _delete_claimed_session,
+        _forget_saved_copies,
         _release_work_binding,
         _user_only_query,
         api_session_delete,
