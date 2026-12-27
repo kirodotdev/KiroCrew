@@ -26,9 +26,9 @@ class Clock:
     def __call__(self) -> float:
         return self.now
 
-    #: Set by the rig: whether updates taken are still being stored. A window lasts far
+    #: Set by the rig: the tasks still storing updates taken. A window lasts far
     #: longer than storing one, so the fake time moves only once they are stored.
-    busy: Any = staticmethod(lambda: False)
+    busy: Any = staticmethod(lambda: [])
 
     async def tick(self, secs: float) -> None:
         """A wait inside the intake itself, which must not wait for the intake."""
@@ -36,8 +36,10 @@ class Clock:
         await asyncio.sleep(0)
 
     async def sleep(self, secs: float) -> None:
-        while self.busy():
-            await asyncio.sleep(0)
+        # Awaited, not polled: a sleep(0) loop starves the store's worker thread of the
+        # GIL, and under coverage a flood then outlives the test timeout.
+        while tasks := self.busy():
+            await asyncio.wait(tasks)
         self.now += secs
         await asyncio.sleep(0)
 
@@ -97,7 +99,7 @@ class Rig:
         self.path = tmp_path / "events.db"
         self.limit = limit
         self.source = self.new_source()
-        self.clock.busy = lambda: bool(self.source._drainers)
+        self.clock.busy = lambda: list(self.source._drainers.values())
 
     def new_source(self, sleep: Any = None) -> ResourceSource:
         async def address_of(session_key: str) -> str | None:
