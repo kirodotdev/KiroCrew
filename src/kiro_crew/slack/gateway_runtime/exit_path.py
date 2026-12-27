@@ -128,6 +128,15 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
 
     # A stop the desktop app sent before its relaunch is a planned restart.
     restarting = getattr(self.dashboard_state, "_shutdown_is_restart", False) is True
+    if self.dashboard_state:
+        # A background job dies with the gateway's engines: its chat says so, saved below,
+        # and the next start lists it. Read here too, while an idle chat still reads as
+        # one: the steps below can fail a turn in flight. Before the chats' record, which
+        # leaves out the cut turns this one saved (``saved_cut_wakes``).
+        from kiro_crew.dashboard import interrupted_job_turns
+
+        self._shutdown_step = "saving background jobs"
+        await interrupted_job_turns.record_stop(self.dashboard_state, restart=restarting)
     self._shutdown_step = "recording running chats"
     await restart_resume.record_running_slots(self.dashboard_state, stop=not restarting)
     self._memory_repair_stop.set()
@@ -193,24 +202,6 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
         hb = getattr(self.dashboard_state, "_loop_heartbeat", None)
         if hb is not None:
             hb.cancel()
-
-    # A background job dies with the gateway's engines: its chat says so, saved below.
-    if self.dashboard_state:
-        from kiro_crew.agent_sdk.background_tasks import STORE as background_tasks
-        from kiro_crew.dashboard.background_tasks import gateway_stopping, save_interrupted
-
-        gateway_stopping(self.dashboard_state)
-        # Read on the loop, written off it: the next start's job list still shows them.
-        # Not before this start has read the last stop's file: that would erase it.
-        # shortcut: jobs interrupted in that short window are not saved; merge them
-        # into the old file if a stop that early ever matters.
-        if not getattr(self.dashboard_state, "_interrupted_restore_pending", False):
-            interrupted = background_tasks.interrupted_snapshot()
-            self._shutdown_step = "saving background jobs"
-            with contextlib.suppress(Exception):
-                await asyncio.wait_for(
-                    asyncio.to_thread(save_interrupted, interrupted), timeout=2.0
-                )
 
     # Save all active chat slots to history before shutdown
     if self.dashboard_state:
@@ -673,8 +664,11 @@ def _install_shutdown_signal_handlers(self: GatewayOrchestrator) -> None:
         # session's log, trace spans, the member event log -- would die with the
         # process: drained as the graceful exit drains them, each bounded so a
         # wedged disk delays this exit, never holds it. Never raises.
-        from kiro_crew.pre_exec_stops import drain_queued_writes_blocking
+        from kiro_crew.pre_exec_stops import drain_queued_writes_blocking, run_force_exit_stops
 
+        # The children the pre-exec stops would end (a pod's browser forward) outlive
+        # an os._exit too: each owner's blocking stop ends them.
+        run_force_exit_stops()
         drain_queued_writes_blocking()
         # Again, for whatever the gateway audited while the sweep and those
         # drains ran (the graceful teardown is still going on the

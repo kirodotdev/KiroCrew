@@ -1693,10 +1693,16 @@ class TestARealUpdate:
         with _in_a_thread(lambda: _holding(lock)) as let_go:
             assert asyncio.run(on_the_loop()).ok
             assert not let_go.is_set()  # the loop went on while the lock was held
-        drops = left != before
+        # A narrowing needs the record's lock and not the streams'.
+        drops = left != before and lock == "record"
         assert self._failed(sent) == [("local_auth.installed.narrow", "RecordBusy")] * drops
-        assert _record(store)["grants"][gid]["scopes"] == before
-        assert store.verify(token).scopes == set(left)
+        if lock == "record":
+            assert _record(store)["grants"][gid]["scopes"] == before
+            assert store.verify(token).scopes == set(left)
+        else:
+            stored = _record(store)["grants"][gid]
+            assert stored["scopes"] == left if left else stored["status"] == "revoked"
+            assert (store.verify(token) is None) is (not left)
         self._restart()
         grant = _record(store)["grants"][gid]
         assert grant["scopes"] == left if left else grant["status"] == "revoked"

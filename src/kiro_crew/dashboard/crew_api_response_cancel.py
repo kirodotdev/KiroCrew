@@ -166,8 +166,8 @@ async def stop_turns_of_grant(request: web.Request, grant_id: str) -> int:
 
 
 async def stop_turns_if_ended(request: web.Request, grant_id: str) -> None:
-    """After a revoke or a pause that raised: stop *grant_id*'s turns when the record holds
-    it stopped all the same, as after a write whose sync failed. Never raises."""
+    """After a pause that raised: stop *grant_id*'s turns when the record holds it stopped
+    all the same, as after a write whose sync failed. Never raises."""
     from kiro_crew.dashboard import local_authorization as la
 
     try:

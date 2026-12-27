@@ -28,7 +28,7 @@ LEAVES_WORK: Final = frozenset(CHANNEL_AGENT_BLOCKED_DISPATCH_TOOLS) | frozenset
     " session_create session_fork session_send session_broadcast session_continue session_retry"
     " session_revive session_run_queued session_queue session_adopt session_handoff"
     " session_reload session_end_wait session_set_note work_dispatch work_report set_goal"
-    " set_check_ins".split()
+    " set_check_ins schedule".split()
 )
 
 

@@ -1384,7 +1384,9 @@ class AppManifest:
 
         perms_raw = data.get("permissions", {})
         permissions = (
-            Permissions.from_dict(perms_raw) if isinstance(perms_raw, dict) else Permissions()
+            Permissions.from_dict(perms_raw, str(data.get("name", "")))
+            if isinstance(perms_raw, dict)
+            else Permissions()
         )
 
         setup_raw = data.get("setup", {})

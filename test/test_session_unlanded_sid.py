@@ -304,3 +304,23 @@ class TestFirstAnswerDropsTheMarker:
 
         no_history.state.sessions.note_first_turn_history_held.assert_not_called()
         not_an_answer.state.sessions.note_first_turn_history_held.assert_not_called()
+
+
+def test_may_resume_reads_the_marker_from_memory_under_either_key(monkeypatch) -> None:
+    """The event loop's reader: the entry decides, an alias key too, and no file is read."""
+    from kiro_crew import session_map as module
+    from kiro_crew.acp.provider_labels import PROVIDER_LABEL_KAS
+    from kiro_crew.session_map import SessionMap
+
+    saved = SessionMap()
+    monkeypatch.setattr(module, "_kiro_sessions_dir", lambda: pytest.fail("read a file"))
+    keys = ("dashboard:chat-1", "dashboard:dashboard_chat-1")
+    assert [saved.may_resume(key) for key in keys] == [False, False]
+    saved.set("dashboard:chat-1", "sid-1", provider=PROVIDER_LABEL_KAS)
+    assert [saved.may_resume(key) for key in keys] == [True, True]
+    assert saved.mark_sid_unlanded("dashboard:chat-1", "sid-1")
+    assert [saved.may_resume(key) for key in keys] == [False, False]
+    saved.set("dashboard:chat-1", "sid-2", provider=PROVIDER_LABEL_KAS)
+    assert saved.may_resume("dashboard:chat-1")
+    saved.clear_sid("dashboard:chat-1")
+    assert [saved.may_resume(key) for key in keys] == [False, False]

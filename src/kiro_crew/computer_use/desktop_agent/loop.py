@@ -122,6 +122,9 @@ class Outcome:
     maybe: str = ""
     #: The move that was left for the person.
     left: str = ""
+    #: What its control is called and what it holds, where it has them.
+    left_label: str = ""
+    left_held: str = ""
     #: The line of the window that answers the request.
     result: str = ""
     decisions: int = 0
@@ -164,7 +167,7 @@ class Env(Protocol):
 class _End(Exception):
     """Ends the run from inside a helper."""
 
-    def __init__(self, kind: str, why: str = "", left: str = "") -> None:
+    def __init__(self, kind: str, why: str = "", left: "Move | None" = None) -> None:
         super().__init__(kind)
         self.kind, self.why, self.left = kind, why, left
 
@@ -511,14 +514,14 @@ class _Run:
                     continue
                 raise _End(HANDOVER, WHY_STUCK)
             if moves.never_moves(move):
-                raise _End(NEEDS_YOU, WHY_HARD_TO_UNDO, move.words)
+                raise _End(NEEDS_YOU, WHY_HARD_TO_UNDO, move)
             judged = await self.answer(decide.judge, self.request, window, space, move)
             if judged is None:
                 # Nobody judged the move, so it is not made here. The agent goes on, with
                 # its own permission cards.
                 raise _End(HANDOVER, WHY_NO_ANSWER)
             if judged.undoable is not True:
-                raise _End(NEEDS_YOU, WHY_HARD_TO_UNDO, move.words)
+                raise _End(NEEDS_YOU, WHY_HARD_TO_UNDO, move)
             if move.on is None:
                 window = await self.act(move, window)
             elif judged.wanted is None:
@@ -552,7 +555,9 @@ async def run(
             app=current.app.name,
             done=tuple(current.done),
             maybe=current.flying,
-            left=end.left,
+            left=end.left.words if end.left else "",
+            left_label=end.left.label if end.left else "",
+            left_held=end.left.held if end.left else "",
             result=result,
             decisions=current.decisions,
             seconds=round(time.monotonic() - started, 2),

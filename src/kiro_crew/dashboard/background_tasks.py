@@ -11,7 +11,8 @@ adapters). This module ties it to chat slots:
   session manager's idle hold names it, and the RSS recycle stops one of its jobs
   instead of recycling it (:func:`_rss_relief`). It caps running KAS jobs per gateway
   (:data:`kas_background_jobs.MAX_RUNNING_JOBS`), ends a crashed engine's jobs as
-  ``outcome_unknown`` with one notice per chat, and stops a job whose call ran under a
+  ``outcome_unknown`` with one notice per chat (and one turn in an idle one,
+  :mod:`kiro_crew.dashboard.interrupted_job_turns`), and stops a job whose call ran under a
   time-limited Trust grant when that grant ends (:func:`on_timed_grant_expired`).
 * :func:`wake_allowed` counts the turns KAS starts on a chat: past
   :data:`WAKE_CAP` in :data:`WAKE_WINDOW_SECS` the chat's next wakes are stopped and
@@ -115,6 +116,9 @@ def _registry(state: Any) -> dict[str, Any]:
             "announced": {},
             "gateway_wakes": deque(),
             "thread_wakes": {},
+            "crash_turns": {},
+            "crash_turn_tasks": {},
+            "owed_turns": {},
         }
         state._background_tasks_registry = reg
     return reg
@@ -153,7 +157,7 @@ def _prune_closed(state: Any, reg: dict[str, Any]) -> None:
         session_id = reg["sid_by_slot"].pop(slot_key)
         if reg["slot_by_sid"].get(session_id) == slot_key:
             reg["slot_by_sid"].pop(session_id, None)
-    for name in ("wakes", "paused_until", "announced"):
+    for name in ("wakes", "paused_until", "announced", "crash_turns", "crash_turn_tasks"):
         for slot_key in [k for k in reg[name] if k not in live]:
             reg[name].pop(slot_key, None)
 
@@ -774,14 +778,21 @@ def _rss_relief(state: Any) -> Callable[[str, int, int, int], bool]:
 def gateway_stopping(state: Any) -> int:
     """End every running job as ``outcome_unknown`` and say so in its chat.
 
-    Called by the gateway's exit path before it saves the chats: the engines stop
-    with the gateway, and the record lives only in memory, so without this a job
-    would vanish with no line in its chat. How many jobs it ended. Never raises.
+    Called by every stop path before it saves the chats
+    (``interrupted_job_turns.record_stop``): the engines stop with the gateway, and the
+    record lives only in memory, so without this a job would vanish with no line in its
+    chat. A job a cron or sub-agent run waits for is left to that run's own stop: ended
+    here, the run would finish on it, and the next start would not resume it. How many
+    jobs it ended. Never raises.
     """
     count = 0
     try:
+        from kiro_crew.agent_sdk.background_settle import provider_for_session
+
         reg = _registry(state)
         for session_id in list(bt.STORE.live_session_ids()):
+            if provider_for_session(session_id) is not None:
+                continue
             ended = bt.STORE.end_running(
                 session_id, bt.STATUS_OUTCOME_UNKNOWN, notice=_RESTART_TASK_NOTICE
             )
@@ -807,7 +818,7 @@ def _interrupted_path() -> Any:
 def save_interrupted(snapshot: dict[str, Any] | None = None) -> None:
     """Write the interrupted jobs for the next gateway start. Blocking; never raises.
 
-    The exit path takes *snapshot* (``STORE.interrupted_snapshot()``) on the loop after
+    A stop takes *snapshot* (``STORE.interrupted_snapshot()``) on the loop after
     :func:`gateway_stopping` and writes it here off the loop, so the jobs it ended are
     in the file and the next start's job list still shows them.
     """
@@ -897,18 +908,24 @@ def interrupted_loaded(state: Any) -> None:
 
 
 def _on_runtime_death(state: Any) -> Callable[[object, object], None]:
-    def died(runtime: object, _death: object) -> None:
+    def died(runtime: object, death: object) -> None:
         try:
             ended = bt.STORE.runtime_exited(
                 bt.runtime_tag(runtime),
                 "The engine that ran this job stopped; how the job ended is not known.",
             )
             reg = _registry(state)
+            by_chat: dict[str, list[bt.BackgroundTask]] = {}
             for session_id, tasks in ended.items():
                 slot_key = reg["slot_by_sid"].get(session_id, "")
                 # The job ran, so its chat hears how.
                 if slot_key:
                     _notice(state, slot_key, _EXIT_NOTICE.format(count=len(tasks)))
+                    by_chat[slot_key] = tasks
+            if by_chat and getattr(death, "expected", True) is False:
+                from kiro_crew.dashboard import interrupted_job_turns
+
+                interrupted_job_turns.wake_after_crash(state, runtime, by_chat)
         except Exception:  # noqa: BLE001 -- inside the death path: never raise
             logger.debug("background tasks: runtime exit not recorded", exc_info=True)
 
@@ -1171,15 +1188,15 @@ def slot_asks_nobody(slot: Any) -> bool:
     """:func:`wake_asks_nobody` for *slot*'s current or last turn, read from the slot alone.
 
     For the checks that see no turn (a card or ask that would open, Trust reads and
-    Approve for me): a Bot slot whose turn is a job's wake
-    (``_turn_kas_wake_sid``) or a typed turn that read one. Trust and YOLO do not read
-    it (:func:`wake_takes_no_grant`). Never raises.
+    Approve for me): a Bot slot whose turn is a job's wake (``_turn_kas_wake_sid``, or
+    ``_turn_job_wake`` for one with no session yet) or a typed turn that read one. Trust
+    and YOLO do not read it (:func:`wake_takes_no_grant`). Never raises.
     """
     try:
         if not wake_has_no_asker(slot):
             return False
         wake_sid = getattr(slot, "_turn_kas_wake_sid", "")
-        if isinstance(wake_sid, str) and wake_sid:
+        if (isinstance(wake_sid, str) and wake_sid) or getattr(slot, "_turn_job_wake", 0) is True:
             return True
         mark = getattr(slot, "_kas_typed_mark", None)
         return _is_mark(mark) and bt.STORE.wakes_unread_since(mark[0], mark[1])

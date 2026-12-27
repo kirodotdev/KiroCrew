@@ -518,6 +518,9 @@ class TestOneFrontmostProbe:
 class _ActivationSpi:
     """The two SkyLight calls ``_begin_synthetic_focus`` makes, counted."""
 
+    #: As on a macOS without that call, so the app itself goes on being asked.
+    get_front_process = None
+
     def __init__(self) -> None:
         self.posted = 0
 

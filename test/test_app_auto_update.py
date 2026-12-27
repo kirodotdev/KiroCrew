@@ -177,6 +177,10 @@ class TestWidenedPermissions:
         assert widened_permissions({}, {"chatLaunch": launch}) == ["chatLaunch"]
         assert widened_permissions({"chatLaunch": launch}, {"chatLaunch": wider}) == ["chatLaunch"]
         assert widened_permissions({"chatLaunch": wider}, {"chatLaunch": launch}) == []
+        own = {**launch, "ownKey": True}
+        assert widened_permissions({"chatLaunch": launch}, {"chatLaunch": own}) == ["chatLaunch"]
+        assert widened_permissions({"chatLaunch": own}, {"chatLaunch": launch}) == []
+        assert widened_permissions({"chatLaunch": own}, {"chatLaunch": own}) == []
 
     def test_an_unrankable_memory_value_counts_as_widened(self):
         assert widened_permissions({"memory": ""}, {"memory": "global"}) == ["memory"]

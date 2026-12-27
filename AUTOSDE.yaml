@@ -721,6 +721,13 @@ custom-rules:
           name. A patch on the module that reads the gate is fine
           (testing-conventions § A patch on a gate's source reaches modules
           imported under it).
+      31. (D11) A real-sandbox test whose control write (the one that must
+          succeed) is a path that `src/kiro_crew/sandbox_leaves.py` masks or
+          seals, such as `<crew>/scratch`. Seatbelt denies a sealed leaf by
+          path even while it does not exist; the Linux backend does not. So the
+          test is green on Linux and red on every macOS shard (#60459). Use a
+          name no list carries (testing-conventions § A real-sandbox control
+          path is one no backend seals).
 
       Allowed (do NOT flag):
       - a sleep inside a stub that simulates slow work while the test waits

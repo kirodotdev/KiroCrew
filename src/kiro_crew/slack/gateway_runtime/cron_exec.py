@@ -253,6 +253,10 @@ async def _cron_run_command(self: GatewayOrchestrator, job: CronJob) -> str | No
         else:
             job.last_status = "error"
             job.last_error = f"command failed (exit_code={result.get('exit_code')})"
+            if result.get("timed_out"):
+                # The words of a run past its own deadline, which the page shows as Timeout
+                # (cronTimedOutPattern). No command ended with a code here.
+                job.last_error = f"Timed out after {cmd_timeout}s"
             if not result.get("shell_refusal_cached"):
                 # A shell refusal from a probe failure this job already counted
                 # is not counted again: each job counts each failure once, so a

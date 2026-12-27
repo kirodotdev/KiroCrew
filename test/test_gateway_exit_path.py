@@ -228,6 +228,26 @@ async def test_ctrl_c_still_force_exits_a_sigterm_shutdown(monkeypatch, seams) -
 
 
 @pytest.mark.asyncio
+async def test_the_force_exit_runs_every_force_exit_stop(monkeypatch, seams) -> None:
+    """``os._exit`` skips the pre-exec stops: a child they end gets a blocking stop here."""
+    from kiro_crew import pre_exec_stops
+
+    monkeypatch.setattr(gw, "logger", MagicMock(name="logger"))
+    monkeypatch.setattr(pre_exec_stops, "_force_exit_stops", {})
+    ran: list[str] = []
+    pre_exec_stops.register_force_exit_stop("child", lambda: ran.append("child"))
+    pre_exec_stops.register_force_exit_stop("broken", lambda: 1 / 0)
+    handlers = _install(monkeypatch)
+
+    handlers[signal.SIGINT]()
+    handlers[signal.SIGINT]()
+
+    _join_force_exit(seams)
+    assert ran == ["child"]
+    seams.compat.hard_exit.assert_called_once_with(0)
+
+
+@pytest.mark.asyncio
 async def test_a_ctrl_c_that_forces_a_sigterm_shutdown_marks_the_user_stop(
     monkeypatch, seams, tmp_path
 ) -> None:

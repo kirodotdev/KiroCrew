@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type HTMLAttributes, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AnimatePresence, motion, useIsPresent, useReducedMotion, type TargetAndTransition } from 'framer-motion'
-import { ArrowLeft, ArrowUpRight, Check, ChevronDown, Inbox, MessageCircleQuestion, MessageSquare, Reply, ShieldCheck, X } from 'lucide-react'
+import { ArrowLeft, ArrowUpRight, Check, ChevronDown, Inbox, MessageCircleQuestion, MessageSquare, Reply, ShieldCheck, X, Server } from 'lucide-react'
 import { shallowEqual } from 'react-redux'
 import { useQueryClient } from '@tanstack/react-query'
 import { useAppDispatch, useAppSelector } from '../../store'
@@ -38,6 +38,12 @@ import { DEFAULT_META, KIND_META, decisionFailedCopy, noteActionLabel, noteLinkL
 import { inboxItemForNote, isMutedItem, waitingItemCount, type InboxItem } from './notificationInboxModel'
 import { inboxBriefParts, offeringText, type InboxItemExtra } from './inboxBriefModel'
 import { ApprovalConsequences, InboxBrief } from './InboxBrief'
+import RemoteInboxAnswer from './RemoteInboxAnswer'
+import { remoteRemovable } from './remoteInboxModel'
+import type { RemoteInboxGap } from './useRemoteInbox'
+import { useGuardedLeave } from '../NavigationLeaveGuard'
+import { reportForError } from '../../utils/errorReport'
+import { PeerContentCtx } from '../markdown/contexts'
 import { coversIrreversible, sessionAllowLabel } from '../chat-input/sessionAllow'
 import { SessionRiskLine } from '../HighRiskLine'
 import type { NotificationInboxData } from './useNotificationInbox'
@@ -54,6 +60,8 @@ export interface NotificationInboxProps {
   autoOpen?: boolean
   /** Leave for a chat through the host's guarded exit. */
   onOpenChat: (slot: string, note?: Notification) => void
+  /** Open another crew's chat in that crew's window. */
+  onOpenCrewChat?: (crewId: string, slot: string) => void
   /** Leave for an in-app page a note links to, through the same exit. */
   onOpenUrl: (url: string) => void
   /** An error handed to the agent opens its chat: the host closes its sheet. */
@@ -62,6 +70,12 @@ export interface NotificationInboxProps {
    *  Notifications page, the page's way to the notes already read. */
   openInbox?: ReactNode
 }
+
+const CREW_GAP_KEY = {
+  off: 'components.notifications.notificationInbox.crew_off',
+  old: 'components.notifications.notificationInbox.crew_old',
+  failed: 'components.notifications.notificationInbox.crew_failed',
+} as const
 
 type Tint = { icon: JSX.Element; tint: string }
 const APPROVAL_TINT: Tint = { icon: <ShieldCheck size={14} />, tint: 'bg-warn/15 text-warn-text' }
@@ -83,6 +97,16 @@ function describe(item: InboxItem, t: (key: string, opts?: Record<string, unknow
 }
 
 function describeBase(item: InboxItem, t: (key: string, opts?: Record<string, unknown>) => string, slotByKey: ReadonlyMap<string, ChatSlot>): { tint: Tint; title: string; summary: string } {
+  if (item.kind === 'remote') {
+    const { what, title, summary, approval, questions } = item.remote
+    const waiting = t('components.notifications.notificationInbox.waiting_title')
+    if (what === 'approval') return { tint: APPROVAL_TINT, title: (approval && approvalTitle({ id: item.remote.id, ...approval })) || title || t('commandCenter.approval_needed'), summary: approval?.tool_purpose.trim() || summary }
+    // As this gateway's own rows: a choice is titled with its reply, and says what to pick from.
+    if (what === 'choice') return { tint: REPLY_TINT, title: summary || title || waiting, summary: questions[0]?.options.length ? fmtList(questions[0].options.map(o => o.label), { type: 'disjunction' }) : '' }
+    if (what === 'question') return { tint: QUESTION_TINT, title: questions[0]?.question || title || waiting, summary }
+    const meta = KIND_META[item.remote.note?.kind ?? ''] || DEFAULT_META
+    return { tint: { icon: <>{meta.icon}</>, tint: meta.color }, title: title || waiting, summary: stripMd(summary) }
+  }
   if (item.kind !== 'attention') {
     const { title, body } = noteText(item.note)
     const meta = KIND_META[item.note.kind] || DEFAULT_META
@@ -202,6 +226,8 @@ export function notePageLink(n: Notification): NoteLink | null {
 
 /** Whether *item*'s card answers with Open chat, so its header draws no second one. */
 function answersWithOpenChat(item: InboxItem): boolean {
+  // Its own answer draws the way to its crew; its header, one beside an answer given here.
+  if (item.kind === 'remote') return item.remote.what === 'note' || !item.remote.answer
   if (item.kind === 'note') return !isOneShotNote(item.note) && !noteLinks(item.note).length
   if (item.kind === 'approval_row') return inItsChat(item.note)
   return !item.attention.approval && !item.attention.question
@@ -267,8 +293,8 @@ function useItemFace(item: InboxItem, extra: InboxItemExtra | undefined, slotByK
   const { t } = useTranslation()
   const parts = inboxBriefParts(item, extra)
   const { tint, title, summary } = describe(item, t, slotByKey, parts.whyYou)
-  const note = item.kind === 'attention' ? undefined : item.note
-  const chat = chatName(item.slot, slotByKey, note)
+  const note = item.kind === 'attention' || item.kind === 'remote' ? undefined : item.note
+  const chat = item.kind === 'remote' ? item.remote.chatTitle : chatName(item.slot, slotByKey, note)
   const time = ago(item.at, now)
   const meta = chat && time ? t('components.notifications.notificationInbox.row_meta', { chat, time }) : chat || time
   // A Crew Mode or Bot notice carries its own link, to the card that decides it.
@@ -277,15 +303,25 @@ function useItemFace(item: InboxItem, extra: InboxItemExtra | undefined, slotByK
   const kindIcon = <span className={`w-[26px] h-[26px] rounded-[8px] flex items-center justify-center shrink-0 ${tint.tint}`} aria-hidden="true">{tint.icon}</span>
   const face = item.bot ? <CrewmateNoteFace member={item.bot} size={26} fallback={kindIcon} /> : kindIcon
   // The app a Crew API note came from, so the app cannot pose as Kiro Crew or another app.
-  const fromApp = !item.bot && note ? crewApiAppOf(note) : ''
+  const fromApp = item.kind === 'remote' ? (item.remote.note ? crewApiAppOf(item.remote.note) : '') : !item.bot && note ? crewApiAppOf(note) : ''
   // A Bot's session names its Bot above the title; the Bot's own thread is already named by its chat.
-  const senderLine = item.bot && slotByKey.get(item.slot ?? '')?.mode !== 'member'
+  const senderLine = item.kind === 'remote'
+    // Which computer it is on, before anything that computer wrote.
+    ? <span className="flex items-center gap-1 text-[11px] text-muted leading-tight mb-0.5 min-w-0" data-testid="notification-inbox-crew">
+      <Server size={11} className="shrink-0" aria-hidden="true" />
+      <span className="truncate">{item.remote.botName ? t('components.notifications.notificationInbox.crew_and_bot', { crew: item.crew.name, bot: item.remote.botName }) : item.crew.name}</span>
+      {fromApp && <span className="truncate" title={fromApp}>{t('components.notifications.notificationCard.from_app', { name: fromApp })}</span>}
+    </span>
+    : item.bot && slotByKey.get(item.slot ?? '')?.mode !== 'member'
     ? <CrewmateNoteLabel member={item.bot} fallback={memberThreadTitle({ mode: 'member', agent: item.bot.name }, []) ?? item.bot.name}>
       {label => <span className="text-[11px] text-muted truncate leading-tight mb-0.5" data-testid="notification-inbox-bot">{label}</span>}
     </CrewmateNoteLabel>
     : fromApp && <span className="text-[11px] text-muted truncate leading-tight mb-0.5" title={fromApp}>{t('components.notifications.notificationCard.from_app', { name: fromApp })}</span>
   return { parts, title, summary, meta, chat, chatSlot, note, face, senderLine }
 }
+
+/** A stored note, here or on another crew: no chat waits behind it. */
+const isNoteItem = (item: InboxItem): boolean => item.kind === 'note' || (item.kind === 'remote' && item.remote.what === 'note')
 
 /** One compact row of the list: icon or Bot face, title, chat and time, and why
  *  the person is needed. It answers nothing itself: pressing it opens its card. */
@@ -294,14 +330,15 @@ function InboxRow({ item, extra, open, onOpen, onDismiss, slotByKey, now }: {
   extra?: InboxItemExtra
   open: boolean
   onOpen: () => void
-  /** Takes the item off the list; it answers nothing. */
-  onDismiss: () => void
+  /** Takes the item off the list; it answers nothing. Absent for one an older crew
+   *  gives no way to take off. */
+  onDismiss?: () => void
   slotByKey: ReadonlyMap<string, ChatSlot>
   now: number
 }) {
   const { t } = useTranslation()
   // Removing a wait answers nothing, as the line above the list says; a note is deleted.
-  const removeLabel = t(item.kind === 'note'
+  const removeLabel = t(isNoteItem(item)
     ? 'components.notifications.notificationFeed.dismiss_notification'
     : 'components.notifications.notificationInbox.remove_item')
   // A row that is leaving takes no input and no focus while it collapses.
@@ -332,13 +369,13 @@ function InboxRow({ item, extra, open, onOpen, onDismiss, slotByKey, now }: {
       </span>
     </Clickable>
     {/* Beside the opener, never in it: a button holds no button. */}
-    <Btn
+    {onDismiss && <Btn
       className="absolute top-1 right-1 w-9 h-9 p-0 justify-center border-none bg-transparent text-muted hover:text-text"
       aria-label={removeLabel}
       title={removeLabel}
       data-testid="notification-inbox-dismiss"
       onClick={onDismiss}
-    ><X size={15} aria-hidden="true" /></Btn>
+    ><X size={15} aria-hidden="true" /></Btn>}
   </Glass>
 }
 
@@ -381,7 +418,18 @@ function InboxFailures({ inbox }: { inbox: NotificationInboxData }) {
   </>
 }
 
-export interface NotificationInboxCardProps extends Pick<NotificationInboxProps, 'inbox' | 'onOpenChat' | 'onOpenUrl' | 'onHandoff'> {
+/** One connected crew whose waits are not listed, and why. A read that failed is an error
+ *  to hand on; a switch that is off or an old build is a fact about that crew. */
+function CrewGap({ gap: { crew, why, error }, onHandoff }: { gap: RemoteInboxGap } & Pick<NotificationInboxProps, 'onHandoff'>) {
+  const { t } = useTranslation()
+  const leave = useGuardedLeave()
+  const message = t(CREW_GAP_KEY[why], { crew: crew.name })
+  // An unsent answer draft outlives the hand-off: the bell and `RemoteInboxAnswer` both keep theirs.
+  if (why === 'failed') return <ErrorNotice className="mb-2" impact="partial" testId="notification-inbox-crew-gap" message={message} report={reportForError(error)} askAgent gate={leave} onHandoff={onHandoff} />
+  return <p className="m-0 px-1 pb-1.5 text-[11px] text-muted" data-testid="notification-inbox-crew-gap">{message}</p>
+}
+
+export interface NotificationInboxCardProps extends Pick<NotificationInboxProps, 'inbox' | 'onOpenChat' | 'onOpenUrl' | 'onOpenCrewChat' | 'onHandoff'> {
   item: InboxItem
   /** Narrow: the card takes the whole sheet and offers a way back to the list. */
   onBack?: () => void
@@ -399,7 +447,7 @@ export interface NotificationInboxCardProps extends Pick<NotificationInboxProps,
  * `decideApprovalRow`, and `NoteAnswer`. A half-typed answer lives in the inbox hook, so
  * it survives the card closing.
  */
-export function NotificationInboxCard({ item, inbox, onOpenChat, onOpenUrl, onHandoff, onBack, onClose }: NotificationInboxCardProps) {
+export function NotificationInboxCard({ item, inbox, onOpenChat, onOpenUrl, onOpenCrewChat, onHandoff, onBack, onClose }: NotificationInboxCardProps) {
   const { t } = useTranslation()
   const slots = useAppSelector(s => s.dashboard.slots)
   const slotByKey = new Map(slots.map(s => [s.key, s]))
@@ -417,13 +465,14 @@ export function NotificationInboxCard({ item, inbox, onOpenChat, onOpenUrl, onHa
   const sessionLabel = item.kind === 'attention' ? sessionAllowLabel(item.attention.approval?.session_allow) : null
   // A note's Done or Mark read waits for the read that says this caller may use it: unknown is not yes.
   const storedNote = item.kind === 'note' && !item.note._local ? item.note : null
-  const readFailed = !inbox.extrasFailed || (item.kind === 'note' && !storedNote) ? null
+  const readFailed = !inbox.extrasFailed || item.kind === 'remote' || (item.kind === 'note' && !storedNote) ? null
     : t(item.kind === 'note' ? 'components.notifications.notificationInbox.done_unknown' : 'components.notifications.notificationInbox.brief_load_failed')
   // A note with nowhere to go has no other button, so without that read nothing here works.
   const noButton = !!storedNote && !noteLinks(storedNote).length && (isOneShotNote(storedNote) || (!chatSlot && !notePageLink(storedNote) && !safeHttpUrl(storedNote.slack_link ?? '')))
   const consequences = parts.approvalConsequences ? <ApprovalConsequences sessionLabel={sessionLabel} /> : null
-  const openChat = chatSlot && !answersWithOpenChat(item)
-    ? <Btn className="shrink-0 whitespace-nowrap border-none bg-transparent px-1 py-0.5 text-[12px] text-muted hover:text-accent hover:bg-transparent" onClick={() => onOpenChat(chatSlot, note)}>
+  const leaveForCrew = item.kind === 'remote' ? () => onOpenCrewChat?.(item.crew.id, item.remote.open) : undefined
+  const openChat = (chatSlot || (item.kind === 'remote' && item.remote.open)) && !answersWithOpenChat(item)
+    ? <Btn className="shrink-0 whitespace-nowrap border-none bg-transparent px-1 py-0.5 text-[12px] text-muted hover:text-accent hover:bg-transparent" onClick={leaveForCrew ?? (() => onOpenChat(chatSlot!, note))}>
       {t('components.notifications.notificationInbox.open_chat')}<ArrowUpRight size={12} aria-hidden="true" />
     </Btn>
     : null
@@ -469,11 +518,19 @@ export function NotificationInboxCard({ item, inbox, onOpenChat, onOpenUrl, onHa
     >
       {/* The note says what happened, so it leads; under the chat's last reply it would read as part of it. */}
       {item.kind === 'note' && <NoteBody key={item.id} n={item.note} />}
-      <InboxBrief parts={parts} />
+      {/* Another machine's words: no image, link or file of theirs is live here. */}
+      {item.kind === 'remote'
+        ? <PeerContentCtx.Provider value={true}>
+          {item.remote.note && <NoteBody key={item.id} n={item.remote.note} />}
+          <InboxBrief parts={parts} />
+        </PeerContentCtx.Provider>
+        : <InboxBrief parts={parts} />}
       {/* No hand-off: this card can hold an unsent answer draft. */}
       <ErrorNotice variant="inline" impact={noButton ? 'blocking' : 'partial'} message={readFailed} />
       {/* Keyed on the item, so the next item never inherits this one's answered state or choices. */}
-      {item.kind === 'attention'
+      {item.kind === 'remote'
+        ? <RemoteInboxAnswer key={item.id} item={item} onAnswer={() => inbox.markAnswered(item.id)} onAnswerFailed={() => inbox.answerFailed(item.id)} onOpenCrew={leaveForCrew!} />
+        : item.kind === 'attention'
         ? <AttentionCard
           key={item.id}
           bare
@@ -580,7 +637,7 @@ export function rowStep(index: number, count: number, key: string): number | nul
  * animation (`registerDrawerTargets`), under which a layout-projection node
  * would misattribute the sheet's travel to its rows.
  */
-export default function NotificationInbox({ inbox, revealTs = null, openId = null, onOpen = () => {}, autoOpen = false, onOpenChat, openInbox }: NotificationInboxProps) {
+export default function NotificationInbox({ inbox, revealTs = null, openId = null, onOpen = () => {}, autoOpen = false, onOpenChat, onHandoff, openInbox }: NotificationInboxProps) {
   const { t } = useTranslation()
   const reduceMotion = useReducedMotion()
   const slots = useAppSelector(s => s.dashboard.slots)
@@ -681,22 +738,23 @@ export default function NotificationInbox({ inbox, revealTs = null, openId = nul
     : { opacity: 0, height: 0, paddingBottom: 0, transition: { duration: 0.22, ease: [0.4, 0, 0.2, 1] } }
   // The bell's own count: a note a mute silenced is counted nowhere.
   const waiting = waitingItemCount(items)
+  const removable = items.filter(item => item.kind !== 'remote' || remoteRemovable(item))
   return <div className="flex flex-col flex-1 min-h-0" data-testid="notification-inbox">
     <div className="flex flex-wrap items-center gap-2 px-1 pb-1.5">
       <h2 className="m-0 text-[14px] font-bold text-text-strong">{t('components.notifications.notificationInbox.title')}</h2>
       {waiting > 0 && <Badge variant="warn" className="text-[11px] px-1.5 py-0" data-testid="notification-inbox-count">{fmtNumber(waiting)}</Badge>}
       <div className="ml-auto min-w-0 flex flex-wrap items-center justify-end gap-2">
-        {items.length > 0 && <NotificationClearButton
+        {removable.length > 0 && <NotificationClearButton
           {...uiLocation('notifications.inbox.clear-all')}
           icon="none"
           harmless
-          confirmText={t('components.notifications.notificationInbox.clear_items', { count: items.length })}
-          onClick={() => inbox.dismiss(items)}
+          confirmText={t('components.notifications.notificationInbox.clear_items', { count: removable.length })}
+          onClick={() => inbox.dismiss(removable)}
         >{t('components.notifications.notificationInbox.clear_list')}</NotificationClearButton>}
         {openInbox}
       </div>
     </div>
-    {items.some(item => item.kind !== 'note') && <p className="m-0 px-1 pb-2 text-[12px] leading-snug text-muted">{t('components.notifications.notificationInbox.clear_list_note')}</p>}
+    {items.some(item => !isNoteItem(item)) && <p className="m-0 px-1 pb-2 text-[12px] leading-snug text-muted">{t('components.notifications.notificationInbox.clear_list_note')}</p>}
     <AnimatePresence initial={false}>
       {inbox.undoable && <RemovedBar key={inbox.undoable.id} inbox={inbox} onUndo={() => { inbox.undoDismiss(); listRef.current?.focus({ preventScroll: true }) }} />}
     </AnimatePresence>
@@ -721,6 +779,8 @@ export default function NotificationInbox({ inbox, revealTs = null, openId = nul
     {mutedCount > 0 && <div className="flex pb-1.5 px-1">
       <MutedToggle count={mutedCount} shown={showMuted} onToggle={() => setShowMuted(v => !v)} />
     </div>}
+    {/* A connected crew whose waits are not above says so: silence would read as nothing waiting there. */}
+    {inbox.crewGaps.map(gap => <CrewGap key={gap.crew.id} gap={gap} onHandoff={onHandoff} />)}
     {/* Up and Down are handled once here for every row's opener (each row is a
         button), so the list owns the roving step between them. */}
     {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions */}
@@ -742,7 +802,7 @@ export default function NotificationInbox({ inbox, revealTs = null, openId = nul
               extra={inbox.extras.get(item.id)}
               open={item.id === openId}
               onOpen={() => onOpen(item.id)}
-              onDismiss={() => inbox.dismiss([item])}
+              onDismiss={removable.includes(item) ? () => inbox.dismiss([item]) : undefined}
               slotByKey={slotByKey}
               now={now}
             />

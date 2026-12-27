@@ -130,10 +130,16 @@ def _get(permissions: Any, key: str) -> Any:
 
 
 def _launch(value: Any) -> ChatLaunch | None:
-    """A ``chatLaunch`` value as parsed, from a ``Permissions`` field or a raw dict."""
+    """A ``chatLaunch`` value as parsed, from a ``Permissions`` field or a raw dict.
+
+    A raw dict comes without its app's name, so its ``ownKey`` is read as if the prefix
+    named the app: the widest reading, which never hides an added key.
+    """
     if isinstance(value, ChatLaunch):
         return value
-    return parse_chat_launch(value) if isinstance(value, dict) else None
+    if not isinstance(value, dict):
+        return None
+    return parse_chat_launch(value, str(value.get("keyPrefix", "")).removesuffix("-"))
 
 
 def _strings(value: Any) -> set[str]:

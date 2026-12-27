@@ -53,7 +53,8 @@ class PodSignIn(NamedTuple):
     pods_key: Any
     #: ``(key) -> str``: *key* as a pod boot resolves it, ``""`` for no usable key.
     usable_key: Any
-    #: The ``pods.sign_in`` in effect now; blocking.
+    #: The ``pods.sign_in`` in effect now; blocking. Raises when this read could not
+    #: read it: a config file that is not readable, or a ``pods`` section it discarded.
     saved_mode: Any
     #: Whether a container launch sets the pods' key (it is written back at each start).
     launch_owns_key: Any
@@ -97,13 +98,34 @@ def _pod_sign_in() -> Optional[PodSignIn]:
         modes=tuple(sections.POD_SIGN_IN_MODES),
         pods_key=pods_key,
         usable_key=decision.usable_key,
-        saved_mode=lambda: routes._saved_pods()[0],
+        saved_mode=_read_saved_mode,
         launch_owns_key=routes._launch_owns_pod_key,
         mode_refusal=routes._mode_refusal,
         write_mode=write_mode,
         restore_mode=routes._restore_pods,
         audit=routes._audit,
     )
+
+
+def _read_saved_mode() -> str:
+    """``pods.sign_in`` from one load that read it. Raises :class:`OSError` otherwise: the
+    load then holds the default ``host``, which is no choice the owner made."""
+    from kiro_crew.config.loader_config import KiroCrewConfig
+    from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
+
+    cfg = KiroCrewConfig.load()
+    degraded = cfg._read_degraded_sections
+    if degraded is None:
+        degraded = cfg.degraded_sections
+    if (
+        cfg._base_unreadable
+        or cfg._overlay_unreadable
+        or cfg._config_layer_unread is True
+        or "pods" in degraded
+        or DEGRADED_WHOLE_CONFIG in degraded
+    ):
+        raise OSError("the pod sign-in setting cannot be read")
+    return str(cfg.pods.sign_in)
 
 
 def _key_problem(key: str) -> str:

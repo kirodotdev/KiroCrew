@@ -1588,6 +1588,7 @@ class TestRunCommandSandboxed:
             "status": "error",
             "output": "Error: Command timed out after 3s",
             "exit_code": -1,
+            "timed_out": True,
         }
         assert killed == [command_run.proc]
         assert cron_script._RUNNING_PROCS == {}

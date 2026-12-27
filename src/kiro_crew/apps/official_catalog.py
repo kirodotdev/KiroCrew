@@ -623,7 +623,7 @@ def _disclosed_grants(entry: dict[str, Any]) -> dict[str, Any] | None:
         disclosed[DESKTOP_CAPABILITIES_KEY] = desktop
     if browser := declared_browser_verbs(permissions.get(BROWSER_KEY)):
         disclosed[BROWSER_KEY] = browser
-    if launch := parse_chat_launch(permissions.get(CHAT_LAUNCH_KEY)):
+    if launch := parse_chat_launch(permissions.get(CHAT_LAUNCH_KEY), str(entry.get("name", ""))):
         disclosed[CHAT_LAUNCH_KEY] = launch.to_dict()
     # Deferred, like the grant registration: off an MCP server's pre-list budget.
     from kiro_crew.apps.kiro_operations import GRANT_FAMILY as KIRO_OPERATIONS_KEY
