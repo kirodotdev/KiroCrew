@@ -223,3 +223,56 @@ def test_a_pod_up_the_job_ended_has_its_pod_stopped(host, monkeypatch, code) -> 
     (argv, _t), *_ = host.ran("/home/u/.local/bin/kirocrew", "pod", "down")
     assert argv[3] == POD and "--expect-checkout" in argv
     assert job_mod.read_state(POD)["phase"] == "failed"
+
+
+def test_a_down_that_could_not_move_the_worktree_keeps_the_name(host, monkeypatch) -> None:
+    tree = _pod_with_tree_and_repo()
+    real = job_stop.os.replace
+
+    def _replace(src: Any, dst: Any) -> None:
+        if str(src) == str(tree):
+            raise PermissionError(13, "Permission denied")
+        real(src, dst)
+
+    monkeypatch.setattr(job_stop.os, "replace", _replace)
+    with pytest.raises(job_mod.JobError) as caught:
+        job_mod.down(POD)
+    assert caught.value.code == "down_failed" and "Permission denied" in str(caught.value)
+    assert tree.is_dir() and job_mod.read_state(POD)["phase"] == "up"
+
+
+@pytest.mark.parametrize("how", ["no rm", "rm runs out of time"])
+def test_a_folder_is_removed_or_the_down_fails(tmp_path, monkeypatch, how) -> None:
+    """A host without ``/bin/rm`` removes the tree itself; an ``rm`` past the down's seconds
+    leaves it, and that is a failed down."""
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "file").write_text("x", encoding="utf-8")
+    if how == "no rm":
+        monkeypatch.setattr(job_stop.os, "access", lambda *_a: False)
+        job_stop.remove(job_mod, str(tree), time.monotonic() + 60)
+        assert not tree.exists()
+        return
+
+    def _slow(argv: list, **_k: Any) -> Any:
+        raise subprocess.TimeoutExpired(argv, 1)
+
+    monkeypatch.setattr(job_stop.os, "access", lambda *_a: True)
+    monkeypatch.setattr(job_stop.subprocess, "run", _slow)
+    with pytest.raises(job_mod.JobError) as caught:
+        job_stop.remove(job_mod, str(tree), time.monotonic() + 60)
+    assert caught.value.code == "down_failed" and tree.is_dir()
+
+
+@pytest.mark.parametrize("driver", ["", "/h/kirocrew"])
+def test_a_roll_back_never_replaces_the_jobs_own_failure(monkeypatch, driver) -> None:
+    stopped: list = []
+
+    def _refused(bin_: str, *_a: Any) -> dict:
+        stopped.append(bin_)
+        raise job_mod.JobError("down_failed", "pod down was refused")
+
+    monkeypatch.setattr(job_mod, "stopping_bin", lambda _name: driver)
+    monkeypatch.setattr(job_mod, "stop_own", _refused)
+    job_stop.roll_back(job_mod, POD)
+    assert stopped == ([driver] if driver else [])

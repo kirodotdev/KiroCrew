@@ -205,3 +205,143 @@ def test_a_listing_by_ps_does_not_count_its_own_ps() -> None:
     assert done.returncode == 0, done.stderr
     members, me = done.stdout.strip().rsplit(" ", 1)
     assert members == f"[{me}]"
+
+
+_HAS_PROC = os.path.isdir("/proc/self")
+_needs_proc = pytest.mark.skipif(not _HAS_PROC, reason="reads /proc, which this host lacks")
+
+
+def _without_proc(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A host with no ``/proc``, as macOS: the job's processes are read with ``ps``."""
+    real = os.path.isdir
+    monkeypatch.setattr(job_stop.os.path, "isdir", lambda p: p != "/proc/self" and real(p))
+
+
+def _ps_answers(monkeypatch: pytest.MonkeyPatch, code: int, out: str, err: str = "") -> list:
+    asked: list = []
+
+    def _run(argv: list, **_k: object) -> object:
+        asked.append(argv)
+        return subprocess.CompletedProcess(argv, code, out, err)
+
+    monkeypatch.setattr(job_stop.os, "access", lambda p, mode: p == job_mod._PS_PATHS[0])
+    monkeypatch.setattr(job_stop.subprocess, "run", _run)
+    return asked
+
+
+def test_a_groups_members_read_by_ps_leave_out_zombies_and_other_groups(monkeypatch) -> None:
+    _without_proc(monkeypatch)
+    _ps_answers(monkeypatch, 0, "11 7 S\n12 7 Z\n13 8 S\n14 7 R+\n\n")
+    assert job_stop.members(job_mod, 7) == [11, 14]
+
+
+@pytest.mark.parametrize(
+    ("code", "out", "err", "found"),
+    [(1, "", "", []), (1, "", "ps: bad option", None), (1, "11 7 S\n", "", None)],
+)
+def test_a_ps_that_failed_and_said_something_lists_nothing(monkeypatch, code, out, err, found):
+    """``ps`` exits 1 with no output when nothing matches; any words with it are a failure."""
+    _without_proc(monkeypatch)
+    _ps_answers(monkeypatch, code, out, err)
+    assert job_stop.members(job_mod, 7) == found
+
+
+@pytest.mark.parametrize("how", ["no ps", "ps hangs"])
+def test_a_group_no_ps_can_list_is_unknown(monkeypatch, how) -> None:
+    _without_proc(monkeypatch)
+    _ps_answers(monkeypatch, 0, "11 7 S\n")
+    if how == "no ps":
+        monkeypatch.setattr(job_mod, "_PS_PATHS", ())
+    else:
+
+        def _hang(argv: list, **_k: object) -> object:
+            raise subprocess.TimeoutExpired(argv, 10)
+
+        monkeypatch.setattr(job_stop.subprocess, "run", _hang)
+    assert job_stop.members(job_mod, 7) is None
+    assert job_stop.carries(job_mod, 7, "m" * 32) is None
+
+
+def test_a_mark_read_by_ps_is_a_whole_word_of_the_command(monkeypatch) -> None:
+    _without_proc(monkeypatch)
+    asked = _ps_answers(monkeypatch, 0, "sleep 60 %s=abc HOME=/h\n" % job_stop.MARK_ENV)
+    assert job_stop.carries(job_mod, 11, "abc") is True
+    assert job_stop.carries(job_mod, 11, "ab") is False
+    assert asked[0][-1] == "11"
+
+
+@_needs_proc
+def test_a_process_that_is_gone_carries_no_mark() -> None:
+    (pid,) = unallocatable_pids(1)
+    assert job_stop.carries(job_mod, pid, "m" * 32) is False
+
+
+@_needs_proc
+def test_a_process_whose_environment_cannot_be_read_is_unknown(monkeypatch) -> None:
+    def _refused(*_a: object, **_k: object) -> object:
+        raise PermissionError("another user's process")
+
+    monkeypatch.setattr(job_stop, "open", _refused, raising=False)
+    assert job_stop.carries(job_mod, os.getpid(), "m" * 32) is None
+
+
+@pytest.mark.parametrize("unread", ["the group", "a member"])
+def test_a_left_group_that_cannot_be_read_is_not_taken_for_empty(
+    detached, monkeypatch, unread
+) -> None:
+    (pid,) = unallocatable_pids(1)
+    job_mod.write_json(job_mod._files(job_mod.unit("demo"), "demo")[0], {"pid": pid, "mark": "m"})
+    found = None if unread == "the group" else [pid]
+    monkeypatch.setattr(job_stop, "members", lambda *_a: found)
+    monkeypatch.setattr(job_stop, "carries", lambda *_a: None)
+    with pytest.raises(job_mod.JobError) as caught:
+        job_stop.left_over(job_mod, job_mod.unit("demo"), "demo")
+    assert caught.value.code == "status_failed"
+
+
+def test_a_group_gone_before_the_signal_is_stopped(detached, monkeypatch) -> None:
+    (pid,) = unallocatable_pids(1)
+    sent: list = []
+    monkeypatch.setattr(job_mod, "_detached_pid", lambda *_a: pid)
+    monkeypatch.setattr(job_mod, "_signal_group", lambda _pgid, sig: sent.append(sig) or False)
+    job_stop.stop_group(job_mod, job_mod.unit("demo"), "demo", True)
+    assert sent == [signal.SIGTERM]
+
+
+@pytest.mark.parametrize("stays", [False, True])
+def test_a_job_ending_kills_its_group_only_while_a_member_stays(monkeypatch, stays) -> None:
+    """The job's own exit: ``SIGTERM`` to its group, and ``SIGKILL`` only for what stays."""
+    me = os.getpid()
+    sent: list = []
+    listings = [[me, me + 1], [me]]
+    monkeypatch.setenv(job_mod.UNIT_ENV, "kchp-demo")
+    monkeypatch.setattr(job_stop.os, "getpgrp", lambda: me)
+    monkeypatch.setattr(job_stop.signal, "signal", lambda *_a: None)
+    # No real signal can reach this test's own group.
+    monkeypatch.setattr(job_mod, "_signal_group", lambda _pgid, sig: sent.append(sig) or True)
+    # A member that stays outlives a wait of nothing; one that leaves is seen gone in it.
+    monkeypatch.setattr(job_mod, "STOP_SECS", FALLBACK_TIMEOUT_SECS)
+    if stays:
+        monkeypatch.setattr(job_mod, "STOP_SECS", 0)
+    monkeypatch.setattr(job_stop, "members", lambda *_a: listings.pop(0))
+    job_stop.end_own_group(job_mod)
+    assert sent == ([signal.SIGTERM, signal.SIGKILL] if stays else [signal.SIGTERM])
+
+
+@pytest.mark.parametrize("why", ["not a job", "alone in its group"])
+def test_a_job_with_nothing_left_in_its_group_signals_nothing(monkeypatch, why) -> None:
+    me = os.getpid()
+    sent: list = []
+    if why == "not a job":
+        monkeypatch.delenv(job_mod.UNIT_ENV, raising=False)
+    else:
+        monkeypatch.setenv(job_mod.UNIT_ENV, "kchp-demo")
+    monkeypatch.setattr(job_stop.os, "getpgrp", lambda: me)
+    monkeypatch.setattr(job_stop.signal, "signal", lambda *_a: None)
+    monkeypatch.setattr(job_mod, "_signal_group", lambda _pgid, sig: sent.append(sig) or True)
+    monkeypatch.setattr(job_mod, "STOP_SECS", 0)
+    # A process that is no job has another in its group, so only its not being one stops it.
+    group = [me, me + 1] if why == "not a job" else [me]
+    monkeypatch.setattr(job_stop, "members", lambda *_a: group)
+    job_stop.end_own_group(job_mod)
+    assert sent == []
