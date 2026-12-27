@@ -92,6 +92,43 @@ class TestSelectSocketModeProxy:
     def test_no_proxy_connects_directly(self, proxies, no_python_socks):
         assert select_socket_mode_proxy(WSS) is None
 
+    def test_an_http_only_setting_serves_the_websocket_like_the_web_api(
+        self, proxies, no_python_socks
+    ):
+        # A Windows per-scheme setting that names only ``http=host:port``.
+        proxies["http"] = "http://proxy.example:3128"
+        assert select_socket_mode_proxy(WSS) == "http://proxy.example:3128"
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            "socks5h://127.0.0.1:1080",
+            "ftp://proxy.example:21",
+            "user:pw@proxy.example:3128",
+            "http://user@proxy.example:3128",
+            "http://proxy.example:3128/x",
+            "http://proxy.example:3128/?q=1",
+        ],
+    )
+    def test_an_http_entry_either_client_refuses_still_connects_directly(
+        self, proxies, no_python_socks, monkeypatch, entry
+    ):
+        # The environment form, so a schemeless value is read as the HTTP clients read it.
+        monkeypatch.setenv("HTTP_PROXY", entry)
+        proxies["http"] = entry
+        assert select_socket_mode_proxy(WSS) is None
+
+    def test_an_upper_case_http_scheme_still_routes(self, proxies, no_python_socks):
+        proxies["http"] = "HTTP://proxy.example:3128"
+        assert select_socket_mode_proxy(WSS) == "HTTP://proxy.example:3128"
+
+    def test_a_schemeless_http_entry_gets_the_http_scheme(
+        self, proxies, no_python_socks, monkeypatch
+    ):
+        monkeypatch.setenv("HTTP_PROXY", "proxy.example:3128")
+        proxies["http"] = "proxy.example:3128"
+        assert select_socket_mode_proxy(WSS) == "http://proxy.example:3128"
+
     def test_host_only_bypass_pattern_connects_directly(
         self, proxies, no_python_socks, monkeypatch
     ):
@@ -127,6 +164,16 @@ class TestALoneNoProxy:
         lone_no_proxy.update({"http": OS_PROXY, "https": OS_PROXY})
         answers = {
             http_proxy.env_or_system_proxy(),
+            http_proxy.resolve_proxy("https://slack.com/api/apps.connections.open"),
+            select_socket_mode_proxy(WSS),
+        }
+        assert answers == {OS_PROXY}
+
+    def test_an_os_http_only_setting_takes_one_route_for_both_legs(
+        self, lone_no_proxy, no_python_socks
+    ):
+        lone_no_proxy["http"] = OS_PROXY
+        answers = {
             http_proxy.resolve_proxy("https://slack.com/api/apps.connections.open"),
             select_socket_mode_proxy(WSS),
         }

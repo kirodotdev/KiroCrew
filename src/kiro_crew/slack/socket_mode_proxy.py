@@ -24,6 +24,11 @@ argument, so the only place to decide is its ``connect`` method, which
   ``NO_PROXY`` lists bypass hosts and names no route, but ``getproxies()``,
   which websockets reads, would return the environment mapping and hide the OS
   proxy behind it;
+* a ``wss://`` URL that websockets' precedence leaves without a proxy takes the
+  HTTP entry, read the way ``resolve_proxy`` reads it for the Slack Web API
+  calls (``http_proxy.usable_entry``), so both legs of the channel take one
+  route for an ``http=``-only setting; an entry the HTTP clients refuse
+  leaves it direct;
 * a SOCKS pick is kept when ``python-socks`` is importable, else replaced by
   the HTTPS, then HTTP, proxy -- the same entries every other Kiro Crew HTTP
   client uses (``kiro_crew.http_proxy.resolve_proxy``);
@@ -51,6 +56,7 @@ import urllib.parse
 from typing import Any
 
 import websockets
+import websockets.exceptions
 import websockets.uri
 from slack_sdk.socket_mode.websockets import SocketModeClient
 
@@ -150,7 +156,20 @@ def select_socket_mode_proxy(uri: str) -> str | None:
         return None
     proxies = _proxies(env)
     proxy = _websockets_pick(uri, proxies)
-    if proxy is None or not _is_socks(proxy) or _socks_supported():
+    if proxy is None:
+        # The entry as the HTTP clients take it: a schemeless environment value
+        # gets ``http://``. One they refuse, or one websockets' own
+        # ``parse_proxy`` refuses, keeps main's direct connection, so its text
+        # never reaches an ``InvalidProxy`` message.
+        entry = http_proxy.usable_entry(proxies, ("http",), schemeless=http_proxy.names_proxy(env))
+        if entry is None:
+            return None
+        try:
+            websockets.uri.parse_proxy(entry)
+        except (websockets.exceptions.InvalidProxy, ValueError):
+            return None
+        return entry
+    if not _is_socks(proxy) or _socks_supported():
         return proxy
     for scheme in ("https", "http"):
         candidate = proxies.get(scheme)
