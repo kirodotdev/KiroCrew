@@ -231,14 +231,18 @@ def test_reaper_remediation_is_a_runnable_absolute_command(monkeypatch, tmp_path
     assert flags == ["--profile", "myprofile", "--region", "us-west-2"]
 
 
-def test_reaper_remediation_survives_an_unresolvable_skills_root(monkeypatch):
-    """Remediation text must never be what breaks the 409."""
-    from kiro_crew.deploy import handlers_guards
+class _UnresolvableRoot:
+    """A packaged skills root whose every path join raises, like an unresolvable root."""
 
-    def boom():
+    def __truediv__(self, _other: object) -> object:
         raise RuntimeError("no skills root")
 
-    monkeypatch.setattr(handlers_guards, "_skill_root", boom)
+
+def test_reaper_remediation_survives_an_unresolvable_skills_root(monkeypatch):
+    """Remediation text must never be what breaks the 409."""
+    import kiro_crew.deploy as deploy_pkg
+
+    monkeypatch.setattr(deploy_pkg, "_SKILLS_DIR", _UnresolvableRoot())
     cmd = handlers._reaper_remediation("p", "r")
     assert cmd == "install-reaper.sh --profile p --region r"
 
@@ -257,12 +261,9 @@ def test_base_remediation_names_the_template_by_absolute_path(monkeypatch, tmp_p
 
 
 def test_base_remediation_survives_an_unresolvable_skills_root(monkeypatch):
-    from kiro_crew.deploy import handlers_guards
+    import kiro_crew.deploy as deploy_pkg
 
-    def boom():
-        raise RuntimeError("no skills root")
-
-    monkeypatch.setattr(handlers_guards, "_skill_root", boom)
+    monkeypatch.setattr(deploy_pkg, "_SKILLS_DIR", _UnresolvableRoot())
     cmd = handlers._base_remediation("", "")
     assert cmd == (
         "aws cloudformation deploy --stack-name kirocrew-deploy-base "
