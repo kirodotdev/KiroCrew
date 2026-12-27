@@ -11,38 +11,58 @@ session leaves the stubs it runs (:func:`leave_ended_stubs`).
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, NamedTuple
 
 logger = logging.getLogger("kiro_crew.slack.gateway_runtime.mcp_broker")
 
 
-def serving_after_switch(started: frozenset[str], configured: frozenset[str]) -> frozenset[str]:
-    """The stub set the restart serves: what was served, with Kiro Crew's own servers
-    following the switch now; every other server keeps waiting for the next start."""
+class Before(NamedTuple):
+    """What the switch found: the stub set served, and whether a broker, or a start still
+    retried, is stopped for the restart."""
+
+    started: frozenset[str]
+    stopped: bool
+
+
+async def keep_handshakes(manager: Any) -> None:
+    """Ask *manager*'s daemon, which stops now, for each engine's handshake: the re-grant to
+    the next daemon carries it (``http_session.keep_handshakes``). Only the HTTP front holds
+    any, and it runs only with the fabric on."""
+    if manager is not None:
+        from kiro_crew.mcp_gateway import http_session
+
+        await http_session.keep_handshakes(str(manager.socket_path))
+
+
+def serving_after_switch(
+    orchestrator: Any, configured: frozenset[str]
+) -> tuple[frozenset[str], Before]:
+    """The stub set the restart serves, and what it found: what was served, with Kiro Crew's
+    own servers following the switch now; every other server keeps waiting for the next
+    start."""
     from kiro_crew.config.integration_sections import MANAGED_STUB_FOLLOWERS, MANAGED_STUB_LEADER
 
+    started = orchestrator._mcp_stub_servers_started
+    stopped = (
+        orchestrator._mcp_gateway_manager is not None
+        or orchestrator._mcp_gateway_pending is not None
+    )
     control_plane = frozenset({MANAGED_STUB_LEADER, *MANAGED_STUB_FOLLOWERS})
-    return (started - control_plane) | (configured & control_plane)
+    serving = (started - control_plane) | (configured & control_plane)
+    return serving, Before(started, stopped)
 
 
 async def settle_sessions(
-    sessions: Any,
-    configured: frozenset[str],
-    serving: frozenset[str],
-    *,
-    started: frozenset[str],
-    stopped: bool,
+    sessions: Any, configured: frozenset[str], serving: frozenset[str], before: Before
 ) -> None:
-    """After the restart, which served *started* before and serves *serving* now: what
-    starts next, and the sessions open on a server nothing serves any more.
-
-    *stopped*: a broker, or a start still retried, was stopped for it."""
+    """After the restart, which serves *serving* now: what starts next, and the sessions
+    open on a server nothing serves any more."""
     if sessions is not None and configured and serving and configured != serving:
         # The switch may have started the broker with this very call, and both sets
         # give the factory an overlay, which holds the served servers only.
         await sessions.refresh_defaults()
-    ended = started - serving
-    if ended or (stopped and not serving):
+    ended = before.started - serving
+    if ended or (before.stopped and not serving):
         mark_open_chats(sessions)
     if ended:
         await leave_ended_stubs(sessions)

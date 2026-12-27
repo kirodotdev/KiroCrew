@@ -1082,20 +1082,13 @@ async def _stop_mcp_broker(self: GatewayOrchestrator) -> None:
 
 
 async def _keep_mcp_handshakes(self: GatewayOrchestrator, *, restarting: bool) -> None:
-    """Before a stop the broker is started again after: keep each engine's handshake.
-
-    The re-grant to the next daemon carries it (``http_session.keep_handshakes``).
-    """
+    """Before a stop the broker is started again after: keep each engine's handshake."""
     from kiro_crew.edition_locks import runtime_fabric_on
 
-    # Only the HTTP front holds handshakes, and it runs only with the Runtime Fabric on.
-    if not runtime_fabric_on():
-        return
-    mgr = self._mcp_gateway_manager
-    if restarting and mgr is not None:
-        from kiro_crew.mcp_gateway.http_session import keep_handshakes
+    if restarting and runtime_fabric_on():
+        from kiro_crew.slack import mcp_broker_fabric  # noqa: PLC0415 -- on only
 
-        await keep_handshakes(str(mgr.socket_path))
+        await mcp_broker_fabric.keep_handshakes(self._mcp_gateway_manager)
 
 
 async def _stop_mcp_broker_for_exit(self: GatewayOrchestrator) -> None:
@@ -1141,10 +1134,8 @@ async def _apply_mcp_gateway_enabled(self: GatewayOrchestrator, enabled: bool) -
     gateway start, so consuming it here would apply it early as a side effect
     of an unrelated sharing edit -- the operator was told that change is
     waiting, and the broker cycle that carried it would also cancel the
-    in-flight tool calls of every session attached to the old daemon. The one
-    exception, with the Runtime Fabric on, is Kiro Crew's own control plane, which
-    the sharing switch itself stubs: it joins or leaves the served set with this restart
-    (``kiro_crew.slack.mcp_broker_fabric``).
+    in-flight tool calls of every session attached to the old daemon. With the Runtime
+    Fabric on, Kiro Crew's own servers are the exception (``mcp_broker_fabric``).
     """
     from kiro_crew.edition_locks import runtime_fabric_on
     from kiro_crew.mcp_gateway.launch_approval import target_stem
@@ -1169,9 +1160,7 @@ async def _apply_mcp_gateway_enabled(self: GatewayOrchestrator, enabled: bool) -
         if fabric:
             from kiro_crew.slack import mcp_broker_fabric  # noqa: PLC0415 -- on only
 
-            started = serving
-            serving = mcp_broker_fabric.serving_after_switch(started, configured)
-            stopped = self._mcp_gateway_manager is not None or self._mcp_gateway_pending is not None
+            serving, was = mcp_broker_fabric.serving_after_switch(self, configured)
         restart_required = bool(configured - serving)
         # A start still being retried counts as a broker here: left running, it
         # would drive the old manager against the socket the new one starts on.
@@ -1232,9 +1221,7 @@ async def _apply_mcp_gateway_enabled(self: GatewayOrchestrator, enabled: bool) -
     if self.sessions is not None and configured == serving:
         await self.sessions.refresh_defaults()
     if fabric:
-        await mcp_broker_fabric.settle_sessions(
-            self.sessions, configured, serving, started=started, stopped=stopped
-        )
+        await mcp_broker_fabric.settle_sessions(self.sessions, configured, serving, was)
     return {
         "enabled": enabled,
         "running": running,
