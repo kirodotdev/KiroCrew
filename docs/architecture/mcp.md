@@ -5249,12 +5249,23 @@ change card, and the server is written to the template's additions record
   Switching either row off and on reads the stamp on that mount too, so it
   stays mount-only, and drops a whole-server grant an earlier enable wrote.
   The switch writes a whole-server grant only onto the row's own copy of its
-  server: every config file was read, exactly one key maps to the alias (holding
-  one entry wherever it appears), no other key or mount shares its `<base>-<n>`
+  server: every config file was read, exactly one key that installs a server
+  maps to the alias (a per-tool or mute stub, as the page's switches write, does
+  not count, and every file holding the key declares the same server), no
+  other such key or mount shares its `<base>-<n>`
   family (`notes` beside `notes-2` blocks both), and the mount is either absent
   (the switch copies the entry in) or Kiro Crew's copy of that entry: stamped
-  `COPIED_KEY`, with no app or provenance stamp, launching what the entry
-  declares (`mcp_sources._same_launch`, `env.PATH` left out). So switching your
+  `COPIED_KEY`, with no app or provenance stamp, and the same server. "The same
+  server" is default-deny (`mcp_page_grant._one_launch`): every key must match
+  as written. Against a mount in the spelling the rebuild writes, the entry's
+  OAuth hints are compared after that spelling change; an entry holding both
+  spellings of one hint matches nothing. Only `command`, `args`
+  and `env` may match as the rebuild renders them: `command` as
+  `spec_rebuild.resolve_mcp_command` resolves it now, `args` and `env` (its
+  `PATH` included) as `mcp_sources._same_launch` expands them. Only a named
+  list of Kiro Crew stamps and mutes may differ; `disabledTools` is equal
+  between files, and a mount may switch off more tools, never fewer. A new or
+  unknown key that differs gets no grant. So switching your
   own server off and on grants it again. Any other mount (an app's, the
   edition's, a hand-written or `null` entry, a copy whose launch changed) is
   turned on without a new grant, so its tools ask until the next rebuild decides

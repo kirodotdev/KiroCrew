@@ -393,8 +393,9 @@ def _page_withholds_grant(
     card added, stamped ``MOUNT_ONLY_KEY`` in either file or on the mount. The mount
     counts because the rebuild merges entries with one launch onto one alias and keeps
     the stamp there. *stamped* is that last case: the rebuild strips a whole-server
-    grant such a server already holds, and so does an enable. Any other server the
-    Kiro Crew store installs under the same name keeps its whole-server grant.
+    grant such a server already holds, and so does an enable. A store server beside
+    a per-tool or mute stub in the global is still the row's one entry and keeps its
+    grant.
     """
     from kiro_crew.dashboard.handlers.mcp_config_files import (
         _kirocrew_mcp_json,

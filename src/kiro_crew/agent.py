@@ -254,6 +254,7 @@ from kiro_crew.agent_parts.spec_rebuild import (
     reproject_for_ceiling_change,
     reproject_for_profile_change,
     require_fork_governance,
+    resolve_mcp_command,
     retry_held_conductor_specs,
     sync_aim_packages,
 )
