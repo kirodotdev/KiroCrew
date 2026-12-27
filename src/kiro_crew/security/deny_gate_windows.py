@@ -99,11 +99,21 @@ _ENV_REF_RE = re.compile(
 _ASSIGNED_RE = re.compile(r"[ \t]*=(?!=)")
 # What may stand before a statement's first word.
 _STATEMENT_START_BEFORE = ";&|(\n{"
-# shortcut: a command with any of these (here-strings, comments, hashtables, escapes,
-# subexpressions, braced names) reads every ``$env:NAME = ...`` as a read, since the
-# view cannot tell where PowerShell starts a statement there; a parser would let more
-# plain assignments through.
+# shortcut: with any of these (here-strings, comments, hashtables, escapes, subexpressions,
+# braced names) before it, a ``$env:NAME = ...`` is a read, since the view cannot tell
+# where PowerShell starts a statement after one; a parser would let more plain
+# assignments through.
 _ASSIGNMENT_BLOCKERS = ('@"', "@'", "<#", "#>", "#", "@{", "`", "$(", "${")
+# Before a ``'...'``, any of these lets no quote hide a read (see ``env_read_view``).
+_EXPANDING_MARKS = ('@"', "#")
+
+
+def _first(text: str, marks: "tuple[str, ...]") -> int:
+    """Where the first of *marks* starts in *text*, or ``len(text)`` with none."""
+    found = [i for i in (text.find(mark) for mark in marks) if i >= 0]
+    return min(found, default=len(text))
+
+
 # The ``env:`` drive with nothing after it lists every variable, as ``env`` does.
 _ENV_DRIVE_LIST_RE = re.compile(r"(?<![\w$:-])env:(?=[\s|;&)\"']|\Z)")
 # ``env:PATH`` reads one named variable: not a dump, so its ``env`` is not a dump word.
@@ -207,8 +217,9 @@ def env_read_view(lower: str) -> str:
     so a row written for ``echo $AWS_SECRET…`` judges ``echo $env:AWS_SECRET…`` the same
     and each braced spelling as its braced POSIX twin. A ``$env:NAME = v`` assignment, where a
     statement starts (after ``;``, a newline, ``&&``, ``||``, ``(`` or ``{``) and outside
-    ``"..."``, in a command with none of ``_ASSIGNMENT_BLOCKERS``, sets the variable and
-    stays as written; anywhere else it is a read. ``Get-ChildItem Env:`` lists every variable, as
+    ``"..."``, with none of ``_ASSIGNMENT_BLOCKERS`` before it, sets the variable and
+    stays as written; anywhere else it is a read. A ``'$env:X'`` with an ``@"`` or a ``#``
+    before it is a read too. ``Get-ChildItem Env:`` lists every variable, as
     ``env`` does, and when such a lister or cmd's ``set`` is piped on, ``findstr`` /
     ``Select-String`` / ``sls`` filter as ``grep`` does, so
     ``Get-ChildItem Env: | Select-String AWS_SECRET`` and ``set | findstr AWS_SECRET`` read
@@ -222,15 +233,16 @@ def env_read_view(lower: str) -> str:
     # not read; a quoted separator ends it early, which can only miss a refusal.
     # shortcut: inside an ``@"`` here-string PowerShell expands ``'$env:X'`` too, and a
     # ``#`` comment (``<#``, or ``#`` after ``)`` / ``}``) may hold an apostrophe the view
-    # takes for a quote; the view tracks neither, so with any ``@"`` or ``#`` no ``'...'``
-    # hides a read or a listing.
-    expanding = '@"' in lower or "#" in lower
+    # takes for a quote; the view tracks neither, so after any ``@"`` or ``#`` no
+    # ``'...'`` hides a read or a listing. PowerShell reads left to right, so only the
+    # text before a read or a listing can change how it is read.
+    expanding = _first(lower, _EXPANDING_MARKS)
     literal = _literal(lower)
     view, at = "", 0
     for listing in _WIN_LISTER_PIPED_RE.finditer(lower):
         if (
             listing.end() < at
-            or (literal[listing.start()] and not expanding)  # ``'...'``: a search argument
+            or (literal[listing.start()] and expanding >= listing.start())  # a search arg
             or not _set_prefix_lists_a_secret(listing.group(1))
         ):
             continue
@@ -241,12 +253,13 @@ def env_read_view(lower: str) -> str:
     doubled = [False] * len(view)
     quoted = _literal(view, doubled)
 
-    plain = not any(mark in view for mark in _ASSIGNMENT_BLOCKERS)
+    blocked = _first(view, _ASSIGNMENT_BLOCKERS)
+    expands = _first(view, _EXPANDING_MARKS)
 
     def _assigned(m: "re.Match[str]") -> bool:
         # A target is where a statement starts, outside ``"..."``, with a single ``=`` after,
-        # in a command with none of ``_ASSIGNMENT_BLOCKERS``.
-        if not plain or doubled[m.start()] or not _ASSIGNED_RE.match(view, m.end()):
+        # with none of ``_ASSIGNMENT_BLOCKERS`` before it.
+        if blocked < m.start() or doubled[m.start()] or not _ASSIGNED_RE.match(view, m.end()):
             return False
         j = m.start() - 1
         while j >= 0 and view[j] in " \t":
@@ -261,7 +274,7 @@ def env_read_view(lower: str) -> str:
         return view[j] in _STATEMENT_START_BEFORE
 
     def _read(m: "re.Match[str]") -> str:
-        if m.group(3) is None and ((quoted[m.start()] and not expanding) or _assigned(m)):
+        if m.group(3) is None and ((quoted[m.start()] and expands >= m.start()) or _assigned(m)):
             return m.group(0)  # ``'$env:X'`` is text, ``$env:X = v`` sets it: no read
         if m.group(1):
             return "${" + m.group(1) + "}"  # judged as POSIX ``${X}`` is
