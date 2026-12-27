@@ -673,6 +673,8 @@
    "kiro_crew.resource_status",
    "kiro_crew.resource_status_advice",
    "kiro_crew.resource_status_agent_ceiling",
+   "kiro_crew.resource_status_cpu",
+   "kiro_crew.resource_status_cpu_top",
    "kiro_crew.resource_status_gateway_cap",
    "kiro_crew.resource_status_memory_pill",
    "kiro_crew.runtime_ownership",

@@ -6,6 +6,9 @@ that started it and, after a stop by a bound worker, one ``question`` report on 
 worker's item, which wakes its conductor through the ordinary report wake. A chat
 with no dashboard tab that lives on a channel gets the notice in its channel
 conversation.
+
+The notifier also gets the runtime-to-chat map its CPU warning names busy trees
+with (``cpu_tree_owners``). That map only labels; it stops nothing.
 """
 
 from __future__ import annotations
@@ -50,6 +53,22 @@ def notice_tab(state: Any, key: str) -> Any:
     return state.get_slot(slot_key) if slot_key else None
 
 
+def cpu_tree_owners(state: Any) -> dict[int, str]:
+    """``{agent runtime pid: session key}`` for unrestricted CPU tree names. On the loop.
+
+    The same synchronous read the guard's inputs take (no await between reads). A
+    runtime several sessions share is credited to its first unrestricted session,
+    as the guard does. Restricted chats stay anonymous in exported bell notes.
+    """
+    from kiro_crew.dashboard.handlers._shared import is_restricted_session_key
+
+    owners: dict[int, str] = {}
+    for key, pid, _session in state.sessions._cleanup_boundary().session_runtime_pids():
+        if not is_restricted_session_key(state, key):
+            owners.setdefault(pid, key)
+    return owners
+
+
 def wire_memory_guard(self: DashboardState) -> None:
     """Connect the notifier's guard trigger and the guard's notice seam."""
     sessions = self.sessions
@@ -62,6 +81,7 @@ def wire_memory_guard(self: DashboardState) -> None:
             sessions, kills, unnamed
         )
         notifier.guard_inputs = lambda status: _publish_guard_inputs(sessions, status)
+        notifier.cpu_owners = lambda: cpu_tree_owners(self)
 
     tasks: set[asyncio.Task[Any]] = set()
 

@@ -123,6 +123,16 @@ CAPACITY_META: dict[str, dict] = {
         "posture advisory-only for these deferrals; it does not stop the host memory guard "
         "(see resource_critical_gb).",
     ),
+    "resource_cpu_posture": _meta(
+        "CPU Warning Level",
+        "Read CPU load as an advisory level: while the 5-minute load is 1.5 per core or "
+        "more (or, on Linux, CPU pressure is 40% or more), the [RESOURCES] context line, "
+        "the resource_status tool and one system.resources notification say the CPU is "
+        "busy and name the busiest process trees. It leaves tight when load is under 1.0 "
+        "per core and pressure under 20%. Advisory only: it never refuses, defers or "
+        "stops work, and admission and the spawn memory floor stay memory-only. Set false "
+        "to turn the CPU reading off.",
+    ),
     "task_queue_enabled": _meta(
         "Durable Task Queue",
         "Persist every accepted subagent spawn to $KIROCREW_HOME/tasks/tasks.db "

@@ -67,8 +67,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from collections.abc import Iterable, Mapping
+from dataclasses import replace
 from typing import TYPE_CHECKING, Callable
 
 from kiro_crew import platform_compat
@@ -93,6 +95,10 @@ from kiro_crew.resource_status import (
 )
 from kiro_crew.resource_status_advice import advised_level, bell_posture
 from kiro_crew.resource_status_agent_ceiling import gb_text
+from kiro_crew.resource_status_cpu import CPU_UNKNOWN, CpuReading
+from kiro_crew.resource_status_cpu import bell_body as cpu_bell_body
+from kiro_crew.resource_status_cpu import bell_title as cpu_bell_title
+from kiro_crew.resource_status_cpu_top import CpuTree
 from kiro_crew.sandbox import check_agents_slice_pressure, reclaim_agents_slice_page_cache
 
 if TYPE_CHECKING:
@@ -131,6 +137,17 @@ CRITICAL_REALERT_SECS = 1800.0
 # offered: the read scans the agent specs, and the answer changes only on a settings
 # change.
 SHARING_HINT_REFRESH_SECS = 60.0
+
+# How long the CPU level must stay tight before its one note fires. A
+# busy CPU slows work but loses none, so the note waits out short build bursts.
+CPU_SUSTAINED_SECS = 300.0
+
+# Upper bound on one CPU top-tree scan. The scan runs as its own task, never in
+# the heartbeat's await, so this bounds a stuck scan, not the heartbeat.
+CPU_SCAN_TIMEOUT_SECS = 15.0
+
+# The rate window a scan with no baseline waits for, in its worker thread.
+CPU_SCAN_WAIT_SECS = 1.0
 
 # Upper bound on one probe. Must stay BELOW the heartbeat's 5s interval: the
 # heartbeat awaits this sample, so the worst-case gap between beats is
@@ -567,6 +584,20 @@ class ResourcePressureNotifier:
         # Whether the gateway's own memory cap was reported low; cleared when it
         # recovers, so one note goes out per low spell (observe_gateway_cap).
         self._gateway_cap_alerted = False
+        # The CPU level's own episode (observe_cpu), apart from the memory one: it
+        # starts at the first tight CPU reading and ends at the first ample one.
+        self._cpu_since: float | None = None
+        self._cpu_alerted = False
+        self._cpu_task: asyncio.Task[None] | None = None
+        # The scan's worker slot, held from launch until the worker itself ends (or,
+        # for a worker that never started, until its timeout), as ``_inflight`` is
+        # for the probe; ``_cpu_epoch`` voids a scan the off switch outlived.
+        self._cpu_scan_running = False
+        self._cpu_scan_started = False
+        self._cpu_epoch = 0
+        # ``{agent runtime pid: session key}``, read on the loop, so a busy tree
+        # names its chat. Wired by the dashboard (memory_guard_events); None in tests.
+        self.cpu_owners: Callable[[], Mapping[int, str]] | None = None
         # Slice OOM reports captured by the worker thread, consumed (and
         # cleared) on the loop side so the bus is only touched from the loop.
         # The loop takes them only after a probe returned in time, when no
@@ -657,6 +688,10 @@ class ResourcePressureNotifier:
                 self.observe_gateway_cap(status)
             except Exception:
                 logger.debug("gateway memory cap note failed", exc_info=True)
+            try:
+                self._sample_cpu(status, now)
+            except Exception:
+                logger.debug("CPU level sample failed", exc_info=True)
             if self.prewarm_pressure is not None:
                 try:
                     self.prewarm_pressure(status)
@@ -946,6 +981,119 @@ class ResourcePressureNotifier:
                 },
             )
         )
+
+    def _sample_cpu(self, status: ResourceStatus, now: float) -> None:
+        """Advance the CPU episode; while tight, first name the busy trees. On the loop.
+
+        A tight reading starts one scan task (``resource_status_cpu_top.scan_top`` in
+        a worker thread), which also fills the cache the ``[RESOURCES]`` line reads,
+        and observes the reading once the trees are known. Never awaited here: a
+        scan that waits out its rate window must not hold the heartbeat. Apart from
+        :meth:`observe` on purpose: the CPU level moves no posture, wakes no guard
+        and closes no gate.
+        """
+        cpu = getattr(status, "cpu", None)
+        if cpu is None:
+            # The CPU input is off: close any episode and drop a scan's late result,
+            # so switching it back on starts cold.
+            self._cpu_since, self._cpu_alerted = None, False
+            self._cpu_epoch += 1
+            return
+        if not cpu.tight:
+            self.observe_cpu(cpu, now)
+            return
+        if self._cpu_scan_running:
+            # A scan worker is still out (a slow /proc read outlives its timeout):
+            # never a second one beside it. The episode advances on cached trees.
+            self.observe_cpu(cpu, now)
+            return
+        owners: Mapping[int, str] = {}
+        if self.cpu_owners is not None:
+            try:
+                owners = dict(self.cpu_owners())
+            except Exception:
+                logger.debug("CPU tree owners unreadable", exc_info=True)
+        self._cpu_scan_running = True
+        self._cpu_scan_started = False
+        self._cpu_task = asyncio.get_running_loop().create_task(
+            self._scan_then_observe_cpu(cpu, owners, now, self._cpu_epoch)
+        )
+
+    def _run_cpu_scan(self, owners: Mapping[int, str]) -> tuple[CpuTree, ...] | None:
+        """Worker-thread wrapper: the scan, releasing the slot only when it ends."""
+        self._cpu_scan_started = True
+        try:
+            from kiro_crew.resource_status_cpu_top import scan_top
+
+            return scan_top(owners, wait_secs=CPU_SCAN_WAIT_SECS, gateway_pid=os.getpid())
+        finally:
+            self._cpu_scan_running = False
+
+    async def _scan_then_observe_cpu(
+        self, cpu: CpuReading, owners: Mapping[int, str], now: float, epoch: int
+    ) -> None:
+        top = None
+        try:
+            top = await asyncio.wait_for(
+                asyncio.to_thread(self._run_cpu_scan, owners), CPU_SCAN_TIMEOUT_SECS
+            )
+        except (asyncio.TimeoutError, TimeoutError):
+            logger.debug("CPU top-tree scan timed out; the note names no tree")
+            # A job cancelled before its worker started never runs its finally,
+            # so the loop frees the slot; a started worker keeps it until it ends.
+            if not self._cpu_scan_started:
+                self._cpu_scan_running = False
+        except Exception:
+            logger.debug("CPU top-tree scan failed", exc_info=True)
+        if epoch != self._cpu_epoch:
+            return  # the CPU input was switched off while this scan ran
+        try:
+            self.observe_cpu(replace(cpu, top=top) if top is not None else cpu, now)
+        except Exception:
+            logger.debug("CPU note failed", exc_info=True)
+
+    def observe_cpu(self, cpu: CpuReading, now: float) -> None:
+        """One note when the CPU stays tight for :data:`CPU_SUSTAINED_SECS`, one on recovery.
+
+        ``unknown`` is a non-signal, as for memory. The note names the busiest trees
+        and says plainly that nothing was stopped.
+        """
+        if cpu.level == CPU_UNKNOWN:
+            return
+        if cpu.tight:
+            if self._cpu_since is None:
+                self._cpu_since = now
+            elif not self._cpu_alerted and now - self._cpu_since >= CPU_SUSTAINED_SECS:
+                self._cpu_alerted = True
+                self._bus.push(
+                    NotificationPayload(
+                        source="system",
+                        channel=CHANNEL,
+                        title=cpu_bell_title(now - self._cpu_since),
+                        body=cpu_bell_body(cpu)[:_MAX_BODY_LEN],
+                        group_key="cpu-pressure",
+                        meta={
+                            "kind": "cpu-pressure",
+                            "load5_per_cpu": cpu.load5_per_cpu,
+                            "psi_some_avg60": cpu.psi_some_avg60,
+                            "loop_lag_ms": cpu.loop_lag_ms,
+                            "top_pids": [tree.root_pid for tree in cpu.top or ()],
+                        },
+                    )
+                )
+            return
+        alerted, self._cpu_since, self._cpu_alerted = self._cpu_alerted, None, False
+        if alerted:
+            self._bus.push(
+                NotificationPayload(
+                    source="system",
+                    channel=CHANNEL,
+                    title="Host CPU back to normal",
+                    body=f"The host's CPU load has eased ({cpu.reading()}).",
+                    group_key="cpu-pressure",
+                    meta={"kind": "cpu-pressure-recovered", "load5_per_cpu": cpu.load5_per_cpu},
+                )
+            )
 
     def observe_posture(self, status: ResourceStatus) -> None:
         """Publish the combined memory-and-disk posture; pull conductors on a change.

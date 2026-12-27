@@ -58,6 +58,13 @@ surfaces and, with the room swap has left, decides the dashboard's memory pill
 (``resource_status_memory_pill``) and the advice given with it (``resource_status_advice``).
 The subagent gate's pressure hold reads it fresh through the same
 reader (``docs/system-specs/modules/subagent.md``).
+
+CPU is read the same way (:mod:`kiro_crew.resource_status_cpu`): a
+level of its own, ``ample`` or ``tight``, carried on ``ResourceStatus.cpu`` with
+the busiest process trees, raising the ``[RESOURCES]`` line, the pull tool's
+report and its own bell note. It is never folded into ``posture`` or
+``decision_posture``, so :func:`admission_check`, the work-ledger refusal and the
+subagent memory floor stay memory-only and a busy CPU refuses nothing.
 """
 
 from __future__ import annotations
@@ -87,6 +94,7 @@ from kiro_crew.resource_status_advice import (
 )
 from kiro_crew.resource_status_agent_ceiling import AgentCeiling, gb_text
 from kiro_crew.resource_status_agent_ceiling import read_agent_ceiling as _read_agent_ceiling
+from kiro_crew.resource_status_cpu import CpuReading, read_cpu_reading
 from kiro_crew.resource_status_gateway_cap import GatewayCap
 from kiro_crew.resource_status_gateway_cap import read_gateway_cap as _read_gateway_cap
 
@@ -503,6 +511,17 @@ class ResourceStatus:
     gateway_cap: GatewayCap | None = None
     # The configured GB line for limits outside the agent memory pool.
     configured_pressure_gb: float | None = None
+    # The CPU level and its cause (resource_status_cpu); None when switched off.
+    # Advisory only: never part of ``posture`` or ``decision_posture``.
+    cpu: CpuReading | None = None
+
+    @property
+    def cpu_tight(self) -> bool:
+        """Whether the CPU level is tight. Raises the line; moves no posture or gate."""
+        return self.cpu is not None and self.cpu.tight
+
+    def _cpu_clause(self) -> str:
+        return self.cpu.clause() if self.cpu is not None and self.cpu.tight else ""
 
     @property
     def _unscaled_pressure_gb(self) -> float:
@@ -629,22 +648,32 @@ class ResourceStatus:
         from its ``pids.max`` is not observable in the memory figure at all. On
         macOS the kernel's pressure level decides the memory half, whatever the
         figure reads (:func:`~kiro_crew.resource_status_advice.kernel_pressure_line`);
-        the figure decides only when that level cannot be read. Neither touches
-        ``posture``, so nothing that gates on the posture tier changes with them.
+        the figure decides only when that level cannot be read. A tight CPU level
+        (``resource_status_cpu``) can raise the line too, and adds its clause to a
+        memory line. None of them touches ``posture``, so nothing that gates on the
+        posture tier changes with them.
         """
         if self.pressure_gb <= 0:
             return ""  # off switch: disables the line regardless of critical tier
         if remote:
-            return self._remote_line(workspace_memory)
+            line = self._remote_line(workspace_memory)
+            if not self.cpu_tight:
+                return line
+            # The busy CPU is the gateway's, where this session's engine runs.
+            clause = self.cpu.remote_clause()  # type: ignore[union-attr]
+            return line + clause if line else "[RESOURCES]" + clause
         if self.memory_pressure_level is not None or not self.under_pressure:
             line = kernel_pressure_line(self)
             line = line + self._tasks_clause() if line else self._tasks_only_line()
             gateway = self._gateway_clause()
+            if not line and self.cpu_tight:
+                # A busy CPU with memory fine raises the line on its own.
+                return self.cpu.line() + gateway  # type: ignore[union-attr]
             if gateway and not line:
                 return "[RESOURCES]" + gateway
-            return line + gateway
+            return line + (self._cpu_clause() if line else "") + gateway
         reading = f"{self.memory_reading()}{self._load_suffix()}"
-        suffix = self._tasks_clause() + self._gateway_clause()
+        suffix = self._tasks_clause() + self._cpu_clause() + self._gateway_clause()
         if self.posture == POSTURE_CRITICAL:
             return (
                 f"[RESOURCES] {self.memory_subject} is CRITICALLY low ({reading}). "
@@ -781,6 +810,10 @@ class ResourceStatus:
             lines.append(self.gateway_cap.summary_line(self._unscaled_pressure_gb))
         load = f"{self.load_per_cpu}/core" if self.load_per_cpu is not None else "unknown"
         lines.append(f"  CPU cores: {self.cpu_count}   1-min load: {load}")
+        if self.cpu is not None:
+            lines.extend(self.cpu.summary_lines())
+        else:
+            lines.append("  CPU level: off (agent.resource_cpu_posture is false)")
         # Where the macOS level is read it decides the advice, not this figure.
         basis = " (by available memory only)" if self.memory_pressure_level is not None else ""
         lines.append(f"  Posture: {self.posture.upper()}{basis}")
@@ -1484,6 +1517,8 @@ def probe(cfg: object | None = None) -> ResourceStatus:
         memory_limit_out_of_view=memory_limit_out_of_view,
         gateway_cap=_read_gateway_cap(configured_pressure_gb),
         configured_pressure_gb=configured_pressure_gb,
+        # Reported beside the posture, never folded into it: CPU gates nothing.
+        cpu=read_cpu_reading(cpu_count, cfg),
     )
 
 

@@ -921,13 +921,35 @@ def _caller_runs_remotely() -> bool:
 
 
 def resource_status(name: str, args: dict[str, Any]) -> str:
+    live_state: dict[str, Any] | None = None
+    live_state_read = False
+
+    def _live_state_once() -> dict[str, Any] | None:
+        nonlocal live_state, live_state_read
+        if not live_state_read:
+            live_state = _live_adaptive_state()
+            live_state_read = True
+        return live_state
+
     rstatus = host_status.probe()
+    # Read with a default: a status from an older probe (or a test's stand-in)
+    # carries no CPU reading, and the report then says nothing about CPU.
+    cpu = getattr(rstatus, "cpu", None)
+    if cpu is not None and cpu.tight:
+        # A tool call may block: name the busy trees now and take the gateway's
+        # loop lag, which this tool server cannot sample itself.
+        from dataclasses import replace
+
+        from kiro_crew.resource_status_cpu import detailed
+
+        cpu = detailed(cpu, _live_state_once)
+        rstatus = replace(rstatus, cpu=cpu)
     out = rstatus.summary_lines()
     # ``summary_lines`` already appended the adaptive block when this process
     # OWNS the controller. It does not in a tool server, so fetch it and render
     # it with the same helper rather than a second formatting of the same facts.
     have_block = any(line.startswith("Adaptive concurrency") for line in out)
-    state = None if have_block else _live_adaptive_state()
+    state = None if have_block else _live_state_once()
     if state:
         out.extend(host_status.adaptive_summary_lines(state))
     elif not have_block:
@@ -998,6 +1020,19 @@ def resource_status(name: str, args: dict[str, Any]) -> str:
         )
     if blocked:
         out.append(f"Spawning: {blocked}.")
+    # Its own line: the memory guidance above stays about memory alone, and a busy
+    # CPU slows work without making memory any shorter. Remote work runs elsewhere,
+    # so only gateway-side subagent work can relieve this host's CPU pressure.
+    if cpu is None:
+        cpu_guidance = ""
+    elif remote and remote_line:
+        cpu_guidance = ""  # the injected-line guidance already carries the CPU clause
+    elif remote and cpu.tight:
+        cpu_guidance = cpu.remote_clause().strip()
+    else:
+        cpu_guidance = cpu.guidance()
+    if cpu_guidance:
+        out.append(f"CPU: {cpu_guidance}")
     # After the memory guidance, which stays about memory alone: a full /tmp
     # fails a test run with ENOSPC however much RAM is free.
     temp_lines = host_status.temp_headroom_lines()

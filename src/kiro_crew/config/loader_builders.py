@@ -1010,6 +1010,7 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         resource_pressure_pct=section.read("resource_pressure_pct", _safe_int, 0, 50),
         resource_critical_pct=section.read("resource_critical_pct", _safe_int, 0, 50),
         admission_gate=section.read("admission_gate", _safe_bool),
+        resource_cpu_posture=section.read("resource_cpu_posture", _safe_bool),
         # Durable task queue keys, adjacent to admission_gate because a
         # gated spawn is what the queue defers instead of refusing.
         task_queue_enabled=section.read("task_queue_enabled", _safe_bool),

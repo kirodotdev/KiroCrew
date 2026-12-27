@@ -1,6 +1,6 @@
 """Pins that keep the host's own state out of a test: its user manager and linger record,
 keyring, telemetry destination, config content check, Windows ACLs and harness mask,
-admission service, extra skill roots and timezone.
+admission service, CPU reading, extra skill roots and timezone.
 
 Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
 each fixture as the suite conftest's own; see the import block there. Plain module, never
@@ -198,6 +198,27 @@ def _no_inherited_admission_service(_floor_monkeypatch):
         _floor_monkeypatch.setattr(gate, "_SERVICE", None)
         _floor_monkeypatch.setattr(gate, "_SERVICE_LOOP", None)
         _floor_monkeypatch.setattr(gate, "_SERVICE_LOCK", gate.LoopBoundLock())
+    yield
+
+
+@per_test_guard
+def _no_host_cpu_reading(_floor_monkeypatch):
+    """Give every test a host with no CPU signal (``resource_status_cpu``).
+
+    The CPU level reads the host's own load average and CPU pressure, so on a busy
+    machine or CI runner every probe would raise a ``[RESOURCES]`` line and a test
+    asserting none would pass or fail with the host's load. Here the inputs read as
+    absent (level ``unknown``), and the last level and the top-tree cache start
+    empty. A test about the CPU level patches ``read_cpu_inputs`` itself.
+    """
+    from kiro_crew import resource_status_cpu, resource_status_cpu_top
+
+    _floor_monkeypatch.setattr(resource_status_cpu, "read_cpu_inputs", lambda _cpus: (None, None))
+    # Each module-level cache by name: the last level, the scan baseline and its result.
+    _floor_monkeypatch.setattr(resource_status_cpu, "_last_level", resource_status_cpu.CPU_UNKNOWN)
+    _floor_monkeypatch.setattr(resource_status_cpu_top, "_baseline", None)
+    _floor_monkeypatch.setattr(resource_status_cpu_top, "_top", ())
+    _floor_monkeypatch.setattr(resource_status_cpu_top, "_top_at", None)
     yield
 
 

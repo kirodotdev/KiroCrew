@@ -1033,6 +1033,10 @@ class AgentConfig:
         default=True,
         metadata=CAPACITY_META["admission_gate"],
     )
+    resource_cpu_posture: bool = field(
+        default=True,
+        metadata=CAPACITY_META["resource_cpu_posture"],
+    )
     task_queue_enabled: bool = field(
         default=True,
         metadata=CAPACITY_META["task_queue_enabled"],
