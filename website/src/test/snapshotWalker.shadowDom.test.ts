@@ -49,7 +49,12 @@ const evalWalker = (): Walker => evaluate(walkerSource()) as Walker
 // the replay only), whether the walk was cut short, and the
 // scroll it read the page at (the turn replay keeps a frame only at that scroll).
 type MaskReply = { boxes: number[][]; frames: number[][]; named?: number[][]; partial: boolean; sx: number; sy: number }
-const evalMaskReply = (): MaskReply => evaluate(maskSource()) as MaskReply
+const evalMaskReply = (): MaskReply => {
+  // Its world has the walker's rule beside it (`screencast.mask_rule`).
+  const { heldParts } = evaluate(walkerSource()) as { heldParts: () => Element[] }
+  Object.assign(globalThis, { kcHeldParts: heldParts })
+  return evaluate(maskSource()) as MaskReply
+}
 const evalMask = (): number[][] => evalMaskReply().boxes
 
 function shadowLogin(): { host: HTMLElement; user: HTMLInputElement; pass: HTMLInputElement } {
@@ -93,7 +98,7 @@ describe('a focused password input inside an open shadow root', () => {
     pass.focus()
     expect(document.activeElement).toBe(host) // the host, which is the bug's shape
     const active = evalWalker().activeField()
-    expect(active).toEqual({ focused: true, password: true, asked: false, tag: 'input', hasFocus: true, secret: false, secretish: true, selected: false })
+    expect(active).toEqual({ focused: true, password: true, asked: false, tag: 'input', ref: expect.any(String), hasFocus: true, secret: false, secretish: true, selected: false })
   })
 
   it('is masked in the live frame: the mask expression walks open shadow roots', () => {
@@ -147,7 +152,7 @@ describe('a quick-ask field the person filled inside an open shadow root', () =>
     expect(w.focus(ref as string)).toEqual({ ok: false, code: 'asked_field' })
     user.focus()
     // A filled quick-ask field is secret: a modified key on it is refused.
-    expect(w.activeField()).toEqual({ focused: true, password: false, asked: true, tag: 'input', hasFocus: true, secret: true, secretish: true, selected: false })
+    expect(w.activeField()).toEqual({ focused: true, password: false, asked: true, tag: 'input', ref: expect.any(String), hasFocus: true, secret: true, secretish: true, selected: false })
   })
 
   it('blocks every value-attribute probe, so the value cannot be spelled out', () => {
@@ -207,7 +212,7 @@ describe('the top-document case still works the same', () => {
     pass.type = 'password'
     document.body.appendChild(pass)
     pass.focus()
-    expect(evalWalker().activeField()).toEqual({ focused: true, password: true, asked: false, tag: 'input', hasFocus: true, secret: false, secretish: true, selected: false })
+    expect(evalWalker().activeField()).toEqual({ focused: true, password: true, asked: false, tag: 'input', ref: expect.any(String), hasFocus: true, secret: false, secretish: true, selected: false })
     expect(evalMask()).toEqual([[10, 20, 200, 24]])
     expect(evalMaskReply()).toEqual({ boxes: [[10, 20, 200, 24]], frames: [], named: [], partial: false, sx: 0, sy: 0 })
   })
@@ -297,5 +302,15 @@ describe('content slotted into a fixed box inside a shadow root', () => {
     document.body.appendChild(gone)
     slottedButton(gone, 'Hidden away')
     expect(buttonNames()).toEqual(['Continue with flights'])
+  })
+
+  it('says that nothing has focus in a page with no element yet', () => {
+    const root = document.documentElement
+    root.remove()
+    try {
+      expect(evalWalker().activeField()).toMatchObject({ focused: false })
+    } finally {
+      document.append(root)
+    }
   })
 })

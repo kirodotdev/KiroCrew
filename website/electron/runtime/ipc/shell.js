@@ -1150,7 +1150,7 @@ function registerShell(deps) {
       return deps.externalTerminal.launchFromGrant(grant, {
         backendUrl: deps.backendUrl,
         getSecret: () => (0, deps.readInternalSecret)(deps.backendUrl),
-        fetchFn: deps.fetchFn,
+        fetchFn: deps.gatewayFetchFn,
         log: deps.log,
       });
     });

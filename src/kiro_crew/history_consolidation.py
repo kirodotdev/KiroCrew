@@ -60,6 +60,7 @@ from kiro_crew import platform_compat
 from kiro_crew._facade_bindings import own_methods
 from kiro_crew.config import live
 from kiro_crew.executors import run_in_embed_pool
+from kiro_crew.external_message_contract import is_out_of_memory
 from kiro_crew.frontmatter import SKILL_UPDATE, frontmatter_value
 from kiro_crew.history_consolidation_memory import _semantic_snapshot
 from kiro_crew.history_consolidation_selection import (
@@ -73,7 +74,10 @@ from kiro_crew.history_consolidation_selection import (
     _select_semantic_rows,
     _SemanticSelection,
 )
-from kiro_crew.history_consolidation_skills import _session_touched_sensitive
+from kiro_crew.history_consolidation_skills import (
+    _rotated_session_touched_sensitive,
+    _session_touched_sensitive,
+)
 from kiro_crew.history_consolidation_span import (  # noqa: F401 - facade re-exports
     _CONSOLIDATION_DEFERRED,
     _CONSOLIDATION_EMPTY,
@@ -110,6 +114,7 @@ from kiro_crew.skills_dedupe import (
     VERDICT_NEW,
     VERDICT_UPDATE,
 )
+from kiro_crew.skills_drafting import note_check, skill_drafting
 from kiro_crew.skills_script_validator import validate_skill_script
 from kiro_crew.vector_memory_constants import (
     _MAX_CONSOLIDATION_SEMANTIC_VALUE_CHARS,
@@ -1317,7 +1322,9 @@ class HistoryConsolidator:
             return total, unconsolidated, False
         if not self.retry_eligible(key, message_count=total):
             return None
-        sensitive = self._log.read_newest_first(key, _session_touched_sensitive)
+        sensitive = self._log.read_newest_first(
+            key, _session_touched_sensitive
+        ) or _rotated_session_touched_sensitive(self._log, key)
         return total, unconsolidated, sensitive
 
     async def _session_end_pass(self, key: str, claim: _CountClaim) -> None:
@@ -1490,7 +1497,9 @@ class HistoryConsolidator:
         if remaining < 1:
             return True
         messages = await asyncio.to_thread(self._log._read_messages, key)
-        if _session_touched_sensitive(messages):
+        if _session_touched_sensitive(messages) or await asyncio.to_thread(
+            _rotated_session_touched_sensitive, self._log, key
+        ):
             self._logger.info("consolidate_now skipped for %s: sensitive session", key)
             return True
         first_pass = True
@@ -1503,7 +1512,9 @@ class HistoryConsolidator:
                 # deliberately consolidates a sensitive session for memory and
                 # suppresses only skill synthesis.
                 messages = await asyncio.to_thread(self._log._read_messages, key)
-                if _session_touched_sensitive(messages):
+                if _session_touched_sensitive(messages) or await asyncio.to_thread(
+                    _rotated_session_touched_sensitive, self._log, key
+                ):
                     self._logger.info(
                         "consolidate_now stopped for %s: session turned sensitive mid-drain",
                         key,
@@ -1573,9 +1584,11 @@ _BOUND_FOR_IMPORTERS = (
     extracted_lesson_applies,
     frontmatter_value,
     hashlib,
+    is_out_of_memory,
     is_warm_task_brief_message,
     json,
     math,
+    note_check,
     os,
     platform_compat,
     re,
@@ -1583,6 +1596,7 @@ _BOUND_FOR_IMPORTERS = (
     redact_exfiltration_urls,
     run_in_embed_pool,
     scope_is_admissible,
+    skill_drafting,
     strip_image_refs,
     timezone,
     uuid,
@@ -1608,6 +1622,7 @@ _SURFACE = frozenset().union(globals(), *(vars(_sys.modules[o]) for o in _OWNERS
     for n, m in vars(HistoryConsolidator).items()
     if getattr(m, "__module__", None) in _MEMBER_OWNERS
 }
+_SURFACE -= {"_ask_and_stage"}  # a helper the split file lacked: private to its owner
 # Callers import the class from ``kiro_crew.history``, the path it is named by; set here so
 # the name holds however the class is first imported (that facade loads this on first use).
 HistoryConsolidator.__module__ = "kiro_crew.history"
@@ -1689,6 +1704,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _head_exceeds_budget,
         _head_slice_ceiling_reached,
         _lesson_extraction_disabled,
+        _never_prompted,
         _prompt_rows,
         _slice_boundary,
         _slice_head_for_budget,

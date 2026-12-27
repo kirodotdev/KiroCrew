@@ -13,6 +13,7 @@ import { chatLaunchMemoryMode, chatLaunchOpensDraft } from '../../app-sdk/chatLa
 import { i18nT } from '../../i18n/t'
 import { useSessionTabs } from '../../hooks/useSessionTabs'
 import { useAppSelector, useAppStore, type AppDispatch } from '../../store'
+import { selectSlotListComplete, selectSlotListMayBeShort, selectSlotListWaiting } from '../../store/dashboardSlice'
 import {
   clearSwitchSlotGone,
   createSlot,
@@ -174,7 +175,11 @@ export function useChatPageSessionController({
     lastCreatedActivation: s.chat.lastCreatedActivation,
     lastOwnTabOpen: s.chat.lastOwnTabOpen ?? null,
   }), shallowEqual)
-  const sessionTabs = useSessionTabs(mode, activeSlot, filteredSlots, ownsSessionTabs, lastCreatedActivation, createdChatOpensTab, lastOwnTabOpen)
+  // A chat the list leaves out while this holds may still come back, so nothing
+  // below calls it missing or opens another one in its place.
+  const listWaiting = useAppSelector(selectSlotListWaiting)
+  const listMayBeShort = useAppSelector(selectSlotListMayBeShort)
+  const sessionTabs = useSessionTabs(mode, activeSlot, filteredSlots, ownsSessionTabs, lastCreatedActivation, createdChatOpensTab, lastOwnTabOpen, listMayBeShort)
   /**
    * Every tab path that activates a session is gated on `connected`, for the
    * reason the sidebar row's own click already documents: an offline
@@ -915,6 +920,7 @@ export function useChatPageSessionController({
   // slow first frame. A landed list starts the deadline, but is not assumed to
   // be the final restored list.
   const slotsLoaded = useAppSelector(s => s.dashboard.slotsLoaded)
+  const slotListComplete = useAppSelector(selectSlotListComplete)
   // A full key the roster lacks can still have its transcript on disk, when the
   // session was closed or its open-tab entry was lost (#29460). The notice then
   // says it was closed and offers Resume. A click, not an automatic resume: this
@@ -923,7 +929,7 @@ export function useChatPageSessionController({
   const [sidClosed, setSidClosed] = useState<{ key: string; title: string; error: string } | null>(null)
   const queryClient = useQueryClient()
   useEffect(() => {
-    if (!connected || !slotsLoaded) return
+    if (!connected || !slotsLoaded || listWaiting) return
     const urlSlot = initialSidRef.current
     // A short name is never in the roster under that spelling; its own lookup
     // below gives the verdict, so a slow answer is not pre-empted as missing.
@@ -968,7 +974,7 @@ export function useChatPageSessionController({
       }
     }, 5000)
     return () => clearTimeout(timer)
-  }, [connected, slotsLoaded, activeSlotRef, queryClient])
+  }, [connected, slotsLoaded, listWaiting, activeSlotRef, queryClient])
   // Offered only while the notice still shows that session's sentence, and hidden offline, as a closed-session chip is.
   const resumeSidClosed = connected && sidClosed && sidClosed.error === sidError
     ? () => {
@@ -1041,7 +1047,7 @@ export function useChatPageSessionController({
   }, [dispatch, filteredSlotsRef])
   useEffect(() => {
     if (embedded && !embedMode) return
-    if (!connected || !slotsLoaded) return
+    if (!connected || !slotsLoaded || listWaiting) return
     const urlSlot = initialSidRef.current
     const short = urlSlot ? sessionShortNameFrom(urlSlot) : null
     if (!urlSlot || !short || shortSidLookupRef.current === urlSlot) return
@@ -1119,7 +1125,7 @@ export function useChatPageSessionController({
       })
     })
     // Read once per link: the refs carry the live roster and URL into the answer.
-  }, [connected, slotsLoaded, embedded, embedMode, dispatch, navigate, locationPathname, locationHash, filteredSlotsRef, queryClient, store])
+  }, [connected, slotsLoaded, listWaiting, embedded, embedMode, dispatch, navigate, locationPathname, locationHash, filteredSlotsRef, queryClient, store])
 
   useEffect(() => {
     if (embedded && !embedMode) return
@@ -1458,14 +1464,18 @@ export function useChatPageSessionController({
     // The hub's hint is the page's own pick too, so it never lands on a
     // conversation the Slack list setting leaves out (`autoOpenRows`).
     const hintable = eligible.length > 0 && !!hint && listed.has(hint) && !filteredSlots.some(s => s.key === hint && s.slack_list_hidden)
+    // The hub's chat is not listed yet but may still come: no other pick goes first.
+    if (!bound && hint && !listed.has(hint) && listWaiting) return
     // The first pick reads a `/chat/<segment>` address once the list has
     // landed, after the bound chat and the hub's hint, before any memory.
     const segment = hadActiveSlotRef.current || isSafeReload() ? null : addressSegmentRef.current
     if (segment && !slotsLoaded) return
     let addressed: string | null = null
     if (segment && !bound && !hintable) {
-      const pick = addressedFirstPick(segment, filteredSlots, eligible, landingViewerIds, landingWaiting)
-      if (pick.kind === 'wait') return
+      // A title waits for the whole list: a chat that ranks above the match may still
+      // come. An exact key opens at once.
+      const pick = addressedFirstPick(segment, filteredSlots, eligible, landingViewerIds, landingWaiting || listWaiting)
+      if (pick.kind === 'wait' || (pick.kind !== 'open' && listWaiting)) return
       if (pick.kind === 'open') addressed = pick.key
       else {
         const msg = pick.kind === 'not_found'
@@ -1477,6 +1487,8 @@ export function useChatPageSessionController({
     }
     if (segment) addressSegmentRef.current = null
     const restored = bound ?? (hintable ? hint : null) ?? addressed ?? recent ?? (saved && eligibleKeys.has(saved) ? saved : null)
+    // The chat this window remembers is still being restored: wait for it.
+    if (!restored && saved && !listed.has(saved) && listWaiting) return
     // Only the fallback to the first chat reads who started a row, so only it
     // waits (bounded) for the Shared Crew reads (`useSharedCrewLanding`).
     if (!restored && eligible.length > 0 && landingWaiting) return
@@ -1485,15 +1497,15 @@ export function useChatPageSessionController({
     if (target) {
       // An address is a link, not the page's own move.
       dispatch(switchSlot(target === addressed ? target : { key: target, automatic: true }))
-    } else if (connected && slotsLoaded && !autoCreatedRef.current) {
-      // Connected, slots fetched, and nothing the page may open — auto-create one
+    } else if (connected && slotListComplete && !autoCreatedRef.current) {
+      // Connected, every slot listed, and nothing the page may open — auto-create one
       autoCreatedRef.current = true
       // Agent-less: the server stamps the default custom agent (a template),
       // never the default crewmate alias. `automatic`: the page's own move,
       // which leaves a create or fork the user started free to open.
       dispatch(createSlot({ mode, automatic: true, crewModeDefault: true }))
     }
-  }, [activeSlot, filteredSlots, searchParams, dispatch, slotStorageKey, connected, slotsLoaded, mode, newSlotFailed, newSessionRef, tokenConsumingRef, tokenReleaseTick, popout, openPending, openWaitLapsed, durablyRemoved, lockSettled, queryClient, landingViewerIds, landingWaiting])
+  }, [activeSlot, filteredSlots, searchParams, dispatch, slotStorageKey, connected, slotsLoaded, slotListComplete, listWaiting, mode, newSlotFailed, newSessionRef, tokenConsumingRef, tokenReleaseTick, popout, openPending, openWaitLapsed, durablyRemoved, lockSettled, queryClient, landingViewerIds, landingWaiting])
 
   // Slot switch: the virtualizer (keyed on sessionId = activeSlot) owns entry
   // placement — it force-pins to the bottom (arming follow) or restores a

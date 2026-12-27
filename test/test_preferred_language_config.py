@@ -18,6 +18,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from dashboard_owner_helpers import as_owner
 
+from kiro_crew import reply_language
 from kiro_crew.change_card_catalog_plans import DASHBOARD_SETTINGS
 from kiro_crew.config.loader import KiroCrewConfig, config_path
 from kiro_crew.config.sections import PREFERRED_LANGUAGES
@@ -28,6 +29,7 @@ from kiro_crew.context import (
     _build_response_preferences_section,
     _build_ui_language_section,
 )
+from kiro_crew.context_assembly.sections import workflow_language_line
 from kiro_crew.learn import LessonStore
 from kiro_crew.memory import MemoryStore
 from kiro_crew.skills import SkillsLoader
@@ -64,12 +66,39 @@ class TestReplyLanguageRule:
         assert "only when the user asks for it in this conversation" in block
 
     def test_the_rule_outranks_the_levels_user_language_line(self):
-        """``answer_only`` ends with "Reply in the user's language.", written for
-        auto; the language section comes after it and says it wins."""
+        """``answer_only``'s own "Reply in the user's language." is written for a
+        chat with no language section, so a set language leaves it out; the
+        section still says it wins over any such line and [UI LANGUAGE]."""
         block = _section("answer_only", "ja")
-        assert block.index("Reply in the user's language.") < block.index("## Reply language")
+        assert "Reply in the user's language." not in block
         assert 'outranks any "user\'s language" rule above' in block
         assert "the reply sentence in [UI LANGUAGE]" in " ".join(block.split())
+        # The concise level's bullet is about content as well, so it stays.
+        assert "Preserve the user's language" in _section("concise", "ja")
+
+    @pytest.mark.parametrize(
+        ("preferred", "auto"),
+        [("", reply_language.FOLLOW_USER), ("", "zh"), ("ja", ""), ("zh-CN", "zh")],
+    )
+    def test_one_language_rule_per_frame(self, preferred, auto):
+        cfg = SimpleNamespace(
+            dashboard=SimpleNamespace(
+                widget_density="more", verbosity="answer_only", preferred_language=preferred
+            )
+        )
+        block = _build_response_preferences_section(cfg, auto_language=auto)
+        assert block.count("## Reply language") == 1
+        assert "Reply in the user's language." not in block
+
+    @pytest.mark.parametrize("level", ["answer_only", "ultra"])
+    def test_with_no_language_section_answer_only_keeps_its_language_line(self, level):
+        block = _section(level, "")
+        assert block.count("Reply in the user's language.") == 1
+        assert "## Reply language" not in block
+        # The line closes the level's rules, right before the frame's footer.
+        assert block.rstrip().endswith(
+            "Reply in the user's language.\n" + _RESPONSE_PREFERENCES_FOOTER
+        )
 
     def test_payload_and_text_for_other_readers_keep_their_language(self):
         block = " ".join(_section("concise", "de").split())
@@ -184,8 +213,15 @@ class TestFollowUpTurnsRepeatTheLanguage:
     def test_a_wake_turn_carries_the_language_when_set(self, tmp_path, close_skills_loaders):
         msg = self._follow_up(tmp_path, {"preferred_language": "zh-CN", "verbosity": "concise"})
         folded = " ".join(msg.split())
-        assert "reply in Simplified Chinese" in folded
+        # The short form: the turn's English text, tool output or files change nothing.
+        assert (
+            "Reply in Simplified Chinese, whatever language messages, tool output or files use"
+            in folded
+        )
         assert "only when the user asks" in folded  # a mid-chat switch still wins
+        assert "keeps the project's own language" in folded
+        # The full rule's reason rides only the session frame.
+        assert "A reader who mixes languages" not in folded
         assert msg.count("## Reply language") == 1
         # The style level rides as one reminder line, not the whole rule set.
         assert "## Reply style: Concise (still on)" in msg
@@ -214,6 +250,55 @@ class TestFollowUpTurnsRepeatTheLanguage:
     def test_post_compaction_sends_the_full_frame_once(self, tmp_path, close_skills_loaders):
         msg = self._follow_up(tmp_path, {"preferred_language": "zh-CN"}, needs_reinjection=True)
         assert msg.count("## Reply language") == 1
+
+
+class TestAWorkflowStepGetsOneLine:
+    """A script reads a step's text, so it gets no [RESPONSE PREFERENCES] frame. The run's
+    result is also shown to the person who started it, so their language still holds."""
+
+    @staticmethod
+    def _step(tmp_path, dashboard: dict, **kw) -> str:
+        kw.setdefault("is_new_session", True)
+        return TestFollowUpTurnsRepeatTheLanguage._follow_up(
+            tmp_path,
+            dashboard,
+            session_key="wf-worker:run-1:ab12",
+            runtime_source="workflow",
+            interactive=False,
+            **kw,
+        )
+
+    @pytest.mark.parametrize("is_new_session", [True, False])
+    def test_a_set_language_is_named_outside_the_frame(
+        self, tmp_path, close_skills_loaders, is_new_session
+    ):
+        """The first step of a named session and each later one."""
+        msg = self._step(
+            tmp_path,
+            {"language": "zh-CN", "preferred_language": "zh-CN", "verbosity": "answer_only"},
+            is_new_session=is_new_session,
+        )
+        assert msg.count("Write the prose of your result in Simplified Chinese,") == 1
+        assert "Any output format the task sets, code," in msg
+        assert "keep the project's own language" in msg
+        assert "This outranks the reply sentence in [UI LANGUAGE]." in msg
+        assert "[RESPONSE PREFERENCES" not in msg
+        assert "Reply style" not in msg
+
+    @pytest.mark.parametrize("raw", ["", "klingon"])
+    def test_auto_or_an_unknown_code_follows_the_user(self, tmp_path, close_skills_loaders, raw):
+        msg = self._step(tmp_path, {"preferred_language": raw})
+        assert msg.count("Reply in the user's language.") == 1
+        assert "Write the prose of your result" not in msg
+
+    @pytest.mark.parametrize(
+        ("session_key", "source"),
+        [("subagent:abc123", None), ("dashboard:main", None), ("wf:run-1:0", "dashboard")],
+    )
+    def test_no_other_session_gets_it(self, session_key, source):
+        cfg = SimpleNamespace(dashboard=SimpleNamespace(preferred_language="zh-CN"))
+        assert workflow_language_line(cfg, session_key, source) == ""
+        assert workflow_language_line(cfg, session_key, "workflow") != ""
 
 
 class TestCodeListsAgree:

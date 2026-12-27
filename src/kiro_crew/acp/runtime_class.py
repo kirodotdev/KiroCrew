@@ -332,6 +332,7 @@ class AcpRuntime:
         forward_ssh_auth_sock: bool | None = None,
         agent_env: dict[str, str] | None = None,
         kas_telemetry: bool | None = None,
+        codex_external_sandbox: bool | None = None,
         background_qos: bool = False,
     ):
         if work_dir:
@@ -499,6 +500,9 @@ class AcpRuntime:
         # The FROZEN telemetry opt-out a chat-sharing placement keyed on, sent in the
         # KAS ``initialize``; None judges it at spawn, as every other caller does.
         self._kas_telemetry_override = kas_telemetry
+        # The FROZEN ``agent.codex_external_sandbox`` a chat-sharing placement keyed on;
+        # None reads it at spawn.
+        self._codex_external_sandbox_override = codex_external_sandbox
         self._member_context = member_context
         if memory_mode not in {"persistent", "incognito", "temporary"}:
             raise ValueError("Invalid session memory mode")

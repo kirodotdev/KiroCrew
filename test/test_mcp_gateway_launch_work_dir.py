@@ -139,7 +139,7 @@ class _SpawnCaptured(RuntimeError):
     pass
 
 
-def _daemon_env(monkeypatch, tmp_path, spec_work_dir: str) -> dict:
+def _daemon_env(monkeypatch, tmp_path, sock_dir, spec_work_dir: str) -> dict:
     """The env ``GatewayManager._spawn_once`` hands gatewayd."""
     from kiro_crew.mcp_gateway.manager import GatewayManager, GatewaySpec
 
@@ -151,7 +151,7 @@ def _daemon_env(monkeypatch, tmp_path, spec_work_dir: str) -> dict:
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_spawn)
     manager = GatewayManager(
-        GatewaySpec(socket_path=tmp_path / "gateway.sock", backend_work_dir=spec_work_dir)
+        GatewaySpec(socket_path=sock_dir / "gateway.sock", backend_work_dir=spec_work_dir)
     )
     monkeypatch.setattr(manager, "_gatewayd_log_path", lambda: tmp_path / "gatewayd.stdout")
     monkeypatch.setattr(manager, "_credential_watch_paths", lambda: [])
@@ -160,16 +160,19 @@ def _daemon_env(monkeypatch, tmp_path, spec_work_dir: str) -> dict:
     return captured["env"]
 
 
-def test_the_manager_hands_gatewayd_the_rewrites_work_dir(tmp_path, monkeypatch):
+def test_the_manager_hands_gatewayd_the_rewrites_work_dir(tmp_path, short_sock_dir, monkeypatch):
     from kiro_crew.mcp_gateway import manager
 
     assert manager.BACKEND_WORK_DIR_ENV == BACKEND_WORK_DIR_ENV
     rewriters = str(tmp_path / "workspace" / "_default")
     monkeypatch.setenv(BACKEND_WORK_DIR_ENV, str(tmp_path / "inherited"))
 
-    assert _daemon_env(monkeypatch, tmp_path, rewriters)[BACKEND_WORK_DIR_ENV] == rewriters
+    assert (
+        _daemon_env(monkeypatch, tmp_path, short_sock_dir, rewriters)[BACKEND_WORK_DIR_ENV]
+        == rewriters
+    )
     # Without one in the spec, an inherited value is not passed on either.
-    assert BACKEND_WORK_DIR_ENV not in _daemon_env(monkeypatch, tmp_path, "")
+    assert BACKEND_WORK_DIR_ENV not in _daemon_env(monkeypatch, tmp_path, short_sock_dir, "")
 
 
 def test_an_unresolvable_work_dir_falls_back_to_the_frames(approved_srv, tmp_path, monkeypatch):

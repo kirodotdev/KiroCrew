@@ -72,7 +72,9 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import browser_host_trust
+from kiro_crew.browser_harness import frame_check
 from kiro_crew.browser_harness import ops as _ops
+from kiro_crew.browser_harness import pointer_ops
 from kiro_crew.browser_harness.frames import split_frame_ref
 from kiro_crew.platform_compat import lstat_is_name_surrogate
 
@@ -690,18 +692,35 @@ _DELIVERY_REFUSALS: dict[str, tuple[str, str]] = {
 }
 
 
+async def _landing(
+    ctx: _ops.OpContext, via: str, ref: str, found: dict[str, Any]
+) -> dict[str, Any] | None:
+    """The refusal of files that would now go to a page the session may not use, or ``None``.
+    A point is put in *found* as it is judged."""
+    if via == "input":
+        return await frame_check.refuse_refs(ctx, ref)
+    aimed = await frame_check.aim(ctx, (found["x"], found["y"]))
+    if isinstance(aimed, dict):
+        return aimed
+    ((found["x"], found["y"]),) = aimed
+    return None
+
+
 async def _target(ctx: _ops.OpContext, via: str, ref: str, args: dict[str, Any]) -> dict[str, Any]:
     """What *ref* (or, for a chooser or a drop, the ``x``, ``y`` point) is for *via*:
     ``{"ok": True, ...}`` or a refusal."""
     if via != "input":
-        if ref:
-            return await _ops._resolve(ctx, ref)
         # A drop zone is often a plain element the snapshot gives no ref: the point,
         # in the same pixels ``click`` takes, is checked by the helper's own hit test.
-        point = await _ops._point(ctx, args, "ref", "x", "y")
+        point = await pointer_ops.point(ctx, args, "ref", "x", "y")
         if isinstance(point, dict):
             return point
-        return {"ok": True, "x": point[0], "y": point[1]}
+        aimed = await frame_check.aim(ctx, point)  # before a file is read
+        if isinstance(aimed, dict):
+            return aimed
+        return {"ok": True, "x": aimed[0][0], "y": aimed[0][1]}
+    if refused := await frame_check.refuse_refs(ctx, ref):
+        return refused
     found = await _ops._page(ctx, "fileInput", ref)
     code = found.get("code") if isinstance(found, dict) else None
     if isinstance(found, dict) and found.get("ok"):
@@ -745,6 +764,17 @@ async def _deliver(
     ctx: _ops.OpContext, via: str, ref: str, found: dict[str, Any], staged: Staged
 ) -> Any:
     files = [str(path) for path in staged.deliver]
+    if via == "chooser" and ctx.sites:
+        # The picker's input can be in another page than the button that opened it.
+        picker = await ctx.helper("chooser_files", x=found["x"], y=found["y"])
+        opened = picker.get("opened") if isinstance(picker, dict) else None
+        if not opened:
+            return picker
+        if refused := await frame_check.chooser_address_refusal(ctx, opened["address"]):
+            return refused
+        if len(files) > 1 and opened["mode"] != "selectMultiple":
+            return {"ok": False, "code": "not_multiple"}
+        return await ctx.helper("chooser_files", files=files, opened=opened)
     if via == "chooser":
         return await ctx.helper("chooser_files", x=found["x"], y=found["y"], files=files)
     if via == "drop":
@@ -819,23 +849,30 @@ async def run(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
         for path in shown:
             _audit(path, None, exc.code)
         return _ops.refusal(exc.code, exc.error)
-    if ctx.upload_grant_host:
-        # Staging takes a while; a chooser or a drop acts on whatever page is there.
-        moved = await browser_host_trust.recheck(ctx.upload_grant_host, "upload", args, ctx.helper)
-        if moved is not None:
-            await asyncio.to_thread(_drop_staged, staged.folder)
-            _audit_all(staged, str(moved.get("code")))
-            return moved
     names = ", ".join(path.name for path in staged.deliver)
-    await _ops._step(ctx, f"Upload {names} to {where}"[:120])
+    refused = None
     try:
-        result = await _deliver(ctx, via, ref, found, staged)
+        if ctx.upload_grant_host:
+            # Staging takes a while; a chooser or a drop acts on whatever page is there.
+            refused = await browser_host_trust.recheck(
+                ctx.upload_grant_host, "upload", args, ctx.helper
+            )
+        refused = refused or await _landing(ctx, via, ref, found)
+        if refused is None:
+            await _ops._step(ctx, f"Upload {names} to {where}"[:120])
+            result = await _deliver(ctx, via, ref, found, staged)
+            if isinstance(result, dict) and result.get("code") == "site_not_allowed":
+                refused = result
     except BaseException:
         # Off the loop and not awaited: a folder tree can be large, and a cancelled
         # op must still unwind at once.
         asyncio.get_running_loop().run_in_executor(None, _drop_staged, staged.folder)
         _audit_all(staged, "browser_error")
         raise
+    if refused is not None:
+        await asyncio.to_thread(_drop_staged, staged.folder)
+        _audit_all(staged, str(refused.get("code")))
+        return refused
     if not isinstance(result, dict) or not result.get("ok"):
         await asyncio.to_thread(_drop_staged, staged.folder)
         code = result.get("code") if isinstance(result, dict) else None

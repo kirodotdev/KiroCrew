@@ -15,6 +15,10 @@ the adapter's own seams; no real binary starts.
 
 from __future__ import annotations
 
+import errno
+import logging
+import os
+
 import pytest
 from test_acp_mimocode_launch import _MimoCodeLaunchRig
 
@@ -25,7 +29,7 @@ from kiro_crew.telegram.transport_dispatch import _user_safe_failure_reason
 
 
 def _refused(
-    monkeypatch, tmp_path, *, probe_exit: int = 0, probe_raise=None, **rig_kwargs
+    monkeypatch, tmp_path, *, probe_exit: int = 0, probe_raise=None, probe_stderr="", **rig_kwargs
 ) -> AcpToolGateUnroutable:
     rig = _MimoCodeLaunchRig(monkeypatch, tmp_path, **rig_kwargs)
     if probe_exit or probe_raise:
@@ -37,6 +41,7 @@ def _refused(
             done = rig_run(argv, **kwargs)
             if "--version" in argv:
                 done.returncode = probe_exit
+                done.stderr = probe_stderr
             return done
 
         monkeypatch.setattr(mimocode_mod.subprocess_mod, "run", _failing_probe)
@@ -91,23 +96,78 @@ def test_a_version_refused_start_shows_its_reason_on_every_chat_surface(
 
 
 @pytest.mark.parametrize(
-    ("probe_exit", "probe_raise"),
+    ("probe_exit", "probe_raise", "probe_stderr", "detail", "logged_detail"),
     [
-        (1, None),
-        (0, OSError("the sandbox could not start the probe")),
-        (0, mimocode_mod.subprocess_mod.TimeoutExpired(["mimo", "--version"], 15.0)),
+        (1, None, "", "(exited 1)", ": exited 1"),
+        (-9, None, "", "(killed by signal 9)", ": killed by signal 9"),
+        (
+            1,
+            None,
+            "EPERM: operation not permitted, mkdir '/tmp/x'\n",
+            "(exited 1)",
+            ": exited 1: the OS denied the operation",
+        ),
+        (
+            1,
+            None,
+            "mimo: something odd at /tmp/x\n",
+            "(exited 1)",
+            ": exited 1, and its stderr holds no message",
+        ),
+        (
+            0,
+            OSError("the sandbox could not start the probe"),
+            "",
+            "(could not start)",
+            ": could not start",
+        ),
+        (
+            0,
+            OSError(13, "exec of /tmp/x denied"),
+            "",
+            "(could not start)",
+            f": could not start: {os.strerror(errno.EACCES)}",
+        ),
+        (
+            0,
+            mimocode_mod.subprocess_mod.TimeoutExpired(["mimo", "--version"], 15.0),
+            "",
+            "(timed out after 15s)",
+            ": timed out after 15s",
+        ),
     ],
-    ids=["probe-exited-non-zero", "probe-could-not-start", "probe-timed-out"],
+    ids=[
+        "probe-exited-non-zero",
+        "probe-killed-by-signal",
+        "probe-stderr-recognised",
+        "probe-stderr-unrecognised",
+        "probe-could-not-start",
+        "probe-exec-denied",
+        "probe-timed-out",
+    ],
 )
 def test_a_version_check_that_did_not_finish_asks_for_a_retry(
-    monkeypatch, tmp_path, probe_exit, probe_raise
+    monkeypatch, tmp_path, caplog, probe_exit, probe_raise, probe_stderr, detail, logged_detail
 ) -> None:
-    """A check that did not finish says nothing about the binary: it asks for a retry first."""
-    exc = _refused(monkeypatch, tmp_path, probe_exit=probe_exit, probe_raise=probe_raise)
+    """A check that did not finish says nothing about the binary: it says which way the
+    check failed and asks for a retry first."""
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.acp.client"):
+        exc = _refused(
+            monkeypatch,
+            tmp_path,
+            probe_exit=probe_exit,
+            probe_raise=probe_raise,
+            probe_stderr=probe_stderr,
+        )
     text = str(exc)
     assert text.startswith(
-        "MiMo Code launch refused: Kiro Crew could not finish checking MiMo Code's version"
+        "MiMo Code launch refused: Kiro Crew could not finish checking MiMo Code's version "
+        + detail
     )
+    assert "the sandbox could not start the probe" not in text
+    assert "/tmp/x" not in text
+    logged = [r.getMessage() for r in caplog.records if "version check failed" in r.getMessage()]
+    assert len(logged) == 1 and logged_detail in logged[0] and "/tmp/x" not in logged[0]
     assert "did not report a readable version" not in text
     assert "Send the message again to retry" in text
     assert _surfaces_showing(exc) == ["telegram", "slack", "side-chat"]

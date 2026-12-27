@@ -14,6 +14,7 @@ import string
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from kiro_crew.acp._dispatch_parts.tool_call_provenance import MAX_ACTIVE_TOOL_CALLS
 from kiro_crew.acp.harness_tool_names import (
     claude_fused_mcp_tool,
     opencode_fused_mcp_tool,
@@ -418,7 +419,7 @@ class InFlightToolTracker:
     classification, or ``None``).
     """
 
-    __slots__ = ("_calls", "_current_id", "_evicted_count", "_idless", "_max_calls")
+    __slots__ = ("_spent", "_calls", "_current_id", "_evicted_count", "_idless", "_max_calls")
 
     def __init__(self, max_calls: int | None = None) -> None:
         # Insertion order IS dispatch order, so the newest remaining call is
@@ -426,6 +427,8 @@ class InFlightToolTracker:
         # any order and the judged call must fall back to the most recent one
         # still open, not the oldest.
         self._calls: dict[str, tuple[ToolCallState, object]] = {}
+        # The calls that vouch for no request (:meth:`spend`). None: no call does.
+        self._spent: set[str] | None = set()
         self._current_id: str = ""
         # An id-less dispatch (a backend that omits a toolCallId, or a sub-agent
         # native-child call that will never get a terminal frame here) is the
@@ -606,10 +609,28 @@ class InFlightToolTracker:
             return False
         return call_id == self._current_id
 
+    def spend(self, call_id: str) -> bool:
+        """Let *call_id* vouch for no request of its tool until the next prompt
+        (``agent_sdk.open_calls``), also when the harness repeats a frame. Past the bound
+        on the calls of one turn no call of it vouches for any. Returns whether this one
+        could."""
+        if self.is_spent(call_id):
+            return False
+        assert self._spent is not None
+        if len(self._spent) >= MAX_ACTIVE_TOOL_CALLS:
+            self._spent = None
+            return False
+        self._spent.add(call_id)
+        return True
+
+    def is_spent(self, call_id: str) -> bool:
+        return self._spent is None or call_id in self._spent
+
     def clear(self) -> bool:
         """Drop every call (prompt start). Returns whether a judged call existed."""
         had = bool(self._current_id) or bool(self._calls) or self._idless is not None
         self._calls.clear()
+        self._spent = set()
         self._current_id = ""
         self._idless = None
         self._evicted_count = 0

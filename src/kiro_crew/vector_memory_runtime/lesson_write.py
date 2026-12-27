@@ -19,10 +19,12 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import re
 import struct
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
+from kiro_crew import memory_lesson_words as _lesson_word_rules
 from kiro_crew import memory_schema
 from kiro_crew.lesson_validation import (
     LESSON_APPLIES_ON_TOPIC,
@@ -39,6 +41,7 @@ from kiro_crew.project_scope import (
     scope_selector_is_inadmissible,
 )
 from kiro_crew.validation import normalize_lesson_category
+from kiro_crew.vector_memory_runtime import count_cache as _count_cache
 from kiro_crew.vector_memory_runtime import lesson_candidates as _lesson_candidates
 from kiro_crew.vector_memory_runtime import lessons as _lessons
 from kiro_crew.vector_memory_runtime.write_outcomes import LessonWriteOutcome, LessonWriteResult
@@ -84,6 +87,16 @@ def _declined_by_outranking_row(existing: dict, report: str, source: str) -> Les
         winner=report,
         winner_repo_scope=_lessons._lesson_scope(json.loads(existing["value_json"])),
     )
+
+
+def _stands_as_whole_words(phrase: str, text: str) -> bool:
+    """Whether *phrase* is in *text* at least once with no word running on past an end.
+
+    An end runs on when an ASCII letter, digit or underscore sits on both sides of it
+    ("use uv" in "reuse uvicorn"). Any other neighbour, CJK text included, ends a word.
+    """
+    edge = r"(?:(?<!\w)|(?!\w))"
+    return re.search(edge + re.escape(phrase) + edge, text, re.ASCII) is not None
 
 
 def _declined_by_stored_clause(existing: dict, report: str) -> LessonWriteResult:
@@ -147,7 +160,7 @@ def write_lesson(
       which reports ``deduped`` / ``semantic_similarity``.
 
     No rule deletes a stored row that outranks this write. A submission that contains
-    such a row, or shares half its keywords, reports ``deduped`` /
+    such a row as whole words, or shares half its keywords, reports ``deduped`` /
     ``higher_authority_overlap`` naming it, except a standing submission over an
     ``on_topic`` row, which is stored beside it (``lessons.tier_permissions``).
 
@@ -302,7 +315,8 @@ def write_lesson(
     # because the tier is write-once. Reported back so a caller guarding a
     # DELETION on the tier reads what is stored rather than what was sent.
     effective_applies = applies
-    rule_words = self._lesson_keywords(rule_lower)
+    # Read folded, so a full-width or zero-width-split rewording has the same words.
+    rule_words = _lesson_word_rules.topic_keywords(rule_lower)
     # Same reasoning as write_episodic: carry the space generation to the write
     # so a swap landing between the embed and the lock cannot commit a vector
     # from the previous space.
@@ -471,16 +485,24 @@ def write_lesson(
             # branch order) is left to that branch, which declines against an
             # outranking row too unless the write is standing and the row is an
             # `on_topic` finding. The predicates mirror the scan's own, on the
-            # same normalized text.
+            # same normalized text: a row that would decline the write and sits only
+            # inside a word of it is not contained, here as in the scan.
             pre_lower = pre_text.lower()
-            if rule_lower in pre_lower or pre_lower in rule_lower:
+            if rule_lower in pre_lower:
                 continue
-            if rule_words:
-                pre_words = self._lesson_keywords(pre_lower)
-                if pre_words and (
-                    len(rule_words & pre_words) / max(len(rule_words), len(pre_words)) >= 0.5
-                ):
-                    continue
+            if pre_lower in rule_lower and not (
+                source != "migration"
+                and _outranks_write(existing, source, confidence)
+                and not _lessons.tier_permissions(existing, applies)[1]
+                and not _stands_as_whole_words(pre_lower, rule_lower)
+            ):
+                continue
+            pre_words = _lesson_word_rules.topic_keywords(pre_lower)
+            if (
+                _lesson_word_rules.topic_overlap(rule_lower, rule_words, pre_lower, pre_words)
+                >= _lesson_word_rules.TOPIC_OVERLAP
+            ):
+                continue
             row_blob = existing.get("embedding")
             if not (isinstance(row_blob, bytes) and len(row_blob) >= 4):
                 continue
@@ -572,12 +594,16 @@ def write_lesson(
                 winner=existing_report,
                 winner_repo_scope=_lessons._lesson_scope(json.loads(existing["value_json"])),
             )
-        if existing_lower in rule_lower:
+        # A row this write would be declined against is contained only as whole words:
+        # "use uv" inside "reuse uvicorn" is another rule, left to the tests below.
+        if existing_lower in rule_lower and not (
+            declines_on_match and not _stands_as_whole_words(existing_lower, rule_lower)
+        ):
             if declines_on_match:
                 return _declined_by_outranking_row(existing, existing_report, source)
             # A longer rule that adds a significant word is a narrower rule and still
             # retires this one; one that adds none restates it.
-            if keeps_clause and rule_words <= self._lesson_keywords(existing_lower):
+            if keeps_clause and rule_words <= _lesson_word_rules.topic_keywords(existing_lower):
                 return _declined_by_stored_clause(existing, existing_report)
             # Like the topic and semantic branches below, this one deletes nothing:
             # at most it queues the supersede, and the drain after ``set_semantic``
@@ -588,34 +614,33 @@ def write_lesson(
                 )
             continue
 
-        # Topic overlap dedup
-        if rule_words:
-            existing_words = self._lesson_keywords(existing_lower)
-            if existing_words:
-                overlap = rule_words & existing_words
-                # Divided by the LARGER keyword set, not the smaller one. Against
-                # the smaller set the ratio measures "how much of the shorter rule
-                # the longer one covers", so a two-word rule whose words both
-                # appear in a nineteen-word rule scores 100% and DELETES it —
-                # detailed guidance destroyed by a terse near-truism. Against the
-                # larger set the score is symmetric, and reaching 0.5 requires the
-                # two rules to genuinely be about the same thing.
-                ratio = len(overlap) / max(len(rule_words), len(existing_words))
-                if ratio >= 0.5:
-                    if declines_on_match:
-                        return _declined_by_outranking_row(existing, existing_report, source)
-                    if keeps_clause:
-                        return _declined_by_stored_clause(existing, existing_report)
-                    if may_retire_existing:
-                        deferred_supersedes.append(
-                            (
-                                existing["key"],
-                                existing_report,
-                                existing["value_json"],
-                                "%.0f%% keyword overlap" % (ratio * 100),
-                            )
-                        )
-                    continue
+        # Topic overlap dedup. Divided by the LARGER word set, not the smaller one
+        # (``memory_lesson_words.topic_overlap``). Against the smaller set the ratio
+        # measures "how much of the shorter rule the longer one covers", so a
+        # two-word rule whose words both appear in a nineteen-word rule scores 100%
+        # and DELETES it — detailed guidance destroyed by a terse near-truism.
+        # Against the larger set the score is symmetric, and reaching 0.5 requires
+        # the two rules to genuinely be about the same thing. A rule with no keyword
+        # ("use uv") is one topic only with a rule naming exactly its subject words.
+        existing_words = _lesson_word_rules.topic_keywords(existing_lower)
+        ratio = _lesson_word_rules.topic_overlap(
+            rule_lower, rule_words, existing_lower, existing_words
+        )
+        if ratio >= _lesson_word_rules.TOPIC_OVERLAP:
+            if declines_on_match:
+                return _declined_by_outranking_row(existing, existing_report, source)
+            if keeps_clause:
+                return _declined_by_stored_clause(existing, existing_report)
+            if may_retire_existing:
+                deferred_supersedes.append(
+                    (
+                        existing["key"],
+                        existing_report,
+                        existing["value_json"],
+                        "%.0f%% keyword overlap" % (ratio * 100),
+                    )
+                )
+            continue
 
         # Semantic dedup via the stored embedding. A row with none is not compared:
         # this write never embeds another lesson (the backfill sweep does).
@@ -875,18 +900,23 @@ def update_lesson_applies(
         return "refused"
     new_json = json.dumps(value, ensure_ascii=False)
     crew = self._lineage == memory_schema.LINEAGE_CREW
-    with self._db_lock, self.db:
-        # The body read above is the compare: a row that changed since is not written.
-        cursor = self.db.execute(
-            f"UPDATE {self._sem_rel} SET value_json=?, updated_at=?{', text=?' if crew else ''} "
-            f"WHERE key=? AND value_json=? AND is_deleted=0{self._sem_guard}",
-            (new_json, vm._now_iso(), *((new_json,) if crew else ()), key, old_json),
-        )
-        if not cursor.rowcount:
-            return "conflict"
-        self._record_mutation("directive", key, row, "user_explicit")
-        self._invalidate_semantic_scoring(key)
-    self._log_event("update", "semantic", key, old_json, new_json, "user_explicit")
+    with self._db_lock:
+        changes_before = self.db.total_changes
+        with self.db:
+            # The body read above is the compare: a row that changed since is not written.
+            cursor = self.db.execute(
+                f"UPDATE {self._sem_rel} SET value_json=?, updated_at=?{', text=?' if crew else ''} "
+                f"WHERE key=? AND value_json=? AND is_deleted=0{self._sem_guard}",
+                (new_json, vm._now_iso(), *((new_json,) if crew else ()), key, old_json),
+            )
+            if not cursor.rowcount:
+                return "conflict"
+            self._record_mutation("directive", key, row, "user_explicit")
+            self._invalidate_semantic_scoring(key)
+        self._log_event("update", "semantic", key, old_json, new_json, "user_explicit")
+        # One lesson row and its bookkeeping changed, no fact row, so the fact rows
+        # V2 recall keeps stay current.
+        _count_cache.note_fact_neutral_write(self, changes_before)
     return "updated"
 
 

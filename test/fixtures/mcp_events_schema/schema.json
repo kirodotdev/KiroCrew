@@ -1,0 +1,1644 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://modelcontextprotocol.io/ext-events/beta/schema.json",
+  "title": "MCP Events Extension (Beta)",
+  "description": "Wire types for io.modelcontextprotocol/events, based on MCP 2026-07-28. Validate a named $defs entry, not the schema container itself.",
+  "$defs": {
+    "EventsCapability": {
+      "description": "The server's settings object for `io.modelcontextprotocol/events` in\n`capabilities.extensions`. A client declares the same identifier with an\nempty object.",
+      "type": "object",
+      "properties": {
+        "listChanged": {
+          "description": "Whether the server sends `notifications/events/list_changed`.",
+          "default": false,
+          "type": "boolean"
+        }
+      }
+    },
+    "EventsSubscriptionFilter": {
+      "description": "The `notifications` filter of `subscriptions/listen`, with the field this\nextension adds.",
+      "type": "object",
+      "properties": {
+        "eventsListChanged": {
+          "description": "If true, receive notifications/events/list_changed.",
+          "type": "boolean"
+        },
+        "toolsListChanged": {
+          "description": "If true, receive {@link ToolListChangedNotificationnotifications/tools/list_changed}.",
+          "type": "boolean"
+        },
+        "promptsListChanged": {
+          "description": "If true, receive {@link PromptListChangedNotificationnotifications/prompts/list_changed}.",
+          "type": "boolean"
+        },
+        "resourcesListChanged": {
+          "description": "If true, receive {@link ResourceListChangedNotificationnotifications/resources/list_changed}.",
+          "type": "boolean"
+        },
+        "resourceSubscriptions": {
+          "description": "Subscribe to {@link ResourceUpdatedNotificationnotifications/resources/updated} for these resource URIs.\nReplaces the former `resources/subscribe` RPC.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "EventDeliveryMode": {
+      "description": "A way an event type can be delivered.",
+      "enum": [
+        "poll",
+        "push",
+        "webhook"
+      ],
+      "type": "string"
+    },
+    "EventType": {
+      "description": "An event type a server offers, as returned by `events/list`.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Event type name.",
+          "type": "string"
+        },
+        "title": {
+          "description": "Human-readable name for display. Clients SHOULD display `name` when it is absent.",
+          "type": "string"
+        },
+        "description": {
+          "description": "What the event is and when it fires.",
+          "type": "string"
+        },
+        "delivery": {
+          "description": "The delivery modes the event type supports: any non-empty subset.",
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EventDeliveryMode"
+          }
+        },
+        "inputSchema": {
+          "description": "JSON Schema for valid subscription arguments. A property MAY carry an\n`x-mcp-header` annotation, as on tools.",
+          "type": "object",
+          "additionalProperties": {},
+          "properties": {
+            "$schema": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "object"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        "payloadSchema": {
+          "description": "JSON Schema for `data` in delivered events.",
+          "type": "object",
+          "additionalProperties": {},
+          "properties": {
+            "$schema": {
+              "type": "string"
+            }
+          }
+        },
+        "_meta": {
+          "description": "Represents the contents of a `_meta` field, which clients and servers use to attach additional metadata to their interactions.\n\nCertain key names are reserved by MCP for protocol-level metadata; implementations MUST NOT make assumptions about values at these keys. Additionally, specific schema definitions may reserve particular names for purpose-specific metadata, as declared in those definitions.\n\nValid keys have two segments:\n\n**Prefix:**\n- Optional — if specified, MUST be a series of _labels_ separated by dots (`.`), followed by a slash (`/`).\n- Labels MUST start with a letter and end with a letter or digit. Interior characters may be letters, digits, or hyphens (`-`).\n- Implementations SHOULD use reverse DNS notation (e.g., `com.example/` rather than `example.com/`).\n- Any prefix where the second label is `modelcontextprotocol` or `mcp` is **reserved** for MCP use. For example: `io.modelcontextprotocol/`, `dev.mcp/`, `org.modelcontextprotocol.api/`, and `com.mcp.tools/` are all reserved. However, `com.example.mcp/` is NOT reserved, as the second label is `example`.\n\n**Name:**\n- Unless empty, MUST start and end with an alphanumeric character (`[a-z0-9A-Z]`).\n- Interior characters may be alphanumeric, hyphens (`-`), underscores (`_`), or dots (`.`).",
+          "$ref": "#/$defs/MetaObject"
+        }
+      },
+      "required": [
+        "delivery",
+        "description",
+        "inputSchema",
+        "name",
+        "payloadSchema"
+      ]
+    },
+    "ListEventsRequestParams": {
+      "type": "object",
+      "properties": {
+        "cursor": {
+          "description": "An opaque token representing the current pagination position.\nIf provided, the server should return results starting after this cursor.",
+          "type": "string"
+        },
+        "_meta": {
+          "$ref": "#/$defs/RequestMetaObject"
+        }
+      },
+      "required": [
+        "_meta"
+      ]
+    },
+    "ListEventsRequest": {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "const": "events/list"
+        },
+        "params": {
+          "$ref": "#/$defs/PaginatedRequestParams"
+        },
+        "jsonrpc": {
+          "type": "string",
+          "const": "2.0"
+        },
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "id",
+        "jsonrpc",
+        "method",
+        "params"
+      ]
+    },
+    "ListEventsResult": {
+      "type": "object",
+      "properties": {
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EventType"
+          }
+        },
+        "nextCursor": {
+          "description": "An opaque token representing the pagination position after the last returned result.\nIf present, there may be more results available.",
+          "type": "string"
+        },
+        "_meta": {
+          "description": "Extends {@link MetaObject} with additional result-specific fields. All key naming rules from `MetaObject` apply.",
+          "$ref": "#/$defs/ResultMetaObject"
+        },
+        "resultType": {
+          "description": "Indicates the type of the result, which allows the client to determine\nhow to parse the result object.\n\nServers implementing this protocol version MUST include this field.\nFor backward compatibility, when a client receives a result from a\nserver implementing an earlier protocol version (which does not include\n`resultType`), the client MUST treat the absent field as `\"complete\"`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "events",
+        "resultType"
+      ]
+    },
+    "ListEventsResultResponse": {
+      "type": "object",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/ListEventsResult"
+        },
+        "jsonrpc": {
+          "type": "string",
+          "const": "2.0"
+        },
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "id",
+        "jsonrpc",
+        "result"
+      ]
+    },
+    "EventListChangedNotification": {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "const": "notifications/events/list_changed"
+        },
+        "params": {
+          "description": "Common params for any notification.",
+          "$ref": "#/$defs/NotificationParams"
+        },
+        "jsonrpc": {
+          "type": "string",
+          "const": "2.0"
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "method"
+      ]
+    },
+    "EventCursor": {
+      "description": "A subscription position. `null` means \"now\": nothing is replayed, and an\nevent type that does not support replay always reports `null`.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "EventOccurrence": {
+      "description": "One occurrence of an event.",
+      "type": "object",
+      "properties": {
+        "eventId": {
+          "description": "Stable identifier of the upstream event, for deduplication within a subscription.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Event type name.",
+          "type": "string"
+        },
+        "timestamp": {
+          "description": "When the event occurred.",
+          "format": "date-time",
+          "type": "string"
+        },
+        "data": {
+          "description": "Payload that conforms to the event type's `payloadSchema`.",
+          "type": "object",
+          "additionalProperties": {}
+        },
+        "cursor": {
+          "description": "Subscription position after this event. Push and webhook only; poll\ncarries the cursor at the response level.",
+          "type": [
+            "null",
+            "string"
+          ]
+        },
+        "_meta": {
+          "description": "Reserved for protocol and extension metadata. Not governed by `payloadSchema`.",
+          "$ref": "#/$defs/MetaObject"
+        }
+      },
+      "required": [
+        "data",
+        "eventId",
+        "name",
+        "timestamp"
+      ]
+    },
+    "EventSubscriptionParams": {
+      "description": "The fields that identify a subscription and where it starts, common to\n`events/poll`, `events/stream` and `events/subscribe`.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Event type name.",
+          "type": "string"
+        },
+        "arguments": {
+          "description": "Subscription arguments, valid against the event type's `inputSchema`.",
+          "type": "object",
+          "additionalProperties": {}
+        },
+        "cursor": {
+          "description": "Where to start. Absent is the same as `null`: start from now.",
+          "type": [
+            "null",
+            "string"
+          ]
+        },
+        "maxAgeMs": {
+          "description": "Do not replay events older than this many milliseconds. Ignored when\n`cursor` is `null`.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "_meta": {
+          "$ref": "#/$defs/RequestMetaObject"
+        }
+      },
+      "required": [
+        "_meta",
+        "name"
+      ]
+    },
+    "PollEventsRequestParams": {
+      "type": "object",
+      "properties": {
+        "maxEvents": {
+          "description": "Cap on the number of events returned.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "name": {
+          "description": "Event type name.",
+          "type": "string"
+        },
+        "arguments": {
+          "description": "Subscription arguments, valid against the event type's `inputSchema`.",
+          "type": "object",
+          "additionalProperties": {}
+        },
+        "cursor": {
+          "description": "Where to start. Absent is the same as `null`: start from now.",
+          "type": [
+            "null",
+            "string"
+          ]
+        },
+        "maxAgeMs": {
+          "description": "Do not replay events older than this many milliseconds. Ignored when\n`cursor` is `null`.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "_meta": {
+          "$ref": "#/$defs/RequestMetaObject"
+        }
+      },
+      "required": [
+        "_meta",
+        "name"
+      ]
+    },
+    "PollEventsRequest": {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "const": "events/poll"
+        },
+        "params": {
+          "$ref": "#/$defs/PollEventsRequestParams"
+        },
+        "jsonrpc": {
+          "type": "string",
+          "const": "2.0"
+        },
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "id",
+        "jsonrpc",
+        "method",
+        "params"
+      ]
+    },
+    "PollEventsResult": {
+      "type": "object",
+      "properties": {
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EventOccurrence"
+          }
+        },
+        "cursor": {
+          "$ref": "#/$defs/EventCursor",
+          "description": "The position after the returned events. The client persists it."
+        },
+        "truncated": {
+          "description": "True when delivery started later than the supplied cursor: events were skipped.",
+          "type": "boolean"
+        },
+        "hasMore": {
+          "description": "True when more events are available now: poll again immediately.",
+          "type": "boolean"
+        },
+        "nextPollMs": {
+          "description": "Suggested wait before the next poll, in milliseconds, when `hasMore` is false.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "_meta": {
+          "description": "Extends {@link MetaObject} with additional result-specific fields. All key naming rules from `MetaObject` apply.",
+          "$ref": "#/$defs/ResultMetaObject"
+        },
+        "resultType": {
+          "description": "Indicates the type of the result, which allows the client to determine\nhow to parse the result object.\n\nServers implementing this protocol version MUST include this field.\nFor backward compatibility, when a client receives a result from a\nserver implementing an earlier protocol version (which does not include\n`resultType`), the client MUST treat the absent field as `\"complete\"`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cursor",
+        "events",
+        "hasMore",
+        "nextPollMs",
+        "resultType",
+        "truncated"
+      ]
+    },
+    "PollEventsResultResponse": {
+      "type": "object",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/PollEventsResult"
+        },
+        "jsonrpc": {
+          "type": "string",
+          "const": "2.0"
+        },
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "id",
+        "jsonrpc",
+        "result"
+      ]
+    },
+    "StreamEventsRequestParams": {
+      "type": "object",
+      "properties": {
+        "heartbeatMs": {
+          "description": "Suggested heartbeat interval in milliseconds. The server's grant on\n`notifications/events/active` is authoritative.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "name": {
+          "description": "Event type name.",
+          "type": "string"
+        },
+        "arguments": {
+          "description": "Subscription arguments, valid against the event type's `inputSchema`.",
+          "type": "object",
+          "additionalProperties": {}
+        },
+        "cursor": {
+          "description": "Where to start. Absent is the same as `null`: start from now.",
+          "type": [
+            "null",
+            "string"
+          ]
+        },
+        "maxAgeMs": {
+          "description": "Do not replay events older than this many milliseconds. Ignored when\n`cursor` is `null`.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "_meta": {
+          "$ref": "#/$defs/RequestMetaObject"
+        }
+      },
+      "required": [
+        "_meta",
+        "name"
+      ]
+    },
+    "StreamEventsRequest": {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "const": "events/stream"
+        },
+        "params": {
+          "$ref": "#/$defs/StreamEventsRequestParams"
+        },
+        "jsonrpc": {
+          "type": "string",
+          "const": "2.0"
+        },
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "id",
+        "jsonrpc",
+        "method",
+        "params"
+      ]
+    },
+    "EventStreamMetaObject": {
+      "description": "`_meta` on every push notification and on the stream's final result.",
+      "type": "object",
+      "properties": {
+        "io.modelcontextprotocol/subscriptionId": {
+          "$ref": "#/$defs/RequestId",
+          "description": "The JSON-RPC ID of the `events/stream` request."
+        }
+      },
+      "required": [
+        "io.modelcontextprotocol/subscriptionId"
+      ]
+    },
+    "StreamEventsResultMetaObject": {
+      "type": "object",
+      "properties": {
+        "io.modelcontextprotocol/subscriptionId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "io.modelcontextprotocol/serverInfo": {
+          "description": "Identifies the server software producing the response. Servers SHOULD\ninclude this field on every response unless specifically configured not\nto do so.\n\nThe {@link Implementation} schema requires `name` and `version`; other\nfields are optional.\n\nThe value is self-reported by the server and is not verified by the\nprotocol. It is intended for display, logging, and debugging. Clients\nSHOULD NOT use it to change their behavior, and SHOULD NOT rely on it for\nsecurity decisions.",
+          "$ref": "#/$defs/Implementation"
+        }
+      },
+      "required": [
+        "io.modelcontextprotocol/subscriptionId"
+      ]
+    },
+    "StreamEventsResult": {
+      "description": "The empty final frame of an `events/stream` request. Clients MUST NOT\ndepend on receiving it.",
+      "type": "object",
+      "properties": {
+        "_meta": {
+          "$ref": "#/$defs/StreamEventsResultMetaObject"
+        },
+        "resultType": {
+          "description": "Indicates the type of the result, which allows the client to determine\nhow to parse the result object.\n\nServers implementing this protocol version MUST include this field.\nFor backward compatibility, when a client receives a result from a\nserver implementing an earlier protocol version (which does not include\n`resultType`), the client MUST treat the absent field as `\"complete\"`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "_meta",
+        "resultType"
+      ]
+    },
+    "StreamEventsResultResponse": {
+      "type": "object",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/StreamEventsResult"
+        },
+        "jsonrpc": {
+          "type": "string",
+          "const": "2.0"
+        },
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "id",
+        "jsonrpc",
+        "result"
+      ]
+    },
+    "EventsActiveNotificationParams": {
+      "type": "object",
+      "properties": {
+        "cursor": {
+          "$ref": "#/$defs/EventCursor",
+          "description": "The position delivery starts from."
+        },
+        "truncated": {
+          "description": "True when delivery started later than the supplied cursor.",
+          "type": "boolean"
+        },
+        "heartbeatMs": {
+          "description": "The granted heartbeat interval in milliseconds.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "_meta": {
+          "$ref": "#/$defs/EventStreamMetaObject"
+        }
+      },
+      "required": [
+        "_meta",
+        "cursor",
+        "heartbeatMs",
+        "truncated"
+      ]
+    },
+    "EventsActiveNotification": {
+      "description": "Confirms a push subscription. Sent first, and again after a gap.",
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "const": "notifications/events/active"
+        },
+        "params": {
+          "$ref": "#/$defs/EventsActiveNotificationParams"
+        },
+        "jsonrpc": {
+          "type": "string",
+          "const": "2.0"
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ]
+    },
+    "EventNotificationParams": {
+      "type": "object",
+      "properties": {
+        "_meta": {
+          "$ref": "#/$defs/EventStreamMetaObject",
+          "description": "Reserved for protocol and extension metadata. Not governed by `payloadSchema`."
+        },
+        "eventId": {
+          "description": "Stable identifier of the upstream event, for deduplication within a subscription.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Event type name.",
+          "type": "string"
+        },
+        "timestamp": {
+          "description": "When the event occurred.",
+          "format": "date-time",
+          "type": "string"
+        },
+        "data": {
+          "description": "Payload that conforms to the event type's `payloadSchema`.",
+          "type": "object",
+          "additionalProperties": {}
+        },
+        "cursor": {
+          "description": "Subscription position after this event. Push and webhook only; poll\ncarries the cursor at the response level.",
+          "type": [
+            "null",
+            "string"
+          ]
+        }
+      },
+      "required": [
+        "_meta",
+        "data",
+        "eventId",
+        "name",
+        "timestamp"
+      ]
+    },
+    "EventNotification": {
+      "description": "One occurrence on a push stream.",
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "const": "notifications/events/event"
+        },
+        "params": {
+          "$ref": "#/$defs/EventNotificationParams"
+        },
+        "jsonrpc": {
+          "type": "string",
+          "const": "2.0"
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ]
+    },
+    "EventsHeartbeatNotificationParams": {
+      "type": "object",
+      "properties": {
+        "cursor": {
+          "$ref": "#/$defs/EventCursor",
+          "description": "The position the server has checked up to."
+        },
+        "_meta": {
+          "$ref": "#/$defs/EventStreamMetaObject"
+        }
+      },
+      "required": [
+        "_meta",
+        "cursor"
+      ]
+    },
+    "EventsHeartbeatNotification": {
+      "description": "Keepalive on a push stream; it also advances the client's cursor.",
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "const": "notifications/events/heartbeat"
+        },
+        "params": {
+          "$ref": "#/$defs/EventsHeartbeatNotificationParams"
+        },
+        "jsonrpc": {
+          "type": "string",
+          "const": "2.0"
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ]
+    },
+    "EventsErrorNotificationParams": {
+      "type": "object",
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/Error"
+        },
+        "_meta": {
+          "$ref": "#/$defs/EventStreamMetaObject"
+        }
+      },
+      "required": [
+        "_meta",
+        "error"
+      ]
+    },
+    "EventsErrorNotification": {
+      "description": "A recoverable error on a push stream. The stream stays open.",
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "const": "notifications/events/error"
+        },
+        "params": {
+          "$ref": "#/$defs/EventsErrorNotificationParams"
+        },
+        "jsonrpc": {
+          "type": "string",
+          "const": "2.0"
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ]
+    },
+    "EventsTerminatedNotification": {
+      "description": "The subscription has ended. Same shape as `notifications/events/error`.",
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "const": "notifications/events/terminated"
+        },
+        "params": {
+          "$ref": "#/$defs/EventsErrorNotificationParams"
+        },
+        "jsonrpc": {
+          "type": "string",
+          "const": "2.0"
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ]
+    },
+    "WebhookDelivery": {
+      "description": "A webhook callback for `events/subscribe`.",
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "const": "webhook"
+        },
+        "url": {
+          "description": "The callback URL. MUST be `https`.",
+          "format": "uri",
+          "pattern": "^https://",
+          "type": "string"
+        },
+        "secret": {
+          "description": "Standard Webhooks signing secret: `whsec_` and the base64 of 24 to 64 random bytes.",
+          "pattern": "^whsec_[A-Za-z0-9+/]{32,86}={0,2}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mode",
+        "secret",
+        "url"
+      ]
+    },
+    "SubscribeEventsRequestParams": {
+      "type": "object",
+      "properties": {
+        "delivery": {
+          "$ref": "#/$defs/WebhookDelivery"
+        },
+        "ttlMs": {
+          "description": "Suggested lifetime in milliseconds. Absent: the server's default.\n`null`: request no expiry.",
+          "minimum": 1,
+          "type": [
+            "null",
+            "integer"
+          ]
+        },
+        "name": {
+          "description": "Event type name.",
+          "type": "string"
+        },
+        "arguments": {
+          "description": "Subscription arguments, valid against the event type's `inputSchema`.",
+          "type": "object",
+          "additionalProperties": {}
+        },
+        "cursor": {
+          "description": "Where to start. Absent is the same as `null`: start from now.",
+          "type": [
+            "null",
+            "string"
+          ]
+        },
+        "maxAgeMs": {
+          "description": "Do not replay events older than this many milliseconds. Ignored when\n`cursor` is `null`.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "_meta": {
+          "$ref": "#/$defs/RequestMetaObject"
+        }
+      },
+      "required": [
+        "_meta",
+        "delivery",
+        "name"
+      ]
+    },
+    "SubscribeEventsRequest": {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "const": "events/subscribe"
+        },
+        "params": {
+          "$ref": "#/$defs/SubscribeEventsRequestParams"
+        },
+        "jsonrpc": {
+          "type": "string",
+          "const": "2.0"
+        },
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "id",
+        "jsonrpc",
+        "method",
+        "params"
+      ]
+    },
+    "WebhookErrorCategory": {
+      "description": "Why webhook deliveries to an endpoint failed. Also `data.reason` on\n`CallbackEndpointError`.",
+      "enum": [
+        "challenge_failed",
+        "connection_refused",
+        "http_4xx",
+        "http_5xx",
+        "timeout",
+        "tls_error"
+      ],
+      "type": "string"
+    },
+    "DeliveryStatus": {
+      "description": "The health of webhook delivery, returned on a refresh.",
+      "type": "object",
+      "properties": {
+        "active": {
+          "description": "Whether the server is currently delivering events.",
+          "type": "boolean"
+        },
+        "lastDeliveryAt": {
+          "description": "When an event was last delivered.",
+          "format": "date-time",
+          "type": [
+            "null",
+            "string"
+          ]
+        },
+        "lastError": {
+          "description": "The last delivery failure's category, or `null`.",
+          "anyOf": [
+            {
+              "enum": [
+                "challenge_failed",
+                "connection_refused",
+                "http_4xx",
+                "http_5xx",
+                "timeout",
+                "tls_error"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "failedSince": {
+          "description": "Since when deliveries have been failing.",
+          "format": "date-time",
+          "type": "string"
+        },
+        "throttled": {
+          "description": "True while the server is rate-limiting deliveries (delayed, not failing).",
+          "type": "boolean"
+        },
+        "retryAfterMs": {
+          "description": "How long the throttling is expected to last, in milliseconds.",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "active",
+        "lastError"
+      ]
+    },
+    "SubscribeEventsResult": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Server-derived, stable for (principal, url, name, arguments).",
+          "type": "string"
+        },
+        "refreshBefore": {
+          "description": "When the subscription expires unless refreshed, or `null` for no expiry.",
+          "format": "date-time",
+          "type": [
+            "null",
+            "string"
+          ]
+        },
+        "cursor": {
+          "$ref": "#/$defs/EventCursor",
+          "description": "A safe-to-persist position."
+        },
+        "truncated": {
+          "description": "True when delivery started later than the supplied cursor.",
+          "type": "boolean"
+        },
+        "deliveryStatus": {
+          "description": "The health of webhook delivery, returned on a refresh.",
+          "$ref": "#/$defs/DeliveryStatus"
+        },
+        "_meta": {
+          "description": "Extends {@link MetaObject} with additional result-specific fields. All key naming rules from `MetaObject` apply.",
+          "$ref": "#/$defs/ResultMetaObject"
+        },
+        "resultType": {
+          "description": "Indicates the type of the result, which allows the client to determine\nhow to parse the result object.\n\nServers implementing this protocol version MUST include this field.\nFor backward compatibility, when a client receives a result from a\nserver implementing an earlier protocol version (which does not include\n`resultType`), the client MUST treat the absent field as `\"complete\"`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cursor",
+        "id",
+        "refreshBefore",
+        "resultType",
+        "truncated"
+      ]
+    },
+    "SubscribeEventsResultResponse": {
+      "type": "object",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/SubscribeEventsResult"
+        },
+        "jsonrpc": {
+          "type": "string",
+          "const": "2.0"
+        },
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "id",
+        "jsonrpc",
+        "result"
+      ]
+    },
+    "UnsubscribeEventsRequestParams": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": {}
+        },
+        "delivery": {
+          "type": "object",
+          "properties": {
+            "url": {
+              "format": "uri",
+              "type": "string"
+            }
+          },
+          "required": [
+            "url"
+          ]
+        },
+        "_meta": {
+          "$ref": "#/$defs/RequestMetaObject"
+        }
+      },
+      "required": [
+        "_meta",
+        "delivery",
+        "name"
+      ]
+    },
+    "UnsubscribeEventsRequest": {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "const": "events/unsubscribe"
+        },
+        "params": {
+          "$ref": "#/$defs/UnsubscribeEventsRequestParams"
+        },
+        "jsonrpc": {
+          "type": "string",
+          "const": "2.0"
+        },
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "id",
+        "jsonrpc",
+        "method",
+        "params"
+      ]
+    },
+    "WebhookBody": {
+      "description": "The body of a webhook POST: an event occurrence, or a control envelope.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EventOccurrence"
+        },
+        {
+          "$ref": "#/$defs/WebhookGapEnvelope"
+        },
+        {
+          "$ref": "#/$defs/WebhookTerminatedEnvelope"
+        },
+        {
+          "$ref": "#/$defs/WebhookVerificationEnvelope"
+        }
+      ]
+    },
+    "WebhookGapEnvelope": {
+      "description": "Events were skipped between refreshes. Treat as `truncated: true`.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "gap"
+        },
+        "cursor": {
+          "$ref": "#/$defs/EventCursor"
+        }
+      },
+      "required": [
+        "cursor",
+        "type"
+      ]
+    },
+    "WebhookTerminatedEnvelope": {
+      "description": "The subscription has ended and no longer exists on the server.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "terminated"
+        },
+        "error": {
+          "$ref": "#/$defs/Error"
+        }
+      },
+      "required": [
+        "error",
+        "type"
+      ]
+    },
+    "WebhookVerificationEnvelope": {
+      "description": "Sent before activating delivery to an unverified endpoint, which echoes `challenge`.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "verification"
+        },
+        "challenge": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "challenge",
+        "type"
+      ]
+    },
+    "NotFoundError": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "The error type that occurred.",
+          "type": "integer",
+          "const": -32023
+        },
+        "data": {
+          "description": "Additional information about the error. The value of this member is defined by the sender (e.g. detailed error information, nested errors etc.).",
+          "type": "object",
+          "additionalProperties": {},
+          "properties": {
+            "kind": {
+              "enum": [
+                "event",
+                "subscription"
+              ],
+              "type": "string"
+            }
+          }
+        },
+        "message": {
+          "description": "A short description of the error. The message SHOULD be limited to a concise single sentence.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "ForbiddenError": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "The error type that occurred.",
+          "type": "integer",
+          "const": -32024
+        },
+        "message": {
+          "description": "A short description of the error. The message SHOULD be limited to a concise single sentence.",
+          "type": "string"
+        },
+        "data": {
+          "description": "Additional information about the error. The value of this member is defined by the sender (e.g. detailed error information, nested errors etc.)."
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "ResourceExhaustedError": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "The error type that occurred.",
+          "type": "integer",
+          "const": -32025
+        },
+        "data": {
+          "description": "Additional information about the error. The value of this member is defined by the sender (e.g. detailed error information, nested errors etc.).",
+          "type": "object",
+          "additionalProperties": {},
+          "properties": {
+            "limit": {
+              "type": "string"
+            },
+            "max": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "limit"
+          ]
+        },
+        "message": {
+          "description": "A short description of the error. The message SHOULD be limited to a concise single sentence.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "data",
+        "message"
+      ]
+    },
+    "UnsupportedError": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "The error type that occurred.",
+          "type": "integer",
+          "const": -32026
+        },
+        "data": {
+          "description": "Additional information about the error. The value of this member is defined by the sender (e.g. detailed error information, nested errors etc.).",
+          "type": "object",
+          "additionalProperties": {},
+          "properties": {
+            "feature": {
+              "type": "string"
+            },
+            "value": {}
+          },
+          "required": [
+            "feature"
+          ]
+        },
+        "message": {
+          "description": "A short description of the error. The message SHOULD be limited to a concise single sentence.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "data",
+        "message"
+      ]
+    },
+    "CallbackEndpointError": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "The error type that occurred.",
+          "type": "integer",
+          "const": -32027
+        },
+        "data": {
+          "description": "Additional information about the error. The value of this member is defined by the sender (e.g. detailed error information, nested errors etc.).",
+          "type": "object",
+          "additionalProperties": {},
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/WebhookErrorCategory"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        "message": {
+          "description": "A short description of the error. The message SHOULD be limited to a concise single sentence.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "data",
+        "message"
+      ]
+    },
+    "JSONRPCErrorResponse": {
+      "description": "A response to a request that indicates an error occurred.",
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "type": "string",
+          "const": "2.0"
+        },
+        "id": {
+          "description": "A uniquely identifying ID for a request in JSON-RPC.",
+          "type": [
+            "string",
+            "integer"
+          ]
+        },
+        "error": {
+          "$ref": "#/$defs/Error"
+        }
+      },
+      "required": [
+        "error",
+        "jsonrpc"
+      ]
+    },
+    "SubscriptionsListenRequest": {
+      "description": "Sent from the client to open a long-lived channel for receiving notifications\noutside the context of a specific request. Replaces the previous HTTP GET\nendpoint and ensures consistent behavior between HTTP and STDIO.",
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "const": "subscriptions/listen"
+        },
+        "params": {
+          "$ref": "#/$defs/SubscriptionsListenRequestParams"
+        },
+        "jsonrpc": {
+          "type": "string",
+          "const": "2.0"
+        },
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "id",
+        "jsonrpc",
+        "method",
+        "params"
+      ]
+    },
+    "MetaObject": {
+      "description": "Represents the contents of a `_meta` field, which clients and servers use to attach additional metadata to their interactions.\n\nCertain key names are reserved by MCP for protocol-level metadata; implementations MUST NOT make assumptions about values at these keys. Additionally, specific schema definitions may reserve particular names for purpose-specific metadata, as declared in those definitions.\n\nValid keys have two segments:\n\n**Prefix:**\n- Optional — if specified, MUST be a series of _labels_ separated by dots (`.`), followed by a slash (`/`).\n- Labels MUST start with a letter and end with a letter or digit. Interior characters may be letters, digits, or hyphens (`-`).\n- Implementations SHOULD use reverse DNS notation (e.g., `com.example/` rather than `example.com/`).\n- Any prefix where the second label is `modelcontextprotocol` or `mcp` is **reserved** for MCP use. For example: `io.modelcontextprotocol/`, `dev.mcp/`, `org.modelcontextprotocol.api/`, and `com.mcp.tools/` are all reserved. However, `com.example.mcp/` is NOT reserved, as the second label is `example`.\n\n**Name:**\n- Unless empty, MUST start and end with an alphanumeric character (`[a-z0-9A-Z]`).\n- Interior characters may be alphanumeric, hyphens (`-`), underscores (`_`), or dots (`.`).",
+      "type": "object"
+    },
+    "RequestMetaObject": {
+      "description": "Extends {@link MetaObject} with additional request-specific fields. All key naming rules from `MetaObject` apply.",
+      "type": "object",
+      "properties": {
+        "progressToken": {
+          "description": "If specified, the caller is requesting out-of-band progress notifications for this request (as represented by {@link ProgressNotificationnotifications/progress}). The value of this parameter is an opaque token that will be attached to any subsequent notifications. The receiver is not obligated to provide these notifications.",
+          "type": [
+            "string",
+            "integer"
+          ]
+        },
+        "io.modelcontextprotocol/protocolVersion": {
+          "description": "The MCP Protocol Version being used for this request. Required.\n\nFor the HTTP transport, this value MUST match the `MCP-Protocol-Version`\nheader; otherwise the server MUST return a `400 Bad Request`. If the\nserver does not support the requested version, it MUST return an\n{@link UnsupportedProtocolVersionError}.",
+          "type": "string"
+        },
+        "io.modelcontextprotocol/clientInfo": {
+          "description": "Identifies the client software making the request. Clients SHOULD\ninclude this field on every request unless specifically configured not\nto do so.\n\nThe {@link Implementation} schema requires `name` and `version`; other\nfields are optional.\n\nThe value is self-reported by the client and is not verified by the\nprotocol. It is intended for display, logging, and debugging. Servers\nSHOULD NOT use it to change their behavior, and SHOULD NOT rely on it for\nsecurity decisions.",
+          "$ref": "#/$defs/Implementation"
+        },
+        "io.modelcontextprotocol/clientCapabilities": {
+          "$ref": "#/$defs/ClientCapabilities",
+          "description": "The client's capabilities for this specific request. Required.\n\nCapabilities are declared per-request rather than once at initialization;\nan empty object means the client supports no optional capabilities.\nServers MUST NOT infer capabilities from prior requests."
+        },
+        "io.modelcontextprotocol/logLevel": {
+          "description": "The desired log level for this request. Optional.\n\nIf absent, the server MUST NOT send any {@link LoggingMessageNotificationnotifications/message}\nnotifications for this request. The client opts in to log messages by\nexplicitly setting a level. Replaces the former `logging/setLevel` RPC.",
+          "enum": [
+            "alert",
+            "critical",
+            "debug",
+            "emergency",
+            "error",
+            "info",
+            "notice",
+            "warning"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "io.modelcontextprotocol/clientCapabilities",
+        "io.modelcontextprotocol/protocolVersion"
+      ]
+    },
+    "Implementation": {
+      "description": "Describes the MCP implementation.",
+      "type": "object",
+      "properties": {
+        "version": {
+          "description": "The version of this implementation.",
+          "type": "string"
+        },
+        "description": {
+          "description": "An optional human-readable description of what this implementation does.\n\nThis can be used by clients or servers to provide context about their purpose\nand capabilities. For example, a server might describe the types of resources\nor tools it provides, while a client might describe its intended use case.",
+          "type": "string"
+        },
+        "websiteUrl": {
+          "description": "An optional URL of the website for this implementation.",
+          "format": "uri",
+          "type": "string"
+        },
+        "name": {
+          "description": "Intended for programmatic or logical use, but used as a display name in past specs or fallback (if title isn't present).",
+          "type": "string"
+        },
+        "title": {
+          "description": "Intended for UI and end-user contexts — optimized to be human-readable and easily understood,\neven by those unfamiliar with domain-specific terminology.\n\nIf not provided, the name should be used for display (except for {@link Tool},\nwhere `annotations.title` should be given precedence over using `name`,\nif present).",
+          "type": "string"
+        },
+        "icons": {
+          "description": "Optional set of sized icons that the client can display in a user interface.\n\nClients that support rendering icons MUST support at least the following MIME types:\n- `image/png` - PNG images (safe, universal compatibility)\n- `image/jpeg` (and `image/jpg`) - JPEG images (safe, universal compatibility)\n\nClients that support rendering icons SHOULD also support:\n- `image/svg+xml` - SVG images (scalable but requires security precautions)\n- `image/webp` - WebP images (modern, efficient format)",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Icon"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ]
+    },
+    "Icon": {
+      "description": "An optionally-sized icon that can be displayed in a user interface.",
+      "type": "object",
+      "properties": {
+        "src": {
+          "description": "A standard URI pointing to an icon resource. May be an HTTP/HTTPS URL or a\n`data:` URI with Base64-encoded image data.\n\nConsumers SHOULD take steps to ensure URLs serving icons are from the\nsame domain as the client/server or a trusted domain.\n\nConsumers SHOULD take appropriate precautions when consuming SVGs as they can contain\nexecutable JavaScript.",
+          "format": "uri",
+          "type": "string"
+        },
+        "mimeType": {
+          "description": "Optional MIME type override if the source MIME type is missing or generic.\nFor example: `\"image/png\"`, `\"image/jpeg\"`, or `\"image/svg+xml\"`.",
+          "type": "string"
+        },
+        "sizes": {
+          "description": "Optional array of strings that specify sizes at which the icon can be used.\nEach string should be in WxH format (e.g., `\"48x48\"`, `\"96x96\"`) or `\"any\"` for scalable formats like SVG.\n\nIf not provided, the client should assume that the icon can be used at any size.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "theme": {
+          "description": "Optional specifier for the theme this icon is designed for. `\"light\"` indicates\nthe icon is designed to be used with a light background, and `\"dark\"` indicates\nthe icon is designed to be used with a dark background.\n\nIf not provided, the client should assume the icon can be used with any theme.",
+          "enum": [
+            "dark",
+            "light"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "src"
+      ]
+    },
+    "ClientCapabilities": {
+      "description": "Capabilities a client may support. Known capabilities are defined here, in this schema, but this is not a closed set: any client can define its own, additional capabilities.",
+      "type": "object",
+      "properties": {
+        "experimental": {
+          "description": "Experimental, non-standard capabilities that the client supports.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/JSONObject"
+          }
+        },
+        "roots": {
+          "description": "Present if the client supports listing roots.",
+          "type": "object",
+          "properties": {}
+        },
+        "sampling": {
+          "description": "Present if the client supports sampling from an LLM.",
+          "type": "object",
+          "properties": {
+            "context": {
+              "description": "Whether the client supports context inclusion via `includeContext` parameter.\nIf not declared, servers SHOULD only use `includeContext: \"none\"` (or omit it).",
+              "$ref": "#/$defs/JSONObject"
+            },
+            "tools": {
+              "description": "Whether the client supports tool use via `tools` and `toolChoice` parameters.",
+              "$ref": "#/$defs/JSONObject"
+            }
+          }
+        },
+        "elicitation": {
+          "description": "Present if the client supports elicitation from the server.",
+          "type": "object",
+          "properties": {
+            "form": {
+              "$ref": "#/$defs/JSONObject"
+            },
+            "url": {
+              "$ref": "#/$defs/JSONObject"
+            }
+          }
+        },
+        "extensions": {
+          "description": "Optional MCP extensions that the client supports. Keys are extension identifiers\n(e.g., \"io.modelcontextprotocol/oauth-client-credentials\"), and values are\nper-extension settings objects. An empty object indicates support with no settings.\n\nKeys MUST follow the {@link MetaObject`_meta` key naming rules}, with a\nmandatory prefix.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/JSONObject"
+          }
+        }
+      }
+    },
+    "JSONValue": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/JSONObject"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JSONValue"
+          }
+        },
+        {
+          "type": [
+            "null",
+            "string",
+            "integer",
+            "boolean"
+          ]
+        }
+      ]
+    },
+    "JSONObject": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/JSONValue"
+      }
+    },
+    "PaginatedRequestParams": {
+      "description": "Common params for paginated requests.",
+      "type": "object",
+      "properties": {
+        "cursor": {
+          "description": "An opaque token representing the current pagination position.\nIf provided, the server should return results starting after this cursor.",
+          "type": "string"
+        },
+        "_meta": {
+          "$ref": "#/$defs/RequestMetaObject"
+        }
+      },
+      "required": [
+        "_meta"
+      ]
+    },
+    "RequestId": {
+      "description": "A uniquely identifying ID for a request in JSON-RPC.",
+      "type": [
+        "string",
+        "integer"
+      ]
+    },
+    "ResultMetaObject": {
+      "description": "Extends {@link MetaObject} with additional result-specific fields. All key naming rules from `MetaObject` apply.",
+      "type": "object",
+      "properties": {
+        "io.modelcontextprotocol/serverInfo": {
+          "description": "Identifies the server software producing the response. Servers SHOULD\ninclude this field on every response unless specifically configured not\nto do so.\n\nThe {@link Implementation} schema requires `name` and `version`; other\nfields are optional.\n\nThe value is self-reported by the server and is not verified by the\nprotocol. It is intended for display, logging, and debugging. Clients\nSHOULD NOT use it to change their behavior, and SHOULD NOT rely on it for\nsecurity decisions.",
+          "$ref": "#/$defs/Implementation"
+        }
+      }
+    },
+    "NotificationParams": {
+      "description": "Common params for any notification.",
+      "type": "object",
+      "properties": {
+        "_meta": {
+          "description": "Extends {@link MetaObject} with additional notification-specific fields. All key naming rules from `MetaObject` apply.",
+          "$ref": "#/$defs/NotificationMetaObject"
+        }
+      }
+    },
+    "NotificationMetaObject": {
+      "description": "Extends {@link MetaObject} with additional notification-specific fields. All key naming rules from `MetaObject` apply.",
+      "type": "object",
+      "properties": {
+        "io.modelcontextprotocol/subscriptionId": {
+          "description": "Identifies the subscription stream a notification was delivered on. The\nserver MUST include this key on every notification delivered via a\n{@link SubscriptionsListenRequestsubscriptions/listen} stream, so the\nclient can correlate the notification with the originating subscription.\nThe key is absent on notifications not delivered via a subscription\nstream (e.g. progress notifications for an in-flight request), which is\nwhy it is optional here.\n\nThe value is the JSON-RPC ID of the `subscriptions/listen` request that\nopened the stream.",
+          "type": [
+            "string",
+            "integer"
+          ]
+        }
+      }
+    },
+    "Error": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "The error type that occurred.",
+          "type": "integer"
+        },
+        "message": {
+          "description": "A short description of the error. The message SHOULD be limited to a concise single sentence.",
+          "type": "string"
+        },
+        "data": {
+          "description": "Additional information about the error. The value of this member is defined by the sender (e.g. detailed error information, nested errors etc.)."
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "SubscriptionsListenRequestParams": {
+      "description": "Parameters for a {@link SubscriptionsListenRequestsubscriptions/listen} request.",
+      "type": "object",
+      "properties": {
+        "notifications": {
+          "$ref": "#/$defs/SubscriptionFilter",
+          "description": "The notifications the client opts in to on this stream. The server\n**MUST NOT** send notification types the client has not explicitly\nrequested."
+        },
+        "_meta": {
+          "$ref": "#/$defs/RequestMetaObject"
+        }
+      },
+      "required": [
+        "_meta",
+        "notifications"
+      ]
+    },
+    "SubscriptionFilter": {
+      "description": "The set of notification types a client may opt in to on a\n{@link SubscriptionsListenRequestsubscriptions/listen} request.\n\nEach notification type is **opt-in**; the server **MUST NOT** send\nnotification types the client has not explicitly requested here.",
+      "type": "object",
+      "properties": {
+        "toolsListChanged": {
+          "description": "If true, receive {@link ToolListChangedNotificationnotifications/tools/list_changed}.",
+          "type": "boolean"
+        },
+        "promptsListChanged": {
+          "description": "If true, receive {@link PromptListChangedNotificationnotifications/prompts/list_changed}.",
+          "type": "boolean"
+        },
+        "resourcesListChanged": {
+          "description": "If true, receive {@link ResourceListChangedNotificationnotifications/resources/list_changed}.",
+          "type": "boolean"
+        },
+        "resourceSubscriptions": {
+          "description": "Subscribe to {@link ResourceUpdatedNotificationnotifications/resources/updated} for these resource URIs.\nReplaces the former `resources/subscribe` RPC.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

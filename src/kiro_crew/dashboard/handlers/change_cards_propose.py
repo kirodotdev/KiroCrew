@@ -77,10 +77,13 @@ async def propose_in_slot(
         await store.flush(strict=True)
     except routes.CardError as exc:
         # Never shown, never in the transcript: the proposal did not happen.
-        store.discard(rec["id"])
+        for reopened in store.discard(rec["id"]):
+            await routes._broadcast(state, store.public(reopened))
         if undo_claim is not None:
             await undo_claim()
         raise routes.CardError(exc.status, exc.code, "the change card could not be saved")
+    for closed in store.take_replaced(rec["id"]):
+        await routes._broadcast(state, store.public(closed))
     public = store.public(rec)
     # The card is part of the conversation from here on: its row lands at this
     # point of the transcript, before the frame that makes it live.

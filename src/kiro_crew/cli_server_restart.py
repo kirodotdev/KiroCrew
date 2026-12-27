@@ -1271,6 +1271,32 @@ def _restart(cli_port: int | None = None) -> None:
     # reuses its own argv, so the mode read above matters only to that path.
     if restart_in_place(port, headless=headless):
         return
+    # The stop and spawn below start the replacement in THIS process's sandbox. In an app
+    # backend that has the audit route the signing key is masked there, so a replacement
+    # could not sign a row and every audited action it takes would be refused. Refuse
+    # now, while the running gateway is still up. KIROCREW_SEL_ROUTE says the spawn asked
+    # for the mask; it applies only where the sandbox did (an unconfined host leaves the
+    # key readable), so the key itself is read. A missing file masks nothing.
+    key_masked = False
+    if os.environ.get("KIROCREW_SEL_ROUTE"):
+        from kiro_crew.sel import sel_hmac_key_path
+
+        try:
+            with open(sel_hmac_key_path(), "rb") as key_file:
+                key_masked = len(key_file.read(32)) < 32
+        except FileNotFoundError:
+            pass
+        except OSError:
+            key_masked = True
+    if key_masked:
+        print(
+            "❌ This restart would stop the running gateway and start a new one from inside an "
+            "app backend, where the audit signing key is hidden, so the new gateway could not "
+            "write audit rows. Nothing was stopped. Restart it from outside the backend, in a "
+            "terminal.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
     if headless is None:
         headless = False
         print(

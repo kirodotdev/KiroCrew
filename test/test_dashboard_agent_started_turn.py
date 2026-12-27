@@ -38,6 +38,7 @@ from kiro_crew.dashboard import gateway_notice as gn
 from kiro_crew.dashboard.chat import _run_chat
 from kiro_crew.dashboard.chat_turn import turn_ledgers
 from kiro_crew.dashboard.chat_utils import TRANSIENT_GIVE_UP_TEXT, TRANSIENT_RETRY_KIND
+from kiro_crew.essential_delivery import EssentialDelivery
 from kiro_crew.hooks import ToolHookResult
 from kiro_crew.providers import acp_turns
 from kiro_crew.providers.acp import AcpProvider
@@ -544,7 +545,11 @@ def _provider(backend: str) -> tuple[SimpleNamespace, AcpClient, asyncio.StreamR
     proc.stdin.drain = AsyncMock()
     proc.returncode = None
     client._process = proc
-    provider = SimpleNamespace(_client=client, _to_llm_event=acp_turns._to_llm_event)
+    provider = SimpleNamespace(
+        _client=client,
+        _to_llm_event=acp_turns._to_llm_event,
+        essential_delivery=EssentialDelivery(),
+    )
     return provider, client, reader
 
 

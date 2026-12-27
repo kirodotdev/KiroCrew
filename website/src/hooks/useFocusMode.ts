@@ -15,6 +15,11 @@ import { registerModuleStateReset } from '../lib/moduleStateReset'
  * localStorage to diverge (a remote pane is a cross-origin iframe with its own
  * storage, so a persisted setting could never have been shared).
  *
+ * The one saved input is opt-in and read-only here: Start in Focus Mode
+ * (`dashboard.focus_mode_default`, off by default) turns the mode on once per
+ * page load in the host window (`shell/focus/useFocusModeDefault.ts`). The value
+ * itself still lives only in this module, so a toggle lasts until the reload.
+ *
  * Module-level rather than context, same shape as `useRailWidth`: the value has to
  * survive consumer remounts and be readable from a keydown handler, and every
  * surface that shows it (the top-bar toggle, the shell, the instances viewport)

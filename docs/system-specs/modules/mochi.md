@@ -47,7 +47,8 @@ clock moved backwards (`website/electron/link-token-age.js`), so it never sends 
 the gateway's 300 s link window refuses. That refusal would be a `denied` security
 event, and its 403 would reset the reconcile to its 5 s base cadence
 (`MOCHI_PET_RECONCILE_MS`). Without that reset, a disabled pet's reconcile settles at
-its 300 s ceiling (`MOCHI_PET_RECONCILE_MAX_MS`). A borrowed session cookie is never aged out, and a
+its 300 s ceiling (`MOCHI_PET_RECONCILE_MAX_MS`). A borrowed session cookie is never aged out and
+goes over Electron's own network stack (`gateway-request.js`), and a
 401/403 still re-resolves the credential. Crew Companion, the app window host and the
 update lane's gateway arm (`runtime/update/gateway-arm.js`) use the same rule.
 
@@ -72,6 +73,8 @@ accessory for it: its Dock tile stays and an active app keeps activation
 `visibleOnFullScreen`, and they pass `skipTransformProcessType` too. Without it Electron
 shows the app in the Dock again, and while the app is active that hands activation to the
 Dock and takes it back a moment later.
+
+**The crop window lives for one capture.** The capture shortcut opens the crop window hidden, from the crew the pet shows, and registers it with `capture-trust.js` as a one-shot surface: its first trusted request unregisters it, so a second request is refused. The stream that one request returns lives as long as the window, so the app bounds the window, not the page: it closes when its page asks (`mochi-snip:close`), when the pet moves to another crew or the reconcile tears Mochi down, and `SNIP_LIFETIME_MS` (90 s) after it opened, whatever the page sent; asking to be shown does not move that deadline. On macOS, where the session uses the system picker (`useSystemPicker`, `website/electron/runtime/window/session-security.js`), Electron may not call the display-media handler, so the one-shot grant does not apply there: a second request shows the OS picker again and needs the user to confirm it. Only the lifetime and teardown bounds hold on that path. Handing the page one still instead of a stream is #58141.
 
 **The pet page works in page pixels.** It loads from the dashboard's origin, so it
 renders at the dashboard's zoom. The shell converts these to page pixels at that

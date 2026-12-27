@@ -125,6 +125,10 @@ export interface BotChannelsRead {
   slack_transport?: 'relay' | 'socket'
   /** The built-in Slack's saved owner id, for a new connection's owner field; empty when none. */
   saved_owner_id?: string
+  /** The harness this Bot chats on when it cannot mount a connection's tools; empty when it can. */
+  no_tools_harness?: string
+  /** The harnesses it could switch to that can, when `no_tools_harness` is set. */
+  reply_harnesses?: string[]
 }
 
 /** `PUT /api/members/{slug}/channels/{kind}`. A token left out keeps the stored one. */
@@ -351,7 +355,7 @@ export interface MemberGoal {
 }
 
 /** The check-in switches and their shared timing. weekday: 0 = Sunday.
- *  The heartbeat runs every `interval` minutes (30, 60, 120 or 240; 60 by default), not at `time`,
+ *  The heartbeat runs every `interval` minutes (10, 30, 60, 120 or 240; 60 by default), not at `time`,
  *  and only in its active hours: whole hours from `active_from` (0-23) up to, not including,
  *  `active_to` (1-24); 0 and 24, the default, are the whole day. */
 export interface GoalSchedules {
@@ -462,6 +466,42 @@ export interface CrewTeam {
 export interface DashboardFieldSpec {
   type: 'number' | 'string' | 'boolean' | 'array' | 'object'
   source: { agentic: true } | { fold: string; path: string }
+}
+
+/** One refresh script of a Bot page, as the Dashboard tab's Refresh button shows it. */
+export interface DashboardRefreshSource {
+  type: string
+  /** The label of the page field that shows this source, else its type. */
+  label?: string
+  /** Its job is off: a new or changed script waits for the owner to turn it on. */
+  off?: boolean
+  /** The id of its refresh job, for a link to that job in Schedule. */
+  job?: string | null
+  /** Its script file was edited after it was written, so every run is refused. */
+  changed?: boolean
+  /** It has no job in Schedule (deleted there): nothing runs it until the page is
+   *  applied again. */
+  missing?: boolean
+  every_min: number
+  /** False while the gateway has not built the page's records yet: no age is known,
+   *  so none is shown (and never "no data yet"). Absent from an older gateway. */
+  aged?: boolean
+  /** When its data last landed (ISO), or null when it never has. */
+  at: string | null
+  stale_after: string | null
+  failed_at: string | null
+  last_error: string | null
+}
+
+export interface DashboardRefreshState {
+  sources: DashboardRefreshSource[]
+  /** Seconds until a press is accepted again; 0 when it is now. */
+  wait_s: number
+  /** False while a refresh has nowhere to record (the Crew Dashboard or the crew log
+   *  is off): every run is skipped, never counted as a failure. */
+  recording?: boolean
+  /** True while the Bot is paused: its own schedule skips every run. */
+  paused?: boolean
 }
 
 /** One dynamic-dashboard read, as both dashboard routes answer it.
@@ -698,7 +738,7 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
     // `preview_changed` when another page was staged since.
     memberDashboardPreviewApply: (slug: string, member: string, stagedMs: number) =>
       post('/api/members/' + encodeURIComponent(slug) + '/dashboard/preview/apply?member=' + encodeURIComponent(member), { staged_ms: stagedMs })
-        .then(j) as Promise<{ ok: boolean; instance_version: number; template_id: string }>,
+        .then(j) as Promise<{ ok: boolean; instance_version: number; template_id: string; refresh?: { error?: string } }>,
     // The person's Discard: drop the staged page the preview read named. Same gates
     // as Keep; 409 `preview_changed` when another page was staged since, ok when
     // nothing is staged any more.
@@ -729,6 +769,19 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
           + encodeURIComponent(member) + '&dashboard=' + encodeURIComponent(dashboard),
         { method: 'POST' },
       ).then(j) as Promise<{ dashboard?: string; read: { [key: string]: unknown } } | null>,
+    /** The Refresh button's state: each refresh script of the page in force, with
+     *  when its data last landed, and `wait_s` until a press is accepted again.
+     *  `null` from an older gateway, which has no such route (its 404 carries no JSON
+     *  body); a coded 404 such as `member_not_found` is still an error. */
+    memberDashboardRefreshState: (slug: string, member: string) =>
+      fetch(
+        '/api/members/' + encodeURIComponent(slug) + '/dashboard/refresh?member=' + encodeURIComponent(member),
+      ).then(r => (r.status === 404 && !(r.headers.get('content-type') ?? '').includes('application/json') ? null : j(r))) as Promise<DashboardRefreshState | null>,
+    /** The person's Refresh press: run the page's refresh scripts now, no model turn.
+     *  429 `refresh_too_soon` inside 30 s of the last press. */
+    memberDashboardRefresh: (slug: string, member: string) =>
+      post('/api/members/' + encodeURIComponent(slug) + '/dashboard/refresh?member=' + encodeURIComponent(member), {})
+        .then(j) as Promise<DashboardRefreshState & { started: number }>,
     // The crewmate's self-maintained briefing markdown. Read-only from the UI
     // (no editor: the file is agent-written and edited where the crewmate keeps
     // it). `member` is the exact crew name (slugs are lossy).

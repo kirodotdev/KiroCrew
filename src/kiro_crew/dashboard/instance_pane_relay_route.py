@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
@@ -47,9 +48,10 @@ from kiro_crew.dashboard.instance_pane_route_class import PaneRouteClass, _resol
 from kiro_crew.dashboard.instance_pane_shell_rewrite import rewrite_pane_css, rewrite_pane_shell
 from kiro_crew.dashboard.origin import is_https_request
 from kiro_crew.dashboard.token_auth_paths import is_spa_shell_path
-from kiro_crew.dashboard.urls import dashboard_path_prefix
+from kiro_crew.dashboard.urls import dashboard_origin, dashboard_path_prefix
 from kiro_crew.instances.ssh_tunnel_manager import TunnelState
 from kiro_crew.instances.ssh_tunnel_manager_peer import ProxyRequestError
+from kiro_crew.platform.governance_parts.matching import _origin_form
 
 logger = logging.getLogger(__name__)
 
@@ -221,8 +223,14 @@ _EXPOSE_HEADERS = ", ".join(_APP_RESPONSE_HEADERS)
 # does the masking -- one choke point, not one per sink.
 
 
-def pane_csp(prefix_origin: str) -> str:
-    """The Content-Security-Policy every relay response carries (RFC §5).
+#: A configured origin that is one plain CSP source: no wildcard, and no space,
+#: ``;`` or ``,``, which would start another source, directive or policy.
+_CSP_SAFE_ORIGIN = re.compile(r"https?://[A-Za-z0-9._:\[\]-]+")
+
+
+def pane_csp(*prefix_origins: str) -> str:
+    """The Content-Security-Policy every relay response carries (RFC §5), scoped
+    to *prefix_origins*: the pane's prefix under each origin the browser may be on.
 
     ``_BASE_CSP`` with these changes, so the real SPA keeps everything it uses
     today: a ``sandbox`` directive with no ``allow-same-origin`` (the pane is an
@@ -244,13 +252,15 @@ def pane_csp(prefix_origin: str) -> str:
     # at module top would risk a cycle. _BASE_CSP is a format template.
     from kiro_crew.dashboard.server import _BASE_CSP
 
-    # The WebSocket twin of the prefix origin: `wss://` for an https hub, `ws://`
+    # The WebSocket twin of each prefix origin: `wss://` for an https hub, `ws://`
     # for an http one. Using `wss://` unconditionally would block the pane's own
     # WebSocket on an http hub (connect-src would not match `ws://...`).
-    scheme = prefix_origin.split("://", 1)[0].lower()
-    ws_scheme = "ws://" if scheme == "http" else "wss://"
-    ws_origin = ws_scheme + prefix_origin.split("://", 1)[-1]
-    scoped = f"{prefix_origin} {ws_origin}"
+    sources = []
+    for prefix_origin in prefix_origins:
+        scheme, _, rest = prefix_origin.partition("://")
+        ws_scheme = "ws" if scheme.lower() == "http" else "wss"
+        sources += [prefix_origin, f"{ws_scheme}://{rest}"]
+    scoped = " ".join(sources)
     base = _BASE_CSP.format(
         connect_src_extra="",
         frame_src_extra="",
@@ -667,6 +677,28 @@ def _prefix_origin(request: web.Request, capability: str) -> str:
     return f"{scheme}://{host}{_pane_prefix(request, capability)}"  # nosemgrep: python.flask.security.audit.directly-returned-format-string.directly-returned-format-string
 
 
+def _prefix_origins(request: web.Request, capability: str) -> list[str]:
+    """Every prefix origin the pane CSP names: the one this request's ``Host``
+    gives, then the one ``dashboard.url`` gives when it differs. A proxy may send
+    ``Host: localhost:<port>`` while the browser is on the public name, and a
+    browser on localhost sends that same ``Host``, so both stay. Never read from
+    ``X-Forwarded-Host``, which a client can forge. The configured origin counts
+    only while the live ``allowed_origins`` holds it: a policy refresh can withdraw
+    it (``origin.withdraw_refused_origins``)."""
+    origins = [_prefix_origin(request, capability)]
+    spelled = dashboard_origin(request.app.get("dashboard_url", ""))
+    # A browser is on, and a CSP source must name, the `xn--` form. The live set
+    # may hold either spelling of that one origin.
+    public = spelled if spelled.isascii() else _origin_form(spelled)
+    if {spelled, public}.isdisjoint(request.app.get("allowed_origins", ())):
+        return origins
+    if _CSP_SAFE_ORIGIN.fullmatch(public):
+        configured = f"{public}{_pane_prefix(request, capability)}"
+        if configured not in origins:
+            origins.append(configured)
+    return origins
+
+
 def _preflight_response(request: web.Request, capability: str) -> web.Response:
     """Answer the pane's own CORS preflight locally (never forwarded)."""
     resp = web.Response(status=204)
@@ -680,7 +712,7 @@ def _apply_relay_headers(resp: web.StreamResponse, request: web.Request, capabil
     """Attach the headers every relay response carries, independent of the
     remote's own (which are dropped). The pane CSP carries no frame-ancestors
     (see pane_csp); the opaque sandbox is what protects the relay URL."""
-    resp.headers["Content-Security-Policy"] = pane_csp(_prefix_origin(request, capability))
+    resp.headers["Content-Security-Policy"] = pane_csp(*_prefix_origins(request, capability))
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["Referrer-Policy"] = "no-referrer"
     # The pane is an opaque origin: its own module scripts, fonts and fetches are

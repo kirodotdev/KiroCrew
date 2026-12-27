@@ -1723,7 +1723,11 @@ allow id (`accept`) is sent; an id the frame never offered reads to KAS as a ref
 offered allow-always alone is answered with the canonical allow-once instead (`RECORDED_ALWAYS_ONLY`). On every
 approval, a canonical `allow_once` / `allow_always` that no recorded id replaced is sent as the id the frame offered
 for that kind (claude-agent-acp's `allow-once`), since that adapter refuses an id it never offered
-(`offered_allow_id`, see the ACP client spec). The agent spec keeps the provider's client
+(`offered_allow_id`, see the ACP client spec). A KAS Tool Search
+call arrives as `{"tool_id", "arguments"}`, and its approval binds only the inner `arguments`, which are what the bridge
+forwards (`crew_oauth_proxy._call_arguments`). That happens only when `tool_id` names this exact server and tool, as
+`<server>::<tool>` or as the resource-v2 loader's `tool::<server>::<tool>` (`session_directive.deferred_tool_ids`). Any
+other envelope binds its whole shape, which no forwarded call matches. The agent spec keeps the provider's client
 secret unless chats run on KAS or no kiro-cli session can start
 (`crew_oauth.strips_spec_secret`). goose names the server in
 `_meta.goose.toolCall`, and its `rawInput` is the arguments it sends. DeepSeek
@@ -1736,7 +1740,8 @@ call's arguments arrive only after the answer, so no approval can bind them.
 codex, copilot, pi and strands are bridged too. Their child runs under a credential
 mask that withholds `kas-mcp-launch`, so bridge snapshots live in their own leaf,
 `crew-oauth-bridge` (slug, port, per-bridge token; no vendor credential), which that
-child may read. codex's `{server, tool, arguments}` raw input is unwrapped, and the
+child may read. A wrong bridge token, one that is not valid UTF-8 included, is an
+audited 403 `bridge_unregistered`. codex's `{server, tool, arguments}` raw input is unwrapped, and the
 proxy strips `annotations` from `tools/list` so a `readOnlyHint` tool still asks.
 On every harness the proxy also leaves the MCP Apps extension
 (`io.modelcontextprotocol/ui`) out of the `initialize` it forwards
@@ -1767,7 +1772,11 @@ Cloud project. The account is the id_token `sub` (Google's consent adds `openid`
 stored as the pair's `account`; the issuing client id is stored with each pair and
 compared by its leading project number. Google's revoke ends the whole grant
 across that project's clients, so that card deletes only its own entry and the
-last such Google card to disconnect revokes.
+last such Google card to disconnect revokes. GitHub and Asana revoke as a client,
+so their revoke is sent only when the pair's stored issuing client is the one
+configured now. After the OAuth App is replaced, Disconnect deletes the old pair,
+sends nothing and answers `revoked: false`; the owner ends the old grant at the vendor.
+A pair stored without its client is revoked with the client configured now.
 
 Slack is a confidential client like the others (`auth.confidential` true): the
 code swap and refresh post `client_id`, `client_secret` and the PKCE verifier

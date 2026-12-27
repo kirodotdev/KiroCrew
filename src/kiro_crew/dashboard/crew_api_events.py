@@ -31,7 +31,8 @@ What this route serves so far:
   numbered from 1 on its own for each reader. The owner's holds
   ``conversation.created``, ``conversation.deleted``, ``grant.revoked``,
   ``chat.created``, ``chat.updated``, ``chat.closed``, ``chat.turn.started``,
-  ``chat.turn.completed`` and the end of each wake the owner sent; a grant's holds
+  ``chat.turn.completed``, ``question.requested`` and ``question.resolved``
+  (``crew_api_question_index``) and the end of each wake the owner sent; a grant's holds
   those same chat events for the chats its chat list shows
   (``crew_api_chat_list_events``, ``crew_api_chat_turn_events``) and
   ``bot.turn.completed`` for the turns its wakes
@@ -62,6 +63,7 @@ What this route serves so far:
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import sys
 from collections.abc import Callable, Collection
@@ -72,6 +74,7 @@ from typing import Any, Final
 from aiohttp import web
 
 from kiro_crew.dashboard import crew_api_event_sse as event_sse
+from kiro_crew.dashboard import crew_api_question_index
 from kiro_crew.dashboard.crew_api_auth import (
     OWNER_ONLY_PUBLIC_ROUTES,
     app_credential_refusal_for,
@@ -103,7 +106,12 @@ from kiro_crew.dashboard.crew_api_instance_events import (
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_response_reads import _Invalid, _whole_number
 from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK, is_conversation_id
-from kiro_crew.dashboard.crew_api_scopes import APP_REFUSED, CREDENTIAL_KEY, Refusal
+from kiro_crew.dashboard.crew_api_scopes import (
+    APP_REFUSED,
+    CREDENTIAL_KEY,
+    LAST_CHECK_KEY,
+    Refusal,
+)
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -300,8 +308,10 @@ async def _app_refusal(request: web.Request, conversation_id: str | None) -> web
     conversation stream is the class ``conversations:read`` names, and the grant's
     own instance stream the classes ``chats:list``, ``bots:wake`` and
     ``conversations:read`` name: it holds only the ends of the chats that scope lists,
-    of the turns the grant woke and of its own background turns, each written only to
-    a grant that holds its scope.
+    of the turns the grant woke and of its own background turns. A chat's or a wake's
+    end is written only to a grant that holds its scope; a background turn's
+    ``response.*`` end is always written and is left out when the stream is read, for a
+    credential without ``conversations:read``.
     """
     credential = request.get(CREDENTIAL_KEY)
     if credential is None:
@@ -446,7 +456,12 @@ async def _judged(
     would be let in now with every scope the stream uses; else its refusal, which holds
     no event and no ``seq``. Every answer of a read leaves through here: a check before
     the read would not see what was taken away during it. An owner's request carries no
-    app credential and is not judged. *found* as in :func:`_refusal_now`."""
+    app credential and is not judged. *found* as in :func:`_refusal_now`. The route's row
+    asks for any one scope, and waits while an App is being updated, so the stream's own
+    scopes are asked for last too (:data:`crew_api_scopes.LAST_CHECK_KEY`)."""
+    request[LAST_CHECK_KEY] = functools.partial(
+        app_credential_refusal_for, request, stream.needs, expired_ok=True
+    )
     denied = await _refusal_now(request, stream, found)
     return answer if denied is None else denied
 
@@ -488,7 +503,8 @@ async def _page(
             if page is None:
                 return missing(request), False
     except Resync as resync:
-        return _resync_required(request, resync), found
+        # A stream that asks for a resync is there, on the first read too.
+        return _resync_required(request, resync), True
     except OSError as exc:
         logger.warning("Crew API event stream was not read: %s", type(exc).__name__)
         return unavailable(request), found
@@ -525,7 +541,7 @@ async def _sse(
             request, log, key, stream.read, page, cursor, heard, stream.needs
         )
     except Resync as resync:
-        return await _judged(request, stream, _resync_required(request, resync), None)
+        return await _judged(request, stream, _resync_required(request, resync), True)
     except OSError as exc:
         logger.warning("Crew API event stream was not read: %s", type(exc).__name__)
         return await _judged(request, stream, unavailable(request), None)
@@ -602,7 +618,8 @@ async def close_event_waits(app: web.Application) -> None:
     instance streams' readers ``410 resync_required`` rather than let a finished turn
     go unseen. They stay too while a grant that missed a turn during a grant-record
     outage cannot yet be marked (``lose_missed_grant_lines``), and when the chat
-    list's book cannot be kept (``crew_api_chat_list_events.save_book``).
+    list's book cannot be kept (``crew_api_chat_list_events.save_book``). The owner's
+    stream keeps its marker while a question its readers may know has no written end.
     """
     from kiro_crew.dashboard import crew_api_chat_event_records as chat_records
     from kiro_crew.dashboard.crew_api_chat_events import close_streams, unfinished_chats
@@ -643,7 +660,12 @@ async def close_event_waits(app: web.Application) -> None:
     if not await asyncio.to_thread(save_book, app.get("state")):
         logger.warning("Crew API instance stream markers kept: the chat list book is unwritten")
         return
-    await asyncio.to_thread(instance.closed_cleanly)
+    # A question still waiting, or one whose end the stop dropped, keeps the marker when
+    # a reader may know it.
+    if crew_api_question_index.unfinished(app.get("state")):
+        await asyncio.to_thread(instance.closed_cleanly, frozenset({OWNER_STREAM}))
+    else:
+        await asyncio.to_thread(instance.closed_cleanly)
     if chat_records._gateway is not None:
         # A turn still running, or one whose end the stop dropped, keeps its marker.
         keep = unfinished_chats(app.get("state"))

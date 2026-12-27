@@ -8,11 +8,13 @@ import { api } from '../../api/client'
 import type { ComputerUseConfigSave, ComputerUsePermissions } from '../../api/client'
 import type { DesktopAgentState } from '../../api/client/browserAndComputerUse'
 import { useAppSelector } from '../../store'
+import { DESKTOP_AGENT_SCREENSHOTS_HIGHLIGHT_ANCHOR } from '../../hooks/settingHighlightIds'
 import { desktopAgentBridge, useDesktopAgentMicStatus, useDesktopAgentOffered, useDesktopAgentState } from '../../hooks/useDesktopAgent'
 import { DESKTOP_AGENT_STATE_QUERY_KEY } from '../../api/desktopAgentStateQuery'
 import { openScreenRecordingWatch, sawScreenRecordingTurnOn, watchScreenRecording } from '../settings/computerUseSetup'
 import { DesktopAgentShortcutRow } from './DesktopAgentShortcutRow'
 import { useAskAppOpen } from './DesktopAgentAskAppOpen'
+import DuplexVoiceRow from './DuplexVoiceRow'
 import PermissionsCard from './PermissionsCard'
 import { i18nT } from '../../i18n/t'
 
@@ -183,14 +185,16 @@ export default function DesktopAgentCard(props: DesktopAgentCardProps) {
               </Btn>
             </div>
           )}
-          {/* no-config-key: keystone computer_use.json leaf, not a config path */}
-          <SettingsToggle
-            label={i18nT('desktopAgent.card.screenshots')}
-            hint={i18nT('desktopAgent.card.screenshots_tip')}
-            checked={screenshots}
-            onChange={setScreenshots}
-            disabled={saving || !state}
-          />
+          <div data-setting-key={DESKTOP_AGENT_SCREENSHOTS_HIGHLIGHT_ANCHOR}>
+            {/* no-config-key: keystone computer_use.json leaf, not a config path */}
+            <SettingsToggle
+              label={i18nT('desktopAgent.card.screenshots')}
+              hint={i18nT('desktopAgent.card.screenshots_tip')}
+              checked={screenshots}
+              onChange={setScreenshots}
+              disabled={saving || !state}
+            />
+          </div>
           <SettingsToggle
             label={i18nT('desktopAgent.card.speak_replies')}
             configKey="computer_use.desktop_agent.speak_replies"
@@ -201,6 +205,7 @@ export default function DesktopAgentCard(props: DesktopAgentCardProps) {
           />
           {/* No hand-off: the limit fields under More on this page hold drafts that commit on blur. */}
           <ErrorNotice variant="inline" message={speak.isError ? i18nT('desktopAgent.card.save_failed') : null} testId="desktop-agent-speak-error" className="pb-1" />
+          <DuplexVoiceRow />
         </div>
       </SettingsCard>
     </SettingsSection>

@@ -44,7 +44,7 @@ from kiro_crew.mcp_oauth_projection import (
     oauth_withheld,
     uses_client_credentials,
 )
-from kiro_crew.mcp_provenance import WITHHELD_KEY, is_withheld_mute
+from kiro_crew.mcp_provenance import MISSING_KEY, WITHHELD_KEY, is_missing_mute, is_withheld_mute
 from kiro_crew.mcp_utils import kiro_entry_client_id, kiro_entry_scopes, mcp_server_alias
 from kiro_crew.user_json import NOT_UTF8_REASON, loads_user_jsonc, wide_bom_reason
 
@@ -427,12 +427,20 @@ def list_servers() -> list[McpServerInfo]:
         if isinstance(spec, dict):
             # The rebuild's own withheld mute is not the user switching the
             # server off: it lifts once the server is routed, and routing is
-            # turned on from this table, so the row is listed as declared.
-            if mcp_entry_is_muted(spec) and not is_withheld_mute(spec):
+            # turned on from this table, so the row is listed as declared. So is
+            # its missing-program mute, so the row keeps its "not found" note.
+            ours = (is_withheld_mute(spec) or is_missing_mute(spec)) and spec.get(
+                "disabled"
+            ) is True
+            if mcp_entry_is_muted(spec) and not ours:
                 disabled_in_agent.add(name)
             else:
-                if is_withheld_mute(spec):
-                    spec = {k: v for k, v in spec.items() if k not in (WITHHELD_KEY, "disabled")}
+                if ours:
+                    spec = {
+                        k: v
+                        for k, v in spec.items()
+                        if k not in (WITHHELD_KEY, MISSING_KEY, "disabled")
+                    }
                 # Re-resolve stale managed MCP server paths at runtime
                 _fix_stale_managed_command(name, spec)
                 servers[name] = _server_from_spec(name, spec, "agent")

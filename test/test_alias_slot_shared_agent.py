@@ -322,6 +322,83 @@ def test_a_surfaced_tab_ignores_an_unknown_namespace(tmp_path, monkeypatch):
     assert (slot.agent_kind, slot.crew_mode_agent) == ("", "")
 
 
+# -- the agent a channel's session key names -----------------------------------------
+
+NAMED_KEY = "whatsapp:shop-helper:direct:447700900000@s.whatsapp.net"
+
+
+@pytest.mark.parametrize("resolved", ["at once", "by a later pass"])
+def test_a_channel_tab_joining_an_agent_less_tab_gives_both_the_keys_agent(
+    tmp_path, monkeypatch, resolved
+):
+    """A line with no agent leaves both tabs the agent of the key they share.
+
+    The result tab alone only shows a run's result, so on its own it stays agent-less.
+    """
+    from kiro_crew.dashboard import channel_slots
+    from kiro_crew.dashboard.transcript_binding import bind_transcript
+    from kiro_crew.history import transcript_stem
+
+    state = _state(tmp_path, monkeypatch)
+    result = state.get_or_create_slot("workflow-r1", linked_session_key=NAMED_KEY)
+    bind_transcript(state, result)
+    assert result.agent == ""
+
+    stem = transcript_stem(NAMED_KEY)
+    for session_key in [NAMED_KEY] if resolved == "at once" else ["", NAMED_KEY]:
+        channel_slots.surface_channel_session(
+            state, {"key": stem, "modified": 0.0}, {}, [], session_key=session_key
+        )
+
+    tab = state._slots[channel_slots.channel_slot_name(stem)]
+    assert tab._binding is result._binding
+    assert (tab.agent, result.agent) == ("shop-helper", "shop-helper")
+
+
+@pytest.mark.parametrize("line_agent,agent", [("research", "research"), ("", "shop-helper")])
+def test_a_channel_tab_restored_beside_an_agent_less_tab_reads_its_line_first(
+    tmp_path, monkeypatch, line_agent, agent
+):
+    """The key's agent waits for the saved line, whose whole unit would not apply over it."""
+    from kiro_crew.dashboard import channel_slots
+    from kiro_crew.dashboard.slot_persistence import metadata_codec as codec
+    from kiro_crew.history import transcript_stem
+
+    state = _state(tmp_path, monkeypatch)
+    state.sessions.channel_key_for_stem = lambda _stem: NAMED_KEY
+    result = state.get_or_create_slot("workflow-r1", linked_session_key=NAMED_KEY)
+    line = {**_SURFACED_LINE, "agent": line_agent, "channel_origin": True}
+    purpose = codec.Restore(name=channel_slots.channel_slot_name(transcript_stem(NAMED_KEY)))
+
+    tab = state.get_or_create_slot(purpose.name, **codec.slot_args(line, purpose))
+    codec.apply(state, tab, line, purpose)
+
+    assert tab._binding is result._binding
+    assert _unit(tab) == (agent, "template", "conductor-disk", "ws-disk", "s-disk")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("line_agent,agent", [("research", "research"), ("", "shop-helper")])
+async def test_a_channel_tab_reopened_from_history_takes_its_line_then_the_key(
+    tmp_path, monkeypatch, line_agent, agent
+):
+    from kiro_crew.dashboard import channel_slots
+    from kiro_crew.dashboard.chat_api.resume import resume_slot_from_history
+    from kiro_crew.history import transcript_stem
+
+    state = _state(tmp_path, monkeypatch)
+    state.sessions.channel_key_for_stem = lambda _stem: NAMED_KEY
+    state.conversation_log.append(NAMED_KEY, "user", "When do you open?")
+    line = {"agent": line_agent, "channel_origin": True, "linked_session_key": NAMED_KEY}
+    await asyncio.to_thread(state.conversation_log.update_metadata, NAMED_KEY, line)
+    name = channel_slots.channel_slot_name(transcript_stem(NAMED_KEY))
+
+    outcome = await resume_slot_from_history(state, name=name, history_key=NAMED_KEY)
+
+    assert outcome.refusal is None and outcome.slot.linked_session_key == NAMED_KEY
+    assert outcome.slot.agent == agent
+
+
 # -- cron ----------------------------------------------------------------------------
 
 

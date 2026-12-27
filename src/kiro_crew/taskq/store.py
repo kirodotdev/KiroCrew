@@ -94,7 +94,7 @@ from .store_vocab import (
 )
 from .store_waits import _SQL_WAITING  # noqa: F401
 from .store_wal import reopen_where_wal_was_deleted  # noqa: F401
-from .store_work import WorkRow  # noqa: F401
+from .store_work import WorkRow, release_work_bytes  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
@@ -195,8 +195,23 @@ NETWORK_FS_TYPES: frozenset[str] = frozenset(
         "ncpfs",
         "coda",
         "fuse.rclone",
+        "fuse.glusterfs",
+        "fuse.ceph-fuse",
+        "fuse.s3fs",
         "davfs",
+        "vboxsf",
+        "gpfs",
+        "beegfs",
     }
+)
+
+#: Linux filesystem types that are POSITIVE evidence of this host's own storage.
+#: ``overlay`` is a container's own root: the kernel wants a local upper directory.
+_LINUX_LOCAL_FS_TYPES: frozenset[str] = frozenset(
+    "ext2 ext3 ext4 xfs btrfs bcachefs f2fs zfs jfs reiserfs nilfs2 ubifs jffs2 "
+    "tmpfs ramfs rootfs overlay "
+    "ntfs ntfs3 exfat vfat msdos hfs hfsplus ufs udf lxfs wslfs "
+    "fuseblk fuse.ntfs-3g".split()
 )
 
 _DARWIN_MNT_LOCAL = 0x00001000
@@ -309,12 +324,27 @@ def _darwin_mount_facts(path: Path) -> tuple[str, bool] | None:
         return None
 
 
+def _linux_type_is_network(fstype: str) -> bool | None:
+    """Classify a ``/proc/mounts`` type; one no list names is None, not local.
+
+    A FUSE client is mounted as ``fuse.<subtype>``. The prefix is no evidence
+    either way: some are network clients, others pool or encrypt local directories.
+    """
+    name = fstype.lower()
+    if name in _LINUX_LOCAL_FS_TYPES:
+        return False
+    if name in NETWORK_FS_TYPES:
+        return True
+    return None
+
+
 def detect_network_filesystem(path: Path) -> bool | None:
     """True when *path* lives on a network mount, False when local, None when unknown.
 
-    Linux reads ``/proc/mounts`` and matches the longest mount point prefix;
-    macOS asks ``statfs`` for the type name and the ``MNT_LOCAL`` flag. Windows
-    has no mount table, so it asks the volume ROOT's drive type
+    Linux reads ``/proc/mounts``, matches the longest mount point prefix and
+    classifies its type (:func:`_linux_type_is_network`); macOS asks ``statfs``
+    for the type name and the ``MNT_LOCAL`` flag. Windows has no mount table, so
+    it asks the volume ROOT's drive type
     (``platform_compat.path_volume_is_remote``), which reports a UNC path and a
     mapped network drive alike as remote. Any failure answers None, because a
     detector that cannot see the mount table has no evidence either way.
@@ -326,7 +356,7 @@ def detect_network_filesystem(path: Path) -> bool | None:
             fstype = _linux_mount_type(path)
             if fstype is None:
                 return None
-            return fstype.lower() in NETWORK_FS_TYPES
+            return _linux_type_is_network(fstype)
         if sys.platform == "darwin":
             facts = _darwin_mount_facts(path)
             if facts is None:
@@ -772,7 +802,8 @@ class TaskStore:
         The three answers are not two. ``detect_network_filesystem`` returns True,
         False or None, and None is what every failure answers -- an unreadable
         ``/proc/mounts``, a ``statfs`` that raised, a Windows volume root that
-        would not report its drive type. Reading None as "local" is a fail-OPEN on
+        would not report its drive type -- and what a Linux filesystem type no
+        list names answers. Reading None as "local" is a fail-OPEN on
         a durability control: WAL's shared-memory assumption does not hold on
         SMB/NFS, so the one environment the special case exists for is also the
         one where a detector is most likely to answer None, and the cost of being

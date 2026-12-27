@@ -153,11 +153,13 @@ from kiro_crew.computer_use import (
     refresh_diff,
     render,
     service,
+    structured,
     window_change,
 )
 from kiro_crew.computer_use.backend import AlreadyRunning
 from kiro_crew.computer_use.dispatch_pool import run_dispatch
 from kiro_crew.computer_use.index import ReadAgain
+from kiro_crew.computer_use.screencast import active_turn
 from kiro_crew.computer_use.tools_args import (
     ARG_ACTION,
     ARG_APP,
@@ -541,6 +543,7 @@ def _dispatch(
     target: "AppRef | None" = None
     if tool_name in _APP_SCOPED_TOOLS:
         target = svc.resolve_app(str(clean.get(ARG_APP) or ""))
+        structured.require(target)
 
     # (3) CACHED ELEMENT LOOKUP — in-memory, so the gate can bound the addressed
     #     element's role and subrole. Its refusals are deferred (see below).
@@ -680,6 +683,8 @@ def _dispatch(
             agent=agent,
             app_label="" if target is None else target.label,
         )
+    if desktop:
+        desktop_agent.acting()
     if desktop and target is not None:
         # The takeover poll watches the app the run last acted on.
         desktop_agent.note_target(target.name, target.pid)
@@ -713,6 +718,9 @@ def _dispatch(
         return _refusal_with_state(
             exc, svc, target, session_key=session_key, agent=agent, app=app, tool_name=tool_name
         )
+    finally:
+        if desktop:
+            desktop_agent.acting()  # what was drawn while the act was on its way
 
 
 def _run(
@@ -739,12 +747,12 @@ def _run(
         # Scoped to the calling session: a model ending ITS turn must not drop
         # another surface's live element indices.
         svc.end_turn(session_key=session_key)
-        display_awake.get_shared().release(session_key)
+        display_awake.get_shared().release(session_key, turn=active_turn())
         return END_TURN_TEXT.format(tool=TOOL_GET_STATE)
 
     if keep_screen_awake:
         # The owner asked for the screen to stay on while the agent drives it.
-        display_awake.get_shared().hold(session_key)
+        display_awake.get_shared().hold(session_key, turn=active_turn())
 
     if tool_name == TOOL_LAUNCH_APP:
         # (5) THE FULL TARGET POLICY, before the process is created — ``policy.check_app``
@@ -783,7 +791,10 @@ def _run(
         try:
             text, launched = svc.launch_app(
                 requested,
-                permit=lambda who: _launch_refusal(who, cfg, verify_anchor=verify_anchor),
+                permit=lambda who: (
+                    _launch_refusal(who, cfg, verify_anchor=verify_anchor)
+                    or structured.launch_refusal(who.display, who.key, requested)
+                ),
                 refuse_launched=lambda ref: policy.check_app(ref, cfg, verify_anchor=verify_anchor),
             )
         except AlreadyRunning as exc:
@@ -825,11 +836,16 @@ def _run(
         # Snapshotting here turns "it opened" into "here is what you can click".
         # Budgets come from config: this tool takes none of its own.
         launch_req = service.snapshot_request()
-        if launch_req.want_image and OBS_SCREENSHOT not in gate.permitted_observation_channels(
-            session_key=session_key, agent=agent, app=app
+        if launch_req.want_image and (
+            structured.guarded()
+            or OBS_SCREENSHOT
+            not in gate.permitted_observation_channels(
+                session_key=session_key, agent=agent, app=app
+            )
         ):
             launch_req = replace(launch_req, want_image=False)
         body = _refreshed(svc, launched, launch_req, session_key=session_key, agent=agent, app=app)
+        structured.note_said(text)
         detail = render.fit_ahead(policy.redact_result(text))
         return f"{ACTION_RESULT_HEADER.format(detail=detail)}\n{body}"
 
@@ -951,6 +967,7 @@ def _run(
                 refusal, session_key=session_key, agent=agent, app=app, tool_name=tool_name
             )
 
+    structured.confirm(functools.partial(svc.backend.snapshot, target, req), rec)
     front = svc.frontmost(target)
     # The app's windows now, so the reply can say the action closed or opened one.
     before = window_change.read(svc, target)
@@ -972,12 +989,13 @@ def _run(
     # implementation sleeps between an action and its refresh.
     time.sleep(POST_ACTION_SETTLE_SECS)
     detail = svc.front_take(target, front, detail)
+    structured.note_said(detail)
     _audit_focus_take(tool_name, detail, target, session_key=session_key, agent=agent)
     after = window_change.read(svc, target) if before is not None else None
     change = window_change.compare(target, before, after)
     if change.closed:
         # Nothing to walk: the cached state of that window goes, as after a failed walk.
-        svc.index.invalidate(target.window_key, session_key=session_key)
+        svc.index.invalidate(target.window_key, session_key=session_key, turn=active_turn())
         closed = window_change.WINDOW_CLOSED
         return f"{ACTION_RESULT_HEADER.format(detail=policy.redact_result(detail))}\n{closed}"
     detail = window_change.with_named(detail, change, svc, target, cfg, verify_anchor)
@@ -1053,7 +1071,7 @@ def _refreshed(
     else:
         full = _render_snapshot(snap, req, session_key=session_key, agent=agent, app=app)
         return refresh_diff.refreshed(svc, snap, full, before, session_key=session_key)
-    svc.index.invalidate(target.window_key, session_key=session_key)
+    svc.index.invalidate(target.window_key, session_key=session_key, turn=active_turn())
     shaped = _shape_desktop_sentence(reason, session_key=session_key, agent=agent, app=app)
     return REFRESH_UNAVAILABLE.format(reason=shaped)
 
@@ -1336,7 +1354,7 @@ def _mutation_walk_budget(
     snapshot a backend built directly, or an action on an app with no cached state —
     which the freshness check refuses moments later anyway).
     """
-    cached = svc.index.get(target.window_key, session_key=session_key)
+    cached = svc.index.get(target.window_key, session_key=session_key, turn=active_turn())
     if cached is not None and cached.walk_budget is not None:
         return cached.walk_budget
     return service.snapshot_request()

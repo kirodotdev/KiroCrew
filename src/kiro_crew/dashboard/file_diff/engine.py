@@ -689,11 +689,10 @@ def _text_of(
     if side.raw is None or side.size == 0:
         safe_open.write_bytes(dst, b"")
         return dst
-    src = side.raw
     result = formats.normalize_to_file(
         kind,  # type: ignore[arg-type]
         view,  # type: ignore[arg-type]
-        src,
+        side.raw,
         dst,
         deadline=deadline,
         cell_redactor=redactor,
@@ -830,37 +829,39 @@ def _compute_into(
     redacted = False
     redacted_count = 0
     escapes = False
+    reading = redact_stream.reading(side.raw for side in (old, new))  # both sides
     if view == "media":
-        for name, side in zip(_SIDES, (old, new)):
-            if side.raw is None:
-                (staging / f"{name}.raw").unlink(missing_ok=True)
-            elif req.redactor is not None:
-                # ``/blob`` serves these bytes as they are, so an audience that
-                # needs the credential pass gets only real media with none in it.
-                try:
-                    _vet_media_side(side, req, kind, deadline)
-                    if kind == "pdf":
-                        _vet_pdf_text(side, req, staging, name, deadline)
-                except DiffRefusal as exc:
-                    if status == "clean":
-                        return _clean_summary(diff_id, kind, view, views, old, new, exc), None
-                    return (
-                        refusal_summary(
-                            exc,
-                            kind=kind,
-                            view=view,
-                            old=old,
-                            new=new,
-                            diff_id=diff_id,
-                            redactor=req.redactor,
-                        ),
-                        None,
-                    )
+        with reading:
+            for name, side in zip(_SIDES, (old, new)):
+                if side.raw is None:
+                    (staging / f"{name}.raw").unlink(missing_ok=True)
+                elif req.redactor is not None:
+                    # ``/blob`` serves these bytes as they are: a pass's audience gets clean media.
+                    try:
+                        _vet_media_side(side, req, kind, deadline)
+                        if kind == "pdf":
+                            _vet_pdf_text(side, req, staging, name, deadline)
+                    except DiffRefusal as exc:
+                        if status == "clean":
+                            return _clean_summary(diff_id, kind, view, views, old, new, exc), None
+                        return (
+                            refusal_summary(
+                                exc,
+                                kind=kind,
+                                view=view,
+                                old=old,
+                                new=new,
+                                diff_id=diff_id,
+                                redactor=req.redactor,
+                            ),
+                            None,
+                        )
     else:
         try:
-            redacted, redacted_count, line_counts = _texts(
-                req, staging, (old, new), kind, view, deadline, fingerprint.diff_key(diff_id)
-            )
+            with reading:
+                redacted, redacted_count, line_counts = _texts(
+                    req, staging, (old, new), kind, view, deadline, fingerprint.diff_key(diff_id)
+                )
         except DiffRefusal as exc:
             if status == "clean":
                 return _clean_summary(diff_id, kind, view, views, old, new, exc), None
@@ -1041,6 +1042,7 @@ def _texts(
         # Both sides before either is written: a refusal serves neither.
         for side in sides:
             _vet_wide_text_side(side, vet_req, deadline)
+    norms: dict[str, Path] = {}
     for name, side in zip(_SIDES, sides):
         if req.redactor is not None and view in _BYTE_VIEWS and side.raw is not None:
             # A dump of the bytes hides a credential from the text pass that
@@ -1051,31 +1053,31 @@ def _texts(
                 if _utf8_left_after_byte_pass(window, req.redactor):
                     raise DiffRefusal("unsupported", "wide_credential_detected")
             side = dataclasses.replace(side, raw=masked, size=masked.stat().st_size)
-            redacted = True
         if req.redactor is not None and _escapes_text(kind, view) and side.raw is not None:
             # This view escapes the text (a newline inside a CSV field becomes
             # ``\\n``), which splits a credential the pass after it would match:
             # the source is redacted first.
             pre = derive(redact_stream.redact_file, side.raw, staging / f"{name}.pre")
             side = dataclasses.replace(side, raw=pre, size=pre.stat().st_size)
-            redacted = True
-        norm = _text_of(
+        norms[name] = _text_of(
             side, staging, name, kind, view, deadline, req.redactor, checksum_key, allowance()
         )
         for done in (side.raw, staging / f"{name}.raw"):
             if done is not None and done.parent == staging:
                 done.unlink(missing_ok=True)  # the normalized text replaces its source
-        txt = staging / f"{name}.txt"
-        if req.redactor is None:
-            replace_with_retry(norm, txt)
-        else:
-            derive(redact_stream.redact_file, norm, txt)
-            redacted = True
-        if txt.stat().st_size > GIT_DIFF_MAX_BYTES:
-            raise DiffRefusal("too_large")  # git's diff refuses it: never a failed diff
-        line_counts[name] = index.index_lines(txt, staging / f"{name}.lines.bin", check)
-        if kind == "sheet" and view == "cells":
-            index.index_sheets(txt, staging / f"{name}.sheets.json", check)
+    with redact_stream.reading(norms.values()):  # a view's text can be longer than its source
+        for name, norm in norms.items():
+            txt = staging / f"{name}.txt"
+            if req.redactor is None:
+                replace_with_retry(norm, txt)
+            else:
+                derive(redact_stream.redact_file, norm, txt)
+                redacted = True
+            if txt.stat().st_size > GIT_DIFF_MAX_BYTES:
+                raise DiffRefusal("too_large")  # git's diff refuses it: never a failed diff
+            line_counts[name] = index.index_lines(txt, staging / f"{name}.lines.bin", check)
+            if kind == "sheet" and view == "cells":
+                index.index_sheets(txt, staging / f"{name}.sheets.json", check)
     return redacted, (counting.replaced if counting is not None else 0), line_counts
 
 

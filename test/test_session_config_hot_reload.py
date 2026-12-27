@@ -259,6 +259,7 @@ class TestAdoptOnChange:
             "agent.tool_search",
             "agent.sandbox",
             "agent.env.HTTPS_PROXY",
+            "agent.codex_external_sandbox",
             "session.pool_size",
             "session.pool_agent",
             "session.pool_ttl_secs",

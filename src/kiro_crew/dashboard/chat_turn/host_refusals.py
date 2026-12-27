@@ -1,10 +1,12 @@
-"""The refusals a dashboard turn takes over from the transport: their rows, and what the
-refusal recovery is owed for them."""
+"""The refusals a dashboard turn takes over from the transport: their rows, what the
+refusal recovery is owed for them, and whether a refused turn still keeps the ordinary
+end-of-turn recoveries off."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from kiro_crew.dashboard.state import should_queue_refusal_recovery
 from kiro_crew.deny_notice import REFUSED_TURN_RESUME_MAX
 from kiro_crew.tool_row_prefix import tool_row
 
@@ -86,3 +88,26 @@ def _owed_refusal_reasons(turn: _ChatTurn) -> list[tuple[str, str]]:
         else:
             owed.append(entry)
     return owed
+
+
+def _open_refusal_reasons(turn: _ChatTurn) -> list[tuple[str, str]]:
+    """The ``_refusal_reasons`` entries that still keep the ordinary recoveries off.
+
+    An end-of-turn recovery stands down for a refused turn because the refusal
+    recovery explains the block instead. Once the model read an in-band notice for
+    every refusal, that recovery is not queued, so none of them stands down either:
+    a turn neither side takes ends in an idle chat with no card. The answer comes
+    from the refusal recovery's own gate. A refusal past the recovery cap
+    (``_unowed_refusals``) had no notice, so it stays open and the turn stops there, as
+    the cap intends. A gate that asks whether a call was refused at all, such as the
+    false-blocker replay, reads ``_refusal_reasons`` itself.
+    """
+    pending = len(turn._refusal_notices)
+    unexplained = should_queue_refusal_recovery(
+        turn._refusal_reasons,
+        False,
+        user_stopped=False,
+        notices_sent=pending + turn._refusal_notices_settled,
+        notices_pending=pending,
+    )
+    return turn._refusal_reasons if unexplained else []

@@ -177,7 +177,7 @@ export function useLiveWakeTurn(slot: string | null | undefined): LiveWake | nul
   // The reason is read now, not when the message came: the chat's task list
   // may load after it, and then says whether the task still runs.
   const list = useCachedBackgroundTasks(slot)
-  const reason = liveWakeOrigin(list ?? undefined, wake?.origin.taskId ?? null).reason
+  const reason = wake?.stated ? wake.origin.reason : liveWakeOrigin(list ?? undefined, wake?.origin.taskId ?? null).reason
   return useMemo(
     () => (wake ? (wake.origin.reason === reason ? wake : { ...wake, origin: { ...wake.origin, reason } }) : null),
     [wake, reason],
@@ -186,9 +186,10 @@ export function useLiveWakeTurn(slot: string | null | undefined): LiveWake | nul
 
 registerModuleStateReset(() => { wakeTurns.clear(); for (const l of wakeTurnListeners) l() })
 
-/** The wake turn `background_wake_turn` announced. Its payload names the task
- *  but not why the turn began: a task still running means a check-in, else
- *  the task ended. The reply's own origin takes over once it arrives. */
+/** The wake turn `background_wake_turn` announced. A check-in's payload says
+ *  so (`reason`); an older gateway's names only the task: a task still running
+ *  means a check-in, else the task ended. The reply's own origin takes over
+ *  once it arrives. */
 function liveWakeOrigin(list: BackgroundTaskList | undefined, taskId: string | null): WakeOrigin {
   const task = taskId && list?.enabled ? list.tasks.find(t => t.id === taskId) : undefined
   return { reason: task && task.status === 'running' ? 'check_in' : 'job_end', taskId, credits: null }
@@ -211,8 +212,12 @@ export function applyBackgroundTaskMessage(queryClient: QueryClient, type: strin
   if (type === 'background_wake_turn') {
     // *rows*: the chat's transcript as the dashboard holds it now. The turn's
     // rows are the ones that come after, so no earlier row's state decides it.
+    const stated = d.reason === 'check_in'
     setWakeTurn(slot, {
-      origin: liveWakeOrigin(queryClient.getQueryData<BackgroundTaskList>(key), str(d.task_id)),
+      origin: stated
+        ? { reason: 'check_in', taskId: str(d.task_id), credits: null }
+        : liveWakeOrigin(queryClient.getQueryData<BackgroundTaskList>(key), str(d.task_id)),
+      stated,
       afterTs: rows.length ? rows[rows.length - 1].ts ?? null : null,
     })
     return true

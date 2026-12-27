@@ -37,8 +37,20 @@ class AcpNoModelProvider(AcpError):  # noqa: N818
     False, and the message is Crew's own wording.
     """
 
+    #: This refusal's ``outcome`` on the startup metric.
+    startup_outcome = "auth_required"
+
     def __init__(self, *args: object) -> None:
         super().__init__(*args, transient=False, user_worded=True)
+
+
+class AcpModelListRefused(AcpNoModelProvider):
+    """Claude refused every model the start could name from the enforced model list.
+
+    Not a sign-in failure, so it has its own startup outcome.
+    """
+
+    startup_outcome = "model_list_refused"
 
 
 def is_opencode_hosted_fallback(current: str, advertised: Sequence[str], config_model: str) -> bool:
@@ -93,11 +105,30 @@ def opencode_hosted_fallback_message(shown_model: str) -> str:
 
 
 def mimocode_hosted_fallback_message(shown_model: str) -> str:
-    """The MiMo Code refusal text, naming *shown_model* (already redacted by the caller)."""
+    """The MiMo Code refusal text, naming *shown_model* (already redacted by the caller).
+
+    It offers no way to use Xiaomi's hosted model unsigned: MiMo Code 0.1.18 sends that
+    request with no key and Xiaomi answers 401. The sign-in message already
+    names the other way out, a provider of the operator's own in mimocode.json.
+    """
     return (
         "Kiro Crew stopped this chat before sending it: MiMo Code would have answered "
         f"from Xiaomi's hosted model ({shown_model}) without a sign-in. "
-        f"{host_auth.signed_out_message(ACP_BACKEND_MIMOCODE)} To use it without signing "
-        "in on purpose, pick a model in the model picker or set it as `model` in "
-        "mimocode.json."
+        f"{host_auth.signed_out_message(ACP_BACKEND_MIMOCODE)}"
     )
+
+
+def mimocode_empty_turn_message(shown_model: str, signed_out: bool) -> str:
+    """The text a MiMo Code turn fails with when its model call returned nothing.
+
+    *signed_out*: the session is on a Xiaomi hosted model and the read-back found no
+    sign-in, the case where Xiaomi answers 401. MiMo Code puts none of the provider's
+    error on the wire, so the message cannot quote it.
+    """
+    head = (
+        "MiMo Code's model call returned nothing: the turn ended with no reply and no "
+        f"tokens used ({shown_model})."
+    )
+    if signed_out:
+        return f"{head} {host_auth.signed_out_message(ACP_BACKEND_MIMOCODE)}"
+    return f"{head} MiMo Code writes the reason to its own log on the gateway host."

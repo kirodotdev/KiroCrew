@@ -132,9 +132,11 @@ CADENCES = (CADENCE_DAILY, CADENCE_WEEKLY, CADENCE_MONTHLY, CADENCE_HEARTBEAT)
 #: The heartbeat's intervals, in minutes, and the one a record without one reads as.
 #: Each wake is a full model turn over the crewmate's whole context, and a
 #: provider's prompt cache lives minutes, not half-hours, so no interval here reuses
-#: the last wake's cache: credits scale with the number of wakes alone. Hence a
-#: 30-minute floor and an hourly default (RFC "Crewmate heartbeat", Cost and cache).
-HEARTBEAT_INTERVALS = (30, 60, 120, 240)
+#: the last wake's cache: credits scale with the number of wakes alone. Hence an
+#: hourly default, and a 10-minute floor only for a user who picks it, for a Bot
+#: that waits on hand-offs nothing else wakes it for (up to 144 wakes a day, three
+#: times the 30-minute bound; RFC "Crewmate heartbeat", Cost and cache).
+HEARTBEAT_INTERVALS = (10, 30, 60, 120, 240)
 DEFAULT_HEARTBEAT_INTERVAL = 60
 #: A goal card's Heartbeat checkbox answer (``heartbeat_offer``): either tells the goal-setup
 #: turn the card settled it; a decline is kept, an accept is dropped with the last goal. A card
@@ -722,21 +724,16 @@ def _mutate(slug: str, member: str, fn: Any) -> Any:
 def _fit(slug: str, member: str, rec: dict[str, Any]) -> bool:
     """Prune the oldest readings until *rec* fits :data:`_RECORD_MAX_BYTES`; ``True`` if any.
 
-    The read cap is this budget, so every record written is readable. With no
+    The read cap is this budget, so every record written is readable. A key result's last
+    reading dates its ``current``, so it goes only when no key result has two. With no
     reading left, or under :data:`NO_PRUNE`, the write is refused (``record_too_large``).
     """
     pruned = False
     while len(_payload(slug, member, rec).encode("utf-8")) > _RECORD_MAX_BYTES:
-        oldest = None
-        for kr in rec["key_results"]:
-            if kr.get("readings") and (
-                oldest is None or kr["readings"][0]["at"] < oldest["readings"][0]["at"]
-            ):
-                oldest = kr
-        removed = rec.get("removed_key_result")
-        if isinstance(removed, dict) and removed["kr"].get("readings"):
-            if oldest is None or removed["kr"]["readings"][0]["at"] < oldest["readings"][0]["at"]:
-                oldest = removed["kr"]
+        read = [kr for kr in _key_results_with_held(rec) if kr.get("readings")]
+        oldest = min(
+            read, key=lambda kr: (len(kr["readings"]) == 1, kr["readings"][0]["at"]), default=None
+        )
         if oldest is None or NO_PRUNE.get():
             raise GoalError("record_too_large", "the goal record is too large to save")
         oldest["readings"].pop(0)
@@ -1307,7 +1304,7 @@ def wakes_per_day(minutes: Any, hours: Any = None) -> int:
     """The most wakes a heartbeat at *minutes* makes in a day inside *hours*.
 
     The bound the user consents to on the card, matching the Goals tab's
-    ``wakesPerDay``: 48, 24, 12 or 6 over the whole day (the default, and any
+    ``wakesPerDay``: 144, 48, 24, 12 or 6 over the whole day (the default, and any
     *hours* pair that is not a window). A value off the list reads as the default.
     """
     value = minutes if is_heartbeat_interval(minutes) else DEFAULT_HEARTBEAT_INTERVAL
@@ -1319,7 +1316,7 @@ def interval_choices() -> str:
     """Every interval in :func:`interval_label` words, for tool and card text.
 
     Built from :data:`HEARTBEAT_INTERVALS`, so the text a model reads can never
-    offer an interval the validator refuses: ``"30 min, 1 hr (the default), 2 hr or 4 hr"``.
+    offer an interval the validator refuses: ``"10 min, 30 min, 1 hr (the default), 2 hr or 4 hr"``.
     """
     words = [
         interval_label(m) + (" (the default)" if m == DEFAULT_HEARTBEAT_INTERVAL else "")
@@ -1329,7 +1326,7 @@ def interval_choices() -> str:
 
 
 def interval_minutes_text() -> str:
-    """:data:`HEARTBEAT_INTERVALS` as the numbers a tool call sends: ``"30, 60, 120 or 240"``."""
+    """:data:`HEARTBEAT_INTERVALS` as the numbers a tool call sends: ``"10, 30, 60, 120 or 240"``."""
     nums = [str(m) for m in HEARTBEAT_INTERVALS]
     return ", ".join(nums[:-1]) + " or " + nums[-1]
 
@@ -1426,10 +1423,13 @@ def record_report(slug: str, member: str, *, kind: str, artifact: str, title: st
         raise GoalError("invalid_report_kind", "a report is weekly or monthly")
 
     def fn(rec: dict[str, Any]) -> None:
-        rec["reports"] = [
-            *rec["reports"],
-            {"kind": kind, "slug": artifact, "title": title[:REPORT_TITLE_MAX_CHARS], "at": _now()},
-        ][-MAX_REPORTS:]
+        # Kept after every earlier pointer: the reports list sorts by ``at`` and pages after
+        # a slug, so one stamped at or before a slug a client holds would never be listed.
+        at = max((float(r["at"]) for r in rec["reports"]), default=0.0)
+        pointer: dict[str, Any] = {"kind": kind, "slug": artifact}
+        pointer["title"] = title[:REPORT_TITLE_MAX_CHARS]
+        pointer["at"] = max(_now(), at + 1e-6)
+        rec["reports"] = [*rec["reports"], pointer][-MAX_REPORTS:]
 
     _mutate(slug, member, fn)
 

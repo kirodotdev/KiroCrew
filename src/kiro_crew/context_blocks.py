@@ -94,11 +94,12 @@ _MARKERS: Final[tuple[tuple[str, str], ...]] = (
 # prompt to those blocks. Anchoring to line start makes "the assembly emitted
 # this marker" and "the marker matched" the same statement.
 #
-# ``request_header`` is the one exception: the interactive-guidance paragraphs
-# before it end with ``)`` and no newline, so the header legitimately follows
-# them on the same line. The hyphenated form the assembly emits is scrubbed out
-# of every untrusted source before assembly; a bare ``[CURRENT USER REQUEST]``
-# is not, and can still count as a header hit here. That affects only the
+# ``request_header`` is the one exception. The assembly starts the header on its
+# own line (the reply-format rules before it end with a blank line); the
+# exemption stays so a header after a part that ends mid-line is still counted.
+# The hyphenated form the assembly emits is scrubbed out of every untrusted
+# source before assembly; a bare ``[CURRENT USER REQUEST]`` is not, and can
+# still count as a header hit here. That affects only the
 # breakdown (the span the panel trusts comes from the assembly, not from this
 # scan), so it cannot forge a boundary.
 #

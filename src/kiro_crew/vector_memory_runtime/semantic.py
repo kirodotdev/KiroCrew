@@ -25,6 +25,7 @@ from kiro_crew import memory_record_metadata as record_meta
 from kiro_crew import memory_relevance_rule as _relevance_rule
 from kiro_crew import memory_schema, memory_v2
 from kiro_crew.config.memory_sections import relevance_rule_mode_from
+from kiro_crew.context_assembly.markers import neutralize_semantic_frame
 from kiro_crew.embeddings import PRIORITY_BULK, PRIORITY_INTERACTIVE, stop_if_abandoned
 from kiro_crew.lesson_validation import LESSON_APPLIES_VALUES, order_by_request_relevance
 from kiro_crew.memory_index import recall_rows as _index_rows
@@ -40,6 +41,8 @@ from kiro_crew.vector_memory_runtime import text_scoring as _text_scoring
 from kiro_crew.vector_memory_runtime.embedding import _RecallQuery
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from kiro_crew.vector_memory import SemanticRejectCode, VectorMemoryStore
 
 # The store's own logger: callers and tests filter on it by name.
@@ -450,9 +453,30 @@ def validate_semantic(
             vm.SemanticRejectCode.VALUE_SIZE,
             f"Value too large ({vj_bytes} bytes, max {_MAX_VALUE_BYTES})",
         )
-    if vm._contains_injection(vj):
+    if vm._contains_injection(vj) or _leaf_has_injection(value, vm._contains_injection):
         return vm.SemanticRejectCode.INJECTION, "Value contains blocked content patterns"
     return None
+
+
+def _leaf_has_injection(value: object, contains: Callable[[str], bool]) -> bool:
+    """Screen each string leaf (and mapping key) of ``value`` as stored text.
+
+    The JSON dump writes a newline, tab or CR as a two-character escape, so a
+    pattern's ``\\s`` between two words never sees it there; the decoded
+    string does, which is what a prompt reader gets back.
+    """
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            if contains(item):
+                return True
+        elif isinstance(item, dict):
+            stack.extend(item.keys())
+            stack.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            stack.extend(item)
+    return False
 
 
 def log_reject_event(
@@ -911,7 +935,7 @@ def fact_identities(store: VectorMemoryStore) -> dict[str, dict]:
             for row in rows
         }
 
-    kept = _count_cache.cached_count(store, "fact_identities", read)
+    kept = _count_cache.cached_count(store, "fact_identities", read, single_flight=True)
     return {key: dict(identity) for key, identity in kept.items()}
 
 
@@ -1088,7 +1112,9 @@ def get_preferences_context(store: VectorMemoryStore, query_text: str = "", cap:
         rendered = (
             json.dumps(value, ensure_ascii=False) if isinstance(value, (dict, list)) else str(value)
         )
-        lines.append(f"{row['key']}: {rendered}")
+        # Scrubbed before the cap is measured: a value cannot close this block or
+        # the memory block that holds it.
+        lines.append(neutralize_semantic_frame(f"{row['key']}: {rendered}"))
     if not lines:
         return ""
     header = (
@@ -1274,7 +1300,9 @@ def _fact_line(store: VectorMemoryStore, r) -> str:
     # as written, as in the preferences block: an escaped "\uac00" costs six
     # characters of the cap for one the model reads.
     val_str = json.dumps(val, ensure_ascii=False) if isinstance(val, (dict, list)) else str(val)
-    return f"{store._fact_label(dict(r))}: {val_str}"
+    # Scrubbed here, so the cap is measured on the line as shown: a label or value
+    # cannot close the facts block or the memory block that holds it.
+    return neutralize_semantic_frame(f"{store._fact_label(dict(r))}: {val_str}")
 
 
 def _fact_lines(
@@ -1428,7 +1456,9 @@ def semantic_candidates_v2(
     rows = _index_rows.fact_rows(store, found)
     identities = store._fact_identities()
     selected = []
-    for scanned, raw in enumerate(store._eligible_rows(rows, "fact")):
+    for scanned, raw in enumerate(
+        store._eligible_rows(rows, "fact", whole_population=not found.answers)
+    ):
         stop_if_abandoned(scanned)
         row = dict(raw)
         blob = row.get("embedding")

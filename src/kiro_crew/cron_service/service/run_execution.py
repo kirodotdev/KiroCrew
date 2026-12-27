@@ -212,6 +212,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                     job.name,
                     started_at,
                     run=claim.marker_run,
+                    trigger=trigger,
                     phase=cron_inflight.JITTER_PHASE,
                 )
             )
@@ -246,6 +247,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                 job.name,
                 exec_started_at,
                 run=claim.marker_run,
+                trigger=trigger,
             )
         )
         marker_phase = "running"
@@ -341,6 +343,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                         job.name,
                         exec_started_at,
                         run=claim.marker_run,
+                        trigger=trigger,
                         phase=marker_phase,
                         notice=cron_inflight.CutRunNotice(
                             dispatched=claim.outcome_reset,
@@ -532,7 +535,17 @@ async def _execute_with_timeout(
             # failure), nor when the payload never started: a loop stall during
             # the fire-time gate would otherwise auto-pause a job that ran nothing.
             # _execute clears that marker before the callback, so a real overrun counts.
-            counted = not job.failure_recorded and not job.run_never_started
+            # Nor when cancel() already took this run: cancel() flags the claim
+            # before its kill awaits and cancels the task only after them, so the
+            # deadline can expire inside that window; the run is then the user's
+            # to end, no strike and no alert, as the success arm reads it below.
+            # A cancelled one-shot still parks (the one-shot disable and the
+            # finally's auto_pause_failed_one_shot do not read this).
+            counted = (
+                not job.failure_recorded
+                and not job.run_never_started
+                and not (claim is not None and claim.cancelled)
+            )
             if counted:
                 job.record_failure()
             # The deadline cancelled _execute before its one-shot disable, so it
