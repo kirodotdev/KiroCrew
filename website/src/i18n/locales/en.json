@@ -1414,7 +1414,9 @@
       "timeout": "Timeout",
       "timestamp": "Timestamp",
       "trigger": "Trigger",
-      "held": "Usage limit"
+      "held": "Usage limit",
+      "not_run": "Not run",
+      "stopped": "Stopped"
     },
     "exportSessionItem": {
       "export_json": "Export for import (JSON)",
@@ -10301,6 +10303,7 @@
     "open_ask_app_failed": "Could not open Ask {{productName}}",
     "turn_on": "Turn on",
     "panel": {
+      "routine": "Routine: {{name}}",
       "steps": "Steps",
       "deny": "Deny",
       "allow": "Allow",

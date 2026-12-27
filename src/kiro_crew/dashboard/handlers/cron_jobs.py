@@ -52,11 +52,13 @@ from kiro_crew.dashboard.handlers.cron_app_agent import (
 from kiro_crew.dashboard.handlers.cron_shared import (
     _CRON_BUSY_BODY,
     _CRON_BUSY_STATUS,
+    ROUTINE_OWNER_ONLY,
     _app_caller,
     _audit_app_cron,
     _cron_unreadable_response,
     _invalid_path_id_response,
     _refuse_foreign_app_job,
+    _refuse_teammate_routine,
     _sel,
 )
 from kiro_crew.dashboard.state import DashboardState
@@ -386,6 +388,12 @@ async def api_cron_tools(request: web.Request) -> web.Response:
             _audit_app_cron(schedule_app, "cron.tools", "denied", APP_JOB_NEEDS_AGENT)
             return web.json_response({"result": f"Error: {APP_JOB_NEEDS_AGENT}"})
 
+    from kiro_crew.dashboard import desktop_routine
+
+    in_apps = name == "cron_add" and arguments.get("works_in_apps") is True
+    not_in_apps = desktop_routine.refusal(state, actual, arguments) if in_apps else ""
+    if in_apps:
+        arguments = desktop_routine.own_fields(arguments)
     presented_token = request.headers.get("X-Session-Token", "")
     # Read while the verified caller's tab is open; cron_add records the answer. A
     # Bot's helper that runs as that Bot records the Bot's thread as the owner, so
@@ -401,7 +409,16 @@ async def api_cron_tools(request: web.Request) -> web.Response:
     # reads the latch that this same refresh set or cleared. cron_add already
     # refuses an unreadable store itself, after its channel-agent containment and
     # capability gate, so it keeps that order.
-    store_refusal = ""
+    store_refusal = not_in_apps
+    if name == "cron_resume":
+        try:  # the id the tool will use
+            arguments = mcp_cron._validate_args(name, arguments)
+        except ValidationError:
+            arguments = {}  # the tool says what is missing
+        owners = await _refuse_teammate_routine(request, str(arguments.get("job_id") or ""))
+        if owners is not None:
+            busy = _CRON_BUSY_BODY["error"]  # nobody could look whose job it is
+            store_refusal = f"Error: {ROUTINE_OWNER_ONLY if owners.status == 403 else busy}"
     crons = getattr(state, "crons", None)
     if crons is not None and name != "cron_add":
         await crons.list_jobs_async(True)
@@ -438,6 +455,7 @@ async def api_cron_tools(request: web.Request) -> web.Response:
                 session_token=token,
                 person_tab=caller_is_person_tab,
                 bot_thread_key=bot_thread,
+                works_in_apps=in_apps,
             )
         )
         # The chat folder a cron_add/cron_update names is checked, held and its
@@ -494,6 +512,8 @@ async def api_cron_tools(request: web.Request) -> web.Response:
     # gateway's runs, so the runs of the jobs it reports removed end here.
     if crons is not None:
         await end_removed_runs(crons, request.get(mcp_cron.REMOVED_JOB_IDS, ()))
+    if in_apps and not result.startswith("Error"):
+        result += desktop_routine.MADE
     state.push_refresh("crons")
     return web.json_response({"result": result})
 
@@ -1595,6 +1615,12 @@ async def api_cron_update(request: web.Request) -> web.Response:
     refused = _refuse_app_auto_approval(request, kwargs.get("approval_mode"), "crons.update")
     if refused is not None:
         return refused
+    from kiro_crew.cron_service.approval_modes import requests_grant
+
+    if requests_grant(kwargs.get("approval_mode")):
+        refused = await _refuse_teammate_routine(request, job_id)
+        if refused is not None:
+            return refused
     # Same lenient read as create for the four side-effect-free bool flags PATCH
     # passes through to a later bool(): "false" is read as False, and a string or
     # odd value adds a warning instead of being rejected. persistent_session is
@@ -1919,6 +1945,8 @@ async def api_cron_enable(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "enabled must be a boolean", "code": "invalid_enabled"}, status=400
         )
+    if enabled and (owners := await _refuse_teammate_routine(request, job_id)) is not None:
+        return owners
     from kiro_crew.cron import CronTurnOnRefused
 
     try:

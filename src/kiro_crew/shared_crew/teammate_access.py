@@ -45,6 +45,7 @@ from typing import Any
 from urllib.parse import parse_qsl
 
 from kiro_crew.shared_crew.teammate_rules import (
+    ROUTINES_START,
     OwnerRule,
     owner_rule_for,
     owner_rule_for_config_key,
@@ -214,12 +215,17 @@ def teammate_may_run_plan(plan: Any, op: str, *, own_card: bool) -> bool:
     """Whether a teammate may take every step of a change card's *plan*.
 
     The steps are read against the owner-only table. One owner-only step is theirs: the
-    Undo of a card they applied deletes the Bot that card made.
+    Undo of a card they applied deletes the Bot that card made. A step on a job is left to the
+    job's own handler, which the step reaches as this teammate's request: ``ROUTINES_START``
+    matches every job's path and holds for a routine alone. No other row is, one with
+    ``held_in`` included.
     """
     for step in plan if isinstance(plan, list) else ():
         path, _, query = str(step.get("path") or "").partition("?")
         rule = owner_rule_for(str(step.get("method") or ""), path, query=dict(parse_qsl(query)))
-        if rule is not None and not (own_card and op == "undo" and rule.action == "bot.delete"):
+        if rule is None or rule.action == ROUTINES_START:
+            continue
+        if not (own_card and op == "undo" and rule.action == "bot.delete"):
             return False
     return True
 

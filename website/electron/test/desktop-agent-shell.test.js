@@ -288,7 +288,7 @@ const API_METHODS = [
 
 test("the preload exposes desktopAgentAPI with exactly the contract's methods, on macOS for a local gateway only", () => {
   const { api } = loadPreload();
-  assert.deepEqual(Object.keys(api).sort(), [...API_METHODS, "pinsPanelOrigin"].sort());
+  assert.deepEqual(Object.keys(api).sort(), [...API_METHODS, "pinsPanelOrigin", "bringsUpRuns"].sort());
   assert.equal(loadPreload({ remote: true }).api, undefined);
   assert.equal(loadPreload({ remote: undefined }).api, undefined, "an unanswered check is remote");
   assert.equal(loadPreload({ platform: "linux" }).api, undefined);
@@ -312,6 +312,7 @@ test("the preload declares the pinned origin this shell keeps, as a literal true
   // edge only when the preload says so. An older shell has no such line, so
   // the page keeps the centered growth that shell's window has.
   assert.strictEqual(loadPreload().api.pinsPanelOrigin, true);
+  assert.strictEqual(loadPreload().api.bringsUpRuns, true);
 });
 
 test("the preload's open carries an id, a route and an end, and nothing else", BOUNDED, async () => {

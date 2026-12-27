@@ -3012,7 +3012,9 @@
       "timeout": "Tempo esgotado",
       "timestamp": "Data/hora",
       "trigger": "Acionador",
-      "held": "Limite de uso"
+      "held": "Limite de uso",
+      "not_run": "Não executado",
+      "stopped": "Interrompido"
     },
     "exportSessionItem": {
       "export_json": "Exportar para importação (JSON)",
@@ -24261,6 +24263,7 @@
     "open_ask_app_failed": "Não foi possível abrir “Pergunte ao {{productName}}”",
     "turn_on": "Ativar",
     "panel": {
+      "routine": "Rotina: {{name}}",
       "steps": "Etapas",
       "deny": "Recusar",
       "allow": "Permitir",

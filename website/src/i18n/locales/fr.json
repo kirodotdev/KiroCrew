@@ -3012,7 +3012,9 @@
       "timeout": "Délai dépassé",
       "timestamp": "Horodatage",
       "trigger": "Déclencheur",
-      "held": "Limite d'utilisation"
+      "held": "Limite d'utilisation",
+      "not_run": "Non exécuté",
+      "stopped": "Arrêté"
     },
     "exportSessionItem": {
       "export_json": "Exporter pour l'import (JSON)",
@@ -24261,6 +24263,7 @@
     "open_ask_app_failed": "Impossible d’ouvrir « Demander à {{productName}} »",
     "turn_on": "Activer",
     "panel": {
+      "routine": "Routine : {{name}}",
       "steps": "Étapes",
       "deny": "Refuser",
       "allow": "Autoriser",

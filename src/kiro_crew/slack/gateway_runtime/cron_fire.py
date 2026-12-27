@@ -201,6 +201,29 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
             job.set_run_result(redact(outcome))
             return outcome
 
+        # A routine the person asked for in the desktop agent's panel works in apps as a run of
+        # that agent (``dashboard.desktop_routine``), which asks the same two gates.
+        if getattr(job, "works_in_apps", False) is True:
+            from kiro_crew.dashboard import desktop_routine
+
+            manual = self.cron_svc is not None and self.cron_svc.run_trigger(job.id) == "manual"
+            gates = (_awaits_host_sign_in, _check_in_stops)
+            how, said = await desktop_routine.fire(
+                self.dashboard_state, job, manual=manual, gates=gates
+            )
+            if how == desktop_routine.GATED:
+                return None  # the gate recorded it
+            said = redact(said)
+            if how == desktop_routine.FAILED:
+                job.last_status, job.last_error = "error", said
+                job.record_failure()
+                await self._alert_cron_failure(job, said)
+                return None
+            job.run_skipped = how != desktop_routine.DONE
+            job.run_row = "stopped" if how == desktop_routine.STOPPED else ""
+            job.set_run_result(said)
+            return said
+
         # A Crew API schedule runs as that API's own turn, for the caller it was made
         # for (``dashboard.crew_api_schedule_runs``), after the same gates as above.
         from kiro_crew.dashboard import crew_api_schedule_runs
