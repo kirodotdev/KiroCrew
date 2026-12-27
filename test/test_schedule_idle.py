@@ -1,0 +1,447 @@
+"""``schedule(idle_seconds=N)``: today's ``monitor_start`` timing rules, on the second cron
+engine (``scheduling/idle.py``).
+
+Each test names the behaviour row it matches (``NU-A*``, the nudge loop's rules on main). The
+clock is a fake: the rules are pure, and the reader's look (``wake_batch.Batcher``) reads the
+time through its module, so a test moves it instead of sleeping. The inbox store and the
+signatures are real, as in ``test_wake_batch.py``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from kiro_crew.channel_host import wake_rights
+from kiro_crew.dashboard.handlers.automation import _when
+from kiro_crew.portable_events.api import Fault
+from kiro_crew.portable_events.store import SqliteStore
+from kiro_crew.portable_events.worker import NotNow
+from kiro_crew.scheduling import chat_wakes, idle, wake_batch
+from kiro_crew.scheduling.chat_wakes import ChatWakes, Conversation
+from kiro_crew.testing.wait import async_wait_until
+
+CHAT = Conversation("tab-1", "dashboard_tab-1", "2026-12-26T00:00:00")
+ENTRY = {"path": "wakes.db", "account": "crew"}
+NOW = 1_800_000_000.0
+EVERY = 60
+
+
+@pytest.fixture
+def key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("kiro_crew.dashboard.token_secret.get_persisted_secret", lambda: b"k" * 32)
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setattr("kiro_crew.config.paths.data_home", lambda: tmp_path)
+    return tmp_path
+
+
+class Clock:
+    def __init__(self, now: float) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
+    fake = Clock(NOW)
+    monkeypatch.setattr(wake_batch, "time", SimpleNamespace(time=fake))
+    return fake
+
+
+# ── The rules, as pure functions ──
+
+
+def test_the_deadline_counts_from_the_end_of_the_last_turn_it_started() -> None:
+    """NU-A1: N after the end of its last turn; the engine's due time before the first."""
+    assert idle.deadline(end=1000.0, every=300, due=900.0) == 1300.0
+    assert idle.deadline(end=0.0, every=300, due=900.0) == 900.0
+
+
+def test_a_turn_that_ended_before_the_deadline_keeps_the_rest_of_the_countdown() -> None:
+    """NU-A2: a turn end resumes the remaining time, it never restarts a full interval."""
+    assert idle.release(1300.0, quiet_since=1200.0, now=1200.0, every=300) == 1300.0
+
+
+def test_a_deadline_that_passed_during_a_turn_comes_ten_seconds_after_it() -> None:
+    """NU-A8, NU-A7: the person's turn held it; it comes 10 s after that turn."""
+    assert idle.release(1300.0, quiet_since=1500.0, now=1500.0, every=300) == 1510.0
+    # No turn seen: the deadline as it is.
+    assert idle.release(1300.0, quiet_since=None, now=1500.0, every=300) == 1300.0
+
+
+def test_a_clock_jump_cannot_park_the_wake_past_one_interval() -> None:
+    """NU-A17: the wait is capped at N from now."""
+    assert idle.release(10_000.0, quiet_since=None, now=1000.0, every=300) == 1300.0
+
+
+def test_a_refused_send_backs_off_from_15_s_to_300_s_never_past_n() -> None:
+    """NU-A9: 15 s doubling to 300 s, capped by the interval."""
+    assert [idle.backoff(n, 3600) for n in range(7)] == [15, 30, 60, 120, 240, 300, 300]
+    assert [idle.backoff(n, 40) for n in range(3)] == [15, 30, 40]
+    assert idle.backoff(10_000, 3600) == 300  # no overflow on a long streak
+
+
+def test_a_loop_nobody_stops_ends_at_todays_defaults() -> None:
+    """NU-A33 and the runtime budget: 24 delivered wakes or 4 h, today's defaults."""
+    assert (idle.MAX_WAKES, idle.MAX_RUNTIME_SECS) == (24, 14400)
+    assert not idle.spent(23, created=NOW, now=NOW + 14399)
+    assert idle.spent(24, created=NOW, now=NOW + 1)
+    assert idle.spent(0, created=NOW, now=NOW + 14400)
+
+
+@pytest.mark.parametrize(
+    ("given", "error"),
+    [(15, False), (86400, False), (14, True), (86401, True), (60.0, True), (True, True)],
+)
+def test_the_quiet_time_is_15_s_to_a_day(given: object, error: bool) -> None:
+    """NU-A31: today's ``idle_secs`` clamp, as the tool schema says too."""
+    got = _when({"idle_seconds": given}, NOW)
+    assert isinstance(got, str) is error
+    if not error:
+        assert got == {"every_secs": given}
+
+
+def test_the_tool_schema_bounds_idle_seconds_alike() -> None:
+    from kiro_crew.mcp_tools.catalog.automation import schemas
+
+    prop = schemas()[0]["inputSchema"]["properties"]["idle_seconds"]
+    assert (prop["minimum"], prop["maximum"]) == (idle.SOONEST_SECS, idle.LATEST_SECS)
+
+
+def test_only_one_time_rule_is_taken() -> None:
+    assert isinstance(_when({"idle_seconds": 60, "in_seconds": 60}, NOW), str)
+
+
+def test_list_names_it_by_its_quiet_time() -> None:
+    every: Any = SimpleNamespace(schedule=SimpleNamespace(kind="every"))
+    cron: Any = SimpleNamespace(schedule=SimpleNamespace(kind="cron"))
+    assert chat_wakes._when_of(every, "every 5m") == "after 5m quiet"
+    assert chat_wakes._when_of(cron, "every day at 9:00") == "every day at 9:00"
+
+
+def test_an_event_id_names_its_job() -> None:
+    assert idle.job_of("sch_abc_1800000060") == "abc"
+    assert idle.job_of("sch_a_b_12") == "a_b"
+    assert idle.job_of("evt_rs1_1") is None
+    assert idle.job_of("sch_abc_x") is None
+
+
+# ── What is kept on disk ──
+
+
+def test_nothing_is_written_while_no_quiet_time_schedule_woke_its_chat(tmp_path: Path) -> None:
+    rows = idle.IdleRows(tmp_path / idle.FILE_NAME)
+    rows.load()
+    rows.save()
+    assert not (tmp_path / idle.FILE_NAME).exists()
+
+
+def test_the_end_and_the_count_survive_a_restart(tmp_path: Path) -> None:
+    """NU-A2: the deadline is kept, so a restart resumes it."""
+    rows = idle.IdleRows(tmp_path / idle.FILE_NAME)
+    assert rows.ended("j1", 1234.5) == 1
+    assert rows.ended("j1", 2000.0) == 2
+    rows.save()
+    again = idle.IdleRows(tmp_path / idle.FILE_NAME)
+    again.load()
+    assert (again.end("j1"), again.wakes("j1")) == (2000.0, 2)
+    assert again.forget("j1") and again.end("j1") == 0.0
+
+
+def test_an_unreadable_file_is_no_row(tmp_path: Path) -> None:
+    (tmp_path / idle.FILE_NAME).write_text("{not json", encoding="utf-8")
+    rows = idle.IdleRows(tmp_path / idle.FILE_NAME)
+    rows.load()
+    assert rows.rows == {}
+
+
+# ── The reader's look ──
+
+
+def _wake(event_id: str, due: float = NOW, text: str = "check") -> dict[str, Any]:
+    return wake_rights.wake_event(CHAT.inbox, event_id, due, text, follows=True)
+
+
+def _store(home: Path) -> tuple[Any, str]:
+    store = SqliteStore(home / "channel-host" / "wakes.db").for_account("crew")
+    return store, store.ensure(key=CHAT.inbox)["address"]
+
+
+def _left(store: Any, address: str) -> tuple[int, int]:
+    box = store.backlog(address=address)["inboxes"][0]
+    return box["waiting"], box["parked"]
+
+
+def _slot() -> SimpleNamespace:
+    return SimpleNamespace(
+        running=False,
+        turn_running=False,
+        task=None,
+        _queue=[],
+        messages=[],
+        is_closing=False,
+        _turn_generation=0,
+    )
+
+
+def _wakes(home: Path, slot: Any, jobs: dict[str, int]) -> tuple[ChatWakes, idle.IdleRows]:
+    """A ChatWakes whose quiet-time jobs are *jobs* (id: N), with no engine started, and its
+    rows."""
+    state = SimpleNamespace(get_slot=lambda _key: slot, notify=lambda *a, **k: None)
+    wakes = ChatWakes(SimpleNamespace(dashboard_state=state), ENTRY)
+    rows = wakes.idle = idle.IdleRows(home / idle.FILE_NAME)
+    setattr(wakes, "idle_every", lambda job: jobs.get(job) if job else None)
+    return wakes, rows
+
+
+async def _look(batcher: Any, store: Any, address: str, handed: Any) -> bool | None:
+    """One look, its rest skipped: the rest waits in real time, and this clock is a fake."""
+    batcher._pause_until = 0.0
+    return await batcher.dispatch(store, address, handed)
+
+
+class Handed:
+    def __init__(self) -> None:
+        self.ids: list[str] = []
+
+    async def __call__(self, message: Any) -> NotNow | None:
+        self.ids.append(str(message.event["id"]))
+        return None
+
+
+@pytest.mark.asyncio
+async def test_the_wake_waits_for_its_deadline_and_other_events_do_not(
+    key: None, home: Path, clock: Clock
+) -> None:
+    """NU-A1: nothing of it starts before its deadline; the inbox's other rows still do."""
+    store, address = _store(home)
+    store.send(address=address, event=_wake("sch_j1_1800000000"))
+    store.send(address=address, event=_wake("sch_j2_1800000000"))  # an ordinary schedule's
+    slot = _slot()
+    wakes, rows = _wakes(home, slot, {"j1": EVERY})
+    rows.rows["j1"] = {"end": NOW - 30, "wakes": 1}  # its deadline: NOW + 30
+    batcher = wake_batch.Batcher(wakes, CHAT)
+    handed = Handed()
+    assert await batcher.dispatch(store, address, handed) is True
+    assert handed.ids == ["sch_j2_1800000000"]
+    assert await batcher.dispatch(store, address, handed) is True  # held: looked at again
+    assert handed.ids == ["sch_j2_1800000000"] and _left(store, address) == (1, 0)
+    assert batcher._pause_until == NOW + 30
+    clock.now = NOW + 30
+    assert await batcher.dispatch(store, address, handed) is True
+    assert handed.ids == ["sch_j2_1800000000", "sch_j1_1800000000"]
+    assert _left(store, address) == (0, 0)
+
+
+@pytest.mark.asyncio
+async def test_a_persons_turn_holds_it_and_it_comes_ten_seconds_after(
+    key: None, home: Path, clock: Clock
+) -> None:
+    """NU-A7, NU-A8: due during the person's turn; a second message in the 10 s holds it again."""
+    store, address = _store(home)
+    store.send(address=address, event=_wake("sch_j1_1800000000"))
+    slot = _slot()
+    wakes, rows = _wakes(home, slot, {"j1": EVERY})
+    batcher = wake_batch.Batcher(wakes, CHAT)
+    handed = Handed()
+    slot.running = slot.turn_running = True
+    slot._turn_generation = 1
+    clock.now = NOW + 5
+    assert await batcher.dispatch(store, address, handed) is False  # the person's turn runs
+    slot.running = slot.turn_running = False
+    clock.now = NOW + 100  # the turn ends, 100 s past the deadline
+    assert await batcher.dispatch(store, address, handed) is True
+    assert handed.ids == [] and batcher._pause_until == NOW + 110
+    clock.now = NOW + 105  # the person writes again
+    slot.running = slot.turn_running = True
+    assert await _look(batcher, store, address, handed) is False
+    slot.running = slot.turn_running = False
+    clock.now = NOW + 200
+    assert await batcher.dispatch(store, address, handed) is True
+    clock.now = NOW + 209
+    assert await _look(batcher, store, address, handed) is True
+    assert handed.ids == []
+    clock.now = NOW + 210
+    assert await batcher.dispatch(store, address, handed) is True
+    assert handed.ids == ["sch_j1_1800000000"]
+
+
+@pytest.mark.asyncio
+async def test_a_persons_turn_before_the_deadline_leaves_the_countdown_as_it_was(
+    key: None, home: Path, clock: Clock
+) -> None:
+    """NU-A2: the turn ended with 5 s left; the wake comes then, not 10 s after nor N after."""
+    store, address = _store(home)
+    store.send(address=address, event=_wake("sch_j1_1800000000"))
+    slot = _slot()
+    wakes, rows = _wakes(home, slot, {"j1": EVERY})
+    rows.rows["j1"] = {"end": NOW - 50, "wakes": 1}  # its deadline: NOW + 10
+    batcher = wake_batch.Batcher(wakes, CHAT)
+    handed = Handed()
+    slot.running = slot.turn_running = True
+    assert await batcher.dispatch(store, address, handed) is False
+    slot.running = slot.turn_running = False
+    clock.now = NOW + 5
+    assert await batcher.dispatch(store, address, handed) is True
+    assert handed.ids == [] and batcher._pause_until == NOW + 10
+    clock.now = NOW + 10
+    assert await batcher.dispatch(store, address, handed) is True
+    assert handed.ids == ["sch_j1_1800000000"]
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_started_and_ended_between_looks_holds_it_too(
+    key: None, home: Path, clock: Clock
+) -> None:
+    """NU-A7: a turn the reader never saw running still counts, by the slot's turn count."""
+    store, address = _store(home)
+    store.send(address=address, event=_wake("sch_j1_1800000000"))
+    slot = _slot()
+    wakes, rows = _wakes(home, slot, {"j1": EVERY})
+    rows.rows["j1"] = {"end": NOW - 50, "wakes": 1}  # its deadline: NOW + 10
+    batcher = wake_batch.Batcher(wakes, CHAT)
+    handed = Handed()
+    assert await batcher.dispatch(store, address, handed) is True
+    slot._turn_generation = 1  # a whole turn ran while the reader waited
+    clock.now = NOW + 12
+    assert await batcher.dispatch(store, address, handed) is True
+    assert handed.ids == [] and batcher._pause_until == NOW + 22
+
+
+@pytest.mark.asyncio
+async def test_of_one_jobs_events_only_the_newest_runs(key: None, home: Path, clock: Clock) -> None:
+    """After a restart the engine may send a second event before the first ran: one wake."""
+    store, address = _store(home)
+    store.send(address=address, event=_wake("sch_j1_1799999880", due=NOW - 120))
+    store.send(address=address, event=_wake("sch_j1_1800000000"))
+    wakes, rows = _wakes(home, _slot(), {"j1": EVERY})
+    batcher = wake_batch.Batcher(wakes, CHAT)
+    handed = Handed()
+    for _ in range(3):
+        await batcher.dispatch(store, address, handed)
+    assert handed.ids == ["sch_j1_1800000000"]
+    assert _left(store, address) == (0, 0)
+    assert "sch_j1_1799999880" in wakes._done
+
+
+@pytest.mark.asyncio
+async def test_other_schedules_see_no_change(key: None, home: Path, clock: Clock) -> None:
+    """``at``, ``in_seconds`` and ``cron`` events are never held, also after a busy turn."""
+    store, address = _store(home)
+    store.send(address=address, event=_wake("sch_j2_1800009999", due=NOW + 9999))
+    slot = _slot()
+    wakes, rows = _wakes(home, slot, {})
+    batcher = wake_batch.Batcher(wakes, CHAT)
+    handed = Handed()
+    slot.running = slot.turn_running = True
+    assert await batcher.dispatch(store, address, handed) is False
+    slot.running = slot.turn_running = False
+    assert await batcher.dispatch(store, address, handed) is True
+    assert handed.ids == ["sch_j2_1800009999"] and batcher._pause_until == 0.0
+
+
+# ── The end of its turn, and its limits ──
+
+
+@pytest.mark.asyncio
+async def test_its_own_turn_ends_before_the_next_quiet_time_starts(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """NU-A1, NU-A33: the end is the end of the wake's own turn, and only a wake that ran
+    counts. So a chat cannot loop on itself faster than once per N."""
+    done = asyncio.Event()
+    turn = asyncio.create_task(done.wait())
+    slot = _slot()
+    slot.turn_running, slot.task = True, turn
+    wakes, rows = _wakes(home, slot, {"j1": EVERY})
+    monkeypatch.setattr(wakes, "_created", lambda _job: chat_wakes.time.time())
+    wakes._taken(CHAT, "sch_j1_1800000000")
+    await asyncio.sleep(0)
+    assert rows.wakes("j1") == 0  # its turn still runs
+    ended_after = chat_wakes.time.time()
+    done.set()
+    await async_wait_until(lambda: "sch_j1_1800000000" in wakes._done)
+    assert rows.wakes("j1") == 1
+    assert rows.end("j1") >= ended_after
+    again = idle.IdleRows(home / idle.FILE_NAME)
+    again.load()
+    assert again.wakes("j1") == 1
+
+
+@pytest.mark.asyncio
+async def test_the_24th_wake_ends_the_loop(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    wakes, rows = _wakes(home, _slot(), {"j1": EVERY})
+    rows.rows["j1"] = {"end": NOW, "wakes": idle.MAX_WAKES - 1}
+    monkeypatch.setattr(wakes, "_created", lambda _job: chat_wakes.time.time())
+    retired: list[str] = []
+    monkeypatch.setattr(wakes, "_retire", lambda _chat, job: retired.append(job))
+    wakes._taken(CHAT, "sch_j1_1800000000")
+    await async_wait_until(lambda: "sch_j1_1800000000" in wakes._done)
+    assert retired == ["j1"]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_send_is_tried_again_with_backoff(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """NU-A9: the inbox refused it twice; the third try is taken, within the run's time."""
+    wakes, rows = _wakes(home, _slot(), {})
+    tries: list[int] = []
+    sent: list[dict[str, Any]] = []
+
+    async def send(_chat: Any, event: dict[str, Any]) -> None:
+        sent.append(event)
+        if len(sent) <= 2:
+            raise Fault("unavailable")
+
+    monkeypatch.setattr(wakes, "send", send)
+
+    def backoff(n: int, _every: float) -> float:
+        tries.append(n)
+        return 0.0
+
+    monkeypatch.setattr(idle, "backoff", backoff)
+    far = chat_wakes.time.monotonic() + 60
+    await wakes._send_retried(CHAT, {"id": "e"}, EVERY, far)
+    assert tries == [0, 1] and len(sent) == 3
+
+
+@pytest.mark.asyncio
+async def test_a_refused_send_of_another_schedule_is_not_tried_again(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``at``, ``in_seconds`` and ``cron``: one refusal ends the fire, as before."""
+    wakes, rows = _wakes(home, _slot(), {})
+    calls: list[int] = []
+
+    async def send(_chat: Any, _event: dict[str, Any]) -> None:
+        calls.append(1)
+        raise Fault("unavailable")
+
+    monkeypatch.setattr(wakes, "send", send)
+    with pytest.raises(Fault):
+        await wakes._send_retried(CHAT, {"id": "e"}, None, chat_wakes.time.monotonic() + 60)
+    assert calls == [1]
+
+
+@pytest.mark.asyncio
+async def test_tries_stop_when_the_runs_time_is_up(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wakes, rows = _wakes(home, _slot(), {})
+
+    async def send(_chat: Any, _event: dict[str, Any]) -> None:
+        raise Fault("unavailable")
+
+    monkeypatch.setattr(wakes, "send", send)
+    with pytest.raises(Fault):
+        await wakes._send_retried(CHAT, {"id": "e"}, EVERY, chat_wakes.time.monotonic() + 1)

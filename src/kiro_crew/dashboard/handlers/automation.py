@@ -44,7 +44,7 @@ _UNCLEAR = (
     "The store gave no clear answer ({}), so this may have worked. In a minute, list the "
     "schedules, and call again only if it is still needed."
 )
-_TIMES = ("at", "in_seconds", "cron")
+_TIMES = ("at", "in_seconds", "cron", "idle_seconds")
 
 
 def _when(body: dict[str, Any], now: float) -> dict[str, Any] | str:
@@ -53,11 +53,18 @@ def _when(body: dict[str, Any], now: float) -> dict[str, Any] | str:
 
     given = [name for name in _TIMES if body.get(name) is not None]
     if len(given) != 1:
-        return "Give one of at, in_seconds or cron."
+        return "Give one of at, in_seconds, cron or idle_seconds."
     zone = body.get("timezone")
     if zone is not None and not isinstance(zone, str):
         return "timezone must be an IANA name such as Europe/Berlin."
     kind = given[0]
+    if kind == "idle_seconds":
+        from kiro_crew.scheduling import idle
+
+        quiet = body["idle_seconds"]
+        if type(quiet) is not int or not idle.SOONEST_SECS <= quiet <= idle.LATEST_SECS:
+            return f"idle_seconds must be a whole number from {idle.SOONEST_SECS} to 86400."
+        return {"every_secs": quiet}
     if kind == "cron":
         expr = body["cron"]
         if not isinstance(expr, str) or not expr.strip():

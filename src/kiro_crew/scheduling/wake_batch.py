@@ -13,6 +13,9 @@ over, and applies, in this order:
    :data:`BATCH_MAX` events and :data:`BATCH_TEXT_MAX` bytes of the text the model reads. A
    turn holds one trust class only, and trusted turns go first.
 4. **A job's event is its own turn**, so the run end it answers is its own run's alone.
+5. **A quiet-time job's event waits for its release** (:mod:`.idle`), set aside with the
+   rows a look leaves, while the turns behind it start. Of one such job's events only the
+   newest runs.
 
 Only events this gateway signed for the chat (``kiro.*``, :mod:`.wake_rights`) take part.
 Any other row is its own turn, handed over exactly as before.
@@ -50,6 +53,8 @@ BATCH_TEXT_MAX = 32 * 1024
 LOOK_MAX = 64
 #: How many pages one look reads past rows that a refusal of their kind holds.
 PAGES_MAX = 16
+#: The longest a reader waits before it looks at a held quiet-time event again.
+HOLD_LOOK_SECS = 30.0
 #: ``_act``'s answer when every turn it saw is held by a refusal of its kind.
 _REFUSED = object()
 #: The reason of a row set aside by a look. A row parked for a fault has another.
@@ -218,6 +223,13 @@ class Batcher:
         self._refused: dict[str, str] = {}
         #: Failed tries per row: setting a row aside starts the store's count again.
         self._tries: dict[str, int] = {}
+        #: When this reader last saw a turn of the chat end, for :mod:`.idle`'s hold.
+        self._quiet_since: float | None = None
+        self._was_busy = False
+        self._generation: object = None
+        #: When the next look may start (``time.time``): a quiet-time event is held until
+        #: then. 0 for at once.
+        self._pause_until = 0.0
 
     # ── The store calls ──
 
@@ -374,6 +386,8 @@ class Batcher:
     async def dispatch(self, port: Port, address: str, receive: Receiver) -> bool | None:
         """``worker.dispatch_one``'s answer: True when a row left the queue (or a look
         should follow at once), False when the first one waits, None when none is ready."""
+        await self._rest()
+        self._see_turns()
         if self._busy():
             return await self._wait_busy(port, address)
         if not self._restored:
@@ -391,7 +405,9 @@ class Batcher:
                 if answer is _REFUSED:
                     if more:
                         continue
-                    return None
+                    # A held quiet-time event: looked at again when its hold ends.
+                    return True if self._pause_until else None
+                self._pause_until = 0.0
                 return answer
                 # Every turn of this page is held by a refusal of its kind: its rows stay
                 # aside, and the next page is read, so a row behind them still starts.
@@ -404,6 +420,67 @@ class Batcher:
                     self._restored = False
             if self._refused:
                 await self._tell_why(port, address)
+
+    # ── Quiet-time holds (:mod:`.idle`) ──
+
+    async def _rest(self) -> None:
+        """Wait out the pause a held quiet-time event asked for. A new event in the inbox
+        ends it early, so what came meanwhile is not held behind it."""
+        pause, self._pause_until = self._pause_until - time.time(), 0.0
+        if pause <= 0:
+            return
+        news = self._wakes._news.get(self._chat)
+        if news is None:
+            await asyncio.sleep(pause)
+            return
+        news.clear()  # What it marked is read by the look that follows.
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(news.wait(), pause)
+
+    def _see_turns(self) -> None:
+        """Note when a turn of the chat ended: when this reader saw it running and now sees
+        it free, or sees that a turn started since its last look (NU-A7, NU-A8)."""
+        slot = self._slot()
+        generation = getattr(slot, "_turn_generation", None)
+        if self._busy():
+            self._was_busy = True
+        elif self._was_busy or (self._generation is not None and generation != self._generation):
+            self._quiet_since = time.time()
+            self._was_busy = False
+        self._generation = generation
+
+    def _hold(self, turn: list[Row], now: float) -> float:
+        """How long *turn* still waits: a quiet-time event before its release
+        (:func:`.idle.release`), 0 for any other."""
+        from kiro_crew.scheduling import idle
+        from kiro_crew.scheduling.chat_wakes import due_of
+
+        rows = self._wakes.idle
+        if len(turn) != 1 or turn[0].signed is None or rows is None:
+            return 0.0
+        job = idle.job_of(turn[0].id)
+        every = self._wakes.idle_every(job)
+        if job is None or every is None:
+            return 0.0
+        at = idle.deadline(rows.end(job), every, due_of(turn[0].event, now))
+        return max(idle.release(at, self._quiet_since, now, every) - now, 0.0)
+
+    def _older_runs(self, rows: list[Row]) -> list[Row]:
+        """The quiet-time events that a newer event of their job waits behind: one wake per
+        job, so a restart that sent another brings no second (no burst)."""
+        from kiro_crew.scheduling import idle
+
+        newest: dict[str, Row] = {}
+        for row in rows:
+            job = idle.job_of(row.id) if row.signed is not None else None
+            if job is not None and self._wakes.idle_every(job) is not None:
+                newest[job] = row
+        older = []
+        for row in rows:
+            job = idle.job_of(row.id) if row.signed is not None else None
+            if job is not None and job in newest and newest[job] is not row:
+                older.append(row)
+        return older
 
     async def _tell_why(self, port: Port, address: str) -> None:
         """A row put back has no reason: give the first one the refusal that holds it, so the
@@ -445,7 +522,7 @@ class Batcher:
         now = time.time()
         ran = await self._already_ran(rows)
         stale, unknown = await self._stale(rows)
-        ran |= stale
+        ran |= stale | {row.id for row in self._older_runs(rows)}
         repeats = [row for row in rows if row.signed is not None and row.id in ran]
         # A wake whose subscription cannot be judged yet stays set aside; the rest go on.
         todo = plan([row for row in rows if row.signed is None or row.id not in ran | unknown], now)
@@ -464,6 +541,12 @@ class Batcher:
             return True  # What waits behind may hold newer ones: look again first.
         for turn in todo.turns:
             if turn[0].kind in refused:
+                continue
+            wait = self._hold(turn, now)
+            if wait > 0:
+                # Set aside with the rest; the turns behind it still start.
+                until = now + min(wait, HOLD_LOOK_SECS)
+                self._pause_until = min(until, self._pause_until or until)
                 continue
             started, answer = await self._start(port, address, receive, turn, held)
             if started or answer is None or not answer.reason.startswith(_ROW_REFUSALS):
