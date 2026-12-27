@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import sys
+import time
 from collections.abc import Iterator
 
 from conftest_guards import per_test_guard
@@ -33,6 +34,18 @@ def _forget_sandbox_exec_failure():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _no_unsealed_spawn_carried_over(request, _floor_monkeypatch):
+    """Start every test as a fresh process with no child noted as started outside the
+    seal, in memory or on disk, so an earlier test's ``off`` spawn cannot unseal it."""
+    from kiro_crew import sandbox_wrap
+
+    record = request.getfixturevalue("_isolation_dirs")("seal") / ".sandbox-unsealed"
+    _floor_monkeypatch.setattr(sandbox_wrap, "_unsealed_spawn", False, raising=False)
+    _floor_monkeypatch.setattr(sandbox_wrap, "_seal_began", time.time(), raising=False)
+    _floor_monkeypatch.setattr(sandbox_wrap, "_seal_record", lambda: record, raising=False)
 
 
 @per_test_guard

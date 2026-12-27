@@ -1324,7 +1324,11 @@ def _register_agents(
                 with _agent.agents_spec_lock(agents_dir):
                     if _agent._declined_foreign_spec_write(link_path):
                         continue
-                    atomic_write(link_path, json.dumps(merged, indent=2) + "\n")
+                    from kiro_crew.host_import_ledger import crew_written
+
+                    payload = (json.dumps(merged, indent=2) + "\n").encode("utf-8")
+                    with crew_written(link_path, merged.get("hooks"), payload=payload, copied=True):
+                        atomic_write(link_path, payload)
                     for granted_names, switched_off_names in applied:
                         record_policy_applied(
                             app_name,
