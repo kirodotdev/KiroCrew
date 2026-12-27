@@ -377,6 +377,10 @@ export interface ChatInputProps {
    *  "compacting" state instead of Send: a Stop here would cancel the
    *  compaction, not a turn, and the backend declines it. */
   compacting?: boolean
+  /** Sends this chat's own `/compact` for the context popover's Compact control,
+   *  leaving the draft, the staged files and the quote in the composer. Without
+   *  it the popover offers no manual compaction. */
+  onCompact?: () => void
   /** A cooperative Stop was declined moments ago because the session was
    *  compacting; the next press is the force stop and the armed Stop says so. */
   stopDeclined?: boolean

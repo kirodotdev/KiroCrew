@@ -77,11 +77,6 @@ _POSITIONS: dict[tuple[str, str, str], str] = {
         "select_provider_backend",
     ): READER,  # noqa: E501
     (
-        "dashboard/chat_turn/slash_commands.py",
-        "_turn_slash_gate",
-        "select_provider_backend",
-    ): READER,
-    (
         "dashboard/handlers/template_server_request.py",
         "_caller_backend",
         "select_provider_backend",

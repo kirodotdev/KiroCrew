@@ -12,7 +12,7 @@ import { OverlayPortal } from './overlayRoot'
 import { useQueryClient } from '@tanstack/react-query'
 import { useBranding } from '../hooks/useBranding'
 import { useAppStore, useAppDispatch } from '../store'
-import { switchSlot } from '../store/chatSlice'
+import { selectPendingTurn, switchSlot } from '../store/chatSlice'
 import { useSlotId } from '../providers/SlotContext'
 import { emitComposeIntent, makesText } from '../lib/composeIntent'
 import { offlineProps } from '../utils/offline'
@@ -205,6 +205,7 @@ function ChatInput({
   projectLocked = false,
   projectSwitching = false,
   compacting = false,
+  onCompact,
   stopDeclined = false,
   onStop,
   stopShortcut = false,
@@ -610,6 +611,28 @@ function ChatInput({
     : 'components.chatInput.continue_thread')
   // A peer session's threshold is the peer's; this machine has none to show.
   const autoCompactThreshold = useAutoCompactThreshold({ activeSlot: sessionOnPeer ? null : activeSlot, ctxPopoverOpen, queryClient, dispatch })
+  // The popover's manual compaction. A peer session compacts on its own gateway,
+  // and a composer with no chat yet has nothing to fold.
+  // A press is held by the mark a send leaves on its chat until the server
+  // confirms the turn (`selectPendingTurn`): the popover reads it, and a press
+  // reads it here first, so no second `/compact` goes out behind the first.
+  const runCompact = useCallback(() => {
+    if (!onCompact || !activeSlot || selectPendingTurn(chatStore.getState(), activeSlot)) return
+    onCompact()
+  }, [onCompact, activeSlot, chatStore])
+  // Why the composer takes no send, in the composer's own words: the popover
+  // shows it under the control it holds. A host that says its reason elsewhere
+  // locks the composer with an empty one, and the control is held all the same.
+  const compactUnavailable = !connected
+    ? offlinePlaceholder
+    : typingLock
+      ? i18nT(typingLock.tookOver ? 'sharedCrew.composer_taken_over' : 'sharedCrew.composer_locked', { name: typingLock.holderName })
+      : disabled
+        ? (lockedPlaceholder ?? i18nT('components.chatInput.stopping'))
+        : null
+  const compactControl = useMemo(() => (onCompact && activeSlot && !sessionOnPeer
+    ? { slot: activeSlot, run: runCompact, stopping: !!stopState && stopState !== 'idle', unavailable: compactUnavailable }
+    : null), [onCompact, runCompact, activeSlot, sessionOnPeer, stopState, compactUnavailable])
   const { composerCollapsed, collapsedBarRef, collapseComposer, expandComposer, collapsedDraftLine } = useComposerCollapse({ collapsible, composerControl, value })
   // The message box's guide scope (`composer.box`): a step through the
   // collapsed bar completes the moment the box reads open again.
@@ -1870,7 +1893,7 @@ function ChatInput({
           <div className="flex items-center gap-2 min-w-0">
           {presence}
           {contextPct != null && (
-            <ContextUsageControl contextPct={contextPct} contextUnknown={contextUnknown} contextUsedTokens={contextUsedTokens} contextWindowTokens={contextWindowTokens} derivePctFromUsed={derivePctFromUsed} showContextPct={showContextPct} showContextTokens={showContextTokens} shelfCompact={shelfCompact} modelName={modelName} cacheSlot={sessionOnPeer ? null : activeSlot} ctxPopoverOpen={ctxPopoverOpen} setCtxPopoverOpen={setCtxPopoverOpen} autoCompactThreshold={autoCompactThreshold} />
+            <ContextUsageControl contextPct={contextPct} contextUnknown={contextUnknown} contextUsedTokens={contextUsedTokens} contextWindowTokens={contextWindowTokens} derivePctFromUsed={derivePctFromUsed} showContextPct={showContextPct} showContextTokens={showContextTokens} shelfCompact={shelfCompact} modelName={modelName} cacheSlot={sessionOnPeer ? null : activeSlot} ctxPopoverOpen={ctxPopoverOpen} setCtxPopoverOpen={setCtxPopoverOpen} autoCompactThreshold={autoCompactThreshold} compact={compactControl} />
           )}
           {onModelClick && modelName && (
             <ModelChip modelName={modelName} harnessBackend={harnessBackend} modelIsJevRouted={modelIsJevRouted} modelIsInheritedDefault={modelIsInheritedDefault} modelIsAutoChosen={modelIsAutoChosen} modelIsAgentSet={modelIsAgentSet} reasoningEffort={reasoningEffort} effortIsDefault={effortIsDefault} effortNotOffered={effortNotOffered} hasEffort={hasEffort} isRunning={isRunning} shelfTiny={shelfTiny} composerControl={composerControl} modelChipPressedFromComposerRef={modelChipPressedFromComposerRef} onModelClick={onModelClick} />
