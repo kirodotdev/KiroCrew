@@ -534,8 +534,9 @@ def _scan_tree(src: Path) -> tuple[list, int]:
         findings.extend(cred_findings)
         # UTF-16/UTF-32 text read as UTF-8 keeps a NUL beside every character, so no
         # credential pattern matches it: read it again as the wide text it is.
-        # shortcut: unmarked UTF-16 is the 4-byte test in wide_text_codec; text it
-        # misses is read as UTF-8 only.
+        # shortcut: wide text without a byte-order mark is found only by the short
+        # test in wide_text_codec, so some of it is still read as UTF-8 only; widen
+        # that test when such files reach a publish.
         wide_codec = wide_text_codec(raw_bytes)
         if wide_codec is not None:
             wide = raw_bytes.decode(wide_codec, errors="replace")
