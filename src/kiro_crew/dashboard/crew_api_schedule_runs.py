@@ -77,6 +77,7 @@ from kiro_crew.dashboard.crew_api_responses import (
     _answer,
     _Answering,
     _continued,
+    _continued_prompt,
     _input_items,
     _note_turn,
     _record,
@@ -84,6 +85,7 @@ from kiro_crew.dashboard.crew_api_responses import (
     _unkeep,
     parse_request,
 )
+from kiro_crew.dashboard.crew_api_stream_pool import stream_write
 from kiro_crew.dashboard.state import MAX_LIVE_SLOTS, live_slot_cap
 from kiro_crew.dashboard.turn_dispatch import spawn_guarded_turn
 from kiro_crew.shared_crew import admission_gate
@@ -460,7 +462,7 @@ async def _turn(
         prompt = parsed.prompt
         if conversation_id is not None:
             try:
-                record = await asyncio.to_thread(conversations.load, conversation_id, caller)
+                record = await stream_write(conversations.load, conversation_id, caller)
                 if record is not None and WORKSPACE_FIELD in record:
                     # A run here binds no working directory, so it never continues
                     # one that was made with crew.
@@ -469,9 +471,10 @@ async def _turn(
                         "invalid_request",
                         "a conversation made with crew cannot run on a schedule",
                     )
-                prompt = await asyncio.to_thread(
+                messages = await stream_write(
                     _continued, parsed, conversation_id, conversations, store, caller
                 )
+                prompt = await asyncio.to_thread(_continued_prompt, parsed, messages)
             except OSError:
                 raise Refusal(503, "instance_unavailable", "the records cannot be read") from None
         if state.live_slot_count() >= live_slot_cap(MAX_LIVE_SLOTS):
@@ -1013,13 +1016,13 @@ async def fire(state: Any, job: Any, cron_svc: CronService | None = None) -> str
             def kept_turn() -> bool:
                 return runs.conversations.kept_turn(runs.store, response_id, caller) is not None
 
-            if await asyncio.to_thread(kept_turn):
+            if await stream_write(kept_turn):
                 return True
             reason = STOPPED if stopped else RUN_FAILED
             await runs._keep_unstarted(
                 response_id, caller, job.agent_id, job.message, reason, readable=readable_run(job)
             )
-            return await asyncio.to_thread(kept_turn)
+            return await stream_write(kept_turn)
 
         kept = False
         try:

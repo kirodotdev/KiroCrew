@@ -641,16 +641,7 @@
         }
       },
       "breathe": {
-        "end": "Beenden",
-        "exhale": "Ausatmen",
-        "exhale_with_route": "Ausatmen {route}",
-        "hold": "Halten",
-        "inhale": "Einatmen",
-        "inhale_with_route": "Einatmen {route}",
-        "ready": "Bereit machen",
-        "start": "Mit mir atmen",
-        "through_mouth": "durch den Mund",
-        "through_nose": "durch die Nase"
+        "start": "Mit mir atmen"
       },
       "gallery": {
         "noArt": "Dieser Begleiter hatte keine verwendbaren Grafiken",
@@ -668,77 +659,13 @@
         "taskStopped": "Aufgabe abgebrochen"
       },
       "panel": {
-        "add": {
-          "aria": "Füge in eigenen Worten eine Erinnerung hinzu",
-          "placeholder": "Sag mir, woran ich dich erinnern soll…",
-          "submit": "Erinnerung hinzufügen"
-        },
-        "ask": {
-          "daily": "täglich",
-          "in1h": "1 Stunde",
-          "tomorrow": "morgen",
-          "when": "Wann? „{{text}}“"
-        },
-        "breakSummary": "Pausen alle ~{{mins}} Min",
         "breathe": {
-          "cta": "Lass uns atmen →",
-          "sub": "Ich leite dich etwa eine Minute lang an.",
           "title": "Kurze Atempause?"
         },
-        "close": "Schließen",
-        "confirm": {
-          "daily": "täglich um {{time}}",
-          "error": "Das konnte nicht gespeichert werden.",
-          "every": "alle {{unit}}",
-          "ok": "Alles klar — {{when}}."
-        },
-        "empty": {
-          "sub": "An Pausen erinnere ich dich trotzdem.",
-          "title": "Nichts geplant"
-        },
-        "seeAll": "Alle ansehen →",
-        "sessionOff": "Aufgaben-Hinweise aus",
-        "sessionOn": "Aufgaben-Hinweise an",
-        "upNext": "ALS NÄCHSTES"
+        "close": "Schließen"
       },
       "state": {
         "approval_pending": "Freigabe ausstehend"
-      },
-      "time": {
-        "in_days": "in {{n}} Tagen",
-        "in_h": "in {{h}} Std",
-        "in_hm": "in {{h}} Std {{m}} Min",
-        "in_min": "in {{n}} Min",
-        "now": "jetzt",
-        "repeat_daily": "täglich",
-        "repeat_days": "alle {{n}} Tage",
-        "repeat_hours": "alle {{n}} Std",
-        "repeat_minutes": "alle {{n}} Min",
-        "tomorrow": "morgen"
-      },
-      "view": {
-        "allTitle": "Alle Erinnerungen",
-        "back": "Zurück",
-        "breaksHint": "Trinken, dehnen, in die Ferne schauen.",
-        "breaksLabel": "Pausenerinnerungen",
-        "daily": "täglich",
-        "emptyHint": "Tippe oben ein, woran ich dich erinnern soll.",
-        "every": "alle {{unit}}",
-        "everyCustom": "Eigene Minuten",
-        "everyHowOften": "Wie oft",
-        "everyMinShort": "Min",
-        "failed": "Diese Ansicht konnte nicht geladen werden.",
-        "loading": "Wird gelesen…",
-        "notifyNote": "Fehler und alles, was auf dich wartet, melden sich immer, egal wie das hier eingestellt ist.",
-        "remove": "Erinnerung entfernen",
-        "sessionHint": "Ein kurzer Hinweis, wenn eine Aufgabe fertig ist.",
-        "sessionLabel": "Sag mir Bescheid, wenn Sitzungen fertig sind",
-        "settingsTitle": "Einstellungen",
-        "skip": "Überspringen",
-        "loadFailed": "Deine gespeicherten Einstellungen konnten nicht gelesen werden. Die angezeigten Werte sind eventuell nicht aktuell.",
-        "saveFailedBreaks": "Pausenerinnerungen konnten nicht gespeichert werden. Der Schalter wurde zurückgesetzt.",
-        "saveFailedInterval": "Das Pausenintervall konnte nicht gespeichert werden. Es wurde zurückgesetzt.",
-        "saveFailedSession": "„Sag mir Bescheid, wenn Sitzungen fertig sind“ konnte nicht gespeichert werden. Der Schalter wurde zurückgesetzt."
       }
     },
     "mochi": {
@@ -7256,7 +7183,7 @@
         "attach_notice": "Ein Pod dort läuft als {{user}} und kann die Dateien dieses Benutzers lesen und ändern.",
         "attach_key_notice": "Ein Pod dort läuft als {{user}}, kann die Dateien dieses Benutzers lesen und ändern und erhält den Kiro-API-Schlüssel der Pods."
       },
-      "owner_action_pod_hint": "Ein Pod ist eine Kopie von {{productName}}, die die Arbeit dieser App erledigt; {{user}} ist das Konto, das er auf diesem Rechner nutzt.",
+      "owner_action_pod_hint": "{{user}} ist das Konto, das der Pod auf diesem Rechner nutzt.",
       "owner_action_undo_attach": "Zurücknehmen kannst du das später, indem du die App bittest, diesen Rechner zu trennen.",
       "owner_action_undo_key": "Zurücknehmen kannst du das später, indem du die App bittest, den gespeicherten Pod-Schlüssel zu entfernen: Er wird dann von jedem angebundenen Rechner gelöscht, und ein bereits laufender Pod meldet sich damit an, bis er neu startet.",
       "owner_action_key_hint": "Jeder neue Pod behält eine Kopie dieses Schlüssels auf seinem Rechner und meldet sich damit bei Kiro an. Ein Pod ist eine Kopie von {{productName}}, die die Arbeit einer App erledigt.",

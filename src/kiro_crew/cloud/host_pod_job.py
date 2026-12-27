@@ -239,8 +239,9 @@ def kirocrew() -> str:
 
 
 def git_bin() -> str:
-    """The host's ``git`` on either ``PATH`` (``host_pod_job_env``), or ``no_tools``."""
-    found = job_env.which("git", ROOT)
+    """The host's ``git`` on either ``PATH``, a new enough one first (``host_pod_job_env``),
+    or ``no_tools``."""
+    found = job_env.best_git(ROOT)
     if not found:
         raise JobError("no_tools", "missing: git")
     return found
@@ -254,6 +255,15 @@ def installed_kirocrew() -> str:
         if os.path.isfile(path) and os.access(path, os.X_OK):
             return path
     return job_env.which("kirocrew", ROOT)
+
+
+def installed_kirocrews() -> list:
+    """Every host ``kirocrew`` :func:`installed_kirocrew` looks at, in its order, once per file."""
+    fixed = [os.path.expanduser(c) for c in KIROCREW_CANDIDATES]
+    found = [p for p in fixed if os.path.isfile(p) and os.access(p, os.X_OK)]
+    found += job_env.which_all("kirocrew", ROOT)
+    real = [os.path.realpath(p) for p in found]
+    return [p for i, p in enumerate(found) if real[i] not in real[:i]]
 
 
 #: The options and verbs the job passes the pod driver; one lacking any is not used.
@@ -304,8 +314,9 @@ def able(launcher: str, runner: str) -> str:
     return job_up.able(sys.modules[__name__], launcher, runner)
 
 
-def bootstrap_python() -> str:
-    """A Python new enough to install the sent checkout, with ``venv`` and ``ensurepip``."""
+def bootstrap_python(skip: tuple = ()) -> str:
+    """A Python new enough to install the sent checkout, with ``venv`` and ``ensurepip``;
+    none of *skip*, the ones a bootstrap already saw fail."""
     names = ["python3"] + ["python3.%d" % m for m in range(20, BOOTSTRAP_PYTHON[1] - 1, -1)]
     installed = installed_kirocrew()
     candidates = [path for n in names for path in job_env.which_all(n, ROOT)]
@@ -314,8 +325,13 @@ def bootstrap_python() -> str:
     wanted = "import sys, ensurepip, venv; sys.exit(0 if sys.version_info >= (%d, %d) else 1)"
     wanted %= BOOTSTRAP_PYTHON
     for path in candidates:
-        if path and run([path, "-c", wanted], timeout=30, pod=True).returncode == 0:
-            return path
+        try:
+            if path in skip or not path:
+                continue
+            if run([path, "-c", wanted], timeout=30, pod=True).returncode == 0:
+                return path
+        except JobError:  # one that cannot start or hangs is passed over, as one too old is
+            continue
     return ""
 
 
@@ -1252,14 +1268,30 @@ def _start(args: list) -> dict:
                 os.path.join(pod_dir(name), "state.json"),
                 {**previous, **({"pod_up_ran": False} if first else {}), "updated_at": now},
             )
+        _forget_first(name, first)
         raise
     if mode != "bundle" and not ref:
         # Nothing to upload, so nothing to wait for: the job is started and ``status``
         # tells the rest (a rebuild's stop of its pod may take longer than this poll).
         answer["phase"] = "starting"
         return answer
-    answer["phase"] = job_up.listening(sys.modules[__name__], name, port)
+    try:
+        answer["phase"] = job_up.listening(sys.modules[__name__], name, port)
+    except JobError as exc:
+        # A job that failed of its own keeps its record: its log is read from there.
+        if exc.code == "port_busy" or read_state(name).get("phase") != "failed":
+            _forget_first(name, first)
+        raise
     return answer
+
+
+def _forget_first(name: str, first: bool) -> None:
+    """Stop and forget a first start that failed: the gateway gives the name back, and a
+    record left in ``pods/`` would make the owner's clean refuse ``pods_left``."""
+    if first:
+        stop_job(unit(name), name)
+        reset_job(unit(name), name)
+        shutil.rmtree(pod_dir(name), ignore_errors=True)
 
 
 # ── run: the unit's body ──
@@ -1568,19 +1600,26 @@ def run_job(args: list) -> dict:
         # judges the rebuild by that budget, not by the receiving or starting one it has left.
         write_state(name, phase="fetching")
         deadline = time.monotonic() + PHASE_SECS["fetching"]
-        if os.path.isdir(os.path.join(ROOT, "wt", name)):
-            # A rebuild: this job's own pod stops first, with the driver its up chose, and
-            # its checkout changes only once it reported stopped. A first up stops nothing:
-            # a pod of that name the owner runs is the owner's, and `pod up` refuses a
-            # checkout it does not pin. A worktree a failed first up left proves nothing:
-            # `stop_own` acts only on the pod pinned to it.
+        rebuild = os.path.isdir(os.path.join(ROOT, "wt", name))
+        with repo_lock(deadline):
+            repo = fetch(repo_url, commit, bundle, deadline, branch, name)
+            tree = "" if rebuild else checkout(repo, name, commit, deadline)
+        if rebuild:
+            # A rebuild: the target is fetched and checked first, then this job's own pod
+            # stops, with the driver its up chose, and its checkout changes only once it
+            # reported stopped. A first up stops nothing: a pod of that name the owner runs
+            # is the owner's, and `pod up` refuses a checkout it does not pin. A worktree a
+            # failed first up left proves nothing: `stop_own` acts only on the pod pinned to it.
+            job_probe.old_target(sys.modules[__name__], repo, commit)
             bin_ = stopping_bin(name)
             if bin_:
                 stop_own(bin_, name)
                 write_state(name, pod_up_ran=False)  # nothing runs until the next pod up
-        with repo_lock(deadline):
-            repo = fetch(repo_url, commit, bundle, deadline, branch, name)
-            tree = checkout(repo, name, commit, deadline)
+            with repo_lock(deadline):
+                # The commit is kept by now: this fetch only points origin at this up's
+                # upstream again, which the checkout fetches missing blobs from.
+                repo = fetch(repo_url, commit, "", deadline, branch, name)
+                tree = checkout(repo, name, commit, deadline)
         write_state(name, phase="provisioning")
         deadline = time.monotonic() + PHASE_SECS["provisioning"]
         try:
@@ -1938,6 +1977,11 @@ def main(argv: list) -> int:
             status = 2
             emit({"ok": False, "code": "invalid_argument", "detail": type(exc).__name__})
             return 2
+        except OSError as exc:
+            # A file this host cannot open (a lock, a state) fails this verb alone, with an
+            # answer: no answer reads to the gateway as a host it cannot reach.
+            emit({"ok": False, "code": "host_failed", "detail": str(exc.strerror or "")})
+            return 1
         payload["ok"] = True
         emit(payload)
         status = 0
@@ -1948,4 +1992,5 @@ def main(argv: list) -> int:
 
 
 if __name__ == "__main__":
+    job_probe.note_python(__file__)
     sys.exit(main(sys.argv[1:]))

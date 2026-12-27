@@ -473,16 +473,7 @@
         }
       },
       "breathe": {
-        "end": "Bitir",
-        "exhale": "Nefes verin",
-        "exhale_with_route": "{route} nefes verin",
-        "hold": "Tutun",
-        "inhale": "Nefes alın",
-        "inhale_with_route": "{route} nefes alın",
-        "ready": "Hazırlanın",
-        "start": "Benimle nefes al",
-        "through_mouth": "Ağzınızdan",
-        "through_nose": "Burnunuzdan"
+        "start": "Benimle nefes al"
       },
       "gallery": {
         "noArt": "Bu yol arkadaşının kullanılabilir görseli yoktu",
@@ -500,77 +491,13 @@
         "taskStopped": "Bir görev durduruldu"
       },
       "panel": {
-        "add": {
-          "aria": "Kendi sözcüklerinizle bir hatırlatıcı ekleyin",
-          "placeholder": "Neyi hatırlamam gerektiğini söyleyin…",
-          "submit": "Hatırlatıcı ekle"
-        },
-        "ask": {
-          "daily": "her gün",
-          "in1h": "1 saat",
-          "tomorrow": "yarın",
-          "when": "Ne zaman? “{{text}}”"
-        },
-        "breakSummary": "~{{mins}} dakikada bir mola",
         "breathe": {
-          "cta": "Nefes alalım →",
-          "sub": "Yaklaşık bir dakika size eşlik edeceğim.",
           "title": "Kısa bir nefes molası verelim mi?"
         },
-        "close": "Kapat",
-        "confirm": {
-          "daily": "her gün saat {{time}}",
-          "error": "Bu kaydedilemedi.",
-          "every": "her {{unit}}",
-          "ok": "Tamam — {{when}}."
-        },
-        "empty": {
-          "sub": "Molaları yine de hatırlatacağım.",
-          "title": "Zamanlanmış bir şey yok"
-        },
-        "seeAll": "Tümünü gör →",
-        "sessionOff": "görev uyarıları kapalı",
-        "sessionOn": "görev uyarıları açık",
-        "upNext": "SIRADAKİ"
+        "close": "Kapat"
       },
       "state": {
         "approval_pending": "Onay Bekliyor"
-      },
-      "time": {
-        "in_days": "{{n}} gün sonra",
-        "in_h": "{{h}} sa sonra",
-        "in_hm": "{{h}} sa {{m}} dk sonra",
-        "in_min": "{{n}} dk sonra",
-        "now": "şimdi",
-        "repeat_daily": "her gün",
-        "repeat_days": "{{n}} günde bir",
-        "repeat_hours": "{{n}} saatte bir",
-        "repeat_minutes": "{{n}} dakikada bir",
-        "tomorrow": "yarın"
-      },
-      "view": {
-        "allTitle": "Tüm hatırlatıcılar",
-        "back": "Geri",
-        "breaksHint": "Su için, esneyin, gözlerinizi dinlendirin.",
-        "breaksLabel": "Mola hatırlatmaları",
-        "daily": "her gün",
-        "emptyHint": "Hatırlamak istediğinizi yukarıya yazın.",
-        "every": "her {{unit}}",
-        "everyCustom": "Özel dakika",
-        "everyHowOften": "Ne sıklıkta",
-        "everyMinShort": "dk",
-        "failed": "Bu ekran yüklenemedi.",
-        "loadFailed": "Kayıtlı ayarlarınız okunamadı. Bunlar güncel olmayabilir.",
-        "loading": "Okunuyor…",
-        "notifyNote": "Hatalar ve sizi bekleyen her şey, bu ayarlar ne olursa olsun her zaman bildirilir.",
-        "remove": "Hatırlatıcıyı kaldır",
-        "saveFailedBreaks": "“Mola hatırlatmaları” kaydedilemedi. Önceki konumuna döndü.",
-        "saveFailedInterval": "Mola aralığı kaydedilemedi. Önceki değerine döndü.",
-        "saveFailedSession": "“Oturumlar bittiğinde haber ver” kaydedilemedi. Önceki konumuna döndü.",
-        "sessionHint": "Bir görev bittiğinde kısa bir hatırlatma.",
-        "sessionLabel": "Oturumlar bittiğinde haber ver",
-        "settingsTitle": "Ayarlar",
-        "skip": "Atla"
       }
     },
     "mochi": {
@@ -2534,7 +2461,7 @@
         "attach_notice": "Oradaki bir pod {{user}} olarak çalışır ve o kullanıcının dosyalarını okuyup değiştirebilir.",
         "attach_key_notice": "Oradaki bir pod {{user}} olarak çalışır, o kullanıcının dosyalarını okuyup değiştirebilir ve pod'ların Kiro API anahtarını alır."
       },
-      "owner_action_pod_hint": "Pod, bu uygulamanın işini yapan bir {{productName}} kopyasıdır; {{user}}, onun o makinede kullandığı hesaptır.",
+      "owner_action_pod_hint": "{{user}}, pod'un o makinede kullandığı hesaptır.",
       "owner_action_undo_attach": "Bunu daha sonra geri almak için uygulamadan bu makinenin bağlantısını kesmesini iste.",
       "owner_action_undo_key": "Bunu daha sonra geri almak için uygulamadan kayıtlı pod anahtarını kaldırmasını iste: anahtar o zaman bağlı her makineden silinir, zaten çalışan bir pod ise yeniden başlayana kadar onunla oturum açmaya devam eder.",
       "owner_action_key_hint": "Her yeni pod bu anahtarın bir kopyasını kendi makinesinde tutar ve onunla Kiro'da oturum açar. Pod, bir uygulamanın işini yapan bir {{productName}} kopyasıdır.",

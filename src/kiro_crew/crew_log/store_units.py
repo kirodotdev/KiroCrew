@@ -225,7 +225,7 @@ def _unread_listed(
     )
 
 
-def _listed_unit_lost(kind: str, unit_id: str) -> bool:
+def _listed_unit_lost(kind: str, unit_id: str, *, unreadable_raises: bool = False) -> bool:
     """Whether retention has taken part of listed unit *unit_id* since a read reached it.
 
     Under a held listing that names the unit, the first call (which can be made as the
@@ -240,8 +240,10 @@ def _listed_unit_lost(kind: str, unit_id: str) -> bool:
     rolling) is not a loss and is not recorded: retention takes only a unit closed for
     good, which no writer rolls, and it takes every segment it listed, recorded ones
     included. A layout that stays as it was keeps its own error, so a rebuild is never
-    told to retry a store that will read the same way next time. False outside such a
-    listing.
+    told to retry a store that will read the same way next time. With *unreadable_raises*,
+    a recorded path that will not stat now (a permission, an I/O error) raises that error
+    instead of reading as unchanged, for a check after which nothing reads the unit
+    again. False outside such a listing.
     """
     held = _held_for(kind, unit_id)
     if held is None:
@@ -268,13 +270,17 @@ def _listed_unit_lost(kind: str, unit_id: str) -> bool:
     # shortcut: a unit removed and made again under one listing can reuse the freed
     # inodes and read as unchanged; unit ids are fresh per ACP session, so a gateway does
     # not make one again. Add the change time to the key if ids are ever reused.
+    # ``lstat``, as the folder read records each entry: a segment that is a link is
+    # compared as the link it was listed as, not as the file it points at.
     for path, inode in seen:
         try:
-            if os.stat(path).st_ino != inode:
+            if os.lstat(path).st_ino != inode:
                 return True
         except (FileNotFoundError, NotADirectoryError):
             return True
         except OSError:
+            if unreadable_raises:
+                raise
             return False  # not readable now: never a loss, as above
     return not directory.is_dir()
 
@@ -297,16 +303,45 @@ def _recorded_no_segment(unit_id: str) -> bool:
         return False
 
 
+def recorded_segment_paths(kind: str, unit_id: str) -> "list[Path] | None":
+    """The segments the held listing recorded for *unit_id*, oldest first, or None.
+
+    Only for a unit recorded for a read of its whole slot (:func:`record_held_listing_slots`):
+    that decision's reads of the unit's segment names, header and opening take them from
+    the one folder read the record made, so it lists each such folder once. A segment a
+    writer rolls after the record is not among them, so those reads see the unit as it
+    stood when it was recorded; a recorded segment that has gone since fails its read,
+    and the unit reads as lost (:func:`_listed_unit_lost`). Only the board rebuild
+    records units, and it only reads them, so no append is aimed by a record. None
+    outside such a listing, for a unit it did not record, and for one whose folder would
+    not read.
+    """
+    held = _held_for(kind, unit_id)
+    if held is None or unit_id not in held.recorded:
+        return None
+    recorded = held.segments.get(unit_id)
+    if recorded is None:
+        return None
+    found = sorted(
+        (first, path)
+        for path, _inode in recorded
+        if (first := _segment_first_seq(path)) is not None
+    )
+    return [path for _first, path in found]
+
+
 def refuse_lost_listed_units() -> None:
     """Raise ``ListedUnitUnreadable`` when any unit recorded under the held listing lost a file.
 
     The last check of a decision that read the whole store: a unit whose files go after a
     read finished with it is caught here, before the decision acts on what it read. It
-    stats each recorded path and lists no unit's folder.
+    stats each recorded path and lists no unit's folder. A recorded path that will not
+    stat raises its ``OSError``: the unit cannot be shown unchanged, and no later read
+    reports it.
     """
     held = _HELD_LISTING.get()
     for unit_id in sorted(held.segments) if held is not None else ():
-        if _listed_unit_lost(KIND_SESSION, unit_id):
+        if _listed_unit_lost(KIND_SESSION, unit_id, unreadable_raises=True):
             raise _unread_listed(unit_id, "log")
 
 
@@ -356,10 +391,13 @@ def _read_unit_header(kind: str, unit_id: str) -> "dict[str, Any] | None":
         directory = crew_log_dir(kind, unit_id)
     except (CrewLogError, OSError):
         return None
-    return _proved_header(directory)
+    listed = recorded_segment_paths(kind, unit_id)
+    return _proved_header(directory) if listed is None else _proved_header(directory, listed=listed)
 
 
-def _proved_header(directory: Path) -> "dict[str, Any] | None":
+def _proved_header(
+    directory: Path, *, listed: "list[Path] | None" = None
+) -> "dict[str, Any] | None":
     """*directory*'s header, but only when the header's own id folds back to it.
 
     The half of :func:`unit_header_slot` that a caller which reached a store by
@@ -370,14 +408,16 @@ def _proved_header(directory: Path) -> "dict[str, Any] | None":
     make this store answer for a different unit.
 
     ``None`` is "cannot prove", never "no such field", so a caller that needs a
-    value refuses rather than guessing. Read-only: it takes no lease.
+    value refuses rather than guessing. Read-only: it takes no lease. *listed* is the
+    directory's segments as a held listing recorded them (:func:`recorded_segment_paths`),
+    read instead of listing the directory again.
     """
     try:
         if is_link(directory):
             return None
         segments = [
             (first, child)
-            for child in directory.iterdir()
+            for child in (directory.iterdir() if listed is None else listed)
             if (first := _segment_first_seq(child)) is not None
         ]
     except OSError:
@@ -1272,9 +1312,10 @@ def _read_opening(kind: str, unit_id: str, *, strict: bool) -> "tuple[bool, dict
         directory = crew_log_dir(kind, unit_id)
         if is_link(directory):
             raise OSError(f"{directory} is a link")
+        listed = recorded_segment_paths(kind, unit_id)
         segments = [
             (first, child)
-            for child in directory.iterdir()
+            for child in (directory.iterdir() if listed is None else listed)
             if (first := _segment_first_seq(child)) is not None
         ]
         if not segments:

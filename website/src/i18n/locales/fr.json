@@ -663,16 +663,7 @@
         }
       },
       "breathe": {
-        "end": "Terminer",
-        "exhale": "Expirez",
-        "exhale_with_route": "Expirez {route}",
-        "hold": "Retenez",
-        "inhale": "Inspirez",
-        "inhale_with_route": "Inspirez {route}",
-        "ready": "Préparez-vous",
-        "start": "Respirez avec moi",
-        "through_mouth": "par la bouche",
-        "through_nose": "par le nez"
+        "start": "Respirez avec moi"
       },
       "gallery": {
         "noArt": "Ce compagnon n’avait aucune illustration utilisable",
@@ -690,77 +681,13 @@
         "taskStopped": "Tâche interrompue"
       },
       "panel": {
-        "add": {
-          "aria": "Ajoute un rappel avec tes propres mots",
-          "placeholder": "Dis-moi quoi retenir…",
-          "submit": "Ajouter un rappel"
-        },
-        "ask": {
-          "daily": "chaque jour",
-          "in1h": "1 heure",
-          "tomorrow": "demain",
-          "when": "Quand ? « {{text}} »"
-        },
-        "breakSummary": "Pauses toutes les ~{{mins}} min",
         "breathe": {
-          "cta": "Respirons →",
-          "sub": "Je te guide pendant environ une minute.",
           "title": "Une petite pause respiration ?"
         },
-        "close": "Fermer",
-        "confirm": {
-          "daily": "chaque jour à {{time}}",
-          "error": "Impossible d’enregistrer celui-ci.",
-          "every": "toutes les {{unit}}",
-          "ok": "C’est noté — {{when}}."
-        },
-        "empty": {
-          "sub": "Je te rappellerai quand même de faire des pauses.",
-          "title": "Rien de prévu"
-        },
-        "seeAll": "Tout voir →",
-        "sessionOff": "alertes de tâches désactivées",
-        "sessionOn": "alertes de tâches activées",
-        "upNext": "À VENIR"
+        "close": "Fermer"
       },
       "state": {
         "approval_pending": "Approbation en attente"
-      },
-      "time": {
-        "in_days": "dans {{n}} jours",
-        "in_h": "dans {{h}} h",
-        "in_hm": "dans {{h}} h {{m}} min",
-        "in_min": "dans {{n}} min",
-        "now": "maintenant",
-        "repeat_daily": "tous les jours",
-        "repeat_days": "tous les {{n}} jours",
-        "repeat_hours": "toutes les {{n}} h",
-        "repeat_minutes": "toutes les {{n}} min",
-        "tomorrow": "demain"
-      },
-      "view": {
-        "allTitle": "Tous les rappels",
-        "back": "Retour",
-        "breaksHint": "Bois, étire-toi, regarde au loin.",
-        "breaksLabel": "Rappels de pause",
-        "daily": "chaque jour",
-        "emptyHint": "Écris ci-dessus ce que tu veux retenir.",
-        "every": "toutes les {{unit}}",
-        "everyCustom": "Minutes personnalisées",
-        "everyHowOften": "À quelle fréquence",
-        "everyMinShort": "min",
-        "failed": "Cet écran ne s’est pas chargé.",
-        "loading": "Lecture…",
-        "notifyNote": "Les échecs et tout ce qui t’attend te préviennent toujours, quels que soient ces réglages.",
-        "remove": "Supprimer le rappel",
-        "sessionHint": "Un petit rappel quand une tâche se termine.",
-        "sessionLabel": "Préviens-moi quand les sessions sont terminées",
-        "settingsTitle": "Paramètres",
-        "skip": "Passer",
-        "loadFailed": "Impossible de lire tes paramètres enregistrés. Ces valeurs ne sont peut-être pas à jour.",
-        "saveFailedBreaks": "Impossible d’enregistrer les Rappels de pause. L’interrupteur est revenu à sa position précédente.",
-        "saveFailedInterval": "Impossible d’enregistrer l’intervalle de pause. Il est revenu à sa valeur précédente.",
-        "saveFailedSession": "Impossible d’enregistrer « Préviens-moi quand les sessions sont terminées ». L’interrupteur est revenu à sa position précédente."
       }
     },
     "mochi": {
@@ -7384,7 +7311,7 @@
         "attach_notice": "Un pod y tourne en tant que {{user}} et peut lire et modifier les fichiers de cet utilisateur.",
         "attach_key_notice": "Un pod y tourne en tant que {{user}}, peut lire et modifier les fichiers de cet utilisateur et reçoit la clé API Kiro des pods."
       },
-      "owner_action_pod_hint": "Un pod est une copie de {{productName}} qui fait le travail de cette app ; {{user}} est le compte qu'il utilise sur cette machine.",
+      "owner_action_pod_hint": "{{user}} est le compte que le pod utilise sur cette machine.",
       "owner_action_undo_attach": "Pour revenir en arrière plus tard, demande à l'app de déconnecter cette machine.",
       "owner_action_undo_key": "Pour revenir en arrière plus tard, demande à l'app de retirer la clé des pods enregistrée : elle est alors supprimée de chaque machine rattachée, et un pod déjà en marche continue de s'en servir pour se connecter jusqu'à son redémarrage.",
       "owner_action_key_hint": "Chaque nouveau pod garde une copie de cette clé sur sa machine et se connecte à Kiro avec. Un pod est une copie de {{productName}} qui fait le travail d'une app.",

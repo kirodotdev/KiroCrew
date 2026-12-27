@@ -293,8 +293,17 @@ def read_tab_notices(
     The tab is the open one showing the session (``_displaying_slot``), so a Task
     Runner result chat and a workflow result tab drain their notices too.
     """
+    from kiro_crew.messaging.link import channel_driver
+    from kiro_crew.owner_actions import notes
+
+    # An owner action's line kept for this session, or for the channel driving it.
+    keys = [key for key in (session_key, channel_driver(session_key)) if key]
     slot = _displaying_slot(state, session_key)
     pending = getattr(slot, "_pending_subagent_failures", None)
+    if not isinstance(pending, list):
+        return notes.take_held(state, keys)
+    for key in keys:
+        notes.adopt(state, slot, key)
     if not pending:
         return None
     notices = pending[:]

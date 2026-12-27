@@ -100,6 +100,7 @@ from kiro_crew.dashboard.crew_api_instance_events import (
     CHAT_TURN_STARTED,
     CHAT_UPDATED,
 )
+from kiro_crew.dashboard.crew_api_stream_pool import stream_write
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
@@ -216,14 +217,14 @@ async def _after(before: asyncio.Task[None] | None, make: Any, *, on_loop: bool 
         if on_loop:
             await make()
         else:
-            await asyncio.to_thread(make)
+            await stream_write(make)
     except Exception as exc:  # noqa: BLE001 - a list event never fails its caller
         logger.warning("Crew API chat list event not written: %s", type(exc).__name__)
         # A line that may be missing: every reader resyncs, as for a turn's end.
         from kiro_crew.dashboard import crew_api_chat_turn_events as turn_events
 
         try:
-            await asyncio.to_thread(turn_events._lose_unwritten)
+            await stream_write(turn_events._lose_unwritten)
         except Exception as loss_exc:  # noqa: BLE001
             logger.warning("Crew API chat list loss not recorded: %s", type(loss_exc).__name__)
 

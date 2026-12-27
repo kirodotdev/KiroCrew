@@ -429,16 +429,7 @@
         }
       },
       "breathe": {
-        "end": "End",
-        "exhale": "Exhale",
-        "exhale_with_route": "Exhale {route}",
-        "hold": "Hold",
-        "inhale": "Inhale",
-        "inhale_with_route": "Inhale {route}",
-        "ready": "Get ready",
-        "start": "Breathe with me",
-        "through_mouth": "through your mouth",
-        "through_nose": "through your nose"
+        "start": "Breathe with me"
       },
       "gallery": {
         "noArt": "That companion had no usable art",
@@ -456,77 +447,13 @@
         "taskStopped": "Stopped a task"
       },
       "panel": {
-        "add": {
-          "aria": "Add a reminder in your own words",
-          "placeholder": "Tell me what to remember…",
-          "submit": "Add reminder"
-        },
-        "ask": {
-          "daily": "daily",
-          "in1h": "1 hour",
-          "tomorrow": "tomorrow",
-          "when": "When? “{{text}}”"
-        },
-        "breakSummary": "Breaks every ~{{mins}} min",
         "breathe": {
-          "cta": "Let's breathe →",
-          "sub": "I'll guide you for about a minute.",
           "title": "Take a little breathing break?"
         },
-        "close": "Close",
-        "confirm": {
-          "daily": "daily at {{time}}",
-          "error": "Could not save that one.",
-          "every": "every {{unit}}",
-          "ok": "Got it — {{when}}."
-        },
-        "empty": {
-          "sub": "I'll still nudge you for breaks.",
-          "title": "Nothing scheduled"
-        },
-        "seeAll": "See all →",
-        "sessionOff": "task alerts off",
-        "sessionOn": "task alerts on",
-        "upNext": "UP NEXT"
+        "close": "Close"
       },
       "state": {
         "approval_pending": "Approval Pending"
-      },
-      "time": {
-        "in_days": "{{n}} days from now",
-        "in_h": "{{h}} h from now",
-        "in_hm": "{{h}} h {{m}} min from now",
-        "in_min": "{{n}} min from now",
-        "now": "now",
-        "repeat_daily": "every day",
-        "repeat_days": "every {{n}} days",
-        "repeat_hours": "every {{n}} h",
-        "repeat_minutes": "every {{n}} min",
-        "tomorrow": "tomorrow"
-      },
-      "view": {
-        "allTitle": "All reminders",
-        "back": "Back",
-        "breaksHint": "Water, stretch, look away.",
-        "breaksLabel": "Break nudges",
-        "daily": "daily",
-        "emptyHint": "Type what you want to remember above.",
-        "every": "every {{unit}}",
-        "everyCustom": "Custom minutes",
-        "everyHowOften": "How often",
-        "everyMinShort": "min",
-        "failed": "This screen didn't load.",
-        "loadFailed": "Couldn’t read your saved settings. These may not be current.",
-        "loading": "Reading…",
-        "notifyNote": "Failures and anything waiting on you always notify, whatever these are set to.",
-        "remove": "Remove reminder",
-        "saveFailedBreaks": "Couldn’t save Break nudges. It was set back.",
-        "saveFailedInterval": "Couldn’t save the break interval. It was set back.",
-        "saveFailedSession": "Couldn’t save “Tell me when sessions are done”. It was set back.",
-        "sessionHint": "A short nudge when a task finishes.",
-        "sessionLabel": "Tell me when sessions are done",
-        "settingsTitle": "Settings",
-        "skip": "Skip"
       }
     },
     "mochi": {
@@ -4259,7 +4186,7 @@
         "attach_notice": "A pod there runs as {{user}} and can read and change that user's files.",
         "attach_key_notice": "A pod there runs as {{user}}, can read and change that user's files, and receives the pods' Kiro API key."
       },
-      "owner_action_pod_hint": "A pod is a copy of {{productName}} that does this app's work. {{user}} is the account it uses on that machine.",
+      "owner_action_pod_hint": "{{user}} is the account the pod uses on that machine.",
       "owner_action_undo_attach": "To take this back later, ask the app to detach this machine.",
       "owner_action_undo_key": "To take this back later, ask the app to remove the saved pod key: it is then deleted from every attached machine, and a pod already running keeps signing in with it until it restarts.",
       "owner_action_key_hint": "Each new pod keeps a copy of this key on its machine and signs in to Kiro with it. A pod is a copy of {{productName}} that does an app's work.",

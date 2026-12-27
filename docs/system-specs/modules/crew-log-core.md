@@ -995,13 +995,22 @@ Five things read from those units are not carried, and are lost once the units a
   units; only this rebuild does. The rebuild holds one strict listing, then records the units of
   the conductor and worker slots its fold reads (by name and inode); discovery may open units in
   other slots, but those lazy records are dropped before the retention check. That record is the
-  one read of each unit's folder the check makes under the board's locks: every later ask (the
-  open, the walk, and the check of every selected unit once more before the rebuild writes,
-  `store.refuse_lost_listed_units`) stats each recorded path instead of listing the folder again,
-  and the residue test reads the recorded segments. A segment that appears after the record is not
-  recorded: retention takes only a unit closed for good, which no writer rolls, and it removes
-  every segment it listed, recorded ones included. A selected unit that has lost anything recorded
-  is retention removing it, or a unit removed and made again, and the rebuild answers "rebuild
+  one read of each selected unit's folder the rebuild makes under the board's locks: every later
+  ask (the open, the walk, and the check of every selected unit once more before the rebuild
+  writes, `store.refuse_lost_listed_units`) stats each recorded path (`lstat`, so a segment that
+  is a link is compared as the link it was listed as) instead of listing the folder again, the
+  residue test reads the recorded segments, and the fold's existence checks, opens, walks, log
+  identity and savepoint checks, the savepoints a cold fold writes part way through, header and
+  opening reads of a selected unit take its segments from the record
+  (`store_units.recorded_segment_paths`). A mark read from the record is not kept in the unit
+  mark cache, whose stamps are of the live folder. A recorded path that will not stat at
+  that last check stops the rebuild as unable to read the crew log, since nothing shows the unit
+  unchanged. A
+  segment that appears after the record is neither recorded nor read, so the fold sees the unit as
+  it stood when it was recorded. The retention check misses nothing by it: retention takes only a
+  unit closed for good, which no writer rolls, and it removes every segment it listed, recorded
+  ones included. A selected unit that has lost anything recorded is retention removing it, or a
+  unit removed and made again, and the rebuild answers "rebuild
   again" (`ListedUnitUnreadable`, `crew_log_incomplete`); a layout that stays the same keeps its
   own error, and a unit folder with no segment holding content is residue that holds no record and
   neither counts as unprovable nor stops the rebuild. A unit the strict listing could not prove

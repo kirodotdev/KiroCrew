@@ -579,16 +579,7 @@
         }
       },
       "breathe": {
-        "end": "Encerrar",
-        "exhale": "Expire",
-        "exhale_with_route": "Expire {route}",
-        "hold": "Segure",
-        "inhale": "Inspire",
-        "inhale_with_route": "Inspire {route}",
-        "ready": "Prepare-se",
-        "start": "Respire comigo",
-        "through_mouth": "pela boca",
-        "through_nose": "pelo nariz"
+        "start": "Respire comigo"
       },
       "gallery": {
         "noArt": "Esse companheiro não tinha arte utilizável",
@@ -606,77 +597,13 @@
         "taskStopped": "Tarefa interrompida"
       },
       "panel": {
-        "add": {
-          "aria": "Adicione um lembrete com suas palavras",
-          "placeholder": "Me diga o que lembrar…",
-          "submit": "Adicionar lembrete"
-        },
-        "ask": {
-          "daily": "diariamente",
-          "in1h": "1 hora",
-          "tomorrow": "amanhã",
-          "when": "Quando? “{{text}}”"
-        },
-        "breakSummary": "Pausas a cada ~{{mins}} min",
         "breathe": {
-          "cta": "Vamos respirar →",
-          "sub": "Eu te guio por mais ou menos um minuto.",
           "title": "Que tal uma pausa para respirar?"
         },
-        "close": "Fechar",
-        "confirm": {
-          "daily": "todo dia às {{time}}",
-          "error": "Não consegui salvar esse.",
-          "every": "a cada {{unit}}",
-          "ok": "Entendi — {{when}}."
-        },
-        "empty": {
-          "sub": "Ainda vou te lembrar das pausas.",
-          "title": "Nada agendado"
-        },
-        "seeAll": "Ver tudo →",
-        "sessionOff": "avisos de tarefa inativos",
-        "sessionOn": "avisos de tarefa ativos",
-        "upNext": "A SEGUIR"
+        "close": "Fechar"
       },
       "state": {
         "approval_pending": "Aprovação pendente"
-      },
-      "time": {
-        "in_days": "em {{n}} dias",
-        "in_h": "em {{h}} h",
-        "in_hm": "em {{h}} h {{m}} min",
-        "in_min": "em {{n}} min",
-        "now": "agora",
-        "repeat_daily": "todo dia",
-        "repeat_days": "a cada {{n}} dias",
-        "repeat_hours": "a cada {{n}} h",
-        "repeat_minutes": "a cada {{n}} min",
-        "tomorrow": "amanhã"
-      },
-      "view": {
-        "allTitle": "Todos os lembretes",
-        "back": "Voltar",
-        "breaksHint": "Água, alongamento, olhar para longe.",
-        "breaksLabel": "Lembretes de pausa",
-        "daily": "todo dia",
-        "emptyHint": "Digite acima o que você quer lembrar.",
-        "every": "a cada {{unit}}",
-        "everyCustom": "Minutos personalizados",
-        "everyHowOften": "Com que frequência",
-        "everyMinShort": "min",
-        "failed": "Esta tela não carregou.",
-        "loading": "Lendo…",
-        "notifyNote": "Erros e qualquer coisa que espera por você sempre avisam, não importa como isto esteja configurado.",
-        "remove": "Remover lembrete",
-        "sessionHint": "Um aviso rápido quando uma tarefa termina.",
-        "sessionLabel": "Me avise quando as sessões terminarem",
-        "settingsTitle": "Configurações",
-        "skip": "Pular",
-        "loadFailed": "Não foi possível ler suas configurações salvas. Os valores exibidos podem não estar atualizados.",
-        "saveFailedBreaks": "Não foi possível salvar Lembretes de pausa. A opção voltou ao estado anterior.",
-        "saveFailedInterval": "Não foi possível salvar o intervalo de pausa. Ele voltou ao valor anterior.",
-        "saveFailedSession": "Não foi possível salvar \"Me avise quando as sessões terminarem\". A opção voltou ao estado anterior."
       }
     },
     "mochi": {
@@ -7384,7 +7311,7 @@
         "attach_notice": "Um pod ali roda como {{user}} e pode ler e alterar os arquivos desse usuário.",
         "attach_key_notice": "Um pod ali roda como {{user}}, pode ler e alterar os arquivos desse usuário e recebe a chave de API do Kiro dos pods."
       },
-      "owner_action_pod_hint": "Um pod é uma cópia do {{productName}} que faz o trabalho deste app; {{user}} é a conta que ele usa nessa máquina.",
+      "owner_action_pod_hint": "{{user}} é a conta que o pod usa nessa máquina.",
       "owner_action_undo_attach": "Para desfazer depois, peça ao app para desconectar esta máquina.",
       "owner_action_undo_key": "Para desfazer depois, peça ao app para remover a chave dos pods salva: ela é então apagada de cada máquina conectada, e um pod que já está rodando continua entrando com ela até reiniciar.",
       "owner_action_key_hint": "Cada pod novo guarda uma cópia desta chave na sua máquina e entra no Kiro com ela. Um pod é uma cópia do {{productName}} que faz o trabalho de um app.",
