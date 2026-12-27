@@ -537,16 +537,7 @@
         }
       },
       "breathe": {
-        "end": "结束",
-        "exhale": "呼气",
-        "exhale_with_route": "{route}呼气",
-        "hold": "屏住",
-        "inhale": "吸气",
-        "inhale_with_route": "{route}吸气",
-        "ready": "准备",
-        "start": "和我一起呼吸",
-        "through_mouth": "用嘴巴",
-        "through_nose": "用鼻子"
+        "start": "和我一起呼吸"
       },
       "gallery": {
         "noArt": "该伙伴没有可用的图像",
@@ -564,77 +555,13 @@
         "taskStopped": "任务中断了"
       },
       "panel": {
-        "add": {
-          "aria": "用你自己的话添加一条提醒",
-          "placeholder": "告诉我要记住什么…",
-          "submit": "添加提醒"
-        },
-        "ask": {
-          "daily": "每天",
-          "in1h": "1 小时后",
-          "tomorrow": "明天",
-          "when": "什么时候？“{{text}}”"
-        },
-        "breakSummary": "约每 {{mins}} 分钟休息一次",
         "breathe": {
-          "cta": "一起呼吸 →",
-          "sub": "我会带你做大约一分钟。",
           "title": "来做个小小的呼吸练习？"
         },
-        "close": "关闭",
-        "confirm": {
-          "daily": "每天 {{time}}",
-          "error": "没能保存这一条。",
-          "every": "每 {{unit}}",
-          "ok": "好的 — {{when}}。"
-        },
-        "empty": {
-          "sub": "我还是会提醒你休息。",
-          "title": "还没有安排"
-        },
-        "seeAll": "查看全部 →",
-        "sessionOff": "任务提醒已关",
-        "sessionOn": "任务提醒已开",
-        "upNext": "接下来"
+        "close": "关闭"
       },
       "state": {
         "approval_pending": "等待批准"
-      },
-      "time": {
-        "in_days": "{{n}} 天后",
-        "in_h": "{{h}} 小时后",
-        "in_hm": "{{h}} 小时 {{m}} 分钟后",
-        "in_min": "{{n}} 分钟后",
-        "now": "现在",
-        "repeat_daily": "每天",
-        "repeat_days": "每 {{n}} 天",
-        "repeat_hours": "每 {{n}} 小时",
-        "repeat_minutes": "每 {{n}} 分钟",
-        "tomorrow": "明天"
-      },
-      "view": {
-        "allTitle": "全部提醒",
-        "back": "返回",
-        "breaksHint": "喝水、伸展、看看远处。",
-        "breaksLabel": "休息提醒",
-        "daily": "每天",
-        "emptyHint": "在上面输入你想记住的事。",
-        "every": "每 {{unit}}",
-        "everyCustom": "自定义分钟",
-        "everyHowOften": "频率",
-        "everyMinShort": "分钟",
-        "failed": "这个页面没能加载。",
-        "loading": "正在读取…",
-        "notifyNote": "无论这些怎么设置，出错以及任何等你处理的事都会通知你。",
-        "remove": "移除提醒",
-        "sessionHint": "任务完成时给你一个小提醒。",
-        "sessionLabel": "会话完成时告诉我",
-        "settingsTitle": "设置",
-        "skip": "跳过",
-        "loadFailed": "无法读取已保存的设置。当前显示的值可能不是最新的。",
-        "saveFailedBreaks": "无法保存“休息提醒”。开关已恢复原状。",
-        "saveFailedInterval": "无法保存休息间隔。已恢复为原来的值。",
-        "saveFailedSession": "无法保存“会话完成时告诉我”。开关已恢复原状。"
       }
     },
     "mochi": {

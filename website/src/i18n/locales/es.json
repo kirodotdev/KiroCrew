@@ -579,16 +579,7 @@
         }
       },
       "breathe": {
-        "end": "Terminar",
-        "exhale": "Exhala",
-        "exhale_with_route": "Exhala {route}",
-        "hold": "Mantén",
-        "inhale": "Inhala",
-        "inhale_with_route": "Inhala {route}",
-        "ready": "Prepárate",
-        "start": "Respira conmigo",
-        "through_mouth": "por la boca",
-        "through_nose": "por la nariz"
+        "start": "Respira conmigo"
       },
       "gallery": {
         "noArt": "Ese compañero no tenía arte utilizable",
@@ -606,77 +597,13 @@
         "taskStopped": "Tarea detenida"
       },
       "panel": {
-        "add": {
-          "aria": "Agrega un recordatorio con tus propias palabras",
-          "placeholder": "Dime qué quieres recordar…",
-          "submit": "Agregar recordatorio"
-        },
-        "ask": {
-          "daily": "a diario",
-          "in1h": "1 hora",
-          "tomorrow": "mañana",
-          "when": "¿Cuándo? \"{{text}}\""
-        },
-        "breakSummary": "Descansos cada ~{{mins}} min",
         "breathe": {
-          "cta": "Respiremos →",
-          "sub": "Te guío durante un minuto, más o menos.",
           "title": "¿Una pausa breve para respirar?"
         },
-        "close": "Cerrar",
-        "confirm": {
-          "daily": "cada día a las {{time}}",
-          "error": "No se pudo guardar ese.",
-          "every": "cada {{unit}}",
-          "ok": "Listo — {{when}}."
-        },
-        "empty": {
-          "sub": "Igual te recordaré los descansos.",
-          "title": "Nada programado"
-        },
-        "seeAll": "Ver todo →",
-        "sessionOff": "avisos de tareas desactivados",
-        "sessionOn": "avisos de tareas activados",
-        "upNext": "PRÓXIMOS"
+        "close": "Cerrar"
       },
       "state": {
         "approval_pending": "Aprobación pendiente"
-      },
-      "time": {
-        "in_days": "en {{n}} días",
-        "in_h": "en {{h}} h",
-        "in_hm": "en {{h}} h {{m}} min",
-        "in_min": "en {{n}} min",
-        "now": "ahora",
-        "repeat_daily": "cada día",
-        "repeat_days": "cada {{n}} días",
-        "repeat_hours": "cada {{n}} h",
-        "repeat_minutes": "cada {{n}} min",
-        "tomorrow": "mañana"
-      },
-      "view": {
-        "allTitle": "Todos los recordatorios",
-        "back": "Atrás",
-        "breaksHint": "Agua, estiramientos, mirar a lo lejos.",
-        "breaksLabel": "Recordatorios de descanso",
-        "daily": "cada día",
-        "emptyHint": "Escribe arriba lo que quieres recordar.",
-        "every": "cada {{unit}}",
-        "everyCustom": "Minutos personalizados",
-        "everyHowOften": "Con qué frecuencia",
-        "everyMinShort": "min",
-        "failed": "Esta pantalla no cargó.",
-        "loading": "Leyendo…",
-        "notifyNote": "Los errores y todo lo que te espera siempre te avisan, sin importar cómo esté esto configurado.",
-        "remove": "Eliminar recordatorio",
-        "sessionHint": "Un aviso breve cuando una tarea termina.",
-        "sessionLabel": "Avísame cuando las sesiones terminen",
-        "settingsTitle": "Configuración",
-        "skip": "Omitir",
-        "loadFailed": "No se pudo leer tu configuración guardada. Es posible que estos valores no estén actualizados.",
-        "saveFailedBreaks": "No se pudo guardar Recordatorios de descanso. El interruptor volvió a su posición anterior.",
-        "saveFailedInterval": "No se pudo guardar el intervalo de descanso. Volvió a su valor anterior.",
-        "saveFailedSession": "No se pudo guardar \"Avísame cuando las sesiones terminen\". El interruptor volvió a su posición anterior."
       }
     },
     "mochi": {
