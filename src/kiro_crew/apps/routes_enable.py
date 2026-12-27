@@ -907,7 +907,13 @@ async def handle_open_app(request: web.Request) -> web.Response:
     except Exception as exc:  # noqa: BLE001 - a policy that cannot be asked refuses
         excluded = f"it could not be asked ({type(exc).__name__})"
     if excluded:
-        error = f"blocked by the host's policy: {excluded}"
+        error = shown = f"blocked by the host's policy: {excluded}"
+        if isinstance(excluded, UnreadDenial):
+            # A policy file that does not read is refused in the words of an allow list
+            # that leaves the app out. The log row says what happened instead, and the
+            # answer gives no reason.
+            error = "blocked by the host's policy: the admission policy could not be read"
+            shown = "blocked by the host's policy"
         sel().log_api_access(
             caller="dashboard",
             operation="app_open",
@@ -915,9 +921,6 @@ async def handle_open_app(request: web.Request) -> web.Response:
             resources=name,
             error=error,
         )
-        # A policy file that does not read is refused in the words of an allow list that
-        # leaves the app out. The log row above quotes that; the answer gives no reason.
-        shown = "blocked by the host's policy" if isinstance(excluded, UnreadDenial) else error
         return web.json_response({"error": shown, "code": "app_policy_denied"}, status=403)
 
     # Detect cloud/remote — no DISPLAY and not macOS desktop
