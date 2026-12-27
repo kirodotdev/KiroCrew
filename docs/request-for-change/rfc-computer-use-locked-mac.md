@@ -137,9 +137,10 @@ silent install; Macs without a Secure Enclave; installs outside the signed deskt
 ### 1. The per-tool lock refusal (Phase 1)
 
 - **The read** is `session_macos.screen_locked()`, unchanged; only a definite yes refuses.
-- **The seam.** `session_refusal_for_call` gains an optional `tool_name` on `ComputerUseBackend`, on
-  `ComputerUseService` (passed through) and on `LinuxBackend`'s override (accepted, ignored); step 1b
-  passes it. `MacOSBackend` overrides `session_refusal_for_call`: its existing `session_refusal`
+- **The seam.** `ComputerUseBackend` gains `session_refusal_for_tool(tool_name)`, whose default asks
+  `session_refusal_for_call()`; that hook and its overrides keep their signature.
+  `ComputerUseService.session_refusal_for_call` gains an optional `tool_name` and asks the new
+  method; step 1b passes it. `MacOSBackend` overrides the new method: its `session_refusal_for_call`
   answer first, then `REFUSAL_SCREEN_LOCKED` when `screen_locked()` is true and the tool is in the
   refusal set. `session_refusal` stays tool-blind, because the live view asks it and already refuses
   on the lock. `computer_end_turn` still skips step 1b.
@@ -331,12 +332,12 @@ TextEdit while locked, only the lock screen and cover are seen, and a key press 
 
 - **Phase 1.** Locked, refusal-set tools get a named refusal instead of a failure; unlocked or unknown,
   nothing changes. Readers of the widened seam: `tools._dispatch` step 1b (every entry: chat, cron,
-  sub-agent, app, CLI) passes the name; `ComputerUseService.session_refusal_for_call` passes it on;
-  `ComputerUseBackend`'s default and `LinuxBackend.session_refusal_for_call` ignore it; `MacOSBackend`
-  gains the override. `session_refusal`, its live-view reader `ComputerUseService.live_frame`, and
-  `WindowsBackend` are unchanged. Two test fakes override `session_refusal_for_call(self)`
-  (`test/test_computer_use_session_refusal.py`, `test/test_computer_use_private_desktop_wiring.py`)
-  and gain the argument.
+  sub-agent, app, CLI) passes the name; `ComputerUseService.session_refusal_for_call` passes it to
+  `ComputerUseBackend.session_refusal_for_tool`, whose default asks `session_refusal_for_call()`
+  without it; `MacOSBackend` overrides the new method. `session_refusal`, its live-view reader
+  `ComputerUseService.live_frame`, `WindowsBackend`, and `session_refusal_for_call` with its
+  overrides (`LinuxBackend`, and the test fakes in `test/test_computer_use_session_refusal.py` and
+  `test/test_computer_use_private_desktop_wiring.py`) are unchanged.
 - **Phase 3** adds a key, a scope, two leaves (joining the dispositions pinned by
   `test/test_sandbox_governance_mask.py`), a cron mark, a switch and the installer. Removes nothing.
 

@@ -1,7 +1,7 @@
 """The per-tool refusal on a locked Mac, asked at dispatch step 1b.
 
-``session_macos.LockCheck`` is ``MacOSBackend``'s ``session_refusal_for_call``: its
-own session refusal first, then ``REFUSAL_SCREEN_LOCKED`` for a tool in
+``session_macos.LockCheck`` is ``MacOSBackend``'s ``session_refusal_for_tool``: its
+answer for a call first, then ``REFUSAL_SCREEN_LOCKED`` for a tool in
 ``SCREEN_LOCK_REFUSAL_TOOLS`` while the lock read says locked. The read is faked here
 (locked, unlocked, unknown), so this runs on every platform. The shipped set is empty
 until a locked run of every tool is recorded, so most tests put one tool in it.
@@ -33,6 +33,7 @@ from kiro_crew.computer_use.types import (
     TOOL_CLICK,
     TOOL_END_TURN,
     TOOL_GET_STATE,
+    TOOL_LIST_APPS,
 )
 from kiro_crew.testing.fake_computer_use import FAKE_FILES_APP, FakeComputerUseBackend
 
@@ -91,8 +92,8 @@ def test_the_shipped_set_is_empty_so_a_locked_mac_refuses_nothing(
     assert fake.count == 0
 
 
-def test_the_macos_driver_answers_a_call_with_the_lock_check() -> None:
-    assert MacOSBackend.session_refusal_for_call is session_macos.LockCheck.session_refusal_for_call
+def test_the_macos_driver_answers_a_tool_with_the_lock_check() -> None:
+    assert MacOSBackend.session_refusal_for_tool is session_macos.LockCheck.session_refusal_for_tool
 
 
 @pytest.mark.parametrize("value, refused", [(True, True), (False, False), (None, False)])
@@ -106,13 +107,15 @@ def test_a_tool_outside_the_set_is_never_read(read: _Read) -> None:
     assert read.count == 0
 
 
+@pytest.mark.parametrize("hook", ["session_refusal", "session_refusal_for_call"])
 @pytest.mark.parametrize("own", ["no session", ""])
-def test_the_session_refusal_answers_first(read: _Read, own: str) -> None:
-    class _NoSession(_LockedFake):
-        def session_refusal(self) -> "str | None":
-            return own
-
-    assert _NoSession().session_refusal_for_call(TOOL_CLICK) == own
+def test_the_session_refusal_answers_first(
+    read: _Read, own: str, hook: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whichever of the two older hooks a backend answers through, it comes before the lock."""
+    backend = _LockedFake()
+    monkeypatch.setattr(backend, hook, lambda: own)
+    assert backend.session_refusal_for_tool(TOOL_CLICK) == own
     assert read.count == 0
 
 
@@ -121,9 +124,50 @@ def test_the_default_and_linux_ignore_the_tool_name(monkeypatch: pytest.MonkeyPa
         def session_refusal(self) -> "str | None":
             return "no session"
 
-    assert _Refusing().session_refusal_for_call(TOOL_CLICK) == "no session"
+    assert _Refusing().session_refusal_for_tool(TOOL_CLICK) == "no session"
     monkeypatch.setattr(private_desktop, "dispatch_refusal", lambda: "starting")
-    assert LinuxBackend().session_refusal_for_call(TOOL_CLICK) == "starting"
+    assert LinuxBackend().session_refusal_for_tool(TOOL_CLICK) == "starting"
+
+
+def test_the_service_asks_the_tool_aware_method_after_the_offer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An override of both is asked by the new one; the private desktop's offer comes before."""
+    asked: list = []
+
+    class _Both(FakeComputerUseBackend):
+        def session_refusal_for_call(self) -> "str | None":
+            asked.append("the old hook")
+            return "for a call"
+
+        def session_refusal_for_tool(self, tool_name: str) -> "str | None":
+            asked.append(tool_name)
+            return f"no {tool_name}"
+
+    svc = cu_service.ComputerUseService(backend=_Both())
+    state = {"enabled": True}
+    assert svc.session_refusal_for_call(state, TOOL_CLICK) == f"no {TOOL_CLICK}"
+    assert svc.session_refusal_for_call(state) == "no "  # asked with no tool name
+    monkeypatch.setattr(private_desktop, "offer_refusal", lambda _state, _backend: "an offer")
+    assert svc.session_refusal_for_call(state, TOOL_CLICK) == "an offer"
+    assert asked == [TOOL_CLICK, ""]
+
+
+def test_a_backend_whose_override_takes_no_tool_name_is_asked_and_answers(
+    keystone: Path, registered: Any
+) -> None:
+    """A backend written for the hook as main has it is asked at step 1b and answers."""
+
+    class _OldHook(FakeComputerUseBackend):
+        def session_refusal_for_call(self) -> "str | None":
+            return "no desktop here"
+
+    _enable(keystone)
+    backend = _OldHook()
+    registered(backend)
+    assert _dispatch(TOOL_LIST_APPS) == f"{ERROR_PREFIX}no desktop here"
+    assert backend.calls == []
+    assert not _dispatch(TOOL_END_TURN).startswith(ERROR_PREFIX)
 
 
 class TestDispatch:
