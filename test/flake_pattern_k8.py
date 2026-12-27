@@ -416,14 +416,17 @@ def _wide_span(
         # One span over another is a ratio, not a duration.
         return 0 if _span(clocks, fn, node.right, seen, True, every) else None
     if isinstance(node, (ast.ListComp, ast.GeneratorExp)):
-        # An element built from the loop's own names is data, not a reading taken here.
+        # An element built from the loop's own names is data, not a reading taken here,
+        # unless it is a call to a helper of this file.
         bound = {
             n.id
             for comp in node.generators
             for n in ast.walk(comp.target)
             if isinstance(n, ast.Name)
         }
-        if any(isinstance(n, ast.Name) and n.id in bound for n in ast.walk(node.elt)):
+        if not clocks.called(node.elt) and any(
+            isinstance(n, ast.Name) and n.id in bound for n in ast.walk(node.elt)
+        ):
             return 0
         return combined([node.elt])
     if isinstance(node, (ast.List, ast.Tuple)):
@@ -649,6 +652,7 @@ K8_CASES: tuple[tuple[str, ...], str] = (
         "        t = time.monotonic()\n        seen.append(time.monotonic() - t)\n"
         "    assert seen[0] < 5.0\n",
         _SECS + "def test_x():\n    assert min(secs() for _ in range(5)) < 2.0\n",
+        _SECS + "def test_x():\n    assert max(secs(c) for c in cmds) < 2.0\n",
         _SECS + "def test_x():\n    xs = [secs(), secs()]\n    assert sorted(xs)[0] < 2.0\n",
         _SECS + "def test_x():\n    assert 0.1 + round(secs(), 2) < 2.0\n",
         # A limit that only mentions a span is still a budget.
@@ -694,6 +698,9 @@ K8_CASES: tuple[tuple[str, ...], str] = (
     "        kept.append(secs())\n    assert kept[0] < 5\n"
     "    assert sum(end - start for start, end in spans) <= len(text)\n"
     "    held = sum(elapsed for _s, elapsed in ticks)\n    assert held <= budget\n"
+    # A baseline taken over a helper's readings makes a ratio.
+    "    assert secs() < min(secs(c) for c in cmds) * 4\n"
+    "    xs = [secs(c) for c in cmds]\n    assert secs() < min(xs) * 4\n"
     "def cut():\n    return time.time() - 86400\n"
     "def test_l():\n    assert st.st_mtime > cut()\n"
     "class A:\n    def get(self):\n        t = time.monotonic()\n"
