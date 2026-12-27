@@ -904,6 +904,7 @@ def _collect_system_metrics() -> dict[str, object]:
     # bounds starts beneath it.
     try:
         from kiro_crew.resource_status import probe as _resource_probe
+        from kiro_crew.resource_status_memory_pill import memory_pill
         from kiro_crew.subagent import resolve_max_subagents
 
         status = _resource_probe()
@@ -911,6 +912,7 @@ def _collect_system_metrics() -> dict[str, object]:
         data["resource_available_gb"] = round(status.available_gb, 2)
         data["resource_pressure_gb"] = status.pressure_gb
         data["resource_critical_gb"] = status.critical_gb
+        data["memory_pill"] = memory_pill(status)
         try:
             cfg = KiroCrewConfig.load()
             data["subagent_cap"] = resolve_max_subagents(cfg)
@@ -921,6 +923,7 @@ def _collect_system_metrics() -> dict[str, object]:
         data["resource_available_gb"] = -1.0
         data["resource_pressure_gb"] = 4.0
         data["resource_critical_gb"] = 2.0
+        data["memory_pill"] = None
         data["subagent_cap"] = 3
 
     return data
