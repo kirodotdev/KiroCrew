@@ -135,9 +135,10 @@ class _Host:
             param = args[args.index("--parameters") + 1]
             self.parameters.append(param)
             wrapped = json.loads(param[len("commands=") :])[0]
-            inner = re.match(r"echo (\S+) \| base64 -d", wrapped)
+            inner = re.match(r"echo (\S+) \| base64 -d( \| gunzip)?", wrapped)
             assert inner is not None
-            text = base64.b64decode(inner.group(1)).decode()
+            data = base64.b64decode(inner.group(1))
+            text = (gzip.decompress(data) if inner.group(2) else data).decode()
             self.scripts.append(text)
             argv = shlex.split(text.strip().splitlines()[-1])
             assert argv[:3] == ["exec", "$KCHO_PY", "$J"]
