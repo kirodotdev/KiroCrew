@@ -58,6 +58,7 @@ import time
 import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import fsync_dir, rename_with_retry
@@ -1255,6 +1256,53 @@ def publish(plan: Plan, rescue_root: Path, name: str, now: float) -> Path | None
         raise RescueFailed(f"could not move {plan.staging} to {target}: {exc}") from exc
     plan.staging = None
     return target
+
+
+def finish(
+    tree: Path, plan: Plan, name: str, now: float, root: Path, *, repair: bool
+) -> Literal["deleted", "kept", "partial"]:
+    """Publish the saved work, remove the linked worktrees, then delete *tree*.
+
+    The work is published first, so nothing after it can lose it. ``"kept"`` (logged)
+    when the work could not be published or a worktree could not be removed: the caller
+    keeps the tree whole. ``"partial"`` when the delete left part of the tree.
+    *root* is the rescue folder.
+    """
+    try:
+        target = publish(plan, root, name, now)
+    except RescueFailed as exc:
+        discard(plan)
+        logger.warning(
+            "agent-scratch: could not save only the work of %s (%s); keeping it whole", tree, exc
+        )
+        return "kept"
+    try:
+        remove_worktrees(plan, repair=repair)
+    except (RescueFailed, OSError) as exc:
+        logger.warning(
+            "agent-scratch: saved the work of %s to %s, but kept it whole: %s", tree, target, exc
+        )
+        return "kept"
+    if not platform_compat.rmtree_force(tree):
+        return "partial"
+    if target is None:
+        logger.warning(
+            "agent-scratch: deleted %s: its %d git repositor%s held no unpushed or uncommitted work",
+            tree,
+            plan.repositories,
+            "y" if plan.repositories == 1 else "ies",
+        )
+    else:
+        expires = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(now + RESCUE_TTL_SECONDS))
+        logger.warning(
+            "agent-scratch: saved the unpushed and uncommitted work of %s to %s and deleted "
+            "the rest; it is deleted after %s, or sooner when %s passes its size cap",
+            tree,
+            target,
+            expires,
+            root,
+        )
+    return "deleted"
 
 
 def discard(plan: Plan) -> None:

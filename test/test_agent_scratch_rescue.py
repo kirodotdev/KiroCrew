@@ -1592,6 +1592,22 @@ def test_a_checkout_in_a_bare_repositorys_hooks_keeps_the_tree_whole(
     assert _entries(home) == []
 
 
+def test_tool_temp_files_at_the_top_do_not_keep_the_tree(home: Path, upstream: Path) -> None:
+    # A real worker tree: telemetry spools and the AWS handout in its TMPDIR.
+    path = _dead_scratch()
+    _commit(_clone(upstream, path / "clone"), "f.txt", "unpushed\n", "unpushed")
+    (path / "mcs-telemetry-l1-1798396606_35255.log").write_text("{}\n")
+    (path / "toolbox-telemetry-emf2542693320").mkdir()
+    (path / "toolbox-telemetry-emf2542693320" / "m.json").write_text("{}\n")
+    (path / "aws-handout").mkdir()
+    (path / "kiro-log").mkdir(exist_ok=True)
+    (path / "kiro-log" / "kiro-chat.log").write_text("log\n")
+
+    assert _sweep() == 1
+    assert not path.exists()
+    assert len(_entries(home)) == 1
+
+
 def test_a_link_in_the_rescue_folder_is_not_walked_for_the_cap(home: Path, tmp_path: Path) -> None:
     root = sc.rescue_dir()
     root.mkdir(parents=True)

@@ -196,6 +196,10 @@ _ALLOCATED_NAME = re.compile(r"[0-9a-f]{8}|[A-Za-z0-9._-]{1,40}-(?=[0-9]*[a-f])[
 #: worktree's directory carries. Any two of them in one directory make it a
 #: repository for the sweep (:func:`holds_git_repository`).
 _GIT_DIR_ENTRIES = ("HEAD", "objects", "refs", "commondir")
+#: Names tools write at the top of a scratch tree, which is the session's TMPDIR:
+#: telemetry spools and the AWS credential handout. Not work, so not a reason to keep
+#: the tree whole; they are deleted with it.
+_TOOL_TEMP = re.compile(r"mcs-telemetry-.*\.log|toolbox-telemetry-.*|aws-handout")
 #: What git itself keeps at the top of a bare repository; anything else there is
 #: not saved by the rescue, so it keeps the tree whole.
 _BARE_NAMES = frozenset(
@@ -1302,6 +1306,8 @@ def _repositories(tree: Path, loose: list[Path] | None = None) -> list[tuple[Pat
                     found.append((current, False))
                 continue
             top_level = current == tree
+            if top_level and _TOOL_TEMP.fullmatch(entry.name):
+                continue  # a tool's temp file or folder in the session's TMPDIR
             if not is_dir:
                 if not (top_level and entry.name == OWNER_FILENAME):
                     files.append(path)
@@ -1348,55 +1354,6 @@ def _plan_rescue(tree: Path, cap: int, moved_from: Path | None = None) -> _Rescu
             "agent-scratch: could not save only the work of %s (%s); keeping it whole", tree, exc
         )
         return None
-
-
-def _finish_rescue(
-    tree: Path, plan: _RescuePlan, name: str, now: float, *, repair: bool
-) -> Literal["deleted", "kept", "partial"]:
-    """Publish the saved work, remove the linked worktrees, then delete *tree*.
-
-    The work is published first, so nothing after it can lose it. ``"kept"`` (logged)
-    when the work could not be published or a worktree could not be removed: the caller
-    keeps the tree whole. ``"partial"`` when the delete left part of the tree.
-    """
-    root = rescue_dir()
-    try:
-        target = _rescue().publish(plan, root, name, now)
-    except _rescue().RescueFailed as exc:
-        _rescue().discard(plan)
-        logger.warning(
-            "agent-scratch: could not save only the work of %s (%s); keeping it whole", tree, exc
-        )
-        return "kept"
-    try:
-        _rescue().remove_worktrees(plan, repair=repair)
-    except (_rescue().RescueFailed, OSError) as exc:
-        logger.warning(
-            "agent-scratch: saved the work of %s to %s, but kept it whole: %s", tree, target, exc
-        )
-        return "kept"
-    if not platform_compat.rmtree_force(tree):
-        return "partial"
-    if target is None:
-        logger.warning(
-            "agent-scratch: deleted %s: its %d git repositor%s held no unpushed or uncommitted work",
-            tree,
-            plan.repositories,
-            "y" if plan.repositories == 1 else "ies",
-        )
-    else:
-        expires = time.strftime(
-            "%Y-%m-%d %H:%M UTC", time.gmtime(now + _rescue().RESCUE_TTL_SECONDS)
-        )
-        logger.warning(
-            "agent-scratch: saved the unpushed and uncommitted work of %s to %s and deleted "
-            "the rest; it is deleted after %s, or sooner when %s passes its size cap",
-            tree,
-            target,
-            expires,
-            root,
-        )
-    return "deleted"
 
 
 def holds_git_repository(tree: Path) -> bool:
@@ -1773,7 +1730,10 @@ def _convert_quarantined(path: Path, name: str, now: float, cap: int) -> bool:
     ):
         _rescue().discard(plan)  # written while git read it: next sweep
         return False
-    if plan is None or _finish_rescue(path, plan, original, now, repair=True) != "deleted":
+    if (
+        plan is None
+        or _rescue().finish(path, plan, original, now, rescue_dir(), repair=True) != "deleted"
+    ):
         _UNSAVEABLE.add(name)
         return False
     return True
@@ -1852,7 +1812,7 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
     * A dead, idle dir that holds a git repository keeps its work: before the
       final look, :func:`_plan_rescue` saves each repository's commits no
       remote-tracking ref has and its uncommitted changes, and under the lock
-      :func:`_finish_rescue` publishes them in :func:`rescue_dir`, removes the
+      :func:`agent_scratch_rescue.finish` publishes them in :func:`rescue_dir`, removes the
       linked worktrees through their repositories and deletes the tree. A dead
       owner says the PROCESS ended, not that the work is saved. When the work
       cannot be saved that way the tree is moved into the quarantine
@@ -1973,7 +1933,9 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
                 continue
             why = "it has no owner record" if not pids else "it holds a git repository"
             if plan is not None:
-                outcome = _finish_rescue(child, plan, entry.name, reference, repair=False)
+                outcome = _rescue().finish(
+                    child, plan, entry.name, reference, rescue_dir(), repair=False
+                )
                 if outcome == "deleted":
                     removed += 1
                 elif outcome == "partial":
