@@ -22,7 +22,7 @@ import { findBestOccurrence, findLooseSpan, indexPage, rangesForSpan, unselectab
 import { detectFileType, BinaryFileCard, BYTE_BACKED_FILE_TYPES } from './FileRenderers'
 import { ContentRenderer, MD_EXTS, extOf, langFor, wrapCode } from './ContentRenderer'
 import { downloadFileName } from '../utils/fileReadUrl'
-import { dropDeliveredComments, loadCommentDrafts, persistFileComments } from '../utils/commentDrafts'
+import { commentsSaveFailed, dropDeliveredComments, forgetCommentsSaveFailure, loadCommentDrafts, persistFileComments } from '../utils/commentDrafts'
 import { copyToClipboard } from '../utils/clipboard'
 import { anchorFromRange } from '../utils/selectionAnchor'
 import { isEditableTarget } from '../utils/editableTarget'
@@ -853,6 +853,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     if (editing) { pendingAnchorRef.current = null; clearHighlightMarks(); window.getSelection()?.removeAllRanges() }
   }, [editing, clearHighlightMarks])
 
+  const savedKeysRef = useRef(new Set<string>())
   // Centralize persistence: fires on any comments mutation (add / remove /
   // submit-clear) and after the entry sync-reset above. Keeping it in one
   // place avoids duplicate writes from StrictMode double-invoked updaters and
@@ -861,8 +862,14 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     // A read-only panel (wtdiff) owns no drafts, so it never writes to the
     // per-path store (#9695) — otherwise it would clobber the file tab's.
     if (readOnly) return
+    savedKeysRef.current.add(commentsKey)
     persistFileComments(draftsRef.current, commentsKey, comments)
   }, [comments, commentsKey, readOnly])
+
+  // Comments a refused write left in this panel's memory go with it when it
+  // unmounts (chat switch, panel collapse), so nothing is left for a reload to
+  // warn about.
+  useEffect(() => () => { for (const key of savedKeysRef.current) forgetCommentsSaveFailure(key) }, [])
 
   // ── Inline comment anchor highlights (CSS Custom Highlight API) ─────────
   // The markdown preview is react-markdown-reconciled, so we must NOT inject
@@ -1236,7 +1243,9 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
         title: i18nT('components.markdownPanel.discard_unsaved_changes'),
         confirmLabel: i18nT('components.markdownPanel.discard_changes_button'),
       }))) return
-    } else if (hasCommentDraft()) {
+    } else if (hasCommentDraft() || (!readOnly && commentsSaveFailed(commentsKey))) {
+      // Added comments are safe to close over only once stored: a full
+      // localStorage leaves them in this panel alone.
       if (!(await ask({
         title: i18nT('components.markdownPanel.discard_unsaved_comment'),
         confirmLabel: i18nT('components.markdownPanel.discard_comment_button'),
@@ -1245,8 +1254,11 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
       }))) return
       clearActiveDraftSlot()
     }
+    // Every branch above that asked was answered "discard": what a refused
+    // save left in this panel goes with it.
+    if (!readOnly) forgetCommentsSaveFailure(commentsKey)
     onClose()
-  }, [lastCopy, liveWatch, filePath, adoptDisk, bufferIsLastCopy, downloadLastCopy, onClose, confirm, clearActiveDraftSlot, partialCopyRef, hasCommentDraft])
+  }, [lastCopy, liveWatch, filePath, adoptDisk, bufferIsLastCopy, downloadLastCopy, onClose, confirm, clearActiveDraftSlot, partialCopyRef, hasCommentDraft, readOnly, commentsKey])
   // Mirrors `lastCopy` for the navigate predicate below, which the host asks
   // after its own await.
   const lastCopyRef = useRef(lastCopy)
@@ -1276,13 +1288,16 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     // re-asks it after its file read: the user can start typing during the read,
     // so an answer computed here would already be stale.
     let unsure = false
-    if (liveWatch && !dirtyRef.current && !hasCommentDraft() && !lastCopyRef.current) {
+    // Added comments a full localStorage did not store live only in this
+    // panel, so a re-target would drop them like an open draft.
+    const commentsUnsaved = () => !readOnly && commentsSaveFailed(commentsKey)
+    if (liveWatch && !dirtyRef.current && !hasCommentDraft() && !commentsUnsaved() && !lastCopyRef.current) {
       const verdict = await adoptDisk({ quietFailure: true })
       unsure = verdict !== 'ok' && verdict !== 'missing'
       if (verdict === 'missing' && bufferIsLastCopy()) unsure = true
     }
-    nav(() => !unsure && !dirtyRef.current && !hasCommentDraft() && !lastCopyRef.current)
-  }, [liveWatch, adoptDisk, bufferIsLastCopy, hasCommentDraft])
+    nav(() => !unsure && !dirtyRef.current && !hasCommentDraft() && !commentsUnsaved() && !lastCopyRef.current)
+  }, [liveWatch, adoptDisk, bufferIsLastCopy, hasCommentDraft, readOnly, commentsKey])
 
   // Expose the guarded close so an external control (e.g. the Files-tab inline
   // preview's "Back to files" bar) routes through the same dirty confirmation
