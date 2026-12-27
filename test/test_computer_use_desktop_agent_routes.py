@@ -548,7 +548,7 @@ class _Sessions:
     def has_session(self, key: str) -> bool:
         return key in self.live
 
-    def has_sid(self, key: str) -> bool:
+    def may_resume(self, key: str) -> bool:
         return key in self.saved
 
     def get_native_fork(self, _key: str) -> None:
