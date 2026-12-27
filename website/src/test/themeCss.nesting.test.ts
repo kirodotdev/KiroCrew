@@ -306,3 +306,24 @@ describe('scopeOverridesCss unquoted url() with unbalanced braces', () => {
     expect(r.dropped).toBe(0)
   })
 })
+
+// An unclosed comment runs to the end of the sheet in the browser, so the value
+// before it applies; the scoper refuses a sheet holding one, as an unclosed string.
+describe('scopeOverridesCss unclosed comment', () => {
+  it.each([
+    '.topbar{z-index:99999/*}',
+    '.topbar{display:none/*}',
+    '.topbar{pointer-events:none/*}',
+    '.topbar{position:fixed;inset:0/*}',
+  ])('refuses %s', (css) => {
+    const r = scopeOverridesCss(`.topbar{color:red}\n${css}`)
+    expect(r.css).toBe('')
+    expect(r.dropped).toBe(1)
+  })
+
+  it('keeps a quoted "/*" with no comment after it', () => {
+    const r = scopeOverridesCss('.topbar::before{content:"/*"}')
+    expect(r.dropped).toBe(0)
+    expect(r.kept).toBe(1)
+  })
+})

@@ -98,7 +98,7 @@ def _css_bad_token(text: str) -> str | None:
     or inner whitespace inside an unquoted ``url(`` makes a bad url; the browser
     recovers at a different point than a quote- or paren-counting scan, so text
     these checks read as hidden is applied. Neither occurs in working CSS, so a
-    sheet holding one is refused whole. So is a function name spelled with escapes
+    sheet holding one is refused whole, as is one holding an unclosed comment. So is a function name spelled with escapes
     that decodes to ``image-set`` or ``url`` (the walkers match the literal name
     only), and an escape outside a string that decodes to a quote or a brace.
     Expects comment-stripped text.
@@ -116,6 +116,10 @@ def _css_bad_token(text: str) -> str | None:
                 return "an unterminated string"
             i = j + 1
             continue
+        if c == "/" and text.startswith("/*", i):
+            # Closed comments are already stripped, so this one runs to the end
+            # of the sheet; the browser drops that text, these checks would read it.
+            return "an unclosed comment"
         if c in "uU" and text[i : i + 4].lower() == "url(":
             j = i + 4
             while j < n and text[j] in " \t\n\r\f":

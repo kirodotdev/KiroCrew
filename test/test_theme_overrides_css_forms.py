@@ -100,6 +100,12 @@ HOSTILE = {
     # An escape outside a string that decodes to a quote or brace is text to the
     # browser but a string or rule boundary to the block scanners; an escaped
     # `url` name is a url token whose bad-url swallows input up to `)`.
+    # An unclosed comment runs to the end of the sheet in the browser, so the
+    # value before it applies; these checks read `99999/*` as text.
+    "zindex-before-unclosed-comment": ".topbar{z-index:99999/*}",
+    "display-none-before-unclosed-comment": ".topbar{display:none/*}",
+    "pointer-events-none-before-unclosed-comment": ".topbar{pointer-events:none/*}",
+    "fixed-cover-before-unclosed-comment": ".topbar{position:fixed;inset:0/*}",
     # display, pointer-events and position set through var() resolve elsewhere.
     "display-none-through-var": ".topbar{--d:none;display:var(--d)}",
     "pointer-events-none-through-var": ".topbar{--p:none;pointer-events:var(--p)}",

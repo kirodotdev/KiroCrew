@@ -626,6 +626,9 @@ function _badToken(text: string): boolean {
       i = j + 1
       continue
     }
+    // Closed comments are already stripped, so this one runs to the end of the
+    // sheet; the browser drops that text, these checks would read it.
+    if (c === '/' && text[i + 1] === '*') return true
     if ((c === 'u' || c === 'U') && text.slice(i, i + 4).toLowerCase() === 'url(') {
       let j = i + 4
       while (j < n && _WS.includes(text[j])) j++
@@ -929,7 +932,7 @@ export function scopeOverridesCss(css: string): {
   if (_badToken(src)) {
     // Fail closed: the install check refuses such a sheet; one that reached the
     // store another way applies nothing rather than something misread.
-    return { css: '', kept: 0, dropped: 1, droppedRules: ['overrides.css (unterminated string, malformed url(), or an escaped image-set/url name, quote or brace)'] }
+    return { css: '', kept: 0, dropped: 1, droppedRules: ['overrides.css (unterminated string or comment, malformed url(), or an escaped image-set/url name, quote or brace)'] }
   }
   let kept = 0
   let dropped = 0
