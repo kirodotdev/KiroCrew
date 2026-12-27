@@ -11663,8 +11663,8 @@ for it (`website/src/pages/desktop-agent/useDesktopAgentOpen.ts`): it calls
 (`runtime/desktop-agent/open-in-app.js` `isDashboardRoute`: it stays on the
 dashboard's origin, never `//`, a backslash, a fragment, a control character or an API
 path) and opens it in the focused window while that shows this gateway's dashboard, else
-in the main one (`dashboard-session.js` `dashboardWindowFor`, which the Crew Companion and
-the app windows use too; `openDashboardRoute`). The panel then
+in the main one (`dashboard-session.js` `dashboardWindowFor`, which the
+app windows use too; `openDashboardRoute`). The panel then
 posts `POST /api/computer-use/desktop-agent/opened` `{id, opened}`
 (`desktop_agent.opened`, the desktop agent's gate; only the panel answers: a browser tab on
 `/desktop-agent` has no bridge, and the shell answers null to any other window of the app; 400 `invalid_id` or
@@ -12059,7 +12059,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `website/electron/native/ask-app/` | the Ask app: `main.m`, its decisions in plain C (`handoff.h`), its `Info.plist` and the symbols it may import (`allowed-symbols.txt`) |
 | `website/electron/scripts/ask-app-stage.js` | the `beforePack` hook that stages the Ask app for every macOS pack with the id, name, icon and version the build uses |
 | `website/electron/runtime/desktop-agent/ask-app.js` | the Ask app's path in this app's bundle and its opener for `desktop-agent:open-ask-app` |
-| `website/electron/runtime/desktop-agent/open-in-app.js` | `desktop-agent:open-in-app`: the target checked again and opened through the Crew Companion's "Open session" paths |
+| `website/electron/runtime/desktop-agent/open-in-app.js` | `desktop-agent:open-in-app`: the target checked again and opened through the app windows' "Open session" paths |
 | `website/src/pages/desktop-agent/useDesktopAgentOpen.ts` | The panel's listener for the `desktop_agent_open` frame: the bridge call and the answer to the gateway; it draws nothing |
 | `packaging/desktop-ask-app.sh` | builds the Ask app for a channel and refuses an import outside the allowlist |
 | `website/electron/scripts/mac-sign.js` | the local signing lane's hook that signs the nested app with its own entitlements, then verifies it on its own (`verifyNestedApps`) |

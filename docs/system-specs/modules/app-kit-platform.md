@@ -12219,7 +12219,7 @@ Writers: `apps/builtin_host_grants.py`, `apps/bridges_agents.py`,
 An app reaches the Electron desktop shell only through its manifest `desktop` block.
 The shell's window host serves that block for every app and names none: it never
 imports or runs app code in the main process. This is the seam a desktop app such as
-Mochi or Crew Companion moves onto (owner ruling, #26967, 2026-11-07, item 5; the
+Mochi moves onto and Crew Companion runs on (owner ruling, #26967, 2026-11-07, item 5; the
 spanning overlay and the background window are the 2026-11-13 ruling's item 3, comment
 6841699202: "decide directly; users' normal use must not be affected; grant what is
 needed").
@@ -12258,8 +12258,7 @@ Anything else is an install refusal (`apps/desktop_manifest.py`), the block is i
 because it must not trust a gateway of another version.
 
 **The lifecycle.** `app-window-host.js` runs a reconcile on `/api/apps` every 5 seconds with
-the dashboard window's credential chain, the same answer shape Crew Companion's loop
-reads: only an app the gateway did not skip at boot is served, and an app switched off
+the dashboard window's credential chain: only an app the gateway did not skip at boot is served, and an app switched off
 on this computer's gateway only from a crew (below). It opens each `openOnEnable`
 window, registers each shortcut, and closes and releases everything for an app that is
 disabled, gone, or whose declaration changed. A cached link token is re-resolved
@@ -12272,15 +12271,14 @@ gateway refuses twice in one tick is named in the log once.
 A probe that is refused is still re-resolved once; one that cannot be answered leaves
 every window and shortcut as it is.
 Every probe makes the gateway rebuild every app's row, so while none of the shell's
-windows has focus the host and Crew Companion's loop leave out ticks after one that could
+windows has focus the host leaves out ticks after one that could
 change nothing (`website/electron/idle-ticks.js`): 1, then 3, 7 and 11 between probes,
-one probe a minute. For the host that is a tick where the gateway and every crew it asked
+one probe a minute. That is a tick where the gateway and every crew it asked
 answered and the host serves nothing: no window, shortcut or crew target, and no window
-due to open or reopen. For Crew Companion it is an answer of off, released or no row,
-with no companion window open. Any other tick, or focus on one of the shell's windows,
+due to open or reopen. Any other tick, or focus on one of the shell's windows,
 brings back every tick, so an app turned on from the dashboard opens within one tick; one
 turned on elsewhere while no shell window has focus can take up to a minute.
-An update install suspends the host with Crew Companion and resumes it if the install
+An update install suspends the host and resumes it if the install
 does not proceed. A shortcut is never given to an app when the shell's own owners
 (the summon hotkey, Mochi) are configured for it, held right now or not: each records
 its configured chords in `website/electron/shell-shortcut-reservations.js` (Mochi's
@@ -12573,7 +12571,7 @@ under `mochi.hostHandOff` in its own store. It copies again only while the host 
 holds that recorded value (or, before any copy, holds nothing of its own), so a change
 in the built-in before adoption reaches the host and a choice the user makes through
 the host (a reset, "self", a new chord) is never overwritten
-(`mochi/hostHandOff.js`, the same rule as Crew Companion's display hand-off). It runs
+(`mochi/hostHandOff.js`). It runs
 again when the host takes Mochi over in a running shell, for a choice made since the
 start. It lives in Mochi's shell directory and leaves with it. Mochi's manifest already declares the three
 capabilities its shell code uses (the wheel copy first, so an external Mochi declaring

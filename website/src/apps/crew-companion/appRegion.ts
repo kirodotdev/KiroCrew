@@ -13,20 +13,3 @@ import type { CSSProperties } from 'react'
 export type AppRegionStyle = CSSProperties & {
   WebkitAppRegion?: 'drag' | 'no-drag'
 }
-
-/**
- * Marks a surface as the window's drag handle.
- *
- * Spread it rather than assigning, so it composes with the element's own styles
- * instead of replacing them — which is precisely how the dropped-attribute bug
- * happened.
- */
-export const DRAG_REGION: AppRegionStyle = { WebkitAppRegion: 'drag' }
-
-/**
- * Opts an interactive element OUT of an enclosing drag region.
- *
- * Required on every control inside a draggable header: without it the drag handler
- * swallows the click and the button silently stops working.
- */
-export const NO_DRAG_REGION: AppRegionStyle = { WebkitAppRegion: 'no-drag' }
