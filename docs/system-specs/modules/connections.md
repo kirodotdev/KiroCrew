@@ -418,7 +418,7 @@ with Try again when the read failed or Crew's own sign-in now holds the provider
 Every refresh frame re-reads that row while the card stays shown. A Connect card
 for a pre-registered provider whose OAuth app is not entered shows that app's form
 in its body (`ConnectionConnectBody` in `website/src/cards/ConnectionAppSetup.tsx`):
-the Settings → Connections form (`OAuthAppPanel`), for a Google product with the
+the Connections page's form (`OAuthAppPanel`), for a Google product with the
 other Google products listed after it so one Save sets up all six. The card reads
 the provider's status row (the read above), shows the form while the row carries
 `needsClientConfig`, and holds its Connect button until it does not; a card not
@@ -739,7 +739,7 @@ it with its challenge and reads the same as a working one: Signed in, no tools l
 the owner added from the page (`ownerSignIn`) offers Sign in again there, which replaces
 tokens the engine could not refresh (the report table above); one whose sign-in Crew holds
 (`authCrewHeld`) does not, unless Crew's proxy found the provider refusing that grant
-(`authGrantRefused`, [mcp](../../architecture/mcp.md)): that row reads Sign-in required and
+(`authGrantRefused`, [mcp](../../architecture/mcp.md)): that row reads Sign in needed and
 offers Sign in again, whose fresh pair replaces the refused one, also when the server answered
 the anonymous handshake (Online), or answered it and then refused the anonymous `tools/list`
 with HTTP 401 (Error). Only the revision the refused request carried is marked, so a
@@ -1480,7 +1480,7 @@ latency: tier 3 means the vendor gates clients by allowlist or waitlist, so
 for it; the entry exists so the nightly L0 probe watches the metadata and the
 banner allowlist stays registry-derived while the admission is pursued. The
 MCP Servers row reads it too: on the Kiro Agent harness, a server at a tier-3
-`mcp_url` with no `clientId` of its own reads **Sign-in unavailable** and names
+`mcp_url` with no `clientId` of its own reads **Sign in needed**, and its details name
 the vendor (`vendorPendingProviderForServer`, see
 [mcp.md](../../architecture/mcp.md)).
 
@@ -1853,7 +1853,7 @@ renewed once first and the fresh pair is revoked; a failed renewal still revokes
 the held token. Slack has no endpoint that
 revokes a refresh token, so that token lives on upstream until Slack's 30-day
 expiry, and the card's revoke page ends the whole grant. Crew's own sign-in takes
-Slack's client from Settings → Connections only, and reads it from the vault.
+Slack's client from Settings → Connections & MCP only, and reads it from the vault.
 
 **Slack's client is never written into a file.** Unlike the eight projected
 providers, Slack is exempt from projection (`oauth_clients.keeps_user_client`).
@@ -1917,7 +1917,7 @@ chat guidance instead of a Sign in that could only answer `client_not_configured
 A marked row whose chat sign-in cannot start also carries `connectionNeedsApp`:
 the entry names no client of its own, or Crew's sign-in serves the entry
 (`crew_oauth.routed_slug`) and has no client to present. The table then names the
-missing OAuth app and links to Settings → Connections instead of sending the user
+missing OAuth app and links to Settings → Connections & MCP instead of sending the user
 to chat.
 The Connections card still owns the row (`serverForConnection`), so a grant held
 from before the record was removed still shows Connected with Disconnect. The

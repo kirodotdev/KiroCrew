@@ -2737,10 +2737,38 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1
   },
   {
+    "id": "connections.connections",
+    "labelKey": "pages.connectionsPage.connections",
+    "tab": "connections",
+    "params": {
+      "sub": "connections"
+    },
+    "type": "buttonGroup",
+    "occurrence": 1,
+    "settingId": "connections.connections",
+    "label": "Connections"
+  },
+  {
+    "id": "connections.mcp-servers",
+    "labelKey": "nav.mcp_servers",
+    "tab": "connections",
+    "params": {
+      "sub": "mcp-servers"
+    },
+    "type": "buttonGroup",
+    "occurrence": 1,
+    "settingId": "connections.mcp-servers",
+    "label": "MCP Servers",
+    "description": "Tool servers your agent connects to, and how they are shared across chats"
+  },
+  {
     "id": "connections.oauth-client-github",
     "labelKey": "pages.settings.connectionsPanel.oauth_app",
     "labelSuffix": "GitHub",
     "tab": "connections",
+    "params": {
+      "sub": "connections"
+    },
     "type": "input",
     "occurrence": 1,
     "settingId": "connections-oauth-client-github",
@@ -2752,6 +2780,9 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "labelKey": "pages.settings.connectionsPanel.oauth_app",
     "labelSuffix": "Asana",
     "tab": "connections",
+    "params": {
+      "sub": "connections"
+    },
     "type": "input",
     "occurrence": 1,
     "settingId": "connections-oauth-client-asana",
@@ -2763,6 +2794,9 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "labelKey": "pages.settings.connectionsPanel.oauth_app",
     "labelSuffix": "Slack",
     "tab": "connections",
+    "params": {
+      "sub": "connections"
+    },
     "type": "input",
     "occurrence": 1,
     "settingId": "connections-oauth-client-slack",
@@ -2774,6 +2808,9 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "labelKey": "pages.settings.connectionsPanel.oauth_app",
     "labelSuffix": "Google",
     "tab": "connections",
+    "params": {
+      "sub": "connections"
+    },
     "type": "input",
     "occurrence": 1,
     "settingId": "connections-oauth-client-google",
@@ -2782,12 +2819,15 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
   },
   {
     "id": "connections.remember-mcp-sign-ins-across-sessions",
-    "label": "Remember MCP sign-ins across sessions",
+    "label": "Remember sign-ins across sessions",
     "labelKey": "pages.settings.connectionsPanel.remember_sign_ins",
     "hint": "New Kiro Agent chats reuse your saved MCP sign-ins, also in chats of people you share Kiro Crew with. Off, each new chat asks you to sign in again, and your saved sign-ins are kept.",
     "tab": "connections",
     "type": "toggle",
     "occurrence": 1,
+    "params": {
+      "sub": "connections"
+    },
     "configKey": "agent.kas_persist_mcp_sign_in",
     "settingId": "connections.remember-mcp-sign-ins-across-sessions"
   },

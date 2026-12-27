@@ -1,78 +1,139 @@
-import { lazy, Suspense } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
-import { useTranslation } from 'react-i18next'
-import { ContentSkeleton, PageHeader } from '../components/ui'
+import { lazy, Suspense, useCallback, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
+import { ChevronDown, Plus, Server, Share2, Store, SquareTerminal, X } from 'lucide-react'
 import ErrorBoundary from '../components/ErrorBoundary'
 import RestartButton from '../components/RestartButton'
+import { Btn, ContentSkeleton, IconButton, PageHeader } from '../components/ui'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../components/ui/dropdown-menu'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs'
+import { useMenuOpensDialog } from '../hooks/useMenuOpensDialog'
+import { i18nT } from '../i18n/t'
+import { guideAnchor } from '../uiLocations/targetRegistry'
+import { uiLocation } from '../uiLocations/uiLocation'
+import { McpStagedEditsProvider, useMcpHandoffWouldLoseEdits } from './connections/mcpStagedEditsContext'
+import McpOwnServerDialog from './overview/McpOwnServerDialog'
 import McpTab from './overview/McpTab'
-import { McpStagedEditsProvider } from './connections/mcpStagedEditsContext'
-import { connectionCardHref } from './connections/connectionsLinks'
-import type { McpPageView } from './settings/McpManagement'
+import { MCP_SERVER_PARAM } from './overview/useMcpRowHighlight'
 
-/** Lazy: the sharing hero and its gateway status, servers and footprint
- *  queries are their own chunk. */
+/** Lazy: Browse and Sharing each read their own data and open less often. */
+const McpBrowse = lazy(() => import('./overview/McpBrowse'))
 const McpManagement = lazy(() => import('./settings/McpManagement').then(m => ({ default: m.McpManagement })))
 
 /** `?view=` picks the view, the convention Customize's Skills tab already reads.
- *  Servers is the default and is written as no param. */
+ *  Installed is the default and is written as no param. */
 const VIEW_PARAM = 'view'
+type McpPageView = 'installed' | 'browse' | 'sharing'
 
 /**
- * Customize → MCP Servers: the sharing hero and the approval card on top, then
- * the Servers view (the server list) and the Sharing view (each server's Share
- * switch, npm pre-install and the assessment). `embedded` drops the page
- * header, since the Customize panel draws the tab's title, and the panel's
- * pane does the scrolling.
+ * MCP Servers: Installed (the servers and their details), Browse (add one from a
+ * source) and Sharing (one copy of a server for every chat). Settings →
+ * Connections & MCP and Customize → MCP Servers both show this page, so the two
+ * are always the same. `embedded` drops the page header, since the panel around
+ * it draws the title and does the scrolling.
  */
 export default function McpPage({ embedded }: { embedded?: boolean } = {}) {
-  const { t } = useTranslation()
-  const navigate = useNavigate()
+  const page = (
+    <McpStagedEditsProvider>
+      <ErrorBoundary><McpPageBody /></ErrorBoundary>
+    </McpStagedEditsProvider>
+  )
+  if (embedded) return page
+  return (
+    <>
+      <PageHeader title={i18nT('pages.mcpPage.title')} />
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-8 md:px-6">{page}</div>
+    </>
+  )
+}
+
+function McpPageBody() {
   const [params, setParams] = useSearchParams()
-  const view: McpPageView = params.get(VIEW_PARAM) === 'sharing' ? 'sharing' : 'servers'
+  const asked = params.get(VIEW_PARAM)
+  const view: McpPageView = asked === 'sharing' || asked === 'browse' ? asked : 'installed'
+  const [adding, setAdding] = useState(false)
+  // Something was saved that a chat already open does not have.
+  const [saved, setSaved] = useState(false)
+  const onSaved = useCallback(() => setSaved(true), [])
+  const stagedEdits = useMcpHandoffWouldLoseEdits()
+  const { openerRef: addButton, rememberOpener, openLayer, onCloseAutoFocus } = useMenuOpensDialog()
+
   // A selector, not a stack: switching views replaces the history entry.
-  const setView = (next: McpPageView) => setParams(prev => {
+  const go = (next: McpPageView, server?: string) => setParams(prev => {
     const updated = new URLSearchParams(prev)
-    if (next === 'sharing') updated.set(VIEW_PARAM, next)
-    else updated.delete(VIEW_PARAM)
+    if (next === 'installed') updated.delete(VIEW_PARAM)
+    else updated.set(VIEW_PARAM, next)
+    if (server) updated.set(MCP_SERVER_PARAM, server)
     return updated
   }, { replace: true })
-
-  // Apply & Restart lives here because this is where MCP server changes are
-  // made: a newly enabled server reaches a chat that is already running only
-  // after its session is relaunched. The muted line says what restarts and
-  // what is kept BEFORE the click.
-  const restart = (
-    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 sm:justify-end">
-      <span className="min-w-0 max-w-[34rem] text-[11.5px] leading-snug text-muted">{t('components.restartButton.beside_hint')}</span>
-      <RestartButton />
-    </div>
-  )
+  const showAdded = (name: string) => { onSaved(); go('installed', name) }
 
   return (
     <>
-      {embedded
-        ? <div className="mb-4">{restart}</div>
-        : <PageHeader title={t('pages.mcpPage.title')} actions={restart} />}
-      <div className={embedded ? 'min-w-0' : 'px-4 md:px-6 pb-8 overflow-y-auto flex-1 min-h-0'}>
-        {/* A Bot's worker gets a server only from that Bot's own abilities
-            (docs/architecture/agent-mcp-and-skill-reach.md,
-            docs/decisions/2026-11-04-conductors-stay-simple-and-new-abilities-go-to-workers.md). */}
-        <p className="mb-3 text-[11.5px] leading-snug text-muted">{t('pages.mcpPage.bot_workers_note')}</p>
-        {/* The provider lets MCP sharing withhold its "Ask the agent" hand-off
-            while the server list holds unapplied edits a /chat navigation
-            would drop. */}
-        <McpStagedEditsProvider>
-          <ErrorBoundary>
-            <Suspense fallback={<ContentSkeleton rows={6} />}>
-              <McpManagement
-                pageView={view}
-                onPageViewChange={setView}
-                serversList={<McpTab onManagedProviderClick={slug => navigate(connectionCardHref(slug))} />}
-              />
-            </Suspense>
-          </ErrorBoundary>
-        </McpStagedEditsProvider>
-      </div>
+      <Tabs value={view} onValueChange={v => go(v as McpPageView)} layoutId="mcp-page-view" className="min-w-0">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <TabsList aria-label={i18nT('pages.mcpPage.title')}>
+            <TabsTrigger value="installed">
+              <Server size={14} />
+              {/* On the label: the index and the guide need an element that takes the
+                  markers as-is. One spread: the anchor's registering ref rides in as
+                  the location's own. */}
+              <span {...uiLocation('mcp.servers-view', guideAnchor('mcp.servers-tab').ref)} data-guide-anchor="mcp.servers-tab">{i18nT('pages.mcpServers.view_installed')}</span>
+            </TabsTrigger>
+            <TabsTrigger value="browse">
+              <Store size={14} />
+              <span {...uiLocation('mcp.add-server')}>{i18nT('pages.mcpServers.view_browse')}</span>
+            </TabsTrigger>
+            <TabsTrigger value="sharing">
+              <Share2 size={14} />
+              <span {...uiLocation('mcp.sharing-view')}>{i18nT('pages.mcpPage.view_sharing')}</span>
+            </TabsTrigger>
+          </TabsList>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild onPointerDown={rememberOpener} onKeyDown={rememberOpener} onClick={rememberOpener}>
+              <Btn primary {...uiLocation('mcp.add-custom', guideAnchor('mcp.add-custom').ref)} data-guide-anchor="mcp.add-custom"><Plus size={14} /> {i18nT('pages.mcpServers.add')} <ChevronDown size={13} /></Btn>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" onCloseAutoFocus={onCloseAutoFocus}>
+              <DropdownMenuItem onSelect={() => go('browse')}><Store size={14} /> {i18nT('pages.mcpServers.add_find')}</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => openLayer(() => setAdding(true))}><SquareTerminal size={14} /> {i18nT('pages.mcpServers.add_own')}</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+        {/* Mounted on the other views too (hidden): the list holds staged, unapplied
+            switches in its own state. */}
+        <TabsContent value="installed" guideScope="open:mcp.servers-view" className="min-w-0" forceMount hidden={view !== 'installed'}>
+          <McpTab onSaved={onSaved} />
+        </TabsContent>
+        <TabsContent value="browse" className="min-w-0">
+          <Suspense fallback={<ContentSkeleton rows={6} />}><McpBrowse askAgent={!stagedEdits} onAdded={showAdded} /></Suspense>
+        </TabsContent>
+        <TabsContent value="sharing" className="min-w-0">
+          {/* Where a server goes is this view's subject, and a Bot's worker gets one only
+              from that Bot's own abilities (docs/architecture/agent-mcp-and-skill-reach.md). */}
+          <p className="mb-3 mt-0 text-[12px] leading-snug text-muted">{i18nT('pages.mcpPage.bot_workers_note')}</p>
+          <Suspense fallback={<ContentSkeleton rows={6} />}><McpManagement /></Suspense>
+        </TabsContent>
+      </Tabs>
+
+      {/* A server reaches a chat that is already running only after its session is
+          relaunched. The confirm says what restarts and what is kept. While switches
+          are staged neither line shows: the bar would cover Apply, and a second Apply
+          would read as the same one. */}
+      {!stagedEdits && (saved ? (
+        <div role="status" data-testid="mcp-restart-bar" className="sticky bottom-3 z-10 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accent bg-bg-elevated px-4 py-3 shadow-lg">
+          <span className="text-[13px] text-text">{i18nT('pages.mcpServers.saved_not_in_chats')}</span>
+          <span className="flex items-center gap-2">
+            <RestartButton onRestarted={() => setSaved(false)} />
+            <IconButton aria-label={i18nT('pages.mcpServers.later')} onClick={() => setSaved(false)}><X size={16} /></IconButton>
+          </span>
+        </div>
+      ) : (
+        // Still here with nothing saved: a config file edited by hand needs it too.
+        <div className="mt-8 flex flex-wrap items-center justify-end gap-x-3 gap-y-1.5 border-t border-border pt-4">
+          <span className="text-[12px] text-muted">{i18nT('pages.mcpServers.restart_hint')}</span>
+          <RestartButton quiet />
+        </div>
+      ))}
+      <McpOwnServerDialog open={adding} returnFocusTo={addButton} askAgent={!stagedEdits} onClose={() => setAdding(false)} onSaved={names => showAdded(names[0])} />
     </>
   )
 }

@@ -1,12 +1,14 @@
 /**
- * The MCP tool list's per-tool "Always allow" toggle and the approval card's
- * "Always allow this tool" row. Both read only server facts: the grant list and
- * refusal code from `/api/security/tool-grants`, and the card's
- * `always_allow_tool_ref`. `i18nT` is mocked to the key so assertions pin keys.
+ * The MCP tool list's one rule per tool (Always allow, Ask, Off), the list of the
+ * other always-allowed tools, and the approval card's "Always allow this tool" row.
+ * All read only server facts: the grant list and refusal code from
+ * `/api/security/tool-grants`, and the card's `always_allow_tool_ref`. `i18nT` is
+ * mocked to the key so assertions pin keys.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
-import { useEffect, type ReactElement } from 'react'
+import userEvent from '@testing-library/user-event'
+import { useEffect, useState, type ReactElement } from 'react'
 import { createTestStore, renderWithProviders } from '../../test/helpers'
 import { useAppDispatch } from '../../store'
 import { useToolApproval } from '../../components/chat-input/approval'
@@ -14,7 +16,8 @@ import { McpStagedEditsProvider, useSetMcpStagedEdits } from '../connections/mcp
 import { setGatewayConnected, __resetGatewayConnectedForTests } from '../../utils/errorReport'
 import type { McpServer } from '../../types'
 
-const { grants, setGrant, approveSlot } = vi.hoisted(() => ({ grants: vi.fn(), setGrant: vi.fn(), approveSlot: vi.fn() }))
+const { grants, setGrant, approveSlot, held } = vi.hoisted(() => ({ grants: vi.fn(), setGrant: vi.fn(), approveSlot: vi.fn(), held: { on: false } }))
+vi.mock('../../hooks/sharedCrew/useOwnerOnlyAction', () => ({ useOwnerOnlyAction: () => held.on }))
 
 vi.mock('../../api/client', () => ({
   api: {
@@ -30,16 +33,37 @@ vi.mock('../../api/client', () => ({
 
 vi.mock('../../i18n/t', async importOriginal => {
   const orig = await importOriginal<typeof import('../../i18n/t')>()
-  // The count line's numbers are the assertion, so that one key keeps them.
-  return { ...orig, i18nT: (key: string, opts?: { on?: string; total?: string }) =>
-    key === 'pages.overview.mcpTab.always_allow_on_count' ? `${key} ${opts?.on}/${opts?.total}` : key }
+  // A rule is named after its tool, so that one key keeps the name.
+  return { ...orig, i18nT: (key: string, opts?: { tool?: string }) =>
+    key === 'pages.mcpServers.tool_rule_for' ? `${key} ${opts?.tool}` : key }
 })
 
-import McpToolAlwaysAllow, { McpOtherToolGrants, McpToolGrantsCount, McpToolGrantsNote, toolGrantRef } from './McpToolAlwaysAllow'
+import { McpOtherToolGrants, toolGrantRef } from './McpToolAlwaysAllow'
 import TrustDropdown from '../../components/TrustDropdown'
 import McpToolsPanel from './McpToolsPanel'
 
 const wrap = (node: ReactElement) => renderWithProviders(node, { queryDefaults: { staleTime: Infinity } })
+
+type PanelProps = Parameters<typeof McpToolsPanel>[0]
+
+/** The tool list as the open details hold it: a choice of Off, or away from it, is
+ *  staged and comes back as `pendingTools`. */
+function ToolList({ pendingTools, onToggleTool, ...props }: Partial<PanelProps>) {
+  const [pending, setPending] = useState(pendingTools)
+  return (
+    <McpToolsPanel
+      server="notes" tools={['lookup']} disabledTools={[]} locked={false} notice={null}
+      {...props}
+      pendingTools={pending}
+      onToggleTool={(tool, on) => { onToggleTool?.(tool, on); setPending(prev => ({ ...prev, [tool]: on })) }}
+    />
+  )
+}
+
+const ruleOf = (tool: string) => screen.getByRole<HTMLSelectElement>('combobox', { name: `pages.mcpServers.tool_rule_for ${tool}` })
+const optionOf = (tool: string, rule: 'always' | 'ask' | 'off') =>
+  within(ruleOf(tool)).getByRole('option', { name: `pages.mcpServers.tool_${rule}` })
+const choose = (tool: string, rule: 'always' | 'ask' | 'off') => { fireEvent.change(ruleOf(tool), { target: { value: rule } }) }
 
 function StagedEdits() {
   const setStaged = useSetMcpStagedEdits()
@@ -93,157 +117,155 @@ describe('grant cache refreshes', () => {
         always_allow_tool_grantable: '1', always_allow_tool_ref: '@notes/lookup',
       },
     }] } })
-    const view = renderWithProviders(<><ApprovalProbe /><McpToolAlwaysAllow server="notes" tool="lookup" /></>, {
+    const view = renderWithProviders(<><ApprovalProbe /><ToolList /></>, {
       store, queryDefaults: { staleTime: Infinity },
     })
     view.queryClient.setQueryData(['mcp-tool-grants', 'calendar'], { grants: [] })
-    await waitFor(() => expect(screen.getByRole('switch')).not.toHaveAttribute('aria-disabled', 'true'))
-    expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'false')
+    await waitFor(() => expect(optionOf('lookup', 'always')).toBeEnabled())
+    expect(ruleOf('lookup')).toHaveValue('ask')
     fireEvent.click(screen.getByRole('button', { name: /always_allow_this_tool/ }))
     await waitFor(() => expect(approveSlot).toHaveBeenCalledWith('slot-1', 'always_allow_tool', expect.objectContaining({ pattern: '@notes/lookup' })))
-    await waitFor(() => expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'true'))
+    await waitFor(() => expect(ruleOf('lookup')).toHaveValue('always'))
     expect(view.queryClient.getQueryState(['mcp-tool-grants', 'calendar'])?.isInvalidated).toBe(true)
   })
 })
 
-describe('McpToolAlwaysAllow', () => {
+describe('the tool rules', () => {
   beforeEach(() => { grants.mockReset(); setGrant.mockReset() })
 
-  it('turns the grant on with the exact @server/tool ref', async () => {
+  it('Always allow gives the grant at once, with the exact @server/tool ref', async () => {
     grantServer([])
-    wrap(<McpToolAlwaysAllow server="notes" tool="lookup" />)
-    const sw = await screen.findByRole('switch')
-    await waitFor(() => expect(sw).not.toHaveAttribute('aria-disabled', 'true'))
-    expect(sw).toHaveAttribute('aria-checked', 'false')
-    // Off: the switch keeps its name, its words keep their slot but are hidden,
-    // and hover names it (#42050).
-    expect(sw).toHaveAccessibleName('pages.overview.mcpTab.always_allow')
-    expect(screen.getByText('pages.overview.mcpTab.always_allow')).toHaveClass('invisible')
-    expect(sw.parentElement).toHaveAttribute('title', 'pages.overview.mcpTab.always_allow')
-    fireEvent.click(sw)
+    const onToggleTool = vi.fn()
+    wrap(<ToolList onToggleTool={onToggleTool} />)
+    await waitFor(() => expect(optionOf('lookup', 'always')).toBeEnabled())
+    expect(ruleOf('lookup')).toHaveValue('ask')
+    choose('lookup', 'always')
     await waitFor(() => expect(setGrant).toHaveBeenCalledWith('@notes/lookup', true))
-    await waitFor(() => expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'true'))
-    expect(screen.getByText('pages.overview.mcpTab.always_allow')).not.toHaveClass('invisible')
-    expect(screen.getByRole('switch').parentElement).not.toHaveAttribute('title')
+    await waitFor(() => expect(ruleOf('lookup')).toHaveValue('always'))
+    // Nothing is left for Apply: the tool was on and stays on.
+    expect(onToggleTool).not.toHaveBeenCalled()
   })
 
-  it('counts the listed tools that are always allowed (#42050)', async () => {
-    grants.mockResolvedValue({ grants: [{ ref: '@notes/LOOKUP' }, { ref: '@notes/unlisted' }], server: 'notes', refusal: '' })
-    // `a*b` can form no grant, so it shows no switch and is not counted.
-    wrap(<McpToolGrantsCount server="notes" tools={['lookup', 'search', 'a*b']} />)
-    expect(await screen.findByTestId('mcp-always-allow-count')).toHaveTextContent('pages.overview.mcpTab.always_allow_on_count 1/2')
+  it('says on the rule itself that its choice is being saved', async () => {
+    const release = grantServer([]).hold('@notes/lookup')
+    wrap(<ToolList />)
+    await waitFor(() => expect(optionOf('lookup', 'always')).toBeEnabled())
+    choose('lookup', 'always')
+    await waitFor(() => expect(ruleOf('lookup')).toHaveAttribute('aria-busy', 'true'))
+    release()
+    await waitFor(() => expect(ruleOf('lookup')).not.toHaveAttribute('aria-busy', 'true'))
   })
 
-  it('shows no count when a refusal disables every switch and none is on, and keeps it when one is on (#42050)', async () => {
-    grants.mockResolvedValue({ grants: [], server: 'notes', refusal: 'asks_every_time' })
-    const first = wrap(<McpToolGrantsCount server="notes" tools={['lookup']} />)
-    // Settled first, so the absence is the component's answer, not a pending read.
-    await waitFor(() => expect(first.queryClient.getQueryState(['mcp-tool-grants', 'notes'])?.status).toBe('success'))
-    expect(screen.queryByTestId('mcp-always-allow-count')).toBeNull()
-    first.unmount()
-    grants.mockResolvedValue({ grants: [{ ref: '@notes/lookup' }], server: 'notes', refusal: 'set_elsewhere' })
-    wrap(<McpToolGrantsCount server="notes" tools={['lookup']} />)
-    expect(await screen.findByTestId('mcp-always-allow-count')).toHaveTextContent('pages.overview.mcpTab.always_allow_on_count 1/1')
+  it('Off is staged, so it writes no grant', async () => {
+    grantServer(['@notes/lookup'])
+    const onToggleTool = vi.fn()
+    wrap(<ToolList onToggleTool={onToggleTool} />)
+    await waitFor(() => expect(ruleOf('lookup')).toHaveValue('always'))
+    choose('lookup', 'off')
+    expect(onToggleTool).toHaveBeenCalledExactlyOnceWith('lookup', false)
+    expect(ruleOf('lookup')).toHaveValue('off')
+    expect(setGrant).not.toHaveBeenCalled()
   })
 
-  const panel = (props: Partial<Parameters<typeof McpToolsPanel>[0]> = {}) => (
-    <McpToolsPanel
-      id="p" labelledBy="" server="notes" tools={['lookup', 'search', 'gone', 'staged']}
-      disabledTools={['gone']} pendingTools={{ staged: false }} serverOff={false} locked={false}
-      notice={null} onToggleTool={() => {}} {...props}
-    />
-  )
-
-  it('the panel counts only its enabled tools: a disabled or staged-off tool with a grant is left out (#42050)', async () => {
-    grants.mockResolvedValue({ grants: [{ ref: '@notes/lookup' }, { ref: '@notes/gone' }, { ref: '@notes/staged' }], server: 'notes', refusal: '' })
-    wrap(panel())
-    expect(await screen.findByTestId('mcp-always-allow-count')).toHaveTextContent('pages.overview.mcpTab.always_allow_on_count 1/2')
-  })
-
-  it('the panel shows no count line on a server that is off (#42050)', async () => {
+  it('a server that reaches no chat offers no change to its tools', async () => {
     grants.mockResolvedValue({ grants: [{ ref: '@notes/lookup' }], server: 'notes', refusal: '' })
-    wrap(panel({ serverOff: true }))
-    await waitFor(() => expect(grants).toHaveBeenCalledWith('notes'))
-    expect(await screen.findByRole('button', { name: 'lookup' })).toBeInTheDocument()
-    expect(screen.queryByTestId('mcp-always-allow-count')).toBeNull()
-    expect(screen.queryByRole('switch')).toBeNull()
+    wrap(<ToolList tools={['lookup', 'search']} locked />)
+    await waitFor(() => expect(ruleOf('lookup')).toHaveValue('always'))
+    expect(ruleOf('lookup')).toBeDisabled()
+    expect(ruleOf('search')).toBeDisabled()
   })
 
-  it('an off tool keeps its granted switch in its own tool list, not in the list below (#53711)', async () => {
+  it('an off tool keeps its grant in its own tool list, not in the list below (#53711)', async () => {
     grantServer(['@notes/lookup', '@notes/gone', '@notes/staged'])
-    const notes = { name: 'notes', enabled: true, tools: ['lookup', 'search', 'gone', 'staged'], disabledTools: ['gone'] } as unknown as McpServer
-    // `search` is staged off with no grant: it shows no switch.
+    const tools = ['lookup', 'search', 'gone', 'staged']
+    const notes = { name: 'notes', enabled: true, tools, disabledTools: ['gone'] } as unknown as McpServer
+    const onToggleTool = vi.fn()
+    // `search` is staged off with no grant: nothing comes back with it.
     const view = wrap(<>
-      {panel({ pendingTools: { staged: false, search: false } })}
+      <ToolList tools={tools} disabledTools={['gone']} pendingTools={{ staged: false, search: false }} onToggleTool={onToggleTool} />
       <McpOtherToolGrants servers={[notes]} listsTools={() => true} />
     </>)
-    const switchOf = (tool: string) => within(screen.getByRole('button', { name: tool }).parentElement!).queryByRole('switch')
+    const lineOf = (tool: string) => within(ruleOf(tool).closest<HTMLElement>('[data-tool]')!)
+    const keepsGrant = (tool: string) => lineOf(tool).queryByText('pages.mcpServers.tool_off_keeps_always')
     await waitFor(() => expect(view.queryClient.getQueryState(['mcp-tool-grants', ''])?.status).toBe('success'))
-    await waitFor(() => expect(switchOf('staged')).toHaveAttribute('aria-checked', 'true'))
-    expect(screen.getAllByRole('switch')).toHaveLength(3)
-    expect(switchOf('lookup')).toHaveAttribute('aria-checked', 'true')
-    expect(switchOf('gone')).toHaveAttribute('aria-checked', 'true')
-    expect(switchOf('search')).toBeNull()
-    // Every switch names only the grant; an off tool says it is off in its own words.
-    const toolOffOf = (tool: string) => within(screen.getByRole('button', { name: tool }).parentElement!).queryByText('pages.overview.mcpTab.always_allow_tool_off')
-    expect(switchOf('lookup')).toHaveAccessibleName('pages.overview.mcpTab.always_allow')
-    expect(switchOf('gone')).toHaveAccessibleName('pages.overview.mcpTab.always_allow')
-    expect(switchOf('staged')).toHaveAccessibleName('pages.overview.mcpTab.always_allow')
-    expect(toolOffOf('gone')).toBeInTheDocument()
-    expect(toolOffOf('staged')).toBeInTheDocument()
-    expect(toolOffOf('lookup')).toBeNull()
+    await waitFor(() => expect(ruleOf('lookup')).toHaveValue('always'))
+    // An off tool reads Off, and says in words that its grant is still there.
+    for (const tool of ['gone', 'staged', 'search']) expect(ruleOf(tool)).toHaveValue('off')
+    expect(keepsGrant('gone')).toBeInTheDocument()
+    expect(keepsGrant('staged')).toBeInTheDocument()
+    expect(keepsGrant('search')).toBeNull()
+    expect(keepsGrant('lookup')).toBeNull()
     expect(screen.queryByTestId('mcp-other-tool-grants')).toBeNull()
-    const staged = switchOf('staged')!
+    // Ask takes the grant back and turns the tool on; the select keeps the focus.
+    const staged = ruleOf('staged')
     staged.focus()
-    fireEvent.click(staged)
-    await waitFor(() => expect(setGrant).toHaveBeenCalledWith('@notes/staged', false))
-    await waitFor(() => expect(staged).toHaveAttribute('aria-checked', 'false'))
-    expect(staged).toBeInTheDocument()
-    expect(switchOf('staged')).toBe(staged)
-    expect(toolOffOf('staged')).toBeInTheDocument()
+    choose('staged', 'ask')
+    await waitFor(() => expect(setGrant).toHaveBeenCalledExactlyOnceWith('@notes/staged', false))
+    expect(onToggleTool).toHaveBeenCalledExactlyOnceWith('staged', true)
+    await waitFor(() => expect(ruleOf('staged')).toHaveValue('ask'))
+    expect(ruleOf('staged')).toBe(staged)
     expect(staged).toHaveFocus()
     expect(screen.queryByTestId('mcp-other-tool-grants')).toBeNull()
+    // Always allow only turns a tool on when its grant is already there.
+    choose('gone', 'always')
+    expect(onToggleTool).toHaveBeenLastCalledWith('gone', true)
+    expect(ruleOf('gone')).toHaveValue('always')
+    expect(setGrant).toHaveBeenCalledTimes(1)
   })
 
-  it.each(['@notes/lookup', '@notes/LOOKUP', '@NOTES/Lookup'])('turns an existing grant %s off', async ref => {
+  it.each(['@notes/lookup', '@notes/LOOKUP', '@NOTES/Lookup'])('Ask takes an existing grant %s back', async ref => {
     grantServer([ref])
-    wrap(<McpToolAlwaysAllow server="notes" tool="lookup" />)
-    const sw = await screen.findByRole('switch')
-    await waitFor(() => expect(sw).toHaveAttribute('aria-checked', 'true'))
-    expect(sw).toHaveAccessibleDescription('pages.overview.mcpTab.always_allow_undo')
-    expect(screen.getByText('pages.overview.mcpTab.always_allow_undo')).not.toHaveClass('sr-only')
-    fireEvent.click(sw)
+    wrap(<ToolList />)
+    await waitFor(() => expect(ruleOf('lookup')).toHaveValue('always'))
+    choose('lookup', 'ask')
     await waitFor(() => expect(setGrant).toHaveBeenCalledWith('@notes/lookup', false))
-    await waitFor(() => expect(sw).toHaveAttribute('aria-checked', 'false'))
+    await waitFor(() => expect(ruleOf('lookup')).toHaveValue('ask'))
   })
 
-  it('is disabled with the readable reason when the server refuses', async () => {
+  it('offers no Always allow, with the readable reason, when the server refuses', async () => {
     grants.mockResolvedValue({ grants: [], server: 'notes', refusal: 'asks_every_time' })
-    wrap(<><McpToolGrantsNote server="notes" /><McpToolAlwaysAllow server="notes" tool="lookup" /></>)
+    wrap(<ToolList />)
     expect(await screen.findByTestId('mcp-always-allow-refusal')).toHaveTextContent(
       'pages.overview.mcpTab.always_allow_refused_asks_every_time')
-    expect(screen.getByRole('switch')).toHaveAttribute('aria-disabled', 'true')
+    expect(optionOf('lookup', 'always')).toBeDisabled()
+    await userEvent.selectOptions(ruleOf('lookup'), 'always')
+    expect(ruleOf('lookup')).toHaveValue('ask')
+    expect(setGrant).not.toHaveBeenCalled()
+  })
+
+  it('lets a teammate turn a tool off, but neither give nor take back Always allow', async () => {
+    held.on = true
+    try {
+      grants.mockResolvedValue({ grants: [{ ref: '@notes/lookup' }], refusal: '' })
+      wrap(<ToolList tools={['lookup', 'save']} />)
+      await waitFor(() => expect(ruleOf('lookup')).toHaveValue('always'))
+      expect(screen.getByTestId('mcp-always-allow-refusal')).toHaveTextContent('sharedCrew.owner_only')
+      expect(optionOf('lookup', 'ask')).toBeDisabled()
+      expect(optionOf('save', 'always')).toBeDisabled()
+      expect(optionOf('save', 'off')).toBeEnabled()
+    } finally { held.on = false }
   })
 
   it('does not offer revocation of a grant controlled by the overlay', async () => {
     grants.mockResolvedValue({ grants: [{ ref: '@notes/lookup' }], server: 'notes', refusal: 'set_elsewhere' })
-    wrap(<><McpToolGrantsNote server="notes" /><McpToolAlwaysAllow server="notes" tool="lookup" /></>)
-    const sw = screen.getByRole('switch')
-    await waitFor(() => expect(sw).toHaveAttribute('aria-checked', 'true'))
-    expect(sw).toHaveAttribute('aria-disabled', 'true')
-    expect(sw).toHaveAccessibleDescription('pages.overview.mcpTab.always_allow_refused_set_elsewhere')
-    fireEvent.click(sw)
+    wrap(<ToolList />)
+    await waitFor(() => expect(ruleOf('lookup')).toHaveValue('always'))
+    expect(screen.getByTestId('mcp-always-allow-refusal')).toHaveTextContent('pages.overview.mcpTab.always_allow_refused_set_elsewhere')
+    expect(optionOf('lookup', 'ask')).toBeDisabled()
+    await userEvent.selectOptions(ruleOf('lookup'), 'ask')
+    expect(ruleOf('lookup')).toHaveValue('always')
     expect(setGrant).not.toHaveBeenCalled()
   })
 
   it('still lets an operator revoke a base grant when new grants require confirmation', async () => {
     grantServer(['@notes/lookup'], 'asks_every_time')
-    wrap(<McpToolAlwaysAllow server="notes" tool="lookup" />)
-    const sw = screen.getByRole('switch')
-    await waitFor(() => expect(sw).toHaveAttribute('aria-checked', 'true'))
-    expect(sw).not.toHaveAttribute('aria-disabled', 'true')
-    fireEvent.click(sw)
-    await waitFor(() => expect(sw).toHaveAttribute('aria-checked', 'false'))
+    wrap(<ToolList />)
+    await waitFor(() => expect(ruleOf('lookup')).toHaveValue('always'))
+    expect(optionOf('lookup', 'ask')).toBeEnabled()
+    choose('lookup', 'ask')
+    await waitFor(() => expect(ruleOf('lookup')).toHaveValue('ask'))
+    // Gone for good: a new grant is refused.
+    expect(optionOf('lookup', 'always')).toBeDisabled()
   })
 
   it.each([false, true])('shows a query error and protects staged MCP edits=%s', async staged => {
@@ -251,12 +273,11 @@ describe('McpToolAlwaysAllow', () => {
     grants.mockRejectedValue(new Error('grant list unavailable'))
     wrap(<McpStagedEditsProvider>
       {staged && <StagedEdits />}
-      <McpToolGrantsNote server="notes" />
-      <McpToolAlwaysAllow server="notes" tool="lookup" />
+      <ToolList />
     </McpStagedEditsProvider>)
     const notice = await screen.findByRole('alert')
     expect(notice).toHaveTextContent('grant list unavailable')
-    expect(screen.getByRole('switch')).toHaveAttribute('aria-disabled', 'true')
+    expect(optionOf('lookup', 'always')).toBeDisabled()
     const handoff = within(notice).queryByRole('button', { name: 'components.askAgent.ask_the_agent' })
     if (staged) {
       expect(handoff).not.toBeInTheDocument()
@@ -270,18 +291,32 @@ describe('McpToolAlwaysAllow', () => {
     setGrant.mockRejectedValue(new Error('grant write refused'))
     wrap(<McpStagedEditsProvider>
       {staged && <StagedEdits />}
-      <McpToolGrantsNote server="notes" />
-      <McpToolAlwaysAllow server="notes" tool="lookup" />
+      <ToolList />
     </McpStagedEditsProvider>)
-    await waitFor(() => expect(screen.getByRole('switch')).not.toHaveAttribute('aria-disabled', 'true'))
-    fireEvent.click(screen.getByRole('switch'))
+    await waitFor(() => expect(optionOf('lookup', 'always')).toBeEnabled())
+    choose('lookup', 'always')
     const notice = await screen.findByRole('alert')
     expect(notice).toHaveTextContent('pages.overview.mcpTab.always_allow_failed')
+    // The rule shows what is saved, not what was asked for.
+    expect(ruleOf('lookup')).toHaveValue('ask')
     const handoff = within(notice).queryByRole('button', { name: 'components.askAgent.ask_the_agent' })
     if (staged) {
       expect(handoff).not.toBeInTheDocument()
       expect(notice).toHaveTextContent('pages.mcpManagement.handoff_hint_staged_edits')
     } else expect(handoff).toBeInTheDocument()
+  })
+
+  it('shows the first 8 tools and every tool with a staged change, then all on request', async () => {
+    grantServer([])
+    const tools = Array.from({ length: 12 }, (_, i) => `tool-${i + 1}`)
+    const view = wrap(<ToolList tools={tools} pendingTools={{ 'tool-11': false }} />)
+    await waitFor(() => expect(view.queryClient.getQueryState(['mcp-tool-grants', 'notes'])?.status).toBe('success'))
+    expect(screen.getAllByRole('combobox')).toHaveLength(9)
+    expect(ruleOf('tool-8')).toBeInTheDocument()
+    expect(ruleOf('tool-11')).toHaveValue('off')
+    fireEvent.click(screen.getByRole('button', { name: 'pages.mcpServers.show_all_tools' }))
+    expect(screen.getAllByRole('combobox')).toHaveLength(12)
+    expect(screen.queryByRole('button', { name: 'pages.mcpServers.show_all_tools' })).toBeNull()
   })
 
   const alpha = { name: 'alpha', enabled: true, tools: ['t1'], disabledTools: [] } as unknown as McpServer
@@ -298,48 +333,51 @@ describe('McpToolAlwaysAllow', () => {
 
   it('a grant write from either list updates the other one once the write settles', async () => {
     grantServer([])
-    // alpha is off, so once granted only the other list offers its switch.
+    // The page's list has alpha off, so once granted the other list offers its switch.
     const view = wrap(<>
-      <McpToolAlwaysAllow server="alpha" tool="t1" />
+      <ToolList server="alpha" tools={['t1']} />
       <McpOtherToolGrants servers={[{ ...alpha, enabled: false }]} listsTools={() => true} />
     </>)
-    const alphaSwitch = screen.getByRole('switch')
-    await waitFor(() => expect(alphaSwitch).not.toHaveAttribute('aria-disabled', 'true'))
+    await waitFor(() => expect(optionOf('t1', 'always')).toBeEnabled())
     await waitFor(() => expect(view.queryClient.getQueryState(['mcp-tool-grants', ''])?.status).toBe('success'))
     expect(screen.queryByTestId('mcp-other-tool-grants')).toBeNull()
     const reads = grants.mock.calls.length
-    fireEvent.click(alphaSwitch)
+    choose('t1', 'always')
     const other = await screen.findByTestId('mcp-other-tool-grants')
     expect(other).toHaveTextContent('@alpha/t1')
     fireEvent.click(within(other).getByRole('switch'))
     await waitFor(() => expect(setGrant).toHaveBeenCalledWith('@alpha/t1', false))
-    await waitFor(() => expect(alphaSwitch).toHaveAttribute('aria-checked', 'false'))
+    await waitFor(() => expect(ruleOf('t1')).toHaveValue('ask'))
     expect(grants.mock.calls.length).toBeGreaterThan(reads)
   })
 
   it('a reply that lands after a later write does not undo that write', async () => {
     const server = grantServer([])
     const releaseLookup = server.hold('@notes/lookup')
-    wrap(<><McpToolAlwaysAllow server="notes" tool="lookup" /><McpToolAlwaysAllow server="notes" tool="search" /></>)
-    const [lookup, search] = screen.getAllByRole('switch')
-    await waitFor(() => expect(lookup).not.toHaveAttribute('aria-disabled', 'true'))
-    fireEvent.click(lookup)
-    await waitFor(() => expect(lookup).toHaveAttribute('aria-busy', 'true'))
+    const view = wrap(<ToolList tools={['lookup', 'search']} />)
+    await waitFor(() => expect(optionOf('lookup', 'always')).toBeEnabled())
+    choose('lookup', 'always')
+    await waitFor(() => expect(setGrant).toHaveBeenCalledWith('@notes/lookup', true))
     // The later write is answered first; the held one then replies with its older list.
-    fireEvent.click(search)
-    await waitFor(() => expect(search).toHaveAttribute('aria-checked', 'true'))
-    await waitFor(() => expect(search).not.toHaveAttribute('aria-busy'))
+    choose('search', 'always')
+    await waitFor(() => expect(ruleOf('search')).toHaveValue('always'))
+    await waitFor(() => expect(view.queryClient.isMutating()).toBe(1))
     releaseLookup()
-    await waitFor(() => expect(lookup).not.toHaveAttribute('aria-busy'))
+    await waitFor(() => expect(view.queryClient.isMutating()).toBe(0))
     expect(server.refs()).toEqual(['@notes/lookup', '@notes/search'])
-    await waitFor(() => expect(search).toHaveAttribute('aria-checked', 'true'))
-    expect(lookup).toHaveAttribute('aria-checked', 'true')
+    await waitFor(() => expect(ruleOf('search')).toHaveValue('always'))
+    expect(ruleOf('lookup')).toHaveValue('always')
   })
 
-  it('offers nothing for a name that is not one exact tool', () => {
+  it('offers no Always allow for a name that is not one exact tool', async () => {
     expect(toolGrantRef('notes', 'look*')).toBe('')
     expect(toolGrantRef('a/b', 'x')).toBe('')
     expect(toolGrantRef('notes', 'lookup')).toBe('@notes/lookup')
+    grantServer([])
+    wrap(<ToolList tools={['a*b', 'lookup']} />)
+    await waitFor(() => expect(optionOf('lookup', 'always')).toBeEnabled())
+    expect(optionOf('a*b', 'always')).toBeDisabled()
+    expect(optionOf('a*b', 'off')).toBeEnabled()
   })
 })
 

@@ -225,11 +225,7 @@
   "pages.membersPage.team_need_you_count",
   "pages.membersPage.team_state_waiting",
   "pages.membersPage.team_waiting_count",
-  "pages.overview.mcpTab.applied_change",
-  "pages.overview.mcpTab.disabled_count",
-  "pages.overview.mcpTab.pending_change",
   "pages.overview.mcpTab.share_refused",
-  "pages.overview.mcpTab.tools_count",
   "pages.overview.memoryTab.session",
   "pages.overview.memoryTab.consolidated_count",
   "pages.overview.portabilityTab.import_complete_restart_gateway",
@@ -525,5 +521,11 @@
   "settings.chat.defaultApprovalMode.applied_not_saved",
   "pages.botMessaging.unread_count",
   "pages.chatSidebar.search_older_window",
-  "components.notifications.notificationInbox.bell_count"
+  "components.notifications.notificationInbox.bell_count",
+  "pages.mcpServers.tools_count",
+  "pages.mcpServers.checks_stopped",
+  "pages.mcpServers.in_connections",
+  "pages.mcpServers.staged",
+  "pages.mcpServers.own_add_many",
+  "pages.mcpServers.own_ignored"
 ]

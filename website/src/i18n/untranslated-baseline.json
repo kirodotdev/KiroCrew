@@ -75,15 +75,6 @@
       "total": 2,
       "prose": 2
     },
-    "components/McpBrowserModal.tsx": {
-      "total": 3,
-      "expression": 2,
-      "prose": 1
-    },
-    "components/McpCustomServerModal.tsx": {
-      "total": 1,
-      "template": 1
-    },
     "components/OnboardingFlow.tsx": {
       "total": 1,
       "prose": 1

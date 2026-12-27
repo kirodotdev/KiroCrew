@@ -307,7 +307,7 @@ async def grant_observed(mcp_url: str, *, audit_absence: bool = False) -> bool |
       (``hooks.emit_internal_read_audit`` marks the event critical so it drains
       the queue and cannot be silently lost). It keeps the default.
     * The probe READS ONCE and renders the answer whichever way it comes out --
-      an absent grant is precisely what turns a row into "Sign-in required". That
+      an absent grant is precisely what turns a row into "Sign in needed". That
       negative is acted on as much as the positive, so the probe passes
       ``audit_absence=True`` and the access is recorded either way. The outcome
       word follows :func:`hooks.safe_read_file_internal`'s vocabulary:

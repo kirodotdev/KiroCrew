@@ -144,7 +144,9 @@ A stored Connections OAuth client secret,
 `connections_client_secret`, with `host` set to the provider slug. It is listed
 only once stored. The Secrets routes do not edit it: a write or delete of that
 name returns `409` with code `managed_by_connections`; change it under
-**Settings → Connections**.
+**Settings → Connections & MCP**. The access token of a card connected with one,
+`CONNECTIONS_<SLUG>_ACCESS_TOKEN`, is listed and refused the same way, under the same
+kind.
 
 The two WakaTime OAuth read-auth entries appear in the catalog as kind
 `wakatime_oauth`: `WAKATIME_OAUTH_CLIENT_SECRET` and `WAKATIME_OAUTH_TOKENS`.

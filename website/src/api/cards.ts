@@ -85,9 +85,11 @@ export type CardAddition =
   | {
     kind: 'server'
     name: string
-    /** `gateway`: already running here; `registry`: installed from the MCP registry; `card`: set up by the card. */
+    /** `gateway`: already running here; `registry`: installed from an MCP source; `card`: set up by the card. */
     origin: 'gateway' | 'registry' | 'card'
     registry_id?: string
+    /** The source it was found in; absent on a card made before sources had names. */
+    registry_name?: string
     /** Tools that run without asking, after the governance ceiling. */
     auto_approve: string[]
     /** The draft grants the whole server: every tool runs without asking. */

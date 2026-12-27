@@ -552,7 +552,7 @@ class SlackConfig:
             "lists); off, the manifest is unchanged. "
             "PKCE cannot be turned off again in Slack without Slack support, the "
             "app must stay internal (not publicly distributed), each person still "
-            "connects on the Slack card under Settings > Connections with the "
+            "connects on the Slack card under Settings > Connections & MCP with the "
             "app's Client ID and Client Secret, and Slack ends those "
             "sign-ins after 30 days. The settings page shows this switch only "
             "while Connections offers the Slack card, or while it is on. The "

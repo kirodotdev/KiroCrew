@@ -165,5 +165,5 @@ def test_index_settings_table_uses_the_dashboard_tab_labels() -> None:
     unknown = names - labels - {"Privacy", "Webhooks", "Secrets"}
     assert not unknown, unknown
     # Import / Export is a part of General now, not a tab of its own.
-    for label in ("General", "Usage", "Agent Harness", "Connections"):
+    for label in ("General", "Usage", "Agent Harness", "Connections & MCP"):
         assert label in names, label

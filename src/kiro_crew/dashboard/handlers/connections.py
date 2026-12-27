@@ -1214,7 +1214,7 @@ async def api_connections_premint(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "preminting": slugs})
 
 
-# ── Operator-registered OAuth clients (Settings → Connections) ─────────
+# ── Operator-registered OAuth clients (Settings → Connections & MCP) ─────────
 #
 # Three routes over one record per pre-registered provider. The record has two
 # halves with different custody: the PUBLIC client id lives in ``config.json``
@@ -1280,7 +1280,7 @@ def _client_not_configured_error(provider: Provider) -> str:
         missing.append("Client ID")
     if view["confidential"] and not view["client_secret_set"]:
         missing.append("Client secret")
-    error = "this provider needs an OAuth app configured under Settings → Connections"
+    error = "this provider needs an OAuth app configured under Settings → Connections & MCP"
     return f"{error} (missing: {' and '.join(missing)})" if missing else error
 
 

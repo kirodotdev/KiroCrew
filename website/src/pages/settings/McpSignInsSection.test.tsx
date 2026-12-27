@@ -39,7 +39,7 @@ describe('McpSignInsSection — remembering MCP sign-ins (#26891)', () => {
     configMock.mockResolvedValue({ agent: { acp_backend: 'kas', kas_persist_mcp_sign_in: false } })
     renderWithProviders(<McpSignInsSection />)
 
-    const toggle = await screen.findByRole('switch', { name: 'Remember MCP sign-ins across sessions' })
+    const toggle = await screen.findByRole('switch', { name: 'Remember sign-ins across sessions' })
     expect(toggle).toHaveAttribute('aria-checked', 'false')
     // A deep link waits for this anchor, since the section mounts after its reads.
     expect(document.querySelector('[data-setting-id="connections.remember-mcp-sign-ins-across-sessions"]')).toContainElement(toggle)
@@ -57,7 +57,7 @@ describe('McpSignInsSection — remembering MCP sign-ins (#26891)', () => {
     // The pill renders only once the schema has answered, so the switch below is
     // asserted after the harness list was read, not before it arrived.
     expect(await screen.findByTestId('restart-required-badge')).toBeInTheDocument()
-    const toggle = await screen.findByRole('switch', { name: 'Remember MCP sign-ins across sessions' })
+    const toggle = await screen.findByRole('switch', { name: 'Remember sign-ins across sessions' })
     expect(document.querySelector('[data-setting-id="connections.remember-mcp-sign-ins-across-sessions"]')).toContainElement(toggle)
   })
 })

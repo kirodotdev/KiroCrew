@@ -653,7 +653,7 @@ export function Lightbox() {
     // CAPTURE phase, matching DiagramLightbox: dialog panels (Modal, the Radix
     // ui/dialog family) stop bubble-phase keydown propagation so the page's
     // global shortcuts don't fire under them, and this viewer opens ABOVE
-    // those dialogs (a README image inside SkillBrowserModal / McpBrowserModal
+    // those dialogs (a README image inside SkillBrowserModal / McpAddServerDialog
     // etc). With focus still inside the dialog panel, a bubble-phase listener
     // here never sees the key — arrows/zoom go dead. Capture runs before any
     // panel handler.

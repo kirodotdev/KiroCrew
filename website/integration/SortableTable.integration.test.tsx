@@ -2,7 +2,6 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from './helpers'
-import McpTab from '../src/pages/overview/McpTab'
 import MemoryTab from '../src/pages/overview/MemoryTab'
 import HooksPage from '../src/pages/HooksPage'
 import SchedulePage from '../src/pages/SchedulePage'
@@ -18,53 +17,6 @@ describe('SortableTable Integration Tests', () => {
         HttpResponse.json([{ name: 'default', source: 'builtin' }])
       )
     )
-  })
-
-  describe('McpTab sorting', () => {
-    it('default sort orders servers by name ascending', async () => {
-      renderWithProviders(<McpTab />)
-      await waitFor(() => expect(screen.getAllByText('builder-mcp').length).toBeGreaterThan(0))
-
-      const nameBtn = screen.getByRole('button', { name: /name/i })
-
-      const rows = screen.getAllByRole('row').slice(1)
-      expect(rows[0]).toHaveTextContent('ai-community-slack-mcp')
-      expect(rows[1]).toHaveTextContent('builder-mcp')
-    })
-
-    it('clicking Name toggles to descending and reverses row order', async () => {
-      const user = userEvent.setup()
-      renderWithProviders(<McpTab />)
-      await waitFor(() => expect(screen.getAllByText('builder-mcp').length).toBeGreaterThan(0))
-
-      const nameBtn = screen.getByRole('button', { name: /name/i })
-      await user.click(nameBtn) // asc -> desc
-
-      const rows = screen.getAllByRole('row').slice(1)
-      expect(rows[0]).toHaveTextContent('builder-mcp')
-      expect(rows[1]).toHaveTextContent('ai-community-slack-mcp')
-    })
-
-    it('clicking Tools sorts by tool count ascending', async () => {
-      server.use(
-        http.get('/api/mcp', () =>
-          HttpResponse.json([
-            { name: 'few-tools', status: 'ok', enabled: true, tools: ['t1'], disabledTools: [], command: 'node few' },
-            { name: 'many-tools', status: 'ok', enabled: true, tools: ['t1', 't2', 't3'], disabledTools: [], command: 'node many' },
-          ])
-        )
-      )
-      const user = userEvent.setup()
-      renderWithProviders(<McpTab />)
-      await waitFor(() => expect(screen.getAllByText('few-tools').length).toBeGreaterThan(0))
-
-      const toolsBtn = within(screen.getAllByRole('row')[0]).getByRole('button', { name: /tools/i })
-      await user.click(toolsBtn)
-
-      const rows = screen.getAllByRole('row').slice(1)
-      expect(rows[0]).toHaveTextContent('few-tools')
-      expect(rows[1]).toHaveTextContent('many-tools')
-    })
   })
 
   describe('MemoryTab Lessons sorting', () => {

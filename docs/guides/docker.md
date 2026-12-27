@@ -242,7 +242,7 @@ recreate the container as above, and it starts on the new image.
 
 ## Connecting GitHub and other OAuth providers
 
-**Settings → Connections** works in a container with the port mapping above
+**Settings → Connections & MCP** works in a container with the port mapping above
 and nothing more: no extra published port and no `dashboard.url` change.
 
 1. Register the provider's OAuth app with the redirect URI its card shows

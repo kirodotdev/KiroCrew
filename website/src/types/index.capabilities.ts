@@ -359,6 +359,27 @@ export interface DiscoveredMcpServer {
   /** Install methods derivable from the entry (capability: ["capability"]). */
   methods: string[]
   deprecated: boolean
+  /** Why the organization's policy refuses this server; "" or absent when allowed. */
+  blocked?: string
+  /** The slug of the connection that covers this server, when one does. */
+  connection?: string
+}
+
+/** One place the MCP page can find servers in (`GET /api/mcp/sources`). */
+export interface McpSource {
+  id: string
+  name: string
+  url: string
+  /** `edition`: added by the installed edition; `custom`: added by the user. */
+  kind: 'builtin' | 'custom' | 'edition'
+  enabled: boolean
+  editable: boolean
+  removable: boolean
+  keyRequired: boolean
+  /** Whether a key is stored. The key itself is never returned. */
+  keySet: boolean
+  status: 'ok' | 'off' | 'needs_key' | 'unreachable' | 'blocked'
+  message: string
 }
 
 /** Outcome of one provider leg in an MCP discovery search. */
@@ -408,7 +429,7 @@ export interface McpDiscoverInstallResult {
   name: string
   required_env: string[]
   method: string
-  /** False when the entry was written disabled (required env unset). Absent for capability installs. */
+  /** Whether the server is on now. A package manager always adds it on. */
   enabled?: boolean
   /** False when the install was saved but the agent spec was not rewritten. */
   agent_spec_rewritten?: boolean
@@ -597,6 +618,8 @@ export interface McpServer {
    *  and that one wins. `file` is the user's file (home shown as `~`), `command`
    *  the command or URL their entry names. Absent otherwise. */
   ownEntryUnused?: { file: string; command: string }
+  /** Why the organization's policy refuses this server. Absent when it is allowed. */
+  policyBlocked?: string
 }
 
 export interface McpApplyChange {

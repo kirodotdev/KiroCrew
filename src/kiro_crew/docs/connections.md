@@ -4,11 +4,11 @@
 reach: the MCP servers this install runs, and the third-party services you have
 signed into. A curated vendor connects in a click and its tools appear in your next
 session; a server nobody curated is added by hand on the **MCP Servers** page
-(**Customize → MCP Servers**, `/mcp`) and behaves the same way afterwards. The page
+(beside this one in Settings, or **Customize → MCP Servers**, `/mcp`) and behaves the same way afterwards. The page
 also reports whether each one is actually answering, which is usually the question
 you came with.
 
-Open it from the sidebar: **Settings → Connections**. The older
+Open it from the sidebar: **Settings → Connections & MCP**. The older
 `/connections` address still works and redirects there.
 
 The gallery ships on. To remove every Connections surface from an install, set
@@ -43,7 +43,7 @@ has no card, you can still add its MCP endpoint by hand as an ordinary remote se
 — you give up the curated scopes, the revoke link and the **Sign in** control, and
 you keep the tools. A vendor that admits clients by allowlist or waitlist (the last
 row above) is the exception on the Kiro Agent harness: until it admits Kiro, a row at
-its url reads **Sign-in unavailable**, unless its `oauth` block names a `clientId`
+its url reads **Sign in needed** and says the sign-in cannot finish, unless its `oauth` block names a `clientId`
 of your own. A confidential client's secret goes on that server's row on the
 **MCP Servers** page.
 
@@ -69,14 +69,15 @@ a channel turn, and only once per chat and provider while that card waits.
 A refresh that fails because the provider did not answer raises no card: the
 call fails with an error asking you to try again. A sign-in that fails while
 the chat is still loading the provider's tools, before any tool call, raises no
-card either: sign it in again under **Settings → Connections**.
+card either: sign it in again under **Settings → Connections & MCP**.
 A server you added by hand gets no such card: sign it in again on the **MCP
 Servers** page.
 
 ## Adding your own MCP server
 
 Anything not in the catalogue is added by hand on the **MCP Servers** page
-(**Customize → MCP Servers**, `/mcp`), not on Settings → Connections. A server takes
+(**Settings → Connections & MCP**, or **Customize → MCP Servers**, `/mcp`), not on
+the Connections page. A server takes
 one of two shapes, and exactly one:
 
 **stdio** — Kiro Crew launches a local process and talks to it over its pipes:
@@ -122,7 +123,7 @@ provider's own card. Minting is deliberately fenced to catalogue providers, so a
 hand-added row — even one pointing at a vendor that *is* in the catalogue — is sent
 to chat instead. That is accurate routing, not a missing button. On the Kiro Agent
 harness, a row at the url of a vendor that admits clients by allowlist or waitlist
-reads **Sign-in unavailable** instead, unless its `oauth` block names a `clientId`
+reads **Sign in needed** and says the sign-in cannot finish, unless its `oauth` block names a `clientId`
 of your own (see [The vendor catalogue](#the-vendor-catalogue)).
 
 Two other ways to authorize a remote server:
@@ -241,8 +242,8 @@ To connect it:
 3. Run `kirocrew config set hooks.confirm_tools '["@redmine/manage_time_entry"]'`,
    keeping any patterns you already list there. A server added on MCP Servers is
    otherwise approved for every tool, so not even a time entry would ask first.
-4. Choose **Add Custom**, paste this block, and enable it. Do not install it from
-   **Add Server**: the registry's entry leaves out `REDMINE_MCP_TRANSPORT`, and
+4. Choose **Add → Add your own**, paste this block, and add it. Do not add it from
+   **Find a server**: the registry's entry leaves out `REDMINE_MCP_TRANSPORT`, and
    without it the server opens a network port on every interface instead of talking
    to Kiro Crew. Set `REDMINE_URL` to your Redmine, and `ATTACHMENTS_DIR` to an
    absolute path of an empty folder; otherwise the server makes an `attachments`
@@ -334,7 +335,7 @@ cards and Slack), the split is:
 | Client ID | `config.json`, under `connections.oauth_clients.<slug>.client_id` |
 | Client secret | the encrypted vault, as `CONNECTIONS_<SLUG>_CLIENT_SECRET` |
 
-Enter both under **Settings → Connections**, which also shows the exact redirect URI
+Enter both under **Settings → Connections & MCP**, which also shows the exact redirect URI
 to register in the vendor console. The panel is write-only for the secret: it never
 reads one back, so a screenshot of it leaks nothing. An environment pair
 (`KIROCREW_CONNECTIONS_<SLUG>_CLIENT_ID` and `_CLIENT_SECRET`) overrides both, for
@@ -446,14 +447,14 @@ command or calls the URL and sends an MCP `initialize`.
 Results are cached, so a row you just fixed can keep reading stale until you re-probe
 it. The panel names that step.
 
-A remote server that answers with a challenge gets a second, separate badge about the
-sign-in: **Sign-in required** (a challenge was seen and neither `kiro-cli`'s cache
+A remote server that answers with a challenge shows its sign-in in the same status:
+**Sign in needed** (a challenge was seen and neither `kiro-cli`'s cache
 nor the KAS vault holds a grant), **Signed in** (either one holds it), or **Not
 verified** (the check could not tell). A server entry with `headers` reads **Not
 verified** unless `kiro-cli` holds its grant: Kiro Crew does not send those headers
 to the KAS engine as configured, so the vault entry's name cannot be worked out from
 the entry. The KAS vault name follows the engine's own key format; if a KAS upgrade
-changes that format, a signed-in server can read **Sign-in required** until Kiro Crew
+changes that format, a signed-in server can read **Sign in needed** until Kiro Crew
 catches up.
 
 ### Test

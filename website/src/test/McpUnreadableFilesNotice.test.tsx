@@ -18,10 +18,6 @@ const mockApi = vi.hoisted(() => ({
   acpBackends: vi.fn(),
 }))
 vi.mock('../api/client', () => ({ api: mockApi }))
-vi.mock('../providers', () => ({
-  useProvider: () => ({ displayName: 'kiro', labels: { pluginRegistryName: 'Packages' } }),
-}))
-vi.mock('../components/McpBrowserModal', () => ({ default: () => null }))
 
 import { ApiError } from '../api/apiError'
 import McpTab from '../pages/overview/McpTab'

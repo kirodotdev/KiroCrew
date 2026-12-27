@@ -2,10 +2,10 @@
  * Registered UI locations under Customize (the Capabilities page). One area of
  * `UI_LOCATIONS`; see `../descriptors.ts` for the two-step contract.
  *
- * Customize > MCP Servers opens on its Servers view unless a link asks for
- * Sharing, and Customize > Knowledge on its List view (local state, not the
- * URL), so the MCP server controls hang under the Servers view and Add Source
- * under the Sources view: the path names the click that reveals them.
+ * Customize > MCP Servers opens on its Installed view unless a link asks for
+ * Browse or Sharing, and Customize > Knowledge on its List view (local state,
+ * not the URL), so a control hangs under the view that draws it: the path names
+ * the click that reveals it. The MCP page's Add menu is above every view.
  */
 import type { UiLocationArea } from '../types'
 
@@ -25,7 +25,7 @@ export const LOCATIONS = {
     placements: [{ surface: 'capabilities', parent: 'tab.capabilities.mcp-servers', entry: 'tab' }],
   },
   // The Sharing view (the old MCP Management page): which servers run once,
-  // through the gateway, for every chat. The page opens on Servers; this tab is the click.
+  // through the gateway, for every chat. The page opens on Installed; this tab is the click.
   'mcp.sharing-view': {
     kind: 'tab',
     terms: {
@@ -37,7 +37,7 @@ export const LOCATIONS = {
     },
     placements: [{ surface: 'capabilities', parent: 'tab.capabilities.mcp-servers', entry: 'tab' }],
   },
-  // The page-wide switch in the sharing hero, above both views.
+  // The page-wide switch in the Sharing view's hero.
   'mcp.share-switch': {
     kind: 'toggle',
     label: { from: 'attr', attr: 'aria-label' },
@@ -45,7 +45,7 @@ export const LOCATIONS = {
       en: ['share mcp servers', 'route mcp servers through the gateway', 'mcp gateway on', 'run mcp servers once for every chat'],
       'zh-CN': ['共享 MCP 服务器', '开启 MCP 共享', 'MCP 网关'],
     },
-    placements: [{ surface: 'capabilities', parent: 'tab.capabilities.mcp-servers', entry: 'header' }],
+    placements: [{ surface: 'capabilities', parent: 'mcp.sharing-view', entry: 'header' }],
   },
   // The approval card's one button: it opens the review of every server whose
   // launch waits for approval (listed in a config file by hand, or a command
@@ -60,12 +60,12 @@ export const LOCATIONS = {
       'zh-CN': ['批准 MCP 启动', '批准 MCP 服务器', 'MCP 服务器未批准', '批准 MCP 更新'],
     },
     placements: [{
-      surface: 'capabilities', parent: 'tab.capabilities.mcp-servers', entry: 'content',
+      surface: 'capabilities', parent: 'mcp.sharing-view', entry: 'content',
       requires: [{ kind: 'condition', id: 'mcp_launch_awaiting_approval' }],
     }],
   },
-  // Paste or write a server's own config (opens McpCustomServerModal). The
-  // guide action `mcp.open_add` already points at this element.
+  // The Add menu, above every view: Find a server (Browse) or Add your own (an
+  // address, a command or pasted JSON). The guide action `mcp.open_add` points here.
   'mcp.add-custom': {
     kind: 'button',
     terms: {
@@ -75,22 +75,21 @@ export const LOCATIONS = {
       ],
       'zh-CN': [...ADD_MCP['zh-CN'], '自定义 MCP 服务器', '手动添加 MCP', 'MCP 配置', 'MCP 环境变量', '带环境变量的 MCP 服务器'],
     },
-    placements: [{ surface: 'capabilities', parent: 'mcp.servers-view', entry: 'toolbar' }],
+    placements: [{ surface: 'capabilities', parent: 'tab.capabilities.mcp-servers', entry: 'toolbar' }],
     guide: { action: 'mcp.open_add' },
   },
-  // Install one from the catalog browser.
+  // The Browse view: find a server in a source and add it.
   'mcp.add-server': {
-    kind: 'button',
+    kind: 'tab',
     terms: {
       en: [...ADD_MCP.en, 'install an mcp server', 'browse mcp servers', 'mcp store', 'mcp catalog', 'find mcp servers'],
       'zh-CN': [...ADD_MCP['zh-CN'], '安装 MCP', '安装 MCP 服务器', 'MCP 市场', '浏览 MCP 服务器'],
     },
-    placements: [{ surface: 'capabilities', parent: 'mcp.servers-view', entry: 'toolbar' }],
+    placements: [{ surface: 'capabilities', parent: 'tab.capabilities.mcp-servers', entry: 'tab' }],
   },
-  // The icon-only refresh beside the server filter: it re-probes every server.
+  // Check all, beside the server filter: it checks every server again.
   'mcp.probe': {
     kind: 'button',
-    label: { from: 'attr', attr: 'aria-label' },
     terms: {
       en: ['test my mcp servers', 'check mcp servers', 'refresh mcp servers', 'reconnect mcp servers', 'are my mcp servers working'],
       'zh-CN': ['检测 MCP 服务器', '测试 MCP 服务器', '刷新 MCP 服务器', '检查 MCP 连接'],

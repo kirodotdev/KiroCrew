@@ -1,14 +1,14 @@
-"""Featured rows for the Add Skill / Add Server dialogs.
+"""Featured rows for the Add Skill dialog and the MCP page's Browse view.
 
 Neither public catalog offers a public "popular" listing: skills.sh refuses a
 query under two characters and the MCP registry lists servers alphabetically.
-So the dialogs' starting list is a short bundled file,
+So their starting list is a short bundled file,
 ``data/discovery_featured.json``, of entries each provider can install by id.
 The handlers render them exactly like search results, so preview, install and
 the Installed badge go through the same code a search hit does.
 
 Read once and cached; a missing or malformed file yields no rows rather than
-breaking the dialog, which then falls back to its type-to-search hint.
+breaking the page, which then shows only its search box.
 """
 
 from __future__ import annotations

@@ -248,9 +248,8 @@ function resolveMcpOpenAdd(params: Record<string, unknown>): GuideActionResoluti
       titleVars: {},
       steps: [
         {
-          // The MCP Servers page's Servers view. Already showing (the page's
-          // default): the Add Custom button is visible and this step is
-          // reached at once.
+          // The MCP Servers page's Installed view. Already showing (the page's
+          // default): the Add button is visible and this step is reached at once.
           target: { kind: 'anchor', anchor: GUIDE_ANCHORS.mcpServersTab },
           complete: { kind: 'reach', targets: [anchor(GUIDE_ANCHORS.mcpAddCustom), anchor(GUIDE_ANCHORS.mcpCustomForm)] },
           textKey: 'components.guideLayer.step_mcp_open_tab',
@@ -260,9 +259,9 @@ function resolveMcpOpenAdd(params: Record<string, unknown>): GuideActionResoluti
           complete: { kind: 'reach', targets: [anchor(GUIDE_ANCHORS.mcpCustomJson)] },
           textKey: 'components.guideLayer.step_mcp_add_custom',
         },
-        // Into the form that just opened: the JSON box is where the command,
-        // its args and its env variables go, so the guide ends there, inside
-        // the dialog, never on the button that opened it.
+        // Into the form that just opened: the box takes an address, a command or
+        // JSON, so the guide ends there, inside the dialog, never on the button
+        // that opened it.
         {
           target: { kind: 'anchor', anchor: GUIDE_ANCHORS.mcpCustomJson },
           complete: { kind: 'ack' },

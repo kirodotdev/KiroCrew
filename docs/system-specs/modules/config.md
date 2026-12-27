@@ -2512,7 +2512,7 @@ keys`. Five exclusions from that warning are named in code:
   and read by `telegram/transport_dispatch.py`). Captured and round-tripped like any unknown
   section, and NOT reported as unrecognized because the product wrote it, or told the
   operator to.
-  `connections` is the second member: the Settings → Connections OAuth app form writes
+  `connections` is the second member: the Settings → Connections & MCP OAuth app form writes
   `connections.oauth_clients.<slug>.client_id`
   (`dashboard/handlers/connections.py`), which
   `connections/oauth_clients.py` reads back, and

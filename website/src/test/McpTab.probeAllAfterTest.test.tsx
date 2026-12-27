@@ -1,35 +1,30 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, within, waitFor } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter } from 'react-router-dom'
+import { screen, fireEvent, within, waitFor } from '@testing-library/react'
 import type { McpServer } from '../types'
+import { findRow, groupOf, listedServers, openRowMenu, reasonOf, renderMcpTab, rowOf, statusIn } from './McpTabTestUtils'
+import { waitForMenuFocusRestore } from './focusRestore'
 
-/* A "Probe MCP servers" round reads each server once, early, and answers only
- * when its slowest server has. A Test or Retry server on one server that
- * answers in between is the newer reading of that server, so the late round
- * must not paint its older row back over it. */
+/* A "Check all" round reads each server once, early, and answers only when its
+ * slowest server has. A check of one server that answers in between is the newer
+ * reading of that server, so the late round must not paint its older row back
+ * over it. While the round runs every row reads Checking… and offers no Reconnect,
+ * so such a check is one started before the round or the one a saved setup runs. */
 
 const mockApi = vi.hoisted(() => ({
   mcpServers: vi.fn(),
-  mcpDiscover: vi.fn(),
   mcpProbe: vi.fn(),
   mcpProbeOne: vi.fn(),
-  mcpApply: vi.fn(),
+  mcpCustomGet: vi.fn(),
+  mcpCustomUpdate: vi.fn(),
   mcpGlobalScopes: vi.fn(),
   mcpResetProbeFailures: vi.fn(),
   kirocrewConfig: vi.fn(),
   acpBackends: vi.fn(),
 }))
 vi.mock('../api/client', () => ({ api: mockApi }))
-vi.mock('../providers', () => ({
-  useProvider: () => ({ displayName: 'kiro', labels: { pluginRegistryName: 'Packages' } }),
-}))
-vi.mock('../components/McpBrowserModal', () => ({ default: () => null }))
-
-import McpTab from '../pages/overview/McpTab'
 
 // Each wait covers one chain: a mocked api call resolving, React Query writing the
-// list and the table re-rendering. None of them is timed; the bound only ends a lost run.
+// list and the rows re-rendering. None of them is timed; the bound only ends a lost run.
 const ROW_WAIT = { timeout: 5000 }
 
 const failing: McpServer = {
@@ -41,16 +36,11 @@ const failing: McpServer = {
   enabled: true,
   tools: [],
 }
+const fixed: McpServer = { ...failing, status: 'ok', error: '', tools: ['search'] }
+const stopped: McpServer = { ...failing, status: 'outdated', error: '', probeFailures: 3, probeFailing: true }
 const slow: McpServer = { ...failing, name: 'beta', command: 'beta-cmd', status: 'ok', error: '', tools: ['fetch'] }
-
-function renderTab() {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
-    <MemoryRouter>
-      <QueryClientProvider client={qc}><McpTab /></QueryClientProvider>
-    </MemoryRouter>,
-  )
-}
+/** beta with *n* tools: a count on its row names which answer reached the page. */
+const slowWith = (n: number): McpServer => ({ ...slow, tools: ['fetch', 'list', 'post'].slice(0, n) })
 
 beforeEach(() => {
   vi.resetAllMocks()
@@ -58,147 +48,162 @@ beforeEach(() => {
   mockApi.mcpServers.mockResolvedValue([failing, slow])
   mockApi.acpBackends.mockResolvedValue({ backends: [] })
   mockApi.kirocrewConfig.mockResolvedValue({})
-  mockApi.mcpDiscover.mockResolvedValue({ servers: [] })
 })
 
-describe('McpTab: a probe round that answers after a Test', () => {
-  it('keeps the tested row instead of the round\'s older reading of it', async () => {
+/** Presses Check all and leaves the round running until the returned call answers it.
+ *  The list read that follows a round stays open, so what shows is the round's answer. */
+async function startRound(): Promise<(rows: McpServer[]) => void> {
+  let finish: (rows: McpServer[]) => void = () => {}
+  mockApi.mcpProbe.mockReturnValue(new Promise<McpServer[]>(resolve => { finish = resolve }))
+  fireEvent.click(screen.getByRole('button', { name: 'Check all' }))
+  await waitFor(() => expect(mockApi.mcpProbe).toHaveBeenCalledTimes(1), ROW_WAIT)
+  await waitFor(() => expect(statusIn(rowOf('beta'))).toHaveTextContent('Checking…'), ROW_WAIT)
+  return rows => {
+    mockApi.mcpServers.mockReturnValue(new Promise(() => {}))
+    finish(rows)
+  }
+}
+
+const expectStatus = (name: string, status: string) =>
+  waitFor(() => expect(statusIn(rowOf(name)).textContent).toBe(status), ROW_WAIT)
+const expectTools = (name: string, line: string) => waitFor(() => expect(reasonOf(name)).toBe(line), ROW_WAIT)
+
+const pressReconnect = () => fireEvent.click(within(rowOf('alpha')).getByRole('button', { name: 'Reconnect' }))
+
+/** Edits alpha's setup and saves it, which checks alpha at once. */
+async function saveAlphaSetup() {
+  mockApi.mcpCustomGet.mockResolvedValue({ name: 'alpha', spec: { command: 'alpha-cmd' }, enabled: true })
+  mockApi.mcpCustomUpdate.mockResolvedValue({ ok: true })
+  fireEvent.click(within(await openRowMenu('alpha')).getByRole('menuitem', { name: 'Edit setup' }))
+  await waitForMenuFocusRestore()
+  const dialog = within(await screen.findByRole('dialog', undefined, ROW_WAIT))
+  await waitFor(() => expect(dialog.getByRole('button', { name: 'Save and check' })).toBeEnabled(), ROW_WAIT)
+  fireEvent.click(dialog.getByRole('button', { name: 'Save and check' }))
+  await waitFor(() => expect(mockApi.mcpProbeOne).toHaveBeenCalledWith('alpha'), ROW_WAIT)
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), ROW_WAIT)
+}
+
+describe('McpTab: a round that answers after a check of one server', () => {
+  it('keeps the checked row instead of the round\'s older reading of it', async () => {
+    mockApi.mcpServers.mockResolvedValue([{ ...failing, kirocrewManaged: true }, slow])
+    mockApi.mcpProbeOne.mockResolvedValue({ ...fixed, kirocrewManaged: true, probedAt: 1700000100 })
+    renderMcpTab()
+    expect(statusIn(await findRow('alpha'))).toHaveTextContent("Can't start")
+
     // The round has read alpha (still failing) and waits on slow server beta.
-    let finishRound: (rows: McpServer[]) => void = () => {}
-    mockApi.mcpProbe.mockReturnValue(new Promise<McpServer[]>(resolve => { finishRound = resolve }))
-    mockApi.mcpProbeOne.mockResolvedValue({ ...failing, status: 'ok', error: '', tools: ['search'], probedAt: 1700000100 })
+    const finishRound = await startRound()
+    // The person fixes alpha's setup while the round still runs: its check passes.
+    mockApi.mcpServers.mockResolvedValue([{ ...fixed, kirocrewManaged: true }, slowWith(2)])
+    await saveAlphaSetup()
+    await expectTools('beta', '2 tools')
+    await expectTools('alpha', '1 tool')
 
-    renderTab()
-    const alphaRow = (await screen.findByText('alpha', { selector: 'code' }, ROW_WAIT)).closest('tbody')!
-    expect(within(alphaRow).getByText('connection refused')).toBeTruthy()
+    // The round now answers with the reading it took before the fix.
+    finishRound([{ ...failing, kirocrewManaged: true }, slowWith(3)])
+    await expectTools('beta', '3 tools')
+    await expectStatus('beta', 'Connected')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Probe MCP servers' }))
-    await waitFor(() => expect(mockApi.mcpProbe).toHaveBeenCalled(), ROW_WAIT)
-
-    // The person fixed alpha and tests it while the round still runs: it passes.
-    fireEvent.click(within(alphaRow).getByRole('button', { name: 'Test' }))
-    await waitFor(() => expect(within(alphaRow).queryByText('connection refused')).toBeNull(), ROW_WAIT)
-
-    // The round now answers with the reading it took before the Test.
-    finishRound([failing, { ...slow, tools: ['fetch', 'post'] }])
-    // beta's new tool list is the round's answer reaching the page.
-    const betaRow = (await screen.findByText('beta', { selector: 'code' }, ROW_WAIT)).closest('tbody')!
-    await within(betaRow).findByText('2 tools', {}, ROW_WAIT)
-
-    // alpha still shows the Test's newer reading.
-    const alphaAfter = screen.getByText('alpha', { selector: 'code' }).closest('tbody')!
-    expect(within(alphaAfter).queryByText('connection refused')).toBeNull()
+    // alpha still shows the newer reading.
+    await expectStatus('alpha', 'Connected')
+    expect(groupOf('alpha')).toBe('ready')
   })
 
-  it('keeps the row a Retry server released while the round ran', async () => {
-    const quarantined: McpServer = { ...failing, status: 'outdated', error: '', probeFailures: 3, probeFailing: true }
-    mockApi.mcpServers.mockResolvedValue([quarantined, slow])
-    let finishRound: (rows: McpServer[]) => void = () => {}
-    mockApi.mcpProbe.mockReturnValue(new Promise<McpServer[]>(resolve => { finishRound = resolve }))
+  it('keeps the row a check released from its stop while the round ran', async () => {
+    mockApi.mcpServers.mockResolvedValue([{ ...stopped, kirocrewManaged: true }, slow])
     mockApi.mcpResetProbeFailures.mockResolvedValue({ ok: true, name: 'alpha', released: true })
-    const released: McpServer = { ...failing, status: 'ok', error: '', tools: ['search'] }
-    mockApi.mcpProbeOne.mockResolvedValue(released)
+    mockApi.mcpProbeOne.mockResolvedValue({ ...fixed, kirocrewManaged: true })
+    renderMcpTab()
+    await findRow('alpha')
+    const finishRound = await startRound()
 
-    renderTab()
-    const retry = await screen.findByRole('button', { name: /Retry server/ }, ROW_WAIT)
-    fireEvent.click(screen.getByRole('button', { name: 'Probe MCP servers' }))
-    await waitFor(() => expect(mockApi.mcpProbe).toHaveBeenCalled(), ROW_WAIT)
-
-    // Retry server releases alpha and its probe passes; the gateway's list now says so
+    // The save releases alpha and its check passes; the gateway's list now says so
     // too. Its refetch is marked by beta's second tool, so it has landed before the round.
-    mockApi.mcpServers.mockResolvedValue([released, { ...slow, tools: ['fetch', 'list'] }])
-    fireEvent.click(retry)
-    const betaRow = (await screen.findByText('beta', { selector: 'code' }, ROW_WAIT)).closest('tbody')!
-    await within(betaRow).findByText('2 tools', {}, ROW_WAIT)
-    expect(screen.queryByText('Quarantined')).toBeNull()
+    mockApi.mcpServers.mockResolvedValue([{ ...fixed, kirocrewManaged: true }, slowWith(2)])
+    await saveAlphaSetup()
+    expect(mockApi.mcpResetProbeFailures).toHaveBeenCalledWith('alpha')
+    await expectTools('beta', '2 tools')
 
-    // The round answers with the quarantined reading it took before the release;
+    // The round answers with the stopped reading it took before the release;
     // beta's third tool marks the round's answer reaching the page.
-    finishRound([quarantined, { ...slow, tools: ['fetch', 'list', 'post'] }])
-    await within(betaRow).findByText('3 tools', {}, ROW_WAIT)
-    expect(screen.queryByText('Quarantined')).toBeNull()
+    finishRound([{ ...stopped, kirocrewManaged: true }, slowWith(3)])
+    await expectTools('beta', '3 tools')
+    await expectStatus('alpha', 'Connected')
   })
 
-  it('keeps a Retry server row whose clear was still running when the round started', async () => {
-    const quarantined: McpServer = { ...failing, status: 'outdated', error: '', probeFailures: 3, probeFailing: true }
-    mockApi.mcpServers.mockResolvedValue([quarantined, slow])
-    let finishClear: () => void = () => {}
-    mockApi.mcpResetProbeFailures.mockReturnValue(new Promise(resolve => { finishClear = () => resolve({ ok: true, name: 'alpha', released: true }) }))
-    let finishRound: (rows: McpServer[]) => void = () => {}
-    mockApi.mcpProbe.mockReturnValue(new Promise<McpServer[]>(resolve => { finishRound = resolve }))
-    const released: McpServer = { ...failing, status: 'ok', error: '', tools: ['search'] }
-    mockApi.mcpProbeOne.mockResolvedValue(released)
-
-    renderTab()
-    fireEvent.click(await screen.findByRole('button', { name: /Retry server/ }, ROW_WAIT))
+  it('keeps a reconnected row whose release was still running when the round started', async () => {
+    mockApi.mcpServers.mockResolvedValue([stopped, slow])
+    let finishRelease: () => void = () => {}
+    mockApi.mcpResetProbeFailures.mockReturnValue(new Promise(resolve => { finishRelease = () => resolve({ ok: true, name: 'alpha', released: true }) }))
+    mockApi.mcpProbeOne.mockResolvedValue(fixed)
+    renderMcpTab()
+    await findRow('alpha')
+    pressReconnect()
     await waitFor(() => expect(mockApi.mcpResetProbeFailures).toHaveBeenCalled(), ROW_WAIT)
-    fireEvent.click(screen.getByRole('button', { name: 'Probe MCP servers' }))
-    await waitFor(() => expect(mockApi.mcpProbe).toHaveBeenCalled(), ROW_WAIT)
+    const finishRound = await startRound()
 
-    // The clear answers after the round started, so the one-server probe runs during it.
-    mockApi.mcpServers.mockResolvedValue([released, { ...slow, tools: ['fetch', 'list'] }])
-    finishClear()
-    const betaRow = (await screen.findByText('beta', { selector: 'code' }, ROW_WAIT)).closest('tbody')!
-    await within(betaRow).findByText('2 tools', {}, ROW_WAIT)
-    expect(screen.queryByText('Quarantined')).toBeNull()
+    // The release answers after the round started, so the one-server check runs during it.
+    mockApi.mcpServers.mockResolvedValue([fixed, slowWith(2)])
+    finishRelease()
+    await expectTools('beta', '2 tools')
+    await expectTools('alpha', '1 tool')
 
-    finishRound([quarantined, { ...slow, tools: ['fetch', 'list', 'post'] }])
-    await within(betaRow).findByText('3 tools', {}, ROW_WAIT)
-    expect(screen.queryByText('Quarantined')).toBeNull()
+    finishRound([stopped, slowWith(3)])
+    await expectTools('beta', '3 tools')
+    await expectStatus('alpha', 'Connected')
   })
 
-  it('takes the round\'s row when no Test answered during it', async () => {
-    let finishRound: (rows: McpServer[]) => void = () => {}
-    mockApi.mcpProbe.mockReturnValue(new Promise<McpServer[]>(resolve => { finishRound = resolve }))
+  it('takes the round\'s row when no other check answered during it', async () => {
     mockApi.mcpServers.mockResolvedValue([{ ...failing, status: 'ok', error: '' }, slow])
-
-    renderTab()
-    await screen.findByText('alpha', { selector: 'code' }, ROW_WAIT)
-    fireEvent.click(screen.getByRole('button', { name: 'Probe MCP servers' }))
-    await waitFor(() => expect(mockApi.mcpProbe).toHaveBeenCalled(), ROW_WAIT)
+    renderMcpTab()
+    expect(statusIn(await findRow('alpha'))).toHaveTextContent('Connected')
+    const finishRound = await startRound()
     finishRound([failing, slow])
 
-    const alphaRow = (await screen.findByText('alpha', { selector: 'code' }, ROW_WAIT)).closest('tbody')!
-    expect(await within(alphaRow).findByText('connection refused', {}, ROW_WAIT)).toBeTruthy()
+    await expectStatus('alpha', "Can't start")
   })
 
-  it('takes the round\'s row for a server tested before the round started', async () => {
-    mockApi.mcpProbeOne.mockResolvedValue({ ...failing, status: 'ok', error: '' })
-    let finishRound: (rows: McpServer[]) => void = () => {}
-    mockApi.mcpProbe.mockReturnValue(new Promise<McpServer[]>(resolve => { finishRound = resolve }))
+  it('takes the round\'s row for a server checked before the round started', async () => {
+    mockApi.mcpProbeOne.mockResolvedValue(fixed)
+    renderMcpTab()
+    await findRow('alpha')
+    pressReconnect()
+    await expectStatus('alpha', 'Connected')
 
-    renderTab()
-    const alphaRow = (await screen.findByText('alpha', { selector: 'code' }, ROW_WAIT)).closest('tbody')!
-    fireEvent.click(within(alphaRow).getByRole('button', { name: 'Test' }))
-    await waitFor(() => expect(within(alphaRow).queryByText('connection refused')).toBeNull(), ROW_WAIT)
-    await waitFor(() => expect(within(alphaRow).getByRole('button', { name: 'Test' })).toBeEnabled(), ROW_WAIT)
-
-    fireEvent.click(screen.getByRole('button', { name: 'Probe MCP servers' }))
-    await waitFor(() => expect(mockApi.mcpProbe).toHaveBeenCalled(), ROW_WAIT)
+    const finishRound = await startRound()
     finishRound([failing, slow])
-
-    const after = (await screen.findByText('alpha', { selector: 'code' }, ROW_WAIT)).closest('tbody')!
-    expect(await within(after).findByText('connection refused', {}, ROW_WAIT)).toBeTruthy()
+    await expectStatus('alpha', "Can't start")
   })
 
-  it('takes the round\'s row for a server whose Test started before the round and answered during it', async () => {
-    // A local server's Test holds the same-process lock, so the round reads it after the Test.
-    let finishTest: (row: McpServer) => void = () => {}
-    mockApi.mcpProbeOne.mockReturnValue(new Promise<McpServer>(resolve => { finishTest = resolve }))
-    let finishRound: (rows: McpServer[]) => void = () => {}
-    mockApi.mcpProbe.mockReturnValue(new Promise<McpServer[]>(resolve => { finishRound = resolve }))
-
-    renderTab()
-    const alphaRow = (await screen.findByText('alpha', { selector: 'code' }, ROW_WAIT)).closest('tbody')!
-    fireEvent.click(within(alphaRow).getByRole('button', { name: 'Test' }))
+  it('takes the round\'s row for a server whose check started before the round and answered during it', async () => {
+    // A local server's checks share one lock, so the round reads it after the first one.
+    let finishCheck: (row: McpServer) => void = () => {}
+    mockApi.mcpProbeOne.mockReturnValue(new Promise<McpServer>(resolve => { finishCheck = resolve }))
+    renderMcpTab()
+    await findRow('alpha')
+    pressReconnect()
     await waitFor(() => expect(mockApi.mcpProbeOne).toHaveBeenCalled(), ROW_WAIT)
-    fireEvent.click(screen.getByRole('button', { name: 'Probe MCP servers' }))
-    await waitFor(() => expect(mockApi.mcpProbe).toHaveBeenCalled(), ROW_WAIT)
+    const finishRound = await startRound()
 
-    finishTest({ ...failing, status: 'ok', error: '' })
-    await waitFor(() => expect(within(alphaRow).queryByText('connection refused')).toBeNull(), ROW_WAIT)
+    finishCheck(fixed)
+    await expectTools('alpha', '1 tool')
 
     finishRound([failing, slow])
-    expect(await within(alphaRow).findByText('connection refused', {}, ROW_WAIT)).toBeTruthy()
+    await expectStatus('alpha', "Can't start")
+  })
+})
+
+// The round answers with the servers it found when it started.
+describe('McpTab: the list changed while a round ran', () => {
+  it('reads the list after the round, so a removed server does not come back and an added one stays', async () => {
+    let finish: (rows: McpServer[]) => void = () => {}
+    mockApi.mcpProbe.mockReturnValue(new Promise<McpServer[]>(resolve => { finish = resolve }))
+    renderMcpTab()
+    await findRow('alpha')
+    fireEvent.click(screen.getByRole('button', { name: 'Check all' }))
+    await waitFor(() => expect(mockApi.mcpProbe).toHaveBeenCalledTimes(1), ROW_WAIT)
+
+    mockApi.mcpServers.mockResolvedValue([slow, { ...slow, name: 'gamma' }])
+    finish([failing, slow])
+    await waitFor(() => expect(listedServers()).toEqual(['beta', 'gamma']), ROW_WAIT)
   })
 })

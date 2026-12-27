@@ -12,7 +12,7 @@ const mockApi = vi.hoisted(() => ({
   connectionsMintServer: vi.fn(),
   connectionsMintServerState: vi.fn(),
   mcpOAuthRelay: vi.fn(),
-  mcpProbe: vi.fn(),
+  mcpProbeOne: vi.fn(),
 }))
 vi.mock('../api/client', async () => {
   const actual = await vi.importActual<typeof import('../api/client')>('../api/client')
@@ -29,9 +29,16 @@ import McpRowSignIn from '../pages/overview/McpRowSignIn'
 import { McpStagedEditsProvider, useSetMcpStagedEdits } from '../pages/connections/mcpStagedEditsContext'
 
 const VALID_RETURN = 'http://127.0.0.1:52100/?code=abc123'
+/** The page's list, with a second server a one-server probe must leave alone. */
+function seedList() {
+  const other = { name: 'other', status: 'needs_auth', tools: [] }
+  queryClient.setQueryData(['mcp-servers'], [other, { name: 'notion', status: 'needs_auth', tools: [], authChallenge: true }])
+  return other
+}
 
 beforeEach(() => {
   Object.values(mockApi).forEach(m => m.mockReset())
+  mockApi.mcpProbeOne.mockReset() // by name: CarriedMockAnswerRatchet cannot read the loop above
   vi.useFakeTimers()
 })
 
@@ -41,6 +48,7 @@ afterEach(() => {
   // fire the probe and the dead-end state updates outside any act scope.
   cleanup()
   vi.runOnlyPendingTimers()
+  queryClient.removeQueries({ queryKey: ['mcp-servers'] })
   vi.useRealTimers()
   vi.restoreAllMocks()
 })
@@ -90,6 +98,21 @@ describe('McpRowSignIn', () => {
   it('reads "Sign in again" for a row that already holds a grant', () => {
     render(<McpRowSignIn target={{ server: 'docsServer' }} serverName="docsServer" again />)
     expect(screen.getByRole('button', { name: 'Sign in again' })).toBeInTheDocument()
+  })
+
+  it('starts once by itself when the press that opened it already asked for the sign-in', async () => {
+    mockApi.connectionsMintServer.mockReturnValue(new Promise(() => {}))
+    const onStarted = vi.fn()
+    const control = () => <McpRowSignIn target={{ server: 'corp-wiki' }} serverName="corp-wiki" autoStart onStarted={onStarted} />
+    const { rerender } = render(control())
+    await flush()
+
+    expect(screen.getByRole('status')).toHaveTextContent(/Preparing/)
+    expect(onStarted).toHaveBeenCalledTimes(1)
+    // A list refetch redraws the row before the parent has cleared the request.
+    rerender(control())
+    await flush()
+    expect(mockApi.connectionsMintServer.mock.calls).toEqual([['corp-wiki']])
   })
 
   it('mints, polls, and renders the authorize link once the URL arrives', async () => {
@@ -151,12 +174,12 @@ describe('McpRowSignIn', () => {
   })
 
   it('probes and repaints instead of a false timeout when the mint reports granted', async () => {
-    const setData = vi.spyOn(queryClient, 'setQueryData')
+    const other = seedList()
     mockApi.connectionsMint.mockResolvedValue({ ok: true, slug: 'notion', state: 'minting', token: 't1' })
     // A concurrent flow finished the sign-in before this attempt produced a URL.
     mockApi.connectionsMintState.mockResolvedValue({ slug: 'notion', state: 'granted' })
-    const probed = [{ name: 'notion', status: 'ok', tools: [], authChallenge: true, authGrantPresent: true }]
-    mockApi.mcpProbe.mockResolvedValue(probed)
+    const probed = { name: 'notion', status: 'ok', tools: [], authChallenge: true, authGrantPresent: true }
+    mockApi.mcpProbeOne.mockResolvedValue(probed)
 
     render(<McpRowSignIn target={{ slug: 'notion' }} serverName="notion" />)
     fireEvent.click(screen.getByRole('button', { name: /Sign in/ }))
@@ -164,8 +187,8 @@ describe('McpRowSignIn', () => {
 
     // Fresh probe (not a cache read: GET /api/mcp replays the pre-consent
     // observation) repaints the table; no timeout error, no error alert.
-    expect(mockApi.mcpProbe).toHaveBeenCalled()
-    expect(setData).toHaveBeenCalledWith(['mcp-servers'], probed)
+    expect(mockApi.mcpProbeOne).toHaveBeenCalledWith('notion')
+    expect(queryClient.getQueryData(['mcp-servers'])).toEqual([other, probed])
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     // Back to idle — the repainted row (source of truth) decides what renders.
     expect(screen.getByRole('button', { name: /Sign in/ })).toBeInTheDocument()
@@ -178,7 +201,7 @@ describe('McpRowSignIn', () => {
     render(<McpRowSignIn target={{ slug: 'notion' }} serverName="notion" />)
     fireEvent.click(screen.getByRole('button', { name: /Sign in/ }))
     await tickPolls(1)
-    expect(screen.getByRole('alert')).toHaveTextContent(/Could not start the sign-in/)
+    expect(screen.getByRole('alert')).toHaveTextContent(/Authorization setup timed out/)
   })
 
   it('names the refused endpoint and the oauth_endpoints.json remedy when the gate rejects the URL', async () => {
@@ -204,6 +227,23 @@ describe('McpRowSignIn', () => {
     )
     expect(screen.getByRole('button', { name: /Try again/ })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Ask the agent/ })).toBeInTheDocument()
+  })
+
+  it.each([
+    ['mint_sign_in_rejected', 'docsServer did not accept the sign-in.'],
+    ['mint_kiro_cli_signed_out', 'Connect needs kiro-cli installed and signed in on this machine.'],
+    ['mint_timeouterror', 'Authorization setup timed out before an approval address was ready.'],
+    ['mint_something_new', 'Could not start the sign-in. Try again.'],
+  ])('says what a sign-in that ended %s ran into', async (reason, line) => {
+    mockApi.connectionsMintServer.mockResolvedValue({ ok: true, slug: 'docsServer', state: 'minting', token: 't1' })
+    mockApi.connectionsMintServerState.mockResolvedValue({ slug: 'docsServer', state: 'failed', reason })
+
+    render(<McpRowSignIn target={{ server: 'docsServer' }} serverName="docsServer" />)
+    fireEvent.click(screen.getByRole('button', { name: /Sign in/ }))
+    await tickPolls(1)
+
+    expect(screen.getByRole('alert')).toHaveTextContent(line)
+    expect(screen.getByRole('button', { name: /Try again/ })).toBeInTheDocument()
   })
 
   it('keeps the unnamed refusal, with no remedy link, when the backend could not name the endpoint', async () => {
@@ -241,13 +281,10 @@ describe('McpRowSignIn', () => {
   })
 
   describe('relay affordance', () => {
-    async function reachAuthorize(errorSlotId?: string) {
+    async function reachAuthorize() {
       mockApi.connectionsMint.mockResolvedValue({ ok: true, slug: 'notion', state: 'minting', token: 't1' })
       mockApi.connectionsMintState.mockResolvedValue({ slug: 'notion', state: 'waiting', oauth_url: 'https://mcp.notion.com/authorize' })
-      render(<>
-        <McpRowSignIn target={{ slug: 'notion' }} serverName="notion" errorSlotId={errorSlotId} />
-        <div id="slot" data-testid="slot" />
-      </>)
+      render(<McpRowSignIn target={{ slug: 'notion' }} serverName="notion" />)
       fireEvent.click(screen.getByRole('button', { name: /Sign in/ }))
       await tickPolls(1)
       screen.getByRole('link', { name: /Authorize notion/ })
@@ -305,21 +342,21 @@ describe('McpRowSignIn', () => {
       expect(screen.queryByLabelText('Return address')).not.toBeInTheDocument()
     })
 
-    it.each([undefined, 'slot'])('keeps the input after a generic relay failure, its error in the slot when there is one (%s)', async slotId => {
+    it('keeps the input after a generic relay failure, with the error under it', async () => {
       // A bad pasted URL is retryable in the same input — it does NOT tear down
       // to the error phase.
       mockApi.mcpOAuthRelay.mockRejectedValue(new Error('network'))
-      await reachAuthorize(slotId)
+      await reachAuthorize()
 
       const input = screen.getByLabelText('Return address')
       fireEvent.change(input, { target: { value: VALID_RETURN } })
       fireEvent.click(screen.getByRole('button', { name: /Complete connection/ }))
       await flush()
 
-      expect(screen.getByRole('alert')).toHaveTextContent(/Could not complete the connection/)
-      expect(screen.getByTestId('slot').contains(screen.getByRole('alert'))).toBe(slotId === 'slot')
+      const alert = screen.getByRole('alert')
+      expect(alert).toHaveTextContent(/Could not complete the connection/)
       // The input remains, no error-phase Try again.
-      expect(screen.getByLabelText('Return address')).toBeInTheDocument()
+      expect(screen.getByLabelText('Return address').compareDocumentPosition(alert)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
       expect(screen.queryByRole('button', { name: /Try again/ })).not.toBeInTheDocument()
     })
 
@@ -329,9 +366,9 @@ describe('McpRowSignIn', () => {
       // the error phase (Try again), not a reopened inline input.
       vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue(undefined)
       mockApi.mcpOAuthRelay.mockResolvedValue({ ok: true })
-      mockApi.mcpProbe.mockResolvedValue([
+      mockApi.mcpProbeOne.mockResolvedValue(
         { name: 'notion', status: 'needs_auth', tools: [], authChallenge: true, authGrantPresent: false },
-      ])
+      )
       await reachAuthorize()
 
       const input = screen.getByLabelText('Return address')
@@ -343,7 +380,7 @@ describe('McpRowSignIn', () => {
       // The server's completion never arrives; after 60s the dead-end routes out.
       await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
       await flush()
-      expect(mockApi.mcpProbe).toHaveBeenCalled()
+      expect(mockApi.mcpProbeOne).toHaveBeenCalled()
       expect(screen.getByRole('alert')).toHaveTextContent(/did not complete/)
       expect(screen.getByRole('button', { name: /Try again/ })).toBeInTheDocument()
       expect(screen.queryByLabelText('Return address')).not.toBeInTheDocument()
@@ -351,12 +388,12 @@ describe('McpRowSignIn', () => {
 
     it('suppresses the delivery-timeout error when the fresh probe shows the grant landed', async () => {
       vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue(undefined)
-      const setData = vi.spyOn(queryClient, 'setQueryData')
+      const other = seedList()
       mockApi.mcpOAuthRelay.mockResolvedValue({ ok: true })
       // The gateway finished the exchange after the relay; only a FRESH probe
       // can see it (GET /api/mcp replays the cached pre-consent observation).
-      const probed = [{ name: 'notion', status: 'ok', tools: [], authChallenge: true, authGrantPresent: true }]
-      mockApi.mcpProbe.mockResolvedValue(probed)
+      const probed = { name: 'notion', status: 'ok', tools: [], authChallenge: true, authGrantPresent: true }
+      mockApi.mcpProbeOne.mockResolvedValue(probed)
       await reachAuthorize()
 
       const input = screen.getByLabelText('Return address')
@@ -367,7 +404,7 @@ describe('McpRowSignIn', () => {
 
       await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
       // Probe repainted the table; NO false "did not complete" on the success path.
-      expect(setData).toHaveBeenCalledWith(['mcp-servers'], probed)
+      expect(queryClient.getQueryData(['mcp-servers'])).toEqual([other, probed])
       expect(screen.queryByRole('alert')).not.toBeInTheDocument()
       // Delivered state persists until the repainted row unmounts the component.
       expect(screen.getByRole('status')).toHaveTextContent(/Code delivered/)
@@ -380,14 +417,14 @@ describe('McpRowSignIn', () => {
       // paste-back, so the row would stick on "Authorize {{name}}" unless the
       // component keeps watching the mint feed. Once it reports granted, a fresh
       // probe repaints the row and the component drops back to idle.
-      const setData = vi.spyOn(queryClient, 'setQueryData')
+      const other = seedList()
       mockApi.connectionsMint.mockResolvedValue({ ok: true, slug: 'notion', state: 'minting', token: 't1' })
       // First a URL (→ authorize), then the local authorize completes (granted).
       mockApi.connectionsMintState
         .mockResolvedValueOnce({ slug: 'notion', state: 'waiting', oauth_url: 'https://mcp.notion.com/authorize' })
         .mockResolvedValue({ slug: 'notion', state: 'granted' })
-      const probed = [{ name: 'notion', status: 'ok', tools: [], authChallenge: true, authGrantPresent: true }]
-      mockApi.mcpProbe.mockResolvedValue(probed)
+      const probed = { name: 'notion', status: 'ok', tools: [], authChallenge: true, authGrantPresent: true }
+      mockApi.mcpProbeOne.mockResolvedValue(probed)
 
       render(<McpRowSignIn target={{ slug: 'notion' }} serverName="notion" />)
       fireEvent.click(screen.getByRole('button', { name: /Sign in/ }))
@@ -397,8 +434,8 @@ describe('McpRowSignIn', () => {
 
       // The authorize-phase poll fires; granted → probe → idle.
       await tickPolls(1)
-      expect(mockApi.mcpProbe).toHaveBeenCalled()
-      expect(setData).toHaveBeenCalledWith(['mcp-servers'], probed)
+      expect(mockApi.mcpProbeOne).toHaveBeenCalled()
+      expect(queryClient.getQueryData(['mcp-servers'])).toEqual([other, probed])
       expect(screen.getByRole('button', { name: /Sign in/ })).toBeInTheDocument()
       expect(screen.queryByRole('link', { name: /Authorize notion/ })).not.toBeInTheDocument()
     })
@@ -408,9 +445,9 @@ describe('McpRowSignIn', () => {
       mockApi.connectionsMintServerState
         .mockResolvedValueOnce({ slug: 'oauth-demo', state: 'waiting', oauth_url: 'https://oauth.example.com/authorize' })
         .mockResolvedValue({ slug: 'oauth-demo', state: 'granted', not_saved: true })
-      mockApi.mcpProbe.mockResolvedValue([
+      mockApi.mcpProbeOne.mockResolvedValue(
         { name: 'oauth-demo', status: 'needs_auth', tools: [], authChallenge: true, authGrantPresent: false },
-      ])
+      )
 
       render(<McpRowSignIn target={{ server: 'oauth-demo' }} serverName="oauth-demo" />)
       fireEvent.click(screen.getByRole('button', { name: /Sign in/ }))
@@ -418,7 +455,7 @@ describe('McpRowSignIn', () => {
       expect(screen.getByRole('link', { name: /Authorize oauth-demo/ })).toBeInTheDocument()
 
       await tickPolls(1)
-      expect(mockApi.mcpProbe).toHaveBeenCalled()
+      expect(mockApi.mcpProbeOne).toHaveBeenCalled()
       expect(screen.getByRole('button', { name: /Sign in/ })).toBeInTheDocument()
       const line = screen.getByTestId('mcp-row-sign-in-not-saved')
       expect(line.textContent).toBe('Nothing was connected: MCP sign-ins are not saved. Chats ask you to sign in when they need it.')
@@ -442,7 +479,7 @@ describe('McpRowSignIn', () => {
       await tickPolls(1)
       expect(screen.getByRole('link', { name: /Authorize notion/ })).toBeInTheDocument()
       await tickPolls(1)
-      expect(screen.getByRole('alert')).toHaveTextContent(/Could not start the sign-in/)
+      expect(screen.getByRole('alert')).toHaveTextContent(/Authorization setup timed out/)
       expect(screen.getByRole('button', { name: /Try again/ })).toBeInTheDocument()
     })
   })
@@ -456,12 +493,12 @@ describe('McpRowSignIn', () => {
 
       render(<McpRowSignIn target={{ slug: 'notion' }} serverName="notion" />)
       // Idle: no caption.
-      expect(screen.queryByText(/refresh this row/)).not.toBeInTheDocument()
+      expect(screen.queryByText(/This updates after you approve/)).not.toBeInTheDocument()
 
       fireEvent.click(screen.getByRole('button', { name: /Sign in/ }))
       await tickPolls(1)
-      // Authorize: caption present, naming the Probe MCP servers control.
-      expect(screen.getByText(/Use Probe MCP servers above to refresh this row/)).toBeInTheDocument()
+      // Authorize: caption present, naming the Reconnect button beside it.
+      expect(screen.getByText(/This updates after you approve\. If it doesn't, press Reconnect\./)).toBeInTheDocument()
     })
   })
 })

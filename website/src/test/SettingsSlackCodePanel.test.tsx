@@ -1326,7 +1326,7 @@ describe('Slack tools for your agents (Slack MCP) switch', () => {
     expect(points).toEqual([
       // Each names its own action and says what to do.
       "Keep this Slack app to your own workspace: leave the app's Manage Distribution page in Slack alone. If you turn on public distribution there, Slack turns these tools off.",
-      "Save this app's Client ID and Client secret on the Slack card under Settings → Connections. Both are on the app's Basic Information page in Slack. Each person then selects Connect on that card to link their own Slack account.",
+      "Save this app's Client ID and Client secret on the Slack card under Settings → Connections & MCP. Both are on its Basic Information page in Slack. Each person then selects Connect there to link their own Slack account.",
       'On an app set up this way, Slack ends each sign-in after 30 days, so each person connects again about once a month.',
     ])
     // Tested in a live Slack workspace: no "not yet tested" caveat.

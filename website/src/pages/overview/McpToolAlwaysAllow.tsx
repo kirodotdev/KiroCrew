@@ -8,7 +8,6 @@ import type { McpToolGrants } from '../../api/client/mcp'
 import ErrorNotice from '../../components/ErrorNotice'
 import { Toggle } from '../../components/ui'
 import type { McpServer } from '../../types'
-import { fmtNumber } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { refusalText } from '../../utils/toolGrantRefusal'
 import { reportForError } from '../../utils/errorReport'
@@ -25,7 +24,7 @@ export function toolGrantRef(server: string, tool: string): string {
   return exact(server) && exact(tool) ? `@${server}/${tool}` : ''
 }
 
-const toolGrantsPrefix = ['mcp-tool-grants']
+export const toolGrantsPrefix = ['mcp-tool-grants']
 export const toolGrantsKey = (server: string) => [...toolGrantsPrefix, server]
 
 export function useToolGrants(server: string) {
@@ -37,80 +36,14 @@ export function McpToolGrantsNote({ server }: { server: string }) {
   const { data, error } = useToolGrants(server)
   const handoffWouldLoseEdits = useMcpHandoffWouldLoseEdits()
   const handoffHint = useMcpHandoffHint()
-  const text = refusalText(data?.refusal)
+  const held = useOwnerOnlyAction('security_policy.write')
+  const text = held ? i18nT('sharedCrew.owner_only') : refusalText(data?.refusal)
   if (error) return (
     // No hand-off: navigating away would discard the MCP list's staged scope/tool edits.
     <ErrorNotice variant="inline" message={error.message} report={reportForError(error)} askAgent={!handoffWouldLoseEdits} handoffHint={handoffHint} />
   )
   if (!text) return null
   return <div className="text-[12px] text-muted mb-1" data-testid="mcp-always-allow-refusal">{text}</div>
-}
-
-/** How many of the listed tools are always allowed, so the open list says it
- *  without reading every switch. It counts only tools that show a switch (a
- *  name that forms an exact grant), and says nothing until the grants have
- *  loaded, or when a refusal disables every switch and none is on. */
-export function McpToolGrantsCount({ server, tools }: { server: string; tools: string[] }) {
-  const { data } = useToolGrants(server)
-  if (!data) return null
-  const granted = new Set(data.grants.map(g => g.ref.toLowerCase()))
-  const refs = tools.map(t => toolGrantRef(server, t)).filter(Boolean)
-  const on = refs.filter(ref => granted.has(ref.toLowerCase())).length
-  if (!refs.length || (refusalText(data.refusal) && on === 0)) return null
-  return (
-    <div className="text-[12px] text-muted mb-1" data-testid="mcp-always-allow-count">
-      {i18nT('pages.overview.mcpTab.always_allow_on_count', { on: fmtNumber(on), total: fmtNumber(refs.length) })}
-    </div>
-  )
-}
-
-export default function McpToolAlwaysAllow({ server, tool, toolOff }: { server: string; tool: string; toolOff?: boolean }) {
-  const qc = useQueryClient()
-  const descriptionId = useId()
-  const { data } = useToolGrants(server)
-  const handoffWouldLoseEdits = useMcpHandoffWouldLoseEdits()
-  const handoffHint = useMcpHandoffHint()
-  const ref = toolGrantRef(server, tool)
-  const on = !!ref && !!data?.grants.some(g => g.ref.toLowerCase() === ref.toLowerCase())
-  const held = useOwnerOnlyAction('security_policy.write')
-  const refusal = held ? i18nT('sharedCrew.owner_only') : refusalText(data?.refusal)
-  const set = useMutation({
-    mutationFn: (next: boolean) => api.mcpToolGrantSet(ref, next),
-    onSuccess: (snap: McpToolGrants) => { qc.setQueryData(toolGrantsKey(server), snap) },
-    // Every copy re-reads after each write; the last read sees them all.
-    onSettled: () => qc.invalidateQueries({ queryKey: toolGrantsPrefix }),
-  })
-  // An off tool shows its switch only while granted, and keeps it once pressed, so the focus stays.
-  if (!ref || (toolOff && !on && set.isIdle)) return null
-  // Existing base grants stay removable; an overlay-owned list cannot be changed here.
-  const refused = held || (!!refusal && (!on || data?.refusal === 'set_elsewhere'))
-  const description = refused ? refusal : i18nT(on ? 'pages.overview.mcpTab.always_allow_undo' : 'pages.overview.mcpTab.always_allow_hint')
-  // `contents`: the switch sits in the tool's own grid cell beside the tool name,
-  // and the hint and error take the cell's full width under both.
-  return (
-    <span className="contents">
-      {/* Hover names an off switch, which shows no words. */}
-      <span className="inline-flex items-center gap-2" title={on ? undefined : i18nT('pages.overview.mcpTab.always_allow')}>
-        <Toggle
-          checked={on}
-          disabled={!data || refused}
-          busy={set.isPending}
-          label={i18nT('pages.overview.mcpTab.always_allow')}
-          describedBy={descriptionId}
-          onChange={next => set.mutate(next)}
-        />
-        {/* The words show only beside a switch that is on, so on and off read
-            apart without comparing knobs; the switch keeps its name either way.
-            Their slot is kept when off, so turning one on never moves it. */}
-        <span className={`text-[12px] text-text ${on ? '' : 'invisible'}`}>{i18nT('pages.overview.mcpTab.always_allow')}</span>
-        {/* The tool's own state, apart from the grant's name. */}
-        {toolOff ? <span className="text-[12px] text-muted">{i18nT('pages.overview.mcpTab.always_allow_tool_off')}</span> : null}
-      </span>
-      <span id={descriptionId} className={on && !refused ? 'col-span-2 text-[12px] text-muted' : 'sr-only'}>{description}</span>
-      {/* No hand-off: navigating away would discard the MCP list's staged scope/tool edits. */}
-      {set.isError ? <span className="col-span-2"><ErrorNotice variant="inline" message={i18nT('pages.overview.mcpTab.always_allow_failed')} report={reportForError(set.error)} askAgent={!handoffWouldLoseEdits} handoffHint={handoffHint} /></span> : null}
-    </span>
-  )
 }
 
 /** Every Always allow grant the page offers no switch for: a server whose tools it

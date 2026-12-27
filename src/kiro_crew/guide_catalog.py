@@ -11,7 +11,7 @@ derived here, on the gateway, from data this build ships:
   catalog at all, so an agent cannot even point at them.
 * ``crewmate.create`` pre-fills the create-a-crewmate flow. The crewmate is created
   only by the human's own click on the existing owner-only ``POST /api/agents``.
-* ``mcp.open_add`` points at the existing MCP servers tab and its Add Custom
+* ``mcp.open_add`` points at the existing MCP Servers page and its Add
   button. It pre-fills nothing and saves nothing: it completes when the user
   reaches the existing add form, never when a server is installed.
 * ``ui.show`` points at one indexed UI location (``chat.older-sessions``). The id
@@ -415,9 +415,9 @@ ACTIONS: dict[str, ActionDef] = {
         id=ACTION_MCP_OPEN_ADD,
         title="Open the add-MCP-server page",
         description=(
-            "Take the user to the existing MCP servers tab, point at its Add "
-            "Custom button, then at the form's server JSON box, where the "
-            "command, args and env go. Nothing is pre-filled or saved: the user "
+            "Take the user to the existing MCP Servers page, point at its Add "
+            "button, then at the Add your own form's box, which takes an address, "
+            "a command or JSON. Nothing is pre-filled or saved: the user "
             "fills in and saves the existing form themselves. Completion means the "
             "add form was reached, never that a server was installed."
         ),
