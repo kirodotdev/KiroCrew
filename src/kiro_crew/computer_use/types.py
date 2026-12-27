@@ -1089,6 +1089,12 @@ class AppRef:
     other_space: bool = False
     #: Why its window is on no desktop at all: an ``OFF_*`` value, or ``""``. macOS only.
     off_screen: str = ""
+    #: What names this one window of its app in ``app`` (``TextEdit#4312``), or ``""``.
+    named: str = ""
+    #: How many more windows its app has on another desktop that cannot be named from this one.
+    more_away: int = 0
+    #: Not all of its windows could be looked at, so some may have no name in the list.
+    windows_cut: bool = False
 
     @property
     def key(self) -> str:
