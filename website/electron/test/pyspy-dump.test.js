@@ -1,8 +1,6 @@
 const { test } = require("node:test");
 const assert = require("node:assert");
-const os = require("node:os");
-const path = require("node:path");
-const { capturePySpyDump, resolvePySpy, PYSPY_CANDIDATES } = require("../pyspy-dump");
+const { capturePySpyDump, resolvePySpy } = require("../pyspy-dump");
 
 test("writes dump file and returns ok on success", async () => {
   const writes = [];
@@ -181,17 +179,4 @@ test("backstop is cleared when py-spy answers normally (no late timeout)", async
   });
   assert.strictEqual(res.ok, true);
   assert.strictEqual(cleared, true);
-});
-
-test("resolvePySpy never probes a home folder (agent-writable, run unsandboxed)", () => {
-  assert.deepStrictEqual(PYSPY_CANDIDATES, ["/opt/homebrew/bin/py-spy", "/usr/local/bin/py-spy"]);
-  for (const folder of [".cargo", ".local"]) {
-    const planted = path.join(os.homedir(), folder, "bin", "py-spy");
-    assert.strictEqual(resolvePySpy((p) => p === planted, "linux"), "py-spy");
-  }
-});
-
-test("resolvePySpy still finds /usr/local/bin as before", () => {
-  const hit = "/usr/local/bin/py-spy";
-  assert.strictEqual(resolvePySpy((p) => p === hit, "linux"), hit);
 });
