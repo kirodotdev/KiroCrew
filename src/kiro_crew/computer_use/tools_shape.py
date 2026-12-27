@@ -174,8 +174,11 @@ def _render_snapshot(
     request flag, and an implementation that attached a screenshot unconditionally
     still could not leak past a deny.
     """
+    snap = render.cleaned(snap)
+    assert snap.heading is not None
+    name, bundle_id, title = snap.heading
     payload: dict[str, Any] = {
-        gate.PAYLOAD_WINDOW_TITLE: snap.window_title,
+        gate.PAYLOAD_WINDOW_TITLE: title,
         gate.PAYLOAD_ELEMENTS: tuple(_element_payload(elem) for elem in snap.elements),
         gate.PAYLOAD_SCREENSHOT: snap.image_path,
         "screenshot_width": snap.image_width,
@@ -189,7 +192,7 @@ def _render_snapshot(
     kept_image = bool(shaped.get(gate.PAYLOAD_SCREENSHOT))
     rebuilt = replace(
         snap,
-        window_title=str(shaped.get(gate.PAYLOAD_WINDOW_TITLE) or ""),
+        heading=(name, bundle_id, str(shaped.get(gate.PAYLOAD_WINDOW_TITLE) or "")),
         elements=tuple(
             _element_from_payload(entry)
             for entry in shaped.get(gate.PAYLOAD_ELEMENTS) or ()
@@ -236,6 +239,7 @@ def _element_payload(elem: ElementRec) -> dict[str, Any]:
         "described": elem.described,
         "walk_position": elem.walk_position,
         "containers": elem.containers,
+        "identity": elem.identity,
     }
 
 
@@ -249,6 +253,7 @@ def _element_from_payload(entry: Mapping[str, Any]) -> ElementRec:
     actions = entry.get("actions")
     traits = entry.get("traits")
     walk_position = entry.get("walk_position")
+    identity = entry.get("identity")
     containers = entry.get("containers")
     if not isinstance(containers, (list, tuple)):
         containers = ()
@@ -271,6 +276,7 @@ def _element_from_payload(entry: Mapping[str, Any]) -> ElementRec:
         described=entry.get("described") is True,
         walk_position=walk_position if isinstance(walk_position, int) else -1,
         containers=tuple(i for i in containers if isinstance(i, int)),
+        identity=identity if isinstance(identity, tuple) and len(identity) == 2 else None,
     )
 
 

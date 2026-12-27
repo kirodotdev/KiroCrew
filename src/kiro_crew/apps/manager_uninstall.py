@@ -828,6 +828,15 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
         purge_uninstalled_agent_residue(name)
     except Exception:
         logger.debug("agent residue cleanup on uninstall of %r failed", name, exc_info=True)
+    # Copies of its agent files go too. One that stays names this install, so a later app
+    # under the name does not take the edits in it.
+    agent_copies_left: list[str] = []
+    try:
+        from kiro_crew.apps.bridges import discard_agent_copies
+
+        agent_copies_left = discard_agent_copies(name)
+    except Exception:  # noqa: BLE001 - the app is gone; its leftovers never fail that
+        logger.warning("agent copy cleanup on uninstall of %r failed", name, exc_info=True)
     # The orphan set may have named this app; a successor installed under the
     # same name must not inherit its stale `orphaned` flag.
     invalidate_orphan_cache()
@@ -848,6 +857,10 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
         left_by_hand.append(
             f"Its grant could not be withdrawn: delete {still_granted} before "
             "installing an app under this name."
+        )
+    if agent_copies_left:
+        left_by_hand.append(
+            f"Copies of its agent files could not be removed: {', '.join(agent_copies_left)}."
         )
     if left_by_hand:
         residual += " WARNING: " + " ".join(left_by_hand)

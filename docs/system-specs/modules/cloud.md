@@ -74,9 +74,9 @@ claim that a hostile in-process agent is fully contained.
 
 | Module | Role |
 |--------|------|
-| `aws.py` | The `run_aws` chokepoint for captured AWS CLI calls — fixed argv, no shell, sandbox-wrapped, `--profile` only (never boto3, never a raw key), and a child environment without the gateway's Python interpreter settings (`sandbox.without_python_env`), because aws-cli v1 is a Python program, and without the gateway-owned credentials the standard launcher keeps (`sandbox.scrub_agent_denied_env`). On Linux a launch that another process's config save refused under the sandbox pin runs once more (`sandbox.refused_by_config_save`, see [security](security.md)), unless a signal ended it. `checked`/`checked_json`; `AccessDenied → exact IAM action` mapping; `env_credentials_hint()`; `configured_region(profile)`, the profile's own Region from the AWS config file (`aws configure get region`, "" when unset or in an agent session), which `cloud doctor` compares with the default Region it checks; `warn_if_started_from_agent_session()`, the gateway's log-only post-READY WARNING when its own process reads as an agent session (`_in_agent_session`, the check `assert_human_action` refuses on), e.g. restarted from an agent's shell. |
+| `aws.py` | The `run_aws` chokepoint for captured AWS CLI calls — fixed argv, no shell, sandbox-wrapped, `--profile` only (never boto3, never a raw key), and a child environment without the gateway's Python interpreter settings (`sandbox.without_python_env`), because aws-cli v1 is a Python program, and without the gateway-owned credentials the standard launcher keeps (`sandbox.scrub_agent_denied_env`). On Linux a launch that another process's config save refused under the sandbox pin runs once more (`sandbox.refused_by_config_save`, see [security](security.md)), unless a signal ended it. On Linux a timeout ends the processes under the sandbox launcher first, each pinned to its start identity, then the launcher; one that has not forked the CLI yet is first stopped and looked at again (`end_timed_out_aws`). Without working pidfds none of them gets a signal: the launcher alone is killed, and the CLI can still finish its call. `checked`/`checked_json`; `AccessDenied → exact IAM action` mapping; `env_credentials_hint()`; `configured_region(profile)`, the profile's own Region from the AWS config file (`aws configure get region`, "" when unset or in an agent session), which `cloud doctor` compares with the default Region it checks; `warn_if_started_from_agent_session()`, the gateway's log-only post-READY WARNING when its own process reads as an agent session (`_in_agent_session`, the check `assert_human_action` refuses on), e.g. restarted from an agent's shell. |
 | `ec2.py` | `deploy`/`status`/`stop`/`start`/`destroy` via `aws cloudformation` + `ec2`; AZ- **and egress-**aware `discover_network` + `resolve_explicit_subnet` (`--subnet` pin, same guarantees); tag-based stateless discovery (`list_instances` drops an instance EC2 reports terminated, shutting down, or no longer has, so a crew whose stack was deleted leaves `list` as `status`/`destroy` already report it absent); `_validate_cidr`. `find_stack` verifies BOTH `kirocrew:managed=true` AND `kirocrew:instance==<tag>` before status/stop/start/destroy touch a stack — so a same-prefix managed stack with a different instance tag can't be acted on by the wrong `--tag`. It reads a stack as absent only on CloudFormation's own `Stack with id <name> does not exist`; any other failure, an expired SSO sign-in's `Token for ... does not exist` included, raises, so `destroy` never reports a stack it could not read as already gone. |
-| `ec2_block_public_access.py` | Whether VPC Block Public Access drops a subnet's internet-gateway traffic: `blocked_subnets` reads each subnet's own `BlockPublicAccessStates` from the `describe-subnets` rows (exclusions and the owner's setting already applied); `refusal` is the error `discover_network` and `resolve_explicit_subnet` raise for a blocked internet-gateway subnet. A row with no state is one INFO log line and "not blocked". |
+| `ec2_block_public_access.py` | Whether VPC Block Public Access drops a subnet's internet-gateway traffic: `blocked_subnets` reads each subnet's own `BlockPublicAccessStates` from the `describe-subnets` rows (exclusions and the owner's setting already applied); `cut_off_nat_subnets` finds the NAT subnets whose NAT gateway `block-bidirectional` mode cuts off (it reads the gateway's subnet the same way, with `describe-nat-gateways`); `refusal` is the error `discover_network` and `resolve_explicit_subnet` raise for a blocked internet-gateway subnet or a cut-off NAT gateway. A row with no state is one INFO log line and "not blocked". |
 | `ec2_failure.py` | The plain-words cause `ec2.deploy` puts ahead of a failed `cloudformation deploy`: a denied action, an EC2 account refusal (vCPU quota, account validation) or no capacity in a zone, and the zone a capacity refusal names, which `deploy` uses to retry in another zone. |
 | `instance_types.py` | The launch form's custom instance type: `list_offered` reads `describe-instance-type-offerings` (per Availability Zone) and `describe-instance-types` (current generation, not bare metal), keeps the m, t, c and r families with an arm64 or x86_64 CPU and lists those with at least 16 GiB (Kiro Crew's memory floor, the one every size tier keeps; `find_offered` refuses a smaller offered type saying Kiro Crew needs at least 16 GB memory), and caches the list per (profile, Region) for five minutes; `custom_tier` turns an offered type into a `SizeTier` whose architecture picks the AMI and whose type drives `discover_network`'s zone filter. Offered is not in stock: capacity is known only at launch. |
 | `github_tag_probe.py` | `public_tag_exists`: confirms a release tag on the default public repository with one HTTPS GET of GitHub's exact-ref API, for `ec2.release_tag_exists` when this machine has no trusted `git`. Spawns nothing; a 404 is a WARNING and a miss, any other non-200 or error a WARNING and "could not tell" (`None`). |
@@ -239,8 +239,12 @@ and `test_installer_prebuilt_frontend.py`.
 `discover_network` is **egress-kind-aware**, not just "has a default route":
 `_subnet_egress_kinds` classifies each subnet's effective route table (explicit
 association, else the VPC main table) as NAT (`NatGatewayId`/`NetworkInterfaceId`
-default route) or IGW (`igw-` default route). It prefers a **NAT** subnet (works
-regardless of a public IP), then an **IGW** subnet — and the launcher threads the
+default route) or IGW (`igw-` default route). In the default VPC its own default
+subnets (`DefaultForAz`) with an IGW route come first: a NAT subnet someone added to
+that VPC (another team's private subnet, say) is not the owner's choice, and its NAT
+gateway or route can go away without a word to the owner. After them, and in the
+only-VPC fallback below, it prefers a **NAT** subnet (works regardless of a public IP),
+then an **IGW** subnet — and the launcher threads the
 resolved egress kind into the template's `AssociatePublicIp` parameter: **IGW →
 `true`** (the Instance `NetworkInterfaces` block attaches a public IP, so an
 IGW-routed subnet works even when its `MapPublicIpOnLaunch` is false), **NAT →
@@ -263,7 +267,7 @@ through an internet gateway is dropped unless an `allow-bidirectional` exclusion
 its VPC or subnet (an `allow-egress` exclusion lets traffic out only through a NAT
 gateway or an egress-only internet gateway), so a host there gets a public address but
 reaches neither the internet nor SSM through the internet gateway, and the launch would
-wait for its `WaitCondition` until it times out. When discovery finds no NAT subnet,
+wait for its `WaitCondition` until it times out.
 `ec2_block_public_access.blocked_subnets` reads each internet-gateway subnet's own
 state (`BlockPublicAccessStates` in the `describe-subnets` rows it already has; EC2
 applies the exclusions and, for a shared subnet, the owner's setting, so an excluded
@@ -278,10 +282,25 @@ a subnet routed to a NAT gateway that Block Public Access lets out (in
 `block-bidirectional` mode the gateway's subnet needs an `allow-egress` exclusion), or
 an allow-bidirectional exclusion for the VPC or subnet. A `--subnet` pin to
 such a subnet is refused the same way, so the dashboard's subnet check answers it as
-`invalid_subnet` under the Subnet ID field. A NAT subnet is still picked first without
-this check. A row with no state (an `aws` CLI too old to know the field) logs one INFO
-line and counts as not blocked, so the launch chooses as before. The check makes no
-new AWS call, so the launcher policy needs nothing new.
+`invalid_subnet` under the Subnet ID field. A row with no state (an `aws` CLI too old
+to know the field) logs one INFO line and counts as not blocked, so the launch chooses
+as before. The internet-gateway check makes no new AWS call.
+
+A NAT route is cut off too in `block-bidirectional` mode: a public NAT gateway's own
+traffic leaves through the internet gateway of the gateway's subnet, so the host behind
+it has no egress unless that subnet has an exclusion (`allow-egress` is enough; the
+subnet then reads `block-ingress`). `ec2_block_public_access.cut_off_nat_subnets` reads
+the NAT gateway each candidate's default route names (`describe-nat-gateways`) and that
+gateway's subnet state, and discovery moves on to the next candidate for one that reads
+`block-bidirectional`; with no subnet left the refusal names "the NAT and internet-gateway
+subnets". Discovery makes the call only when a subnet of the VPC reads
+`block-bidirectional` (a route names a NAT gateway of its own VPC, so the rows it has
+already show the mode). A `--subnet` pin to such a NAT subnet reads the gateway and its
+subnet and is refused the same way ("subnet <id>'s NAT gateway"). A route to a network
+interface (a NAT instance) is not looked up. A lookup that fails counts as not cut off, as a
+row with no state does: a participant in a shared VPC cannot describe its NAT gateways.
+`ec2:DescribeNatGateways` is inside the launcher policy's `ec2:Describe*`, so the policy needs
+nothing new.
 
 With no default VPC, discovery falls back to the Region's only VPC (none, or two
 or more, is the "no default VPC" error, which gives the Region and the count of
@@ -378,7 +397,7 @@ resource, such as `iam:PassRole` for the instance). The WaitCondition's reason
 is not read for it: it is the instance's own setup log, not a grant the launcher
 policy owns. A named action sets `missing_action` and puts
 ``grant `<action>` (see `kirocrew cloud iam-policy`) and retry`` right after
-`cloudformation deploy failed:`, ahead of the raw error, so the dashboard's
+`creating the stack failed:`, ahead of the raw error, so the dashboard's
 400-character error keeps it and `cloud launch` prints its grant line instead of
 the `--keep-on-failure` tip. On a build with host policies, a denied
 `iam:AttachRolePolicy` leads with the second policy from
@@ -435,16 +454,29 @@ next step: the same-size tier on the other architecture (for example
 `balanced-x86`) or another Region. A `--subnet` / Subnet ID pin, a reused stack
 and `--keep-on-failure` never move; the pinned case also says to clear the
 Subnet ID so the launch can try the other zones. The uploaded source is removed
-only when the launch finally fails. A cancel stops the retries: `deploy` asks its
-`cancelled` callback (the dashboard's launch job passes its cancel event) before
-it deletes a refused stack and again after the delete, and once it answers True
-it creates no new stack and raises the refusal. The launch job reads a provision
+only when the launch finally fails. A cancel stops the launch: `deploy` asks its
+`cancelled` callback (the dashboard's launch job passes its cancel event) right before
+the first create, before it deletes a refused stack and again after the delete, and
+once it answers True it creates no new stack (after a refusal it raises the refusal). The launch job reads a provision
 failure that follows a cancel as the cancel, so the job ends `cancelled` and its
 rollback removes whatever stack is left.
 
 Teardown removes the uploaded source object as part of the contract: after a **confirmed** `delete-stack`, `source.delete_source` returns `{removed, uri, error, no_bucket}` (`no_bucket` when S3 answered `NoSuchBucket`). If the stack delete itself did not confirm, the source object and `last_tag` pointer are preserved and the CLI exits non-zero.
 
 Destroy keeps two shared resources on purpose: the IAM boundary policy the crew's role was capped by, and the per-account, per-region source bucket (only the crew's object in it is deleted). `ec2.describe` reads both names from the stack's `PermissionsBoundaryArn` and `SourceBucket` parameters (`boundary_policy`, `source_bucket`), and `cloud destroy` lists them, with what each bills, before it asks and again after its last line. That line says "all AWS resources deleted" only when it lists nothing.
+
+A cleanup nobody is waiting on goes through `source.discard_source`: a failed launch,
+a confirmed rollback (`RealLaunchEngine.discard_source`, called by `launch_job._teardown`),
+and the dashboard's and an app's delete. An archive S3 refuses to delete is logged as a
+warning and kept as one sentence on the launch record (`LaunchJob.source_left`), which
+Remote Crew shows until the owner closes it. It is not retried by tag once the stack is
+gone.
+
+The upload leaves out what a host never reads (`source._DEV_ONLY_PREFIXES`): the tests,
+the design documents, the CI files and the dashboard's test and capture folders.
+
+A `describe-stacks` answer with no readable stack is an error, never "no stack"
+(`ec2_failure.described_stack`), so no delete or rollback reads it as already gone.
 
 `NoSuchBucket` counts as removed: only a source upload creates the bucket, so a launch from an installed package (no checkout to ship) left nothing behind and destroy says nothing about it. When the object really could not be removed, destroy warns and its last line names only the stack, never "all AWS resources deleted". A stack with no `InstanceId` output (one still being created, or a create that failed) prints `(id unknown)` in `destroy` and `status` where the id would go. `status` then shows the stack status where the instance state would go, and `gone` for an instance EC2 no longer has. `destroy --dry-run` makes the same stack lookup as the real run before it prints the delete command, so a stack that is gone reads `nothing to remove` in both.
 
@@ -1486,7 +1518,11 @@ Decision: [2026-12-20](../../decisions/2026-12-20-an-app-with-a-hosts-grant-laun
   a job file from before the field), with `label`, `expires_at`, `removed_at` and the
   removal retry state `removal_requested_at`, `removal_failures` and `removal_retry_at`.
   An app reads and removes only a job that names it, and the tag, profile and region come
-  from the job.
+  from the job. `LaunchJob.app_install` names the install that launched the host
+  (`hosts_attach.current_install`, written with the job): a later install under the same
+  name does not see it, count it or remove it, and it is removed at its lifetime. A record
+  with no install (written before the field, or when it could not be read) is matched by
+  name alone.
 * **Deleted by the stack id.** `LaunchJob.stack_id` is the id of the stack the launch
   created. `ec2.deploy(create_only=True)` takes it from the answer of its `create-stack`
   call (`_create_new_stack`), never from a lookup by name, and `run_launch` writes it to
@@ -1512,8 +1548,12 @@ Decision: [2026-12-20](../../decisions/2026-12-20-an-app-with-a-hosts-grant-laun
   `hosts_sdk.deletes_by_id` and the rollback), nor read by name: its removal fails with
   `stack_id_missing`, and it stays live and counting until the owner removes it and
   forgets the record. The cleared id before a retry must reach the disk, or the retry
-  ends. The owner's Delete still goes by name, and so does the rollback of an owner's
-  launch that kept no id.
+  ends. The owner's Delete goes by the id too: the one kept by the only launch job for the
+  tag in the asked profile and Region (`cloud_launch_start.destroy_crew`), which also
+  gives the instance id to unregister. A crew with no such id (launched by the CLI, or
+  before ids were kept) is deleted by name, and so is the rollback of an owner's launch
+  that kept none. A delete that finds the stack already gone removes the crew's registry
+  row before it answers.
 * **Removed means confirmed.** A host is recorded removed (`removed_at`) only once its lane
   confirms it gone: an engine `teardown` that answers `True`, or, for the built-in lane, a
   delete that finds the stack already absent. The EC2 delete is accepted at once and
@@ -1521,7 +1561,9 @@ Decision: [2026-12-20](../../decisions/2026-12-20-an-app-with-a-hosts-grant-laun
   `removal_retry_at`): about 30, 60 and 120 seconds after the request, then every 300
   seconds. A check reads the stack (`ec2.find_stack`) and, while it is still there, sends
   no second delete and starts no second teardown watcher; once it is gone the destroy runs
-  once more and finds it absent, which runs its cleanup. A host whose launch worker still
+  once more and finds it absent, which runs its cleanup. The owner's Delete of an app's
+  built-in host counts as that accepted delete (`hosts_sdk.note_owner_removal` reads its
+  answer), so the sweep checks it and sends no second one. A host whose launch worker still
   runs (a cancel's rollback waiting on its delete) is left to that rollback, with the ask
   kept so a later pass removes it if the rollback does not confirm. The sweep wakes for a due check (`cloud_app_hosts_sweep.next_wait`, at least 10
   seconds apart, and at once when a lane accepts a removal: `_mark_pending` sets
@@ -1533,10 +1575,16 @@ Decision: [2026-12-20](../../decisions/2026-12-20-an-app-with-a-hosts-grant-laun
   check just failed raises that failure and makes no second attempt before the backoff.
   The sweep deletes an app's record `FAILED_HOST_RETENTION_SECS` after its host was
   confirmed gone (`removed_at`). A check that finds the host still there writes no audit
-  row; the confirmation, or a failure, writes one `hosts.confirm` row. One still
-  unconfirmed on a check at least 10 minutes after the lane accepted the delete
-  (`hosts_sdk.accepted_for_at_least`, the sum of the waits between its checks) counts as
-  failed: a delete refused for hours first still gets the whole wait. A host being removed
+  row; the confirmation, or a failure, writes one `hosts.confirm` row. Each change to a
+  host's removal state pushes a `refresh` frame of kind `cloud_launches` (no job data;
+  `cloud_launch_start.announce_launch_change`), so an open Remote Crew panel, which polls
+  no finished launch, re-reads them; while the removal is under way and not failing, the
+  host's row reads "Deleting…". One still
+  unconfirmed on a check at least 10 minutes after the lane accepted the delete counts as
+  failed. The 10 minutes are counted on the clock from that acceptance
+  (`LaunchJob.removal_accepted_at`), so time the gateway was down counts too, with the sum
+  of the waits between the checks as the floor (`hosts_sdk.accepted_for_at_least`, all
+  an older record has): a delete refused for hours first still gets the whole wait. A host being removed
   still counts against `max_live_per_app` (it exists and bills until the lane confirms it
   gone), and `host_limit_reached` says how many are being removed and since when. A failed removal leaves the host live (it still counts against the
   limit), raises `host_failed` to the app, writes a `failure` row, logs a warning, and is
@@ -1617,9 +1665,11 @@ Decision: [2026-12-20](../../decisions/2026-12-20-an-app-with-a-hosts-grant-laun
   are this launch's own upload, which the CLI sent twice, and other bytes end the launch
   as `TagInUse`. An AWS CLI from before that option uploads nothing: the launch fails,
   with `created_nothing`, and says to update the CLI. The template travels in the call,
-  so it stays under CloudFormation's 51,200 bytes (`test_cloud_ec2_create_stack.py`). A
-  resumed provision uses `resume_provision`, never `deploy`, and the CLI's own `cloud
-  launch` keeps updating a stack it names. A new built-in EC2 job is written
+  so it stays under CloudFormation's 51,200 bytes (`test_cloud_ec2_create_stack.py`), and
+  every parameter the launcher sends is one it declares (`test_cloud_launch_leftovers.py`).
+  A resumed provision uses `resume_provision`, never `deploy`. The CLI's own `cloud
+  launch` creates the same way; on `TagInUse` it clears its saved pointer, and after a
+  failure that created nothing it names no stack. A new built-in EC2 job is written
   `tag_unchecked`, and `run_launch` writes it false through `on_tag_checked` before the
   create runs. A job a restart stopped mid-provision while it is still true
   (`launch_job.stopped_before_tag_check`) is ended before anything else reads it, by
@@ -1693,7 +1743,7 @@ Decision: [2026-12-20](../../decisions/2026-12-20-an-app-with-a-hosts-grant-laun
 * **Lanes.** A lane that asks the owner to confirm a credential recipient, and
   `kiro_managed_env` (which deletes through its own route), are not offered to apps.
 * **Sign-in.** An app launch skips the Kiro sign-in by default. With
-  `sign_in="device_code"` the owner finishes it on the Remote Crew card; the code never
+  `skip_signin=False` the owner finishes it on the Remote Crew card; the code never
   reaches the app. With `sign_in="api_key"` the host signs in with this computer's saved
   Kiro API key ([Sign-in with this computer's Kiro API key](#sign-in-with-this-computers-kiro-api-key));
   the app names the mode only, and the key never crosses the seam.
@@ -1704,16 +1754,17 @@ A launch can end with the new host signed in with the `KIRO_API_KEY` this comput
 in its data home's `.env` (Settings > Kiro account), with no device code. Decision:
 [2026-12-20](../../decisions/2026-12-20-a-new-host-signs-in-with-this-computers-saved-kiro-api-key.md).
 
-* **Choosing it.** `POST /api/cloud/launch` takes `sign_in`: `device_code`, `api_key` or
-  `skip`; absent, `skip_signin` decides as before, and the two disagreeing is a 400
-  `invalid_body`. `api_key` with a non-default `login_target` is a 400
+* **Choosing it.** `POST /api/cloud/launch` takes `sign_in`, whose only value is
+  `api_key` (anything else is a 400 `invalid_body`), whatever `skip_signin` says; absent,
+  `skip_signin` chooses between a skip and the device code. `api_key` with a non-default `login_target` is a 400
   `invalid_login_target`: a key signs in as its own account. `ctx.hosts.launch` takes the
   same `sign_in`. The job records the mode as `LaunchJob.signin_mode` (`device_code` or
   `api_key`; a job file without it, or with an unknown value, is `device_code`); skipping
   stays `signin_skipped`.
 * **Refused before a job exists** (`dashboard/cloud_launch_start.start_launch`, shared by
   the route and the seam): `no_saved_key` (409) when the `.env` holds no `KIRO_API_KEY`
-  that `kas_api_key.key_problem` accepts, and `api_key_sign_in_unsupported` (400) when
+  that `kas_api_key.key_problem` accepts, or one a container launch wrote
+  (`config/launch_cred_keys.py`), and `api_key_sign_in_unsupported` (400) when
   the lane's engine has no `sign_in_with_api_key`. Only the built-in EC2 engine has one.
   `ctx.hosts` publishes both answers from the same checks: each `providers()` row's
   `api_key_sign_in` is `cloud_launch_start.lane_takes_api_key` (the launch's engine
@@ -1744,7 +1795,7 @@ in its data home's `.env` (Settings > Kiro account), with no device code. Decisi
   read from `.env` and never put in this gateway's environment. Every read and write of
   the pod sign-in goes through `pod_key_seam._pod_sign_in`.
 * **The owner's device code for an app's host.** `ctx.hosts.launch(...,
-  sign_in="device_code")` parks the launch at `awaiting_signin`. The host view then reads
+  skip_signin=False)` parks the launch at `awaiting_signin`. The host view then reads
   `awaiting_owner_signin: true` and `signin_waiting_since` (when the code was shown,
   `SigninPrompt.shown_at`); it never carries the code. The code is read only by the
   owner's own session, from the routes the Remote Crew card uses: `POST
@@ -1921,12 +1972,19 @@ end for a pod whose `down` the host refused: one that ran out of its time waitin
 shared clone's lock, which another pod's fetch can hold for minutes, has stopped the pod. With `clean`, it runs `host_pod_scripts.CLEAN_SCRIPT` only when every
 pod stopped. The script deletes only the pod unit files `UNIT_FILES` names (the template
 and the pod CLI's own drop-in, a drop-in folder only once empty, so the owner's overrides
-stay), then `~/kirocrew-host-pods`; it refuses a symlink and answers `clean_failed` (not
-cleaned) when any removal fails. Then it ends the shared connection and marks the record
+stay), then `~/kirocrew-host-pods`; it refuses a symlink or any other non-folder there and answers `clean_failed` (not
+cleaned) when any removal fails. When every pod stopped and no clean succeeded (none asked, or
+one that failed or gave no answer), it removes the folder's claim file (`RELEASE_SCRIPT`), so
+the next attachment can claim the folder. A clean whose answer was given up may still run
+there, so the script reads the claim file again right before it takes the folder and answers
+`clean_refused` when the folder is not this attachment's any more. Then it ends the shared
+connection and marks the record
 removed. A pod it could not stop is named in `pods_left`, and `left_behind` gives the
 command that stops it there: the host job's own `down` from the newest
-`~/kirocrew-host-pods/job-*` folder the host has (`hosts_attach.recover_down`; a host the
-detach could not reach may never have received this gateway's job version), not a bare
+`~/kirocrew-host-pods/job-*` folder that holds the job (`hosts_attach.recover_down`; a host the
+detach could not reach may never have received this gateway's job version), run with the
+Python the job wrote beside itself on its first run (`host_pod_job_probe.note_python`), else
+`python3`, not a bare
 `kirocrew pod down`, which reaches the machine user's ordinary pods. It never deletes,
 stops or changes the machine; the answer's `left_behind` says what stays. A host on which
 nothing was ever made (no preflight the host job answered or whose answer was lost after
@@ -2188,8 +2246,8 @@ with systemd whose user manager stops with the last session.
 
 | Route | Body | Answer |
 |---|---|---|
-| `POST /api/hosts/attached` | `{app, destination, port?, label?, acknowledged, notice_id?, page_app?}` | 201 `{job_id, host, preflight, remote_user, notice, notice_id, notice_params, key_acknowledged}` |
-| `GET /api/hosts/attached` | none | `{hosts}`: every standing attached host, each with its `app` |
+| `POST /api/hosts/attached` | `{app, destination, port?, label?, acknowledged, notice_id?, page_app?, remote_user?, hostname?}` | 201 `{job_id, host, preflight, remote_user, notice, notice_id, notice_params, key_acknowledged}` |
+| `GET /api/hosts/attached` | none | `{hosts, unreadable}`: every standing attached host, each with its `app`, and the ids of launch records that cannot be read (a per-host call on one is refused 409 `launch_record_unreadable`) |
 | `POST /api/hosts/attached/{id}/check` | `{app, acknowledged?, notice_id?, page_app?}` | `{host, preflight}`: the preflight again (a pending removal of the pods' key first, `key_remove_error` when it failed); with `acknowledged: true` and the key sentence's id as `notice_id`, `key_acknowledged` too |
 | `POST /api/hosts/attached/{id}/detach` | `{app, clean?, page_app?}` | `hosts_attach.detach`'s answer |
 
@@ -2209,7 +2267,9 @@ see **Sign-in**), with its stable id (`attach_notice` or `attach_key_notice`) as
 owner's language, from its own catalogue under the id; core has no catalogue for
 owner-facing text, and the dashboard's is `components.changeCards.owner_action_notice.<id>`,
 which the `owner.action` card shows) before the owner confirms, and sends the id back as
-`notice_id` for the key to count. `providers()`'s `attach` carries `notice_id` and
+`notice_id` for the key to count. A confirmation that sends back the `remote_user` and
+`hostname` it showed (the owner action card's always does) is refused `not_acknowledged`
+again, with the new account, when `ssh -G` resolves another by then. `providers()`'s `attach` carries `notice_id` and
 `key_notice_id`, and the owner action card's facts carry the id. Other
 refusals: 400 `invalid_destination`, `invalid_port`, `unknown_app`, `ssh_config_unreadable`,
 `unknown_provider` (the attach lane is not among `hosts_sdk.offered_lanes`, as on Windows,

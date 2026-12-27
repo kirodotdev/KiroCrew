@@ -119,6 +119,7 @@ module imports the ACP layer. The rest lives in one owner per responsibility, lo
 | Owner | Owns |
 |---|---|
 | `config/loader_credentials.py` | Credential keys (`CRED_*`, `CREDENTIAL_KEYS`, named by [code-style](../common/code-style.md)), the `.env` reader and its decoder, `secret://` env resolution, the `kiro-cli` API-key injection, the dashboard port. |
+| `config/launch_cred_keys.py` | The `.env` credential names a container launch wrote (`.env-launch-keys`, names only), kept across starts so a launch hand-over never sends such a line; Kiro Crew's own `.env` writer drops a name it writes. |
 | `config/loader_locations.py` | The data-home and workspace path helpers (`config_path`, `config_local_path`, the per-feature state paths, `workspace_root`, `pending_saved_workspace_root` (the gateway boot's "saved root not there yet" check, see [Workspace Root](#workspace-root)), `workspace_dir_from_entry`, `usable_workspace_dir_from_entry` (the base workspace folder instead of one that is missing, sensitive, or exactly the filesystem root, the owner's home folder or the data home (`_is_broad_root`), for a cron fire and a Slack channel turn; a folder it keeps comes back as the realpath it judged, and one with a link that appeared on it since is refused), `materialize_workspace_dir`), `read_local_secret`, and `read_merged_config_files`, the raw read for a reader that stays off the dataclass graph: it merges `config.local.json` over `config.json` as whole documents, as the loader does, before any section is read. |
 | `config/bot_loss.py` | `holdings`: the Bots and named memory stores of a document, names only; `bot_loss` / `bot_loss_refusal`: whether a `config.json` write would drop every Bot or every named memory store |
 | `config/config_history.py` | The kept earlier versions of `config.json`: which there are (`copies`), keeping one (`keep`), and why the last one could not be kept (`failure`). See "Earlier versions" below. |
@@ -429,8 +430,9 @@ load), the
 heartbeat, lite, knowledge, guest and dashboard-manager specs, their `cc_model` sidecars and
 the knowledge pool's model
 keep what the spec already carries (`_model_kept_while_torn`), which covers a process that
-started on such a file and has no earlier settings. A main spec that parses is refreshed
-without `agent.json`, so a torn `agent.json` does not hold it; a FIFO or folder in its place,
+started on such a file and has no earlier settings. A main spec that parses takes
+only its model from `agent.json` on a refresh, and a torn `agent.json` leaves that model as it
+is and does not hold the refresh; a FIFO or folder in its place,
 or a link whose target is gone, raises rather than blocking or reading as absent. Each spec
 built from `agent.json` then fails and is kept: a main spec rebuilt from defaults holds, and
 `rebuild_agent_config` ends that cycle the way it ends one whose main spec cannot be
@@ -3731,9 +3733,10 @@ name:
   seeds managed-state on a fresh/clean install (never clobbering a frozen pick).
 - `_refresh_dynamic_fields()` sources managed-state from the sidecar and strips
   any stray `model_managed`/`cc_model` from the spec (steady-state self-heal).
-  A **managed** spec's `model` is set on every refresh to the shipped default,
-  or to the `"auto"` sentinel when the shipped template pins none — never left
-  as-is. That is what makes the global `agent.model` reversible: the global is
+  A **managed** spec's `model` is set on every refresh to the one in the
+  operator's `agent.json` (`"auto"` there counts; a fork skips this step), else to the shipped default,
+  else to the `"auto"` sentinel — left as-is only while `agent.json` or the
+  sidecar cannot be read. That is what makes the global `agent.model` reversible: the global is
   propagated into the spec when it is a concrete pick, and because a spec pin
   outranks the global in `resolve_effective_model`, returning the global to
   `"auto"` must take the pin back off or `"auto"` is unreachable from the
@@ -4654,7 +4657,7 @@ class AgentConfig:
     soft_stop_budget_secs: float = 10.0  # seconds to wait for cooperative cancel before hard kill [0.5, 60.0]
     dangerously_skip_permissions: bool = False  # persistent all-tool approval; restart required
     yolo_duration: str = "6h"      # duration for ad-hoc auto-approval; 30m|1h|6h|12h|24h|until_shutdown
-    kas_auto_background: bool = True  # a KAS chat's start and resume state autoMoveToBackground from this (acp/kas_background_jobs.auto_background_on); false keeps a long call in its turn until the person moves it. A cron run or a spawn_run sub-agent that reads its own jobs keeps it on. Stored false only turns it off; unreadable is on. Settings: Chat → Advanced → Move long commands to the background automatically
+    kas_auto_background: bool = True  # a KAS chat's start and resume state autoMoveToBackground from this (acp/kas_background_jobs.auto_background_on); false keeps a long call in its turn until the person moves it, and a message sent into the turn moves none then (acp/kas_steer_move). A cron run or a spawn_run sub-agent that reads its own jobs keeps it on. Stored false only turns it off; unreadable is on. Settings: Chat → Advanced → Move long commands to the background automatically
     agent_started_turns: bool = True  # a turn the agent starts on its own between a dashboard chat's prompts (claude only) shows as its own reply with its permission cards; read by each turn when it registers its session's watch (chat_turn/agent_started._watch_agent_turns), so a change applies from the next turn with no restart mark and no applier. false = no watch, the client's idle reader never starts, and such a reply shows under the next message as before. See claude-code-provider.md "A turn Claude Code starts on its own"
     max_subagents: int = 0         # 0 = auto: the subagent_auto_max ceiling (3 when host memory cannot be read); memory bounds starts beneath it (spawn_min_memory_gb). With spawn_min_memory_gb <= 0 the floor is off and auto is sized from memory (compute_memory_sized_parallel_cap). Fixed pins load in [3, 64]
     subagent_auto_max: int = 32    # the count ceiling when max_subagents=0 (provider concurrency / fd / PID stand-in; not sized from memory while the spawn floor is on, and capping the memory-sized figure when spawn_min_memory_gb <= 0 disables it); also caps the TaskRunner's memory-sized auto value. Load-time clamped to [3, 64]

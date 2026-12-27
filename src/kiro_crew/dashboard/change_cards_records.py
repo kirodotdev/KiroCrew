@@ -110,6 +110,9 @@ _PRIVATE_KEYS = frozenset(
 class CardError(Exception):
     """A refused card operation, carrying its HTTP status and stable code."""
 
+    #: The card a ``duplicate_card`` refusal names: the open card that asks the same.
+    card_id: str = ""
+
     def __init__(self, status: int, code: str, message: str) -> None:
         super().__init__(message)
         self.status = status

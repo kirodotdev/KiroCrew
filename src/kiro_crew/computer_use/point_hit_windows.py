@@ -64,7 +64,6 @@ from kiro_crew.computer_use import point_click, windows_ffi
 from kiro_crew.computer_use.point_click_windows import POINT_CLICK_ROLES
 from kiro_crew.computer_use.snapshot_windows import _answering, _local_frame, _role_for, _text
 from kiro_crew.computer_use.types import (
-    DEFAULT_TEXT_LIMIT,
     MAX_TREE_DEPTH_LIMIT,
     AppRef,
     ElementRec,
@@ -114,12 +113,10 @@ def hit(
     point: "tuple[float, float]",
     *,
     origin: "tuple[float, float, float, float]",
-    text_limit: int,
 ) -> "point_click.PointHit | str":
     """The control on top at the screen *point*, in the snapshot's terms, or the refusal.
 
-    *origin* is the window rect the snapshot's frames are relative to, and *text_limit*
-    the length its titles were clipped at. Raises the not-responding refusal when the
+    *origin* is the window rect the snapshot's frames are relative to. Raises the not-responding refusal when the
     window does not answer (see the module docstring).
     """
     with windows_ffi.dpi_awareness_scope(), _answering(app):
@@ -133,7 +130,7 @@ def hit(
             enabled = windows_ffi.cached_prop(element, windows_ffi.UIA_IsEnabledPropertyId)
     return point_click.PointHit(
         role=role,
-        title=_text(name, text_limit),
+        title=_text(name),
         frame=_local_frame(rect, origin),
         enabled=enabled is not False,
     )
@@ -147,8 +144,8 @@ def confirm(
     *element* is the live element the driver resolved for *rec*, the record about to be
     pressed. The climb runs again, because the window may have changed since the point
     was resolved, and ``CompareElements`` decides whether the two are one control. A
-    different control refuses with :data:`ERR_POINT_NOW_ANOTHER`, which names it (role
-    and name as the climb cached them) and *rec*; no retry turns that into a press, so a
+    different control refuses with :data:`ERR_POINT_NOW_ANOTHER`, which names its role
+    (``point_click.describe`` says why not its title) and *rec*; no retry turns that into a press, so a
     control hidden under the one on top is never pressed for a hit test that answered
     it once. The reference to *element* stays the caller's.
     """
@@ -160,7 +157,6 @@ def confirm(
             return found
         top, role = found
         with windows_ffi.owned(top), windows_ffi.held_automation() as auto:
-            name = windows_ffi.cached_prop(top, windows_ffi.UIA_NamePropertyId)
             same = ctypes.c_int()
             hr = windows_ffi._answered(
                 int(
@@ -178,7 +174,7 @@ def confirm(
             x=int(x),
             y=int(y),
             app=label,
-            control=point_click.describe(role, _text(name, DEFAULT_TEXT_LIMIT)),
+            control=role,
             index=rec.index,
             record=point_click.describe(rec.role, rec.title),
         )

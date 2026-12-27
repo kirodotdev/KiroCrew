@@ -48,7 +48,8 @@ APP_WINDOW_TYPES = (
     "_NET_WM_WINDOW_TYPE_DIALOG",
     "_NET_WM_WINDOW_TYPE_UTILITY",
 )
-MAX_TITLE_CHARS = 512
+#: More than any ``text_limit`` shows, so a title is not cut through a credential.
+MAX_TITLE_CHARS = 25_000
 #: Parent hops from a client window to the root. Window managers nest a client
 #: two or three levels deep; a longer chain is a broken or hostile tree.
 MAX_TOPLEVEL_HOPS = 16

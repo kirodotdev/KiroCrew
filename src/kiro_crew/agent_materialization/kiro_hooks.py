@@ -1575,13 +1575,13 @@ def _kiro_hooks_dir_path_rules(requested: Path) -> tuple[Path | None, str | None
             return None, _PARENT_SEGMENT_REJECTION
         # Follow links only after the setting's text has passed the path rules.
         requested = kiro_hooks_dir_as_written(requested)
-        resolved = requested.resolve()
+        resolved = platform_compat.resolve_refusing_loops(requested)
         home = Path.home().resolve()
         state_roots = [root.resolve() for root in kiro_state_roots()]
         scratch_root = agent_scratch.scratch_root().resolve()
     except (OSError, ValueError, RuntimeError):
-        # OSError: ENAMETOOLONG, ELOOP (symlink loop), EACCES. RuntimeError: a symlink
-        # loop on Pythons whose non-strict resolve() raises it.
+        # OSError: ENAMETOOLONG, ELOOP, EACCES. RuntimeError: a symlink loop, which
+        # resolve_refusing_loops raises on every Python (3.13+ resolve() does not).
         # ValueError: Path() / resolve() reject strings with null bytes
         # (``"\x00"``) or similar malformed Unicode. An LLM-writable
         # ``kiro_hooks_dir: "\x00"`` would otherwise propagate ValueError up

@@ -1438,6 +1438,9 @@ print(",".join(named))
   # `set -eu` an unguarded command would exit past the restore and leave the
   # working install orphaned at the backup path.
   if ! _run_step "$TMP/venv-create.log" "Creating virtual environment" "$PY" -m venv "$VENV"; then
+    # Stopped by Ctrl-C or a signal: no failure to explain, so no cause is named. The EXIT
+    # trap puts a moved-aside venv back.
+    if [ -n "$_rs_sig" ]; then err "the install was interrupted. Run the same command again to install Kiro Crew."; fi
     if [ -s "$TMP/venv-create.log" ]; then tail -n 20 "$TMP/venv-create.log" >&2; fi
     _report_disk_full "$TMP/venv-create.log"
     if [ -n "$_VENV_BACKUP" ] && [ -d "$_VENV_BACKUP" ]; then
@@ -1753,6 +1756,7 @@ _userns_profile_notice() {
   echo "NOTE: this host restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns=1)," >&2
   echo "so agents cannot run until Kiro Crew's AppArmor profile is installed. Install it with:" >&2
   echo "  kirocrew service install    # asks for sudo itself; it also runs Kiro Crew as a service" >&2
+  _KC_NEEDS_PROFILE=1
 }
 _userns_profile_notice /proc/sys/kernel/apparmor_restrict_unprivileged_userns /etc/apparmor.d/kirocrew-userns
 # KIROCREW_HOME may be set for this command only, and a shell without it uses
@@ -1783,14 +1787,21 @@ else
   echo ""
   echo "Next steps:"
   _data_home_note
-  echo "  kirocrew gateway            # start the dashboard now (http://localhost:5476)"
+  # `service install` refuses beside a running gateway, so it goes first where agents wait for it.
+  [ "${_KC_NEEDS_PROFILE:-0}" = 1 ] ||
+    echo "  kirocrew gateway            # start the dashboard now (http://localhost:5476)"
   echo "  kirocrew service install    # asks for sudo on Linux; run it 24/7 as a service (survives logout, restarts on crash)"
+  [ "${_KC_NEEDS_PROFILE:-0}" = 0 ] ||
+    echo "  kirocrew gateway            # only without the service: start the dashboard now (http://localhost:5476)"
   echo "  kirocrew stop               # stop it (a service starts again at the next boot or login; kirocrew service uninstall removes it)"
   echo "  kirocrew --help             # everything else"
   echo ""
   echo "Need a non-default port (e.g. 5476 is already taken)?"
-  echo "  kirocrew gateway --port 5477                  # for a foreground run"
+  [ "${_KC_NEEDS_PROFILE:-0}" = 1 ] ||
+    echo "  kirocrew gateway --port 5477                  # for a foreground run"
   echo "  KIROCREW_PORT=5477 kirocrew service install   # for the service (baked into its unit)"
+  [ "${_KC_NEEDS_PROFILE:-0}" = 0 ] ||
+    echo "  kirocrew gateway --port 5477                  # only without the service: for a foreground run"
 fi
 
 # A re-run installs into the same tree a running gateway was loaded from, so

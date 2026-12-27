@@ -438,6 +438,17 @@ with no row here.
    * - ``ACP_BACKENDS_PRUNE_UNSTARTABLE_MCP``
      - driver-internal (whether a ``session/new`` stdio element whose command
        cannot be found is left out and reported as failed before the request)
+   * - ``ACP_BACKENDS_MCP_SSE_RELAY``
+     - driver-internal (whether a server that speaks only the older ``sse`` transport
+       starts through Crew's relay)
+   * - ``ACP_BACKENDS_MCP_SSE_BY_TYPE``
+     - driver-internal (whether Crew types the element of such a server ``sse``)
+   * - ``ACP_BACKENDS_MCP_FAILURE_ENDS_START``
+     - driver-internal (whether every server starts through Crew's relay, because one
+       that does not come up would refuse the whole session)
+   * - ``ACP_BACKENDS_MCP_SILENCE_HOLDS_START``
+     - driver-internal (whether a server that failed its last status check starts
+       through Crew's relay, because a silent one would hold the start of the chat)
    * - ``ACP_BACKENDS_NO_MCP_INIT_FRAMES``
      - driver-internal (whether the drain after ``session/new`` folds only the
        frames already buffered, because the harness sends no MCP init frame over
@@ -1349,7 +1360,11 @@ from kiro_crew.agent_sdk.backends_mcp import (  # noqa: E402,F401 - re-exported 
     ACP_BACKENDS_HONOR_ZERO_TOOL_BAN,
     ACP_BACKENDS_MARKDOWN_AGENT_SPECS,
     ACP_BACKENDS_MCP_CONFIG_HOT_RELOAD,
+    ACP_BACKENDS_MCP_FAILURE_ENDS_START,
     ACP_BACKENDS_MCP_RELAUNCH_RELOAD,
+    ACP_BACKENDS_MCP_SILENCE_HOLDS_START,
+    ACP_BACKENDS_MCP_SSE_BY_TYPE,
+    ACP_BACKENDS_MCP_SSE_RELAY,
     ACP_BACKENDS_MCP_WIRE_REINJECT,
     ACP_BACKENDS_NO_MCP_INIT_FRAMES,
     ACP_BACKENDS_PRUNE_UNSTARTABLE_MCP,

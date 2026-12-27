@@ -45,9 +45,12 @@ async def _forget_owner_servers(names: list[str]) -> None:
     """
     from kiro_crew.config.loader import update_config_locked
     from kiro_crew.connections import crew_oauth
+    from kiro_crew.connections.access_token import forget_unused_tokens
     from kiro_crew.connections.owner_servers import forget, replaced_urls
     from kiro_crew.dashboard.chat_utils import run_config_write
 
+    # A card's stored access token has no reader once its entry is gone.
+    await forget_unused_tokens(names)
     dropped: dict[str, str] = {}
 
     def _forget(cfg: dict) -> dict | None:

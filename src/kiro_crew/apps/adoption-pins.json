@@ -715,10 +715,10 @@
     {
       "name": "auto-improvement",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-auto-improvement",
-      "commit": "687ee475bace0bd02ff758922b54b1893b208f18",
-      "version": "1.0.21",
-      "treeSha256": "078a1467557dba52d805f16b813faa0265a72cf15d2a6220ba1e91a6dd7aaaf2",
-      "archiveSha256": "20ba07f2b37d1814ca8c6e87365ce8928b28589a77283be53bf976c14f00eee4",
+      "commit": "8042ce7a7061a988c0c8123ebcd006f6fda86b2f",
+      "version": "1.0.22",
+      "treeSha256": "967a7308ca4e6603d3f0ee80ce886c834008e1433d75bee9f071af0f10d549af",
+      "archiveSha256": "f412e805cb9a769700ef8382a1ba1d03feeb6fab11c28b99b6883a84ad2f1bb8",
       "minAppSdkLevel": 98,
       "legacyNav": {
         "route": "/auto-improvement",

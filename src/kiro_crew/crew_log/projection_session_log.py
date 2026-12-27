@@ -8,6 +8,7 @@ from kiro_crew.crew_log.errors import CODE_BAD_HEADER, CODE_NO_LEDGER, CrewLogEr
 from kiro_crew.crew_log.schema import KIND_SESSION
 from kiro_crew.crew_log.store import (
     CrewLog,
+    _listed_segments,
     _listed_unit_lost,
     _recorded_no_segment,
     _unread_listed,
@@ -132,7 +133,7 @@ def _unit_log_identity(
     if created_at is ...:
         created_at = unit_header_created_at(kind, unit_id)
     try:
-        segments = segment_paths(kind, unit_id)
+        segments = _listed_segments(kind, unit_id)
         if not segments:
             return None, None, None
         stat = segments[0].stat()

@@ -468,13 +468,12 @@ class ComputerUseBackend(abc.ABC):
         point: "tuple[float, float]",
         *,
         origin: "tuple[float, float, float, float]",
-        text_limit: int,
     ) -> "PointHit | str":
         """The control a click at the screen *point* reaches in *app*, read LIVE, or a refusal.
 
         Asked by ``point_click`` for a backend with :attr:`point_click_roles`, so it
         answers in the snapshot's terms: the control of one of those roles the OS's own
-        hit test finds on top at the point, its title clipped at *text_limit* and its
+        hit test finds on top at the point, its
         frame window-local against *origin*. A string is the whole refusal, as final
         model prose. Must never raise. The default refuses every point as having no
         control under it, so a backend that names roles without answering this fails
@@ -759,7 +758,11 @@ class RunningResult(DriverResult):
 
 def running_refusal(name: str, running: AppRef) -> RunningResult:
     """The refusal for a launch of *name* while *running* is already on screen."""
-    fact = ERR_LAUNCH_ALREADY_RUNNING.format(app=name, title=running.window_title)
+    # Imported here: the MCP servers load this module before their tool list.
+    from kiro_crew.computer_use import credential_fields
+
+    title = credential_fields.clean(running.window_title)
+    fact = ERR_LAUNCH_ALREADY_RUNNING.format(app=name, title=title)
     return RunningResult(
         ok=False,
         text=f"{fact} {READ_RUNNING.format(tool=TOOL_GET_STATE)}",

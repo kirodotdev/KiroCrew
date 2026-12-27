@@ -384,6 +384,7 @@ from conftest_resets_app_token_denials import (  # noqa: E402,F401 -- bound for 
     _forget_app_token_refusal_streaks,
 )
 from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_agent_copy_notifier,
     _forget_app_auto_update_state,
     _forget_crew_api_stops_in_memory,
     _forget_hook_load_backoff,
@@ -426,6 +427,9 @@ from conftest_resets_config_timezone import (  # noqa: E402,F401 -- bound for py
 from conftest_resets_connect_card import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_connect_card_raise_records,
 )
+from conftest_resets_connect_rollback import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_first_connects,
+)
 from conftest_resets_connected_computers import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_connected_computers_state,
 )
@@ -452,6 +456,7 @@ from conftest_resets_crewmate import (  # noqa: E402,F401 -- bound for pytest an
 from conftest_resets_cron import (  # noqa: E402,F401 -- bound for pytest and importers
     _drop_held_cron_output_pipes,
     _forget_cron_turn_agents,
+    _forget_pending_cron_effort_restores,
 )
 from conftest_resets_cron_auto_vouch import (  # noqa: E402,F401 -- bound for pytest and importers
     _isolate_cron_auto_vouch_state,
@@ -550,6 +555,8 @@ from conftest_resets_managed_env import (  # noqa: E402,F401 -- bound for pytest
 )
 from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and importers
     _cold_registry_loopback,
+    _forget_checked_transports,
+    _forget_mcp_store_checks,
     _fresh_backend_tmp_socket_room_warnings,
     _fresh_kas_env_left_out_marks,
     _no_backend_sandbox,
@@ -564,6 +571,7 @@ from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and imp
     _reset_mcp_folder_scope_folders,
     _reset_mcp_probe_same_process_locks,
     _reset_mcp_sources_read_snapshot,
+    _reset_noted_session_servers,
     _reset_operator_deny_unlisted_servers,
 )
 from conftest_resets_member_records import _isolate_member_records_seal  # noqa: E402,F401
@@ -905,6 +913,14 @@ def _empty_spawned_child_attribution(_floor_monkeypatch):
         _floor_monkeypatch.setattr(module, "_spawned_children", weakref.WeakKeyDictionary())
         _floor_monkeypatch.setattr(module, "_spawned_sessions", {})
         _floor_monkeypatch.setattr(module, "_spawned_job_roots", {})
+
+
+@per_test_guard
+def _no_cached_ssh_version(_floor_monkeypatch):
+    """Give each test no ssh client version another one's probe read."""
+    module = sys.modules.get("kiro_crew.cloud.ssh_pod_transport")
+    if module is not None and hasattr(module, "_versions"):
+        _floor_monkeypatch.setattr(module, "_versions", {})
 
 
 @per_test_guard
