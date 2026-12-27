@@ -26,15 +26,19 @@ _C = {"command": "c-notes-mcp"}
 _U = {"url": "https://a", "type": "http"}
 _H = {"command": "a-notes-mcp", "args": ["${HOME}/notes"]}
 _UNREADABLE = object()
+_MISSING = object()
 
 
 def _enable(tmp_path: Path, monkeypatch, batch: bool, rows, glob, store, mounts) -> dict:
+    """*glob* or *store* :data:`_UNREADABLE` writes a file that does not parse;
+    *glob* :data:`_MISSING` writes no global file at all."""
     agent_cfg = tmp_path / "kirocrew.json"
     mcp_json = tmp_path / "mcp.json"
     crew = tmp_path / "crew" / "mcp.json"
     crew.parent.mkdir()
     agent_cfg.write_text(json.dumps({"mcpServers": mounts, "tools": [], "allowedTools": []}))
-    mcp_json.write_text(json.dumps({"mcpServers": glob}))
+    if glob is not _MISSING:
+        mcp_json.write_text("{" if glob is _UNREADABLE else json.dumps({"mcpServers": glob}))
     crew.write_text("{" if store is _UNREADABLE else json.dumps({"mcpServers": store}))
     monkeypatch.setattr(mcp_mod, "_KIROCREW_MCP_JSON", crew)
     monkeypatch.setattr(mcp_mod, "may_skip_gate_now", lambda _ref: True)
@@ -113,6 +117,11 @@ def _enable(tmp_path: Path, monkeypatch, batch: bool, rows, glob, store, mounts)
             {"ns-notes": {**_U, "headers": {"X": "y"}, COPIED_KEY: True}},
         ),
         ("ns-notes", {"ns-notes": _U}, {}, {"ns-notes": {**_U, "type": "sse", COPIED_KEY: True}}),
+        # The global could not be read, so a second key under the alias cannot be ruled out.
+        ("ns-notes", _UNREADABLE, {"ns-notes": _A}, {"ns-notes": {**_A, COPIED_KEY: True}}),
+        # A mount, not a config key, is the alias family neighbour, either way round.
+        ("ns-notes", {"ns-notes": _A}, {}, {"ns-notes-2": _B}),
+        ("ns-notes-2", {"ns-notes-2": _A}, {}, {"ns-notes": _B}),
     ],
     ids=[
         "slashed-key",
@@ -133,6 +142,9 @@ def _enable(tmp_path: Path, monkeypatch, batch: bool, rows, glob, store, mounts)
         "copy-with-other-url",
         "copy-with-other-headers",
         "copy-with-other-type",
+        "unreadable-global",
+        "mounted-suffixed-neighbour",
+        "mounted-base-neighbour",
     ],
 )
 def test_a_row_whose_mount_is_not_its_own_copy_is_granted_nothing(
@@ -212,3 +224,11 @@ def test_switching_the_rows_own_server_off_and_on_grants_it_again(
     assert "ns-notes" in seen[1]["mcpServers"]  # the switch-off kept the copy
     assert "@ns-notes" not in seen[1]["allowedTools"]
     assert "@ns-notes" in seen[2]["allowedTools"]
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
+def test_a_store_row_with_no_global_file_keeps_its_own_copys_grant(tmp_path, monkeypatch, batch):
+    """A missing global is a file read as empty, not an unreadable one."""
+    mounts = {"ns-notes": {**_A, COPIED_KEY: True}}
+    cfg = _enable(tmp_path, monkeypatch, batch, ["ns-notes"], _MISSING, {"ns-notes": _A}, mounts)
+    assert "@ns-notes" in cfg["allowedTools"]

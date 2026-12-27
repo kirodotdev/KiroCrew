@@ -9,25 +9,10 @@ one, so its tools ask until the next rebuild decides.
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
 from typing import Any
 
 from kiro_crew.mcp_provenance import COPIED_KEY, DERIVED_KEY, SOURCE_KEY
 from kiro_crew.mcp_utils import mcp_server_alias, without_mcp_refs
-from kiro_crew.user_json import loads_user_jsonc
-
-
-def read_store_servers(path: Path) -> dict | None:
-    """The store's ``mcpServers``: ``{}`` when the file is absent, ``None`` when unreadable."""
-    try:
-        data = loads_user_jsonc(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {}
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return None
-    servers = data.get("mcpServers", {}) if isinstance(data, dict) else None
-    return servers if isinstance(servers, dict) else None
 
 
 def row_maps_to_one_mount(name: str, mounts: Any, *scopes: Any) -> bool:

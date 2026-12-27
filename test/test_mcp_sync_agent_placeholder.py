@@ -3,8 +3,9 @@
 Turning one tool off on the MCP page writes ``{"disabledTools": [...]}`` into
 ``~/.kiro/settings/mcp.json`` for a server another file supplies. Enabling that
 entry (one server, or Enable all) mounts a server the spec already holds and grants
-it nothing; a server the Kiro Crew store installs under the same name is granted as
-before, and a grant the spec already holds is left as it is.
+it nothing; a server the Kiro Crew store installs is granted only on the rules of
+``mcp_page_grant.row_maps_to_one_mount``, and a grant the spec already holds is left
+as it is.
 """
 
 from __future__ import annotations
