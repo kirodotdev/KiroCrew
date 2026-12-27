@@ -384,6 +384,7 @@ from conftest_resets_app_token_denials import (  # noqa: E402,F401 -- bound for 
     _forget_app_token_refusal_streaks,
 )
 from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_agent_copy_notifier,
     _forget_app_auto_update_state,
     _forget_connection_call_state,
     _forget_crew_api_stops_in_memory,
@@ -454,6 +455,7 @@ from conftest_resets_crewmate import (  # noqa: E402,F401 -- bound for pytest an
 from conftest_resets_cron import (  # noqa: E402,F401 -- bound for pytest and importers
     _drop_held_cron_output_pipes,
     _forget_cron_turn_agents,
+    _forget_pending_cron_effort_restores,
 )
 from conftest_resets_cron_auto_vouch import (  # noqa: E402,F401 -- bound for pytest and importers
     _isolate_cron_auto_vouch_state,
@@ -907,6 +909,14 @@ def _empty_spawned_child_attribution(_floor_monkeypatch):
         _floor_monkeypatch.setattr(module, "_spawned_children", weakref.WeakKeyDictionary())
         _floor_monkeypatch.setattr(module, "_spawned_sessions", {})
         _floor_monkeypatch.setattr(module, "_spawned_job_roots", {})
+
+
+@per_test_guard
+def _no_cached_ssh_version(_floor_monkeypatch):
+    """Give each test no ssh client version another one's probe read."""
+    module = sys.modules.get("kiro_crew.cloud.ssh_pod_transport")
+    if module is not None and hasattr(module, "_versions"):
+        _floor_monkeypatch.setattr(module, "_versions", {})
 
 
 @per_test_guard

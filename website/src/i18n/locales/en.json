@@ -158,6 +158,12 @@
       "app_off": "This app is turned off, so it can't show the browser. Turn it on in Apps to see the page again.",
       "actions": "What the Bot did"
     },
+    "chatDelete": {
+      "asked_by": "The app {{app}} asks to delete this chat and its whole history. This cannot be undone.",
+      "confirm": "Delete chat",
+      "running": "This chat is still answering. Deleting it stops the answer.",
+      "title": "Delete “{{title}}”?"
+    },
     "browserSites": {
       "add_title": "Allow a new browsing site?",
       "add_asked_by": "{{app}} asks to add the site below to the pages its own agent may browse.",
@@ -4570,6 +4576,10 @@
         "turn_interrupted_close": "This turn was interrupted when its chat was closed. Review the partial output above, then resume to continue.",
         "turn_interrupted_restart_recovered": "This turn was interrupted when the app restarted.",
         "turn_interrupted_close_recovered": "This turn was interrupted when its chat was closed.",
+        "session_busy_recovered": "The session was busy.",
+        "turn_stalled_recovered": "The turn stalled.",
+        "tool_stalled_recovered": "A tool appeared stalled.",
+        "tools_not_ready_recovered": "The agent could not start because its built-in tools were not ready in time.",
         "capability_tool_limits_unsupported": "{{setting}} can’t apply this bot’s tool limits. In this bot’s settings, pick another agent harness, then send your message again.",
         "capability_tool_limits_unsupported_named": "{{setting}} can’t apply this bot’s tool limits. In this bot’s settings, pick {{harnesses}}, then send your message again.",
         "capability_tool_limits_unsupported_picked": "{{setting}} can’t apply this bot’s tool limits. Pick another agent harness, then start a new chat.",
@@ -4686,6 +4696,7 @@
         "terminal_output_not_queued_full": "Paste the command's output into your message if the agent needs it.",
         "terminal_output_not_queued_secret": "Paste the output yourself if the agent needs it. It looked like a password or key.",
         "program_wake_failed": "This bot failed your program's request (ref: {{ref}}) and won't retry. Check what it already did, then have your program send it again.",
+        "background_job_memory_stopped": "Memory is critically low, so {{productName}} is stopping the background task \"{{description}}\" in this chat. Of the background tasks it could measure and stop, this one used the most memory ({{mb}} MB).",
         "webhook_message_waiting": "A webhook message is waiting because the webhook settings can't be read. It runs when they can be read again."
       },
       "userMessage": {

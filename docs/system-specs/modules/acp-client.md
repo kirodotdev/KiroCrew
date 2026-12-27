@@ -5250,6 +5250,38 @@ with background jobs on read such a turn. Design record:
   methods with the handle's own `sessionId`, through `AcpRuntime.extension_request`,
   so its answer resolves off the session queue and a poll during a turn takes none
   of that turn's frames.
+- **A person's steer moves the running command.** KAS puts a steer in front of the
+  model at its next model call, which a foreground command holds back. So when
+  `AcpSessionHandle.steer` writes a steer whose `origin` is the user's (a
+  person's, or a peer agent's), one loop per session (`acp/kas_steer_move.py`) watches
+  the turn's shell calls while a steer of the turn is unread, and asks KAS to move
+  (`_kiro/job/moveToBackground`) each one that has kept running for 1.5 s. A call runs
+  once KAS reports it `in_progress` (`ToolCallState.running`): its card opens `pending`
+  before the approval, and a pending call may have no permission request yet, because
+  KAS sends those one at a time and its own approver may still be judging it. The grace
+  counts from the message, or from the first check (every 0.5 s) that finds the command
+  running, so one started or approved after the message is moved 1.5 to 2 s into its run;
+  a call that ends within the grace gives the model its own result. A call that has not
+  started, a call an open permission request names, a call that is a job already and a tool
+  that is not a shell command are never asked about, and no call is asked about twice
+  by one loop. Nor is a call whose job Kiro Crew's own limits would stop as it starts
+  (`bt.STORE.stops_at_once`, answered by `dashboard/background_move_limits.py`: the job cap is
+  full, or the time-limited grant that approved the call is over): it goes on in its turn.
+  Both are read again before each move, and a move KAS has not answered, in any session,
+  counts as one more job under the cap. Each steer is noted as its frame is written, under
+  the write lock (`send_request`'s `before_write`), as its turn and the hash of the text
+  KAS is sent (`_steers_unread`, the newest 64), and leaves when a `steering_injected`
+  carries that text, so a read of one steer, or of a held notice, leaves another unread.
+  What is left goes when the loop ends: every steer is read, the turn ends or is stopped,
+  the engine exits, or KAS gives a move no answer in 10 s.
+  Automation's steers move nothing, and neither does a session whose start stated jobs or
+  `autoMoveToBackground` off, or whose record the store has let go of (its
+  `KasJobsFrameQueue`, `bt.session_jobs_record`), so these moves follow the same switches
+  as KAS's own. `steer()` never waits for a move: an outcome other than `moved`, an error
+  or no answer is one log line, and the message then waits for the command as it does with
+  no move. While a command is on its way out, or was moved less than a tick ago, the
+  client's `steer_moving_command` is true, and a Bot's chat holds its cancel back
+  ([session](session.md)); a command whose move failed does not count.
 - **A wake turn takes the chat's Trust and YOLO.** A turn KAS starts when a job ends
   is answered by the chat's Trust (a Crew Mode card trust included) and a YOLO that
   reaches the chat, as any other turn of that chat is: an owner's chat, a conductor's

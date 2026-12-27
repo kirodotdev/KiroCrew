@@ -655,4 +655,4 @@ def _agent_reset_model(args: argparse.Namespace) -> None:
         print(f"✅ Cleared {name}'s pinned model ({previous!r}) in {str(spec_path)!r}")
     else:
         print(f"✅ {name} had no pinned model in {str(spec_path)!r}")
-    print("   It now tracks the shipped default; restart the gateway to apply.")
+    print("   It has no pin of its own now; restart the gateway to apply.")

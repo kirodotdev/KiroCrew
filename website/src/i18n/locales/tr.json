@@ -194,6 +194,12 @@
     "unsent": "{{error}}\n\nMesaj gönderilmedi. Yeniden denemek için kopyalayın:\n{{message}}"
   },
   "appSdk": {
+    "chatDelete": {
+      "asked_by": "{{app}} uygulaması bu sohbeti tüm geçmişiyle silmek istiyor. Bu işlem geri alınamaz.",
+      "confirm": "Sohbeti sil",
+      "running": "Bu sohbette hâlâ bir yanıt sürüyor. Sohbeti silmek yanıtı durdurur.",
+      "title": "“{{title}}” silinsin mi?"
+    },
     "browserSites": {
       "add_allow": "Siteye izin ver",
       "add_app_details": "Geliştiren: {{author}} · uygulama kimliği {{id}}",
@@ -473,16 +479,7 @@
         }
       },
       "breathe": {
-        "end": "Bitir",
-        "exhale": "Nefes verin",
-        "exhale_with_route": "{route} nefes verin",
-        "hold": "Tutun",
-        "inhale": "Nefes alın",
-        "inhale_with_route": "{route} nefes alın",
-        "ready": "Hazırlanın",
-        "start": "Benimle nefes al",
-        "through_mouth": "Ağzınızdan",
-        "through_nose": "Burnunuzdan"
+        "start": "Benimle nefes al"
       },
       "gallery": {
         "noArt": "Bu yol arkadaşının kullanılabilir görseli yoktu",
@@ -500,77 +497,13 @@
         "taskStopped": "Bir görev durduruldu"
       },
       "panel": {
-        "add": {
-          "aria": "Kendi sözcüklerinizle bir hatırlatıcı ekleyin",
-          "placeholder": "Neyi hatırlamam gerektiğini söyleyin…",
-          "submit": "Hatırlatıcı ekle"
-        },
-        "ask": {
-          "daily": "her gün",
-          "in1h": "1 saat",
-          "tomorrow": "yarın",
-          "when": "Ne zaman? “{{text}}”"
-        },
-        "breakSummary": "~{{mins}} dakikada bir mola",
         "breathe": {
-          "cta": "Nefes alalım →",
-          "sub": "Yaklaşık bir dakika size eşlik edeceğim.",
           "title": "Kısa bir nefes molası verelim mi?"
         },
-        "close": "Kapat",
-        "confirm": {
-          "daily": "her gün saat {{time}}",
-          "error": "Bu kaydedilemedi.",
-          "every": "her {{unit}}",
-          "ok": "Tamam — {{when}}."
-        },
-        "empty": {
-          "sub": "Molaları yine de hatırlatacağım.",
-          "title": "Zamanlanmış bir şey yok"
-        },
-        "seeAll": "Tümünü gör →",
-        "sessionOff": "görev uyarıları kapalı",
-        "sessionOn": "görev uyarıları açık",
-        "upNext": "SIRADAKİ"
+        "close": "Kapat"
       },
       "state": {
         "approval_pending": "Onay Bekliyor"
-      },
-      "time": {
-        "in_days": "{{n}} gün sonra",
-        "in_h": "{{h}} sa sonra",
-        "in_hm": "{{h}} sa {{m}} dk sonra",
-        "in_min": "{{n}} dk sonra",
-        "now": "şimdi",
-        "repeat_daily": "her gün",
-        "repeat_days": "{{n}} günde bir",
-        "repeat_hours": "{{n}} saatte bir",
-        "repeat_minutes": "{{n}} dakikada bir",
-        "tomorrow": "yarın"
-      },
-      "view": {
-        "allTitle": "Tüm hatırlatıcılar",
-        "back": "Geri",
-        "breaksHint": "Su için, esneyin, gözlerinizi dinlendirin.",
-        "breaksLabel": "Mola hatırlatmaları",
-        "daily": "her gün",
-        "emptyHint": "Hatırlamak istediğinizi yukarıya yazın.",
-        "every": "her {{unit}}",
-        "everyCustom": "Özel dakika",
-        "everyHowOften": "Ne sıklıkta",
-        "everyMinShort": "dk",
-        "failed": "Bu ekran yüklenemedi.",
-        "loadFailed": "Kayıtlı ayarlarınız okunamadı. Bunlar güncel olmayabilir.",
-        "loading": "Okunuyor…",
-        "notifyNote": "Hatalar ve sizi bekleyen her şey, bu ayarlar ne olursa olsun her zaman bildirilir.",
-        "remove": "Hatırlatıcıyı kaldır",
-        "saveFailedBreaks": "“Mola hatırlatmaları” kaydedilemedi. Önceki konumuna döndü.",
-        "saveFailedInterval": "Mola aralığı kaydedilemedi. Önceki değerine döndü.",
-        "saveFailedSession": "“Oturumlar bittiğinde haber ver” kaydedilemedi. Önceki konumuna döndü.",
-        "sessionHint": "Bir görev bittiğinde kısa bir hatırlatma.",
-        "sessionLabel": "Oturumlar bittiğinde haber ver",
-        "settingsTitle": "Ayarlar",
-        "skip": "Atla"
       }
     },
     "mochi": {
@@ -2537,7 +2470,7 @@
         "attach_notice": "Oradaki bir pod {{user}} olarak çalışır ve o kullanıcının dosyalarını okuyup değiştirebilir.",
         "attach_key_notice": "Oradaki bir pod {{user}} olarak çalışır, o kullanıcının dosyalarını okuyup değiştirebilir ve pod'ların Kiro API anahtarını alır."
       },
-      "owner_action_pod_hint": "Pod, bu uygulamanın işini yapan bir {{productName}} kopyasıdır; {{user}}, onun o makinede kullandığı hesaptır.",
+      "owner_action_pod_hint": "{{user}}, pod'un o makinede kullandığı hesaptır.",
       "owner_action_undo_attach": "Bunu daha sonra geri almak için uygulamadan bu makinenin bağlantısını kesmesini iste.",
       "owner_action_undo_key": "Bunu daha sonra geri almak için uygulamadan kayıtlı pod anahtarını kaldırmasını iste: anahtar o zaman bağlı her makineden silinir, zaten çalışan bir pod ise yeniden başlayana kadar onunla oturum açmaya devam eder.",
       "owner_action_key_hint": "Her yeni pod bu anahtarın bir kopyasını kendi makinesinde tutar ve onunla Kiro'da oturum açar. Pod, bir uygulamanın işini yapan bir {{productName}} kopyasıdır.",
@@ -5691,6 +5624,8 @@
         "auto_approve_kept_until_stop_body": "{{productName}} durdurulmadan yeniden başlatıldı; bu nedenle otomatik onay hâlâ açık. {{productName}} durdurulana veya başka bir onay modu seçilene kadar açık kalır.",
         "bot_limits_held_body": "{{name}} için ayarlanan bazı sınırlar yazıldığı gibi uygulanamadı. Artık bu sınırların kapsadığı her eylemden önce size soruyor ve sormayı sürdürecek. Her sorduğunda onaylayın veya reddedin.",
         "bot_limits_held_title": "Bir Bot artık bazı eylemlerden önce soruyor",
+        "bot_turn_limit_paused_title": "Bir ileti dizisinde listede olmayan botların gönderileri duraklatıldı",
+        "bot_turn_limit_paused_body": "Bir ileti dizisinde veya kanalda listede olmayan botların art arda gönderi sayısı sınıra ({{limit}}) ulaştığı için {{name}} artık orada bu botların gönderilerini yok sayıyor. Bir kişi aynı yerde bir mesajda bottan bahsettiğinde sayım yeniden başlar.",
         "bots_follow_settings_harness_body": "Botlar artık, kendi ajanı ayarlanmış olanlar dışında, Kiro Agent yerine Ayarlar → Ajan Altyapısı bölümünde seçilen ajanı ({{harness}}) kullanıyor. Bir botun sonraki mesajı yeni bir konuşma başlatır. Bir botu Kiro Agent üzerinde tutmak için Botlar sayfasında botun Profil → Ayarlar bölümünden Ajan altyapısı ayarını yapın.",
         "bots_follow_settings_harness_title": "Botlar artık şunu kullanıyor: {{harness}}",
         "chat_stopped_agent_restarting_body": "Ajan süreci sürekli yeniden başladı ve tur tamamlanmadı. Yeniden denemek için sohbeti açın.",
@@ -5900,6 +5835,10 @@
       "schedule_body_while_running": "Zamanlama, Crew çalıştığı sürece bir görevi belirlenen saatlerde çalıştırır ve sonucu size bildirir. Örnek: her iş günü 8:45'te pull request'lerinizin özeti.",
       "schedule_example_prompt": "Her iş günü 8:45'te açık pull request'lerimin özetini ver",
       "set_up_in_chat": "Sohbette bir tane ayarlayın",
+      "discover_title": "Burada yeni misiniz? Uygulamalar nedir",
+      "discover_body": "Uygulamalar Crew'a yeni yetenekler ekler; örneğin derinlemesine araştırma veya bir görev kuyruğu.",
+      "discover_example_prompt": "Research Lab'i yükle ve bir konuyu araştır",
+      "try_in_chat": "Sohbette bir tane deneyin",
       "turn_off": "Sayfa kılavuzlarını kapat",
       "close": "Bu kılavuzu kapat",
       "save_failed": "Seçiminiz kaydedilemedi. Bir sonraki ziyaretinizde sayfa kılavuzunu yeniden kapatın."
@@ -11386,6 +11325,10 @@
         "turn_interrupted_close": "Bu tur, sohbeti kapatıldığında yarıda kesildi. Yukarıdaki kısmi çıktıyı inceleyin, ardından devam etmek için sürdürün.",
         "turn_interrupted_restart_recovered": "Bu tur, uygulama yeniden başlatıldığında yarıda kesildi.",
         "turn_interrupted_close_recovered": "Bu tur, sohbeti kapatıldığında yarıda kesildi.",
+        "session_busy_recovered": "Oturum meşguldü.",
+        "turn_stalled_recovered": "Tur takıldı.",
+        "tool_stalled_recovered": "Bir araç takılmış göründü.",
+        "tools_not_ready_recovered": "Yerleşik araçları zamanında hazır olmadığı için ajan başlatılamadı.",
         "turn_interrupted_restart": "Bu tur, uygulama yeniden başlatıldığında yarıda kesildi. Yukarıdaki kısmi çıktıyı inceleyin, ardından devam etmek için sürdürün.",
         "turn_limit_hours_one": "{{count}} saatlik",
         "turn_limit_hours_other": "{{count}} saatlik",
@@ -11404,6 +11347,7 @@
         "terminal_output_not_queued_full": "Ajanın ihtiyacı varsa komutun çıktısını mesajına yapıştır.",
         "terminal_output_not_queued_secret": "Ajanın ihtiyacı varsa çıktıyı kendin yapıştır. Bir parola ya da anahtara benziyordu.",
         "program_wake_failed": "Bu bot, programınızın isteğinde (ref: {{ref}}) başarısız oldu ve yeniden denemeyecek. Botun şimdiye kadar ne yaptığını kontrol edin, ardından programınızın isteği yeniden göndermesini sağlayın.",
+        "background_job_memory_stopped": "Bellek kritik düzeyde az olduğu için {{productName}} bu sohbetteki “{{description}}” arka plan görevini durduruyor. Ölçülebilen ve durdurulabilen arka plan görevleri arasında en çok belleği bu kullanıyordu ({{mb}} MB).",
         "webhook_message_waiting": "Webhook ayarları okunamadığı için bir webhook mesajı bekliyor. Ayarlar yeniden okunabildiğinde çalışır."
       },
       "initialPrompt": {
@@ -15210,7 +15154,7 @@
       "bot_channels_senders": "Kimi dinler",
       "bot_channels_senders_hint": "Virgülle ayrılmış Slack üye kimlikleri veya profil bağlantıları. Yalnızca seni dinlemesi için yalnızca kendi kimliğini yaz. Slack'te bir profil aç, More menüsüne tıkla ve Copy member ID veya Copy link to profile'ı seç.",
       "bot_channels_senders_trust_hint": "{{trust}} modunda, burada listelediğin bir Slack botu, listelediğin bir kişi gibi sana sormadan araç çalıştırabilir. * aşağıdaki kanallardaki ve grup doğrudan mesajlarındaki her kişinin ve her botun da aynısını yapmasını sağlar; birebir doğrudan mesajı hiçbir zaman kapsamaz.",
-      "bot_channels_senders_bot_limit_hint": "* ile, kimliğiyle listelemediğin bir bot bir ileti dizisinde art arda yalnızca birkaç tur alır (varsayılan olarak 5), sonra orada bir kişi yazana kadar bekler.",
+      "bot_channels_senders_bot_limit_hint": "* ile, kimliğiyle listelemediğin bir bot bir ileti dizisinde art arda sınırlı sayıda tur alır (varsayılan olarak 200), sonra orada bir kişi yazana kadar bekler.",
       "bot_channels_conversations": "Hangi kanalları dinler",
       "bot_channels_conversations_hint": "Boş, uygulamanın bulunduğu her kanal demektir; bire bir doğrudan mesajlar her zaman ulaşır. Önce uygulamayı davet et: kanala /invite @ ve adını yaz. Kanal kimliğini kopyalamak için kanal adına tıkla ve About'ta aşağı in.",
       "bot_channels_relay_conversations_hint": "En az bir kanal kimliği yaz: Bot yalnızca bu kanalları dinler, doğrudan mesajları asla.",

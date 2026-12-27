@@ -52,6 +52,10 @@ REVOKE_PATH = "/api/owner-actions/grants/revoke"
 _MAX_BODY_BYTES = 16384
 #: The tool approval timeout when the config cannot be read.
 _DEFAULT_APPROVAL_SECS = 600.0
+#: How long past ``wait_secs`` the flow may take to answer. Less than the slack the
+#: relay's post adds to it (``mcp_tools.app_tools_owner_actions``), so the answer still
+#: reaches the tool.
+_REPLY_SLACK_SECS = 5.0
 
 
 def _sent_by(sender: Any) -> str:
@@ -130,6 +134,7 @@ async def api_owner_action_request(request: web.Request) -> web.Response:
 
     if request.get("internal_auth") is not True:
         return _refuse(403, "loopback_only", "internal-secret authentication required")
+    started = asyncio.get_running_loop().time()
     # The asking chat and who sent its turn, for every row from here on.
     chat = await callers.asking_chat(request)
     sender = callers.turn_sender(request.app["state"], chat)
@@ -153,7 +158,8 @@ async def api_owner_action_request(request: web.Request) -> web.Response:
     if not enabled:
         return _refuse(403, "app_not_enabled", f"app {app!r} is not enabled", resource, sender)
     act = float(wait)
-    if ask.get("wait", True) is False:
+    waits = ask.get("wait", True) is not False
+    if not waits:
         wait = 0
     wait = min(float(wait), await asyncio.to_thread(approval_wait_limit))
     requests.ensure_carriers()
@@ -168,6 +174,9 @@ async def api_owner_action_request(request: web.Request) -> web.Response:
         wait_secs=max(0.0, wait),
         act_secs=act,
         turn_by=sender,
+        waits=waits,
+        # Every step before the question shares what the tool still listens for.
+        deadline=started + max(0.0, act) + _REPLY_SLACK_SECS,
     )
     _audit(
         _AUDIT_OUTCOMES.get(answer["state"], "no_decision"),
@@ -180,7 +189,7 @@ async def api_owner_action_request(request: web.Request) -> web.Response:
 
 async def api_owner_action_perform(request: web.Request) -> web.Response:
     """POST /api/owner-actions/perform -- the owner's press on an ``owner.action`` card."""
-    from kiro_crew.change_card_owner_action import ANSWERED_BY, OUTCOME, STAGED_ONLY
+    from kiro_crew.change_card_owner_action import OUTCOME, STAGED_ONLY
     from kiro_crew.dashboard.change_cards import card_store_for
     from kiro_crew.dashboard.handlers.change_cards import HEADER_CARD_ID, is_admitted_card_step
     from kiro_crew.owner_actions import cards
@@ -197,10 +206,8 @@ async def api_owner_action_perform(request: web.Request) -> web.Response:
     if not isinstance(card, dict):
         return web.json_response({"code": cards.CARD_REQUIRED, "error": "no such card"}, status=403)
     by = Answerer.of_request(request)
-    # The card's summary, which the asking chat's next turn reads, names who pressed.
-    card_store_for(state).add_result_data(
-        str(card.get("id") or ""), ANSWERED_BY, {"caller": by.caller, "owner": by.host_owner}
-    )
+    # The card's summary, which the asking chat's next turn reads, names who pressed: the
+    # press names them once it is admitted (``cards.perform_card``).
     status, body = await cards.perform_card(state, card, await _typed_secret(request, card), by=by)
     answer = body.get("owner_action") if isinstance(body, dict) else None
     done = isinstance(answer, dict) and answer.get("state") == "done"

@@ -338,6 +338,14 @@ def install_app(
             ),
         )
 
+    # A record that is there but does not read: this install repairs the app, so the
+    # owner's agent edits belong to it too (``keep_agent_edits_over_repair`` below).
+    from kiro_crew.apps.agent_copies import install_id
+    from kiro_crew.apps.manager_lookup import _record_absent
+
+    repairs = not _record_absent(dest / INSTALLED_META_FILENAME)
+    earlier_install = install_id(name) if repairs else ""
+
     # Ticked Bots that an earlier install under this name left behind go before
     # this one exists; if they cannot be removed, nothing is installed.
     # Deferred: an MCP server lists its tools without loading the Bot grant store.
@@ -669,6 +677,17 @@ def install_app(
             error=f"failed to record the install: {exc}",
             record_written=record_written,
         )
+
+    if repairs:
+        # circular import: bridges imports this family at load
+        from kiro_crew.apps.bridges import keep_agent_edits_over_repair
+
+        try:
+            keep_agent_edits_over_repair(
+                name, earlier_install=earlier_install, source=meta.sourceUrl or meta.source
+            )
+        except Exception:  # noqa: BLE001 - the app is installed either way
+            logger.warning("could not copy the agent files of %r", name, exc_info=True)
 
     def _finish() -> AppResult:
         # Audit successful install for all callers (CLI, registry, dashboard)

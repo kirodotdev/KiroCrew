@@ -152,7 +152,7 @@ def test_a_pods_only_bundle_saves_the_pod_key_alone(monkeypatch, tmp_path) -> No
         lambda key, mode: (saved.setdefault("pod", (key, mode)), ("", ""))[1],
     )
     private, public = seal.new_receiver()
-    monkeypatch.setattr(cli, "_take_receive_key", lambda: private)
+    monkeypatch.setattr(cli, "_take_receive_key", lambda _payload: private)
     sealed = seal.seal(seal.bundle("", KEY, "api_key"), public)
     monkeypatch.setattr(cli, "_read_line", lambda: sealed)
     assert cli._sealed() == 0

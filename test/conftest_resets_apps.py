@@ -113,6 +113,26 @@ def _forget_host_exec_grant_cards():
 
 
 @per_test_guard
+def _forget_agent_copy_notifier(_floor_monkeypatch):
+    """Give every test an ``apps.agent_copies`` with no owner notifier and no notice waiting.
+
+    The notifier a dashboard start sets holds that test's event loop, so a later test on
+    the worker that puts a copy aside would notify through a closed one. ``_untold`` keeps
+    the notices from before a notifier is set, so a later test that sets one would be told
+    an earlier test's. The notices are cleared before and after; a test that never imported
+    the module pays two dict lookups.
+    """
+    copies = sys.modules.get("kiro_crew.apps.agent_copies")
+    if copies is not None:
+        _floor_monkeypatch.setattr(copies, "_tell_owner", None)
+        copies._untold.clear()
+    yield
+    copies = sys.modules.get("kiro_crew.apps.agent_copies")
+    if copies is not None:
+        copies._untold.clear()
+
+
+@per_test_guard
 def _forget_parsed_app_declarations(_floor_monkeypatch):
     """Give every test an app declaration engine with no manifest of its own on record.
 

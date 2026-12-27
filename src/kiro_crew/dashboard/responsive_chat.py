@@ -53,7 +53,8 @@ CANCEL_CALL_SECONDS = 1.5
 # A steer the running turn has not consumed by then earns the exact-owner cancel.
 # Most tool calls finish well inside it, so their result is not thrown away. A
 # client whose steer reaches the model at its next step (``steer_reaches_next_step``)
-# is never cancelled for it.
+# is never cancelled for it, and one that is moving the running command to the
+# background (``steer_moving_command``) gets the same time again.
 STEER_GRACE_SECONDS = 3.0
 # The grace timer's clock; tests replace it with a gate they release.
 _grace_sleep = asyncio.sleep
@@ -994,9 +995,15 @@ def _arm_grace(
 async def _grace(
     state: Any, slot: Any, turn: ResponsiveTurn, owner: Any, key: str, stop_generation: int
 ) -> None:
-    await _grace_sleep(STEER_GRACE_SECONDS)
-    if turn.owner is not owner or turn.grace is not asyncio.current_task():
-        return
+    while True:
+        await _grace_sleep(STEER_GRACE_SECONDS)
+        if turn.owner is not owner or turn.grace is not asyncio.current_task():
+            return
+        if getattr(slot._acp_client, "steer_moving_command", False) is not True:
+            break
+        # The model reads the steer once the command is out of its way, and a cancel
+        # would kill the command. It ends: each command is moved once, and a command
+        # whose move failed does not count.
     waiting = [m for m in turn.grace_steers if steer_unconsumed(slot, m)]
     turn.grace = None
     turn.grace_steers.clear()

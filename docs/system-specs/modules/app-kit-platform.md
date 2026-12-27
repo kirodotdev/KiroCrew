@@ -1820,6 +1820,42 @@ No route passes
 `register_app`'s `prior_agent_configs` (a `snapshot_app_agent_configs` taken before
 a deregister that deletes the files).
 
+**A failed read copies the agent files before they go.** An app is also refused, and its
+agent files removed, when the check could not read what it needed (`execution.UnreadDenial`):
+`installed.json` for the trust binding, the settings file that holds the trust, or
+`app_admission.json`. On the boot path `app.json` for admission and a check that raised count
+too. The owner took nothing away then, so `_deregister_agents(app, copy_edits=True)` first
+writes each file to `<app>--<agent>.edits` in the agents directory (`apps/agent_copies.py`):
+the file's text byte for byte, its template record, and which install it belongs to. The name
+is not `.json`, so no session can load a copy as an agent. Copying never stops or shortens
+what follows a refusal. When no copy can be written, for example on a full disk, the file
+itself is renamed to `<app>--<agent>.edits-<n>`. When that fails too, it is removed, and the
+owner is told that the changes may be gone.
+
+- **Restore.** The next `_register_agents` for the app takes the owner's keys from the copy
+  as it would from a file still in place, then deletes the copy. When the file in place
+  holds other edits of the owner's, that file wins. Text that is not UTF-8 JSON goes into no
+  new file. A copy that is not used is renamed `.edits-<n>`, which nothing reads, and the
+  owner gets one notification naming it (a CLI process only logs it). A copy that does not
+  read for a moment stays for the next registration.
+- **Which install.** A copy holds a hash of the app's gateway secret
+  (`agent_copies.install_id`), which an update keeps and a new install renews. A copy from
+  another install is never used.
+- **Repair.** Where an install goes ahead over a record that is there and does not read, it
+  copies the files that are there and takes over that app's earlier copies
+  (`keep_agent_edits_over_repair`), when they came from the same repository or folder. The
+  template record says so: each registration stores a hash of the app's source in it
+  (`agent_copies.SOURCE_KEY`). Edits from another source, or from one the record does not
+  name, are put aside as above. `register_builtin_apps` does the same before it writes a
+  fresh record over one. The prune by the package's manifest copies first while no record
+  confirms that built-in (`_packaged_copy_unconfirmed`).
+- **End.** Trust taken away, any refusal that is not a failed read, and an uninstall delete
+  the copies (`discard_agent_copies`). None of them fails because a copy cannot be deleted;
+  the uninstall names it in its warning. Turning the app off makes no copy and leaves an
+  earlier one.
+
+Pinned by `test_app_agent_copies.py`.
+
 Writer: `apps/bridges_agents.py::_register_agents`, `_preserve_user_agent_edits`,
 `_template_record`, `_read_agent_config`; the update route
 `apps/routes_install.py::handle_update_app` with
@@ -8725,6 +8761,8 @@ records which module owns which part, so a change lands in its owner.
 | `bridges.py` | The facade: the only import path and patch surface. It defines nothing and installs `kiro_crew._facade_mirror` over the owners below |
 | `bridges_sources.py` | Which manifest and root an app's executable resources register from (`_registration_source`, `_app_resource_root`), the shared execution decision (`_registration_denied`), namespaced resource and link names, and the kiro-cli agents directory (`KIRO_AGENTS_DIR`, `_kiro_agents_dir`) and Kiro Crew skills directory (`app_skills_dir`) the bridges write into |
 | `bridges_mcp_config.py` | Kiro Crew's own agent config (`kirocrew.json`): its path (`_mcp_json_path`), the cross-process lock (`_mcp_lock`), the unlocked reads and writes made under it, and the writer serialization against backend health transitions (`_health_reconcile_guard`) |
+| `agent_copies.py` | Copies of agent files made before a failed read removes them: file format, install identity, putting an unused copy aside (§3) |
+| `bridges_agent_copies.py` | When an agent file is copied, restored from its copy, or its copy ends (§3) |
 | `bridges_agents.py` | Materializing an app's agents: the app MCP policy (`_apply_agent_mcp_policy`, `_apply_agent_prompt`), host-managed MCP references, user edits carried across a refresh, shipped agent templates, `_register_agents` (which, for a caller that passes a list as `register_app` does, adds one line per declared agent it left out because of the entry itself, a path it refuses, a missing file or a file that is not a usable agent spec, naming the entry and the reason, so the enable and update routes answer them as `warnings`; `refresh_app_agents` and `reregister_app_mcp_servers` pass none), `_deregister_agents` and `purge_uninstalled_agent_residue` |
 | `bridges_skills.py` | `_register_skills` (which, for a caller that passes a list as `register_app` does, adds one line per declared skill it did not link for a reason a retry does not fix, naming the entry and the reason, so the enable and update routes answer them as `warnings`), `_deregister_skills` and the startup `reconcile_app_skills`, which passes none |
 | `bridges_crons.py` | The app cron manifest (`load_app_cron_defs`), the manifest digest and the resync of a changed job, `register_app_crons_with_service` (which hands each entry it refused or failed to write back to its caller as one line naming the entry and the reason, so the enable and update routes answer them as `warnings` and a CLI enable prints them), deregistration, and the execution-driven disarm and reconcile passes |
@@ -13327,7 +13365,7 @@ that wants one helper does not pay for the security stack.
 | In-process context (level 97) | `await ctx.source.pull_request(url, *, refresh=False)`, `await ctx.source.pull_request_checks(url)`, `ctx.source.Refused`, `ctx.source.Failed` | `apps.source_sdk.AppSourceSDK`, gated by `pull_requests_grant.PULL_REQUESTS.refusal` (`permissions.pullRequests`) on every call, in a worker thread, after a *url* that is not a `str` or a *refresh* that is not a `bool` is refused; then `dashboard.source_providers.cache.fetch_pull_request` or `fetch_pull_request_checks`, looked up on the module at each call, whose `links.parse_source_url` and `_require_change_ref` refuse any URL that is not a pull request on an accepted host; the answer through `app_redaction.redacted_value_for_app`, a new structure; one `source.pull_request.read` or `source.pull_request.checks` row as `app:<name>` per call, with no URL |
 | In-process context (level 105) | `await ctx.hosts.overview()`, `providers()`, `limits()`, `list()`, `launch(provider_id, profile="", region="", size_key="", *, label="", ttl_hours=None, skip_signin=True)`, `status(job_id)`, `remove(job_id)`, `ctx.hosts.Refused`, `ctx.hosts.Failed` | `apps.hosts_sdk.AppHostsSDK`, gated by `hosts_grant.HOSTS.refusal` (`permissions.hosts`) on every call; the owner's `app_hosts` limits; `dashboard.cloud_launch_start.start_launch` (the limit read again in its `admit` hook, inside the launch lock), `cancel_launch` and `destroy_crew` on the gateway's `DashboardState`; one `hosts.*` row as `app:<name>` per call |
 | In-process context (level 109) | `await ctx.hosts.pod(job_id, verb, name, *, checkout="", commit="", lines=50, fetch_bases=False)`, `pod_api(job_id, name, method, path, body=None)`, `pod_open(job_id, name, *, request)`, `pod_close(job_id, name)` | `apps.host_pods_sdk`, behind `hosts_grant.HOSTS.refusal`; the job's own host and `LaunchJob.app_pods`; `cloud.host_pod_bundle.build`, `cloud.host_pod_transport.run_verb` (`cloud.ssm.run_command`), `send_bundle` and `open_forward` (`cloud.ssm.open_port_forward`); `pods_sdk.host_owner_refusal` for `pod_open`; one `hosts.pod.*` row as `app:<name>` per call |
-| In-process context (level 111) | `launch(..., sign_in=None)` on `ctx.hosts` (`"skip"`, `"device_code"` or `"api_key"`: `sign_in="api_key"` signs the host in with this computer's saved Kiro API key, refused `no_saved_key` without one and `api_key_sign_in_unsupported` on a lane that cannot take it; [cloud](cloud.md#sign-in-with-this-computers-kiro-api-key)); `providers()` rows carry `api_key_sign_in`, `limits()` carries `has_saved_key` and `has_saved_pod_key`, `status()` carries `sign_in`, `signed_in`, `awaiting_owner_signin`, `signin_waiting_since` and `pod_key_sent` (the host saved the pods' key and set `pods.sign_in` to `api_key`, not that a pod is signed in) | `apps.hosts_sdk.AppHostsSDK.launch` through `cloud.launch_api_key.sign_in_choice`; `dashboard.cloud_launch_start.lane_takes_api_key` for the lane check; `cloud.launch_api_key.has_saved_key` and `cloud.pod_key_seam.has_pod_key_to_send` (presence only) |
+| In-process context (level 111) | `launch(..., sign_in=None)` on `ctx.hosts` (only `"api_key"`; `skip_signin` decides the rest: `sign_in="api_key"` signs the host in with this computer's saved Kiro API key, refused `no_saved_key` without one and `api_key_sign_in_unsupported` on a lane that cannot take it; [cloud](cloud.md#sign-in-with-this-computers-kiro-api-key)); `providers()` rows carry `api_key_sign_in`, `limits()` carries `has_saved_key` and `has_saved_pod_key`, `status()` carries `sign_in`, `signed_in`, `awaiting_owner_signin`, `signin_waiting_since` and `pod_key_sent` (the host saved the pods' key and set `pods.sign_in` to `api_key`, not that a pod is signed in) | `apps.hosts_sdk.AppHostsSDK.launch` through `cloud.launch_api_key.sign_in_choice`; `dashboard.cloud_launch_start.lane_takes_api_key` for the lane check; `cloud.launch_api_key.has_saved_key` and `cloud.pod_key_seam.has_pod_key_to_send` (presence only) |
 | In-process context (level 112) | `await ctx.webhook_connections.create(label, *, chat=None, bot=None, instruction="", expires_in_hours=None, require_signature=False)`, `list()`, `rotate(connection_id, *, overlap_seconds=0)`, `remove(connection_id)`, `ctx.webhook_connections.Refused` | `apps.webhook_connections_sdk.AppWebhookConnectionsSDK`, gated by `webhook_connections_grant.WEBHOOK_CONNECTIONS.refusal` (`permissions.webhookConnections`) on every call; `webhooks.WebhookTokenStore` rows whose `created_by` is `app:<name>`; the target proven the app's own (`ChatSlotSDK.owns`, `app_members_sdk._owned_record`), then `dashboard.webhook_delivery.describe_target`; one `webhook_connection*` row as `app:<name>` per call |
 | In-process context (level 66) | `ctx.seams.register(seam, provider)` | `apps.seams_sdk.SeamsSDK.register`: `seams.register_from_context(seam, ctx.name, provider, current=...)`, refused unless `seam` is in `seams.DECLARED_SEAMS`, nothing but the same app's own context holds it, and the context's `module_loader._current_generation` is unchanged; removed by `seams.release_app` from `module_loader.unload_app_modules` (§30) |
 | Settings (level 26) | `ui_language()`, `normalize_ui_language_tag(value)`, `is_model_picker_id(value)` | `context.ui_language_tag(KiroCrewConfig.load())`, `""` on a raise; `context.normalize_ui_language_tag`; `validation.MODEL_PICKER_HIDDEN_MODEL_ID_RE`, matched whole, `False` for a non-`str` |
@@ -15404,7 +15442,9 @@ core holds. Decision:
   `manager_records._OWNER_APPROVED_FAMILIES`, so every first set built from a manifest
   starts it empty, and `hosts_grant.approved_on_install` adds it back only when the
   request's `hosts` consent is exactly what the installed manifest declares. A store or
-  registry install takes that consent from the resolved row's card
+  registry install takes that consent from the resolved row's card (for an external index
+  row, which carries no manifest, from the manifest its listing showed,
+  `catalog._stale_manifest_row`)
   (`hosts_grant.card_hosts_consent`: a row without `hosts` lists none, so a manifest that
   gains it between the card and the fetch installs it held); a folder, CLI or marketplace
   install carries none. A held `hosts` is approved on the app's page
@@ -15440,7 +15480,9 @@ core holds. Decision:
   `confirm_before_launch` recipient (the owner's judgement), one in
   `handlers_cloud._HOST_OWNER_ONLY_LANES` (core does not delete its crews, so the lifetime
   could not hold) and, on Windows, a `posix_only` one. `profile` is an AWS profile and
-  must be in the deploy profile registry (`deploy.profiles.resolve_profile`). No subnet, custom instance type, AMI, stop, start, connect or
+  must be in the deploy profile registry (`deploy.profiles.resolve_profile`, read strictly:
+  a registry that is there but cannot be read refuses the launch instead of answering
+  from a legacy file). No subnet, custom instance type, AMI, stop, start, connect or
   sign-in route is reachable.
 * *Lifetime sweep.* `dashboard/cloud_app_hosts_sweep.py`, started with the dashboard,
   first pass after 120 s and then every 300 s, removes each app job past `expires_at`, and
@@ -15455,7 +15497,8 @@ core holds. Decision:
   `failure_log` never cross.
 * *Audited.* One `api_access` row per call, caller `app:<name>`, source `app_context`
   (`hosts.providers`, `hosts.limits`, `hosts.list`, `hosts.launch`, `hosts.status`,
-  `hosts.remove`), and `hosts.expire` with source `app_hosts_sweep`.
+  `hosts.remove`), and `hosts.expire` with source `app_hosts_sweep` (`hosts.remove` with that source for a
+  removal asked before the host's lifetime ended).
 * *Failed launches.* A launch that provably created nothing (`created_nothing` on the
   job and in `host`) is not live, counts for nothing and is removed without the lane; a
   host without that proof whose removal keeps failing counts until it is removed, or
@@ -16568,6 +16611,26 @@ runs under the person's approval rules, and a reopen of a person's chat under th
 (a follow-up the built-in opened before this seam) works as before. The body key
 `app_launch` does not keep an otherwise plain create from deferring its broadcast.
 
+**A delete the page asks for (level 121).** `useChatLauncher().requestDelete({slotKey})`
+(`app-sdk/chatDelete.ts`) asks the person in the dashboard's own dialog (`askAppConfirm`,
+drawn by `AppConfirmHost` outside the app's tree, which `DesktopWindowRoot` mounts for a
+`panel`; an overlay lets clicks through and a background window is never shown, so there the
+answer is `kept`): the chat's title, the asking app, and a line when an answer is running. Nothing is sent before
+the person presses the button, and a second ask while one is open, or an ask of a page that
+left the screen, answers `kept`. The prompts parked in the chat go with it. The
+delete is the person's own `DELETE /api/sessions/dashboard:<key>` with `?app_launch=<app>`,
+so a teammate gets what that route gives them, and
+`app_chat_launch.app_delete_refusal` first holds it to the declaration as the create is
+held: the same installed, enabled and unshared declaration (`_declared`), a covered key, no
+app-owned or non-chat slot, and a readable transcript no other app owns or opened. Both
+answers leave an audit row, `chat_launch_delete` under the app's name, without a key that
+holds a credential. It
+resolves to `deleted` (also for a chat with no saved history, whose empty live slot stays)
+or `kept`, and rejects with the gateway's refusal, `409 session_files_not_removed` for a
+transcript that is still there included, so a page never reports a delete that did not
+happen. One exception: a chat whose record cannot be read answers as if there were none,
+and nothing is removed.
+
 **Not a staged grant.** An app page's code runs in the dashboard's own document, so the
 declaration adds no reach its code lacks; as with `chatSlots` (§41) it names the seam
 so "which apps open chats for me, with which agents" is answerable from the manifest. It
@@ -16735,15 +16798,17 @@ Writers: `apps/chat_launch.py`, `apps/chat_launch_sdk.py`, `apps/app_turn_transc
 `apps/app_sdk_level.py`, `dashboard/app_chat_launch.py`,
 `dashboard/app_chat_launch_resume.py`, `history.py`,
 `dashboard/chat_api/slot_create.py`, `scripts/adoption_pin.py`,
-`website/src/app-sdk/scopedApi.ts`,
+`dashboard/handlers/sessions_parts/delete_routes.py`,
+`website/src/app-sdk/scopedApi.ts`, `website/src/app-sdk/chatDelete.ts`,
 `website/src/app-sdk/index.ts`, `website/src/app-sdk/sdkLevel.ts`,
-`website/src/api/client/chat.ts`,
+`website/src/api/client/chat.ts`, `website/src/desktopWindow/DesktopWindowRoot.tsx`,
 `website/src/components/appstore/chatLaunch.ts`,
 `website/src/components/appstore/trustGrants.ts`,
 `website/src/components/appstore/TrustAppModal.tsx`,
 `website/src/pages/AppDetailGrantBoxes.tsx`. Tests: `test/test_app_chat_launch.py`,
 `test/test_code_review_sage_permission_parity.py`, `test/test_builtin_adoption_pins.py`,
-`test/test_app_turn_transcripts.py`, `website/src/test/appChatLaunch.test.tsx`.
+`test/test_app_turn_transcripts.py`, `website/src/test/appChatLaunch.test.tsx`,
+`website/src/test/appChatDelete.test.tsx`.
 
 ## 45. An app's own agent browses the pages the owner approved (seam level 10)
 
@@ -19993,7 +20058,7 @@ Writers: `apps/crew_api_grant.py`, `dashboard/local_authorization_installed.py`,
 `apps/point_grants.py`, `dashboard/crew_api_grant_changes.py`. Tests:
 `test/test_crew_api_installed_grant.py`.
 
-## 61. An app calls the Connection tools the owner approved, with Crew's sign-in (seam level 121)
+## 61. An app calls the Connection tools the owner approved, with Crew's sign-in (seam level 122)
 
 A Connection (Settings → Connections) is an external account whose vendor MCP server
 offers named tools. With `crew_oauth` on, the gateway holds that sign-in, and before this

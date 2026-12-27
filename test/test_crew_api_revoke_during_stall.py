@@ -35,7 +35,12 @@ from kiro_crew.dashboard import remote_credential_stops
 from kiro_crew.dashboard.crew_api_event_records import Resync
 from kiro_crew.dashboard.crew_api_instance_events import GRANT_REVOKED, OWNER_STREAM, InstanceLog
 from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, wait_until
+from kiro_crew.testing.wait import (
+    FALLBACK_TIMEOUT_SECS,
+    async_wait_until,
+    await_until,
+    wait_until,
+)
 
 _hermetic_home, clock, grants = kit._hermetic_home, kit.clock, kit.grants
 _T = TypeVar("_T")
@@ -258,7 +263,7 @@ def test_an_event_never_written_is_a_resync_after_a_restart(
     pool = ThreadPoolExecutor(1)
     pool.shutdown()
     with monkeypatch.context() as stopping:
-        stopping.setattr(streams, "crew_stream_executor", lambda: pool)
+        stopping.setattr(executors, "_crew_stream_pool", pool)
         assert grants.revoke_grant(grant_id, caller=SUBJECT) is True
     log.closed_cleanly()
     with pytest.raises(Resync):
@@ -695,14 +700,73 @@ async def test_a_revoke_that_gets_no_thread_answers_503_and_stops_the_turns(
     assert remote_credential_stops.count() > before and not revoke_asked.unsettled()
 
 
-def test_the_start_builds_both_pools(monkeypatch) -> None:
+@pytest.mark.asyncio
+async def test_the_start_builds_both_pools_off_the_event_loop(monkeypatch) -> None:
     from kiro_crew.dashboard import crew_api_chat_turn_events as turn_events
 
-    built: list[str] = []
-    monkeypatch.setattr(executors, "crew_stream_executor", lambda: built.append("stream"))
-    monkeypatch.setattr(executors, "crew_revoke_executor", lambda: built.append("revoke"))
-    turn_events._open_streams()
-    assert built == ["stream", "revoke"]
+    built: list[tuple[str, bool]] = []
+    in_loop = threading.get_ident()
+
+    def build(name: str) -> None:
+        built.append((name, threading.get_ident() == in_loop))
+
+    async def opened(_open_streams: Any) -> None:
+        built.append(("opened", False))
+
+    monkeypatch.setattr(executors, "crew_stream_executor", lambda: build("stream"))
+    monkeypatch.setattr(executors, "crew_revoke_executor", lambda: build("revoke"))
+    monkeypatch.setattr(turn_events, "stream_write", opened)
+    monkeypatch.setattr(turn_events, "_OPEN_TASKS", set())
+    await turn_events.open_chat_turn_streams(None)
+    await await_until(asyncio.gather(*turn_events._OPEN_TASKS))
+    assert built == [("stream", False), ("revoke", False), ("opened", False)]
+
+
+@pytest.mark.asyncio
+async def test_the_gateway_starts_when_the_pools_cannot_be_built(monkeypatch) -> None:
+    from kiro_crew.dashboard import crew_api_chat_turn_events as turn_events
+
+    opened = AsyncMock()
+    monkeypatch.setattr(turn_events, "warm_crew_executors", Mock(side_effect=MemoryError))
+    monkeypatch.setattr(turn_events, "stream_write", opened)
+    monkeypatch.setattr(turn_events, "_OPEN_TASKS", set())
+    await await_until(asyncio.ensure_future(turn_events.open_chat_turn_streams(None)))
+    await await_until(asyncio.gather(*turn_events._OPEN_TASKS))
+    opened.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_the_start_goes_on_only_when_the_pools_are_built(monkeypatch) -> None:
+    """Nothing asks for the pool on the loop while a thread still builds it."""
+    from kiro_crew.dashboard import crew_api_chat_turn_events as turn_events
+
+    building, release, opened = threading.Event(), threading.Event(), AsyncMock()
+
+    def build() -> None:
+        building.set()
+        release.wait()
+
+    monkeypatch.setattr(turn_events, "warm_crew_executors", build)
+    monkeypatch.setattr(turn_events, "stream_write", opened)
+    monkeypatch.setattr(turn_events, "_OPEN_TASKS", set())
+    start = asyncio.ensure_future(turn_events.open_chat_turn_streams(None))
+    try:
+        await async_wait_until(building.is_set)  # the loop runs meanwhile
+        assert not start.done() and not turn_events._OPEN_TASKS
+    finally:
+        release.set()
+    await await_until(start)
+    await await_until(asyncio.gather(*turn_events._OPEN_TASKS))
+    opened.assert_awaited_once()
+
+
+@pytest.mark.parametrize("error", [RuntimeError("can't start new thread"), MemoryError()])
+def test_a_pool_that_cannot_be_built_does_not_keep_the_other_from_it(monkeypatch, error) -> None:
+    revoke = Mock()
+    monkeypatch.setattr(executors, "crew_stream_executor", Mock(side_effect=error))
+    monkeypatch.setattr(executors, "crew_revoke_executor", revoke)
+    executors.warm_crew_executors()
+    revoke.assert_called_once()
 
 
 @pytest.mark.parametrize("read", ["verify", "works_now", "workspace_roots"])

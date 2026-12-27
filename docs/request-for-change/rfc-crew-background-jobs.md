@@ -56,6 +56,7 @@ The owner ruled on 2026-12-16 that Kiro Crew turns on KAS's own background jobs 
 
 - The RSS watchdog stays on. Over the ceiling, a chat with a running KAS job keeps its session and its longest-running job is stopped instead (`stop_reason: memory_watchdog`, a notice row); KAS reports no per-job memory, so the oldest goes first.
 - At most 20 running KAS jobs per gateway; a job past it is stopped at once (`stop_reason: job_cap`, a notice row).
+- A person's or a peer agent's message sent into a running turn moves the shell command that holds it back to a KAS job after 1.5 s, unless Auto background is off or one of these limits would stop the job at once (`acp/kas_steer_move.py`).
 - A job that moved to the background while a time-limited Trust grant was on stops when that grant ends (decision 12; `stop_reason: trust_expired`).
 - When a KAS engine process exits, its running jobs are recorded `outcome_unknown` at once and each chat gets one notice row. KAS itself records the end, and tells the model, only at the session's next load, so after a crash, a planned restart or an update Kiro Crew starts one hidden turn in each idle chat that lost a job (`dashboard/interrupted_job_turns.py`; at most 3 in an hour per chat).
 - The idle hold is a union of named sources (`SessionManager.set_idle_hold(fn, name=...)`), so the jobs hold and the KAS workflows hold both apply.

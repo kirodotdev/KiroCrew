@@ -765,10 +765,20 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   other without end, the gateway (`deliver` in `channel_host/boot.py`) counts, per
   bot and thread, the turns in a row started by bots whose id the list does not
   name; the top level of a conversation counts as one thread. At
-  `slack.trusted_bot_turn_limit` (5 by default, the built-in Slack's own loop
+  `slack.trusted_bot_turn_limit` (200 by default, the built-in Slack's own loop
   guard) the next such post is taken off the queue and starts no turn, until a
-  person's plain message there starts the count again (a reaction or a button
-  press does not). The count is kept in memory, a
+  person's message is delivered there (a reaction or a button press does not
+  reset the count). The first post dropped since the count last started again
+  tells people, once (`tell_bot_turn_limit`): a dashboard notification
+  (`bot_turn_limit_paused`) names the Bot, and on Slack the receiving bot posts one
+  line where the count is kept, the thread or the conversation's top level,
+  through its own `reply_in_thread` or `send_message` (`ChannelHost.bot_call`, the
+  bot's own action key, so the server's posting and conversation checks judge it).
+  Both notices ask a person to mention the bot where the count is kept, so
+  a mentions-only app receives the message. For a top-level pause this means
+  posting a new channel message rather than replying in a thread. A failed Slack
+  line is retried on the next drop without repeating the dashboard notification.
+  After a successful line, drops stay silent until counted turns resume. The count is kept in memory, a
   held message is counted only once its turn starts, and a bot listed by id is
   not counted, nor is an event that does not say who posted it (another chat
   app's server that marks no bot). A bot's live message, listed by id or heard through `"*"` in a
@@ -1003,7 +1013,22 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   message from another workspace (or one the server proved none for), and every
   sender while the built-in Slack is not connected or is being validated again. So
   does a proven sender the record does not name, and one whose look-up fails. The
-  role is words for the model: it changes no grant, mark or approval. Then it calls `session_deliver.deliver` with the `peer` origin to start a new turn
+  role is words for the model: it changes no grant, mark or approval. A person's
+  own post the host proved (`proven_listed`, `sender_is_bot` `false`) on a Slack
+  entry, from anyone but the owner, also stamps its row (`deliver.sender_meta`,
+  through `deliver_to_session`'s `row_meta`, on the started row or the queue
+  entry): the sender line (`sender_label.SENDER_META_KEY`) and `slack_sender` with
+  the proven workspace and the entry's `owner_id` (`sender_label.channel_server_meta`).
+  The turn then carries the built-in Slack's `[CURRENT USER]` line, rule sentence
+  and `[SLACK SENDER]` block (`sender_label.turn_sender` with the row's
+  `channel_server_door`; see `slack-gateway.md`, "Sender role line"). It reads the
+  people record only when that workspace passes `sender_label.record_workspace`
+  at the turn, the same check `role_and_name` makes, so a retry or a queued row
+  read after the built-in Slack went away reads none. A guest's block lists the
+  lines the owner saved for them; a sender the record does not name is a guest
+  with no lines. Two queued posts whose stamps differ never share a turn. The
+  owner's post, a bot's or app's post, a reaction, a button press, an unproven
+  message and another chat app's entry are not stamped and read as before. Then it calls `session_deliver.deliver` with the `peer` origin to start a new turn
   when the session is idle, and saves the slot (`flush_slot_now`) before it
   reports the message taken. `flush_slot_now` returns True only when the window
   is on disk; a save that raised, was refused, or was put off (a guarded save in

@@ -316,6 +316,18 @@ async def on_interaction(self: DiscordDispatcher, itx: "DiscordInteraction") -> 
         body = data[2:]
         head, _, flag = body.rpartition(":")
         rid, _, nonce = head.rpartition(":")
+        from kiro_crew.messaging.spawn_approval_delivery import OWNER_QUESTION_PREFIX
+
+        if rid.startswith(OWNER_QUESTION_PREFIX) and not self._is_owner(itx.user_id):
+            # An owner question is the owner's to answer, Deny too: the prompt stays.
+            sel().log_api_access(
+                caller=itx.user_id or "unknown",
+                operation="discord.owner_question",
+                outcome="denied",
+                source="discord",
+                error="not_owner",
+            )
+            return
         # Only the owner approves a tool; anyone else's press is a Deny. In a
         # shared thread the owner's own prompt is visible to every member.
         approved = flag == "1" and self._is_owner(itx.user_id)

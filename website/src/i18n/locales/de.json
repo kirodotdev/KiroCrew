@@ -491,6 +491,12 @@
       "app_off": "Diese App ist ausgeschaltet und kann den Browser nicht zeigen. Schalte sie unter Apps ein, um die Seite wieder zu sehen.",
       "actions": "Was der Bot getan hat"
     },
+    "chatDelete": {
+      "asked_by": "Die App {{app}} möchte diesen Chat mit dem gesamten Verlauf löschen. Das lässt sich nicht rückgängig machen.",
+      "confirm": "Chat löschen",
+      "running": "In diesem Chat läuft noch eine Antwort. Durch das Löschen wird sie abgebrochen.",
+      "title": "„{{title}}“ löschen?"
+    },
     "browserSites": {
       "add_title": "Neue Website erlauben?",
       "add_asked_by": "{{app}} möchte die Website unten zu den Seiten hinzufügen, die sein eigener Agent besuchen darf.",
@@ -641,16 +647,7 @@
         }
       },
       "breathe": {
-        "end": "Beenden",
-        "exhale": "Ausatmen",
-        "exhale_with_route": "Ausatmen {route}",
-        "hold": "Halten",
-        "inhale": "Einatmen",
-        "inhale_with_route": "Einatmen {route}",
-        "ready": "Bereit machen",
-        "start": "Mit mir atmen",
-        "through_mouth": "durch den Mund",
-        "through_nose": "durch die Nase"
+        "start": "Mit mir atmen"
       },
       "gallery": {
         "noArt": "Dieser Begleiter hatte keine verwendbaren Grafiken",
@@ -668,77 +665,13 @@
         "taskStopped": "Aufgabe abgebrochen"
       },
       "panel": {
-        "add": {
-          "aria": "Füge in eigenen Worten eine Erinnerung hinzu",
-          "placeholder": "Sag mir, woran ich dich erinnern soll…",
-          "submit": "Erinnerung hinzufügen"
-        },
-        "ask": {
-          "daily": "täglich",
-          "in1h": "1 Stunde",
-          "tomorrow": "morgen",
-          "when": "Wann? „{{text}}“"
-        },
-        "breakSummary": "Pausen alle ~{{mins}} Min",
         "breathe": {
-          "cta": "Lass uns atmen →",
-          "sub": "Ich leite dich etwa eine Minute lang an.",
           "title": "Kurze Atempause?"
         },
-        "close": "Schließen",
-        "confirm": {
-          "daily": "täglich um {{time}}",
-          "error": "Das konnte nicht gespeichert werden.",
-          "every": "alle {{unit}}",
-          "ok": "Alles klar — {{when}}."
-        },
-        "empty": {
-          "sub": "An Pausen erinnere ich dich trotzdem.",
-          "title": "Nichts geplant"
-        },
-        "seeAll": "Alle ansehen →",
-        "sessionOff": "Aufgaben-Hinweise aus",
-        "sessionOn": "Aufgaben-Hinweise an",
-        "upNext": "ALS NÄCHSTES"
+        "close": "Schließen"
       },
       "state": {
         "approval_pending": "Freigabe ausstehend"
-      },
-      "time": {
-        "in_days": "in {{n}} Tagen",
-        "in_h": "in {{h}} Std",
-        "in_hm": "in {{h}} Std {{m}} Min",
-        "in_min": "in {{n}} Min",
-        "now": "jetzt",
-        "repeat_daily": "täglich",
-        "repeat_days": "alle {{n}} Tage",
-        "repeat_hours": "alle {{n}} Std",
-        "repeat_minutes": "alle {{n}} Min",
-        "tomorrow": "morgen"
-      },
-      "view": {
-        "allTitle": "Alle Erinnerungen",
-        "back": "Zurück",
-        "breaksHint": "Trinken, dehnen, in die Ferne schauen.",
-        "breaksLabel": "Pausenerinnerungen",
-        "daily": "täglich",
-        "emptyHint": "Tippe oben ein, woran ich dich erinnern soll.",
-        "every": "alle {{unit}}",
-        "everyCustom": "Eigene Minuten",
-        "everyHowOften": "Wie oft",
-        "everyMinShort": "Min",
-        "failed": "Diese Ansicht konnte nicht geladen werden.",
-        "loading": "Wird gelesen…",
-        "notifyNote": "Fehler und alles, was auf dich wartet, melden sich immer, egal wie das hier eingestellt ist.",
-        "remove": "Erinnerung entfernen",
-        "sessionHint": "Ein kurzer Hinweis, wenn eine Aufgabe fertig ist.",
-        "sessionLabel": "Sag mir Bescheid, wenn Sitzungen fertig sind",
-        "settingsTitle": "Einstellungen",
-        "skip": "Überspringen",
-        "loadFailed": "Deine gespeicherten Einstellungen konnten nicht gelesen werden. Die angezeigten Werte sind eventuell nicht aktuell.",
-        "saveFailedBreaks": "Pausenerinnerungen konnten nicht gespeichert werden. Der Schalter wurde zurückgesetzt.",
-        "saveFailedInterval": "Das Pausenintervall konnte nicht gespeichert werden. Es wurde zurückgesetzt.",
-        "saveFailedSession": "„Sag mir Bescheid, wenn Sitzungen fertig sind“ konnte nicht gespeichert werden. Der Schalter wurde zurückgesetzt."
       }
     },
     "mochi": {
@@ -4375,6 +4308,8 @@
       "systemNote": {
         "bot_limits_held_title": "Ein Bot fragt jetzt vor manchen Aktionen nach",
         "bot_limits_held_body": "Einige Grenzen für {{name}} ließen sich nicht wie festgelegt anwenden. Deshalb fragt er dich vor jeder Aktion, die sie betreffen, und das bleibt so. Erlaube oder lehne jede Aktion ab, wenn er fragt.",
+        "bot_turn_limit_paused_title": "Beiträge nicht gelisteter Bots in einem Thread pausiert",
+        "bot_turn_limit_paused_body": "{{name}} hat in einem Thread oder Kanal das Limit für aufeinanderfolgende Beiträge nicht gelisteter Bots erreicht ({{limit}}) und ignoriert dort jetzt deren Beiträge. Erwähnt eine Person den Bot dort in einer Nachricht, beginnt die Zählung von vorn.",
         "turn_limit_title": "Gespräch pausiert: Durchlauflimit",
         "turn_limit_body": "Ein Gespräch in {{surface}} hat sein Durchlauflimit erreicht und ist pausiert. Setze es im Dashboard zurück, um fortzufahren.",
         "default_model_applied_title": "Standardmodell übernommen",
@@ -4684,6 +4619,10 @@
       "schedule_body_while_running": "Ein Zeitplan führt eine Aufgabe zu festen Zeiten aus und meldet dir das Ergebnis, solange Crew läuft. Beispiel: jeden Werktag um 8:45 Uhr ein Überblick über deine Pull Requests.",
       "schedule_example_prompt": "Gib mir jeden Werktag um 8:45 Uhr einen Überblick über meine offenen Pull Requests",
       "set_up_in_chat": "Im Chat einrichten",
+      "discover_title": "Neu hier? Was Apps sind",
+      "discover_body": "Apps geben Crew neue Fähigkeiten, etwa gründliche Recherche oder eine Aufgabenwarteschlange.",
+      "discover_example_prompt": "Installiere Research Lab und recherchiere ein Thema",
+      "try_in_chat": "Im Chat ausprobieren",
       "turn_off": "Seitenanleitungen ausschalten",
       "close": "Diese Anleitung schließen",
       "save_failed": "Deine Auswahl konnte nicht gespeichert werden. Schließe die Seitenanleitung beim nächsten Besuch noch einmal."
@@ -7256,7 +7195,7 @@
         "attach_notice": "Ein Pod dort läuft als {{user}} und kann die Dateien dieses Benutzers lesen und ändern.",
         "attach_key_notice": "Ein Pod dort läuft als {{user}}, kann die Dateien dieses Benutzers lesen und ändern und erhält den Kiro-API-Schlüssel der Pods."
       },
-      "owner_action_pod_hint": "Ein Pod ist eine Kopie von {{productName}}, die die Arbeit dieser App erledigt; {{user}} ist das Konto, das er auf diesem Rechner nutzt.",
+      "owner_action_pod_hint": "{{user}} ist das Konto, das der Pod auf diesem Rechner nutzt.",
       "owner_action_undo_attach": "Zurücknehmen kannst du das später, indem du die App bittest, diesen Rechner zu trennen.",
       "owner_action_undo_key": "Zurücknehmen kannst du das später, indem du die App bittest, den gespeicherten Pod-Schlüssel zu entfernen: Er wird dann von jedem angebundenen Rechner gelöscht, und ein bereits laufender Pod meldet sich damit an, bis er neu startet.",
       "owner_action_key_hint": "Jeder neue Pod behält eine Kopie dieses Schlüssels auf seinem Rechner und meldet sich damit bei Kiro an. Ein Pod ist eine Kopie von {{productName}}, die die Arbeit einer App erledigt.",
@@ -10562,6 +10501,10 @@
         "turn_interrupted_close": "Dieser Durchlauf wurde beim Schließen seines Chats unterbrochen. Sieh dir die Teilausgabe oben an und setze dann fort.",
         "turn_interrupted_restart_recovered": "Dieser Durchlauf wurde beim Neustart der App unterbrochen.",
         "turn_interrupted_close_recovered": "Dieser Durchlauf wurde beim Schließen seines Chats unterbrochen.",
+        "session_busy_recovered": "Die Sitzung war beschäftigt.",
+        "turn_stalled_recovered": "Der Durchlauf hing.",
+        "tool_stalled_recovered": "Ein Werkzeug schien zu hängen.",
+        "tools_not_ready_recovered": "Der Agent konnte nicht starten, weil seine integrierten Tools nicht rechtzeitig bereit waren.",
         "capability_tool_limits_unsupported": "{{setting}} kann die Tool-Beschränkungen dieses Bot nicht anwenden. Wähle in den Einstellungen dieses Bot einen anderen Agent-Harness und sende deine Nachricht dann erneut.",
         "capability_tool_limits_unsupported_named": "{{setting}} kann die Tool-Beschränkungen dieses Bot nicht anwenden. Wähle in den Einstellungen dieses Bot {{harnesses}} und sende deine Nachricht dann erneut.",
         "capability_tool_limits_unsupported_picked": "{{setting}} kann die Tool-Beschränkungen dieses Bot nicht anwenden. Wähle einen anderen Agent-Harness und starte dann einen neuen Chat.",
@@ -10678,6 +10621,7 @@
         "terminal_output_not_queued_full": "Füge die Ausgabe des Befehls in deine Nachricht ein, wenn der Agent sie braucht.",
         "terminal_output_not_queued_secret": "Füge die Ausgabe selbst ein, wenn der Agent sie braucht. Sie sah wie ein Passwort oder Schlüssel aus.",
         "program_wake_failed": "Dieser Bot ist an der Anfrage deines Programms (ref: {{ref}}) gescheitert und versucht es nicht erneut. Prüfe, was er bereits getan hat, und lass dein Programm die Anfrage dann erneut senden.",
+        "background_job_memory_stopped": "Der Arbeitsspeicher ist fast voll, daher stoppt {{productName}} die Hintergrundaufgabe „{{description}}“ in diesem Chat. Von den Hintergrundaufgaben, die gemessen und gestoppt werden konnten, belegte diese den meisten Speicher ({{mb}} MB).",
         "webhook_message_waiting": "Eine Webhook-Nachricht wartet, weil die Webhook-Einstellungen nicht gelesen werden können. Sie wird ausgeführt, sobald das wieder geht."
       },
       "turnBlock": {
@@ -20614,7 +20558,7 @@
       "bot_channels_senders": "Wem er zuhört",
       "bot_channels_senders_hint": "Slack-Mitglieds-IDs oder Profillinks, durch Kommas getrennt. Nur deine eigene ID eintragen, damit er nur dir zuhört. In Slack ein Profil öffnen, auf More klicken und Copy member ID oder Copy link to profile wählen.",
       "bot_channels_senders_trust_hint": "Bei {{trust}} kann ein Slack-Bot, den du hier einträgst, Werkzeuge ausführen, ohne dich zu fragen, wie eine eingetragene Person. Mit * dürfen das alle Personen und Slack-Bots in den unten eingetragenen Kanälen und Gruppen-Direktnachrichten auch, nie in einer Direktnachricht zu zweit.",
-      "bot_channels_senders_bot_limit_hint": "Mit * bekommt ein Slack-Bot, den du nicht mit seiner ID eingetragen hast, in einem Thread nur wenige Durchläufe in Folge (standardmäßig 5) und wartet dann, bis dort eine Person schreibt.",
+      "bot_channels_senders_bot_limit_hint": "Mit * bekommt ein Slack-Bot, den du nicht mit seiner ID eingetragen hast, in einem Thread nur eine begrenzte Zahl von Durchläufen in Folge (standardmäßig 200) und wartet dann, bis dort eine Person schreibt.",
       "bot_channels_conversations": "In welchen Kanälen er zuhört",
       "bot_channels_conversations_hint": "Leer heißt: jeder Kanal, in dem die App ist; Direktnachrichten zwischen zwei Personen kommen immer durch. Lade die App zuerst ein: Tippe im Kanal /invite @ und ihren Namen. Für eine Kanal-ID auf den Kanalnamen klicken und in About nach unten scrollen.",
       "bot_channels_relay_conversations_hint": "Gib mindestens eine Kanal-ID an: Der Bot hört nur in diesen Kanälen, nie in Direktnachrichten.",
