@@ -141,13 +141,13 @@ class TestToolPolicy:
         worker_tools.note_conductor_created(CHAT_KEY)
         monkeypatch.setattr(worker_tools, "read_spec", lambda agent, work_dir=None: SPEC)
         policy = worker_tools.with_worker_tools_include(
-            {"exclude": ["x"], "include": {"kirocrew-core": ["wait"]}}, CHAT_KEY, "aicm"
+            {"exclude": ["x"], "include": {"kirocrew-core": ["wait"]}}, CHAT_KEY, "specialist"
         )
         assert policy == {
             "exclude": ["x"],
             "include": {"kirocrew-core": ["wait"], "kirocrew-work": ["work_brief", "work_report"]},
         }
-        assert worker_tools.with_worker_tools_include(None, CHAT_KEY, "aicm") == {
+        assert worker_tools.with_worker_tools_include(None, CHAT_KEY, "specialist") == {
             "include": {"kirocrew-work": ["work_brief", "work_report"]}
         }
 
@@ -158,14 +158,14 @@ class TestToolPolicy:
         worker_tools.note_conductor_created(CHAT_KEY)
         monkeypatch.setattr(worker_tools, "read_spec", lambda agent, work_dir=None: SPEC)
         include = _parse_policy_include(
-            worker_tools.with_worker_tools_include(None, CHAT_KEY, "aicm")["include"]
+            worker_tools.with_worker_tools_include(None, CHAT_KEY, "specialist")["include"]
         )
         assert include["kirocrew-work"] == frozenset({"work_brief", "work_report"})
         assert "work_ledger_record" not in include["kirocrew-work"]
 
     def test_every_other_answer_is_unchanged(self, monkeypatch):
         monkeypatch.setattr(worker_tools, "read_spec", lambda agent, work_dir=None: SPEC)
-        assert worker_tools.with_worker_tools_include(None, CHAT_KEY, "aicm") is None
+        assert worker_tools.with_worker_tools_include(None, CHAT_KEY, "specialist") is None
         worker_tools.note_conductor_created(CHAT_KEY)
         monkeypatch.setattr(worker_tools, "read_spec", lambda agent, work_dir=None: WORK_SPEC)
         assert worker_tools.with_worker_tools_include({}, CHAT_KEY, "kirocrew-conductor") == {}
@@ -173,7 +173,7 @@ class TestToolPolicy:
 
 class _ClientStub:
     backend = ACP_BACKEND_CLAUDE
-    _agent = "aicm"
+    _agent = "specialist"
     _session_key = CHAT_KEY
     _claude_settings_authored = True
     _claude_settings_shared = False
@@ -242,7 +242,7 @@ class TestRuntimeMount:
                 rt,
                 _base(),
                 session_key=CHAT_KEY,
-                agent_name="aicm",
+                agent_name="specialist",
                 session_work_dir="/work",
                 stub_token="t" * 64,
             )
@@ -283,7 +283,7 @@ class TestKasProjection:
         self._patch(monkeypatch)
         worker_tools.note_conductor_created(CHAT_KEY)
         spec = {"tools": ["@asana"], "allowedTools": ["@asana/list"], "mcpServers": {}}
-        out = mount.with_worker_tools(spec, "aicm", CHAT_KEY)
+        out = mount.with_worker_tools(spec, "specialist", CHAT_KEY)
         assert "kirocrew-work" in out["mcpServers"]
         assert out["tools"] == ["@asana", "@kirocrew-work/work_brief", "@kirocrew-work/work_report"]
         assert out["allowedTools"] == [
@@ -297,14 +297,14 @@ class TestKasProjection:
         self._patch(monkeypatch, disabled=True)
         worker_tools.note_conductor_created(CHAT_KEY)
         spec = {"tools": ["*"], "allowedTools": [], "mcpServers": {}}
-        assert mount.with_worker_tools(spec, "aicm", CHAT_KEY) is spec
+        assert mount.with_worker_tools(spec, "specialist", CHAT_KEY) is spec
         self._patch(monkeypatch, narrowed=frozenset({("kirocrew-work", "work_brief")}))
-        assert mount.with_worker_tools(spec, "aicm", CHAT_KEY) is spec
+        assert mount.with_worker_tools(spec, "specialist", CHAT_KEY) is spec
 
     def test_unselected_spec_is_unchanged(self, monkeypatch):
         self._patch(monkeypatch)
         spec = dict(SPEC)
-        assert mount.with_worker_tools(spec, "aicm", CHAT_KEY) is spec
+        assert mount.with_worker_tools(spec, "specialist", CHAT_KEY) is spec
 
 
 class TestConductorRoutes:
@@ -313,7 +313,7 @@ class TestConductorRoutes:
         from kiro_crew.dashboard.handlers import work_ledger as caller
 
         class _Slot:
-            agent = "aicm"
+            agent = "specialist"
 
         class _State:
             def get_slot(self, key):
@@ -357,9 +357,9 @@ class TestWorkItemNote:
     def test_it_appears_only_while_bound(self, monkeypatch):
         monkeypatch.setattr(worker_tools, "read_spec", lambda agent, work_dir=None: SPEC)
         worker_tools.note_conductor_created(CHAT_KEY)
-        assert worker_tools.work_item_note(CHAT_KEY, "aicm") == ""
+        assert worker_tools.work_item_note(CHAT_KEY, "specialist") == ""
         _bind(monkeypatch)
-        note = worker_tools.work_item_note(CHAT_KEY, "aicm")
+        note = worker_tools.work_item_note(CHAT_KEY, "specialist")
         assert note.startswith("[WORK ITEM]\n") and "`work_brief` first" in note
 
     def test_an_agent_that_mounts_the_server_itself_gets_none(self, monkeypatch):
@@ -371,7 +371,7 @@ class TestWorkItemNote:
         monkeypatch.setattr(worker_tools, "read_spec", lambda agent, work_dir=None: SPEC)
         _bind(monkeypatch)
         _off(monkeypatch)
-        assert worker_tools.work_item_note(CHAT_KEY, "aicm") == ""
+        assert worker_tools.work_item_note(CHAT_KEY, "specialist") == ""
 
     def test_the_note_is_booked_as_its_own_block(self):
         from kiro_crew.context_blocks import _MARKERS
