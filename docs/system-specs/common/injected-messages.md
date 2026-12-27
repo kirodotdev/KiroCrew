@@ -1204,8 +1204,9 @@ and runs as usual.
 
 ## Desktop agent request
 
-The desktop agent panel's ask (`POST /api/computer-use/desktop-agent/ask`) seats one
-pending-context entry on the desktop chat before the person's words are sent:
+The turn of the person's words from the desktop agent panel seats one pending-context entry
+on the desktop chat, as it starts the run that the panel's ask
+(`POST /api/computer-use/desktop-agent/ask`) prepared:
 
 ```
 [Desktop agent request]

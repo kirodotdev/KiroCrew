@@ -98,6 +98,8 @@ class _ChatSlot:
         "total_messages",
         "_task",
         "_turn_admission_reserved",
+        "_desktop_stopping",
+        "_desktop_ask",
         "_turn_generation",
         "_run_started_at",
         "_run_started_wall",
@@ -654,6 +656,10 @@ class _ChatSlot:
     segment_message_id: str
     _task: asyncio.Task[Any] | None
     _turn_admission_reserved: bool
+    #: A Stop still ends what this chat's desktop request started (``desktop_run_end``).
+    _desktop_stopping: bool
+    #: The desktop panel's newest ask of this chat, until its words' turn (``desktop_run.Ask``).
+    _desktop_ask: Any
     _turn_generation: int
     # ``run_clock.now()`` when the first turn of the running run started, or
     # None between runs; the run's final ``chat_done`` reads and clears it.

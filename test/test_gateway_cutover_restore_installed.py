@@ -688,3 +688,86 @@ def test_is_pinned_tracks_the_pointer_document(monkeypatch, tmp_path):
     assert live_target.is_pinned() is True  # unusable but still pinned
     ptr.write_text("{not json")
     assert live_target.is_pinned() is True  # malformed: state to clear, not absence
+
+
+@pytest.mark.asyncio
+@_POSIX_ONLY
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_a_second_gateway_beside_the_live_service_is_refused_before_any_write(
+    monkeypatch, tmp_path, dry_run
+):
+    """The service runs another gateway (Dev Mode, one started by hand): the drop-in
+    Restore would remove and the restart command it would name are that gateway's,
+    so it refuses as Make live does."""
+    wt, ptr, dropin = await _make_live_first(monkeypatch, tmp_path)
+    _stub_make_live(monkeypatch, wt, pointer_dir=ptr.parent, unit_status="not_live_gateway")
+    monkeypatch.setattr(live_mod, "_dropin_path", lambda: dropin)
+    before = ptr.read_text(), dropin.read_text()
+    calls = _recording_run_cmd(monkeypatch)
+
+    res = await restore_installed._restore_installed(dry_run=dry_run)
+
+    assert res["ok"] is False and res["code"] == "not_live_gateway"
+    assert "Nothing was changed" in res["error"]
+    assert (ptr.read_text(), dropin.read_text()) == before
+    assert calls == []
+    assert live_mod._RESTORE_RESTART_PENDING is False
+
+
+@pytest.mark.asyncio
+@_POSIX_ONLY
+async def test_a_system_unit_running_another_gateway_is_refused(monkeypatch, tmp_path):
+    """The manual restart also restarts a system-wide unit the user-scope status misses."""
+    from kiro_crew.service import gateway_identity
+
+    wt = _mk_make_live_wt(tmp_path, venv=True, dist=True)
+    ptr_dir = tmp_path / "ptr"
+    _stub_make_live(monkeypatch, wt, pointer_dir=ptr_dir, unit_status="no_user_unit")
+    live_target.write_target(wt)
+    monkeypatch.setattr(gateway_identity, "restart_hits_another_gateway", lambda: True)
+    monkeypatch.setattr(live_mod, "_foreground_backend", lambda: None)
+    before = (ptr_dir / "live_target.json").read_text()
+    _recording_run_cmd(monkeypatch)
+
+    res = await restore_installed._restore_installed()
+
+    assert res["ok"] is False and res["code"] == "not_live_gateway"
+    assert "Nothing was changed" in res["error"]
+    assert (ptr_dir / "live_target.json").read_text() == before
+
+
+@pytest.mark.asyncio
+@_POSIX_ONLY
+async def test_a_hand_started_gateway_beside_a_system_unit_clears_its_own_pointer(
+    monkeypatch, tmp_path
+):
+    """Make live's foreground path pins a hand-started gateway's own pointer even when a
+    system unit runs another gateway, so Restore clears it there too, and its notice
+    names this gateway's restart, not the one that would hit that service."""
+    from kiro_crew.service import gateway_identity
+
+    wt = _mk_make_live_wt(tmp_path, venv=True, dist=True)
+    ptr_dir = tmp_path / "ptr"
+    _stub_make_live(monkeypatch, wt, pointer_dir=ptr_dir, unit_status="no_user_unit")
+    live_target.write_target(wt)
+    monkeypatch.setattr(gateway_identity, "restart_hits_another_gateway", lambda: True)
+    fg = AsyncMock()
+    fg.status.return_value = live_mod.gateway_service.STATUS_OK
+    monkeypatch.setattr(live_mod, "_foreground_backend", lambda: fg)
+    # The other gateway's Make live drop-in, at the path this host's unit resolves to.
+    dropin = live_mod._dropin_path()
+    dropin.parent.mkdir(parents=True, exist_ok=True)
+    dropin.write_text("[Service]\nExecStart=\n")
+    calls = _recording_run_cmd(monkeypatch)
+
+    res = await restore_installed._restore_installed()
+
+    assert res["ok"] is True and res["staged_only"] is True
+    assert dropin.read_text() == "[Service]\nExecStart=\n", "pointer only"
+    assert ["systemctl", "--user", "daemon-reload"] not in calls
+    assert res["manual_restart"] is None
+    assert "installed build's `kirocrew` (not the worktree's)" in res["notice"]
+    assert "Do not run `kirocrew restart`" in res["notice"]
+    assert (ptr_dir / "live_target.json").read_text() == live_target.NO_TARGET_DOCUMENT
+    fg.restart_detached.assert_not_called()
+    assert not [c for c in calls if c[:1] == ["systemd-run"]]

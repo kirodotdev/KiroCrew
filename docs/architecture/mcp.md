@@ -2449,7 +2449,13 @@ server starts.
 
 On the **Sharing** view, each row's control is one switch, **Enable MCP sharing**.
 Turning it on reads the launch, then sends the stub write carrying that
-`expected_launch`. Turning a row's switch off turns a share off. A row refused
+`expected_launch`. Turning a row's switch off turns a share off. A line above the
+rows says that either press can restart open chats. It is always there, also while
+the status is still read. It describes the row's switch and buttons, the button that
+confirms **Enable all shareable**, and **Answer**, whose question can turn a share
+off. It describes **Allow sharing (it doesn't use the folder)** on a marked row, and on
+a row whose saved answer is `uses_cwd`: that server can still be in `stub_servers`, and
+the press then routes it again. On any other row that answer is only saved. A row refused
 as `changed_needs_reapproval` reads **Paused · command changed**. It runs
 nothing shared, so it draws no switch. It offers two buttons: **Approve
 update**, the only control that approves the new launch, pinned to the

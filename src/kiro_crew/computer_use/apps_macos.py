@@ -217,6 +217,21 @@ def listing() -> Listing:
     with the app in the background AppKit shows the dialog as an untitled layer-0
     window, which the titled-first order ranks behind the app's titled window.
     """
+    return _asked(_unasked())
+
+
+class _Unasked(NamedTuple):
+    """The apps as the window list has them, before any of them is asked for its windows."""
+
+    apps: "tuple[AppRef, ...]"
+    #: Those with no window but ones whose title is denied.
+    refused: "tuple[AppRef, ...]"
+    #: The windows on another Space that may be used.
+    elsewhere: "tuple[macos_ffi.WindowInfo, ...]"
+    cfg: PolicyConfig
+
+
+def _unasked() -> _Unasked:
     windows = on_screen_windows()
     indicators = sharing_indicator_ids(windows)
     cfg = enable_state.load_policy_config()
@@ -249,7 +264,6 @@ def listing() -> Listing:
             )
         )
     apps: list[AppRef] = []
-    silent: list[AppRef] = []
     refused = [
         AppRef(name=w.owner_name, pid=w.pid, bundle_id=resolve_identity(w.pid).bundle_id)
         for w in everything
@@ -282,6 +296,14 @@ def listing() -> Listing:
             program_bundle_id=_program_bundle_id(identity.executable),
         )
         apps.append(app)
+    return _Unasked(tuple(apps), tuple(refused), elsewhere, cfg)
+
+
+def _asked(seen: _Unasked) -> Listing:
+    """:func:`listing` for the apps of *seen*: those on another Space are asked, all at once."""
+    apps, _, elsewhere, cfg = seen
+    silent: list[AppRef] = []
+    refused = list(seen.refused)
     answers = _answers([a for a in apps if a.other_space and _may_be_asked(a, cfg)], elsewhere)
     kept: list[AppRef] = []
     for app in apps:
@@ -335,35 +357,37 @@ def resolve_app(query: str) -> AppRef:
     needle = (query or "").strip().lower()
     if not needle:
         raise ComputerUseError(ERR_APP_NOT_FOUND.format(query=query, tool=TOOL_LIST_APPS))
-    apps, silent, refused = listing()
+    seen = _unasked()
 
     # Ranked together: a request for one that cannot be used is not met by an app whose name
-    # only contains its own.
-    app = _match((*apps, *silent, *refused), needle)
-    if app is not None and app in silent:
-        raise ComputerUseError(ERR_APP_SILENT.format(app=app.name))
-    if app is not None and app in refused:
-        raise ComputerUseError(ERR_APP_REFUSED.format(app=app.name))
-    if app is not None:
-        return app
+    # only contains its own. No answer changes a name, so only the matches are asked, and
+    # none of them when one is on the screen: an app that hangs elsewhere delays nobody else.
+    pids = {app.pid for app in _matches((*seen.apps, *seen.refused), needle)}
+    apps = tuple(app for app in seen.apps if app.pid in pids)
+    here = next((app for app in apps if not app.other_space), None)
+    if here is not None:
+        return here
+    found = _asked(
+        seen._replace(apps=apps, refused=tuple(app for app in seen.refused if app.pid in pids))
+    )
+    if found.apps:
+        return found.apps[0]
+    if found.silent:
+        raise ComputerUseError(ERR_APP_SILENT.format(app=found.silent[0].name))
+    if found.refused:
+        raise ComputerUseError(ERR_APP_REFUSED.format(app=found.refused[0].name))
     raise ComputerUseError(ERR_APP_NOT_FOUND.format(query=query, tool=TOOL_LIST_APPS))
 
 
-def _match(apps: "tuple[AppRef, ...]", needle: str) -> "AppRef | None":
-    """The first of *apps* that :func:`resolve_app`'s closest tier finds for *needle*."""
-    for app in apps:
-        if app.bundle_id and app.bundle_id.lower() == needle:
-            return app
-    for app in apps:
-        if app.name and app.name.lower() == needle:
-            return app
-    for app in apps:
-        if app.bundle_id and needle in app.bundle_id.lower():
-            return app
-    for app in apps:
-        if app.name and needle in app.name.lower():
-            return app
-    return None
+def _matches(apps: "tuple[AppRef, ...]", needle: str) -> "list[AppRef]":
+    """Those of *apps* that :func:`resolve_app`'s closest tier finds for *needle*."""
+    tiers = (
+        [app for app in apps if app.bundle_id.lower() == needle],
+        [app for app in apps if app.name.lower() == needle],
+        [app for app in apps if needle in app.bundle_id.lower()],
+        [app for app in apps if needle in app.name.lower()],
+    )
+    return next((tier for tier in tiers if tier), [])
 
 
 def _may_be_asked(app: AppRef, cfg: PolicyConfig) -> bool:

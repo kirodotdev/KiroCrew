@@ -1548,8 +1548,7 @@ async def ensure_ready(self: AcpClient) -> None:
                 # configuration, so fail fast with the message that names the
                 # fix instead of a retry and then a raw JSON-RPC frame. A plain
                 # non-transient ``AcpError`` rather than ``AcpAuthRequired``: the
-                # dashboard reads that type as "Kiro is signed out" and would
-                # mark a valid kiro-cli login as not ready.
+                # dashboard holds a chat's queue for that type.
                 if isinstance(exc, AcpError) and host_auth.reports_signed_out(
                     self.backend, str(exc)
                 ):

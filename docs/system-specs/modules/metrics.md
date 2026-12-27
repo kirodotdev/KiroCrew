@@ -201,7 +201,7 @@ worst case is one dropped export cycle rather than a corrupt shard.
 | `beacon_enabled` | `true` | The anonymous daily heartbeat. See "Anonymous outbound telemetry" below. |
 | `beacon_endpoint` | the shipped CloudFront URL | HTTPS base URL of the heartbeat; empty sends nothing, a non-https value is cleared. |
 | `plan_alert_pcts` | `[]` | Plan-credit percentages (above 0, at most 1000) at which to send one notification per plan period, read when the credit pill refreshes (`dashboard/handlers/plan_credit_alerts.py`). A reading with Kiro usage windows carries no monthly credits, so it sends none. Empty = no alerts. |
-| `day_spike_factor` | `0` | One notification per local day when today's credits reach this many times the mean of the last 7 days that used any (at least 3 such days, at least 5 credits today), read when the credit pill refreshes. 0 = off. |
+| `day_spike_factor` | `0` | One notification per day in the configured `timezone` (else the machine's) when today's credits reach this many times the mean of the last 7 days that used any (at least 3 such days, at least 5 credits today), read when the credit pill refreshes. 0 = off. |
 
 Field validation (`TelemetryConfig.__post_init__`): `export_interval_seconds`
 below 1 is floored to 1; negative `retention_days` / `max_total_mb` are clamped
@@ -1398,8 +1398,12 @@ the panel, never an owner.
 Separate from the OTEL histogram sink above (`~/.kiro/crew/metrics/`, DELTA
 histograms for trends/alerting), the gateway also keeps a **per-turn row store**
 for cost and context analytics: one JSON object per model-spending turn appended
-to `<data home>/usage/tokens/YYYY-MM-DD.jsonl` (shards partitioned by the user's
-local date). It is always on (not gated by `telemetry.enabled`) and never
+to `<data home>/usage/tokens/YYYY-MM-DD.jsonl` (shards partitioned by the day in
+the configured `timezone`, else the process's own zone: `usage_rows.usage_zone`,
+which every usage reader cuts its days with, the CLI's `kirocrew usage` included).
+A shard keeps the name the zone in force gave it when it was written, so a window's
+shard choice reaches two days past each end (Wrapped's year does too), and the
+readers keep only the rows whose own time is inside it. It is always on (not gated by `telemetry.enabled`) and never
 egresses the host. Written by `dashboard/handlers/usage.py::persist_token_record`
 (sync) / `persist_token_record_async` (the chat hot path — builds the record
 on-loop, offloads the append via `asyncio.to_thread`); both are best-effort

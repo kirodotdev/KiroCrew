@@ -730,12 +730,15 @@ def _mark_mcp_broker_ready(
             # dispatcher exists only with the switch on and stops with the broker.
             dispatchers: list[ResourceWakeDispatcher] = []
             window_secs = max(0.0, float(cfg_gw.resource_subscriptions.wake_window_secs))
+            wakes_per_day = max(0, int(cfg_gw.resource_subscriptions.wakes_per_day))
 
             def _wake_sink(service: ResourceSubscriptionService) -> EventSink:
+                service.wakes_per_day = wakes_per_day
                 dispatcher = ResourceWakeDispatcher(
                     service,
                     lambda: self.dashboard_state,
                     window_secs=window_secs,
+                    wakes_per_day=wakes_per_day,
                 )
                 dispatchers.append(dispatcher)
                 return dispatcher.handle
@@ -745,7 +748,11 @@ def _mark_mcp_broker_ready(
 
                 # Wakes go to the chat's durable inbox through the Event service.
                 _wake_sink = await through_events(
-                    self, _wake_sink, dispatchers, window_secs=window_secs
+                    self,
+                    _wake_sink,
+                    dispatchers,
+                    window_secs=window_secs,
+                    wakes_per_day=wakes_per_day,
                 )
 
             async def _session_is_closed(session_key: str) -> bool:

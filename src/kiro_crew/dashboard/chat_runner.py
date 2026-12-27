@@ -1294,6 +1294,11 @@ async def _run_chat(
     _tcid_first_source = turn._tcid_first_source
     _ttft_t0 = turn._ttft_t0
     session_key = turn.session_key
+    # The words of the desktop panel's ask start its run, or end here when a Stop came first.
+    if await desktop_run.begin(turn):
+        if _recorded:
+            turn_timing.emit("ended_at_desktop_run")
+        return
     _flow = await _turn_slash_gate(turn)
     if _flow is _Flow.END:
         if _recorded:

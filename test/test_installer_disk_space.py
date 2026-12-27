@@ -124,7 +124,7 @@ def _run(
 
 @pytest.mark.parametrize(
     ("short", "free", "need", "hint"),
-    [("install", 300, 500, ""), ("temp", 50, 100, " (or point TMPDIR at a disk with room)")],
+    [("install", 1700, 1800, ""), ("temp", 300, 400, " (or point TMPDIR at a disk with room)")],
     ids=["install-dir", "temp-dir"],
 )
 def test_too_little_free_space_stops_before_the_first_download(

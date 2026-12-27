@@ -1,13 +1,14 @@
-"""On macOS a Cmd chord that is a menu shortcut of a background native app is refused.
+"""On macOS a Cmd chord that is a menu shortcut of a background native app goes into its window.
 
-macOS hands a Cmd shortcut to the frontmost app, so one posted to a background app's
-pid can do nothing while the driver says it was sent. ``macos_driver.press_key`` reads
-the frontmost probe before a Cmd chord is sent and asks
-``menu_bar_macos.background_chord_refusal``: a browser, an Electron app and the frontmost
-app keep the key route; otherwise the app's menu bar is read, skipping the Apple menu,
-and a chord that matches an item's shortcut is refused, naming the item and whether it
-is enabled. No key is posted and no item is pressed. Every reference the walk reads is
-released, it stops at its item, depth and time bounds, and it never raises.
+An app looks a chord up in its menus while it has a key window, and one posted to a
+background app without one can do nothing while the driver says it was sent.
+``macos_driver.press_key`` reads the frontmost probe before a Cmd chord is sent and asks
+``menu_bar_macos.background_item``: a browser, an Electron app and the frontmost app keep
+the key route; otherwise the app's menu bar is read, skipping the Apple menu, and a chord
+that matches an item's shortcut is posted while the named window is the key window. Quit,
+Close, Hide and Minimize are refused, and so is any chord whose window cannot be borrowed.
+No item is pressed. Every reference the walk reads is released, it stops at its item,
+depth and time bounds, and it never raises.
 
 The menu bar is staged on the fake frameworks from ``test_computer_use_ffi.py``, so the
 real ctypes paths run on every platform. The module under test is imported when a test
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 import importlib
 import plistlib
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -26,16 +28,26 @@ from computer_use_fake_carbon import us_table
 from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture is requested by name
     _APP,
     _req,
+    _stage_element,
     _stage_window,
     fakes_fixture,
     keys_fixture,
 )
 from test_computer_use_ffi import _H_ELEMENT, _Fakes
 
-from kiro_crew.computer_use import apps_macos, keymap, macos_driver, macos_ffi, snapshot_macos
+from kiro_crew.computer_use import (
+    apps_macos,
+    keymap,
+    macos_driver,
+    macos_ffi,
+    macos_skylight,
+    served_call,
+    snapshot_macos,
+)
 from kiro_crew.computer_use.index import SnapshotIndex
 from kiro_crew.computer_use.service import ComputerUseService
 from kiro_crew.computer_use.types import ComputerUseError, ElementRec
+from kiro_crew.testing.clock import ManualClock
 
 # This file replaces ctypes.CDLL, find_library or a cached libc handle for a test,
 # so the shared macOS handle caches are put back after each one (see conftest.py).
@@ -65,6 +77,8 @@ def _item(fakes: _Fakes, spec: dict) -> int:
         fakes.ax.attrs[(handle, "AXMenuItemCmdChar")] = fakes.new_string(spec["char"])
     if "mods" in spec:
         fakes.ax.attrs[(handle, "AXMenuItemCmdModifiers")] = fakes.new_number(spec["mods"])
+    if "id" in spec:
+        fakes.ax.attrs[(handle, "AXIdentifier")] = fakes.new_string(spec["id"])
     if "enabled" in spec:
         fakes.ax.attrs[(handle, "AXEnabled")] = fakes.new_bool(spec["enabled"])
     if "submenu" in spec:
@@ -101,11 +115,13 @@ _FILE = (
         {"title": "Save", "char": "S"},
         {"title": "Duplicate", "char": "S", "mods": _SHIFT},
         {"title": "Print", "char": "P", "enabled": False},
+        {"title": "Close", "char": "W"},
     ],
 )
 _EDIT = (
     "Edit",
     [
+        {"title": "Undo", "char": "Z"},
         {"title": "Select All", "char": "A"},
         {"title": "Find", "submenu": [{"title": "Find Next", "char": "G"}]},
         {"title": "Help Search", "char": "?"},
@@ -182,7 +198,7 @@ class TestAnItemsShortcut:
 class TestTheWalk:
     def test_a_chord_finds_its_item_and_path(self, fakes: _Fakes) -> None:
         _stage_textedit(fakes)
-        assert _find("cmd+s") == _menus().MenuItem(("File", "Save"), True)
+        assert _find("cmd+s") == _menus().MenuItem(("File", "Save"), "")
         assert _find("cmd+a").label == "Edit > Select All"
 
     def test_the_modifiers_pick_the_item(self, fakes: _Fakes) -> None:
@@ -191,9 +207,9 @@ class TestTheWalk:
         assert _find("cmd+?").path == ("Edit", "Help Search")
         assert _find("cmd+option+s") is None
 
-    def test_a_disabled_item_says_so(self, fakes: _Fakes) -> None:
+    def test_a_disabled_item_is_found(self, fakes: _Fakes) -> None:
         _stage_textedit(fakes)
-        assert _find("cmd+p") == _menus().MenuItem(("File", "Print"), False)
+        assert _find("cmd+p") == _menus().MenuItem(("File", "Print"))
 
     def test_a_submenu_is_searched_and_named(self, fakes: _Fakes) -> None:
         _stage_textedit(fakes)
@@ -350,31 +366,26 @@ class TestTheKeyRoute:
         assert apps_macos.bundle_of(_APP.pid) == ""
 
 
-# ── the refusal ──
+# ── which chords are a background app's shortcuts ──
 
 
-class TestTheRefusal:
+class TestTheItem:
     @staticmethod
     def _ask(spec: str, frontmost: "bool | None") -> "str | None":
         keycode, flags = keymap.parse_key(spec)
-        return _menus().background_chord_refusal(_APP, spec, keycode, flags, frontmost, us_table())
+        item = _menus().background_item(_APP, keycode, flags, frontmost, us_table())
+        return item and item.label
 
-    def test_a_background_menu_shortcut_names_the_item(self, fakes: _Fakes) -> None:
+    def test_a_background_menu_shortcut_is_found(self, fakes: _Fakes) -> None:
         _stage_textedit(fakes)
-        refusal = self._ask("cmd+s", False)
-        assert refusal is not None
-        assert refusal.startswith(f"refusing cmd+s in '{_APP.bundle_id}': ")
-        assert '"File > Save" (enabled)' in refusal
-        assert f"'{_APP.bundle_id}' is not the frontmost app" in refusal
-        assert "nothing was sent" in refusal
+        assert self._ask("cmd+s", False) == "File > Save"
+        assert self._ask("cmd+s", None) == "File > Save", "it may not be in front"
 
-    def test_a_disabled_item_is_named_disabled(self, fakes: _Fakes) -> None:
+    def test_a_disabled_item_counts(self, fakes: _Fakes) -> None:
+        """Items stay as they were when the menu was last open: measured, a Copy that
+        worked read as disabled."""
         _stage_textedit(fakes)
-        assert '"File > Print" (disabled)' in self._ask("cmd+p", False)
-
-    def test_an_unreadable_frontmost_state_is_not_frontmost(self, fakes: _Fakes) -> None:
-        _stage_textedit(fakes)
-        assert "may not be the frontmost app" in self._ask("cmd+s", None)
+        assert self._ask("cmd+p", False) == "File > Print"
 
     def test_the_frontmost_app_reads_no_menu(self, fakes: _Fakes) -> None:
         _stage_textedit(fakes)
@@ -387,14 +398,36 @@ class TestTheRefusal:
         assert self._ask("cmd+s", False) is None
         assert _reads(fakes, "AXMenuBar") == []
 
-    def test_a_chord_no_item_carries_is_not_refused(self, fakes: _Fakes) -> None:
+    @pytest.mark.parametrize("spec", ["cmd+k", "s"], ids=["no item", "no Cmd"])
+    def test_any_other_key_is_none(self, fakes: _Fakes, spec: str) -> None:
         _stage_textedit(fakes)
-        assert self._ask("cmd+k", False) is None
+        assert self._ask(spec, False) is None
 
-    def test_a_plain_key_is_not_refused(self, fakes: _Fakes) -> None:
-        _stage_textedit(fakes)
-        assert self._ask("s", False) is None
-        assert _reads(fakes, "AXMenuBar") == []
+    @pytest.mark.parametrize(
+        ("spec", "identifier", "why"),
+        [
+            ("cmd+shift+k", "performClose:", "WHY_LEAVES"),
+            ("ctrl+cmd+k", "QuitApplication_MenuItem", "WHY_LEAVES"),
+            ("cmd+alt+m", "miniaturizeAll:", "WHY_LEAVES"),
+            ("cmd+z", "hide:", "WHY_LEAVES"),
+            ("cmd+shift+k", "_NS:430", "WHY_UNNAMED"),
+            ("cmd+q", "_NS:522", "WHY_UNNAMED"),
+            ("cmd+w", "", "WHY_UNNAMED"),
+            ("cmd+shift+h", "_NS:196", "WHY_UNNAMED"),
+            ("cmd+shift+s", "", "WHY_UNNAMED"),
+            ("cmd+alt+m", "oui_performOfficeSpaceMenuAction:", None),
+            ("cmd+k", "insertLink:", None),
+            *((f"cmd+{key}", "_NS:1", None) for key in "szacxvfbiu"),
+            ("cmd+shift+z", "", None),
+            ("fn+cmd+s", "", None),
+        ],
+    )
+    def test_an_item_goes_by_what_it_does_and_an_unnamed_one_by_an_editing_chord(
+        self, spec, identifier, why
+    ) -> None:
+        _keycode, flags = keymap.parse_key(spec)
+        item = _menus().MenuItem(("Menu", "Item"), identifier)
+        assert _menus().why_not(item, spec, flags) == (getattr(_menus(), why) if why else "")
 
 
 # ── through the driver and the service ──
@@ -411,26 +444,156 @@ def _focus_writes(fakes: _Fakes) -> list:
     return [args for args in writes if args[1] == "AXFocused"]
 
 
+class _Borrow:
+    """The key-window borrow, recording what was posted while it was open."""
+
+    def __init__(self, fakes: _Fakes, monkeypatch: pytest.MonkeyPatch, *, works: bool) -> None:
+        self.windows: "list[tuple[int, int]]" = []
+        self.inside: "list[int]" = []
+        #: The window that the app says has its keys.
+        self.keys = _APP.window_id
+
+        @contextmanager
+        def key_window(pid: int, window_id: int):
+            self.windows.append((pid, window_id))
+            before = len(_posted(fakes))
+            yield works
+            self.inside.append(len(_posted(fakes)) - before)
+
+        # What the app answers for its own focus: a plain field, in the window it was given.
+        field = _stage_element(fakes, {"role": "AXTextField"})
+        fakes.ax.attrs[(_H_ELEMENT, "AXFocusedUIElement")] = field
+        if (_H_ELEMENT, "AXWindows") not in fakes.ax.attrs:
+            _stage_window(fakes)
+        (window,) = fakes.heap.payload(fakes.ax.attrs[(_H_ELEMENT, "AXWindows")])
+        fakes.ax.attrs[(_H_ELEMENT, "AXFocusedWindow")] = window
+        ids = macos_ffi.ax_window_id
+
+        def window_id(element: Any) -> int:
+            return self.keys if fakes.ax._id(element) == window else ids(element)
+
+        monkeypatch.setattr(macos_ffi, "ax_window_id", window_id)
+        monkeypatch.setattr(macos_skylight, "key_window", key_window)
+        ManualClock().install(monkeypatch, macos_driver.type_text_macos)
+
+
 @pytest.mark.usefixtures("keys")
 class TestThroughTheDriver:
-    def test_a_background_menu_shortcut_sends_nothing(self, fakes: _Fakes) -> None:
+    @pytest.mark.parametrize("element", [False, True], ids=["the window", "an element"])
+    def test_a_background_menu_shortcut_goes_into_the_named_window(
+        self, fakes: _Fakes, monkeypatch, element: bool
+    ) -> None:
+        field = _staged_field(fakes)
+        rec = field if element else None
         _stage_textedit(fakes)
         _active(fakes, False)
-        result = macos_driver.MacOSBackend().press_key(_APP, None, "cmd+a")
-        assert result.ok is False
-        assert '"Edit > Select All" (enabled)' in result.text
-        assert _posted(fakes) == []
-        assert len(_reads(fakes, "AXFrontmost")) == 1
+        borrow = _Borrow(fakes, monkeypatch, works=True)
+        result = macos_driver.MacOSBackend().press_key(_APP, rec, "cmd+a")
+        assert result.ok is True, result.text
+        assert borrow.windows == [(_APP.pid, _APP.window_id)]
+        assert borrow.inside == [len(_posted(fakes))] and _posted(fakes)
+        assert 'the shortcut for "Edit > Select All"' in result.text
+        assert "What it did there is not checked" in result.text
+        assert "macOS may ignore" not in result.text
+        assert len(_focus_writes(fakes)) == int(element)
+        assert fakes.calls_named(fakes.ax, "AXUIElementPerformAction") == []
 
-    def test_the_refusal_comes_before_the_focus_write(self, fakes: _Fakes) -> None:
+    @pytest.mark.parametrize("sent", [True, False], ids=["sent", "stopped after the focus"])
+    @pytest.mark.parametrize("front", [True, False, None])
+    def test_a_focus_written_as_the_app_came_to_the_front_is_reported(
+        self, fakes: _Fakes, monkeypatch, front: "bool | None", sent: bool
+    ) -> None:
+        """The person's next key goes there, whatever was read before the borrow."""
         rec = _staged_field(fakes)
         _stage_textedit(fakes)
         _active(fakes, False)
-        result = macos_driver.MacOSBackend().press_key(_APP, rec, "cmd+a")
+        _Borrow(fakes, monkeypatch, works=True)
+        typing = macos_driver.type_text_macos
+        focus, stopped = typing.focus, []
+
+        def comes_forward(app: Any, element: Any) -> Any:
+            _active(fakes, bool(front))
+            if front is None:
+                fakes.ax.attrs[(_H_ELEMENT, "AXFrontmost")] = macos_ffi.AX_ERR_API_DISABLED
+            stopped.append(not sent)
+            return focus(app, element)
+
+        monkeypatch.setattr(typing, "focus", comes_forward)
+        call = served_call.ServedCall(refusal=lambda: "stopped" if any(stopped) else None)
+        with served_call.serving(call):
+            result = macos_driver.MacOSBackend().press_key(_APP, rec, "cmd+a")
+        assert (result.ok, bool(_posted(fakes))) == (sent, sent), result.text
+        assert len(_focus_writes(fakes)) == 1
+        assert result.took_focus is front
+
+    @pytest.mark.parametrize("panel", [True, False], ids=["a panel", "the app names none"])
+    def test_a_window_without_the_keys_gets_no_shortcut(
+        self, fakes: _Fakes, monkeypatch, panel: bool
+    ) -> None:
+        """An Undo would change what the person turned to. The main window is no answer."""
+        rec = _staged_field(fakes)
+        _stage_textedit(fakes)
+        _active(fakes, False)
+        borrow = _Borrow(fakes, monkeypatch, works=True)
+        window = fakes.ax.attrs[(_H_ELEMENT, "AXFocusedWindow")]
+        if panel:
+            fakes.ax.attrs[(_H_ELEMENT, "AXFocusedWindow")] = fakes.new_element()
+        else:
+            fakes.ax.attrs.pop((_H_ELEMENT, "AXFocusedWindow"))
+        fakes.ax.attrs[(_H_ELEMENT, "AXMainWindow")] = window
+        result = macos_driver.MacOSBackend().press_key(_APP, rec, "cmd+z")
+        assert (result.ok, _posted(fakes), len(borrow.windows)) == (False, [], 1)
+        assert "it is not confirmed that the keys" in result.text
+
+    def test_a_stop_while_the_window_was_asked_for_sends_no_shortcut(
+        self, fakes: _Fakes, monkeypatch
+    ) -> None:
+        _stage_textedit(fakes)
+        _active(fakes, False)
+        _Borrow(fakes, monkeypatch, works=True)
+        check, stopped = macos_driver.type_text_macos.check_keys, []
+
+        def slow(app: Any) -> None:
+            check(app)
+            stopped.append(True)
+
+        monkeypatch.setattr(macos_driver.type_text_macos, "check_keys", slow)
+        call = served_call.ServedCall(refusal=lambda: "stopped" if stopped else None)
+        with served_call.serving(call):
+            result = macos_driver.MacOSBackend().press_key(_APP, None, "cmd+z")
+        assert (result.ok, result.text, _posted(fakes)) == (False, "stopped", [])
+
+    @pytest.mark.parametrize("identifier", ["performClose:", "_NS:430"])
+    def test_a_close_on_another_chord_is_refused(
+        self, fakes: _Fakes, monkeypatch, identifier: str
+    ) -> None:
+        close = {"title": "Schließen", "char": "K", "mods": _SHIFT, "id": identifier}
+        _stage_bar(fakes, _APPLE, ("Ablage", [close]))
+        _active(fakes, False)
+        borrow = _Borrow(fakes, monkeypatch, works=True)
+        result = macos_driver.MacOSBackend().press_key(_APP, None, "cmd+shift+k")
+        assert (result.ok, _posted(fakes), borrow.windows) == (False, [], [])
+        assert "bring the app to the front" in result.text
+
+    @pytest.mark.parametrize("spec", ["cmd+w", "cmd+s"])
+    def test_a_shortcut_that_closes_or_has_no_window_sends_nothing(
+        self, fakes: _Fakes, monkeypatch, spec: str
+    ) -> None:
+        rec = _staged_field(fakes)
+        _stage_textedit(fakes)
+        _active(fakes, False)
+        borrow = _Borrow(fakes, monkeypatch, works=spec == "cmd+w")
+        result = macos_driver.MacOSBackend().press_key(_APP, rec, spec)
         assert result.ok is False
         assert result.took_focus is False
-        assert _focus_writes(fakes) == []
+        assert "nothing was sent" in result.text
         assert _posted(fakes) == []
+        assert _focus_writes(fakes) == [], "the person's next key would go there"
+        assert len(borrow.windows) == (0 if spec == "cmd+w" else 1)
+
+    def test_the_same_call_in_front_goes_as_before(self, fakes: _Fakes) -> None:
+        rec = _staged_field(fakes)
+        _stage_textedit(fakes)
         _active(fakes, True)
         sent = macos_driver.MacOSBackend().press_key(_APP, rec, "cmd+a")
         assert sent.ok is True and sent.took_focus is True
@@ -483,13 +646,13 @@ class TestThroughTheDriver:
         assert result.ok is True
         assert _reads(fakes, "AXMenuBar") == []
 
-    def test_the_service_raises_the_refusal(self, fakes: _Fakes) -> None:
+    def test_the_service_raises_the_refusal(self, fakes: _Fakes, monkeypatch) -> None:
         _stage_textedit(fakes)
         _active(fakes, False)
+        _Borrow(fakes, monkeypatch, works=False)
         svc = ComputerUseService(backend=macos_driver.MacOSBackend(), idx=SnapshotIndex())
-        with pytest.raises(ComputerUseError) as raised:
+        with pytest.raises(ComputerUseError, match='"File > Save"'):
             svc.press_key(_APP, None, "cmd+s")
-        assert '"File > Save" (enabled)' in str(raised.value)
         assert _posted(fakes) == []
 
 
@@ -502,7 +665,9 @@ def _flat(path: str) -> str:
 
 def test_every_reader_is_told() -> None:
     spec = _flat("docs/system-specs/modules/computer-use.md")
-    assert "A background Cmd chord that is a menu shortcut refuses on macOS" in spec
+    assert (
+        "A background Cmd chord that is a menu shortcut goes into the named window on macOS" in spec
+    )
     assert "| A macOS Cmd chord that is a menu shortcut of a background native app |" in spec
     assert "| `computer_use/menu_bar_macos.py` |" in spec
     assert "A Cmd chord asks before anything is sent" in spec
