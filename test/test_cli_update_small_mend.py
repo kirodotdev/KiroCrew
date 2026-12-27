@@ -157,9 +157,11 @@ def test_a_tracked_edit_with_a_record_builds_nothing_and_keeps_it(crew, capsys):
     (crew.proj / "a.txt").write_text("edited\n", encoding="utf-8")
     _reset_counts(crew.steps)
 
-    cli_server._update()
+    with pytest.raises(SystemExit) as stop:
+        cli_server._update()
 
     out = capsys.readouterr().out
+    assert stop.value.code == 1
     assert "Not rebuilt, because this checkout has uncommitted changes." in out
     assert (crew.steps.builds, crew.steps.installs, crew.steps.snapshots) == (0, 0, 0)
     assert marker.is_file()
@@ -222,9 +224,56 @@ def test_a_finish_refuses_a_build_input_git_does_not_track(crew, capsys, exclude
     out = capsys.readouterr().out
     assert stop.value.code == 1
     assert "      website/vite.config.js\n" in out
-    assert "`git ls-files --others --exclude-per-directory=.gitignore -- website` in" in out
+    assert "        git ls-files --others --exclude-per-directory=.gitignore -- website\n" in out
     assert _counts(crew) == (0, 0, 0)
     assert marker.is_file()
+
+
+@pytest.mark.parametrize("bit", ["--assume-unchanged", "--skip-worktree"])
+def test_a_finish_refuses_an_edit_git_is_told_to_skip(crew, capsys, bit):
+    marker = _pending_checkout(crew)
+    _git(crew.proj, "update-index", bit, "website/app.txt")
+    (crew.proj / "website" / "app.txt").write_text("edited\n", encoding="utf-8")
+    assert _git(crew.proj, "status", "--porcelain") == ""
+
+    with pytest.raises(SystemExit) as stop:
+        cli_server._update()
+
+    assert stop.value.code == 1
+    assert "      website/app.txt\n" in capsys.readouterr().out
+    assert _counts(crew) == (0, 0, 0)
+    assert marker.is_file()
+
+
+@pytest.mark.parametrize("name", ["public/debug.log", ".env.local"])
+def test_a_finish_refuses_an_ignored_file_the_build_uses(crew, capsys, name):
+    root = Path(__file__).resolve().parents[1]
+    (crew.work / ".gitignore").write_bytes((root / ".gitignore").read_bytes())
+    _git(crew.work, "add", ".gitignore")
+    _git(crew.work, "commit", "-q", "-m", "ignore rules")
+    _git(crew.work, "push", "-q", _git(crew.proj, "remote", "get-url", "origin"), "main")
+    marker = _pending_checkout(crew)
+    for left in (name, "public/.DS_Store", "public/Thumbs.db"):
+        path = crew.proj / "website" / left
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("local\n", encoding="utf-8")
+    assert _git(crew.proj, "status", "--porcelain") == ""
+
+    with pytest.raises(SystemExit) as stop:
+        cli_server._update()
+
+    out = capsys.readouterr().out
+    assert stop.value.code == 1
+    assert f"      website/{name}\n" in out
+    assert ".DS_Store\n" not in out and "Thumbs.db\n" not in out
+    assert _counts(crew) == (0, 0, 0)
+    assert marker.is_file()
+
+    (crew.proj / "website" / name).unlink()
+    cli_server._update()
+
+    assert _counts(crew) == (1, 1, 1)
+    assert not marker.exists()
 
 
 def test_what_a_killed_install_or_build_leaves_does_not_stop_the_finish(crew):
@@ -271,7 +320,7 @@ def test_without_a_record_an_untracked_file_does_not_stop_the_rebuild(crew):
     ("listed", "line"),
     [
         ("website/a\x1b[31m\nb.js\0", "      website/a\\x0ab.js\n"),
-        (None, "Not finished: could not check website/ for files git does not track.\n"),
+        (None, "Not finished: could not check for files that are not the update's own.\n"),
     ],
 )
 def test_a_refused_finish_prints_one_plain_line(crew, capsys, monkeypatch, listed, line):
@@ -300,9 +349,11 @@ def test_the_divergence_up_to_date_exit_refuses_a_local_commit(crew, capsys):
     _commit(crew.proj, "local.txt")
     _reset_counts(crew.steps)
 
-    cli_server._update()
+    with pytest.raises(SystemExit) as stop:
+        cli_server._update()
 
     out = capsys.readouterr().out
+    assert stop.value.code == 1
     assert (crew.steps.builds, crew.steps.installs, crew.steps.snapshots) == (0, 0, 0)
     assert marker.is_file()
     assert "Already up to date! (1 local commit(s) ahead of origin/main)" in out
@@ -317,9 +368,11 @@ def test_the_tree_diff_up_to_date_exit_refuses_an_empty_local_commit(crew, capsy
     _empty_commit(crew.proj, "local empty")
     _reset_counts(crew.steps)
 
-    cli_server._update()
+    with pytest.raises(SystemExit) as stop:
+        cli_server._update()
 
     out = capsys.readouterr().out
+    assert stop.value.code == 1
     assert (crew.steps.builds, crew.steps.installs, crew.steps.snapshots) == (0, 0, 0)
     assert marker.is_file()
     assert "✅ Already up to date!" in out
@@ -343,9 +396,11 @@ def test_the_second_post_prompt_pass_refuses_a_local_commit(crew, capsys, monkey
     monkeypatch.setattr("builtins.input", answer)
     _reset_counts(crew.steps)
 
-    cli_server._update()
+    with pytest.raises(SystemExit) as stop:
+        cli_server._update()
 
     out = capsys.readouterr().out
+    assert stop.value.code == 1
     assert (crew.steps.builds, crew.steps.installs, crew.steps.snapshots) == (0, 0, 0)
     assert marker.is_file()
     assert "Already up to date! (2 local commit(s) ahead of origin/main)" in out
@@ -364,9 +419,11 @@ def test_the_tree_diff_up_to_date_exit_refuses_an_unreadable_count(crew, capsys,
     )
     _reset_counts(crew.steps)
 
-    cli_server._update()
+    with pytest.raises(SystemExit) as stop:
+        cli_server._update()
 
     out = capsys.readouterr().out
+    assert stop.value.code == 1
     assert (crew.steps.builds, crew.steps.installs, crew.steps.snapshots) == (0, 0, 0)
     assert marker.is_file()
     assert "✅ Already up to date!" in out
