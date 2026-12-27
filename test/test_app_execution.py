@@ -574,6 +574,46 @@ class TestLaunchAndLifecycleBoundary:
             assert (await response.json())["pid"] == 1234
         assert calls
 
+    @pytest.mark.parametrize(
+        "policy",
+        ['{"banned": ["execution-test-app"]}', '{"approved": ["another-app"]}', "{"],
+        ids=["ban", "allowlist", "unreadable"],
+    )
+    @pytest.mark.asyncio
+    async def test_an_app_the_hosts_policy_excludes_cannot_open(
+        self, tmp_path, monkeypatch, policy
+    ) -> None:
+        """Enabled and with execution admitted, as in the test above: the admission
+        policy that a restart of its backend asks refuses the open before any spawn."""
+        import kiro_crew.apps.routes as routes
+        from kiro_crew.apps import execution
+
+        home = _install_test_app(
+            tmp_path,
+            monkeypatch,
+            enabled=True,
+            manifest_extra={"openCommand": "echo should-not-run"},
+        )
+        (home / "app_admission.json").write_text(policy, encoding="utf-8")
+        monkeypatch.setenv("DISPLAY", ":99")
+        monkeypatch.setattr(routes, "_manifest_shell_platform_refusal", lambda: None)
+        monkeypatch.setattr(execution, "third_party_execution_allowed", lambda: True)
+
+        async def _unexpected_spawn(*args, **kwargs):
+            pytest.fail("openCommand spawned for an app the host's policy excludes")
+
+        monkeypatch.setattr(routes, "create_subprocess_limited", _unexpected_spawn)
+        async with TestClient(TestServer(as_owner(_route_app()))) as client:
+            response = await client.post("/api/apps/execution-test-app/open")
+            assert response.status == 403
+            body = await response.json()
+            assert body["code"] == "app_policy_denied"
+            if policy == "{":
+                # The gate's reason for a file that does not read names an allow list.
+                assert body["error"] == "blocked by the host's policy"
+            else:
+                assert body["error"].startswith("blocked by the host's policy: app ")
+
     @pytest.mark.parametrize("name", ["forged-builtin", "workflows"])
     @pytest.mark.asyncio
     async def test_forged_builtin_origin_does_not_exempt_mutable_open_command(
