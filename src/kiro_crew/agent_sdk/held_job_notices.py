@@ -91,6 +91,8 @@ class _Notice:
     #: The turn of a prompt that carried it started: KAS keeps it unless that prompt is
     #: rewound.
     sent: bool = False
+    #: It tells of a job's end, so it ends a sleep; Kiro Crew's note on a stop does not.
+    ends_wait: bool = True
 
 
 _LOCK = threading.Lock()
@@ -174,7 +176,14 @@ def _pop(session_id: str, notices: OrderedDict[str, _Notice], notice_id: str | N
     return notice
 
 
-def note_held(session_id: str, notice_id: object, job_id: str = "", text: object = "") -> None:
+def note_held(
+    session_id: str,
+    notice_id: object,
+    job_id: str = "",
+    text: object = "",
+    *,
+    ends_wait: bool = True,
+) -> None:
     """KAS holds the notice *notice_id* of the job *job_id* for *session_id*'s running turn.
 
     *text* is the notice's own text, cut to :data:`TEXT_MAX` (:func:`_kept_text`). An id
@@ -182,7 +191,8 @@ def note_held(session_id: str, notice_id: object, job_id: str = "", text: object
     not kept, and is counted. A text whose markup alone passes :data:`TEXT_MAX`, and the
     texts held longest once all of them pass :data:`TEXTS_MAX`, are dropped and counted,
     and each notice is kept without its text: it still ends a sleep and gives a wake.
-    One a failed turn lost goes, since its text is all it holds.
+    One a failed turn lost goes, since its text is all it holds. *ends_wait* False: the
+    notice says no job ended, so no sleep ends for it (:func:`take_for_wait`).
     """
     kept = _kept_text(text)
     said: list[tuple[str, int] | None] = []
@@ -195,7 +205,9 @@ def note_held(session_id: str, notice_id: object, job_id: str = "", text: object
             if notice_key not in notices:
                 if kept is None:
                     said.append(_count_drop("text", 1))
-                notices[notice_key] = _Notice(job_id=job_id, text=kept or "", seq=next(_ORDER))
+                notices[notice_key] = _Notice(
+                    job_id=job_id, text=kept or "", seq=next(_ORDER), ends_wait=ends_wait
+                )
             _HELD[session] = notices
             while len(notices) > NOTICES_MAX:
                 _pop(session, notices, None)
@@ -354,7 +366,9 @@ def take_for_wait(session_id: str, wait_id: str) -> bool:
         return False
     with _LOCK:
         live = [
-            n for n in (_HELD.get(session_id) or {}).values() if n.failed is None and not n.owed
+            n
+            for n in (_HELD.get(session_id) or {}).values()
+            if n.ends_wait and n.failed is None and not n.owed
         ]
         if not live:
             return False

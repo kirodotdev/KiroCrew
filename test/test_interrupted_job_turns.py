@@ -71,7 +71,9 @@ def turns(monkeypatch, tmp_path):
 
     monkeypatch.setattr(mate_welcome, "dispatch_hidden_turn", dispatch)
     monkeypatch.setattr(ijt, "_started_turns_on", lambda: True)
-    monkeypatch.setattr(dash_bt, "_notice", lambda _s, key, text: seen.notices.append((key, text)))
+    monkeypatch.setattr(
+        dash_bt, "_notice", lambda _s, key, text, _meta=None: seen.notices.append((key, text))
+    )
     monkeypatch.setattr(dash_bt, "_interrupted_path", lambda: tmp_path / "state" / "i.json")
     monkeypatch.setattr(bt, "provider_session", lambda provider: (provider, bt.BACKEND_KAS))
     monkeypatch.setattr(restart_resume, "running_build", lambda: "1.0")

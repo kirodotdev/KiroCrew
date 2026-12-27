@@ -552,7 +552,8 @@ so losing the engine loses every one of them (`dashboard/background_job_relief.p
   theirs. The same 40 jobs then lost 7 and kept the engine.
 - **Windows.** Nothing is killed: allocations fail, in whichever process asks next. At
   `critical` the pass hands over to `job_relief`, which stops the measured job that holds
-  the most memory among those its stop can reach (a chat slot's or a run's), then waits
+  the most memory among those its stop can reach (a chat slot's, a run's or a native
+  Slack thread's), then waits
   `RELIEF_GAP_SECS` (10 s) before another. It stops none while the measured jobs, reachable
   or not, together hold less than `TREE_FLOOR_MB`. The chat gets a notice, and
   the job records `memory_watchdog`. The dashboard draws that notice in the reader's
