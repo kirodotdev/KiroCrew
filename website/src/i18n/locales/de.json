@@ -956,6 +956,7 @@
       "deleteHistory": {
         "confirm": "Löschen",
         "desc": "Dies löscht den gesamten Gesprächsverlauf dauerhaft und startet eine neue Sitzung. Kann nicht rückgängig gemacht werden.",
+        "failed": "Der Chatverlauf konnte nicht gelöscht werden. Versuche es erneut.",
         "title": "Chat-Verlauf löschen?"
       },
       "editor": {
@@ -1127,6 +1128,9 @@
         "cancel": "Abbrechen",
         "confirm": "Zurücksetzen",
         "desc": "Vollständiges Zurücksetzen: löscht Gespräch, Aktivitätsprotokoll, Screenshots und alle gelernten Einstellungen. „{{name}}“ beginnt völlig neu.",
+        "failed": "„{{name}}“ konnte nicht zurückgesetzt werden. Der Chat wurde nicht gelöscht. Versuche es erneut.",
+        "history_kept": "Alles andere wurde gelöscht, nur der Chat nicht. Drücke „Zurücksetzen“, um auch den Chat zu löschen.",
+        "owner_only": "Nur der Besitzer dieser Crew kann „{{name}}“ zurücksetzen.",
         "title": "„{{name}}“ zurücksetzen?"
       },
       "settingsPanel": {

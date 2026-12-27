@@ -894,6 +894,7 @@
       "deleteHistory": {
         "confirm": "Eliminar",
         "desc": "Esto elimina de forma permanente todo el historial de conversación e inicia una nueva sesión. No se puede deshacer.",
+        "failed": "No se pudo eliminar el historial de chat. Inténtalo de nuevo.",
         "title": "¿Eliminar el historial de chat?"
       },
       "editor": {
@@ -1065,6 +1066,9 @@
         "cancel": "Cancelar",
         "confirm": "Restablecer",
         "desc": "Restablecimiento completo: borra la conversación, el registro de actividad, las capturas de pantalla y todas las preferencias aprendidas. “{{name}}” empieza completamente de cero.",
+        "failed": "No se pudo restablecer “{{name}}”. El chat no se eliminó. Inténtalo de nuevo.",
+        "history_kept": "Todo lo demás se borró, pero el chat no se eliminó. Pulsa “Restablecer” para eliminar también el chat.",
+        "owner_only": "Solo el propietario de este Crew puede restablecer “{{name}}”.",
         "title": "¿Restablecer “{{name}}”?"
       },
       "settingsPanel": {

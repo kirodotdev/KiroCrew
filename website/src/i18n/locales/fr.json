@@ -978,6 +978,7 @@
       "deleteHistory": {
         "confirm": "Supprimer",
         "desc": "Cette action supprime définitivement tout l'historique de conversation et démarre une nouvelle session. Impossible à annuler.",
+        "failed": "Impossible de supprimer l'historique du chat. Réessaie.",
         "title": "Supprimer l'historique du chat ?"
       },
       "editor": {
@@ -1149,6 +1150,9 @@
         "cancel": "Annuler",
         "confirm": "Réinitialiser",
         "desc": "Réinitialisation complète : efface la conversation, le journal d'activité, les captures d'écran et toutes les préférences apprises. « {{name}} » repart complètement à zéro.",
+        "failed": "Impossible de réinitialiser « {{name}} ». Le chat n'a pas été supprimé. Réessaie.",
+        "history_kept": "Tout le reste a été effacé, mais le chat n'a pas été supprimé. Appuie sur « Réinitialiser » pour supprimer aussi le chat.",
+        "owner_only": "Seul le propriétaire de ce Crew peut réinitialiser « {{name}} ».",
         "title": "Réinitialiser « {{name}} » ?"
       },
       "settingsPanel": {
