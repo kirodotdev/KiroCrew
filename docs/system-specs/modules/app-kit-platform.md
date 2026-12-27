@@ -4148,8 +4148,10 @@ than at one gate, so it is not folded into the approved set.
 held: `not_declared` (no `permissions.sessionApproval`), `consent_pending`,
 `disabled`, or `unavailable` (nothing readable, or the record and the enabled
 read disagree). Every `403 session_approval_not_granted`, from
-`deny_session_approval_caller` and from the question routes' post-body recheck,
-is built by `dashboard/session_approval_refusal.py`. It reads the cause again
+`deny_session_approval_caller`, from the question routes' post-body recheck and
+from the channel approve route's app-grant check and its re-read after the body
+(`handlers_channel._refuse_app_without_session_approval`), is built by
+`dashboard/session_approval_refusal.py`. It reads the cause again
 off the event loop, after the decision, and returns it as `cause`, with `error`
 saying who clears it: the developer adds
 `"sessionApproval": true` and updates the app (which disables it until the owner
