@@ -545,73 +545,6 @@
       "refused_page_title": "No se pudo cargar {{route}}",
       "retry": "Reintentar"
     },
-    "crewCompanion": {
-      "accessory": {
-        "coffee": "Café",
-        "noprop": "Sin accesorio",
-        "partyhat": "Gorro de fiesta",
-        "popper": "Matasuegras",
-        "shades": "Gafas de sol",
-        "sleepmask": "Antifaz"
-      },
-      "break": {
-        "breathe": {
-          "1": "¿Te animas a unas respiraciones lentas?",
-          "2": "Un minuto de respiración podría ayudar.",
-          "3": "¿Quieres respirar conmigo un momento?",
-          "4": "Tomemos unas respiraciones lentas juntos.",
-          "5": "Una pausa breve para respirar, si quieres."
-        },
-        "distance": {
-          "1": "Mira algo lejano por un momento.",
-          "2": "Regálale a tus ojos una vista más lejana.",
-          "3": "Descansa la vista en el horizonte por veinte segundos.",
-          "4": "Asómate por la ventana un rato.",
-          "5": "Deja que tus ojos enfoquen algo lejano."
-        },
-        "stretch": {
-          "1": "¿Vale la pena un estiramiento?",
-          "2": "Gira los hombros hacia atrás un segundo.",
-          "3": "Levántate y sacúdete un poco.",
-          "4": "A tu espalda le encantaría un estiramiento.",
-          "5": "Un estiramiento rápido y de vuelta."
-        },
-        "water": {
-          "1": "¿Un vaso de agua?",
-          "2": "Buen momento para un sorbo de agua.",
-          "3": "A tu vaso le vendría bien un poco más.",
-          "4": "Un poco de agua caería bien.",
-          "5": "Chequeo de hidratación — ¿bebes algo?"
-        }
-      },
-      "breathe": {
-        "start": "Respira conmigo"
-      },
-      "gallery": {
-        "noArt": "Ese compañero no tenía arte utilizable",
-        "saveFailed": "Error al guardar"
-      },
-      "menu": {
-        "change_avatar": "Cambiar avatar",
-        "quit": "Apagar compañero"
-      },
-      "notif": {
-        "finishedTask": "Tarea terminada",
-        "jobs_finished": "{{count}} tareas terminadas",
-        "open_session": "Abrir sesión",
-        "stoppedNamed": "Detenida: {{name}}",
-        "taskStopped": "Tarea detenida"
-      },
-      "panel": {
-        "breathe": {
-          "title": "¿Una pausa breve para respirar?"
-        },
-        "close": "Cerrar"
-      },
-      "state": {
-        "approval_pending": "Aprobación pendiente"
-      }
-    },
     "mochi": {
       "approval": {
         "approve": "Aprobar",
@@ -4267,6 +4200,7 @@
       "set_these_in_the_server_config_before_enabling_i": "Defínelas en la configuración del servidor antes de activarlo.",
       "source": "Origen",
       "v": "v",
+      "no_install_plan": "Esta entrada no indica cómo ejecutarlo, así que no se puede añadir desde aquí.",
       "waiting_for_the_install_plan_to_load": "Esperando a que se cargue el plan de instalación",
       "detail_load_failed": "No se pudieron cargar los detalles de este servidor.",
       "search_failed": "No se pudo buscar en el registro. Inténtalo de nuevo.",

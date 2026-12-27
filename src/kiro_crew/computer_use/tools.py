@@ -1014,7 +1014,8 @@ def _run(
         # Nothing to walk: the cached state of that window goes, as after a failed walk.
         svc.index.invalidate(target.window_key, session_key=session_key, turn=active_turn())
         closed = window_change.WINDOW_CLOSED
-        return f"{ACTION_RESULT_HEADER.format(detail=policy.redact_result(detail))}\n{closed}"
+        head = render.fit_ahead(policy.redact_result(detail))
+        return f"{ACTION_RESULT_HEADER.format(detail=head)}\n{closed}"
     detail = window_change.with_named(detail, change, svc, target, cfg, verify_anchor)
     # The action changed the UI, so every cached index is now suspect. Re-walking
     # here (rather than invalidating and making the model call get_state again)
@@ -1090,7 +1091,7 @@ def _refreshed(
         return refresh_diff.refreshed(svc, snap, full, before, session_key=session_key)
     svc.index.invalidate(target.window_key, session_key=session_key, turn=active_turn())
     shaped = _shape_desktop_sentence(reason, session_key=session_key, agent=agent, app=app)
-    return REFRESH_UNAVAILABLE.format(reason=shaped)
+    return REFRESH_UNAVAILABLE.format(reason=render.fit_ahead(shaped))
 
 
 def _perform(
@@ -1256,13 +1257,16 @@ def _refusal(
     "call get_state again" would only be noise (nothing in a refusal carries
     pixels or a tree in the first place).
 
+    A sentence quoting a very long title is cut to ``render.AHEAD_LIMIT``, so a reply
+    with a tree under it still fits.
+
     Fail-closed on a ceiling that cannot be evaluated: ``permitted_observation_
     channels`` already returns the empty set on an error, which lands on the
     detail-dropping branch below.
     """
     _audit_refused(session_key, agent, tool_name)
     shaped = _shape_desktop_sentence(detail, session_key=session_key, agent=agent, app=app)
-    return f"{ERROR_PREFIX}{shaped}"
+    return render.fit_ahead(f"{ERROR_PREFIX}{shaped}")
 
 
 def _already_running(
@@ -1310,7 +1314,7 @@ def _refusal_with_state(
     as an action's refresh is, and cached for this session, so the model's next call can
     act on an index shown here. The tree goes through :func:`_render_snapshot` (the
     ceiling, the floors and the redaction of any tree), never through the sentence, which
-    takes :func:`_refusal`'s egress pass, then ``render.fit_ahead``. The caller ran the
+    takes :func:`_refusal`'s egress pass and length cut. The caller ran the
     target policy on *target* and audited the read. A failed walk leaves the plain refusal.
     """
     budget = exc.budget if exc.budget is not None else service.snapshot_request()
@@ -1324,7 +1328,7 @@ def _refusal_with_state(
     sentence = f"{exc.fact} {REFUSAL_READ_AGAIN}"
     refusal = _refusal(sentence, session_key=session_key, agent=agent, app=app, tool_name=tool_name)
     tree = _render_snapshot(snap, req, session_key=session_key, agent=agent, app=app)
-    return f"{REFUSAL_STATE_HEADER.format(refusal=render.fit_ahead(refusal))}\n{tree}"
+    return f"{REFUSAL_STATE_HEADER.format(refusal=refusal)}\n{tree}"
 
 
 def _declared_observations(tool_name: str) -> tuple[str, ...]:

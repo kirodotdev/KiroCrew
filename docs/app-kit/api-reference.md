@@ -349,7 +349,7 @@ it, not inside an `error` object.
 
 ### Connection calls
 
-Level 122. Your app can call tools on a Connection the person already has (Settings →
+Level 123. Your app can call tools on a Connection the person already has (Settings →
 Connections), with the sign-in Kiro Crew holds for it, without ever holding the token.
 Name each tool on each Connection in the manifest:
 
@@ -1048,6 +1048,18 @@ const [caughtUp, setCaughtUp] = useState(sdk.APP_SDK_LEVEL < 45)
 />
 ```
 
+Set `attachRef` to put files into the panel's composer, a screenshot your app took for
+example. The ref is filled while the panel's chat is on screen and `null` otherwise. The files
+go the way of a drop: the chat checks their number and size, uploads them and shows them as
+chips. The person writes, sends or takes them off; nothing is sent for them. A host before
+`APP_SDK_LEVEL` 122 never fills the ref.
+
+```tsx
+const attachRef = useRef(null)
+<sdk.ChatPanel slotKey="coder-abc123" conversationOnly attachRef={attachRef} />
+<button onClick={() => attachRef.current?.([new File([png], 'capture.png', { type: 'image/png' })])}>Add</button>
+```
+
 | Prop | Type | Required | Purpose |
 |---|---|---|---|
 | `slotKey` | `string` | yes | Select the Kiro Crew session rendered by the panel |
@@ -1055,6 +1067,7 @@ const [caughtUp, setCaughtUp] = useState(sdk.APP_SDK_LEVEL < 45)
 | `expandSteps` | `boolean` | no | Show the transcript's reasoning and tool steps expanded in this panel, without changing the user's settings |
 | `hide` | `readonly ChatPanelHideKey[]` | no | Parts of this panel's chat not to mount (level 42) |
 | `onStatus` | `(status: ChatPanelStatus) => void` | no | Told what the panel's chat shows: opening, shown with its row ids, failed or gone (level 45) |
+| `attachRef` | `{ current: ((files: readonly File[]) => void) \| null }` | no | Filled while the chat is on screen: puts files into its composer (level 122) |
 
 ## Pull Request Panel
 

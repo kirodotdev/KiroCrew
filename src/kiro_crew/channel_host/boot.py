@@ -373,6 +373,7 @@ async def _start_channel_host(
     # are applied without one (apply_config).
     if cfg is None or not started_with_preview:
         return
+    from kiro_crew.channel_host import card_notice
     from kiro_crew.channel_host.bot_grant import grant_facades, resolve_grants
     from kiro_crew.channel_host.deliver import (
         deliver_to_session,
@@ -387,6 +388,7 @@ async def _start_channel_host(
     from kiro_crew.channel_host.host import DROPPED, ChannelHost
     from kiro_crew.channel_host.settings import entry_fingerprint, parse_servers
     from kiro_crew.config.paths import data_home
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
     from kiro_crew.mcp_gateway.secret_uri import resolve_secret_uris
     from kiro_crew.slack.events_inbound import TrustedBotTurnLedger
 
@@ -815,6 +817,27 @@ async def _start_channel_host(
                 member=member,
                 entry_owner=entry_owner,
             ),
+            # A card the turn this message starts raises gets one line in its thread.
+            # Only a message: a reaction's message may be a reply, not a thread.
+            on_turn=(
+                (
+                    lambda slot: card_notice.note_turn(
+                        slot,
+                        lambda tool, args: card_line(
+                            server,
+                            bot,
+                            (session_key, effective_session_key(slot)),
+                            member,
+                            tool,
+                            args,
+                        ),
+                        conversation=conversation,
+                        thread_id=str(data.get("thread_id") or data.get("message_id") or ""),
+                    )
+                )
+                if member == "slack" and data.get("kind") == "message"
+                else None
+            ),
         )
         # Counted once the turn started: a held message is tried again. Any event of
         # such a bot counts; only a person's plain message starts the count again (a
@@ -824,6 +847,24 @@ async def _start_channel_host(
         elif taken and person and data.get("kind") == "message":
             wild_bot_turns.reset(thread)
         return taken
+
+    async def card_line(
+        server: str,
+        bot: str,
+        sessions: tuple[str, ...],
+        member: str,
+        tool: str,
+        args: dict[str, Any],
+    ) -> Any:
+        """Post a card line as *bot*, once the gates its own messaging tools ask allow it
+        for each of *sessions*: the Bot's configured session and the one its turn runs
+        as (``dashboard:review`` for a Bot bound to ``review``), which a policy may
+        judge apart."""
+        for key in dict.fromkeys(sessions):
+            why = await asyncio.to_thread(card_notice.channel_refusal, key, member)
+            if why is not None:
+                raise PermissionError(why)
+        return await host.bot_call(server, bot, tool, args)
 
     async def conversation_ok(member: str, conversation: str) -> bool:
         return await asyncio.to_thread(conversation_permitted, member, conversation)

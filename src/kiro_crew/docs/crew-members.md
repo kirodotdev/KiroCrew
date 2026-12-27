@@ -217,10 +217,10 @@ that runs as this Bot alone skips (a schedule due only once is set aside, and
 you can run it again from **Schedule**), and messages you send and
 worker reports wait. The card head shows **Paused**, the Bots page row shows a
 **Paused** chip, and its **Schedules** tab says what skips and shows each schedule
-that skips as **Paused**. The pause survives a reload and a restart (a restart
-drops the worker reports that were waiting) and deletes nothing. **Resume**
-continues exactly what Pause stopped and sends what waited; skipped runs are not
-made up.
+that skips as **Paused**. The pause survives a reload and a restart (worker
+reports that were waiting still wait, and Resume sends them; a report that
+did not fit in the saved record is lost on restart) and deletes nothing. **Resume** continues exactly what Pause stopped and sends what waited;
+skipped runs are not made up.
 
 A pause does not hold a scheduled run already going, a schedule that runs several
 agents in turn, or chats that run the Bot elsewhere (the agent picker, a folder

@@ -389,73 +389,6 @@
         "cancelling_run": "Cancelling {{name}}"
       }
     },
-    "crewCompanion": {
-      "accessory": {
-        "coffee": "Coffee",
-        "noprop": "No prop",
-        "partyhat": "Party Hat",
-        "popper": "Popper",
-        "shades": "Shades",
-        "sleepmask": "Sleep Mask"
-      },
-      "break": {
-        "breathe": {
-          "1": "Fancy a few slow breaths?",
-          "2": "A minute of breathing might help.",
-          "3": "Want to breathe with me for a moment?",
-          "4": "Let's take a few slow breaths together.",
-          "5": "A short breathing break, if you'd like one."
-        },
-        "distance": {
-          "1": "Look at something far away for a moment.",
-          "2": "Give your eyes a longer view.",
-          "3": "Rest your eyes on the horizon for twenty seconds.",
-          "4": "Glance out the window for a bit.",
-          "5": "Let your eyes focus on something distant."
-        },
-        "stretch": {
-          "1": "Worth a stretch?",
-          "2": "Roll your shoulders back for a second.",
-          "3": "Stand up and shake it out.",
-          "4": "Your back would like a stretch.",
-          "5": "A quick stretch, then back to it."
-        },
-        "water": {
-          "1": "Water break?",
-          "2": "Time for a sip of water.",
-          "3": "Your glass could use a refill.",
-          "4": "A little water would go down well.",
-          "5": "Hydration check — grab a drink?"
-        }
-      },
-      "breathe": {
-        "start": "Breathe with me"
-      },
-      "gallery": {
-        "noArt": "That companion had no usable art",
-        "saveFailed": "Save failed"
-      },
-      "menu": {
-        "change_avatar": "Change avatar",
-        "quit": "Turn off companion"
-      },
-      "notif": {
-        "finishedTask": "Finished a task",
-        "jobs_finished": "{{count}} jobs finished",
-        "open_session": "Open session",
-        "stoppedNamed": "Stopped: {{name}}",
-        "taskStopped": "Stopped a task"
-      },
-      "panel": {
-        "breathe": {
-          "title": "Take a little breathing break?"
-        },
-        "close": "Close"
-      },
-      "state": {
-        "approval_pending": "Approval Pending"
-      }
-    },
     "mochi": {
       "chatPanel": {
         "open_in_file_explorer": "Open in File Explorer",
@@ -2454,6 +2387,7 @@
     "mcpBrowserModal": {
       "retry": "Retry",
       "a_server_named_already_exists": "A server named “{{name}}” already exists with a different configuration.\n          Manage it from the installed servers table.",
+      "no_install_plan": "This entry does not say how to run it, so it can't be added from here.",
       "waiting_for_the_install_plan_to_load": "Waiting for the install plan to load",
       "detail_load_failed": "Couldn’t load this server’s details.",
       "search_failed": "Couldn’t search the registry. Try again."

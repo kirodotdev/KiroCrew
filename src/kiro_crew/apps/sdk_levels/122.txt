@@ -1,2 +1,2 @@
-#53226
-permissions.connectionCalls, POST /api/apps/<name>/connections/<slug>/call and ctx.connection_call: the gateway calls the Connection tools the owner approved for the app, with the sign-in Crew holds, which never reaches the app.
+#26967
+ChatPanel takes attachRef: while its chat is on screen the app puts files, such as a screenshot, into the panel's composer, where they become chips the person sends or removes. An older host never fills the ref.
