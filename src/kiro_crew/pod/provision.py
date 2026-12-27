@@ -353,7 +353,12 @@ def entry_refusal(name: str, checkout: str) -> str:
         return ""
     entry = venv_bin(Path(checkout).expanduser())
     if entry.is_file() and os.access(entry, os.X_OK):
-        return ""
+        if dist_dir(Path(checkout).expanduser()).is_dir():
+            return ""
+        return (
+            f"the checkout {checkout} of pod {name!r} has no built dashboard, so its boot "
+            f"refuses. Build it (`kirocrew pod provision {name}`), then retry."
+        )
     return (
         f"the checkout {checkout} of pod {name!r} has no runnable {entry}, so its boot "
         f"cannot start. Build it (`kirocrew pod provision {name} --venv-only`), then retry."

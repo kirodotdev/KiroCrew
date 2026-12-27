@@ -63,6 +63,10 @@ KEY_NOT_ACKNOWLEDGED = "pod_key_not_acknowledged"
 #: Refused: booting a pod while the host's pending removal of the key still fails.
 KEY_REMOVE_FAILED = "pod_key_remove_failed"
 MODE_UNREADABLE_NOTE = "Could not read the saved pod sign-in mode."
+#: Why a removal is not confirmed: its host's record cannot be read, or the host is being
+#: detached and only that detach takes the key off.
+RECORD_UNREADABLE_NOTE = "Could not read this host's record."
+DETACH_PENDING_NOTE = "The host is being detached; its detach removes the key."
 #: The host job's code for a ``key_wait`` that ended without a pack.
 KEY_WAIT_TIMED_OUT = "key_wait_timed_out"
 
@@ -527,8 +531,12 @@ async def remove_on(state: Any, job: Any, *, detaching: bool = False, if_owed: b
     async with _key_lock(state, job.id):
         if not detaching:
             fresh = await _fresh(state, job.id)
-            if fresh is None or fresh.removed_at or fresh.removal_requested_at:
-                return ""
+            if fresh is not None and fresh.removed_at:
+                return ""  # its detach is done, and said then what stayed on the host
+            if fresh is None:
+                return RECORD_UNREADABLE_NOTE
+            if fresh.removal_requested_at:
+                return DETACH_PENDING_NOTE
             if if_owed:
                 owed = await asyncio.to_thread(_owed, fresh)
                 if owed is None:

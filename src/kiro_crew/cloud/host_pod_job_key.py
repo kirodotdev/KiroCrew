@@ -397,7 +397,9 @@ def wait(j: Any, name: str, python: str) -> float:
     if python:
         try:
             made = j.run([python, helper_path(), "receive", folder], timeout=HELPER_SECS, pod=True)
-        except j.JobError:  # it timed out or could not start: the pod goes up signed out
+        except j.JobError as exc:  # it timed out or could not start: the pod goes up signed out
+            if exc.code not in ("timed_out", "command_failed"):
+                raise  # a stop of this job, never a helper that failed
             made = None
         if made is not None and made.returncode == 0:
             public = str(_last_json(made.stdout).get("public") or "")
@@ -446,9 +448,14 @@ def deliver(j: Any, name: str, run_id: str) -> dict:
         # whose worker runs, within its own deadline, takes a pack.
         state, alive = j.liveness(name, j.read_state(name))
         python = str(state.get("key_python") or "")
-        since = float(state.get("phase_at") or 0)
+        # The monotonic reading the worker's own deadline is on (``write_state``), so a
+        # wall-clock step refuses no delivery that is in time.
+        mono = state.get("phase_mono")
+        age = time.monotonic() - mono if isinstance(mono, float) else -1.0
+        if age < 0:
+            age = time.time() - float(state.get("phase_at") or 0)
         waiting = state.get("phase") == "key_wait" and not state.get("key_state")
-        waiting = waiting and alive and time.time() <= since + j.PHASE_SECS["key_wait"]
+        waiting = waiting and alive and age <= j.PHASE_SECS["key_wait"]
         if not waiting or state.get("key_run") != run_id or not os.access(python, os.X_OK):
             raise j.JobError(NOT_WAITING, "no up of this pod waits for a key in this run")
         argv = [python, helper_path(), "open", j.pod_dir(name), name, run_id, crew_dir(j)]

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import logging
 import os
 import stat
@@ -1728,6 +1729,15 @@ def upload_source(
     return bucket, key
 
 
+def _stored_versions(answer: str) -> bool:
+    """Whether ``delete-object``'s *answer* says the bucket keeps versions of the key."""
+    try:
+        said = json.loads(answer or "{}")
+    except ValueError:
+        return True
+    return not isinstance(said, dict) or bool(said.get("VersionId") or said.get("DeleteMarker"))
+
+
 def _delete_versions(
     rm: list[str], bucket: str, key: str, account: str, profile: str, region: str
 ) -> tuple[int, str]:
@@ -1810,7 +1820,9 @@ def delete_source(
     rc, _out, err = aws.run_aws(rm, profile, region)
     # The code only: a denial's message quotes the object ARN, and the tag in it may spell this.
     no_bucket = rc != 0 and aws.service_error_code(err or "") == "NoSuchBucket"
-    if rc == 0 and all_versions:
+    # The delete names a version or a marker only in a bucket with versioning; elsewhere
+    # nothing else is stored, and the listing needs a grant an earlier policy lacks.
+    if rc == 0 and all_versions and _stored_versions(_out):
         rc, err = _delete_versions(rm, bucket, key, account, profile, region)
     removed = rc == 0 or no_bucket
     return {

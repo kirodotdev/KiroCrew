@@ -1241,12 +1241,36 @@ def test_a_terminated_wait_takes_no_pack(host_job, monkeypatch, why) -> None:
     private = _waiting(host_job)
     if why == "deadline_passed":
         monkeypatch.setattr(host_job, "liveness", lambda name, state: (state, True))
-        late = time.time() - host_job.PHASE_SECS["key_wait"] - 60
-        host_job.write_state("p1", phase_at=late)
+        late = time.monotonic() - host_job.PHASE_SECS["key_wait"] - 60
+        host_job.write_state("p1", phase_mono=late)
     monkeypatch.setattr(sys, "stdin", io.StringIO("A" * 80 + "\n"))
     with pytest.raises(host_job.JobError) as refused:
         job_key.deliver(host_job, "p1", RUN)
     assert refused.value.code == job_key.NOT_WAITING and private.exists()
+
+
+def test_a_wall_clock_step_refuses_no_delivery_in_time(host_job, monkeypatch) -> None:
+    _waiting(host_job)
+    monkeypatch.setattr(host_job, "liveness", lambda name, state: (state, True))
+    stepped = time.time() - host_job.PHASE_SECS["key_wait"] - 60
+    host_job.write_state("p1", phase_at=stepped)
+    monkeypatch.setattr(sys, "stdin", io.StringIO("A" * 80 + "\n"))
+    with pytest.raises(host_job.JobError) as refused:
+        job_key.deliver(host_job, "p1", RUN)
+    # The pack is not one the helper opens: the refusal is the helper's, not the wait's.
+    assert refused.value.code != job_key.NOT_WAITING
+
+
+def test_a_stop_of_the_job_during_the_wait_is_not_a_failed_helper(host_job, monkeypatch) -> None:
+    def stopped(*_args: Any, **_kwargs: Any) -> None:
+        raise host_job.JobError("job_stopped", "")
+
+    host_job.write_state("p1", phase="provisioning")
+    monkeypatch.setattr(host_job, "run", stopped)
+    with pytest.raises(host_job.JobError) as error:
+        job_key.wait(host_job, "p1", sys.executable)
+    assert error.value.code == "job_stopped"
+    assert not host_job.read_state("p1").get("key_state")
 
 
 # ── KDD5: a private half that cannot be deleted ──
@@ -1348,10 +1372,19 @@ def test_a_withdrawal_leaves_a_host_a_detach_marked_to_that_detach(removal) -> N
     removal.lane.reachable = True
     store = removal.state.cloud_launch_store
     store.update(removal.job.id, lambda job: setattr(job, "removal_requested_at", time.time()))
-    assert _run(hpk.remove_on(removal.state, removal.job)) == ""
+    assert _run(hpk.remove_on(removal.state, removal.job)) == hpk.DETACH_PENDING_NOTE
     assert "key_remove" not in removal.lane.verbs
     assert _run(hpk.remove_on(removal.state, removal.job, detaching=True)) == ""
     assert removal.lane.verbs == ["key_remove"]
+
+
+def test_a_record_that_cannot_be_read_confirms_no_removal(removal, monkeypatch) -> None:
+    async def unread(*_args: Any) -> None:
+        return None
+
+    monkeypatch.setattr(hpk, "_fresh", unread)
+    assert _run(hpk.remove_on(removal.state, removal.job)) == hpk.RECORD_UNREADABLE_NOTE
+    assert "key_remove" not in removal.lane.verbs
 
 
 def test_the_detachs_removal_waits_for_one_under_way(removal) -> None:

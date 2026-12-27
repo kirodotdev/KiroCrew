@@ -62,6 +62,12 @@ def _no_venv(cfg: PodConfig, monkeypatch: pytest.MonkeyPatch) -> None:
     prov.venv_bin(Path(rt.read_env_file(cfg, "demo")["CHECKOUT"])).unlink()
 
 
+def _no_dist(cfg: PodConfig, monkeypatch: pytest.MonkeyPatch) -> None:
+    prov.dist_dir(Path(rt.read_env_file(cfg, "demo")["CHECKOUT"])).rename(
+        cfg.env_file("demo").with_name("dist.kept")
+    )
+
+
 def _halt_fails(cfg: PodConfig, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(lc, "halt_pod", lambda c, n: _cp(returncode=1, stderr="stuck"))
 
@@ -75,7 +81,8 @@ def _env_file_is_a_link(cfg: PodConfig, monkeypatch: pytest.MonkeyPatch) -> None
 
 
 @pytest.mark.parametrize(
-    "refuse", [_live_port, _bad_recorded_limit, _no_venv, _halt_fails, _env_file_is_a_link]
+    "refuse",
+    [_live_port, _bad_recorded_limit, _no_venv, _no_dist, _halt_fails, _env_file_is_a_link],
 )
 def test_a_refused_restart_leaves_the_env_file_as_it_was(
     cfg: PodConfig, monkeypatch: pytest.MonkeyPatch, refuse
@@ -118,6 +125,16 @@ def test_a_checkout_without_its_venv_keeps_the_running_pod(
     cp = lc.restart_pod(cfg, "demo")
     assert cp.returncode == 1
     assert "has no runnable" in cp.stderr and "Nothing was stopped" in cp.stderr
+
+
+def test_a_checkout_without_its_dashboard_keeps_the_running_pod(
+    cfg: PodConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _no_dist(cfg, monkeypatch)
+    monkeypatch.setattr(lc, "halt_pod", lambda c, n: pytest.fail("must not stop"))
+    cp = lc.restart_pod(cfg, "demo")
+    assert cp.returncode == 1
+    assert "no built dashboard" in cp.stderr and "Nothing was stopped" in cp.stderr
 
 
 def test_limits_that_cannot_be_written_after_the_halt_still_start_the_pod(

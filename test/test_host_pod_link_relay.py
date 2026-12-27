@@ -174,6 +174,9 @@ def test_the_link_carries_a_hand_over_target_and_only_the_relay_hands_the_token_
             # Another host's link, or a guessed target, gets no redirect.
             assert _get(port, _link(port, "b"), target) == b""
             assert _get(port, _link(port, "a"), f"/?{relay.HAND_OVER_PARAM}=x") == _REPLY
+            # The hand-over is spent: its target opened again (history, the back button)
+            # is passed to the pod, and no second redirect carries the token.
+            assert _get(port, _link(port, "a"), target) == _REPLY
         finally:
             tr.close_forward(forward)
 

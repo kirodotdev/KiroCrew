@@ -218,8 +218,14 @@ class LinkRelay:
                 head += chunk
             if request_host(head) not in self._hosts:
                 return
-            armed = self._hand_over
-            if armed is not None and secrets.compare_digest(request_target(head), armed[0]):
+            # Matched and spent in one step: the redirect carries the token, so a target
+            # opened again (history, the back button) is passed to the pod like any other.
+            with self._lock:
+                armed = self._hand_over
+                spent = armed is not None and secrets.compare_digest(request_target(head), armed[0])
+                if spent:
+                    self._hand_over = None
+            if armed is not None and spent:
                 conn.sendall(_redirect(armed[1]))
                 return
             upstream = socket.create_connection((_LOOPBACK, self._upstream_port), HEAD_SECS)

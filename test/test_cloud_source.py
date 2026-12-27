@@ -1268,7 +1268,8 @@ class TestUploadDelete:
             calls.append(list(args))
             if args[:2] == ["s3api", "list-object-versions"]:
                 return 0, json.dumps(listing), ""
-            return 0, "", ""
+            marker = {"DeleteMarker": True, "VersionId": "m1"}
+            return 0, json.dumps(marker) if "--version-id" not in args else "", ""
 
         monkeypatch.setattr(aws, "run_aws", run)
         monkeypatch.setattr(aws, "checked", lambda args, *a, **k: run(args)[1])
@@ -1278,6 +1279,17 @@ class TestUploadDelete:
         assert versions == ["v1", "m1"], "only this key's versions, delete markers too"
         listed = next(c for c in calls if c[:2] == ["s3api", "list-object-versions"])
         assert listed[listed.index("--expected-bucket-owner") + 1] == _ACCT
+
+    def test_delete_source_of_an_unversioned_bucket_lists_nothing(self, monkeypatch):
+        """The listing needs a grant an earlier policy lacks, and nothing else is stored."""
+        monkeypatch.setattr(source, "bucket_name", lambda *a: _BUCKET)
+        calls: list = []
+        monkeypatch.setattr(
+            aws, "run_aws", lambda args, *a, **k: calls.append(list(args)) or (0, "", "")
+        )
+        res = source.delete_source("kc-1", "dev", "us-east-1", all_versions=True)
+        assert res["removed"] is True
+        assert [c[:2] for c in calls] == [["s3api", "delete-object"]]
 
     def test_delete_source_fails_closed_when_owner_underivable(self, monkeypatch):
         # bucket_name fell back to unknown → skip the unpinned delete, report it.

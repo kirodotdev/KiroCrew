@@ -1359,6 +1359,22 @@ async def pod_open(sdk: "AppHostsSDK", job_id: Any, name: Any, *, request: Any) 
 
     async def call() -> dict[str, Any]:
         jid, pod_name = _prepared(row, job_id, name)
+        key = (app, jid, pod_name)
+        # Listed before the first check waits: a close, or the app turned off, stops this
+        # open from then on.
+        pending = _opening(sdk._state(row))
+        if key in pending:
+            raise hs._refuse(row, POD_BUSY, "an open of this pod is still running")
+        opening = pending[key] = _Opening()
+        try:
+            return await admitted(jid, pod_name, key, opening)
+        finally:
+            if pending.get(key) is opening:
+                del pending[key]
+
+    async def admitted(
+        jid: str, pod_name: str, key: tuple[str, str, str], opening: _Opening
+    ) -> dict[str, Any]:
         state, job, lane, parts = await _host(sdk, row, jid)
         _own_pod(job, pod_name, row)
         if POD_FORWARD not in parts:
@@ -1370,25 +1386,36 @@ async def pod_open(sdk: "AppHostsSDK", job_id: Any, name: Any, *, request: Any) 
             # The link is the gateway machine's loopback: from any other computer it
             # would send the pod's token to that computer's own port.
             raise hs._refuse(row, POD_OPEN_NOT_LOCAL, "open it from the gateway machine")
-        key = (app, jid, pod_name)
         # A forward whose session ended carries no tab: it frees its slot.
         for k, entry in list(_forwards(state).items()):
             if k[0] == app and k != key and not _alive(entry):
                 await _drop(state, k, expected=entry)
-        pending = _opening(state)
-        if key in pending:
-            raise hs._refuse(row, POD_BUSY, "an open of this pod is still running")
-        held = {k for k in _forwards(state).keys() | pending.keys() if k[0] == app and k != key}
+        opening_now = _opening(state).keys()
+        held = {k for k in _forwards(state).keys() | opening_now if k[0] == app and k != key}
         if len(held) >= MAX_FORWARDS_PER_APP:
             raise hs._refuse(row, FORWARD_LIMIT_REACHED, f"at most {MAX_FORWARDS_PER_APP} open")
-        opening = pending[key] = _Opening()
-        try:
-            return await _open(state, key, lane, row, opening)
-        finally:
-            if pending.get(key) is opening:
-                del pending[key]
+        return await _open(state, key, lane, row, opening)
 
     return await _run_call(sdk, row, call)
+
+
+_SHARED_LINK_NAME_TEXT = (
+    "this pod is from a commit whose link name is the same on every host, and another host's "
+    "pod of that port was opened from this gateway; up a newer commit, then open it"
+)
+
+
+def _link_name_is_this_hosts(state: Any, forward: Any, link: str, jid: str) -> bool:
+    """Whether the name *forward* serves is host *jid*'s alone. A pod too old for a tagged
+    name is opened at ``kc-pod-<port>``, which a browser shares between every host's pod on
+    that port, its sign-in cookie included, so one gateway gives that name to one host."""
+    host = str(getattr(forward, "host", "") or "")
+    if not host or host == link.split("://", 1)[1]:
+        return True
+    owners = getattr(state, "app_host_pod_untagged", None)
+    if owners is None:
+        owners = state.app_host_pod_untagged = {}
+    return bool(owners.setdefault(host, jid) == jid)
 
 
 def _opening(state: Any) -> dict[tuple[str, str, str], _Opening]:
@@ -1430,6 +1457,9 @@ async def _open(
         entry = _Forward(forward, local_port)
         # Tracked from here, so an exec while the token is taken still ends it.
         _keep_open(entry)
+        if not _link_name_is_this_hosts(state, forward, link, jid):
+            await _end(entry)
+            raise hs._refuse(row, POD_OPEN_UNSUPPORTED, _SHARED_LINK_NAME_TEXT)
     try:
         token = await _take_token(lane, pod_name, row)
         if opening.stopped is not None:
