@@ -1333,7 +1333,12 @@ channel-first ladder above and keep Slack as the fallback:
   `last_error`) as its own task: a slow delivery never holds the run's claim
   past its deadline into the reaper's. It alerts exactly the timeouts that
   count toward auto-pause, so a run that already recorded its failure is not
-  told twice and a run whose payload never started is not told at all. The
+  told twice, a run whose payload never started is not told at all, and a run
+  `cancel()` already took is neither counted nor told: `cancel()` flags the
+  claim (`_RunClaim.cancelled`) before its kill awaits and cancels the task
+  only after them, so the deadline can expire inside that window, and the
+  `_wait_awake` arm reads that flag (as the success arm does) so a cancel the
+  user owns is no strike and no alert, only a one-shot it still parks. The
   `_wait_awake` arm clears the dedup anchor first, so consecutive timeouts each
   alert, up to `_AUTO_PAUSE_THRESHOLD` before the job auto-pauses.
 - a run the service's own `stop()` cut short, on a gateway stop or restart:
