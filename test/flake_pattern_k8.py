@@ -6,7 +6,10 @@ with the span below its limit, literal or not (``elapsed < budget``), the revers
 form (``BUDGET > spent``; ``stamp > time.monotonic() - 5`` bounds an age), and
 unittest's ``assertLess`` / ``assertLessEqual`` with the span first or
 ``assertGreater`` / ``assertGreaterEqual`` with it second. An event loop's ``time()``
-is the real clock. It does not count a span off a clock the test drives
+is the real clock. A span stays a span through a
+helper the same file defines (``_gate_seconds(cmd) < 2.0``, ``_, cost =
+_thread_cpu(run)``), a list it was appended to (``elapsed[0] < 5.0``) and ``min`` /
+``max`` / ``sum`` of those. It does not count a span off a clock the test drives
 (``clock.monotonic() - t0`` where ``clock`` is neither the stdlib ``time`` module nor
 an event loop where that function reads it), ordering two stamps (``x > t0``, or a
 cutoff stored before the work: ``t0 = time.monotonic() - 5.0``), a remaining-time
@@ -49,6 +52,9 @@ _UNITTEST_UPPER = {
     "assertGreaterEqual": 1,
 }
 _FUNCS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+_DEFS = (ast.FunctionDef, ast.AsyncFunctionDef)
+#: Builtins that hand one of their readings (or their total) back.
+_FOLDS = frozenset({"min", "max", "sum"})
 #: An event loop's ``time()`` reads ``time.monotonic``. A loop is a getter's result
 #: (``asyncio.get_running_loop().time()``), a name or attribute the file binds from
 #: one, or one of these names (``loop``, ``self._loop``, pytest-asyncio's
@@ -96,6 +102,13 @@ class _Clocks:
         self.scopes: dict[ast.AST, dict[str, list]] = {}
         #: function -> name -> the values it assigns that name.
         self.assigned: dict[ast.AST | None, dict[str, list[ast.AST]]] = {}
+        #: function -> list name -> what it appends to it.
+        self.appended: dict[ast.AST, dict[str, list[ast.AST]]] = {}
+        #: name -> the functions of the file called that, for reading what they return.
+        self.helpers: dict[str, list[ast.AST]] = {}
+        for node in module.parents:
+            if isinstance(node, _DEFS) and not node.name.startswith("test_"):
+                self.helpers.setdefault(node.name, []).append(node)
         #: ``self.ev = asyncio.new_event_loop()``: attributes the file binds to a loop.
         self.loop_attrs = {
             target.attr
@@ -209,6 +222,51 @@ class _Clocks:
             self.assigned[fn] = table
         return self.assigned[fn].get(name, [])
 
+    def appends(self, fn: ast.AST | None, name: str) -> list[ast.AST]:
+        """The values *fn* appends to the bare *name*."""
+        if fn is None:
+            return []
+        if fn not in self.appended:
+            table: dict[str, list[ast.AST]] = {}
+            for node in ast.walk(fn):
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "append"
+                    and isinstance(node.func.value, ast.Name)
+                    and len(node.args) == 1
+                ):
+                    table.setdefault(node.func.value.id, []).append(node.args[0])
+            self.appended[fn] = table
+        return self.appended[fn].get(name, [])
+
+    def called(self, node: ast.AST) -> list[ast.AST]:
+        """The functions of this file *node* calls, by bare name or through ``self``."""
+        if isinstance(node, ast.Await):
+            node = node.value
+        if not isinstance(node, ast.Call):
+            return []
+        func = node.func
+        if isinstance(func, ast.Name):
+            return self.helpers.get(func.id, [])
+        if isinstance(func, ast.Attribute) and _dotted(func.value) == "self":
+            return self.helpers.get(func.attr, [])
+        return []
+
+    def unpacked(self, fn: ast.AST | None, name: str) -> list[tuple[ast.AST, int]]:
+        """``(value, position)`` for each ``a, name = value`` in *fn*."""
+        if fn is None:
+            return []
+        return [
+            (node.value, index)
+            for node in ast.walk(fn)
+            if isinstance(node, ast.Assign)
+            for target in node.targets
+            if isinstance(target, ast.Tuple)
+            for index, element in enumerate(target.elts)
+            if isinstance(element, ast.Name) and element.id == name
+        ]
+
     def reads_real(self, fn, value: ast.AST, seen=frozenset()) -> bool:
         """*value* reads the real clock, itself or through the names it reads
         (``before = started`` after ``started = time.monotonic()``)."""
@@ -294,12 +352,50 @@ def _by_name(name: str) -> int:
     return 0 if _CONSTANT.match(name) or not _DELTA_NAMES.search(name) else _STRONG
 
 
+def _returned(clocks: _Clocks, call: ast.AST, position: int | None, seen: frozenset) -> int:
+    """The strongest span a helper *call* hands back, or in tuple slot *position*."""
+    found = 0
+    for helper in clocks.called(call):
+        if helper in seen:
+            continue
+        # Names are per function, so only the helpers already entered carry over.
+        entered = frozenset(item for item in seen if not isinstance(item, str)) | {helper}
+        for node in _scope_nodes(helper):
+            if not isinstance(node, ast.Return) or node.value is None:
+                continue
+            value = node.value
+            if position is not None:
+                if not isinstance(value, ast.Tuple) or position >= len(value.elts):
+                    continue
+                value = value.elts[position]
+            found = max(found, _span(clocks, helper, value, entered))
+    return found
+
+
 def _span(clocks: _Clocks, fn: ast.AST | None, node: ast.AST, seen=frozenset()) -> int:
     """:data:`_STRONG` for a span read off the real clock or named like one, else
     :data:`_WEAK` (a delta-named attribute) or 0."""
     if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Mult, ast.Div, ast.FloorDiv)):
         sides = (node.left, node.right) if isinstance(node.op, ast.Mult) else (node.left,)
         return max(_span(clocks, fn, side, seen) for side in sides)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        # A span with slack added (``small * 8 + 0.05``) is still a span.
+        if _constant(node.right):
+            return _span(clocks, fn, node.left, seen)
+        return 0
+    if isinstance(node, ast.Call) and not clocks.kind(node):
+        if isinstance(node.func, ast.Name) and node.func.id in _FOLDS:
+            return max((_span(clocks, fn, arg, seen) for arg in node.args), default=0)
+        return _returned(clocks, node, None, seen)
+    if isinstance(node, ast.Await):
+        return _returned(clocks, node, None, seen)
+    if isinstance(node, (ast.Subscript, ast.Name)):
+        base = node.value if isinstance(node, ast.Subscript) else node
+        if isinstance(base, ast.Name) and base.id not in seen:
+            inner = seen | {base.id}
+            readings = clocks.appends(fn, base.id)
+            if any(_span(clocks, fn, item, inner) == _STRONG for item in readings):
+                return _STRONG
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Sub):
         # The clock on the left: time since a stamp. On the right it is time remaining.
         kind = clocks.kind(node.left)
@@ -319,6 +415,10 @@ def _span(clocks: _Clocks, fn: ast.AST | None, node: ast.AST, seen=frozenset()) 
         # helper returns (``elapsed = run_timed()``), goes by its name.
         values = clocks.values(fn, node.id)
         if not values:
+            inner = seen | {node.id}
+            slots = clocks.unpacked(fn, node.id) if node.id not in seen else []
+            if any(_returned(clocks, value, index, inner) == _STRONG for value, index in slots):
+                return _STRONG
             return _by_name(node.id)
         if node.id in seen:
             return 0
@@ -452,6 +552,20 @@ K8_CASES: tuple[tuple[str, ...], str] = (
         "    stop = time.monotonic()\n    elapsed = stop - start\n    assert elapsed < 5.0\n",
         _TIME + "def test_x():\n    start_time = time.perf_counter()\n    run()\n"
         "    end_time = time.perf_counter()\n    assert end_time - start_time < cap\n",
+        # A span through a helper of the same file, a method, or a tuple slot.
+        _TIME + "def secs():\n    t = time.perf_counter()\n    run()\n"
+        "    return time.perf_counter() - t\ndef test_x():\n    assert secs() < 2.0\n",
+        _TIME + "class T:\n    def _cpu(self):\n        t = time.thread_time()\n"
+        "        return min(9, time.thread_time() - t)\n    def test_x(self):\n"
+        "        cost = self._cpu()\n        assert cost < BUDGET\n",
+        _TIME + "def timed(f):\n    t = time.thread_time()\n"
+        "    return f(), time.thread_time() - t\ndef test_x():\n"
+        "    _, cost = timed(run)\n    assert cost < 1.0\n",
+        # A span kept in a list.
+        _TIME + "def test_x():\n    seen = []\n    t = time.monotonic()\n"
+        "    seen.append(time.monotonic() - t)\n    assert seen[0] < 5.0\n",
+        _TIME + "def test_x():\n    seen = []\n    t = time.monotonic()\n"
+        "    seen.append(time.monotonic() - t)\n    assert max(seen) < 5.0\n",
     ),
     # A clock the test drives, time remaining, lower bounds, a named
     # span read off a manual clock, a unittest lower bound, and a flake-ok line.
@@ -468,6 +582,13 @@ K8_CASES: tuple[tuple[str, ...], str] = (
     # remaining through a delta-named local.
     "def test_v(plan, ctx):\n    assert EXPECTED_DELTA <= flatten(old)\n"
     "    assert plan.duration_ms <= MAX_MS\n    assert deadline.wall <= time.time() + 9\n"
+    # Two helper spans compared as a ratio with slack, a helper that returns no span,
+    # and a list of driven-clock readings.
+    "def secs():\n    t = time.perf_counter()\n    return time.perf_counter() - t\n"
+    "def size():\n    return len(rows)\n"
+    "def test_u(clock):\n    small = secs()\n    large = secs()\n"
+    "    assert large < small * 8 + 0.05\n    assert size() < 2\n"
+    "    seen = []\n    seen.append(clock.monotonic() - t0)\n    assert seen[0] < 5.0\n"
     "    elapsed = (TICKS + 3) * CADENCE\n    assert elapsed < STALL\n"
     "    start = ctx.index('[')\n    end = ctx.index(']', start)\n"
     "    assert end - start <= CAP\n    delta = exp - time.time()\n"
