@@ -52,6 +52,7 @@ from typing import Iterator, NamedTuple
 
 from kiro_crew import platform_compat
 from kiro_crew.computer_use import (
+    item_list_macos,
     macos_ffi,
     other_space_macos,
     session_macos,
@@ -88,6 +89,7 @@ from kiro_crew.computer_use.types import (
     AppRef,
     ComputerUseError,
     ElementRec,
+    ListRows,
     Snapshot,
     SnapshotRequest,
 )
@@ -295,6 +297,9 @@ class WalkStats:
     # entries were still on the stack: each is a branch of the tree never read.
     stop: str = ""
     pending: int = 0
+    # The rows that were read of a list of which no others were, and how many others.
+    rows: "ListRows | None" = None
+    rows_unread: int = 0
 
 
 def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
@@ -334,6 +339,8 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
     ``AXUIElementCopyAttributeValue`` are both Create-Rule calls, and skipping the
     releases measured at ~400KB of permanent growth per walk.
     """
+    # A fresh read decides anew which rows of a list it reads.
+    req = replace(req, rows=None)
     shown = other_space_macos.is_shown(app.window_id, app.pid)
     with macos_ffi.ax_read_scope(), macos_ffi.ax_application(app.pid) as app_elem:
         if not app_elem:
@@ -353,7 +360,9 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
             bounds = _window_bounds(window)
             try:
                 if window is not None:
-                    elements, stats, _ = _walk(window, req, window_bounds=bounds, focused=focused)
+                    elements, stats, _ = _walk(
+                        window, req, window_bounds=bounds, focused=focused, app=app.bundle_id
+                    )
 
                 if _needs_manual_accessibility(app, window, err, stats):
                     # Zero for the error trigger, so any window its wait finds is growth
@@ -428,6 +437,8 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
                     selected_text=selected_text,
                     web_page=_holds_page(app, stats),
                     selected_from=selected_from,
+                    rows=stats.rows,
+                    rows_unread=stats.rows_unread,
                 )
                 return other_space_macos.placed(snap, shown)
             finally:
@@ -1071,7 +1082,11 @@ def _retry_with_manual_accessibility(
         )
         if window is not None:
             elements, stats, _ = _walk(
-                window, req, window_bounds=_window_bounds(window), focused=focused
+                window,
+                req,
+                window_bounds=_window_bounds(window),
+                focused=focused,
+                app=app.bundle_id,
             )
             saw_secure = saw_secure or stats.saw_secure
             if stats.visited >= ELECTRON_STUB_NODE_THRESHOLD:
@@ -1159,7 +1174,11 @@ def _expose_chromium_web_content(
         )
         if window is not None:
             elements, stats, _ = _walk(
-                window, req, window_bounds=_window_bounds(window), focused=focused
+                window,
+                req,
+                window_bounds=_window_bounds(window),
+                focused=focused,
+                app=app.bundle_id,
             )
             saw_secure = saw_secure or stats.saw_secure
             if latest is not None:
@@ -1180,6 +1199,7 @@ def _walk(
     keep_index: "int | None" = None,
     window_bounds: "tuple[float, float, float, float] | None" = None,
     focused: object = None,
+    app: str = "",
 ) -> "tuple[tuple[ElementRec, ...], WalkStats, object | None]":
     """Flatten a window's accessibility subtree into indexed records.
 
@@ -1367,6 +1387,8 @@ def _walk(
         for position in range(len(children) - 1, -1, -1):
             stack.append((children[position], depth, True, run, position))
 
+    items = item_list_macos.ItemList(app, req.rows)
+
     # (element, depth, owned, run, position): ``owned`` is False only for the caller's
     # root, and ``run`` is the sibling group the element is child ``position`` of when
     # the walk holds rows for it.
@@ -1450,7 +1472,11 @@ def _walk(
                     () if secure else macos_ffi.ax_actions(element, limit=MAX_ACTIONS_PER_NODE)
                 )
 
-                children = read_children(element, role)
+                children = None
+                if role in ROW_BEARING_ROLES:
+                    children = items.in_view(element, role, f"{subrole}|{title}")
+                if children is None:
+                    children = read_children(element, role)
                 if _is_elidable(role, title, value, actions, children):
                     # Elided: children inherit the parent's depth so the visible
                     # tree does not gain a level of indentation for a node nobody
@@ -1516,6 +1542,9 @@ def _walk(
             finally:
                 if release_me:
                     macos_ffi.release_all([element])
+    except item_list_macos.ListChanged:
+        # An index from before names nothing here, as when no element is at it.
+        truncated = True
     finally:
         # Whatever a break or an exception left behind.
         macos_ffi.release_all(_drain(stack))
@@ -1524,13 +1553,17 @@ def _walk(
         tuple(records),
         WalkStats(
             visited=visited,
-            truncated=truncated,
+            truncated=truncated or bool(items.unread),
             depth_truncated=depth_truncated,
             saw_secure=saw_secure,
             time_truncated=time_truncated,
             saw_web_area=saw_web_area,
-            stop=walk_stop.reason(full=full, timed_out=time_truncated, capped=capped),
+            stop=walk_stop.reason(
+                full=full, timed_out=time_truncated, capped=capped, rows=bool(items.unread)
+            ),
             pending=pending,
+            rows=items.rows,
+            rows_unread=items.unread,
         ),
         kept,
     )

@@ -394,6 +394,8 @@ AX_WINDOW = "AXWindow"
 # "you are looking through the wrong attribute".
 AX_ROWS = "AXRows"
 AX_VISIBLE_CHILDREN = "AXVisibleChildren"
+#: The rows of a table that are scrolled into view.
+AX_VISIBLE_ROWS = "AXVisibleRows"
 #: Child attributes read for every node, in the order they are merged. Duplicates
 #: across collections are dropped (a row is commonly in BOTH ``AXRows`` and
 #: ``AXVisibleChildren``), so the extra reads add coverage, never duplicate nodes.
@@ -1262,6 +1264,19 @@ class ElementRec:
 
 
 @dataclass(frozen=True)
+class ListRows:
+    """The rows in view of a list that a macOS walk read no others of (``item_list_macos``)."""
+
+    #: The app's bundle id, and what the list is known by.
+    app: str
+    who: str
+    #: Which rows, counted from 0, and how many there were.
+    start: int
+    stop: int
+    total: int
+
+
+@dataclass(frozen=True)
 class Snapshot:
     """One accessibility walk of one application window, plus optional pixels.
 
@@ -1332,6 +1347,10 @@ class Snapshot:
     #: The whole walk of a ``narrowed`` snapshot: what tells two elements apart is read
     #: here. Only an index in ``elements`` can be named.
     walked: tuple[ElementRec, ...] = ()
+    #: macOS: the rows of a list of which this walk read no others, for ``walk_budget``, and
+    #: how many others there were.
+    rows: "ListRows | None" = None
+    rows_unread: int = 0
     #: The app's name, its bundle id and the window title as a reply shows them, once no
     #: credential is left in them, the rows and the selection (``render.cleaned``).
     heading: "tuple[str, str, str] | None" = None
@@ -1478,6 +1497,9 @@ class SnapshotRequest:
     want_image: bool = DEFAULT_ATTACH_SCREENSHOT
     image_max_px: int = DEFAULT_SCREENSHOT_MAX_PX
     image_quality: int = DEFAULT_SCREENSHOT_JPEG_QUALITY
+    #: macOS: the rows of a list that an earlier walk of the window read alone. ``None`` for a
+    #: walk that decides itself, which every fresh read is.
+    rows: "ListRows | None" = None
 
 
 @dataclass(frozen=True)
