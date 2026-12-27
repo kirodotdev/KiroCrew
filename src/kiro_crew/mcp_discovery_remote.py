@@ -16,6 +16,7 @@ every name here; that module's comment lists the owners.
 from __future__ import annotations
 
 import asyncio
+import errno
 import logging
 import re
 import time
@@ -656,6 +657,22 @@ async def _probe_remote(
         logger.warning("MCP probe failed [%s]: timeout", server.name)
     except Exception as exc:
         server.status = "error"
+        os_error = getattr(exc, "os_error", None)
+        # A name with several addresses that failed in different ways, such as ``localhost`` in
+        # a container without IPv6, raises a bare OSError that lists each failure in its text.
+        # Windows numbers a refusal 1225 (overlapped connect) or 10061 (Winsock).
+        refusals = (f"[Errno {errno.ECONNREFUSED}]", "[WinError 1225]", "[WinError 10061]")
+        if isinstance(os_error, ConnectionRefusedError) or any(
+            refusal in str(os_error) for refusal in refusals
+        ):
+            # The library's own text names its internals. A url with a sign-in in it was refused above.
+            # The host and port are shown as the user typed them, so that they match the server's
+            # entry: a url without a port shows none.
+            address = urlsplit(server.url).netloc
+            exc = ConnectionError(
+                f"Nothing answers at {address}. "
+                "Check the address and that the server is running, then test again."
+            )
         server.error = _sanitize_probe_error(exc)
         logger.warning("MCP probe failed [%s]: %s", server.name, server.error)
 

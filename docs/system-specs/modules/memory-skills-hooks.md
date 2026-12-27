@@ -6755,7 +6755,12 @@ Because a promotion tombstones every row it folds, `promote` bounds its threshol
 before it runs (`dashboard/memory_request_bounds.py`, each change logged as a warning):
 a `min_count` below 2 runs as 2 and a `min_sim` at or below 0 runs at the 0.75
 default. Any other number, NaN included, is forwarded as sent. A non-numeric threshold
-is a 400.
+is a 400. Every "user prefers" cluster infers `pref.general` and every tool fact of a
+project one `project.<name>.tool`, so the clusters are written largest first, then by
+value, and a cluster whose key already holds another value (from this pass, an earlier
+one, the migration or a person) is skipped and keeps its episodes, warned once per store.
+A blank held value is still the store's to repair, and a write that lands between
+promotion's read of the key and its own write fails the revision check and is skipped too.
 `PUT /api/memory/semantic` clamps a numeric `confidence` to `0..1` (an integer too
 large for a float included), stores `true`/`false` as 1.0/0.0, and stores 1.0 for
 NaN or a non-number, as it does for a missing one. A `lesson.*` key whose rule or

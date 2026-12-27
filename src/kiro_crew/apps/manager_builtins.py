@@ -887,6 +887,20 @@ def register_builtin_apps() -> int:
                 )
                 _write_installed(name, existing)
             else:
+                from kiro_crew.apps.manager_lookup import _record_absent
+
+                if not _record_absent(dest / INSTALLED_META_FILENAME):
+                    # The record is there and did not read. It may be the owner's own app
+                    # of this name, whose agents the built-in's manifest does not declare.
+                    from kiro_crew.apps.agent_copies import install_id
+                    from kiro_crew.apps.bridges import keep_agent_edits_over_repair
+
+                    try:
+                        keep_agent_edits_over_repair(
+                            name, earlier_install=install_id(name), source="builtin"
+                        )
+                    except Exception:  # noqa: BLE001 - it registers either way
+                        logger.warning("could not copy agent files of %r", name, exc_info=True)
                 # Use defaultEnabled from definition (defaults to True for backward compat)
                 default_enabled = app_data.get("defaultEnabled", True)
                 # Governance chokepoint. enable_app() normally enforces the ``apps``

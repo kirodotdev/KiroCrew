@@ -1138,6 +1138,35 @@ class TestListenerOfAnotherUser:
                 pass
         assert [c["headers"]["Authorization"] for c in seen] == ["Bearer k", "Bearer k"]
 
+    @pytest.mark.asyncio
+    async def test_a_call_as_a_bot_uses_that_bot_s_action_key(self, tmp_path: Path) -> None:
+        """``bot_call`` reaches the server with the bot's own action key, never the UI
+        key, and refuses before any request when the server or the bot is not there."""
+        seen: list[dict[str, Any]] = []
+
+        async def deliver(*_args: Any) -> bool:
+            return True
+
+        channel_host = host.ChannelHost([_spec()], tmp_path, deliver, dict)
+        server = channel_host.server("chat")
+        assert server is not None
+        bot = next(iter(server.action_keys))
+        with pytest.raises(OSError, match="not running"):
+            await channel_host.bot_call("chat", bot, "reply_in_thread", {})
+        async with TestServer(_mcp_app([_text('{"ok": true}')], seen, asyncio.Event())) as srv:
+            server.port = srv.port
+            server.ready.set()
+            with pytest.raises(OSError, match="not running"):
+                await channel_host.bot_call("chat", "nobody", "reply_in_thread", {})
+            assert seen == []
+            got = await channel_host.bot_call("chat", bot, "reply_in_thread", {"text": "hi"})
+        assert got == {"ok": True}
+        keys = {c["headers"]["Authorization"] for c in seen}
+        assert keys == {f"Bearer {server.action_keys[bot]}"}
+        assert f"Bearer {server.ui_key}" not in keys
+        call = seen[-1]["body"]
+        assert (call["method"], call["params"]["name"]) == ("tools/call", "reply_in_thread")
+
     def test_the_facade_writes_nothing_to_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from kiro_crew.channel_host.facade_bridge import ChannelBridge
 

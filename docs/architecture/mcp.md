@@ -1424,6 +1424,11 @@ one (`test/test_mcp_probe_stale_error.py`).
   is gated on `needs_auth`, so looking it up on an `error` row would run a stat —
   and let `grant_observed` write a critical SEL event — for an observation nothing
   reads.
+- A remote server that refuses the connection reads "Nothing answers at
+  `<host:port>`. Check the address and that the server is running, then test again.",
+  not the HTTP library's own text. So does a name with several addresses that failed in
+  different ways when one of them refused, such as `localhost` in a container without
+  IPv6. Any other failed connection keeps the library's text.
 - A probed stdio child that ignores a closed stdin costs
   `_PROBE_TEARDOWN_WAIT_SECS` twice (graceful wait, then again after SIGKILL)
   before the process-group reap, which is why that budget is a named constant

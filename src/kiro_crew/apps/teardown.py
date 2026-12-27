@@ -49,7 +49,7 @@ from kiro_crew.apps.backend import (
     stop_app_backend,
     unstopped_backend_port,
 )
-from kiro_crew.apps.bridges import deregister_app
+from kiro_crew.apps.bridges import deregister_app, discard_agent_copies
 from kiro_crew.apps.hooks_integration import (
     is_cron_cleanup_removed_note,
     is_job_cleanup_removed_note,
@@ -578,6 +578,8 @@ async def teardown_app_runtime(
         except Exception as exc:  # noqa: BLE001
             logger.warning("deregistering app %r failed: %s", name, exc, exc_info=True)
             _fail(f"deregister failed: {exc}")
+    if withdrawing_trust:
+        await loop.run_in_executor(subprocess_executor(), discard_agent_copies, name)
 
     # Reconcile after the teardown so live Bot chats that were affected reload.
     if state is not None:
