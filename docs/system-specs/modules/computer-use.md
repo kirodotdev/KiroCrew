@@ -11784,7 +11784,7 @@ on the entry has one line. A message typed to the desktop chat in the main windo
 rule is in the conversation from the ask that made the chat. The addressee question
 of `voice.addressed` says that a question about the person's sessions or a place in
 Kiro Crew is `reply` and a request to be taken to one is `act`, so hands-free voice
-sends both to the agent. The 11 `computer_*` tools and their refusal of Kiro Crew's own
+sends both to the agent. The 12 `computer_*` tools and their refusal of Kiro Crew's own
 window are unchanged. The chat's approval mode decides on a card, as for every tool: Normal
 asks for each of the three; Reads runs the two reads
 (`hooks._FIRST_PARTY_READ_ONLY_MCP_TOOLS`) and asks for `open_in_app`, which moves a window;
