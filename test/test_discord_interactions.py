@@ -948,6 +948,37 @@ class TestModelPicker:
         assert ("no longer active" in cli.webhook_writes[-1][2]) is releasing
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("press, reads", [("m:1", 1), ("m:99", 0), ("m:x", 0), ("used", 0)])
+    async def test_a_press_reads_the_session_map_once_and_only_for_a_live_pick(
+        self, press: str, reads: int, monkeypatch
+    ) -> None:
+        """The read can wait for a session map write, and it runs on the gateway loop."""
+        d, _cli, sess = _dispatcher({"u1"})
+        sess._gp.models = [{"modelId": "m-fast", "name": "Fast"}]
+        await d.handle_message(_inbound("!model"))
+        if press == "used":
+            d._model_pickers.clear()
+        seen = []
+        find = sess.find_mirror_sessions
+        monkeypatch.setattr(
+            sess,
+            "find_mirror_sessions",
+            lambda *args, **kwargs: seen.append(args) or find(*args, **kwargs),
+        )
+        await d.on_interaction(
+            DiscordInteraction(
+                interaction_id="i1",
+                interaction_token="tok",
+                channel_id="c1",
+                user_id="u1",
+                message_id="101",
+                custom_id="m:1" if press == "used" else press,
+            )
+        )
+        assert len(seen) == reads
+        assert sess._gp.set_models == (["m-fast"] if reads else [])
+
+    @pytest.mark.asyncio
     async def test_an_expired_picker_is_refused_and_names_no_model(self) -> None:
         d, cli, sess = _dispatcher({"u1"})
         sess._gp.models = [{"modelId": "m-fast", "name": "Fast"}]

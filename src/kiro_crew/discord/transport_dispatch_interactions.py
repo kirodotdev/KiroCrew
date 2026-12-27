@@ -400,11 +400,17 @@ async def on_interaction(self: DiscordDispatcher, itx: "DiscordInteraction") -> 
             index = int(data[2:])
         except ValueError:
             index = -1
-        # The resumed chat was deleted and its link's release is not saved yet: the
-        # link still names it, and its session may still be live.
-        releasing = self._session_resume.resolve_inbound(itx.channel_id).releasing
-        if picker is None or expired or releasing or not (0 <= index < len(picker.choices)):
-            # Covers expired, evicted and already-consumed alike — the
+        choice = (
+            picker.choices[index]
+            if picker is not None and not expired and 0 <= index < len(picker.choices)
+            else None
+        )
+        # Read once, and only for a live pick: the read can wait for a session map write.
+        inbound = self._session_resume.resolve_inbound(itx.channel_id) if choice else None
+        if picker is None or choice is None or inbound is None or inbound.releasing:
+            # ``releasing``: the resumed chat was deleted and its link's release is not
+            # saved yet, so the link still names it and its session may still be live.
+            # Otherwise expired, evicted and already-consumed alike — the
             # wording must not claim "expired" for a picker that was simply
             # used, which is what a double-press hits.
             self._model_pickers.pop(token, None)
@@ -424,10 +430,10 @@ async def on_interaction(self: DiscordDispatcher, itx: "DiscordInteraction") -> 
         # Consume the picker BEFORE applying: the switch takes a round-trip,
         # and a second press in that window would otherwise apply twice.
         self._model_pickers.pop(token, None)
-        model_id, label = picker.choices[index]
+        model_id, label = choice
         outcome = await self._apply_model(
             picker.scope_id,
-            self._inbound_session_key(itx.user_id, itx.channel_id, thread_id),
+            inbound.key or self._session_key(itx.user_id, thread_id),
             model_id,
         )
         sel().log_api_access(

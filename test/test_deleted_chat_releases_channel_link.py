@@ -554,6 +554,28 @@ def _refuse_writes(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_chat_that_is_still_there_is_never_reported_as_deleted(env, monkeypatch) -> None:
+    """Written again under the key while the first delete's release is still owed."""
+    slot = await asyncio.to_thread(_open_linked_chat, env, DASHBOARD_KEY)
+    log, target = env.state.conversation_log, f"/api/sessions/{transcript_stem(DASHBOARD_KEY)}"
+    async with TestClient(TestServer(env.app)) as client:
+        await _ok(await client.delete(f"/api/chat/slots/{slot}"))
+        await env.sessions.aflush()
+        _refuse_writes(monkeypatch)
+        body = await (await client.delete(target)).json()
+        assert (body["code"], body["deleted"]) == ("channel_link_release_unsaved", True)
+
+        await asyncio.to_thread(log.append, DASHBOARD_KEY, "user", "hello again")
+        monkeypatch.setattr(log, "delete_session", lambda _key: False)
+        response = await client.delete(target)
+
+        body = await response.json()
+        assert (response.status, body["code"]) == (409, "session_files_not_removed")
+        assert await asyncio.to_thread(log.has_log, DASHBOARD_KEY)
+        assert env.sessions.pending_history_deletes()
+
+
+@pytest.mark.asyncio
 async def test_a_muted_chat_takes_no_turn_while_its_release_is_unsaved(env, monkeypatch) -> None:
     """The mute goes with the binding, so a turn routed to the deleted chat would reply."""
     resume = TelegramSessionResume(env.sessions, env.state.conversation_log, {123})

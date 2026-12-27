@@ -3,7 +3,7 @@
  *  notices a failed attempt leaves), and creating or forking a slot. `deleteSlot`
  *  stays in chatSlice.ts, where its fallback navigation dispatches `switchSlot`. */
 import type { PrivateForkMemoryMode } from '../../utils/forkMemoryModes'
-import { createAsyncThunk, current, isDraft, type ActionReducerMapBuilder } from '@reduxjs/toolkit'
+import { createAsyncThunk, current, isDraft, type ActionReducerMapBuilder, type PayloadAction } from '@reduxjs/toolkit'
 import type { RootState } from '../index'
 import { jsonEqual } from '../../utils/structuralEqual'
 import type { ChatSlot, SessionInfo } from '../../types'
@@ -20,7 +20,7 @@ import { mergePreservedPastes } from '../../utils/pasteTokens'
 import { findReport, parseErrorCode } from '../../utils/errorReport'
 import { errMessage } from '../../utils/thunkError'
 import { writePrefill } from '../../utils/navIntent'
-import { CHANNEL_LINK_RELEASE_UNSAVED_CODE, type HistoryDeleteRefusal } from '../../utils/historyDeleteRefusal'
+import { CHANNEL_LINK_RELEASE_UNSAVED_CODE, deleteErrorBody, type HistoryDeleteRefusal } from '../../utils/historyDeleteRefusal'
 import { removePromptStashKeys, snapshotPromptStash } from '../../utils/promptStash'
 import { stripDashboardSessionPrefixes } from '../../monitoring/automation'
 import { entryActivityOpen, type ChatState } from './state'
@@ -544,18 +544,6 @@ function stashOwnerSlot(key: string): string | null {
   return slotChannelNamespace(slot) ? null : slot
 }
 
-/** The JSON object a failed history delete answered with; `{}` when it had none. */
-function deleteErrorBody(e: unknown): Record<string, unknown> {
-  const body = (e as { body?: unknown } | null)?.body
-  if (typeof body !== 'string') return {}
-  try {
-    const parsed: unknown = JSON.parse(body)
-    return parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : {}
-  } catch {
-    return {}
-  }
-}
-
 /** What a finished "Delete all" left behind and removed, from its answer's body. */
 function bulkDeleteOutcome(
   outcome: Record<string, unknown>, history: SessionInfo[],
@@ -663,6 +651,11 @@ export const historyNoticeReducers = {
   /** Dismiss the refused-delete notice. It changes no row: one that was not
    *  deleted stays in `history`, and the user retries from the sidebar. */
   clearUndeletableHistory(state: ChatState) { state.undeletableHistory = null },
+  /** An app's page had a chat deleted whose channel link release is not saved
+   *  yet: the same notice as the sidebar's own delete, on the chat page. */
+  noteUnsavedLinkRelease(state: ChatState, action: PayloadAction<{ key: string; title: string }>) {
+    state.undeletableHistory = { ...action.payload, code: CHANNEL_LINK_RELEASE_UNSAVED_CODE }
+  },
 }
 
 

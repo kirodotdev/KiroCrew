@@ -5804,7 +5804,9 @@ it, also when repeated after that transcript is gone; any other delete retries t
 write and reports its own outcome. Whenever a transcript was removed, the dashboard
 refreshes history even if the save failed. The 503 response reports that removal
 separately in `deleted` for one transcript or `cleared` for a bulk clear; the dashboard
-then drops the row and its prompt stash and says that only the link is unsaved.
+then drops the row and its prompt stash and says that only the link is unsaved, also for
+a delete an app's page asked for. The 503 never answers for a transcript that is still
+there: that one is refused with `session_files_not_removed`, whatever release is owed.
 
 Chat pins, work ledgers, and per-session autocompact overrides are preserved.
 They are independent stores that can be claimed by a transcript created or

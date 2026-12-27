@@ -14,6 +14,7 @@ import { useAppDispatch, useAppSelector } from '../store'
 import type { RootState } from '../store'
 import { useConnected, useGatewayConnecting } from '../hooks/useConnected'
 import { fetchHistory, deleteHistorySession, switchSlot, clearHistorySessions, requestFolderReveal } from '../store/chatSlice'
+import { CHANNEL_LINK_RELEASE_UNSAVED_CODE } from '../utils/historyDeleteRefusal'
 import { SharedCrewReadNotices, useSharedCrewListView } from './chat-sidebar/CreatorFilter'
 import { isUnknownPrincipal } from '../api/sharedCrewUi'
 import { useSidebarCreators } from './chat-sidebar/creators'
@@ -1129,7 +1130,7 @@ function ChatSidebarBody({
     // fail against the unreachable gateway.
     if (ok && !readsOfflineNow(store.getState().dashboard)) {
       const action = await dispatch(clearHistorySessions())
-      if (clearHistorySessions.fulfilled.match(action)) historyOlder.reset()
+      if (clearHistorySessions.fulfilled.match(action) || action.payload?.code === CHANNEL_LINK_RELEASE_UNSAVED_CODE) historyOlder.reset()
       dispatch(fetchHistory(false))
     }
   }
@@ -1150,7 +1151,8 @@ function ChatSidebarBody({
     }).then(async ok => {
       if (!ok || readsOfflineNow(store.getState().dashboard)) return
       const action = await dispatch(deleteHistorySession(key))
-      if (deleteHistorySession.fulfilled.match(action)) historyOlder.drop(key)
+      // An unsaved channel link follows a delete that happened, so the row goes too.
+      if (deleteHistorySession.fulfilled.match(action) || action.payload?.code === CHANNEL_LINK_RELEASE_UNSAVED_CODE) historyOlder.drop(key)
     })
   }
 

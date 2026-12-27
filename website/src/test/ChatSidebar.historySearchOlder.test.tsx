@@ -57,6 +57,7 @@ Object.defineProperty(window, 'matchMedia', {
 globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({}) }) as unknown as typeof fetch
 
 import ChatSidebar from '../pages/ChatSidebar'
+import { api } from '../api/client'
 import type { ChatFolder, ChatSlot, ChatHistoryItem } from '../types'
 import type { RootState } from '../store'
 
@@ -144,6 +145,7 @@ function answerByWindow() {
 
 describe('ChatSidebar – history search of older windows', () => {
   beforeEach(() => {
+  vi.mocked(api.deleteSession).mockReset().mockResolvedValue({})
     sessionsSearchMock.mockReset()
     clearSessionsMock.mockReset().mockResolvedValue({ ok: true })
     localStorage.clear()
@@ -208,6 +210,30 @@ describe('ChatSidebar – history search of older windows', () => {
     await waitFor(() => expect(clearSessionsMock).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(screen.queryByText('Older platypus')).toBeNull())
     expect(screen.queryByTestId('search-older-window-divider')).toBeNull()
+  })
+
+  // The gateway deletes first and saves the channel link's release after it, so its
+  // 503 for that save still follows a delete that happened.
+  it('removes deleted results from appended windows when only a channel link release is unsaved', async () => {
+    stubAppConfirm(true)
+    const unsaved = (result: object) => Object.assign(new Error('unavailable'), {
+      status: 503, body: JSON.stringify({ ok: false, code: 'channel_link_release_unsaved', ...result }),
+    })
+    vi.mocked(api.deleteSession).mockRejectedValueOnce(unsaved({ deleted: true }))
+    clearSessionsMock.mockRejectedValueOnce(unsaved({ cleared: 1, failed: 0, undeletable: [] }))
+    sessionsSearchMock.mockImplementation((_q: string, _limit?: number, _folder?: string, window = 0) => Promise.resolve(window === 0
+      ? { sessions: [row(1, 'Newest platypus')], scan: { start: 0, searched: 2000, total: 4500 } }
+      : { sessions: [row(2, 'Older platypus'), row(3, 'Oldest platypus')], scan: { start: 2000, searched: 4000, total: 4500 } }))
+    renderSidebar()
+    await search('platypus')
+    fireEvent.click(await screen.findByTestId('search-older-button'))
+    const olderRow = (await screen.findByText('Older platypus')).closest('[role="button"]') as HTMLElement
+    fireEvent.click(within(olderRow).getByLabelText('Delete history session'))
+    await waitFor(() => expect(screen.queryByText('Older platypus')).toBeNull())
+    expect(screen.getByText('Oldest platypus')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /^delete all$/i }))
+    await waitFor(() => expect(screen.queryByText('Oldest platypus')).toBeNull())
   })
 
   it('drops appended windows when the selected folder subtree changes', async () => {

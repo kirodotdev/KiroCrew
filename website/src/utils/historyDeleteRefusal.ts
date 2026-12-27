@@ -57,6 +57,18 @@ export const CRON_STORE_UNREADABLE_CODE = 'cron_store_unreadable'
 /** The delete happened; the release of its channel link is not saved yet. */
 export const CHANNEL_LINK_RELEASE_UNSAVED_CODE = 'channel_link_release_unsaved'
 
+/** The JSON object a failed history delete answered with; `{}` when it had none. */
+export function deleteErrorBody(e: unknown): Record<string, unknown> {
+  const body = (e as { body?: unknown } | null)?.body
+  if (typeof body !== 'string') return {}
+  try {
+    const parsed: unknown = JSON.parse(body)
+    return parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : {}
+  } catch {
+    return {}
+  }
+}
+
 /** How many left-behind rows a "Delete all" notice names; the count covers the rest. */
 export const BULK_NAMED_ROWS = 3
 
