@@ -960,4 +960,11 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "The text of a `schedule` call passes the URL and credential redactors before it is "
         "signed and stored, since the inbox may be a service on another machine.",
     ),
+    (
+        "MCP event subscriptions a chat holds",
+        "events/mcp_source.py",
+        "The instruction of a `subscribe` call passes the URL and credential redactors before "
+        "it is stored and sent with each wake, since the inbox may be a service on another "
+        "machine.",
+    ),
 )
