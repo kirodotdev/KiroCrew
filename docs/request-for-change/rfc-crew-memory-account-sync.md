@@ -40,7 +40,9 @@ This RFC proposes five things:
 2. **The default and the controls.** The upload is off by default. The owner turns it on
    with a setting (`memory.cloud_sync_enabled`), and an administrator can forbid it with a
    row in `security_policy.json` (`capabilities.memory_cloud_sync`). When either is off,
-   Crew sends and fetches no memory.
+   Crew sends no memory and runs no sync. With only the owner's setting off, two
+   requests can still run: the one load the owner chose when creating a new Crew (§5.5)
+   and the delete on removal (§5.4). The administrator policy blocks both (§5.2).
 3. **Deletion from Kiro Files.** One change comes down: a memory the person deletes in
    Kiro Files is deleted in the Crew it came from, on that Crew's next pass.
 4. **Deletion on removal.** Removing a Crew from another Crew's list asks whether to delete
@@ -92,7 +94,7 @@ item without opening the Crew that holds it.
 
 1. A signed-in person's Crew memory is kept in their own Kiro account, where Kiro Files
    lists it.
-2. Nothing is sent until the owner turns this on. The owner can turn it off again and an
+2. No memory is sent until the owner turns this on. The owner can turn it off again and an
    administrator can forbid it, on the machine, and off means no memory is sent.
 3. A memory the person deletes in Kiro Files stops being used by the Crew it came from.
 4. A new Crew can start with the memory of an earlier Crew of the same account.
@@ -155,23 +157,25 @@ A configuration file that cannot be read is treated as off. A policy that cannot
 evaluated is treated as forbidding.
 A refusal by the policy is written to the security event log.
 
-When any of the three is off, no memory is sent and nothing is fetched, a deletion made in
-Kiro Files included. Two requests can still leave a machine whose setting is off: the §5.4
-delete, and the one load its owner chose when creating it (§5.5). The policy blocks both.
+When any of the three is off, no memory is sent and no sync pass fetches anything, a
+deletion made in Kiro Files included. Two requests can still leave a machine whose
+setting is off: the §5.4 delete, and the one load its owner chose when creating it
+(§5.5). The policy blocks both.
 Turning a control off deletes nothing in this first release. The records
 the account already holds stay until the person deletes them in Kiro Files. The snapshot
-file the service built from them for a load (§5.5) stays in the service's storage. A Crew
-with a local control off does not ask for it, and with the account's memory sync off the
-service refuses its download. Cleanup when the Kiro account itself is deleted is not built
+file the service built from them for a load (§5.5) stays in the service's storage. Under
+the policy no Crew asks for it. With the owner's setting off the only request for it is
+the creation load of §5.5. With the account's memory sync off the service refuses its
+download. Cleanup when the Kiro account itself is deleted is not built
 (§11).
 
 **Why off by default.** A maintainer decided it ([§12](#12-open-questions) Q1). Memory
 text leaves the machine, and the redaction in §5.1 removes credentials and exfiltration
 URLs only: names, logins, internal channel ids and review details in lessons and episodes
-are sent as they are. A person should choose that. The rule is that nothing is sent or
-fetched unless the owner turned the setting on or chose a source in the creation wizard
-(§5.5). The cost: a person who never turned it on has nothing to load on the day a machine
-is lost, and an upgraded home uploads nothing until its owner acts.
+are sent as they are. A person should choose that. The rule is that no memory is sent or
+fetched unless the owner's setting is on or the owner chose a source in the creation
+wizard (§5.5). The cost: a person who never turned it on has nothing to load on the day a
+machine is lost, and an upgraded home uploads nothing until its owner acts.
 
 ### 5.3 Deletion from Kiro Files
 
@@ -266,7 +270,7 @@ confirms. A maintainer decided this behaviour ([§12](#12-open-questions) Q5).
   policy, and its own setting is neither asked nor changed. The selection reaches the
   worker only over the root-owned launch channel, so an agent on the new Crew cannot grant
   it. A Shared Crew and a workload identity still refuse. Afterward the new Crew's setting
-  is still off, and it sends nothing until its owner turns sync on there.
+  is still off, and it sends no memory until its owner turns sync on there.
 - **Terminal.** On Linux or macOS, `kirocrew setup --restore-memory <new home name>` uses
   the owner's existing personal sign-in in a home whose setting is on, and publishes a
   complete, separate sibling data home under an unused name. It does not replace the
@@ -348,7 +352,7 @@ not give a person with more than one Crew:
 
 ## 6. Security and privacy
 
-- **What leaves the machine.** Nothing, until the owner turns the setting on. The account
+- **What leaves the machine.** No memory, until the owner turns the setting on. The account
   then receives memory with credentials and exfiltration URLs redacted, and names, logins,
   channel ids and other text as they are, plus the instance registry information in §5.1.
   When either local control is off, that Crew sends no memory. Under the policy it sends
@@ -378,7 +382,7 @@ not give a person with more than one Crew:
 | Phase | Content | Exit criteria |
 |---|---|---|
 | 1 | This RFC accepted. The default is decided: off ([§12](#12-open-questions) Q1) | A maintainer's approval of the pull request that carries this document, or a recorded override on #56249 |
-| 2 | #56249: upload, local controls, deletion, deletion on removal and one-time load | Verify that a home whose owner never turned the setting on sends no memory request, that either local control can prevent memory requests, that a pass holds mass deletions in both directions, and that under the policy a removal deletes nothing and says so. Verify that before the owner confirms, the Delete choice explains which local items the removed Crew will delete on its next pass and when the hold applies. Reject a foreign source and fail a selected import if the destination refuses it. Check each uploaded kind round-trips and deletes correctly. On a fresh EC2 launch, read Global and private memory through the native stores, check the sandbox sees the imported roster, and verify the first sync uploads under a different ID without changing the source. Also launch without a selection. |
+| 2 | #56249: upload, local controls, deletion, deletion on removal and one-time load | Verify that a home whose owner never turned the setting on and chose no source at creation sends no memory request, that either local control stops the upload and every sync pass, that a pass holds mass deletions in both directions, and that under the policy a removal deletes nothing and says so. Verify that before the owner confirms, the Delete choice explains which local items the removed Crew will delete on its next pass and when the hold applies. Reject a foreign source and fail a selected import if the destination refuses it. Check each uploaded kind round-trips and deletes correctly. On a fresh EC2 launch, read Global and private memory through the native stores, check the sandbox sees the imported roster, and verify the first sync uploads under a different ID without changing the source. Also launch without a selection. |
 | 3 | User documentation and the Kiro Files side say what Crew uploads and how to turn it off | The setting and the policy row are documented where a person and an administrator look |
 
 Phase 2 is blocked on phase 1.
