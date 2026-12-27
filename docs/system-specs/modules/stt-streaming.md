@@ -1495,7 +1495,8 @@ Five properties, each with a test:
   later or does not arrive at all.
 - **Never changes a WORD.** The load-bearing guard, and the length band alone was not
   it. A reply is accepted only when its letters and digits, lowercased, are identical
-  to the original's; the 0.6-1.8x length band is kept for a reply that keeps every
+  to the original's (here `İ` is the same letter as `i`, never as `I`, and an `ı` may
+  come back as `I`, its Turkish capital); the 0.6-1.8x length band is kept for a reply that keeps every
   word and piles up marks around them. A length check by itself admits every substitution of a
   similar length, which is every meaning-changing rewrite there is: `deploy to
   staging` comes back as `deploy to production`, passes, and lands in the composer of
@@ -1547,9 +1548,9 @@ Five properties, each with a test:
   NOTHING else, and that is deliberate. Whatever else it dropped would become a class
   the model may change unobserved: symbols (`hello` -> `hello 🚀`), combining marks
   (`कि` -> `क.`) and a symbol RELOCATED rather than added (`$100 fee` -> `100$ fee`,
-  same letters, same symbol, same divisions). So the two strings are case-folded,
-  punctuation and whitespace are left out, and everything that remains must be equal, in
-  order. The check runs on the gateway's event loop, so its cost has to stay linear in
+  same letters, same symbol, same divisions). So punctuation and
+  whitespace are left out of the two strings, and everything that remains must be equal
+  but for its case, in order. The check runs on the gateway's event loop, so its cost has to stay linear in
   the two lengths: aligning the strings with `difflib` is quadratic on text that repeats
   a few words. That one rule covers words changed, added, removed or
   reordered, symbols and control codes inserted, deleted or moved, and combining marks
