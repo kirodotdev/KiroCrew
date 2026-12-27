@@ -11,18 +11,21 @@ What a frame means and when a cursor may be saved are
 stream. What is this transport's:
 
 * :class:`Stream`: the frames of one open stream, in a bounded queue the connection's
-  pump fills. When it is full the pump drops later frames and marks the stream; its
-  row's reader takes what is queued (all of it earlier than anything dropped), cancels
-  the stream and opens a new one from the cursor stored last. However slow the store,
-  a row holds at most :data:`QUEUE_MAX` frames in memory.
+  pump fills. When it is full the pump drops later frames and marks the stream, and
+  its row's reader ends it. However slow the store, a row holds at most
+  :data:`QUEUE_MAX` frames in memory.
 * :func:`run_stream`: one row's read. Each event goes to the listener alone
   (``on_page(row, [event], cursor)``), the same one-transaction take into the row's
   outbox a polled page uses: one event, one send, one wake. As a poll does, the
   stream takes an event only once the outbox owes nothing (``wait_room``, woken by the
   row's sender) and the policy, read and recorded then, says yes (``may_stream``);
-  later frames wait in the queue, and an owed wake never closes the stream. Its cursor is
-  used only after the listener answered :data:`STORED`; an ``active`` or heartbeat
-  cursor only while nothing before it on the stream was refused. A stream ends with
+  later frames wait in the queue, and an owed wake never closes the stream. With no
+  event the policy is asked at least every :data:`IDLE_CHECK_SECS`, one deadline for
+  every wait. Its cursor is used only after the listener answered :data:`STORED`; an
+  ``active`` or heartbeat cursor only while nothing before it on the stream was
+  refused. A new stream opens from the stored cursor. A row with none starts from now,
+  so every open after the subscription's first stores the gap with its first frame,
+  before any event; a failed write closes it and it opens again later. A stream ends with
   ``terminated`` (the row ends), with its final answer (a new one opens), with silence
   for three heartbeats (dead: a new one opens), or with the connection.
 """
@@ -47,8 +50,9 @@ QUEUE_MAX = 64
 #: The heartbeat each stream asks for, in ms. On stdio the connection's ping already
 #: tells a dead daemon; this bounds a server that keeps the connection but stops a stream.
 HEARTBEAT_MS = 30_000
-#: How often an open stream asks again whether the row may still read (``may_stream``).
-CHECK_SECS = 60.0
+#: The longest an open stream goes without asking the policy (``may_stream``), idle,
+#: waiting for its outbox or retrying a store; an event always asks it first.
+IDLE_CHECK_SECS = 300.0
 #: The least time between two opens of one row's stream, so a server that ends every
 #: stream at once cannot turn a row into a busy loop.
 STREAM_REOPEN_MIN_SECS = 1.0
@@ -141,33 +145,62 @@ async def run_stream(
         "_meta": meta,
     }
     stream = await open_stream(params)
-    cancelled = False
-    #: An event taken off the queue and not stored yet.
-    held = False
     position = sf.StreamPosition()
     idle = sf.idle_bound_secs(HEARTBEAT_MS)
-    heard = checked = clock()
+    heard = clock()
+    #: When the policy is asked next with no event: one deadline for every wait.
+    due = heard + IDLE_CHECK_SECS
     framed = False
+
+    async def allowed() -> Optional[bool]:
+        """Ask the policy now (read fresh and recorded): True yes, False when the row
+        is off its holder (the policy said no, or the row ended), None no answer."""
+        nonlocal due
+        due = clock() + IDLE_CHECK_SECS
+        if await listener.may_stream(row_id):
+            return True
+        return False if holder._polls.get(row_id) is not poll else None
+
+    async def may_take() -> bool:
+        """Hold one event until the row's outbox owes nothing (the sender's signal wakes
+        this) and the policy says yes. The stream stays open with its queue meanwhile; a
+        store fault is asked again with backoff; the policy is asked by the deadline."""
+        delay = RETRY_FIRST_SECS
+        while holder._polls.get(row_id) is poll:
+            try:
+                if clock() >= due and await allowed() is False:
+                    return False
+                if await listener.wait_room(row_id, max(due - clock(), 0.0)):
+                    answer = await allowed()
+                    if answer is not None:
+                        return answer
+                else:
+                    continue
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - a store fault: the event is held
+                logger.warning("event holder: could not check %s; holding its event", row_id)
+            await holder._sleep(min(delay, max(due - clock(), 0.0)))
+            delay = min(delay * 2, RETRY_MAX_SECS)
+        return False
+
     try:
         while holder._polls.get(row_id) is poll:
-            if stream.overflowed and stream.queue.empty():
-                # Everything queued was earlier than what was dropped, and is taken:
-                # the stored cursor is right, so the next stream starts there.
+            if stream.overflowed:
+                # Behind: a stream with a cursor reopens from the stored one; one with
+                # none records the gap as its next stream opens.
                 logger.info("event holder: %s fell behind its stream; reopening", row_id)
                 return REOPEN
             now = clock()
-            if now - checked >= CHECK_SECS:
-                checked = now
-                # The policy alone: an owed wake never closes a stream or drops a frame.
-                if not await listener.may_stream(row_id) and holder._polls.get(row_id) is not poll:
-                    return ENDED
+            if now >= due and await allowed() is False:
+                return ENDED
             if stream.queue.empty():
                 # Silence counts only while nothing waits: a frame that came while the
                 # last one was being stored is the stream's, not a dead one.
-                left = min(idle - (now - heard), CHECK_SECS - (now - checked))
                 if now - heard >= idle:
                     await holder._report([row_id], "the event stream went silent")
                     return REOPEN
+                left = min(idle - (now - heard), due - now)
                 try:
                     message = await asyncio.wait_for(stream.queue.get(), max(left, 0.0))
                 except asyncio.TimeoutError:
@@ -185,6 +218,7 @@ async def run_stream(
                     raise ConnectionError("events/stream: the backend went away")
                 reason = bound_reason(f"{holder.spec.server!r} answered: {_error_text(message)}")
                 return await ended_by(reason, error_kind(error))
+            opening = not framed
             framed = True
             if frame.kind == sf.TERMINATED:
                 # SEP-3415: the subscription is over, whatever the code.
@@ -194,6 +228,7 @@ async def run_stream(
                 text = (frame.error or {}).get("message") or "error"
                 await holder._report([row_id], bound_reason(f"{holder.spec.server!r}: {text}"))
                 continue
+            truncated = False
             if frame.kind in (sf.ACTIVE, sf.HEARTBEAT):
                 if frame.heartbeat_ms is not None:
                     idle = sf.idle_bound_secs(frame.heartbeat_ms)
@@ -201,6 +236,12 @@ async def run_stream(
                 # and the subscribe that waits for its first answer gets it here.
                 if frame.kind == sf.HEARTBEAT and not position.may_save(frame):
                     continue
+                truncated = frame.kind == sf.ACTIVE and frame.truncated
+                if opening and poll.cursor is None and poll.opened:
+                    # A stream with no cursor starts from now, so any open after the
+                    # subscription's first may have missed events: the gap is stored
+                    # with this frame, before any event.
+                    truncated = True
                 events: list[dict[str, Any]] = []
             elif frame.kind == sf.EVENT and frame.event is not None:
                 event_id = frame.event.get("eventId")
@@ -209,84 +250,27 @@ async def run_stream(
                 # Kept as the poll path keeps it: a long id under a stable digest.
                 frame.event["eventId"] = event_key(event_id)
                 events = [frame.event]
-                held = True
-                if not await _may_take(holder, row_id, poll):
+                if not await may_take():
                     return ENDED
             else:
                 continue
-            answer = await listener.on_page(
-                row_id, events, frame.cursor, frame.kind == sf.ACTIVE and frame.truncated
-            )
+            answer = await listener.on_page(row_id, events, frame.cursor, truncated)
             if answer == STOP:
                 if holder._polls.get(row_id) is poll:
                     del holder._polls[row_id]
                 return ENDED
-            held = held and answer != STORED
             if answer != STORED:
                 # Not stored: nothing later on this stream counts; the next stream
                 # starts from the cursor stored last and brings this event again.
                 position.not_stored()
                 return WAIT
             poll.first.set()
+            poll.opened = True
             poll.cursor = frame.cursor
         return ENDED
-    except asyncio.CancelledError:
-        cancelled = True
-        raise
     finally:
         close_stream(stream)
         await _cancel(conn, stream, send)
-        if (
-            poll.cursor is None
-            and not cancelled
-            and holder._polls.get(row_id) is poll
-            and (held or stream.overflowed or _unread_event(stream))
-        ):
-            # No replay, so an event this stream brought and did not store is gone,
-            # however it ended (a cancel or a row the policy or the server ended
-            # aside). The row records the gap; its next wake says events may have
-            # been skipped.
-            try:
-                await listener.on_page(row_id, [], None, True)
-            except Exception:  # noqa: BLE001 - a store fault: the gap is logged instead
-                logger.warning("event holder: could not record a gap for %s", row_id, exc_info=True)
-
-
-async def _may_take(holder: "EventHolder", row_id: str, poll: "_Poll") -> bool:
-    """Hold one event until it may be taken: the row's outbox owes nothing (as a poll
-    waits for its next page; the sender's signal wakes this), then the policy says yes,
-    read and recorded now. While the outbox owes, the stream stays open and its queue
-    as it is, and the policy is asked every :data:`CHECK_SECS`. A store fault is asked
-    again in place, with backoff. False once the holder stops carrying the row (the policy
-    said no, or the row ended): the stream ends."""
-    listener = holder._listener
-    delay = RETRY_FIRST_SECS
-    while holder._polls.get(row_id) is poll:
-        try:
-            if not await listener.wait_room(row_id, CHECK_SECS):
-                await listener.may_stream(row_id)
-                continue
-            if await listener.may_stream(row_id, audit=True):
-                return True
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 - a store fault: the event is held and asked again
-            logger.warning("event holder: could not check %s; holding its event", row_id)
-            await holder._sleep(delay)
-            delay = min(delay * 2, RETRY_MAX_SECS)
-            continue
-        if holder._polls.get(row_id) is poll:
-            await holder._sleep(delay)  # No answer from the policy yet: ask again.
-            delay = min(delay * 2, RETRY_MAX_SECS)
-    return False
-
-
-def _unread_event(stream: Stream) -> bool:
-    """Whether *stream*'s queue still holds an event frame (it is emptied here)."""
-    unread = False
-    while not stream.queue.empty():
-        unread = unread or sf.read_frame(stream.queue.get_nowait()).kind == sf.EVENT
-    return unread
 
 
 def stream_ids() -> Callable[[], str]:
@@ -402,6 +386,8 @@ async def push_loop(holder: "EventHolder", conn: "_Connection", row_id: str, pol
         conn, holder._streams, holder._next_stream_id, _send_line
     )
     opened = 0.0
+    #: The wait before a stream that stored nothing opens again, doubled each time.
+    pause = holder._poll_min
     while holder._polls.get(row_id) is poll:
         try:
             may = await holder._listener.may_stream(row_id)
@@ -446,5 +432,8 @@ async def push_loop(holder: "EventHolder", conn: "_Connection", row_id: str, pol
             outcome = WAIT
         if outcome == ENDED:
             return
-        if outcome != REOPEN:
-            await holder._sleep(holder._poll_min)
+        if outcome == REOPEN:
+            pause = holder._poll_min
+        else:
+            await holder._sleep(pause)
+            pause = min(pause * 2, max(holder._poll_min, RETRY_MAX_SECS))

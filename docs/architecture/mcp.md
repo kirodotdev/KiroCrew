@@ -4752,14 +4752,16 @@ answers `tools/list` from):
   cursor only while nothing before it was refused; an event goes through the same
   one-transaction take into the row's outbox as a polled page, and only once that
   outbox owes nothing (`wait_room`, woken by the row's sender) and the policy, read
-  and recorded for that event, says yes (`may_stream`). While a wake is owed the
-  stream stays open with its queue, the policy is asked every 60 s (a no ends it), and a
-  store fault is retried in place with the event held. A cursorless stream that ends
-  with an event unstored, for any reason but a cancel or the row's end, records the
-  gap. `terminated` ends the row with its
+  and recorded for that event, says yes (`may_stream`; a stream's policy reads are
+  never cached). While a wake is owed the stream stays open with its queue, and a store
+  fault is retried in place with the event held; with no event the policy is asked at
+  least every 300 s, one deadline across every wait (a no ends the stream). A stream
+  with no cursor starts from now, so every open after the subscription's first stores
+  the gap with its first `active` frame, in the same take, before any event; a failed
+  write closes it and it opens again with backoff. `terminated` ends the row with its
   notice, three silent heartbeats or the stream's end open a new one from the stored
-  cursor, and a row's queue holds at most 64 frames (past it the stream is cancelled
-  and reopened from the stored cursor). The gateway daemon routes `notifications/events/*`
+  cursor, and a row's queue holds at most 64 frames (past it the stream ends and the
+  next opens from the stored cursor). The gateway daemon routes `notifications/events/*`
   frames by `subscriptionId` to the stream's own caller and treats the request as a
   stream, as `subscriptions/listen` (`_STREAM_METHODS`). A webhook-only type is refused
   `unsupported_delivery`. Not yet: remote servers,

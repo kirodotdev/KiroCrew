@@ -47,9 +47,7 @@ class _Listener:
     ) -> str:
         await self.gate.wait()
         self.pages.append((events, cursor))
-        if not events and truncated and cursor is None:
-            self.gaps += 1  # The gap a stream with no replay records as it closes.
-            return STORED
+        self.gaps += not events and truncated
         return self.answers.pop(0) if self.answers else STORED
 
     async def on_trouble(self, row_ids: list[str], reason: str) -> None:
@@ -60,8 +58,8 @@ class _Listener:
         self.ended.append(kind)
         return True
 
-    async def may_stream(self, row_id: str, *, audit: bool = False) -> bool:
-        self.audits += audit
+    async def may_stream(self, row_id: str) -> bool:
+        self.audits += 1  # Every read of the stream's policy is a recorded one.
         if not self.allowed:
             self.polls.pop(row_id, None)
         return self.allowed
@@ -196,7 +194,7 @@ async def test_a_refused_event_stops_the_stream_before_any_later_cursor() -> Non
 
 
 @pytest.mark.asyncio
-async def test_a_full_queue_reopens_from_the_stored_cursor_once_drained() -> None:
+async def test_a_full_queue_ends_the_stream_and_the_next_opens_from_the_stored_cursor() -> None:
     listener = _Listener()
     listener.gate.clear()  # the store is slow
     rig = _Rig(listener)
@@ -207,9 +205,8 @@ async def test_a_full_queue_reopens_from_the_stored_cursor_once_drained() -> Non
     assert rig.streams["s1"].queue.qsize() == es.QUEUE_MAX  # memory stays bounded
     listener.gate.set()
     assert await _done(task) == es.REOPEN
-    # Every frame queued before the drop was stored, in order; nothing after it.
-    assert [c for _, c in listener.pages] == [f"c{n}" for n in range(1, es.QUEUE_MAX + 1)]
-    assert rig.poll.cursor == f"c{es.QUEUE_MAX}"
+    # The event being stored when the queue filled is the last one taken.
+    assert [c for _, c in listener.pages] == ["c1"] and rig.poll.cursor == "c1"
     assert rig.cancelled()
 
 
@@ -284,28 +281,6 @@ async def test_frames_that_came_while_one_was_stored_are_no_silence() -> None:
 
 
 @pytest.mark.asyncio
-async def test_an_overflow_with_no_replay_records_the_gap() -> None:
-    listener = _Listener()
-    listener.gate.clear()
-    rig = _Rig(listener)
-    rig.poll.cursor = None
-    task = rig.run()
-    for n in range(1, es.QUEUE_MAX + 5):
-        await rig.frame(
-            "notifications/events/event",
-            eventId=f"e{n}",
-            name="thing.happened",
-            timestamp="2026-12-26T00:00:00Z",
-            data={},
-        )
-    listener.gate.set()
-    assert await _done(task) == es.REOPEN
-    # After the queued events, one quiet page that says events were skipped.
-    assert listener.pages[-1] == ([], None)
-    assert len(listener.pages) == es.QUEUE_MAX + 1
-
-
-@pytest.mark.asyncio
 async def test_a_long_event_id_is_kept_under_a_stable_key() -> None:
     listener = _Listener()
     rig = _Rig(listener)
@@ -357,30 +332,8 @@ async def test_the_same_subscription_added_again_keeps_its_reader() -> None:
     assert holder._polls["r"] is not kept
 
 
-@pytest.mark.asyncio
-async def test_an_overflow_with_no_replay_records_the_gap_when_a_send_is_refused() -> None:
-    listener = _Listener([STORED, AGAIN])
-    listener.gate.clear()
-    rig = _Rig(listener)
-    rig.poll.cursor = None
-    task = rig.run()
-    for n in range(1, es.QUEUE_MAX + 5):
-        await rig.frame(
-            "notifications/events/event",
-            eventId=f"e{n}",
-            name="thing.happened",
-            timestamp="2026-12-26T00:00:00Z",
-            data={},
-        )
-    listener.gate.set()
-    # The second event's send is refused before the queue drains: the stream closes
-    # with events unread and dropped, and the row still records the gap.
-    assert await _done(task) == es.WAIT
-    assert listener.pages[-1] == ([], None)
-
-
-def _cursorless(rig: _Rig) -> None:
-    rig.poll = _Poll("thing.happened", {}, None)
+def _cursorless(rig: _Rig, opened: bool = False) -> None:
+    rig.poll = _Poll("thing.happened", {}, None, opened=opened)
     rig.holder._polls["r"] = rig.poll
 
 
@@ -397,7 +350,7 @@ async def _end(rig: _Rig) -> None:
 async def test_a_wake_owed_past_the_check_keeps_the_stream_and_its_queue(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(es, "CHECK_SECS", 0.01)  # flake-ok: the tests wait on asks, not time
+    monkeypatch.setattr(es, "IDLE_CHECK_SECS", 0.01)  # flake-ok: the tests wait on asks, not time
     listener = _Listener()
     rig = _Rig(listener)
     _cursorless(rig)
@@ -414,15 +367,15 @@ async def test_a_wake_owed_past_the_check_keeps_the_stream_and_its_queue(
     await _end(rig)
     assert await _done(task) == es.ENDED
     assert [c for _, c in listener.pages] == [None, "c1", "c2", "c3"]
-    # Each event was let through on a policy read of its own; nothing was lost.
-    assert listener.audits == 3 and listener.gaps == 0
+    # Each event was let through on a policy read of its own, beside the idle ones.
+    assert listener.audits > 3 and listener.gaps == 0
 
 
 @pytest.mark.asyncio
 async def test_a_revoke_while_a_wake_is_owed_ends_the_stream_at_the_next_check(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(es, "CHECK_SECS", 0.01)  # flake-ok: the tests wait on asks, not time
+    monkeypatch.setattr(es, "IDLE_CHECK_SECS", 0.01)  # flake-ok: the tests wait on asks, not time
     listener = _Listener()
     rig = _Rig(listener)
     _cursorless(rig)
@@ -435,8 +388,6 @@ async def test_a_revoke_while_a_wake_is_owed_ends_the_stream_at_the_next_check(
     listener.allowed = False
     assert await _done(task) == es.ENDED
     assert [c for _, c in listener.pages] == [None] and rig.cancelled()
-    # A denial ends the row: no gap is recorded for it.
-    assert listener.gaps == 0
 
 
 @pytest.mark.asyncio
@@ -472,15 +423,92 @@ async def test_a_server_close_behind_an_owed_wake_still_takes_every_queued_event
     assert [c for _, c in listener.pages] == [None, "c1", "c2"] and listener.gaps == 0
 
 
+async def _end_first(rig: _Rig, listener: _Listener, how: str) -> None:
+    """Run the subscription's first stream and end it as *how*."""
+    task = rig.run()
+    await rig.frame("notifications/events/active", truncated=False)
+    await asyncio.wait_for(_until(lambda: listener.pages), FALLBACK_TIMEOUT_SECS)
+    stream = rig.streams["s1"]
+    if how == "final answer":
+        stream.offer({"jsonrpc": "2.0", "id": "s1", "result": {}})
+    elif how == "full queue":
+        stream.queue.put_nowait({"jsonrpc": "2.0", "method": "notifications/events/heartbeat"})
+        stream.overflowed = True
+    elif how == "refused store":
+        listener.answers = [AGAIN]
+        await rig.event(1)
+    elif how == "lost backend":
+        from kiro_crew.mcp_gateway.resource_holder import _DAEMON_ERROR_CODE, _LOST_BACKEND_PREFIXES
+
+        error = {"code": _DAEMON_ERROR_CODE, "message": f"{_LOST_BACKEND_PREFIXES[0]} x"}
+        stream.offer({"jsonrpc": "2.0", "id": "s1", "error": error})
+    elif how == "cancel":
+        task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    rig.opened.clear()
+
+
+@pytest.mark.parametrize(
+    "how", ["final answer", "full queue", "refused store", "lost backend", "cancel"]
+)
 @pytest.mark.asyncio
-async def test_a_stream_that_ends_with_events_unstored_records_the_gap() -> None:
-    listener = _Listener(answers=[STORED, AGAIN])
+async def test_every_reopen_of_a_cursorless_stream_stores_the_gap_with_its_first_frame(
+    how: str,
+) -> None:
+    listener = _Listener()
     rig = _Rig(listener)
     _cursorless(rig)
+    await _end_first(rig, listener, how)
+    # The first open of the subscription starts from now: no gap.
+    assert listener.gaps == 0 and rig.poll.opened
+    task = rig.run()
+    await rig.frame("notifications/events/active", truncated=False)
+    await rig.event(2)
+    await _end(rig)
+    assert await _done(task) == es.ENDED
+    # The reopen's active frame carries the gap, stored before its first event.
+    reopen = listener.pages.index(([], None), 1)
+    assert listener.gaps == 1 and listener.pages[reopen + 1][1] == "c2"
+
+
+@pytest.mark.asyncio
+async def test_a_reopen_with_a_cursor_stores_no_gap() -> None:
+    listener = _Listener()
+    rig = _Rig(listener)
+    rig.poll.opened = True
+    task = rig.run()
+    await rig.frame("notifications/events/active", cursor="c0", truncated=False)
+    await _end(rig)
+    assert await _done(task) == es.ENDED
+    assert listener.gaps == 0
+
+
+@pytest.mark.asyncio
+async def test_a_failed_gap_write_takes_no_event_and_the_next_open_writes_it_again() -> None:
+    listener = _Listener(answers=[AGAIN])
+    rig = _Rig(listener)
+    _cursorless(rig, opened=True)
     task = rig.run()
     await rig.frame("notifications/events/active", truncated=False)
     await rig.event(1)
-    await rig.event(2)
     assert await _done(task) == es.WAIT
-    # e1's store failed and the stream has no replay: the row records the gap.
-    assert listener.gaps == 1
+    # The gap's write failed: the stream closed before any event was taken.
+    assert listener.pages == [([], None)] and rig.cancelled()
+    rig.opened.clear()
+    task = rig.run()
+    await rig.frame("notifications/events/active", truncated=False)
+    await _end(rig)
+    assert await _done(task) == es.ENDED
+    assert listener.gaps == 2  # tried once, stored the second time
+
+
+@pytest.mark.asyncio
+async def test_a_policy_read_comes_before_each_event_and_none_is_cached() -> None:
+    listener = _Listener()
+    rig = _Rig(listener)
+    task = rig.run()
+    for n in range(1, 4):
+        await rig.event(n)
+    await _end(rig)
+    assert await _done(task) == es.ENDED
+    assert listener.audits == 3

@@ -126,6 +126,7 @@ class _Holder:
         cursor: Optional[str],
         *,
         push: Optional[bool] = None,
+        opened: bool = False,
     ):
         self.polls[row_id] = (name, arguments, cursor)
         self.push[row_id] = push
@@ -579,12 +580,11 @@ async def test_a_stream_asks_the_policy_apart_from_the_outbox(tmp_path: Path) ->
     await async_wait_until(lambda: not source._senders, describe=lambda: "the sender runs")
     # A wake is owed: the poll waits, the stream's policy answer is not hidden by it.
     assert await source.may_poll(row_id) is False
+    before = len(audited)
     assert await source.may_stream(row_id) is True
     assert not await source.wait_room(row_id, 0.01)
-    # Each event let through is a policy read of its own, recorded.
-    before = len(audited)
-    assert await source.may_stream(row_id, audit=True) is True
-    assert await source.may_stream(row_id, audit=True) is True
+    # Every read of a stream's policy is a fresh one, recorded: none is cached.
+    assert await source.may_stream(row_id) is True
     assert audited[before:] == [True, True]
     inbox.down = False
     room = asyncio.ensure_future(source.wait_room(row_id, FALLBACK_TIMEOUT_SECS))
@@ -592,7 +592,7 @@ async def test_a_stream_asks_the_policy_apart_from_the_outbox(tmp_path: Path) ->
     # The sender's send wakes the stream that waits for room.
     assert await asyncio.wait_for(room, FALLBACK_TIMEOUT_SECS) is True
     answer[0] = False
-    assert await source.may_stream(row_id, audit=True) is False
+    assert await source.may_stream(row_id) is False
     await source.close()
 
 

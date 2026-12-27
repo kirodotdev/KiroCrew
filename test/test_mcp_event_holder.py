@@ -427,7 +427,7 @@ async def test_a_fresh_call_moves_rows_to_the_sessions_new_register(tmp_path: Pa
 
         def add(self, row_id: str, name: str, arguments: dict, cursor: Any, **_: Any) -> None:
             self._polls[row_id] = type(
-                "P", (), {"name": name, "arguments": arguments, "cursor": cursor, "push": None}
+                "P", (), {"name": name, "arguments": arguments, "cursor": cursor, "opened": False}
             )
 
         async def close(self) -> None:

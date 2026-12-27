@@ -104,6 +104,7 @@ class Holder(Protocol):
         cursor: Optional[str],
         *,
         push: Optional[bool] = None,
+        opened: bool = False,
     ) -> asyncio.Event: ...
 
 
@@ -691,7 +692,11 @@ class McpSource:
     def _poll(self, holder: Holder, row: dict[str, Any]) -> None:
         source = row["source"]
         holder.add(
-            row["id"], source["event"], source.get("arguments") or {}, row["state"].get("cursor")
+            row["id"],
+            source["event"],
+            source.get("arguments") or {},
+            row["state"].get("cursor"),
+            opened=bool(row["state"].get("accepted")),
         )
 
     async def close(self) -> None:
@@ -1016,7 +1021,14 @@ class McpSource:
                 # The current holder, read with no await before the add: a discovery
                 # may have replaced the one held above, and a closed one polls nothing.
                 holder = await self._held().ensure(session_key, server)
-                first = holder.add(row_id, event, arguments, state.get("cursor"), push=push)
+                first = holder.add(
+                    row_id,
+                    event,
+                    arguments,
+                    state.get("cursor"),
+                    push=push,
+                    opened=bool(state.get("accepted")),
+                )
                 if holder is not saved:
                     # The row polls another Register than the one saved: that one is
                     # saved now, or the row is taken back, so a restart restores the
@@ -1123,11 +1135,11 @@ class McpSource:
         waits."""
         return await self._may(row_id, fresh=fresh, room=True)
 
-    async def may_stream(self, row_id: str, *, audit: bool = False) -> bool:
+    async def may_stream(self, row_id: str) -> bool:
         """Whether *row_id*'s stream may go on: :meth:`may_poll` without its outbox
-        question (:meth:`wait_room` asks that), so an owed wake never hides a no. With
-        *audit* the policy is read now and recorded, for an event about to be taken."""
-        return await self._may(row_id, fresh=audit, room=False)
+        question (:meth:`wait_room` asks that), so an owed wake never hides a no. Every
+        answer is read now and recorded: no cached answer lets an event through."""
+        return await self._may(row_id, fresh=True, room=False)
 
     async def wait_room(self, row_id: str, timeout: float) -> bool:
         """True once *row_id*'s outbox owes nothing, False when *timeout* passes first.
