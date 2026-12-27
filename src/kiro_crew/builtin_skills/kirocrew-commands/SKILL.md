@@ -169,8 +169,8 @@ In the agent sandbox the store-writing `cron` commands refuse. Use the cron tool
 | `kirocrew cron add NAME MESSAGE --channel C123456` | Post results to Slack channel |
 | `kirocrew cron add NAME MESSAGE --at "tomorrow 9am"` | One-shot job: fires once, then deletes itself (Unix timestamp or time string) |
 | `kirocrew cron add NAME MESSAGE --cron "0 9 * * *" --timezone Europe/Paris` | Evaluate the cron expression in an IANA timezone |
-| `kirocrew cron add NAME "" --every 3600 --script ~/.kiro/crew/crons/f.py:run --no-persistent-session --minimal-context` | Zero-token job: run a Python function (file must already be under `crons/`) |
-| `kirocrew cron add NAME "" --every 600 --command "df -h /" --no-persistent-session --minimal-context` | Zero-token job: run a vetted shell command |
+| `kirocrew cron add NAME "run" --every 3600 --script ~/.kiro/crew/crons/f.py:run --no-persistent-session --minimal-context` | Zero-token job: run a Python function (file must already be under `crons/`) |
+| `kirocrew cron add NAME "run" --every 600 --command "df -h /" --no-persistent-session --minimal-context` | Zero-token job: run a vetted shell command |
 | `kirocrew cron add ... --timeout 30 --timeout-secs 60` | Subprocess timeout and whole-wake budget |
 | `kirocrew cron add ... --[no-]persistent-session --[no-]minimal-context --hide-in-chat --model ID` | Session shape and model; for a script/command job pass `--no-persistent-session --minimal-context` |
 | `kirocrew cron add ... --project-path /abs/repo` | Run the agent session in that repo so its `.kiro/steering/` and `AGENTS.md` load (agent jobs only) |
