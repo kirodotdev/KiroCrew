@@ -307,12 +307,14 @@ from conftest_floor_determinism import (  # noqa: E402,F401 -- bound for pytest 
     _AuditState,
     _bind_unbound_kiro_crew_modules,
     _classify_kill_target,
+    _join_shared_pool_work,
     _kill_finding,
     _network_finding,
     _PackageTable,
     _pool_activity,
     _process_zone,
     _runner_timeout_secs,
+    _track_pool_calls,
     frozen_prompt_clock,
     local_tz,
     manual_clock,
@@ -1152,6 +1154,8 @@ def pytest_runtest_teardown(item, nextitem):
     """
     _join_install_receipt_workers()
     _join_test_loop_executor(item)
+    # After the loop join: its cancels are what let go of shielded pool work.
+    _join_shared_pool_work()
     # LAST, and the order is load-bearing: everything above cancels tasks, joins executor
     # jobs and drains the crew-log writer, and the ``finally`` blocks that run as they
     # unwind APPEND -- which reaches ``note_commit``, and an enqueue after a stop starts a
@@ -1470,6 +1474,7 @@ def _determinism_audit_hook(event: str, args: tuple) -> None:
 def _determinism_floors_begin(item) -> None:
     item.stash[_TZ_STATE] = _process_zone()
     item.stash[_POOL_STATE] = _pool_activity()
+    _track_pool_calls()
     state = _AUDIT
     state.nodeid = item.nodeid
     state.pid = os.getpid()
