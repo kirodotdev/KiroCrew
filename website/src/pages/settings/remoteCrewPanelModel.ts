@@ -21,10 +21,10 @@ import type { SizeTier } from '../../utils/crewSizeTiers'
  *  cloud panel and this one classify a launch the same way. */
 export const isInProgress = (j: LaunchJob) => launchIsInFlight(j.status)
 
-/** The launcher policy, read before its copy button shows: Safari refuses a
- *  clipboard write that starts after the click has waited on the network. */
-export const launcherPolicyQuery = queryOptions({
-  queryKey: ['cloud', 'iam-policy'], queryFn: () => api.cloudIamPolicy(), retry: false,
+/** The launcher policy for *region*'s partition, read before its copy button shows:
+ *  Safari refuses a clipboard write that starts after the click has waited on the network. */
+export const launcherPolicyQuery = (region: string) => queryOptions({
+  queryKey: ['cloud', 'iam-policy', region], queryFn: () => api.cloudIamPolicy(region), retry: false,
 })
 export type LauncherPolicy = Awaited<ReturnType<typeof api.cloudIamPolicy>>
 

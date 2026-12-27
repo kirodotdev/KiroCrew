@@ -1697,7 +1697,8 @@ def test_a_registry_region_ec2_refuses_is_refused_before_a_launch(
     granted, rows, limits, state
 ) -> None:
     profiles.save_registry(
-        {"profiles": [profiles.make_entry(PROFILE, "us-gov-west-1")], "default": PROFILE}
+        # A multi-segment Region the registry admits and the EC2 lane refuses.
+        {"profiles": [profiles.make_entry(PROFILE, "ap-south-east-1")], "default": PROFILE}
     )
     assert _refused(_launch(state, profile="")) == hosts.UNKNOWN_PROFILE
     assert _jobs(state) == []

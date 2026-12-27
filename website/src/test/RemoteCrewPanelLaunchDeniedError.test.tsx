@@ -130,6 +130,13 @@ describe('the launcher policy on the card of a launch that lacked a grant', () =
     expect(await screen.findByRole('button', { name: 'Copied' })).toBeInTheDocument()
   })
 
+  it("reads the policy for the launch's Region, so a China launch gets aws-cn ARNs", async () => {
+    vi.mocked(api.cloudIamPolicy).mockResolvedValue({ policy: '{}' })
+    await openSetup({ ...denied, region: 'cn-northwest-1' })
+    await findCopy()
+    expect(api.cloudIamPolicy).toHaveBeenCalledWith('cn-northwest-1')
+  })
+
   it.each([
     ['read-only', /AWS profile \(read-only\)/],
     ['', /AWS profile \(default credential chain\)/],

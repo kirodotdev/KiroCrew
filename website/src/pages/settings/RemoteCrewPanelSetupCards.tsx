@@ -240,7 +240,7 @@ export function PrereqCard({
             rechecking={preflightQuery.isFetching}
           />
           <PrereqRow {...serviceRow(preflight.ec2_reachable, 'ec2_reachable')} stale={checkStale} title={i18nT('pages.settings.remoteCrewPanel.prereq_ec2')} />
-          <PrereqRow {...cloudformationRow} stale={checkStale} title={i18nT('pages.settings.remoteCrewPanel.prereq_cloudformation')} extraAction={cloudformationRow.ok !== false ? undefined : <CopyPolicyAction answer={copies.policy} onCopy={copyPolicy} />} error={copies.policy?.error} />
+          <PrereqRow {...cloudformationRow} stale={checkStale} title={i18nT('pages.settings.remoteCrewPanel.prereq_cloudformation')} extraAction={cloudformationRow.ok !== false ? undefined : <CopyPolicyAction answer={copies.policy} onCopy={copyPolicy} region={checkedRegion} />} error={copies.policy?.error} />
           <PrereqRow {...serviceRow(preflight.ssm_reachable, 'ssm_reachable')} stale={checkStale} title={i18nT('pages.settings.remoteCrewPanel.prereq_ssm')} />
           <PrereqRow
             ok={preflight.session_manager_plugin}

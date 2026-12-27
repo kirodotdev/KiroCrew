@@ -613,7 +613,10 @@ async def api_cloud_iam_policy(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     _audit("iam_policy", "success")
-    body: dict = {"policy": iam.policy_json()}
+    # ``?region=`` picks the partition, as the other cloud routes take the Region;
+    # without it the documents are ``aws``'s.
+    partition = iam.partition_for_region(request.query.get("region", ""))
+    body: dict = {"policy": iam.policy_json(partition)}
     # The edition's host-policy addendum, a second policy to apply beside the
     # first; absent when the edition adds none. An invalid descriptor is
     # reported rather than raised, the same refusal a launch would give.
@@ -621,7 +624,7 @@ async def api_cloud_iam_policy(request: web.Request) -> web.Response:
     # copy button, so a dashboard user learns the second policy exists;
     # ``host_policies_error`` is shown as an error when it cannot be built.
     try:
-        addendum = iam.host_policy_document()
+        addendum = iam.host_policy_document(partition)
     except AWSError as exc:
         body["host_policies_error"] = str(exc)
     else:

@@ -171,7 +171,7 @@ def _cloud_launch(args: argparse.Namespace) -> int:
         extra_packages = ec2.normalize_extra_packages(getattr(args, "extra_packages", "") or "")
         ssm_kms_key_arn = getattr(args, "ssm_kms_key", "") or ""
         if ssm_kms_key_arn:
-            ssm_kms_key_arn = ec2.validate_ssm_kms_key_arn(ssm_kms_key_arn)
+            ssm_kms_key_arn = ec2.validate_ssm_kms_key_arn(ssm_kms_key_arn, region)
     except ValidationError as exc:
         ui.fail(f"Invalid launch option: {exc}")
         return 2
@@ -608,12 +608,15 @@ def _cloud_iam_policy(args: argparse.Namespace) -> int:
         ui.fail("--part names a Lightsail document: add --lane aws_lightsail.")
         return 2
     want_addendum = getattr(args, "host_policies", False)
+    # The Region's partition (--region, else the last launch's): a China or GovCloud
+    # account needs its own ARNs.
+    partition = iam.partition_for_region(_resolve(args)[1])
     if not want_addendum:
         # The main policy does not depend on the edition seam, so it is printed
         # even when the addendum below cannot be built.
-        print(iam.policy_json())
+        print(iam.policy_json(partition))
     try:
-        addendum = iam.host_policy_document()
+        addendum = iam.host_policy_document(partition)
     except AWSError as exc:
         # stderr, so stdout stays the one JSON document already printed.
         print(str(exc), file=sys.stderr)

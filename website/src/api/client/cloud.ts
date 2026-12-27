@@ -265,8 +265,9 @@ export function createCloudEndpoints({ get, post, del, j }: ClientTransport) {
     },
     // `host_policies` is a second launcher policy, present only when the edition
     // attaches host policies to each instance role; `host_policies_notice` says how
-    // to apply it, `host_policies_error` why it could not be built.
-    cloudIamPolicy: () => get('/api/cloud/iam-policy').then(j) as Promise<{
+    // to apply it, `host_policies_error` why it could not be built. `region` picks
+    // the partition: a China or GovCloud Region gets that partition's ARNs.
+    cloudIamPolicy: (region = '') => get('/api/cloud/iam-policy' + (region ? '?region=' + encodeURIComponent(region) : '')).then(j) as Promise<{
       policy: string
       host_policies?: string
       host_policies_notice?: string

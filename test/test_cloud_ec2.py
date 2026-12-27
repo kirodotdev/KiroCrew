@@ -293,7 +293,7 @@ class TestTemplate:
         # policy below is the one that actually pins the single object.)
         text = ec2.load_template()
         derived = (
-            "arn:aws:s3:::kirocrew-src-${AWS::AccountId}-${AWS::Region}"
+            "arn:${AWS::Partition}:s3:::kirocrew-src-${AWS::AccountId}-${AWS::Region}"
             "/${StackTag}/kirocrew-src.tar.gz"
         )
         # Only the inline SourceObjectRead policy uses the derived ARN now.

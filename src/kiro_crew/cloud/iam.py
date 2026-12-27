@@ -58,14 +58,46 @@ BOUNDARY_NAME = "kirocrew-ec2-boundary"
 BOUNDARY_NAME_PREFIX = BOUNDARY_NAME
 
 
-def boundary_arn(account: str) -> str:
+def partition_for_region(region: str) -> str:
+    """The AWS partition *region* belongs to: ``aws-cn``, ``aws-us-gov`` or ``aws``.
+
+    An empty or unknown region is ``aws``, the partition every document here was
+    written for.
+    """
+    if region.startswith("cn-"):
+        return "aws-cn"
+    if region.startswith("us-gov-"):
+        return "aws-us-gov"
+    return "aws"
+
+
+def in_partition(value: Any, partition: str) -> Any:
+    """*value* with every string that starts ``arn:aws:`` moved into *partition*.
+
+    Walks dicts and lists, so a whole policy document can be passed. For ``aws``
+    the value is returned as it is, so those documents stay byte-identical.
+    """
+    if partition == "aws":
+        return value
+    if isinstance(value, str):
+        if value.startswith("arn:aws:"):
+            return f"arn:{partition}:" + value[len("arn:aws:") :]
+        return value
+    if isinstance(value, list):
+        return [in_partition(item, partition) for item in value]
+    if isinstance(value, dict):
+        return {key: in_partition(item, partition) for key, item in value.items()}
+    return value
+
+
+def boundary_arn(account: str, partition: str = "aws") -> str:
     """The deterministic ARN of the shared, immutable instance permissions boundary.
 
     ``account`` is the 12-digit AWS account id. The launcher fills this into the
     template's ``PermissionsBoundaryArn`` parameter and
     :func:`source.ensure_instance_boundary` creates the policy at this ARN once.
     """
-    return f"arn:aws:iam::{account}:policy/{BOUNDARY_NAME}"
+    return f"arn:{partition}:iam::{account}:policy/{BOUNDARY_NAME}"
 
 
 # The exact AmazonSSMManagedInstanceCore action set (Session Manager + messages).
@@ -102,7 +134,7 @@ _SSM_CORE_ACTIONS = [
 ]
 
 
-def boundary_policy_document(account: str = "*") -> dict[str, Any]:
+def boundary_policy_document(account: str = "*", partition: str = "aws") -> dict[str, Any]:
     """The CONTENT-FIXED document of the shared instance permissions boundary.
 
     A permissions boundary is a CEILING, not a grant, so making it identical for
@@ -128,7 +160,7 @@ def boundary_policy_document(account: str = "*") -> dict[str, Any]:
 
     doc = base_boundary_policy_document(account)
     doc["Statement"].extend(host_policy.boundary_statements())
-    return doc
+    return in_partition(doc, partition)  # type: ignore[no-any-return]
 
 
 def base_boundary_policy_document(account: str = "*") -> dict[str, Any]:
@@ -160,12 +192,12 @@ def base_boundary_policy_document(account: str = "*") -> dict[str, Any]:
     }
 
 
-def boundary_policy_json(account: str = "*") -> str:
+def boundary_policy_json(account: str = "*", partition: str = "aws") -> str:
     """The boundary document as compact JSON (what ``iam create-policy`` receives)."""
-    return json.dumps(boundary_policy_document(account))
+    return json.dumps(boundary_policy_document(account, partition))
 
 
-def previous_boundary_documents(account: str = "*") -> list[dict[str, Any]]:
+def previous_boundary_documents(account: str = "*", partition: str = "aws") -> list[dict[str, Any]]:
     """Earlier contents of the instance boundary that an admin may upgrade in place.
 
     Only the document this launcher itself would have created before the edition
@@ -174,8 +206,8 @@ def previous_boundary_documents(account: str = "*") -> list[dict[str, Any]]:
     these and refuses anything else, so a boundary someone edited by hand is never
     overwritten.
     """
-    base = base_boundary_policy_document(account)
-    return [base] if base != boundary_policy_document(account) else []
+    base = in_partition(base_boundary_policy_document(account), partition)
+    return [base] if base != boundary_policy_document(account, partition) else []
 
 
 #: The OPT-IN instance boundary for orgs that pin a KMS key for Session Manager
@@ -196,12 +228,12 @@ SSM_SESSION_CONTEXT_KEY = "kms:EncryptionContext:aws:ssm:SessionId"
 SSM_TARGET_CONTEXT_KEY = "kms:EncryptionContext:aws:ssm:TargetId"
 
 
-def kms_boundary_arn(account: str) -> str:
+def kms_boundary_arn(account: str, partition: str = "aws") -> str:
     """ARN of the shared, create-once KMS-session instance boundary."""
-    return f"arn:aws:iam::{account}:policy/{KMS_BOUNDARY_NAME}"
+    return f"arn:{partition}:iam::{account}:policy/{KMS_BOUNDARY_NAME}"
 
 
-def kms_boundary_policy_document(account: str = "*") -> dict[str, Any]:
+def kms_boundary_policy_document(account: str = "*", partition: str = "aws") -> dict[str, Any]:
     """The base instance boundary plus ONE statement: Session Manager's KMS decrypt.
 
     The extra statement is a CEILING, so it is content-fixed and names no key:
@@ -214,16 +246,20 @@ def kms_boundary_policy_document(account: str = "*") -> dict[str, Any]:
     template, which names the one key ARN passed at launch and pins the target to
     the stack's own instance.
     """
-    return _with_session_kms(boundary_policy_document(account))
+    return in_partition(  # type: ignore[no-any-return]
+        _with_session_kms(boundary_policy_document(account)), partition
+    )
 
 
-def previous_kms_boundary_documents(account: str = "*") -> list[dict[str, Any]]:
+def previous_kms_boundary_documents(
+    account: str = "*", partition: str = "aws"
+) -> list[dict[str, Any]]:
     """Earlier contents of the KMS-session boundary an admin may upgrade in place.
 
     The same rule as :func:`previous_boundary_documents`, for the opt-in boundary.
     """
-    base = _with_session_kms(base_boundary_policy_document(account))
-    return [base] if base != kms_boundary_policy_document(account) else []
+    base = in_partition(_with_session_kms(base_boundary_policy_document(account)), partition)
+    return [base] if base != kms_boundary_policy_document(account, partition) else []
 
 
 def _with_session_kms(doc: dict[str, Any]) -> dict[str, Any]:
@@ -257,9 +293,9 @@ def _with_session_kms(doc: dict[str, Any]) -> dict[str, Any]:
 CREW_BOUNDARY_NAME = "kirocrew-crew-boundary"
 
 
-def crew_boundary_arn(account: str) -> str:
+def crew_boundary_arn(account: str, partition: str = "aws") -> str:
     """ARN of the shared, create-once Fargate crew permissions boundary."""
-    return f"arn:aws:iam::{account}:policy/{CREW_BOUNDARY_NAME}"
+    return f"arn:{partition}:iam::{account}:policy/{CREW_BOUNDARY_NAME}"
 
 
 def crew_boundary_policy_document() -> dict[str, Any]:
@@ -313,9 +349,9 @@ def crew_boundary_policy_json() -> str:
 CREW_EXEC_BOUNDARY_NAME = "kirocrew-crew-exec-boundary"
 
 
-def crew_exec_boundary_arn(account: str) -> str:
+def crew_exec_boundary_arn(account: str, partition: str = "aws") -> str:
     """ARN of the shared, create-once Fargate execution-role boundary."""
-    return f"arn:aws:iam::{account}:policy/{CREW_EXEC_BOUNDARY_NAME}"
+    return f"arn:{partition}:iam::{account}:policy/{CREW_EXEC_BOUNDARY_NAME}"
 
 
 def crew_exec_boundary_policy_document() -> dict[str, Any]:
@@ -395,7 +431,7 @@ def _policy_chars(doc: dict[str, Any]) -> int:
     return len(json.dumps(doc, separators=(",", ":")))
 
 
-def host_policy_document() -> dict[str, Any] | None:
+def host_policy_document(partition: str = "aws") -> dict[str, Any] | None:
     """The launcher-policy addendum for an edition's host policies, or ``None``.
 
     A SECOND customer-managed policy, applied beside :func:`policy_document`, that
@@ -425,7 +461,7 @@ def host_policy_document() -> dict[str, Any] | None:
     """
     from kiro_crew.cloud import host_policy
 
-    arns = host_policy.managed_policy_arns("*")
+    arns = host_policy.managed_policy_arns("*", partition)
     if not arns:
         return None
     doc: dict[str, Any] = {
@@ -456,6 +492,7 @@ def host_policy_document() -> dict[str, Any] | None:
             },
         ],
     }
+    doc = in_partition(doc, partition)
     if _policy_chars(doc) > MANAGED_POLICY_MAX_CHARS:
         doc["Statement"] = [s for s in doc["Statement"] if s["Sid"] != HOST_POLICY_READ_SID]
     return doc
@@ -472,7 +509,7 @@ def grants_host_policy_read(doc: dict[str, Any] | None) -> bool:
     return any(stmt.get("Sid") == HOST_POLICY_READ_SID for stmt in doc["Statement"])
 
 
-def policy_document() -> dict[str, Any]:
+def policy_document(partition: str = "aws") -> dict[str, Any]:
     """Return the least-privilege customer-managed policy for the launcher."""
     statements: list[dict[str, Any]] = [
         {
@@ -1119,12 +1156,19 @@ def policy_document() -> dict[str, Any]:
             "Resource": "*",
         },
     ]
-    return {"Version": "2012-10-17", "Statement": statements}
+    # Outside ``aws`` the partition field is the wildcard ``*``: with a concrete
+    # ``aws-cn`` or ``aws-us-gov`` this document passes IAM's 6,144-character cap
+    # (:data:`MANAGED_POLICY_MAX_CHARS`). A principal acts in its own partition
+    # only, so ``*`` there names the same resources.
+    return in_partition(  # type: ignore[no-any-return]
+        {"Version": "2012-10-17", "Statement": statements},
+        partition if partition == "aws" else "*",
+    )
 
 
-def policy_json() -> str:
+def policy_json(partition: str = "aws") -> str:
     """The policy as indented JSON text (what the user pastes into IAM)."""
-    return json.dumps(policy_document(), indent=2)
+    return json.dumps(policy_document(partition), indent=2)
 
 
 def grantable_action(denial: str) -> str:
@@ -1142,11 +1186,15 @@ def grantable_action(denial: str) -> str:
         patterns = [patterns] if isinstance(patterns, str) else patterns
         return any(fnmatchcase(value, pattern) for pattern in patterns)
 
+    # A denial on a China or GovCloud ARN is judged against the document printed
+    # for those partitions (``arn:*:``); every other denial against ``aws``'s.
+    china_or_gov = named is not None and named[1].startswith(("arn:aws-cn:", "arn:aws-us-gov:"))
+    partition = "*" if china_or_gov else "aws"
     allowed = any(
         stmt["Effect"] == "Allow"
         and listed(stmt, "Action", action)
         and (named is None or listed(stmt, "Resource", named[1]))
-        for stmt in policy_document()["Statement"]
+        for stmt in policy_document(partition)["Statement"]
     )
     return action if allowed else ""
 

@@ -571,10 +571,13 @@ class TestTemplate:
         role = text.split("\n  InstanceRole:\n", 1)[1].split("\n  SsmSessionKmsPolicy:", 1)[0]
         assert "ManagedPolicyArns: !If\n        - HasExtraManagedPolicies" in role
         assert (
-            '!Sub "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore,${ExtraManagedPolicyArns}"'
+            '!Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore,'
+            '${ExtraManagedPolicyArns}"' in role
+        )
+        assert (
+            '        - - !Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"'
             in role
         )
-        assert "        - - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore" in role
 
 
 @pytest.mark.parametrize(

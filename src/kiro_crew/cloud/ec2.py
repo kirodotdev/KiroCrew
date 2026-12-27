@@ -30,13 +30,14 @@ from kiro_crew.cloud import (
     ec2_block_public_access,
     ec2_failure,
     github_tag_probe,
+    iam,
     release_dashboard,
     sizes,
 )
 from kiro_crew.cloud.ec2_failure import CREATE_REFUSED_ACTIONS, CREATE_REJECTED_CODES
 from kiro_crew.deploy import profiles as profiles_mod
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
-from kiro_crew.validation import FieldSpec, ValidationError, validate_field
+from kiro_crew.validation import FieldSpec, ValidationError, sanitize_string, validate_field
 
 logger = logging.getLogger(__name__)
 
@@ -138,10 +139,10 @@ def validate_ami_id(ami_id: str) -> str:
 # `--ssm-kms-key`: a FULL KMS key ARN, the one key the instance role is
 # granted for encrypted Session Manager. Aliases, wildcards, other services and
 # bare key ids are refused: the value becomes an IAM Resource, so it must name
-# exactly one key. Key ids are UUIDs or multi-Region `mrk-<hex>` ids. Only the
-# `aws` partition: the boundary and its KMS ceiling are `arn:aws` ARNs, so a
-# China or GovCloud key would be capped to nothing. The template's SsmKmsKeyArn
-# AllowedPattern mirrors this.
+# exactly one key. Key ids are UUIDs or multi-Region `mrk-<hex>` ids. A China or
+# GovCloud key passes through validate_ssm_kms_key_arn's partition step; the
+# boundary and its KMS ceiling are built in the launch region's partition. The
+# template's SsmKmsKeyArn AllowedPattern mirrors this.
 _SSM_KMS_KEY_RE = re.compile(
     r"^arn:aws:kms:[a-z]{2}(-[a-z]+)+-[0-9]:[0-9]{12}:key/(mrk-[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\Z"
 )
@@ -150,9 +151,27 @@ _SSM_KMS_KEY_SPEC = FieldSpec(
 )
 
 
-def validate_ssm_kms_key_arn(arn: str) -> str:
-    """Return ``arn`` if it is one full KMS key ARN, else raise ValidationError."""
-    return validate_field(arn, _SSM_KMS_KEY_SPEC) or ""
+def validate_ssm_kms_key_arn(arn: str, region: str = "") -> str:
+    """Return ``arn`` if it is one full KMS key ARN in *region*'s partition, else raise.
+
+    In an ``aws`` Region this is the rule as it always was. In a China or GovCloud
+    Region the key must carry that partition (``arn:aws-cn:``, ``arn:aws-us-gov:``):
+    the boundary's KMS ceiling is built there, so a key from another partition
+    would be capped to nothing. The rest of the ARN is checked in its
+    ``arn:aws:`` spelling against the same pattern, and the sanitized value is
+    returned.
+    """
+    partition = iam.partition_for_region(region)
+    if partition == "aws":
+        return validate_field(arn, _SSM_KMS_KEY_SPEC) or ""
+    prefix = f"arn:{partition}:"
+    cleaned = sanitize_string(arn) if isinstance(arn, str) else arn
+    if not isinstance(cleaned, str) or not cleaned.startswith(prefix):
+        raise ValidationError(
+            _SSM_KMS_KEY_SPEC.name, f"must be a {partition} KMS key ARN ({prefix}kms:...)"
+        )
+    checked = validate_field("arn:aws:" + cleaned[len(prefix) :], _SSM_KMS_KEY_SPEC) or ""
+    return prefix + checked[len("arn:aws:") :]
 
 
 def normalize_extra_packages(raw: str) -> str:
@@ -240,8 +259,19 @@ def validate_profile(profile: str) -> str:
     return validate_field(profile, _PROFILE_SPEC) or ""
 
 
+#: The infix a GovCloud Region carries (``us-gov-west-1``); it is checked as the
+#: Region without it (``us-west-1``), so the rest meets the same rule.
+_GOV_INFIX = "-gov-"
+
+
 def validate_region(region: str) -> str:
-    return validate_field(region, _REGION_SPEC) or ""
+    try:
+        return validate_field(region, _REGION_SPEC) or ""
+    except ValidationError:
+        if not (isinstance(region, str) and region.startswith("us" + _GOV_INFIX)):
+            raise
+    checked = validate_field("us-" + region[len("us" + _GOV_INFIX) :], _REGION_SPEC) or ""
+    return "us" + _GOV_INFIX + checked[len("us-") :]
 
 
 def validate_tag(tag: str) -> str:
@@ -270,9 +300,17 @@ def validate_stack_id(stack_id: str, tag: str, region: str = "") -> str:
     another stack or Region is refused rather than followed.
     """
     match = _STACK_ID_RE.match(stack_id) if isinstance(stack_id, str) else None
+    # A GovCloud stack id is read with its Region's ``-gov-`` infix taken out, as
+    # validate_region reads the Region.
+    gov = False
+    if match is None and isinstance(stack_id, str):
+        read = stack_id.replace(f":cloudformation:us{_GOV_INFIX}", ":cloudformation:us-", 1)
+        match = _STACK_ID_RE.match(read) if read != stack_id else None
+        gov = match is not None
     if match is None or match.group(2) != stack_name(tag):
         raise ValidationError("stack_id", f"not the id of stack {stack_name(tag)}")
-    if region and match.group(1) != region:
+    in_region = "us" + _GOV_INFIX + match.group(1)[len("us-") :] if gov else match.group(1)
+    if region and in_region != region:
         raise ValidationError("stack_id", f"not a stack in {region}")
     return stack_id
 
@@ -1123,7 +1161,7 @@ def deploy(
             ami_id = validate_ami_id(ami_id)
         extra_packages = normalize_extra_packages(extra_packages)
         if ssm_kms_key_arn:
-            ssm_kms_key_arn = validate_ssm_kms_key_arn(ssm_kms_key_arn)
+            ssm_kms_key_arn = validate_ssm_kms_key_arn(ssm_kms_key_arn, region)
         from kiro_crew.cloud import host_policy
 
         # Check the edition's instance-role additions before anything reaches AWS: an
@@ -1200,7 +1238,9 @@ def deploy(
             ami_id=ami_id,
             extra_packages=extra_packages,
             ssm_kms_key_arn=ssm_kms_key_arn,
-            extra_managed_policy_arns=tuple(host_policy.managed_policy_arns("<account>")),
+            extra_managed_policy_arns=tuple(
+                host_policy.managed_policy_arns("<account>", iam.partition_for_region(region))
+            ),
         )
         return DeployResult(
             tag=tag,
@@ -1232,7 +1272,9 @@ def deploy(
         # this launch resolved). Read once, before anything is uploaded, so the argv
         # below cannot disagree with the check at the top or fail after the upload.
         extra_managed_policy_arns = tuple(
-            host_policy.managed_policy_arns(_account_of_policy_arn(boundary_arn))
+            host_policy.managed_policy_arns(
+                _account_of_policy_arn(boundary_arn), iam.partition_for_region(region)
+            )
         )
         # A policy the account lacks would fail the role's attach with IAM's raw 404
         # after the upload; refuse here instead, naming it.

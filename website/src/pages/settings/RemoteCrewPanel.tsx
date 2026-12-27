@@ -1552,7 +1552,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
               <div className="mt-3">
                 <p className="m-0 text-[13px] text-text">{i18nT('pages.settings.remoteCrewPanel.launch_denied_policy', { profile: cardJob.profile || i18nT('pages.settings.instancesPanel.default_credential_chain') })}</p>
                 <div className="mt-2 flex flex-wrap items-center gap-2">
-                  <CopyPolicyAction answer={copies[`launch:${cardJob.id}`]} onCopy={policy => copyPolicy(`launch:${cardJob.id}`, policy)} />
+                  <CopyPolicyAction answer={copies[`launch:${cardJob.id}`]} onCopy={policy => copyPolicy(`launch:${cardJob.id}`, policy)} region={cardJob.region} />
                 </div>
                 {/* No hand-off: like the card's own error, it sits beside the live
                     launch form (profile, size, subnet), which navigating away discards. */}
