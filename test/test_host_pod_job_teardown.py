@@ -14,6 +14,7 @@ files under ``tmp_path`` are real. Pinned here:
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 import time
@@ -21,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from host_pod_git_helpers import git as _git
 from test_cloud_host_pod_job import _job_worktree
 
 from kiro_crew.cloud import host_pod_job as job_mod
@@ -91,20 +93,51 @@ def test_each_step_of_a_down_has_only_the_seconds_left(host) -> None:
     ("answer", "refused"),
     [
         ("fatal: 'x' is not a working tree", False),
-        ("fatal: cannot remove a locked working tree", True),
+        ("error: failed to delete '.git/worktrees/x': Permission denied", True),
     ],
 )
 def test_a_down_asks_git_to_drop_its_own_worktree_alone(host, answer, refused) -> None:
-    """A clone that never held the tree is done; any other refusal keeps the name."""
-    _pod_with_tree_and_repo()
+    """A clone that never held the tree is done; any other refusal keeps the name. The
+    removal is forced twice, so a registration still locked goes too."""
+    tree = _pod_with_tree_and_repo()
     host.rules[("git", "worktree", "remove")] = (128, "", answer)
     if not refused:
         assert job_mod.down(POD)["outcome"] == "stopped"
+        ((argv, _),) = host.ran("git", "worktree", "remove")
+        assert argv[3:] == ["worktree", "remove", "--force", "--force", str(tree)]
         return
     with pytest.raises(job_mod.JobError) as caught:
         job_mod.down(POD)
     assert caught.value.code == "down_failed"
     assert job_mod.read_state(POD)["phase"] == "up"
+
+
+def test_a_down_forgets_a_locked_registration_and_leaves_a_folder_not_its_own(
+    tmp_path, monkeypatch
+) -> None:
+    """A ``worktree add`` killed by its timeout leaves its registration locked: the down
+    drops it with real git, and no other one; a folder still at a registered path stays."""
+    monkeypatch.setattr(job_mod, "ROOT", str(tmp_path / "hostroot"))
+    repo = tmp_path.resolve() / "clone"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "a.txt").write_text("a\n", encoding="utf-8")
+    _git(repo, "add", "a.txt")
+    _git(repo, "commit", "-q", "-m", "a")
+    trees = {each: repo.parent / "wt" / each for each in ("killed", "other", "foreign")}
+    for tree in trees.values():
+        _git(repo, "worktree", "add", "-q", "--detach", str(tree))
+    for each in ("killed", "foreign"):
+        (repo / ".git" / "worktrees" / each / "locked").write_text("initializing", encoding="utf-8")
+        shutil.rmtree(trees[each])
+    trees["foreign"].mkdir()  # a folder at that path that git does not recognise
+    git = shutil.which("git") or "git"
+    for each in ("killed", "foreign"):
+        job_stop._forget_worktree(job_mod, git, str(repo), str(trees[each]), time.monotonic() + 60)
+    listed = _git(repo, "worktree", "list", "--porcelain").splitlines()
+    assert f"worktree {trees['killed']}" not in listed
+    assert {f"worktree {trees['other']}", f"worktree {trees['foreign']}"} <= set(listed)
+    assert trees["foreign"].is_dir() and (trees["other"] / "a.txt").is_file()
 
 
 def test_a_down_that_could_not_delete_the_pods_ref_keeps_the_name(host) -> None:

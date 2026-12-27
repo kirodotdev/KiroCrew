@@ -162,9 +162,14 @@ def _forget_worktree(j: Any, git: str, repo: str, tree: str, deadline: float) ->
 
     Removed by path: git's sweep of every registration would also drop one whose folder
     this process merely cannot see. A clone that never held *tree* says so (the job's git
-    runs with ``LC_ALL=C``), and that is done too.
+    runs with ``LC_ALL=C``), and that is done too. ``--force`` twice drops a registration
+    that is still locked, as one a killed ``worktree add`` leaves. A folder still at *tree*
+    is no worktree of the job's (``down_pod`` moved any that was), so it and whatever names
+    it are left alone, as git's own sweep leaves a registration whose folder is there.
     """
-    argv = [git, "-C", repo, "worktree", "remove", "--force", tree]
+    if os.path.lexists(tree):
+        return
+    argv = [git, "-C", repo, "worktree", "remove", "--force", "--force", tree]
     done = j.run(argv, timeout=j._until(deadline, "down"))
     if done.returncode != 0 and "is not a working tree" not in done.stderr:
         raise j.JobError("down_failed", done.stderr[-j.TAIL :], quoted=True)
