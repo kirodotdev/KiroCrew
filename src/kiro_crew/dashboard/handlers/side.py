@@ -1597,6 +1597,16 @@ async def api_side_stop(request: web.Request) -> web.Response:
     if own is not None:
         return own
 
+    # A sandboxed internal caller is admitted on its own slot only
+    # (``OWN_SLOT_ROUTES``): a slot rebound to another session since is refused.
+    # circular import: the module reaches ``handlers._shared`` at import time.
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+    from kiro_crew.dashboard.sandboxed_internal_caller import rebound_refusal
+
+    rebound = rebound_refusal(request, effective_session_key(slot), slot)
+    if rebound is not None:
+        return rebound
+
     side = slot._side
     if side is None or not side.open:
         return web.json_response(
