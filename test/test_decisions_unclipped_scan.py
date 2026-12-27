@@ -1,10 +1,11 @@
 """Every point that clips the new message hands the gate the text before the clip.
 
-A point sends ``text[:MAX_MESSAGE_CHARS]``, and the gate refuses a request by
-scanning what it is handed. A credential straddling the clip arrives as a
-fragment no pattern matches, so the refusal would never fire while the fragment
-went on the wire. Each test below drives one point with such a message, captures
-what it handed ``decide``, and asserts the gate's own scrub refuses it.
+A point sends the start and the end of a message over ``MAX_MESSAGE_CHARS``
+(``points.clip_message``), and the gate refuses a request by scanning what it is
+handed. A credential straddling a cut is left out of what is sent, so only the
+text before the clip says it was there. Each test below drives one point with such
+a message, captures what it handed ``decide``, and asserts the gate's own scrub
+refuses it.
 """
 
 from __future__ import annotations
@@ -27,9 +28,10 @@ from kiro_crew.decisions.points import skills_select as skills_mod
 from kiro_crew.probes import gh_pr
 from kiro_crew.security.redaction import _credential_redaction_plan
 
-#: A vendor token the gate's table carries, placed so the 2000-char clip lands
-#: ten characters into it.
-_MESSAGE = "w " * 995 + "sk-" + "a" * 32
+#: A vendor key the gate's table carries, placed so the cut that keeps the message's
+#: start lands ten characters into it, and far enough from the end that the kept end
+#: holds none of it.
+_MESSAGE = "w " * 745 + "sk-" + "a" * 32 + " w" * 400
 
 
 @pytest.fixture
@@ -48,7 +50,7 @@ def captured(monkeypatch):
 def _refused(calls) -> bool:
     assert len(calls) == 1, "the point never reached the gate"
     state, questions, kwargs = calls[0]
-    assert gate_mod.scrub_reason(state, questions) is None, "the clip no longer halves the key"
+    assert gate_mod.scrub_reason(state, questions) is None, "the clip sent part of the key"
     assert kwargs.get("unclipped") == _MESSAGE, "the gate was handed only the clipped text"
     reason = gate_mod.scrub_reason(state, questions, unclipped=kwargs["unclipped"])
     return reason == gate_mod.ERROR_SCRUBBED_CREDENTIAL
@@ -149,11 +151,13 @@ def test_a_key_the_description_cut_would_halve_is_cut_off_whole(captured):
     cut = {"key": "k", "description": "w " * 95 + "\u2026"}
     assert skills_mod.screen_candidates(candidates) == [cut, candidates[1]]
     asyncio.run(skills_mod.select_skills("now", candidates))
-    ((state, _questions, _kwargs),) = captured
-    assert state["candidates"] == [
-        cut,
-        candidates[1],
-    ], "the menu went out with the key's first part"
+    ((state, (question,), _kwargs),) = captured
+    assert state["candidates"] == [{"key": "k"}, {"key": "other"}]
+    assert question.criteria == {
+        "k": cut["description"],
+        "other": "d",
+        skills_mod.NONE_OPTION: skills_mod.NONE_CRITERION,
+    }, "the menu went out with the key's first part"
 
 
 def test_a_long_description_with_no_key_is_cut_at_the_cap():
@@ -239,7 +243,9 @@ def test_a_description_cut_inside_any_key_sends_no_part_of_it(captured):
         if not captured or not captured[0][0]["candidates"]:
             continue  # the skill is left out: nothing of it is sent
         (row,) = captured[0][0]["candidates"]
-        if part_sent(row["description"], whole, len(whole) - len(text) + start):
+        assert row == {"key": "k"}, "a description went out in the state"
+        (question,) = captured[0][1]
+        if part_sent(question.criteria["k"], whole, len(whole) - len(text) + start):
             if _scan(captured)[1] is None:
                 sent.append((case, place))
     assert sent == [], f"{len(sent)} cuts send part of a key the gate lets through: {sent[:5]}"

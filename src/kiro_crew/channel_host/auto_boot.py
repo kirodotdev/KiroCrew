@@ -211,7 +211,13 @@ def bot_sessions(state: Any, configured: list[str]) -> dict[str, tuple[str, str,
 
 
 def mcp_server_permitted(
-    session_key: str, agent: str, server: str, *, audit: bool = False, app: str = ""
+    session_key: str,
+    agent: str,
+    server: str,
+    *,
+    audit: bool = False,
+    app: str = "",
+    tool_name: str = "auto_events_shim",
 ) -> bool:
     """Whether the governance ceiling in force for the session (POLICY ∩ PROFILE)
     permits ``@<server>`` in the ``mcp`` scope, as the PreToolUse gate asks for each
@@ -226,7 +232,7 @@ def mcp_server_permitted(
                 "mcp",
                 f"@{server}",
                 session_key=session_key,
-                tool_name="auto_events_shim",
+                tool_name=tool_name,
                 agent=agent,
                 app=app,
                 log_warning=False,
@@ -340,6 +346,8 @@ class AutoEvents:
             # events (the next pass stops or replaces the shim) instead of waking it.
             if not self._bound_as(session_key, binding):
                 return False
+            # Framed before the ceiling is asked, so no wait for it follows the answer.
+            text = await asyncio.to_thread(mcp_event_text, server, event)
             permitted = functools.partial(mcp_server_permitted, session_key, agent, server, app=app)
             if not await asyncio.to_thread(permitted):
                 return False
@@ -348,7 +356,7 @@ class AutoEvents:
             return await deliver_to_session(
                 lambda: self.orch.dashboard_state,
                 session_key,
-                mcp_event_text(server, event),
+                text,
                 admit=lambda slot: _slot_bound_as(slot, session_key, binding),
                 hold_under_grants=True,
             )

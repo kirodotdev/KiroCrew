@@ -8,8 +8,11 @@ first prompt. Refusal wording belongs to ``acp_tool_gate.seeded_setting_issue``.
 from __future__ import annotations
 
 import asyncio
+import errno
 import inspect
 import json
+import logging
+import os
 import threading
 
 import pytest
@@ -33,6 +36,7 @@ from kiro_crew.acp_backends import ACP_BACKEND_OPENCODE, Routing, routing_for
 from kiro_crew.acp_tool_gate import seeded_setting_issue
 from kiro_crew.agent_sdk.backends import launch_for
 from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT
+from kiro_crew.telegram import transport_dispatch as telegram_dispatch
 from kiro_crew.template_mcp_additions import INSTALLER_MERGED_TEMPLATES
 from kiro_crew.testing.synthetic_credentials import github_classic
 
@@ -1241,7 +1245,7 @@ def test_the_harness_names_the_tested_major() -> None:
     assert "opencode-ai@1" in launch_for(ACP_BACKEND_OPENCODE).install_command
 
 
-def _version_gate(monkeypatch, *, stdout="", returncode=0, raise_exc=None) -> dict:
+def _version_gate(monkeypatch, *, stdout="", returncode=0, stderr="", raise_exc=None) -> dict:
     """Answer the version gate's probe at the subprocess seam; count the probes.
 
     The sandbox wrap answers the launcher shape the read-back's own tests use, so
@@ -1249,7 +1253,7 @@ def _version_gate(monkeypatch, *, stdout="", returncode=0, raise_exc=None) -> di
     """
     calls: dict = {"probes": 0}
 
-    answer = type("_Completed", (), {"returncode": returncode, "stdout": stdout, "stderr": ""})
+    answer = type("_Completed", (), {"returncode": returncode, "stdout": stdout, "stderr": stderr})
 
     def _run(argv, **kwargs):
         calls["probes"] += 1
@@ -1337,26 +1341,74 @@ def test_an_unreadable_answer_refuses_closed(tmp_path, monkeypatch, stdout) -> N
     assert calls["probes"] == 1
 
 
+_EPERM_STDERR = "EPERM: operation not permitted, mkdir '/tmp/x'\n"
+
+
 @pytest.mark.parametrize(
-    ("gate_kwargs",),
+    ("gate_kwargs", "outcome", "logged_detail"),
     [
-        ({"returncode": 1, "stdout": "1.19.0"},),
-        ({"raise_exc": FileNotFoundError("no such binary")},),
-        ({"raise_exc": opencode_mod.subprocess_mod.TimeoutExpired(["opencode"], 15.0)},),
+        (
+            {"returncode": 1, "stdout": "1.19.0", "stderr": _EPERM_STDERR},
+            "(exited 1)",
+            "exited 1: the OS denied the operation",
+        ),
+        ({"returncode": 3, "stdout": "1.19.0"}, "(exited 3)", ": exited 3"),
+        ({"returncode": -9, "stdout": "1.19.0"}, "(killed by signal 9)", ": killed by signal 9"),
+        (
+            {"returncode": 1, "stdout": "1.19.0", "stderr": "opencode: odd at /tmp/x\n"},
+            "(exited 1)",
+            ": exited 1, and its stderr holds no message",
+        ),
+        (
+            {"raise_exc": OSError(13, "exec of /tmp/x denied")},
+            "(could not start)",
+            f"could not start: {os.strerror(errno.EACCES)}",
+        ),
+        ({"raise_exc": OSError("a", "/tmp/x")}, "(could not start)", ": could not start"),
+        ({"raise_exc": OSError(2**70, "/tmp/x")}, "(could not start)", ": could not start"),
+        (
+            {"raise_exc": FileNotFoundError(2, "No such file or directory")},
+            "(could not start)",
+            f"could not start: {os.strerror(errno.ENOENT)}",
+        ),
+        (
+            {"raise_exc": opencode_mod.subprocess_mod.TimeoutExpired(["opencode"], 15.0)},
+            "(timed out after 15s)",
+            ": timed out after 15s",
+        ),
     ],
-    ids=["non-zero-exit", "child-would-not-run", "timeout"],
+    ids=[
+        "non-zero-exit",
+        "silent-non-zero-exit",
+        "killed-by-signal",
+        "unrecognised-stderr",
+        "exec-denied",
+        "errno-not-a-number",
+        "errno-out-of-range",
+        "child-would-not-run",
+        "timeout",
+    ],
 )
 def test_a_check_that_did_not_finish_refuses_closed_as_a_retry(
-    tmp_path, monkeypatch, gate_kwargs
+    tmp_path, monkeypatch, caplog, gate_kwargs, outcome, logged_detail
 ) -> None:
     """A check that did not finish is not a pass either, but it says nothing about
-    the installed binary: the refusal names the check and asks for a retry."""
+    the installed binary: the refusal names the check, says which way it failed,
+    and asks for a retry. The gateway log carries the diagnosis."""
     calls = _version_gate(monkeypatch, **gate_kwargs)
     client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_OPENCODE)
-    issue, remedy = _version_refusal(client, "/opt/bin/opencode")
-    assert "version check of the resolved binary did not finish" in issue
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.acp.client"):
+        issue, remedy = _version_refusal(client, "/opt/bin/opencode")
+    assert f"version check of the resolved binary did not finish {outcome}," in issue
     assert "Send the message again to retry" in remedy
     assert calls["probes"] == 1
+    logged = [r.getMessage() for r in caplog.records if "opencode version check" in r.getMessage()]
+    assert len(logged) == 1 and logged_detail in logged[0]
+    assert "/tmp/x" not in issue and "/tmp/x" not in logged[0]
+    refusal = f"opencode launch refused: {issue}. {remedy}"
+    assert (
+        len(f"⚠ {refusal}") <= telegram_dispatch._FAILURE_REASON_MAX_CHARS
+    ), "Telegram cuts a failure reason at its cap, and the install command is at the end"
 
 
 def test_the_version_child_is_wrapped_like_the_read_back(monkeypatch, tmp_path) -> None:

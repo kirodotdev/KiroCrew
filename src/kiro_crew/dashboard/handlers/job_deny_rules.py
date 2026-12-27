@@ -176,10 +176,13 @@ async def _decide(
         if not state.crons.trigger_run(job_id, on_done=_drop, initiator=actor_budget(request)):
             return _refused("job is already running", "already_running", 409)
         granted.append(cron_deny_allow.allow_once(job, key))
+        cron_deny_allow.settle_refusal(state, job_id, key)
         state.push_refresh("crons")
         return web.json_response({"ok": True, "rules": current})
     rules = [r for r in current if r != key] + ([key] if action == "allow" else [])
     if rules == current and job.deny_rule_allows == current:
+        if action == "allow":
+            cron_deny_allow.settle_refusal(state, job_id, key)
         return web.json_response({"ok": True, "rules": current})
     try:
         pin, staged = await asyncio.to_thread(
@@ -202,5 +205,7 @@ async def _decide(
     except Exception:
         logger.warning("deny-rule %s for %s failed", action, job_id, exc_info=True)
         return _refused("could not save the job's allowed rules", "save_failed", 500)
+    if action == "allow":
+        cron_deny_allow.settle_refusal(state, job_id, key)
     state.push_refresh("crons")
     return web.json_response({"ok": True, "rules": rules})

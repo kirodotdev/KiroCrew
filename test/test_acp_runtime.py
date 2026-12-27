@@ -804,11 +804,11 @@ async def test_kas_readiness_refuses_failure_or_missing_report(
             if state in ("timeout", "unreported", "foreign-only", "missing-catalog")
             else AcpRuntimeError
         )
-        if not resume:
-            deletion = await wire.take(wire.sent)
-            assert deletion["method"] == "_kiro/session/delete"
-            assert deletion["params"] == {"sessionId": "ready-session"}
-            _feed(wire.reader, {"id": deletion["id"], "result": {}})
+        # A loaded session is closed, which keeps its record; a new one is deleted.
+        teardown = await wire.take(wire.sent)
+        assert teardown["method"] == ("session/close" if resume else "_kiro/session/delete")
+        assert teardown["params"] == {"sessionId": "ready-session"}
+        _feed(wire.reader, {"id": teardown["id"], "result": {}})
         with pytest.raises(expected, match="kirocrew-core") as raised:
             await await_until(start, what="the session start")
         if state == "legacy-provenance":

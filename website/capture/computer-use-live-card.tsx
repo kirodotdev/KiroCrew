@@ -8,7 +8,8 @@
  * canvas). The card, its parts, the hook, the stylesheet and the theme tokens are the
  * shipped ones.
  *
- * Scenes: ?scene=live | paused | another | stale | off | relay | waiting | waiting-off | busy | ended
+ * Scenes: ?scene=live | paused | another | stale | stopped-off | stopped-disabled | back-on | off | relay
+ *         | reason-<reason> | unsupported | waiting | waiting-off | first-shot | first-denied | first-no-desktop | busy | ended
  *         | expanded | sticky | stacked | away | refit | record | compare
  * Theme:  &theme=dark|light; language: &lang=<locale>, English by default.
  *
@@ -16,7 +17,17 @@
  * `waiting-off` the same turn with the live view off: neither has a relayed screenshot.
  * `another` is a live frame whose stream waits while another chat's tick is held, and
  * `stale` a live frame the card no longer updates: its stream ended with no reason to
- * name (the card stopped watching), so the line says only that it is not updating.
+ * name (the card stopped watching), so the footer gives only the picture and its time.
+ *
+ * `stopped-off` and `stopped-disabled` are a live frame whose stream ended because the live
+ * view or Computer Use was turned off. `back-on` goes on from `stopped-off`: the person
+ * leaves the chat, turns the live view on and comes back, and the agent has not acted
+ * since. `unsupported` is a desktop that cannot stream, over
+ * the agent's screenshot, `reason-<reason>` a live frame over that wire reason (`screen_locked`,
+ * `not_driving` and so on; `&expand=1` opens it full screen,
+ * `&app=1` shows it in the Mac app that offers the desktop agent's setup), and `first-shot` waits for that screenshot before the first frame.
+ * `first-denied` and `first-no-desktop` are the first seconds of a run whose frames cannot leave: no
+ * picture and no stream, only the reason.
  *
  * `compare` puts a browser turn with its live card above the desktop turn, both
  * running, only so the two cards can be read side by side. `sticky` puts the chat in
@@ -86,6 +97,11 @@ browserLiveStore.__setWritesForTests({
   ack: async () => ({}), visibility: async () => ({}), claim: async () => ({}),
   release: async () => ({}), input: async () => ({}), open: async () => ({}),
 })
+
+// The desktop agent's Mac app: the one window whose Settings show that agent's setup.
+if (params.get('app') === '1') {
+  window.desktopAgentAPI = { getConfig: async () => ({ enabled: false, hotkey: '', suggested: 'Alt+Space', offered: true }) } as unknown as DesktopAgentAPI
+}
 
 let seq = 0
 const ts = () => `2026-12-20T09:00:${String(seq++).padStart(2, '0')}.000Z`
@@ -228,11 +244,12 @@ async function browserFrame(n: number): Promise<DecodedBrowserFrame> {
 
 let finish: (() => void) | null = null
 let comeBack: (() => void) | null = null
+let goAway: (() => void) | null = null
 
 function App() {
   const [complete, setComplete] = useState(false)
   const [away, setAway] = useState(scene === 'away')
-  useEffect(() => { finish = () => setComplete(true); comeBack = () => setAway(false) }, [])
+  useEffect(() => { finish = () => setComplete(true); comeBack = () => setAway(false); goAway = () => setAway(true) }, [])
   const compare = scene === 'compare'
   const rows = (
     <>
@@ -349,9 +366,11 @@ if (scene === 'off' || scene === 'relay') {
   // No picture at all: no relayed screenshot and no live frame.
   await sleep(300)
   await waitFor(() => card()?.getAttribute('data-state') === (scene === 'waiting' ? 'waiting' : 'off'))
-} else if (scene === 'busy') {
+} else if (scene === 'busy' || scene.startsWith('first-') || scene === 'unsupported') {
   await sleep(300)
-  computerUseLiveStore.applyEvent({ session_key: LIVE_KEY, stream: '', state: 'ended', reason: 'busy' })
+  if (scene === 'unsupported') pushRelayFrame(4)
+  const reason = { busy: 'busy', unsupported: 'unsupported', 'first-denied': 'observation_withheld', 'first-no-desktop': 'no_desktop_session' }[scene] ?? 'consent_pending'
+  computerUseLiveStore.applyEvent({ session_key: LIVE_KEY, stream: '', state: 'ended', reason })
   await waitFor(() => card()?.getAttribute('data-state') === 'paused')
 } else if (scene === 'record') {
   // Typing, a line every 600 ms, until the capture script ends the turn.
@@ -361,24 +380,43 @@ if (scene === 'off' || scene === 'relay') {
   await waitFor(painted, () => pushLiveFrame(lines))
   void (async () => { while (typing) { lines = (lines % 6) + 1; await pushLiveFrame(lines); await sleep(600) } })()
 } else {
+  if (scene === 'back-on') { await sleep(300); pushRelayFrame(4) }
   await waitFor(painted, () => pushLiveFrame(scene === 'ended' ? 6 : 5))
-  if (scene === 'paused' || scene === 'another') {
-    const reason = scene === 'paused' ? 'secure_field' : 'another_window'
-    computerUseLiveStore.applyEvent({ session_key: LIVE_KEY, stream: 'st1', state: 'paused', reason })
+  // The scenes whose frame stays under a stream that is no longer live: its state and reason.
+  const STILL: Record<string, [string, string]> = {
+    paused: ['paused', 'secure_field'],
+    another: ['paused', 'another_window'],
+    stale: ['ended', 'not_watched'],
+    'stopped-off': ['ended', 'live_off'],
+    'back-on': ['ended', 'live_off'],
+    'stopped-disabled': ['ended', 'disabled'],
+  }
+  const still = scene.startsWith('reason-') ? ['paused', scene.slice('reason-'.length)] : STILL[scene]
+  const stop = async () => {
+    if (!still) return
+    computerUseLiveStore.applyEvent({ session_key: LIVE_KEY, stream: 'st1', state: still[0], reason: still[1] })
     await waitFor(() => card()?.getAttribute('data-state') === 'paused')
   }
-  if (scene === 'stale') {
-    computerUseLiveStore.applyEvent({ session_key: LIVE_KEY, stream: 'st1', state: 'ended', reason: 'not_watched' })
-    await waitFor(() => card()?.getAttribute('data-state') === 'paused')
+  await stop()
+  if (scene === 'back-on') {
+    goAway?.()
+    await waitFor(() => document.querySelector('[data-testid="capture-other-chat"]') !== null)
+    comeBack?.()
+    // The script reads what the card says once its first post is answered.
+    await waitFor(() => card() !== null)
+    await sleep(600)
   }
   if (scene === 'ended') {
     finish?.()
     await waitFor(() => card()?.getAttribute('data-state') === 'ended')
   }
-  if (scene === 'expanded') {
+  if (scene === 'expanded' || params.get('expand') === '1') {
     ;(document.querySelector('[data-testid="cu-live-expand"]') as HTMLElement).click()
     await waitFor(() => document.querySelector('[data-testid="cu-live-sheet"]') !== null)
+    // The sheet's own canvas needs a frame, which reads as live until the stream says again.
     await pushLiveFrame(5)
+    await sleep(300)
+    await stop()
   }
 }
 await sleep(400)

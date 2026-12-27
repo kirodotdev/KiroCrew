@@ -89,10 +89,6 @@ describe('destructive confirmations are translated', () => {
     'pages.schedulePage.bulk_delete_removes_jobs_and_history_other',
     'pages.schedulePage.delete_n_scheduled_jobs_title_one',
     'pages.schedulePage.delete_n_scheduled_jobs_title_other',
-    // Auto-Improvement's commit confirmation: it pushes to a real branch and a published
-    // commit cannot be recalled, so an operator reading it in English they do not speak is
-    // being asked to authorize an irreversible remote change they cannot evaluate.
-    'autoImprovement.commitConfirm',
   ]
 
   for (const { code } of NON_DEFAULT) {
@@ -208,20 +204,11 @@ export const CONFIRM_OPERAND_KEY_EXEMPTIONS: Record<string, string> = {
   'pages.schedulePage.late_save_unconfirmed':
     'not a confirmation prompt: a non-interactive notice that a save sent from the closed '
     + 'job dialog was never confirmed; it offers no destructive action',
-  'apps.awsControl.console.library_remove_confirm_slug':
-    'the {{folder}} operand is an S3 key prefix rendered inside a <folder> tag as a '
-    + 'monospace <code> chip, so the tag already delimits it and glyph quotes would '
-    + 'double-decorate a path whose own slashes are the delimiter a reader checks',
   'apps.mochi.approval.inline_ask':
     'the {{tool}} operand renders as a styled <code> chip via renderAroundTool, '
     + 'so glyph quotes would double-decorate it (#5725)',
   'pages.kiroCrewAgentsPage.delete_crew_named_confirm':
     'kind word "crew" sits next to the operand (#4657)',
-  'apps.awsControl.console.backup_restore_foreign_confirm':
-    'the {{install}} operand is the first 8 hex characters of an install id this app '
-    + 'mints itself (uuid4, never user-supplied text), and it already sits inside '
-    + 'parentheses after the words "another install" -- so the risk glyph quotes exist '
-    + 'to close, a crafted operand blending into the sentence, cannot arise here (#9554)',
   'pages.overview.workflowLibrary.remove_confirm_name':
     'the {{slug}} operand is the ref /workflow reaches the workflow by, its slash-command '
     + 'slug or else its id, both written by the workflow library itself (lowercase letters, '

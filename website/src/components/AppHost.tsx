@@ -22,9 +22,10 @@ import { Btn, PageHeader } from './ui'
 import AppLoadingFallback from './AppLoadingFallback'
 import { importAppBundle } from './appBundleImport'
 import { appStartupRefusal } from './appStartupRefusal'
-import { appBundleReplacedSinceImport, noteAppBundleImport } from './appBundleFreshness'
+import { appBundleReplacedSinceImport, appBundleReplacementCount, noteAppBundleImport } from './appBundleFreshness'
 import { refusedDeclaredOrigin } from './appFrameSources'
 import ErrorNotice from './ErrorNotice'
+import StatusNotice from './StatusNotice'
 import { errMessage } from '../utils/thunkError'
 
 import { i18nT } from '../i18n/t'
@@ -54,8 +55,6 @@ export interface AppHostProps {
     displayName?: string
     enabled?: boolean
     origin?: string
-    /** Set when the gateway skipped this built-in at boot; its routes were never registered. */
-    unavailable?: { reason: string }
     /** Cached update state, carried by both `GET /api/apps` and
      *  `GET /api/apps/{name}` so a routed page and a side-panel tab publish the
      *  same answer. Absent whenever no cache has seen this app, so the SDK
@@ -112,7 +111,8 @@ export interface AppHostProps {
   requestedName?: string
   /** For a surface with no room for the inline fallbacks (a desktop window the
    *  shell hosts): a bundle that fails to load, or an app that throws, renders
-   *  nothing and is reported here instead, and the load placeholder is empty. */
+   *  nothing and is reported here instead, the load placeholder is empty, and an
+   *  automatic update shows no warning. */
   onFailure?: (error: unknown) => void
   /** Skip the full-page reload this host does when the app's files are replaced
    *  (the `mc:app-reload` broadcast and the bundle-replaced-since-import check).
@@ -245,26 +245,6 @@ function AppDisabled({ app }: { app: AppHostProps['app'] }) {
   )
 }
 
-function AppUnavailable({ app }: { app: AppHostProps['app'] & { unavailable: { reason: string } } }) {
-  const navigate = useNavigate()
-  return (
-    <>
-      <PageHeader title={appDisplayName(app)} />
-      <div className="flex-1 flex items-center justify-center p-8">
-        <div className="max-w-md grid gap-4 justify-items-center">
-          {/* A caught import error, so it renders through ErrorNotice; leaving this
-              page loses nothing, so the agent hand-off is on. */}
-          <ErrorNotice
-            message={i18nT('pages.appDetailPage.unavailable_notice', { reason: app.unavailable.reason })}
-            askAgent
-          />
-          <Btn onClick={() => navigate('/apps')}><ArrowLeft size={14} /> {i18nT('components.appHost.apps')}</Btn>
-        </div>
-      </div>
-    </>
-  )
-}
-
 function AppNoUI({ app }: { app: AppHostProps['app'] }) {
   const navigate = useNavigate()
   return (
@@ -327,18 +307,36 @@ function AppHostInner({ app, entry: entryOverride, active = true, keepAlive, onC
   // module (the app's assets are revalidated on each load, and served no-store
   // in dev mode), guaranteeing the latest bytes across the whole graph.
   // An automatic update (`unattended`) leaves a mounted app running: nobody asked
-  // for it, and both the reload and the notice would end what the page is doing.
-  // appBundleFreshness still records it, so the next mount loads the new files.
+  // for it, and both the reload and the replacing notice would end what the page
+  // is doing. A dismissible warning above the running app says it is out of date
+  // instead. appBundleFreshness still records it, so the next mount loads the new files.
+  const [updatedWhileOpen, setUpdatedWhileOpen] = useState(false)
+  // The replacement count (appBundleFreshness) the person last dismissed the warning at.
+  const dismissedAtRef = useRef(0)
   useEffect(() => {
     if (suppressReload) return
     const handler = (e: Event) => {
       const detail = (e as CustomEvent).detail as { app?: string; unattended?: boolean } | undefined
-      if (detail?.app !== app.name || detail.unattended === true) return
-      if (holdReloadRef.current) setReplacedWhileHeld(true)
+      if (detail?.app !== app.name) return
+      if (detail.unattended === true) setUpdatedWhileOpen(true)
+      else if (holdReloadRef.current) setReplacedWhileHeld(true)
       else window.location.reload()
     }
     window.addEventListener('mc:app-reload', handler)
     return () => window.removeEventListener('mc:app-reload', handler)
+  }, [app.name, suppressReload])
+
+  // A hidden kept page's host runs with `suppressReload` and does not hear the
+  // event; only an automatic update leaves such a page kept, so a replacement
+  // recorded while it was hidden shows the same warning when it is on screen again.
+  // A startup mount never leaves `suppressReload` and shows nothing. A warning the
+  // person dismissed comes back only for a replacement made after the dismissal.
+  const wasSuppressedRef = useRef(suppressReload)
+  useEffect(() => {
+    if (wasSuppressedRef.current && !suppressReload && appBundleReplacementCount(app.name) > dismissedAtRef.current) {
+      setUpdatedWhileOpen(true)
+    }
+    wasSuppressedRef.current = suppressReload
   }, [app.name, suppressReload])
 
   // The document's CSP is fixed at load. A declared frame origin the gateway
@@ -370,9 +368,10 @@ function AppHostInner({ app, entry: entryOverride, active = true, keepAlive, onC
   // This document imported the app's bundle and the gateway has since replaced
   // its files while no host showed it. Importing again would return the module
   // already loaded, so this mount reloads the window, as the handler above does.
-  // Read once per bundle this host loads, never per render: a host already
-  // showing the app keeps showing it when an unsaved-changes prompt cancels the
-  // handler's reload.
+  // Read once per mount or retry, never per render: a host already showing the app
+  // keeps showing it when an unsaved-changes prompt cancels the handler's reload.
+  // `bundlePath` is not a key here or on LazyApp below: an updated record may name
+  // another entry, and swapping to it would end what the running page is doing.
   //
   // A startup mount (`suppressReload`) never takes this path: its import URL is
   // the approval-pinned `startup:<digest>/` prefix, so a replacement the owner
@@ -382,7 +381,7 @@ function AppHostInner({ app, entry: entryOverride, active = true, keepAlive, onC
   // re-approved module behind ReplacedBundleNotice with no reload to clear it.
   const bundleReplaced = useMemo(
     () => !suppressReload && appBundleReplacedSinceImport(app.name),
-    [bundlePath, resetKey] // eslint-disable-line react-hooks/exhaustive-deps
+    [app.name, resetKey] // eslint-disable-line react-hooks/exhaustive-deps
   )
   useEffect(() => {
     if (suppressReload || holdReloadRef.current) return
@@ -437,7 +436,7 @@ function AppHostInner({ app, entry: entryOverride, active = true, keepAlive, onC
         }
       })
     }),
-    [bundlePath, resetKey] // eslint-disable-line react-hooks/exhaustive-deps
+    [app.name, resetKey] // eslint-disable-line react-hooks/exhaustive-deps
   )
 
   // WebSocket event subscription bridge
@@ -506,6 +505,18 @@ function AppHostInner({ app, entry: entryOverride, active = true, keepAlive, onC
             ? <Btn onClick={() => navigate(`/apps/detail/${encodeURIComponent(app.name)}`)}>{i18nT('components.appHost.open_app_details')}</Btn>
             : <Btn onClick={() => window.location.reload()}><RefreshCw size={14} /> {i18nT('components.appHost.reload_page')}</Btn>}
         />
+        {/* Not in a desktop window (`onFailure`): a click on an overlay outside the
+            app's own hit regions goes to the desktop, so no button here would act. */}
+        <StatusNotice
+          testId="app-host-updated-notice"
+          className="m-3"
+          message={updatedWhileOpen && !onFailure && !bundleReplaced && !replacedWhileHeld ? i18nT('components.appHost.app_updated_reload_to_open') : ''}
+          onDismiss={() => {
+            dismissedAtRef.current = appBundleReplacementCount(app.name)
+            setUpdatedWhileOpen(false)
+          }}
+          footer={<Btn className="mt-2" onClick={() => window.location.reload()}><RefreshCw size={14} /> {i18nT('components.appHost.reload_page')}</Btn>}
+        />
         {/* Delayed and shaped: nothing for the first 300 ms, then the layout the
             manifest declares in `ui.loading` (default "page"). See AppLoadingFallback. */}
         {/* `ui.loading` describes the app's routed page. A side-panel tab mounts
@@ -539,8 +550,6 @@ export default function AppHost({ app, entry, active, keepAlive, onCrash, sessio
   if (!app) return <AppNotFound name={requestedName || 'unknown'} />
   // Guard: disabled
   if (app.enabled === false) return <AppDisabled app={app} />
-  // Guard: skipped at boot. Its bundle may load, but every route behind it is missing.
-  if (app.unavailable) return <AppUnavailable app={{ ...app, unavailable: app.unavailable }} />
   // Guard: no UI bundle. An explicit `entry` (a panel-tab body) is its own
   // bundle, so it does not require the app to also declare a routed `ui.entry`.
   if (!entry && !app.manifest?.ui?.entry) return <AppNoUI app={app} />

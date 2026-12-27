@@ -116,6 +116,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.prompts_skill_edits import _SKILL_WRITE_LOCK  # noqa: F401
     from kiro_crew.dashboard.handlers.prompts_skill_edits import _match_package_row  # noqa: F401
     from kiro_crew.dashboard.handlers.prompts_skill_edits import _skill_detail_verbs  # noqa: F401
+    from kiro_crew.dashboard.handlers.prompts_skill_edits import _skill_not_utf8  # noqa: F401
     from kiro_crew.dashboard.handlers.prompts_skill_edits import api_skill_detail  # noqa: F401
     from kiro_crew.dashboard.handlers.prompts_skill_edits import api_skill_pin  # noqa: F401
     from kiro_crew.dashboard.handlers.prompts_skill_edits import api_skills_create  # noqa: F401
@@ -150,6 +151,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.agent_discovery import served_provider_label  # noqa: F401
     from kiro_crew.agent_discovery import session_skill_globs  # noqa: F401
     from kiro_crew.config.loader import KiroCrewConfig  # noqa: F401
+    from kiro_crew.config.memory_sections import memory_writes_off_key  # noqa: F401
     from kiro_crew.dashboard.body_numbers import body_int  # noqa: F401
     from kiro_crew.dashboard.chat_folders_paths import _share_as_drive  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import _capability_manager  # noqa: F401
@@ -201,7 +203,10 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.skills import PendingDismissRefused  # noqa: F401
     from kiro_crew.skills import SkillHasNestedSkills  # noqa: F401
     from kiro_crew.skills import SkillReadRefusal  # noqa: F401
+    from kiro_crew.skills_drafting import drafting_state  # noqa: F401
+    from kiro_crew.skills_drafting import last_check  # noqa: F401
     from kiro_crew.skills_pending_busy import PendingCandidateBusy  # noqa: F401
     from kiro_crew.skills_uninstalled import UninstallNotRecorded  # noqa: F401
+    from kiro_crew.user_json import NOT_UTF8_REASON  # noqa: F401
     from kiro_crew.user_json import wide_bom_reason  # noqa: F401
     from kiro_crew.validation import MAX_SKILL_KEY_CHARS  # noqa: F401

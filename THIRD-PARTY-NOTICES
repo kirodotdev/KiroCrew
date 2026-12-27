@@ -21946,9 +21946,9 @@ SOFTWARE.
 - Homepage: https://github.com/trycua/cua
 - Followed in: `src/kiro_crew/computer_use/macos_skylight.py` (the background
   click event recipe, the private SkyLight bridge and the target-only activation
-  record). Written anew in Python; no source is copied. This entry is separate from
-  the downloadable driver named in NOTICE, which keeps its own notices inside its
-  release archive.
+  record). Written anew in Python; no source is copied. No release downloads or
+  runs that project's driver; NOTICE credits the other techniques our drivers
+  learned from it.
 
 ```
 MIT License

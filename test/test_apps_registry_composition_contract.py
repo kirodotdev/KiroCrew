@@ -311,7 +311,6 @@ FROZEN_NAMES: tuple[str, ...] = (
     "sanitize_links",
     "scrub_env",
     "sel",
-    "set_app_provenance",
     "spawn_launches_entry_point_as_python",
     "sha256",
     "shipped_builtin_names",

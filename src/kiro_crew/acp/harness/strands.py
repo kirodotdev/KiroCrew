@@ -325,8 +325,9 @@ def strands_python_env_issue(project_dir: str) -> str:
     if strands_venv_base_missing(project_dir):
         return (
             f"the Python environment at {venv} was made with a Python that is no longer "
-            f"installed. Delete {venv} and create it again, in a terminal on the gateway "
-            f"host. {HOST_TERMINAL_NOTE} Run: {strands_python_setup_command(project_dir)}"
+            "installed. Press Set up to make it again, or delete it and create it again "
+            f"in a terminal on the gateway host. {HOST_TERMINAL_NOTE} Run: "
+            f"{strands_python_setup_command(project_dir)}"
         )
     sites = [site for site in _site_packages(project_dir) if (site / "strands_harness").is_dir()]
     releases = strands_dist_releases(sites)
@@ -354,15 +355,19 @@ def strands_venv_too_old(project_dir: str) -> tuple[int, int] | None:
 
 
 def strands_venv_base_missing(project_dir: str) -> bool:
-    """Whether the project ``.venv``'s base Python is gone: Windows only, where the
-    venv's ``python.exe`` is a launcher for the interpreter ``pyvenv.cfg`` names as
-    ``home``. The rule is the browser-harness installer's own
+    """Whether the project ``.venv``'s base Python is gone while its interpreter file
+    remains: on Windows, where ``python.exe`` is a launcher for the interpreter
+    ``pyvenv.cfg`` names as ``home``, and on POSIX when the interpreter is a copy (a
+    data home without symlinks). The rule is the browser-harness installer's own
     (``venv_home_python_present``). A file read."""
+    venv = Path(project_dir, ".venv")
     if not platform_compat.IS_WINDOWS:
-        return False
+        from kiro_crew.browser_harness.venv_links import copied_base_missing
+
+        return copied_base_missing(venv)
     from kiro_crew.browser_harness.install import venv_home_python_present
 
-    return not venv_home_python_present(Path(project_dir, ".venv"))
+    return not venv_home_python_present(venv)
 
 
 def _venv_python_version(venv: str) -> tuple[int, int] | None:
@@ -1428,10 +1433,19 @@ class StrandsLaunch(ProcessAdapter):
         self._state_dir = _state_dir(ctx.home)
         await asyncio.to_thread(os.makedirs, self._state_dir, 0o700, True)
         try:
+            # A relaunch sees ``_model`` after the prior launch replaced a foreign
+            # pin with its fallback. Keep judging the original pin recorded by that
+            # launch, so retries, respawns and reconnects cannot erase the refusal.
+            requested = getattr(session, "model_pin_scoped_out", "") or ctx.model or session._model
             model_args = await asyncio.to_thread(
-                strands_launch_model_args, ctx.model or session._model, _strands_configured_model
+                strands_launch_model_args, requested, _strands_configured_model
             )
             picked = strands_launched_model(model_args)
+            # A pin is launched verbatim or not at all, so any other pick means this
+            # launch left the pin off: recorded for a sub-agent that named it.
+            session.model_pin_scoped_out = (
+                requested if requested and requested not in (DEFAULT_MODEL, picked) else ""
+            )
             entry = await asyncio.to_thread(_strands_provider_entry_for, picked)
             if entry is None:
                 self._preset_flags, self._entry_names, self._entry_id = {}, {}, ""

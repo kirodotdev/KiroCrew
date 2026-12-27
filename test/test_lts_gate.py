@@ -407,6 +407,10 @@ async def test_closed_gate_answers_the_card_and_bot_routes_in_the_crew_api_shape
             ("PATCH", "/v1/crew/owner/bots/scout"),
             ("DELETE", "/v1/crew/owner/bots/scout"),
             ("POST", "/v1/crew/owner/bots/scout/avatar"),
+            ("GET", "/v1/crew/chats"),
+            ("POST", "/v1/crew/chats"),
+            ("GET", "/v1/crew/inbound-webhooks"),
+            ("POST", "/v1/crew/inbound-webhooks/wht_x/rotate"),
         ):
             resp = await client.request(method, path)
             assert resp.status == 403, path

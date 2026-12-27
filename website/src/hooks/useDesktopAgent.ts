@@ -5,14 +5,15 @@
  * runs only where the bridge exists, so a plain browser asks nothing.
  */
 import { useCallback, useState } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
 import type { DesktopAgentState } from '../api/client/browserAndComputerUse'
-import { DESKTOP_AGENT_STATE_QUERY_KEY, readDesktopAgentState } from '../api/desktopAgentStateQuery'
+import { DESKTOP_AGENT_CONFIG_QUERY_KEY, DESKTOP_AGENT_STATE_QUERY_KEY, readDesktopAgentState } from '../api/desktopAgentStateQuery'
 import { announceShortcutRecording, useCancelWhenAnotherRecorderStarts } from './useExclusiveShortcutRecording'
 import { useAcceleratorCapture } from './useGlobalHotkey'
+import { usePreviewFlag } from './usePreviewFlag'
+import { PREVIEW_ASK_KIRO_CREW } from '../utils/previewFlags'
 
-export const DESKTOP_AGENT_CONFIG_QUERY_KEY = ['desktop-agent-config'] as const
 export const DESKTOP_AGENT_MIC_QUERY_KEY = ['desktop-agent-mic'] as const
 
 /** The bridge, or undefined outside the desktop app that runs this gateway. */
@@ -28,16 +29,35 @@ export function useDesktopAgentConfig(): DesktopAgentConfig | null {
     // `enabled` holds the query back without the bridge.
     queryFn: () => bridge!.getConfig(),
     enabled: !!bridge,
-    staleTime: Infinity,
+    // Read again by each page that asks: the app may have changed its answer by itself.
+    staleTime: 0,
     retry: false,
   })
   return bridge && data ? data : null
 }
 
-/** True when this window may show the desktop agent's setup: the bridge exists and
- *  the app spawned the gateway it loads. */
+/** True when this window may show the desktop agent's setup: its feature preview is
+ *  on, the bridge exists and the app spawned the gateway it loads. */
 export function useDesktopAgentOffered(): boolean {
-  return useDesktopAgentConfig()?.offered === true
+  const preview = usePreviewFlag(PREVIEW_ASK_KIRO_CREW)
+  return useDesktopAgentConfig()?.offered === true && preview
+}
+
+/** Whether Ask Kiro Crew can run here: true in the Mac desktop app on the gateway it
+ *  spawned, null while that app has not answered yet. */
+export function useDesktopAgentWorksHere(): boolean | null {
+  const config = useDesktopAgentConfig()
+  if (desktopAgentBridge() === undefined) return false
+  return config === null ? null : (config.owned ?? config.offered)
+}
+
+/** Have the app read the feature preview again, which it does on each config read,
+ *  and keep its answer. Each call asks, so the last one follows the last change. */
+export function rereadDesktopAgentConfig(queryClient: QueryClient): void {
+  desktopAgentBridge()?.getConfig().then(
+    config => { queryClient.setQueryData(DESKTOP_AGENT_CONFIG_QUERY_KEY, config) },
+    () => {},
+  )
 }
 
 /** macOS's microphone reading for the app. Never prompts; `unknown` when unread. */
@@ -65,7 +85,8 @@ export const DESKTOP_AGENT_STATE_READ_RETRIES = 2
 /** The gateway's desktop agent State: read once, then kept current by the
  *  `data` of the `desktop_agent_state` frames the owner's socket receives, and
  *  read again after the socket reconnects (`refreshServerStateAfterReconnect`). */
-export function useDesktopAgentState(enabled = true): { state: DesktopAgentState | null; failed: boolean; refetch: () => Promise<unknown> } {
+/** *failed*: the last read, so a *state* still held then is an older one. */
+export function useDesktopAgentState(enabled = true): { state: DesktopAgentState | null; failed: boolean; refetch: () => Promise<{ data?: DesktopAgentState; isError: boolean }> } {
   const bridge = desktopAgentBridge()
   const q = useQuery({
     queryKey: DESKTOP_AGENT_STATE_QUERY_KEY,
@@ -74,7 +95,7 @@ export function useDesktopAgentState(enabled = true): { state: DesktopAgentState
     staleTime: Infinity,
     retry: DESKTOP_AGENT_STATE_READ_RETRIES,
   })
-  return { state: q.data ?? null, failed: q.isError && !q.data, refetch: q.refetch }
+  return { state: q.data ?? null, failed: q.isError, refetch: q.refetch }
 }
 
 /** Short text for each refusal `setConfig` answers with. Literal keys so the

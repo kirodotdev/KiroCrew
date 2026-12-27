@@ -168,7 +168,8 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     # Members are duration selections. Two are security-relevant: "permanent"
     # (the never-expiring grant an operator DECLARES via
     # ``agent.dangerouslySkipPermissions``, re-established every startup) and
-    # "until_shutdown" (an ad-hoc grant with no timed expiry, cleared on restart).
+    # "until_shutdown" (an ad-hoc grant with no timed expiry, kept across a restart
+    # until the user stops Kiro Crew).
     # Deny-by-default is open (standalone permits it), and an enterprise POLICY
     # can remove it, e.g.
     #   {"yolo_duration": {"mode": "deny", "deny": ["permanent", "until_shutdown"]}}

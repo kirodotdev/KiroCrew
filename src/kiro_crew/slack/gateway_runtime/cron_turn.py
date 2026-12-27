@@ -183,6 +183,9 @@ async def _cron_run_single(
 
     def _note_complete(ev: Any, _box: dict[str, str | None] = _turn_stop) -> None:
         _box["reason"] = str(getattr(ev, "stop_reason", "") or "")
+        if _live_run is not None:
+            _word = stop_word(getattr(ev, "engine_stop_reason", ""))
+            crew_api_chat_stream.note_stop_reason(self.dashboard_state, _live_run[0], _word)
 
     def _note_compaction(ev: Any, _box: dict[str, bool] = _turn_compaction) -> None:
         if getattr(ev, "text", "") == "completed":
@@ -204,6 +207,7 @@ async def _cron_run_single(
     _live_run: tuple[str, int] | None = None
     # Imported here: this function runs on the gateway's globals.
     from kiro_crew.dashboard import crew_api_chat_stream
+    from kiro_crew.dashboard.crew_tool_data import stop_word
     from kiro_crew.dashboard.turn_end_event import ran_result
 
     try:
@@ -524,7 +528,9 @@ async def _cron_run_single(
         # asks at the next call, here and in what this run starts.
         _run_mode_now = run_mode.JobMode(self.cron_svc, job, _fire_mode)
 
+        _late = _held_fires.late_approvals_of(job)
         _turn_kwargs: dict[str, Any] = dict(
+            late=_late,
             job_name=job.name,
             directive_refusals=_directive_refusals,
             directives_completed=_directives,
@@ -812,10 +818,11 @@ async def _cron_run_single(
                 # continuation's on a resumed turn.
                 _turn_usage.credits += _carried_credits
             _turn_stats = turn_stats_meta(
-                int(_turn_usage.duration_ms or (time.monotonic() - _turn_t0) * 1000),
+                int(_turn_usage.duration_ms or (time.monotonic() - _turn_t0 - _late.waited) * 1000),
                 float(_turn_usage.credits or 0.0),
                 float(_turn_usage.cost_usd or 0.0),
                 read_turn_model(client),
+                model_source=client,
             )
             await persist_token_record_async(
                 session_key,
@@ -837,7 +844,7 @@ async def _cron_run_single(
                 agent=read_effective_agent(client) or cron_agent or "",
                 context_used=_used,
                 context_window=_window,
-                elapsed_ms=int((time.monotonic() - _turn_t0) * 1000),
+                elapsed_ms=int((time.monotonic() - _turn_t0 - _late.waited) * 1000),
                 model_source=client,
                 trigger="cron",
             )

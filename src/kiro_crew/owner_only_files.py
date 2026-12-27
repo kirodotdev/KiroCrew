@@ -472,6 +472,10 @@ def _file_chmod_supported(*, with_dir_fd: bool) -> bool:
     return not with_dir_fd or os.chmod in os.supports_dir_fd
 
 
+class _ModeKept(OSError):
+    """The filesystem accepted a ``chmod`` and the file still has a group or other bit."""
+
+
 def _chmod_file_to_owner(name: str, expected: os.stat_result, *, dir_fd: int | None = None) -> bool:
     """Drop group/other bits from the regular file *name*, without opening it for I/O.
 
@@ -481,6 +485,11 @@ def _chmod_file_to_owner(name: str, expected: os.stat_result, *, dir_fd: int | N
     names a different inode from the one the caller checked). Raises the ``chmod``'s own
     ``OSError`` -- ``EPERM``, ``EROFS`` -- so a refusal is never mistaken for a
     success.
+
+    "Changed" is read back, not taken from the ``chmod`` returning: a filesystem
+    that takes its modes from its mount options (FAT, exFAT) accepts the call and
+    keeps the mode it had. A file that still has a group or other bit afterwards
+    raises :class:`_ModeKept`, an ``OSError`` like a refusal.
 
     It does not ``open`` + ``fchmod`` + ``close``, because closing any descriptor on
     a file releases every POSIX record lock this process holds on it (the
@@ -505,6 +514,8 @@ def _chmod_file_to_owner(name: str, expected: os.stat_result, *, dir_fd: int | N
             if not _tightenable(st) or (st.st_dev, st.st_ino) != (expected.st_dev, expected.st_ino):
                 return False
             os.chmod(f"/proc/self/fd/{fd}", stat.S_IMODE(st.st_mode) & ~GROUP_OTHER_BITS)
+            if stat.S_IMODE(os.fstat(fd).st_mode) & GROUP_OTHER_BITS:
+                raise _ModeKept(name)
         finally:
             os.close(fd)  # an O_PATH descriptor: closing it releases no lock
         return True
@@ -516,6 +527,13 @@ def _chmod_file_to_owner(name: str, expected: os.stat_result, *, dir_fd: int | N
         dir_fd=dir_fd,
         follow_symlinks=False,
     )
+    after = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    if (after.st_dev, after.st_ino) != (expected.st_dev, expected.st_ino):
+        # Renamed over meanwhile (a log rolled over, a save replaced it): the file
+        # the caller checked is gone from this name, and this mode is another file's.
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), name)
+    if stat.S_IMODE(after.st_mode) & GROUP_OTHER_BITS:
+        raise _ModeKept(name)
     return True
 
 
@@ -712,6 +730,10 @@ class TightenReport:
     errors: int = 0
     complete: bool = False
     stopped: str = ""
+    #: Entries with group or other bits that the sweep reaches but cannot narrow,
+    #: whether the change raises or the filesystem accepts it without applying it.
+    #: Each one is counted under ``errors`` as well.
+    mode_kept: int = 0
 
 
 #: Deepest directory level the sweep descends to below a store. Bounds the
@@ -822,9 +844,17 @@ class _Sweep:
         if self._should_stop is not None and self._should_stop():
             self._stop(SWEEP_STOPPED_FOR_SHUTDOWN)
 
-    def _failed(self, exc: OSError) -> None:
-        """Count one refused change; stop on ``EROFS`` or a run of permission refusals."""
+    def _failed(self, exc: OSError, *, loose: bool) -> None:
+        """Count one refused change; stop on ``EROFS`` or a run of permission refusals.
+
+        *loose* says the entry had a group or other bit when the sweep reached it.
+        An entry removed meanwhile is not counted: nothing is left to narrow.
+        """
+        if isinstance(exc, FileNotFoundError):
+            return
         self.report.errors += 1
+        if loose:
+            self.report.mode_kept += 1
         if exc.errno == errno.EROFS:
             self._stop("read-only filesystem")
         self._refusals = self._refusals + 1 if exc.errno in (errno.EACCES, errno.EPERM) else 0
@@ -932,14 +962,21 @@ class _Sweep:
             else:
                 report.errors += 1  # the name names a different inode from the lstat's
             self._refusals = 0
+        except _ModeKept:
+            # Not a refusal: the walk goes on, and the entry is counted as one the
+            # sweep reached and could not narrow.
+            report.errors += 1
+            report.mode_kept += 1
+            self._refusals = 0
         except OSError as exc:
-            self._failed(exc)
+            self._failed(exc, loose=True)
 
     def _directory(self, dir_fd: int, name: str, st: os.stat_result, depth: int) -> None:
+        loose = bool(stat.S_IMODE(st.st_mode) & GROUP_OTHER_BITS)
         try:
             fd = os.open(name, _DIR_OPEN_FLAGS, dir_fd=dir_fd)
         except OSError as exc:
-            self._failed(exc)
+            self._failed(exc, loose=loose)
             return
         handed_over = False
         try:
@@ -949,13 +986,19 @@ class _Sweep:
                 return
             if stat.S_IMODE(fst.st_mode) & GROUP_OTHER_BITS:
                 os.fchmod(fd, stat.S_IMODE(fst.st_mode) & ~GROUP_OTHER_BITS)
-                self.report.tightened += 1
+                # Read back, as _chmod_file_to_owner does: a mount that fixes its
+                # modes accepts the fchmod and changes nothing.
+                if stat.S_IMODE(os.fstat(fd).st_mode) & GROUP_OTHER_BITS:
+                    self.report.mode_kept += 1
+                    self.report.errors += 1
+                else:
+                    self.report.tightened += 1
             self._refusals = 0
             if depth + 1 < MAX_SWEEP_DEPTH:
                 handed_over = True  # _push owns the descriptor from here, listed or not
                 self._push(fd, depth + 1)
         except OSError as exc:
-            self._failed(exc)
+            self._failed(exc, loose=loose)
         finally:
             if not handed_over:
                 os.close(fd)
@@ -1046,7 +1089,11 @@ def tighten_stores_to_owner(
     :data:`MAX_SWEEP_DEPTH` below each store. The sweep stops early on ``EROFS``,
     a run of permission refusals, or *should_stop* answering True (also checked
     per entry). Whatever the filesystem answers, it never raises and logs
-    nothing per entry; the report says how far it got. Entries already
+    nothing per entry; the report says how far it got. An entry with group or
+    other bits that the sweep reaches but cannot narrow counts under both
+    ``mode_kept`` and ``errors``, never under ``tightened``, whether the change
+    raises or the filesystem accepts it without applying it (a FAT or exFAT
+    mount). Entries already
     owner-only cost one ``lstat`` and nothing else. A store list that is not
     made of relative paths raises ``ValueError`` (:func:`_store_groups`). A no-op
     on Windows, where the mode bits carry no access control.
@@ -1209,11 +1256,16 @@ def tighten_data_home(
             report.stopped,
             report.visited,
         )
-    elif report.errors:
+        # The stop reason above says what ended the sweep, and ``errors`` may hold
+        # only that. The entries it reached and could not narrow are still reported.
+        could_not_tighten = report.mode_kept
+    else:
+        could_not_tighten = report.errors
+    if could_not_tighten:
         logger.warning(
             "SECURITY: Owner-only sweep of the data home could not tighten %d entr(ies); "
             "they keep their current permissions",
-            report.errors,
+            could_not_tighten,
         )
     if report.unsupported:
         logger.warning(

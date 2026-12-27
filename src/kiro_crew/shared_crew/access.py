@@ -166,7 +166,9 @@ class DirectTailnet:
 
     ``state`` is ``active``, ``off`` or ``unavailable``; ``reason`` says why it
     is not active; ``method`` is how the daemon was reached (a
-    ``tailnet_localapi`` method name); ``urls`` are the plain share links.
+    ``tailnet_localapi`` method name); ``urls`` are the share links. ``origins``
+    are the browser origins of every listener bound, whether or not a link for
+    it is shown; they stay out of :meth:`to_dict`.
     """
 
     state: str = "off"
@@ -175,6 +177,7 @@ class DirectTailnet:
     urls: tuple[str, ...] = ()
     owner_login: str = ""
     addresses: tuple[str, ...] = ()
+    origins: frozenset[str] = frozenset()
 
     @property
     def active(self) -> bool:

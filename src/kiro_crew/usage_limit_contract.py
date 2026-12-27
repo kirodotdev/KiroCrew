@@ -5,8 +5,9 @@ Kiro's usage limits are moving from one monthly allowance to time windows (a
 here, so a change to the service's shape is an edit in this file. Two readers
 consume it:
 
-- a spent limit: the JSON-RPC error frame the Kiro engine sends for an HTTP 402.
-  Its ``data.errorType`` is one of :data:`LIMIT_ERROR_TYPES`. The 402 names no
+- a spent limit: the JSON-RPC error frame the Kiro engine sends when the service
+  refuses a request with ``ServiceQuotaExceededException`` (HTTP 402 in its model).
+  Its ``data.errorType`` is one of :data:`LIMIT_ERROR_TYPES`. The refusal names no
   window and no reset: the service's reason for a spent window is
   ``WINDOW_LIMIT_EXCEEDED``, and a client refreshes GetUsageLimits to learn which
   window is spent and when it resets;
@@ -46,9 +47,11 @@ USAGE_RESET_MAX_AHEAD_SECS: Final[int] = 35 * 24 * 3600
 # --- Spent limit: the Kiro engine's 402 error frame --------------------------
 
 #: The ``data.errorType`` values that mean a usage limit is spent.
-#: ``UsageLimitReachedError`` is the Kiro engine's (KAS) type for every HTTP 402
-#: ``ServiceQuotaExceededException``, a spent window included; ``MonthlyLimitError``
-#: is the older Kiro CLI's.
+#: ``UsageLimitReachedError`` is the Kiro engine's (KAS) type for a quota refusal
+#: whose reason it knows; ``MonthlyLimitError`` is the older Kiro CLI's. An engine
+#: that does not know ``WINDOW_LIMIT_EXCEEDED`` sends a spent window as a plain
+#: internal error (``-32603``, the service's sentence in ``data.details``), which
+#: only the text can tell from a fault.
 LIMIT_ERROR_TYPES: Final[frozenset[str]] = frozenset(
     {"UsageLimitReachedError", "MonthlyLimitError"}
 )
@@ -74,10 +77,21 @@ USED_AMOUNT_KEY: Final[str] = "usedAmount"
 LIMIT_AMOUNT_KEY: Final[str] = "limitAmount"
 #: A breakdown entry's add-on packs, and the totals the pack bar always uses.
 ADD_ON_METADATA_KEY: Final[str] = "addOnMetadata"
+#: The packs themselves, at most :data:`MAX_ADD_ONS`, oldest purchase first.
+ADD_ONS_KEY: Final[str] = "addOns"
+MAX_ADD_ONS: Final[int] = 5
 ADD_ON_TOTAL_USED_KEY: Final[str] = "addOnTotalUsage"
 ADD_ON_TOTAL_LIMIT_KEY: Final[str] = "addOnTotalLimit"
 ADD_ON_TOTAL_USED_AMOUNT_KEY: Final[str] = "addOnTotalUsedAmount"
 ADD_ON_TOTAL_LIMIT_AMOUNT_KEY: Final[str] = "addOnTotalLimitAmount"
+
+#: What the plan allows, in ``subscriptionInfo``: a higher tier to move to, and buying
+#: add-on credits (the wire still calls that one overage). Any other value means no.
+SUBSCRIPTION_KEY: Final[str] = "subscriptionInfo"
+UPGRADE_CAPABILITY_KEY: Final[str] = "upgradeCapability"
+UPGRADE_CAPABLE: Final[str] = "UPGRADE_CAPABLE"
+ADD_ON_CAPABILITY_KEY: Final[str] = "overageCapability"
+ADD_ON_CAPABLE: Final[str] = "OVERAGE_CAPABLE"
 
 #: The longest window name kept; the service's names are short labels.
 _MAX_NAME_CHARS: Final[int] = 60
@@ -195,6 +209,9 @@ def spent_reset_at(windows: list[UsageWindowReading]) -> float | None:
 
 
 __all__ = [
+    "ADD_ONS_KEY",
+    "ADD_ON_CAPABILITY_KEY",
+    "ADD_ON_CAPABLE",
     "ADD_ON_METADATA_KEY",
     "ADD_ON_TOTAL_LIMIT_AMOUNT_KEY",
     "ADD_ON_TOTAL_LIMIT_KEY",
@@ -203,8 +220,12 @@ __all__ = [
     "CURRENCY_KEY",
     "LIMIT_AMOUNT_KEY",
     "LIMIT_ERROR_TYPES",
+    "MAX_ADD_ONS",
     "MAX_RESET_AHEAD_SECS",
     "MAX_USAGE_WINDOWS",
+    "SUBSCRIPTION_KEY",
+    "UPGRADE_CAPABILITY_KEY",
+    "UPGRADE_CAPABLE",
     "USAGE_RESET_MAX_AHEAD_SECS",
     "USAGE_WINDOWS_KEY",
     "USED_AMOUNT_KEY",

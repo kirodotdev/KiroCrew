@@ -410,6 +410,32 @@ def _app_declares_backend(app_name: str) -> bool:
     return bool(getattr(getattr(manifest, "backend", None), "entryPoint", ""))
 
 
+def _release_app_dependencies(app_name: str) -> None:
+    """Only the gateway uninstalls dependencies, so an app removed out here keeps them all."""
+    from kiro_crew.apps.dependency_ledger import release_dependencies
+
+    warning = release_dependencies(app_name)
+    if warning:
+        print(
+            f"⚠️  {warning} To retry, run this command again with no gateway running.",
+            file=sys.stderr,
+        )
+
+
+def _leave_attached_hosts(app_name: str) -> None:
+    """Tell of the machines attached for the removed app: the gateway's sweep detaches them."""
+    from kiro_crew.apps.hosts_attach import RETRIES, ask_to_detach
+    from kiro_crew.cloud.launch_job import LaunchJobStore
+
+    try:
+        told = ask_to_detach(LaunchJobStore(), app_name, write=False)
+    except Exception as exc:  # noqa: BLE001 - the app is gone; the uninstall stands
+        told = [f"Machines attached for {app_name}: {exc}. {RETRIES}"]
+    for text in told:
+        # A label is the page's text.
+        print(f"⚠️  {safe_terminal_line(text)}", file=sys.stderr)
+
+
 def _warn_backend_not_stopped(app_name: str) -> None:
     """Report that a file-only uninstall could not stop the app's backend."""
     print(
@@ -937,6 +963,8 @@ def _handle_app(args: argparse.Namespace) -> None:
             try:
                 reg = register_app(args.name)
                 _print_file_only_app_result(args.name, enabled=True)
+                for warning in result.warnings:
+                    print(f"⚠️  {safe_terminal_line(warning)}", file=sys.stderr)
                 if reg.agents:
                     print(f"   Agents registered: {len(reg.agents)}")
                 if reg.skills:
@@ -1104,6 +1132,8 @@ def _handle_app(args: argparse.Namespace) -> None:
             cleanup = discard_app_session_pointers(args.name)
             print(f"✅ {result.message}")
             _print_pointer_cleanup(args.name, cleanup)
+            _release_app_dependencies(args.name)
+            _leave_attached_hosts(args.name)
             if declares_backend or recorded_port is not None:
                 _warn_backend_not_stopped(args.name)
             if not deregistered:
@@ -1124,6 +1154,8 @@ def _handle_app(args: argparse.Namespace) -> None:
             # it runs here rather than only on the success path.
             if _app_already_gone(result):
                 _print_pointer_cleanup(args.name, discard_app_session_pointers(args.name))
+                _release_app_dependencies(args.name)
+                _leave_attached_hosts(args.name)
             print(f"❌ {result.error}", file=sys.stderr)
             sys.exit(1)
 

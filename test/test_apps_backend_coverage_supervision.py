@@ -13,6 +13,7 @@ the family shares come from ``apps_backend_coverage_helpers.py``.
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
 from unittest.mock import MagicMock, call
@@ -438,6 +439,10 @@ class TestRestartExitedBackend:
         replacement = AppProcess(app_name="app", port=9137, pid=618, proc=_fake_proc(pid=618))
         strict_calls: list[bool] = []
 
+        monkeypatch.setattr(
+            "kiro_crew.apps.execution.shipped_builtin_app_root", lambda _name: Path("/shipped")
+        )
+
         def _evaluate(*_args: Any, **kwargs: Any) -> Any:
             strict_calls.append(kwargs.get("fail_closed") is True)
             if len(strict_calls) == 1:
@@ -502,6 +507,9 @@ class TestRestartExitedBackend:
         ap = self._track()
         replacement = AppProcess(app_name="app", port=9137, pid=618, proc=_fake_proc(pid=618))
         monkeypatch.setattr(bmod, "_app_enabled_state", lambda _name: True)
+        monkeypatch.setattr(
+            "kiro_crew.apps.execution.shipped_builtin_app_root", lambda _name: Path("/shipped")
+        )
         monkeypatch.setattr(bmod, "_forget_app_pid_if", lambda *_args: None)
         monkeypatch.setattr(
             "kiro_crew.apps.backend._app_activation_denied", lambda _name, **_kwargs: None

@@ -9,8 +9,9 @@ in the vault.
 Gates, in order: app tokens are refused; only the owner reads or writes; a write
 must come from the machine running the gateway, as every channel settings panel's
 save does (a remote or tunnelled session cannot plant a chat app token); the
-``member`` named must be the one Bot the slug belongs to. A read never returns a
-token. A change is applied to the running host at once
+``member`` named must be the one Bot the slug belongs to; a new connection is refused
+for a Bot whose chat runs on a harness that cannot mount the connection's tools
+(``bot_grant.chat_harness_without_tools``). A read never returns a token. A change is applied to the running host at once
 (``channel_host.boot.apply_config``): only the server of a changed entry restarts.
 While no host runs (the switch was off at the gateway's start) a change waits for
 a gateway restart, and the read says per connection whether it still waits.
@@ -130,7 +131,53 @@ def _payload(cfg: KiroCrewConfig, slug: str, bot: str) -> dict[str, Any]:
         # What the owner field offers on a button: the built-in Slack's saved
         # owner id, when there is one. The route is the owner's only.
         "saved_owner_id": _saved_owner_id(cfg),
+        # The harness this Bot chats on when it cannot mount a connection's tools
+        # ("" when it can): a new connection is then refused (:func:`_no_tools_refusal`).
+        "no_tools_harness": (no_tools := _no_tools_harness(cfg, bot)),
+        # The harnesses it could switch to that can (only when it cannot).
+        "reply_harnesses": _reply_harnesses(cfg) if no_tools else [],
     }
+
+
+def _reply_harnesses(cfg: KiroCrewConfig) -> list[str]:
+    from kiro_crew.channel_host.bot_grant import reply_harness_labels
+
+    try:
+        return reply_harness_labels(cfg)
+    except Exception:  # noqa: BLE001 - the row then names no harness
+        logger.warning("bot channels: harness list unreadable", exc_info=True)
+        return []
+
+
+def _no_tools_harness(cfg: KiroCrewConfig, bot: str) -> str:
+    """The readable name of the harness *bot* chats on when it mounts no channel
+    tools, else "". Blocking; an unreadable harness refuses nothing here."""
+    from kiro_crew.channel_host.bot_grant import chat_harness_without_tools
+    from kiro_crew.crewmate_harness import harness_label
+
+    try:
+        stored = chat_harness_without_tools(cfg, bot)
+    except Exception:  # noqa: BLE001 - the chat's own start reports an unreadable harness
+        logger.warning("bot channels: harness of %s unreadable", bot, exc_info=True)
+        return ""
+    return harness_label(stored) if stored else ""
+
+
+def _no_tools_refusal(cfg: KiroCrewConfig, bot: str) -> web.Response | None:
+    """A refusal when *bot*'s chat could hear a connection and never answer it. Blocking."""
+    harness = _no_tools_harness(cfg, bot)
+    if not harness:
+        return None
+    return web.json_response(
+        {
+            "error": f"this Bot chats on {harness}, which cannot use a connection's tools, "
+            "so it could read messages and never reply; pick another harness in its "
+            "settings first",
+            "code": "harness_without_channel_tools",
+            "harness": harness,
+        },
+        status=409,
+    )
 
 
 def _saved_owner_id(cfg: KiroCrewConfig) -> str:
@@ -300,6 +347,11 @@ async def api_bot_channel_put(request: web.Request) -> web.Response:
             "preview_off", "turn on MCP events and Slack v2 in Feature previews first", 409
         )
     creating = body.get("create") is True
+    # A new connection only: an existing one stays editable (a token rotated, the
+    # senders narrowed) and removable while its Bot is on such a harness.
+    refused = await asyncio.to_thread(_no_tools_refusal, cfg, bot) if creating else None
+    if refused is not None:
+        return refused
     kind = request.match_info["kind"]
     # Over the relay a Slack entry takes no token (fresh below is then empty) and
     # must list a channel; the transport is read once, for the parse and the build.

@@ -179,6 +179,7 @@ from kiro_crew.acp.kas_prompt import (
     _KAS_FALLBACK_PROMPT_AGENTS,
     _PROMPT_FILE_SCHEME,
     prompt_file_path,
+    prompt_file_spelling,
     spec_prompt,
 )
 from kiro_crew.acp.kas_prompt_paths import is_unsafe_prompt_path as _is_unsafe_prompt_path
@@ -296,6 +297,7 @@ def spec_keys_without_carrier(
     oauth_features: frozenset[str] = frozenset(),
     session_key: str = "",
     governance_app: str | None = None,
+    names_per_tool_exclusions: bool = False,
 ) -> list[str]:
     """What *spec* sets that the session runs without, sorted.
 
@@ -322,9 +324,15 @@ def spec_keys_without_carrier(
     a confidential block that keeps a ``clientId`` is sent and so not named.
     *oauth_features* are the engine's ``oauth`` wire features
     (``kas_engine_features.version_features``): a block that keeps only a ``mode``
-    the engine takes is sent, and so not named.
+    the engine takes is sent, and so not named. *names_per_tool_exclusions* says the
+    backend applies only a whole-server ``excludedTools`` entry (Strands); each other
+    entry is then named as ``excludedTools[<entry>]``.
     """
     lost = [k for k in SPEC_KEYS_WITHOUT_CARRIER if spec.get(k)]
+    if names_per_tool_exclusions:
+        from kiro_crew.providers.mirrors.strands import unapplied_excluded_tools
+
+        lost.extend(f"excludedTools[{entry}]" for entry in unapplied_excluded_tools(spec))
     lost.extend(projected_resources(spec.get("resources"))[1])
     if user_tool_aliases(spec.get("toolAliases")):
         lost.append("toolAliases")
@@ -568,7 +576,7 @@ def resolve_prompt(
     except (OSError, RuntimeError) as exc:  # ``~nosuchuser``, a symlink loop
         bad = f"agent {agent_id!r} prompt path {ref!r} cannot be resolved: {exc}"
         raise KasPromptFileUnreadable(bad, agents_dir / ref) from exc
-    if _is_unsafe_prompt_path(path):
+    if _is_unsafe_prompt_path(path, prompt_file_spelling(ref, agents_dir)):
         raise KasAgentTranslationError(
             f"agent {agent_id!r} prompt path {str(path)!r} is not an allowed location; "
             "refusing to inline it"
@@ -829,17 +837,20 @@ def _audit_permission_decision(refs: str, outcome: str, reason: str, agent_id: s
         logger.debug("SEL audit unavailable for KAS projection decision", exc_info=True)
 
 
-def _audit_skill_scope(rules: tuple[dict[str, Any], ...], agent_id: str) -> None:
+def _audit_skill_scope(
+    rules: tuple[dict[str, Any], ...], agent_id: str, *, replaces: bool = False
+) -> None:
     """Record the skill-scope denies a projection adds in the security event log.
 
     They narrow only, so no ceiling decides them, but they are part of the session's
-    permission policy and the trail must be able to reconstruct it. Never fails the
-    projection on an audit error.
+    permission policy and the trail must be able to reconstruct it. *replaces*
+    says that *rules* took the place of those recorded for this agent before them. Never
+    fails the projection on an audit error.
     """
     try:
         sel().log_api_access(
             caller="system",
-            operation="kas_skill_scope_denied",
+            operation="kas_skill_scope_replaced" if replaces else "kas_skill_scope_denied",
             outcome="ok",
             source="kas_agent_projection",
             resources=f"{_skill_scope_summary(rules)} for agent {agent_id or '?'}",
@@ -1180,7 +1191,7 @@ def to_client_custom_agent(
         spec, authored_policy, tools_settings, "fs_write"
     ):
         out[CREW_ANSWERED_PATHS_KEY] = answered_paths
-    # The read tool's `allowedPaths`, answered alike (`gate_tiers._spec_read_granted`).
+    # The read tool's `allowedPaths`, answered alike (`gate_spec_tiers._spec_read_granted`).
     read_paths = crew_answered_read_paths(tools_settings)
     if read_paths and not _allowed_commands_withheld(
         spec, authored_policy, tools_settings, "fs_read"

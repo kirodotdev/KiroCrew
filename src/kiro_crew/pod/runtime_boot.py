@@ -22,7 +22,7 @@ from pathlib import Path
 from kiro_crew import pinned_fs, pod_host_sign_in
 from kiro_crew.inherited_signal_ignores import kept_across_exec
 from kiro_crew.owner_only_files import mkdirs_owner_only
-from kiro_crew.pod import env_overrides, launchd
+from kiro_crew.pod import detached, env_overrides, launchd
 from kiro_crew.pod import provision as prov
 from kiro_crew.pod import runtime, runtime_attestation, runtime_home, runtime_ports
 from kiro_crew.pod import sign_in as pod_sign_in
@@ -498,6 +498,31 @@ def boot(cfg: PodConfig, name: str) -> int:
     return code
 
 
+#: The pod CLI's unit prefix on an attached host, as ``cloud/host_pod_job_env.py``'s
+#: ``POD_UNIT_PREFIX`` sets it (that module runs in the host job, never in a pod's boot).
+ATTACHED_UNIT_PREFIX = "kchp-pod"
+
+
+def _boot_sign_in(cfg: PodConfig, env_data: dict, host_home: str) -> pod_sign_in.PodSignIn:
+    """The sign-in this boot applies (``pod_sign_in.resolve``).
+
+    A pod of an attached host's registry (:data:`ATTACHED_UNIT_PREFIX`) whose env file
+    records ``api_key`` and finds no key boots signed out (``none``) instead of falling back
+    to ``host``, which would keep a key the service manager's environment carries.
+    """
+    sign_in = pod_sign_in.resolve(env_data, host_home, live_port=cfg.live_port)
+    if (
+        cfg.unit_prefix == ATTACHED_UNIT_PREFIX
+        and sign_in.mode == pod_sign_in.MODE_HOST
+        and pod_sign_in.recorded_mode(env_data) == pod_sign_in.MODE_API_KEY
+    ):
+        return pod_sign_in.PodSignIn(
+            pod_sign_in.MODE_NONE,
+            note="no Kiro API key is saved for pods on this host, so the pod starts signed out",
+        )
+    return sign_in
+
+
 def _boot_unguarded(cfg: PodConfig, name: str) -> int:
     """The boot body. Call :func:`boot`, never this: a ``PodError`` raised here is
     a refusal that must be recorded and given a terminal exit code, and only the
@@ -628,7 +653,7 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
     print(f"kirocrew-pod: name={name} port={port} home={home_dir} checkout={checkout}")
     host_home = env_data.get(pod_host_sign_in.HOST_HOME_KEY, "")
     # Read here, outside every sandbox: the saved pod key is in the host's .env.
-    sign_in = pod_sign_in.resolve(env_data, host_home, live_port=cfg.live_port)
+    sign_in = _boot_sign_in(cfg, env_data, host_home)
     embedless = runtime.embeddings_disabled(env_data)
     pod_env = runtime.build_pod_env(
         cfg,
@@ -783,6 +808,10 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
             pod_env,
             gateway_pid_record=runtime_attestation._pod_pid_record_path(cfg, name, port),
         )
+    if os.environ.get(detached.RUN_ID_ENV):
+        # Started by the detached backend: the gateway keeps the run id, and its own
+        # log rotation bounds what it writes from here on.
+        detached.attach_gateway_output(home_dir, pod_env)
     try:
         with kept_across_exec():
             os.execve(str(bin_path), [str(bin_path), *argv], pod_env)

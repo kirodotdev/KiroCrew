@@ -45,6 +45,7 @@ from kiro_crew.dashboard import crew_api_chat_stream as stream
 from kiro_crew.dashboard import crew_api_chat_stream_route as route
 from kiro_crew.dashboard import route_access
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
+from kiro_crew.dashboard.crew_tool_data import fields
 from kiro_crew.dashboard.turn_end_event import RESULTS
 from kiro_crew.testing.wait import await_until
 
@@ -148,6 +149,7 @@ def test_any_reader_gets_the_rest_with_no_gap_no_repeat_and_the_same_numbers(see
         _valid(event)
     assert whole[-1]["response"]["id"] == record.response_id
     assert whole[-1]["response"]["metadata"] == {"chat": CHAT, "turn": "1"}
+    assert whole[-1]["response"]["crew"]["message_ids"] == []
 
 
 def test_one_message_item_per_segment_and_a_run_given_back_stays_in_its_item() -> None:
@@ -618,6 +620,8 @@ async def test_text_a_call_text_and_an_approval_are_items_in_turn_order(row_mid)
         "arguments": '{"path": "a"}',
         "output": "file text",
         "error": None,
+        # Nothing noted what the engine said of it (test_crew_api_tool_details).
+        "crew": {"tool_call_id": "tc-1", **fields(None)},
     }
     approval = {
         "type": "mcp_approval_request",
@@ -625,6 +629,9 @@ async def test_text_a_call_text_and_an_approval_are_items_in_turn_order(row_mid)
         "server_label": "files",
         "name": "fs_write",
         "arguments": '{"path": "b"}',
+        "crew": dict.fromkeys(
+            ("tool_call_id", "tool_call_id_truncated", "options", "options_truncated")
+        ),
     }
     done = _done(events)
     assert done[1] == call and done[3] == approval
@@ -872,8 +879,8 @@ async def _run(events: list[Any]) -> tuple[TurnRecord, list[stream._Turn]]:
     opened: list[stream._Turn] = []
     real = stream.open_turn
 
-    def _spy(state: Any, slot: Any, turn: int, start_mid: str = "") -> None:
-        real(state, slot, turn, start_mid)
+    def _spy(state: Any, slot: Any, turn: int, *rest: Any) -> None:
+        real(state, slot, turn, *rest)
         found = stream.running(state, slot.key)
         if found is not None:
             opened.append(found)
@@ -1191,7 +1198,9 @@ async def test_the_frames_and_the_card_feed_one_call_and_one_approval(framed) ->
         "builtin",
         '{"path": "notes.txt"}',
     )
-    assert result == {"call": "tc-1", "output": "written"}
+    # A result with no frame of its own is the row's whole output, so its size is known.
+    size = {"output_truncated": False, "output_bytes": 7}
+    assert result == {"call": "tc-1", "output": "written", "data": size}
     # No reader and no chat stream: the approval record was never read.
     assert ask.task is None and ask.settled and ask.approval_id is None
     events = _taken(turn)
@@ -1867,8 +1876,8 @@ async def test_a_turn_keeps_the_row_it_opened_at_until_it_ends() -> None:
     seen: list[tuple[Any, ...]] = []
     real = stream.open_turn
 
-    def _spy(state: Any, slot: Any, turn: int, start_mid: str = "") -> None:
-        real(state, slot, turn, start_mid)
+    def _spy(state: Any, slot: Any, turn: int, *rest: Any) -> None:
+        real(state, slot, turn, *rest)
         last = row_mid(slot.messages[-1]) if slot.messages else ""
         seen.append((stream.turn_start(state, slot.key), turn, last, state, slot.key))
 

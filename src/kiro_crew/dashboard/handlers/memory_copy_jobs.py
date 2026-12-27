@@ -35,6 +35,8 @@ from ._shared import (
 from .memory_member import _error, _private_tier, _seed_items, copy_unavailable
 
 _JOB_ID = re.compile(r"[0-9a-f]{32}")
+#: Most stores one outgoing-list reply opens; the client follows ``cursor`` for the rest.
+_OUTGOING_PAGE = 50
 #: A client-made id for one press of Copy, so the same press sent twice is one job.
 _ACTION_ID = re.compile(r"[A-Za-z0-9_-]{8,64}")
 #: A store's copy epoch as a view carries it: ``''`` before the first copy.
@@ -149,9 +151,14 @@ async def api_memory_copy_jobs(request: web.Request) -> web.Response:
     return web.json_response({"store": target, "jobs": found, "epoch": epoch})
 
 
-def _targets_holding(source: str) -> list[tuple[str, str | None]]:
-    """``(store, kept_name)`` of every declared V2 store whose job headers name *source*.
+def _targets_holding(
+    source: str, after: str | None = None
+) -> tuple[list[tuple[str, str | None]], str | None]:
+    """``(store, kept_name)`` of the declared V2 stores whose job headers name *source*,
+    one page of them, and the cursor of the next page (``None`` on the last).
 
+    A page looks at most :data:`_OUTGOING_PAGE` candidate stores, in name order,
+    after the store named *after*; the cursor is the last store it looked at.
     A store no living bot binds (a deleted bot's kept memory) is included, so
     its copies still show on the page they came from: *kept_name* is the name
     its bot last showed; ``None`` for a living bot's store. A store whose
@@ -160,11 +167,18 @@ def _targets_holding(source: str) -> list[tuple[str, str | None]]:
     from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE, usable_store_names
 
     config, living = scheduler.binding_snapshot()
+    candidates = [
+        name
+        for name in sorted(usable_store_names(config.memory_stores))
+        if (after is None or name > after)
+        and name not in (source, DEFAULT_MEMORY_STORE)
+        and getattr(config.memory_stores[name], "memory_version", 1) == 2
+    ]
+    page = candidates[:_OUTGOING_PAGE]
+    cursor = page[-1] if len(candidates) > len(page) else None
     out: list[tuple[str, str | None]] = []
-    for name in sorted(usable_store_names(config.memory_stores)):
+    for name in page:
         record = config.memory_stores[name]
-        if name in (source, DEFAULT_MEMORY_STORE) or getattr(record, "memory_version", 1) != 2:
-            continue
         kept = None
         if name not in living:
             label = getattr(record, "former_owner", "") or getattr(record, "owner_member", "")
@@ -176,7 +190,7 @@ def _targets_holding(source: str) -> list[tuple[str, str | None]]:
             continue
         if any(row["source_store"] == source for row in rows):
             out.append((name, kept))
-    return out
+    return out, cursor
 
 
 async def api_memory_copy_jobs_outgoing(request: web.Request) -> web.Response:
@@ -186,6 +200,8 @@ async def api_memory_copy_jobs_outgoing(request: web.Request) -> web.Response:
     too, including those in a deleted bot's kept memory (``name`` is the name
     that bot showed; they offer no action, since no route opens that store).
     A living bot's target that cannot be read is listed with ``error``.
+    One reply covers one page of stores (:func:`_targets_holding`); a non-null
+    ``cursor`` is sent back as ``?cursor=`` for the next page.
     """
     from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE
 
@@ -197,7 +213,9 @@ async def api_memory_copy_jobs_outgoing(request: web.Request) -> web.Response:
         return refusal
     source_name = source or DEFAULT_MEMORY_STORE
     try:
-        targets = await asyncio.to_thread(_targets_holding, source_name)
+        targets, cursor = await asyncio.to_thread(
+            _targets_holding, source_name, request.query.get("cursor") or None
+        )
         snapshot = await asyncio.to_thread(scheduler.binding_snapshot)
     except (ValueError, OSError, sqlite3.Error):
         return copy_unavailable(source_name)
@@ -226,7 +244,7 @@ async def api_memory_copy_jobs_outgoing(request: web.Request) -> web.Response:
                 {"store": target, "jobs": [], "error": "store_unavailable"}
                 | ({} if kept is None else {"name": kept})
             )
-    return web.json_response({"store": source_name, "targets": found})
+    return web.json_response({"store": source_name, "targets": found, "cursor": cursor})
 
 
 def _db_file(store: str) -> Any:

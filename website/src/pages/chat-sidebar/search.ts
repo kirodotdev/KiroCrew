@@ -8,21 +8,35 @@ import type { ChatFolder } from '../../types'
 
 /** How much of this machine's session store a search read, present only when its
  *  scan window (`session.search_scan_window`) left older sessions unsearched.
- *  `local` is set by the federated search, whose rows also come from other crews
- *  while the count is this machine's alone. */
-export interface SessionSearchScan { searched: number; total: number; local: boolean }
+ *  `start` is how many sessions precede the window the reply scored (0 for the
+ *  newest), absent when the gateway did not say; a window past the end can have
+ *  `start > searched` after the reply covers the whole store. `local` is set by
+ *  the federated search, whose rows also come from other crews while the count is
+ *  this machine's alone. */
+export interface SessionSearchScan { start?: number; searched: number; total: number; local: boolean }
 
-/** The response's `scan`, or `null` when it is absent or not two sane counts. */
-export function sessionSearchScan(d: unknown): SessionSearchScan | null {
+/** The response's `scan` as read, cut short or not, or `null` when it is absent or not sane counts. */
+export function sessionSearchRange(d: unknown): SessionSearchScan | null {
   const scan = (d as { scan?: unknown } | null | undefined)?.scan as
-    | { searched?: unknown; total?: unknown; scope?: unknown }
+    | { start?: unknown; searched?: unknown; total?: unknown; scope?: unknown }
     | undefined
   if (!scan || typeof scan !== 'object') return null
-  const { searched, total } = scan
+  const { start, searched, total } = scan
   if (!Number.isSafeInteger(searched) || !Number.isSafeInteger(total)) return null
   const s = searched as number
   const t = total as number
-  return s >= 0 && s < t ? { searched: s, total: t, local: scan.scope === 'local' } : null
+  if (s < 0 || s > t) return null
+  const out: SessionSearchScan = { searched: s, total: t, local: scan.scope === 'local' }
+  if (Number.isSafeInteger(start) && (start as number) >= 0 && ((start as number) <= s || s === t)) {
+    out.start = start as number
+  }
+  return out
+}
+
+/** The response's `scan` while it says older sessions were left unsearched, else `null`. */
+export function sessionSearchScan(d: unknown): SessionSearchScan | null {
+  const scan = sessionSearchRange(d)
+  return scan && scan.searched < scan.total ? scan : null
 }
 
 /** That the meaning index a search read is still being built
@@ -114,6 +128,9 @@ export function useDebouncedSessionSearch<T>(
   return useDebouncedSessionSearchState(query, transform, revalidateSignal, federated).result
 }
 
+/** The trimmed query and folder scope a search result answered. */
+export interface SessionSearchAnswered { query: string; folderId: string | null }
+
 type SessionSearchTransform<T> = (sessions: { key: string; title?: string; snippet?: string; match?: 'text' | 'meaning'; created?: string; modified?: number; agent?: string; memory_mode?: 'persistent' | 'incognito' | 'temporary'; folder_id?: string; instance_id?: string; instance_name?: string }[], scan: SessionSearchScan | null, semantic: SessionSemanticCoverage | null) => T
 
 /**
@@ -134,10 +151,12 @@ export function useDebouncedSessionSearchState<T>(
   revalidateSignal?: string,
   federated = false,
   folderId: string | null = null,
-): { result: T | null; failed: boolean } {
-  const [state, setState] = useState<{ result: T | null; failed: boolean }>({ result: null, failed: false })
-  const setResult = (result: T | null) => setState({ result, failed: false })
-  const setFailed = () => setState({ result: null, failed: true })
+): { result: T | null; failed: boolean; answered: SessionSearchAnswered | null } {
+  const [state, setState] = useState<{ result: T | null; failed: boolean; answered: SessionSearchAnswered | null }>(
+    { result: null, failed: false, answered: null },
+  )
+  const setResult = (result: T | null, answered: SessionSearchAnswered | null = null) => setState({ result, failed: false, answered })
+  const setFailed = () => setState({ result: null, failed: true, answered: null })
   const token = useRef(0)
   const queryRef = useRef(query)
   queryRef.current = query
@@ -194,9 +213,10 @@ export function useDebouncedSessionSearchState<T>(
     const t = setTimeout(async () => {
       const runCurrentSearch = async (currentQuery: string, currentToken: number) => {
         try {
+          const answered = { query: currentQuery, folderId: folderIdRef.current }
           const d = await fetchSessions(currentQuery)
           if (cancelled || currentToken !== token.current) return false
-          setResult(transform(d.sessions || [], sessionSearchScan(d), sessionSemanticCoverage(d)))
+          setResult(transform(d.sessions || [], sessionSearchScan(d), sessionSemanticCoverage(d)), answered)
         } catch {
           if (cancelled || currentToken !== token.current) return false
           setFailed()
@@ -247,9 +267,10 @@ export function useDebouncedSessionSearchState<T>(
       }
       const myToken = ++token.current
       try {
+        const answered = { query: q, folderId: folderIdRef.current }
         const d = await fetchSessions(q)
         if (cancelled || myToken !== token.current) return
-        setResult(transform(d.sessions || [], sessionSearchScan(d), sessionSemanticCoverage(d)))
+        setResult(transform(d.sessions || [], sessionSearchScan(d), sessionSemanticCoverage(d)), answered)
       } catch {
         if (cancelled || myToken !== token.current) return
         setFailed()

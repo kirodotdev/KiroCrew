@@ -71,8 +71,8 @@ _MODEL_OBJECT_RE = (
 )
 _BEHAVIORAL_MODEL_PIN_RE = re.compile(
     rf"(?:\b(?:always|never|should|must)\s+{_MODEL_SELECTION_VERB_RE}"
-    rf"|(?:^|[.!?{SPACED_SENTENCE_ENDS}]\s+|[{SPACELESS_SENTENCE_ENDS}]\s*|\n\s*)"
-    rf"\s*(?:(?:for|when)\b[^,\n]{{0,120}},\s*)?"
+    rf"|(?:^\s*|[.!?{SPACED_SENTENCE_ENDS}]\s+|[{SPACELESS_SENTENCE_ENDS}]\s*|\n\s*)"
+    rf"(?:(?:for|when)\b[^,\n]{{0,120}},\s*)?"
     rf"(?:(?:please|kindly)\s+)?(?:do\s+)?"
     rf"{_MODEL_SELECTION_VERB_RE})"
     rf"\s+{_MODEL_OBJECT_RE}",

@@ -539,6 +539,9 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
             async with asyncio.timeout(info.timeout_secs or None) as info._exec_timeout:
                 await self._manager._run_inner(info, session_key)
         finally:
+            if info._late_approvals is not None:
+                info._late_approvals.close()
+                info._late_approvals = None
             background_settle.release(session_key)
             info._exec_timeout = None
             trace_turns.release_turn_root(_trace_root)

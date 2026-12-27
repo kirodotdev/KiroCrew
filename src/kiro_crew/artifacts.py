@@ -97,6 +97,9 @@ from kiro_crew.artifact_source import is_verifiable_root  # noqa: F401 - facade 
 from kiro_crew.artifact_store import comments as _threads  # noqa: F401 - facade surface
 from kiro_crew.artifact_store import dashboard_package as _dashboard  # noqa: F401 - facade surface
 from kiro_crew.artifact_store import (  # noqa: F401 - loads owner
+    dashboard_refresh as _dashboard_refresh,
+)
+from kiro_crew.artifact_store import (  # noqa: F401 - loads owner
     dashboard_widgets as _dashboard_widgets,
 )
 from kiro_crew.artifact_store import records as _records

@@ -10,12 +10,13 @@
 import type { ChatMessage, ChatSlot } from '../../types'
 import type { ElicitationField, ElicitationMeta } from '../chat/ElicitationCard'
 import { offeredReplyOptions } from '../chat/command-center/model'
+import type { QuestionOptionBrief, QuestionRecommendation } from '../../types/questionBrief'
 
 /** One question of a question card, as `chat.pendingQuestions` stores it. */
-export interface CardQuestion {
+export interface CardQuestion extends QuestionRecommendation {
   question: string
   header?: string
-  options: Array<{ label: string; description?: string }>
+  options: Array<{ label: string; description?: string } & QuestionOptionBrief>
   multiSelect?: boolean
   choicesOnly?: boolean
 }

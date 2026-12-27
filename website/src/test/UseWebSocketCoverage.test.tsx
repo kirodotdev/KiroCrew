@@ -23,7 +23,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { renderHook, act, waitFor } from '@testing-library/react'
 import { createElement } from 'react'
 import { Provider } from 'react-redux'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query'
 import { createTestStore } from './helpers'
 import {
   useWebSocket,
@@ -370,6 +370,15 @@ describe('useWebSocket frame router', () => {
     // The overlap audit is refreshed too, so related-skill hints never go stale.
     expect(keys).toEqual(expect.arrayContaining([['skills-pending'], ['skills'], ['skills-audit']]))
     expect(dash().connected).toBe(true)
+  })
+
+  it('re-reads the queue when drafting starts during its first read', async () => {
+    const { ws } = mount()
+    const queryFn = vi.fn().mockReturnValueOnce(new Promise(() => {})).mockResolvedValue({ drafting: true })
+    const stop = new QueryObserver(testQueryClient, { queryKey: ['skills-pending'], queryFn }).subscribe(() => {})
+    act(() => { ws.simulateMessage({ type: 'skills.drafting_changed', data: { active: true } }) })
+    await waitFor(() => expect(testQueryClient.getQueryData(['skills-pending'])).toEqual({ drafting: true }))
+    stop()
   })
 
   it('acknowledges and un-acknowledges a delivered notification by timestamp', () => {

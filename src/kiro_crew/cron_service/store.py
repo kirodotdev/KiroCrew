@@ -407,6 +407,7 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         # edit) loads as no ids, so the job still saves and no id names an entry.
         acked_item_ids=_ack_ids_field(j.get("acked_item_ids")),
         acked_item_ids_digest=_guard_str("acked_item_ids_digest"),
+        ack_receipts=_ack_ids_field(j.get("ack_receipts")),
         created_by=_guard_str("created_by"),
         source_preset=_guard_str("source_preset"),
         source_template_prompt=_guard_str("source_template_prompt"),
@@ -500,13 +501,22 @@ def _is_loadable_record(j: dict[str, Any]) -> bool:
     Asks :func:`_job_from_record` itself; ``isinstance(j, dict)`` is too weak
     (``{}`` is a dict the loader rejects).
     """
+    return record_load_error(j) is None
+
+
+def record_load_error(j: dict[str, Any]) -> Exception | None:
+    """Why the scheduler could not build a job from *j*, or None when it can. NEVER raises.
+
+    :func:`_is_loadable_record` with the reason kept, so a snapshot restore can name
+    the entry it leaves out and say what is wrong with it.
+    """
     try:
         # No WARNING: this probe runs on every status push and never precedes
         # a rewrite, so the coercion warning belongs to _load alone.
         _job_from_record(j, warn_on_coercion=False)
-    except Exception:
-        return False
-    return True
+    except Exception as exc:
+        return exc
+    return None
 
 
 def _read_job_records(path: Path) -> tuple[list[dict[str, Any]], bool]:
@@ -697,6 +707,8 @@ def job_record(j: CronJob) -> dict[str, Any]:
     if any(j.acked_item_ids):
         record["acked_item_ids"] = j.acked_item_ids
         record["acked_item_ids_digest"] = j.acked_item_ids_digest
+    if j.ack_receipts:
+        record["ack_receipts"] = j.ack_receipts
     # A job with no project directory saves to the bytes an older build wrote.
     if j.project_path:
         record["project_path"] = j.project_path
@@ -738,7 +750,7 @@ def job_record(j: CronJob) -> dict[str, Any]:
 #: cannot drift: a job that sets each conditionally written key
 #: (``user_pause_generation``, ``user_pause_requested``, ``managed_by``, ``app_manifest_digest``,
 #: ``crew_api_conversation``, ``crew_api_response``, ``crew_api_run_at``, ``crew_api_status``, ``person_owner_key``, ``released_app_origin``, ``owner_member_id`` with ``owner_approval_mode``,
-#: ``acked_item_ids`` with ``acked_item_ids_digest``,
+#: ``acked_item_ids`` with ``acked_item_ids_digest``, ``ack_receipts``,
 #: ``project_path``, ``new_chat_per_run``, ``notify_only``, ``secret_env_resurfaced_pin``,
 #: ``on_tab_close``, ``header``, ``channel_type`` with ``target_id``, ``last_error_kind``,
 #: ``limit_hold_until``, ``usage_hold_until``, ``usage_hold_account``,
@@ -786,6 +798,7 @@ _KNOWN_JOB_KEYS = frozenset(
             alert_after_failures=2,
             acked_item_ids=["-"],
             acked_item_ids_digest="-",
+            ack_receipts=["-"],
         )
     )
 )

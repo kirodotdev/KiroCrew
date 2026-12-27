@@ -334,6 +334,45 @@ async def test_an_edit_after_the_version_check_gets_no_grant(home, action):
         assert cron_deny_allow.run_waivers(live) == frozenset()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "action, already, settles",
+    [("allow", False, True), ("allow", True, True), ("once", False, True), ("remove", True, False)],
+)
+async def test_a_rule_allowed_takes_its_refusal_off_the_bell(home, action, already, settles):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from kiro_crew.dashboard.handlers import job_deny_rules
+
+    live = _job([], "")
+    if already:
+        pin, staged = cron_deny_allow.mint_allows(live, [_KEY], revoke=False)
+        cron_deny_allow.commit_allows("job1", staged)
+        live = _job([_KEY], pin)
+    crons = MagicMock()
+    crons.get_job_async = AsyncMock(return_value=live)
+    crons.update_job_async = AsyncMock(return_value=live)
+    crons.trigger_run = MagicMock(return_value=True)
+    state = MagicMock(crons=crons)
+    with (
+        patch.object(job_deny_rules, "_sel"),
+        patch.object(cron_deny_allow, "offerable_key", return_value=True),
+        patch.object(cron_deny_allow, "refusal_offered", return_value=True),
+        patch.object(cron_deny_allow, "settle_refusal") as settle,
+    ):
+        resp = await job_deny_rules._decide(
+            SimpleNamespace(app={"state": state}),
+            "job1",
+            action,
+            _KEY,
+            cron_deny_allow.work_digest(live),
+        )
+    assert resp.status == 200
+    assert [call.args for call in settle.call_args_list] == (
+        [(state, "job1", _KEY)] if settles else []
+    )
+
+
 def test_a_job_reports_to_the_channel_that_scheduled_it(home):
     origin = SimpleNamespace(
         _channel_reply_link=lambda key: object() if key.startswith("discord:") else None

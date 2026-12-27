@@ -651,6 +651,30 @@ class TestSnapshotProcessTree:
         assert lines == {"200:100:2000", "300:100:3000", "400:100:4000"}
 
     @pytest.mark.asyncio
+    async def test_a_child_that_exited_before_the_capture_is_not_recorded(self, tmp_path):
+        """No start id means no row: the sweep could not tell its pid's next owner apart."""
+        client = AcpClient.__new__(AcpClient)
+        client._pid = 100
+        client._child_pids = {}
+        start_ids = {200: "2000", 300: None}
+
+        with (
+            patch("kiro_crew.acp.client._get_child_pids", return_value=[200, 300]),
+            patch("kiro_crew.platform_compat.get_process_start_id", side_effect=start_ids.get),
+            patch("kiro_crew.acp.client._read_basename", return_value=b"node"),
+            patch("kiro_crew.session_pid.config_dir", return_value=tmp_path),
+        ):
+            await client._snapshot_process_tree()
+            assert client._child_pids == {200: ("2000", b"node")}
+            assert _book(tmp_path) == {"200:100:2000"}
+
+            # The tree reuses the number: the next snapshot records the new child.
+            start_ids[300] = "3000"
+            await client._snapshot_process_tree()
+
+        assert _book(tmp_path) == {"200:100:2000", "300:100:3000"}
+
+    @pytest.mark.asyncio
     async def test_no_descendants_no_tracking(self):
         client = AcpClient.__new__(AcpClient)
         client._pid = 100

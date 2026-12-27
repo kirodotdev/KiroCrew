@@ -17,19 +17,16 @@ from pathlib import PurePosixPath
 import pytest
 import source_corpus
 
+import kiro_crew.apps.builtins as builtins_pkg
+
 #: Per-app directories that still ship, keyed by the directory that holds them.
 SHIPPED_APP_DIRS: dict[str, frozenset[str]] = {
-    "src/kiro_crew/apps/builtins": frozenset({"auto_improvement", "aws_control", "workflows"}),
-    "website/src/apps": frozenset(
-        {"auto-improvement", "aws-control", "crew-companion", "mochi", "workflows"}
-    ),
+    "src/kiro_crew/apps/builtins": frozenset({"workflows"}),
+    "website/src/apps": frozenset({"crew-companion", "mochi", "workflows"}),
     "website/public/app-assets": frozenset(
         {
             "app-store",
-            "auto-improvement",
-            "aws-control",
             "channels",
-            "feature-previews",
             "projects",
             "workflows",
         }
@@ -40,8 +37,6 @@ SHIPPED_APP_DIRS: dict[str, frozenset[str]] = {
 #: ``app.json`` manifests outside the examples and the test fixtures.
 SHIPPED_MANIFESTS: frozenset[str] = frozenset(
     {
-        "src/kiro_crew/apps/builtins/auto_improvement/app.json",
-        "src/kiro_crew/apps/builtins/aws_control/app.json",
         "src/kiro_crew/apps/builtins/workflows/app.json",
         "website/public/apps/demo-app/app.json",
     }
@@ -106,6 +101,11 @@ def test_per_app_directories_are_the_closed_set(parent, repo_files):
 def test_app_manifests_are_the_closed_set(repo_files):
     actual = _manifests(repo_files)
     assert actual == SHIPPED_MANIFESTS, _diff_message("app.json", actual, SHIPPED_MANIFESTS)
+
+
+def test_no_list_of_packages_that_run_in_the_gateway_comes_back():
+    """Core imports no built-in's code into the gateway process, so it names none to import."""
+    assert not hasattr(builtins_pkg, "BUILTIN_NAMES")
 
 
 def test_the_scan_sees_a_planted_app_directory_and_manifest():

@@ -103,6 +103,7 @@ from kiro_crew.instances.ssh_tunnel_manager import ProxyRequestError, TunnelStat
 from kiro_crew.instances.validation import UnsupportedConnectionMethodError
 from kiro_crew.instances.warm_set import resolve_warm_set_cap
 from kiro_crew.loop_lock import LoopBoundLock  # noqa: F401
+from kiro_crew.search_shown_text import WITHHELD, installed_text, rules_added
 from kiro_crew.security import redact
 from kiro_crew.sel import sel  # noqa: F401
 from kiro_crew.validation import sanitize_string
@@ -1248,9 +1249,12 @@ async def api_instances_search_sessions(request: web.Request) -> web.Response:
                 # Length clamp BEFORE redaction: a hostile/broken peer must not
                 # ship megabyte strings to the browser (or feed the redaction
                 # regexes unbounded input).
+                long = len(value) > _PEER_FIELD_MAX_CHARS
                 value = value[:_PEER_FIELD_MAX_CHARS]
-                if field in SESSION_SEARCH_TEXT_FIELDS:
-                    value = redact(value)
+                if field in SESSION_SEARCH_TEXT_FIELDS and long and rules_added():
+                    value = WITHHELD  # an added rule can need a label past the cut
+                elif field in SESSION_SEARCH_TEXT_FIELDS:
+                    value = installed_text(value) if rules_added() else redact(value)
                 out[field] = value
         # RFC session semantic search 8.2: a peer's match kind is kept when it is
         # one of the two kinds; a row without one reads as a text match.
@@ -1286,7 +1290,7 @@ async def api_instances_search_sessions(request: web.Request) -> web.Response:
             for field in SESSION_SEARCH_TEXT_FIELDS:
                 value = row.get(field)
                 if isinstance(value, str) and value:
-                    row[field] = redact(value)
+                    row[field] = installed_text(value) if rules_added() else redact(value)
             redacted_local.append(row)
         # Local rows only: a peer row is rebuilt by ``_clean`` from an allowlist
         # without ``open``, so another gateway's tabs never rank as open here.

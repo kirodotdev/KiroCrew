@@ -230,6 +230,9 @@ class _Slot:
         self.segment_shown_sha = hashlib.sha256()
         self.segment_removed: dict[str, str] = {}
         self.linked_session_key = ""
+        # Mirrors _ChatSlot: what the cards that outlive a turn have shown, read at a
+        # turn's start.
+        self._native_subagent_output: dict[str, list[str]] = {}
         # Mirrors _ChatSlot.project: the per-slot local project @mention/​/prompts
         # resolve against. "" means no project (global prompts only), matching
         # the fail-closed default of the real slot.

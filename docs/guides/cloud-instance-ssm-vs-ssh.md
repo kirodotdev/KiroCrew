@@ -162,13 +162,21 @@ When the plain form also prints a line on stderr naming
 policies to each instance role: create and attach that second document the same
 way, beside the first.
 
+The Lightsail lane has its own documents: `kirocrew cloud iam-policy --lane
+aws_lightsail` prints its launcher policy, and `--part node-trust` and `--part
+node-policy` print the role `kirocrew-lightsail-node` its hosts' agents register
+under. Create that role once, with that one inline policy and nothing attached; a
+launch refuses a role that differs. On a principal that carries both launcher
+policies, apply the EC2 policy's current text too: an older copy's session
+`Deny` refuses the Lightsail hosts' port forwards.
+
 **What it refuses on purpose.** A launch that fails with an access-denied error
 is not always a missing grant. The policy carries three explicit `Deny`
 statements, which no other `Allow` on the same identity can undo:
 
 | Statement | What it refuses | Why |
 |---|---|---|
-| `DenyStartSessionOutsideTheLane` | `ssm:StartSession` on anything except the port-forward document `AWS-StartPortForwardingSession`, EC2 instances, the `kirocrew-crew-*` Fargate tasks and SSM sessions | the launcher only ever opens port-forwards, so an interactive shell session is refused, including through a document AWS adds later |
+| `DenyStartSessionOutsideTheLane` | `ssm:StartSession` on anything except the port-forward document `AWS-StartPortForwardingSession`, EC2 instances, the `kirocrew-crew-*` Fargate tasks and hybrid-activated nodes (`managed-instance`, the Lightsail lane's hosts) | the launcher only ever opens port-forwards, so an interactive shell session is refused, including through a document AWS adds later |
 | `DenyForeignUserData` | `ec2:DescribeInstanceAttribute` on any instance not tagged `kirocrew:managed=true` | user data often holds bootstrap secrets |
 | `DenySecretReads` | `ec2:DescribeLaunchTemplateVersions`, `ec2:DescribeSpot*Requests`, `ec2:DescribeTags`, `ec2:DescribeVpnConnections` | they return user data, VPN pre-shared keys or every tag value in the account, and the launcher uses none of them |
 

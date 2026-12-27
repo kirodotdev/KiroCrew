@@ -63,17 +63,18 @@ async def _reconcile_slot_window(state: DashboardState, slot: "_ChatSlot") -> No
         return
     if getattr(slot, "_dirty_flag", False):
         return
+    from kiro_crew.dashboard.restored_rows import chained_older, read_noted
+
     history_key = slot_history_key(slot)
     # Deliberately ``_disk_older_count``, NOT ``_disk_older_durable_count``:
     # this reconciliation reasons about the on-disk FILE LAYOUT (how many disk
     # lines the slot represents), so the all-rows counter is the one whose
     # units match. The durable counter exists for absolute message positions
     # (session_control.read_messages), a different measurement.
-    represented = (getattr(slot, "_disk_older_count", 0) or 0) + durable_row_count(slot.messages)
+    # Counted over the tab's whole chain, as the read below is.
+    represented = chained_older(slot) + durable_row_count(slot.messages)
     try:
-        disk_msgs = await asyncio.to_thread(
-            state.conversation_log.read_messages_chained, history_key
-        )
+        disk_msgs = await asyncio.to_thread(read_noted, slot, state.conversation_log, history_key)
     except Exception:
         logger.warning("reconcile: read_messages_chained failed for %s", history_key, exc_info=True)
         return
@@ -91,7 +92,7 @@ async def _reconcile_slot_window(state: DashboardState, slot: "_ChatSlot") -> No
         return
     if getattr(slot, "_dirty_flag", False):
         return
-    disk_older = getattr(slot, "_disk_older_count", 0) or 0
+    disk_older = chained_older(slot)
     durable = [m for m in slot.messages if m.get("role") not in _TRANSIENT_ROLES]
     represented = disk_older + len(durable)
     if disk_total <= represented:

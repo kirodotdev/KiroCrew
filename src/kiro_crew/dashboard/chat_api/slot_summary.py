@@ -79,13 +79,11 @@ async def api_chat_slot_summary(request: web.Request) -> web.Response:
 async def _generate_state(cfg: KiroCrewConfig, slot: Any, log: Any = None) -> str:
     """Which on-demand affordance the panel should offer for *slot*.
 
-    Three values, because the panel has three honest things to say and a bool
-    could only carry two: ``ready`` (offer the button), ``too_few_turns`` (say so
-    plainly and offer nothing -- a click could only fail), and ``unavailable``
-    (the feature is off, a pass is already running, or the session is incognito
-    and must never leave a durable artifact). Collapsing the last two into
-    "not enough messages" would print a reason that is simply untrue for an
-    incognito session.
+    Four values, one per honest thing the panel has to say: ``ready`` (offer the
+    button), ``too_few_turns`` (say so plainly and offer nothing -- a click could
+    only fail), ``private`` (the session is incognito or temporary and must never
+    leave a durable artifact, so no further message earns a summary), and
+    ``unavailable`` (the feature is off, or a pass is already running).
 
     The turn count comes from the slot's IN-MEMORY messages: this runs on every
     panel mount and tab switch, and reading a thousand-message session from disk
@@ -111,7 +109,7 @@ async def _generate_state(cfg: KiroCrewConfig, slot: Any, log: Any = None) -> st
     count can run high; it runs low only for such a row below a boundary a
     mid-stream flush left ahead. On that read, a transcript the seam could not
     lock, or an archive that cannot be read, reports `ready`, and a line the seam
-    withholds reports `unavailable`.
+    withholds reports `private`.
 
     The authoritative gate lives in the generator and reads disk; if this estimate
     is wrong the POST refuses (`summary_unavailable`), so the cost is a refused
@@ -127,9 +125,9 @@ async def _generate_state(cfg: KiroCrewConfig, slot: Any, log: Any = None) -> st
     """
     if not cfg.session_summary.enabled:
         return "unavailable"
-    if getattr(slot, "_summary_in_flight", False):
-        return "unavailable"
     if is_incognito_transcript(getattr(slot, "memory_mode", "")):
+        return "private"
+    if getattr(slot, "_summary_in_flight", False):
         return "unavailable"
     minimum = cfg.session_summary.min_user_turns
     turns = count_user_turns_in_records(getattr(slot, "messages", []) or [])
@@ -157,7 +155,7 @@ async def _generate_state(cfg: KiroCrewConfig, slot: Any, log: Any = None) -> st
     except (OSError, TranscriptBusy):
         return "ready"
     except TranscriptWithheld:
-        return "unavailable"
+        return "private"
     if rows is None:
         return "too_few_turns"
     # Taken after the read, as the join requires: a row the window holds counts once,

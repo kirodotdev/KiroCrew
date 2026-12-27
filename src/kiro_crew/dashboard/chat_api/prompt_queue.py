@@ -61,6 +61,23 @@ async def api_chat_slot_queue_cancel(request: web.Request) -> web.Response:
             status=409,
         )
     _user_origin = queue_entry_is_user_origin(_entry)
+    # A webhook message the webhook inbox keeps is recorded as dropped there first, so a
+    # restart cannot run it again (``channel_servers.webhook_inbox``; off, a no-op).
+    from sys import modules as _loaded
+
+    from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY as _INBOX_ID
+
+    _inbox = _loaded.get("kiro_crew.dashboard.webhook_inbox")
+    _inbox_id = ((_entry or {}).get("meta") or {}).get(_INBOX_ID)
+    if _inbox is not None and isinstance(_inbox_id, str) and _inbox_id:
+        if not await _inbox.drop_card(slot.key, _inbox_id):
+            return web.json_response(
+                {
+                    "error": "the message could not be cancelled just now; try again",
+                    "code": "queue_cancel_not_saved",
+                },
+                status=503,
+            )
     content = slot.queue_remove_by_id(queue_id)
     if content is None:
         return web.json_response({"error": "queue item not found"}, status=404)
@@ -150,6 +167,7 @@ async def api_chat_slot_queue_edit(request: web.Request) -> web.Response:
         )
     from kiro_crew.dashboard import outside_text
     from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
+    from kiro_crew.shared_crew.turn_sender import sender_of
 
     if not slot.queue_edit_by_id(
         queue_id,
@@ -157,6 +175,7 @@ async def api_chat_slot_queue_edit(request: web.Request) -> web.Response:
         directive_user_origin=not bool(request.get("app", "")),
         # The replacement words are the editor's: see ``api_chat``.
         directive_owner_origin=is_host_owner_dashboard_request(request),
+        directive_teammate_origin=sender_of(request),
     ):
         return web.json_response({"error": "queue item not found"}, status=404)
     # The stored text is what the edit normalized to (attachment markers are

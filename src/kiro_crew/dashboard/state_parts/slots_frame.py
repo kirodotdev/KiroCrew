@@ -19,6 +19,7 @@ and writes the state's own fields and calls its siblings through ``self``.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import threading
@@ -481,6 +482,7 @@ def _slots_ws_frame(
     slots_partial: bool = False,
     slots_held_keys: object = (),
     slots_hold_channels: bool = False,
+    slots_restoring: "tuple[int, int] | None" = None,
 ) -> str:
     """Serialize the dashboard-user ``slots`` WS frame.
 
@@ -516,6 +518,7 @@ def _slots_ws_frame(
             slots_partial=slots_partial,
             slots_held_keys=slots_held_keys,
             slots_hold_channels=slots_hold_channels,
+            slots_restoring=slots_restoring,
         ),
     }
     # Same offender diagnostic as the coalesced broadcast: the
@@ -542,6 +545,7 @@ def _slots_ws_envelope(
     slots_partial: bool = False,
     slots_held_keys: object = (),
     slots_hold_channels: bool = False,
+    slots_restoring: "tuple[int, int] | None" = None,
 ) -> dict[str, Any]:
     """The fields a ``slots`` WS frame carries beside ``type`` and ``data``, in frame order.
 
@@ -572,6 +576,10 @@ def _slots_ws_envelope(
         frame["slotsHeldKeys"] = slots_held_keys
     if slots_hold_channels:
         frame["slotsHoldChannels"] = True
+    if slots_restoring is not None:
+        # The startup restore is still adding chats: ``[tabs done, tabs to do]``,
+        # where 0 tabs to do means no count.
+        frame["slotsRestoring"] = slots_restoring
     return frame
 
 
@@ -1008,6 +1016,19 @@ def _build_slot_links(
     return links, False, "", "", ("", "")
 
 
+#: The Bot-slot check of the slots pass running now (``_build_rows``), taken once for it.
+_PASS_BOT_CHECK: contextvars.ContextVar[Callable[[Any], bool] | None] = contextvars.ContextVar(
+    "slots_pass_bot_check", default=None
+)
+
+
+def _is_teammate_session(slot: _ChatSlot) -> bool:
+    # Imported here: deny_override imports dashboard state helpers.
+    from kiro_crew.dashboard.deny_override import is_teammate_session
+
+    return is_teammate_session(slot, is_bot=_PASS_BOT_CHECK.get())
+
+
 def serialize_slot(
     self: DashboardState,
     slot: _ChatSlot,
@@ -1038,6 +1059,11 @@ def serialize_slot(
             "slack_linked": slack_linked,
             "slack_channel": slack_channel,
             "slack_thread_ts": slack_thread_ts,
+            # Whether a Shared Crew teammate holds the owner's approval controls
+            # here (``deny_override.is_teammate_session``): the picker draws the
+            # All chats pills, the per-chat YOLO row and the tip for a teammate
+            # only where the server would accept the press.
+            "teammate_session": _is_teammate_session(slot),
         }
     )
     # Present only while a "continue when the usage limit resets" wait is armed on
@@ -1213,7 +1239,15 @@ def _build_rows(
     # Per-slot row memos for this pass; their global key parts are read here,
     # once, BEFORE any row is built (see ``slot_row_memo``).
     memo_ctx = _row_memo_context(self)
+    from kiro_crew.dashboard.background_tasks import bot_slot_check
+
+    try:
+        pass_bot_check: Callable[[Any], bool] | None = bot_slot_check()
+    except Exception:  # noqa: BLE001 -- a facade read error: each row asks is_bot_slot
+        logger.debug("slots pass: bot_slot_check failed; per-row check", exc_info=True)
+        pass_bot_check = None
     memo_token = ROW_MEMO.set(memo_ctx)
+    bot_token = _PASS_BOT_CHECK.set(pass_bot_check)
     try:
         for s in slots:
             if s.key in under_construction or s.key in ready or self._slots.get(s.key) is not s:
@@ -1238,6 +1272,7 @@ def _build_rows(
             yield
     finally:
         ROW_MEMO.reset(memo_token)
+        _PASS_BOT_CHECK.reset(bot_token)
     if memo_ctx is not None and logger.isEnabledFor(logging.DEBUG):
         logger.debug("slot row memo pass: %s", dict(sorted(memo_ctx.counts.items())))
 
@@ -1295,7 +1330,9 @@ def _attach_crew_work(self: DashboardState, rows: list[dict]) -> None:
     root's worker list as a push. Roots are followed first, so the follow bound
     never trades a root for a sub-conductor; a conductor that left the frame is
     released. The summary reads the held items against this frame's live slots.
-    No I/O.
+    A Bot's thread, and a conductor another chat opened, keep a board as well: they are
+    followed last, and their rows carry only its questions for the person
+    (``person_asks``), which every conductor's row carries too. No I/O.
     """
     from kiro_crew import crew_mode
     from kiro_crew.dashboard import crew_work
@@ -1312,8 +1349,25 @@ def _attach_crew_work(self: DashboardState, rows: list[dict]) -> None:
         or (row.get(crew_mode.WORKER_FIELD) and row.get("key") in dispatchers)
     ]
     conductors.sort(key=lambda row: not row.get(crew_mode.ROOT_FIELD))
+    summarized = {row.get("key") for row in conductors}
+    askers = [
+        row
+        for row in rows
+        if row.get("key") not in summarized
+        and not row.get("app")
+        and not row.get("instance_id")
+        and (
+            row.get("mode") == crew_mode.MATE_SLOT_MODE
+            or crew_mode.runs_crew_mode(
+                row.get("agent"),
+                row.get("agent_kind"),
+                row.get("mode"),
+                row.get(crew_mode.STAMP_FIELD),
+            )
+        )
+    ]
     followed: list[str] = []
-    for row in conductors:
+    for row in (*conductors, *askers):
         key = row.get("key")
         if not isinstance(key, str):
             continue
@@ -1325,7 +1379,11 @@ def _attach_crew_work(self: DashboardState, rows: list[dict]) -> None:
         # entries are recorded under, and the one primed (``chat-7`` for a dashboard
         # slot, the channel key for a channel one). The raw key is followed too.
         session_key = effective_session_key(slot)
-        crew_work.follow(key, (ledger_key(session_key), session_key, key))
+        crew_work.follow(
+            key, (ledger_key(session_key), session_key, key), asks_only=key not in summarized
+        )
+        if asks := crew_work.asks_for(key):
+            row[crew_work.PERSON_ASKS_FIELD] = asks
         summary = crew_work.summary_for_state(key, self)
         if summary is not None:
             row[crew_work.CREW_WORK_FIELD] = summary

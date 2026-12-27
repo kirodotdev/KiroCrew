@@ -20,6 +20,7 @@ const { requiredUpdateChannelFor } = require("./runtime/update/policy-channel");
 const { makeUpdaterLogger } = require("./update-logger");
 const { createUpdateArm } = require("./runtime/update/update-arm");
 const { createGatewayArm } = require("./runtime/update/gateway-arm");
+const { sessionFetch } = require("./gateway-request");
 const overnight = require("./runtime/update/overnight");
 const installRetry = require("./runtime/update/install-retry");
 const { isRelaunching } = require("./relaunch-intent");
@@ -54,12 +55,11 @@ function createIpcRegistrar({
   // This launch's `initNativeLogging` result; only its cause code reaches the renderer.
   nativeLoggingStatus = null,
   glog,
-  // Close/reopen the Crew Companion overlay around an update install so it does
-  // not float orphaned over the vanished dashboard during the quit handoff.
-  // Optional and no-op by default: an updater path must never depend on the
-  // companion being wired.
-  closeCrewCompanionForUpdate = () => {},
-  reopenCrewCompanionAfterUpdate = () => {},
+  // Close/reopen the windows apps declare around an update install so none floats
+  // orphaned over the vanished dashboard during the quit handoff. Optional and
+  // no-op by default: an updater path must never depend on them being wired.
+  closeAppWindowsForUpdate = () => {},
+  reopenAppWindowsAfterUpdate = () => {},
   // Shared single-use registry of downloads the renderer explicitly announced,
   // consumed by the will-download handler (see download-expectations.js). When
   // absent the download:expect channel is simply not registered.
@@ -71,6 +71,8 @@ function createIpcRegistrar({
   // only to redeem an external-terminal grant at this shell's own gateway.
   readInternalSecret = () => "",
   fetchFn = (url, init) => fetch(url, init),
+  // The same for a request that carries the internal secret (gateway-socket.js).
+  gatewayFetchFn = fetchFn,
   // The update channel this build must follow, "" when Settings decides (an oss
   // build). See runtime/update/policy-channel.js.
   getRequiredChannel = requiredUpdateChannelFor(),
@@ -388,6 +390,7 @@ function createIpcRegistrar({
       get externalTerminal() { return externalTerminal; },
       get fetchFn() { return fetchFn; },
       get gateway() { return gateway; },
+      get gatewayFetchFn() { return gatewayFetchFn; },
       get ipcMain() { return ipcMain; },
       get isEndpointId() { return isEndpointId; },
       get isLocalGatewayEnabled() { return isLocalGatewayEnabled; },
@@ -472,11 +475,8 @@ function createIpcRegistrar({
     } catch { return false; }
   };
   // The switch read sends a borrowed session cookie over Chromium's stack, as the window's own requests do.
-  const sessionFetch = electron.net && typeof electron.net.fetch === "function"
-    ? (url, init) => electron.net.fetch(url, init)
-    : null;
   const gatewayArm = createGatewayArm({
-    backendUrl, fetchGatewayAuth, cookieHeader, cookieFetchImpl: sessionFetch, log: makeUpdaterLogger(log),
+    backendUrl, fetchGatewayAuth, cookieHeader, cookieFetchImpl: sessionFetch(electron.net), log: makeUpdaterLogger(log),
   });
   // The switch is read from the main window's gateway while it is on this
   // computer, whether this app started it or not.
@@ -522,20 +522,20 @@ function createIpcRegistrar({
         // the intentional shutdown and disarms probing throughout bundle swap.
         // auto-update invokes onInstallDispatched before awaiting stopGateway;
         // keep these as separate callbacks so that ordering remains explicit.
-        // Closing the companion overlay here — before the gateway stops — keeps a
-        // reconcile tick from reopening it in the window where it is still up.
+        // Closing the app windows here — before the gateway stops — keeps a
+        // reconcile tick from reopening one in the window where it is still up.
         onInstallDispatched: () => {
           gateway.onInstallDispatched();
-          closeCrewCompanionForUpdate();
+          closeAppWindowsForUpdate();
         },
         // WHY failure recovery is active: dispatch stopped both the watchdog and
         // gateway. A failed swap does not quit, so nothing else can restore the
         // dashboard; the supervisor clears the flag, respawns, reconnects, and
-        // re-arms liveness in that order. The companion closed at dispatch is
-        // reopened to match — its loop self-heals once the restored gateway answers.
+        // re-arms liveness in that order. The app windows closed at dispatch reopen
+        // to match — the host's loop self-heals once the restored gateway answers.
         onInstallFailed: () => {
           gateway.onInstallFailed();
-          reopenCrewCompanionAfterUpdate();
+          reopenAppWindowsAfterUpdate();
         },
         onUpdateState: broadcastUpdateState,
         isOsSessionEnding,

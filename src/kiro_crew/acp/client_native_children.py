@@ -41,12 +41,14 @@ Each function here whose first parameter is ``self`` is an ``AcpClient`` method:
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_native_child_by_tool_use``, ``_native_child_cancellable``,
-``_native_child_overflow``, ``_native_child_rows``,
-``_native_child_turn``, ``_prompt_or_tool_seen``.
+Instance fields written: ``_native_child_by_tool_use``, ``_native_child_overflow``,
+``_native_child_rows``, ``_native_child_turn``, ``_prompt_or_tool_seen``.
 
 Instance fields read: ``_native_child_requests``, ``_native_child_sids``, ``_process``,
 ``_session_id``.
+
+``note_cancel_grant`` writes ``_native_child_cancellable`` on the reader it is given, a
+client or a shared runtime's handle.
 """
 
 from __future__ import annotations
@@ -89,6 +91,7 @@ from kiro_crew.acp.types import (
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_HARNESS_NOTICES,
     ACP_BACKENDS_NATIVE_CHILD_CANCEL,
+    ACP_BACKENDS_RAW_SDK_TASKS,
 )
 from kiro_crew.validation import MAX_ACP_SESSION_ID_LEN
 
@@ -240,6 +243,16 @@ def _start_native_child_turn(client: Any) -> None:
         client._native_child_overflow = 0
 
 
+def roster_row(client: Any, child_sid: str) -> dict[str, Any]:
+    """The row of *child_sid* as a roster lists it, on ``AcpClient`` and the handle alike."""
+    from kiro_crew.acp.raw_sdk_workflow_cards import AgentCardRow
+
+    row = client._native_child_rows[child_sid]
+    if client.backend not in ACP_BACKENDS_RAW_SDK_TASKS:
+        return dict(row)
+    return AgentCardRow(row, works_now=native_child_cancellable(client, child_sid))
+
+
 def _native_child_roster(self: AcpClient) -> list[AcpEvent]:
     """The roster of this turn's children that have a task.
 
@@ -248,14 +261,14 @@ def _native_child_roster(self: AcpClient) -> list[AcpEvent]:
     never listed before then, so its absence closes no card.
     """
     rows = [
-        self._native_child_rows[sid]
+        roster_row(self, sid)
         for sid in self._native_child_turn
         if self._native_child_rows[sid]["initialQuery"]
     ]
     if not rows:
         return []
     self._prompt_or_tool_seen = True
-    return [AcpEvent(kind=EVENT_SUBAGENT_LIST, subagents=[dict(row) for row in rows])]
+    return [AcpEvent(kind=EVENT_SUBAGENT_LIST, subagents=rows)]
 
 
 #: The oldest claude-agent-acp whose ``subagent_update`` sends the child's task as
@@ -282,6 +295,21 @@ def _subagent_title_is_task(reader: Any) -> bool:
     )
 
 
+def note_cancel_grant(client: Any, child_sid: str, update: dict[str, Any]) -> None:
+    """Take in the cancel right a ``subagent_update`` on *child_sid* gives or withdraws.
+
+    ``capabilities`` is the child's whole grant: a report that names none keeps the last
+    one, and ``null`` (a child the adapter has lost track of) withdraws it.
+    """
+    if "capabilities" not in update:
+        return
+    granted = update["capabilities"]
+    if isinstance(granted, dict) and isinstance(granted.get("cancel"), dict):
+        client._native_child_cancellable.add(child_sid)
+    else:
+        client._native_child_cancellable.discard(child_sid)
+
+
 def _note_subagent_update(self: AcpClient, update: dict[str, Any]) -> list[AcpEvent]:
     """Merge one ``subagent_update`` into its row and return the roster.
 
@@ -305,14 +333,7 @@ def _note_subagent_update(self: AcpClient, update: dict[str, Any]) -> list[AcpEv
             "status": {"type": "working", "message": ""},
         },
     )
-    if "capabilities" in update:
-        # The child's whole grant: a report that names none keeps the last one, and
-        # ``null`` (a child the adapter has lost track of) withdraws it.
-        granted = update["capabilities"]
-        if isinstance(granted, dict) and isinstance(granted.get("cancel"), dict):
-            self._native_child_cancellable.add(child_sid)
-        else:
-            self._native_child_cancellable.discard(child_sid)
+    note_cancel_grant(self, child_sid, update)
     title, description = update.get("title"), update.get("description")
     if not _subagent_title_is_task(self):
         agent, task = title, description
@@ -588,6 +609,17 @@ def native_child_cancellable(client: Any, child_sid: str) -> bool:
         or child_sid not in client._native_child_cancellable
         or row is None
         or row["status"].get("type") != "working"
+    )
+
+
+def running_native_children(client: Any) -> frozenset[str]:
+    """The Agents of *client* that still run and can be stopped by their own id.
+
+    One the adapter lost track of (state ``unknown``, its cancel withdrawn) reads
+    ``working`` for good and never reports an end, so nothing may wait for it.
+    """
+    return frozenset(
+        child for child in client._native_child_rows if native_child_cancellable(client, child)
     )
 
 

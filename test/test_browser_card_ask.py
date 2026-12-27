@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -57,8 +58,17 @@ class _State:
             "questions": questions,
             "future": future,
             "reason": None,
+            "deadline": time.monotonic() + 30 * 60,
         }
         return self.clients
+
+    def resolve_question(self, ask_id: str, answers: Any, *, reason: str) -> bool:
+        ask = self._agent_asks[ask_id]
+        if ask["future"].done():
+            return False
+        ask["reason"] = reason
+        ask["future"].set_result(answers)
+        return True
 
     def answer(self, ask_id: str, label: str | None) -> None:
         ask = self._agent_asks[ask_id]
@@ -280,6 +290,126 @@ async def test_any_other_op_runs_with_no_card(monkeypatch: pytest.MonkeyPatch) -
     state = _State()
     answer, _ = await mod.run_browser_op(_SESSION, "snapshot", {}, state=state)
     assert answer["ok"] is True and state.opened == []
+
+
+# --- a call posted again while its card is open (a retry after a lost reply) ---------
+
+
+class _SlowSendState(_State):
+    """Registers the ask at once, as the coordinator does, then awaits its sockets."""
+
+    async def open_agent_ask(
+        self, ask_id: str, slot_key: str, session_key: str, questions: list[dict]
+    ) -> int:
+        clients = await super().open_agent_ask(ask_id, slot_key, session_key, questions)
+        await asyncio.sleep(0)
+        return clients
+
+
+@pytest.mark.asyncio
+async def test_a_retried_call_gets_its_open_card_back_and_one_allow_runs_it_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    state = _State()
+    first = await _run(state, _CDP)
+    retry = await _run(state, _CDP)
+    assert retry == first and len(state.opened) == 1
+    state.answer(first["ask_id"], card.ALLOW)
+    assert (await _run(state, _CDP, approval=first["ask_id"]))["ok"] is True
+    again = await _run(state, _CDP, approval=retry["ask_id"])
+    assert again["code"] == "approval_mismatch" and _raw(sup) == ["cdp"]
+
+
+@pytest.mark.asyncio
+async def test_a_retry_near_the_cards_deadline_gets_a_fresh_card_not_the_expiring_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    state = _State()
+    first = await _run(state, _CDP)
+    expiring = state._agent_asks[first["ask_id"]]
+    expiring["deadline"] = time.monotonic() + 10
+    retried_at = time.monotonic()
+    retry = await _run(state, _CDP)
+    assert retry["code"] == "needs_approval" and retry["ask_id"] != first["ask_id"]
+    assert expiring["future"].done() and expiring["reason"] == "expired"
+    fresh = state._agent_asks[retry["ask_id"]]
+    assert fresh["deadline"] >= retried_at + 30 * 60
+    state.answer(retry["ask_id"], card.ALLOW)
+    assert (await _run(state, _CDP, approval=retry["ask_id"]))["ok"] is True
+    assert _raw(sup) == ["cdp"]
+
+
+@pytest.mark.asyncio
+async def test_a_retry_near_the_deadline_keeps_the_old_card_when_no_fresh_one_can_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    state = _State()
+    first = await _run(state, _CDP)
+    expiring = state._agent_asks[first["ask_id"]]
+    expiring["deadline"] = time.monotonic() + 10
+    state.clients = 0
+    retry = await _run(state, _CDP)
+    assert retry == first and not expiring["future"].done()
+    assert len(state._agent_asks) == 1
+
+
+@pytest.mark.asyncio
+async def test_two_posts_of_one_call_at_once_open_one_card(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+
+    async def _inline(func: Any, /, *args: Any, **kwargs: Any) -> Any:
+        return func(*args, **kwargs)
+
+    # No thread hop before the card opens, so the second post reaches the card while
+    # the first one's send is still awaiting its sockets, every run.
+    monkeypatch.setattr(card.asyncio, "to_thread", _inline)
+    state = _SlowSendState()
+    first, second = await asyncio.gather(_run(state, _CDP), _run(state, _CDP))
+    assert first["code"] == "needs_approval" and second == first
+    assert len(state.opened) == 1 and len(state._agent_asks) == 1
+
+
+@pytest.mark.asyncio
+async def test_another_call_gets_its_own_card_while_the_first_is_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    state = _State()
+    first = await _run(state, _CDP)
+    other = await _run(state, {"method": "Runtime.evaluate"})
+    assert other["ask_id"] != first["ask_id"] and len(state.opened) == 2
+    state.answer(other["ask_id"], card.ALLOW)
+    swapped = await _run(state, _CDP, approval=other["ask_id"])
+    assert swapped["code"] == "approval_mismatch" and _raw(sup) == []
+
+
+@pytest.mark.asyncio
+async def test_an_answered_card_is_not_handed_to_the_next_post(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    state = _State()
+    first = await _run(state, _CDP)
+    state.answer(first["ask_id"], card.ALLOW)
+    second = await _run(state, _CDP)
+    assert second["ask_id"] != first["ask_id"] and len(state.opened) == 2
 
 
 # --- the browser tool's half: park on the card, post again on an answer ---------

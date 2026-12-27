@@ -808,6 +808,14 @@ def _sync_read_state(
         from kiro_crew.change_card_project_mcp import server_snapshot
 
         return server_snapshot(p)
+    if kind in (
+        catalog.KIND_OWNER_ACTION,
+        catalog.KIND_OWNER_ACTION_GRANT,
+        catalog.KIND_OWNER_ACTION_REVOKE,
+    ):
+        from kiro_crew import change_card_owner_kinds
+
+        return change_card_owner_kinds.snapshot(kind, p)
     if kind == catalog.KIND_MCP_ADD_CUSTOM:
         return {
             "exists": {name: _mcp_exists(name) for name in p["servers"]},

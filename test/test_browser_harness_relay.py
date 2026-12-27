@@ -44,6 +44,9 @@ class FakeBrowser:
         self.seen: list[dict[str, Any]] = []
         self.focus_calls: list[str] = []
         self.sessions = 0
+        self.attached: set[str] = set()
+        #: Set to hold each attach reply until the event is set.
+        self.hold_attach: asyncio.Event | None = None
         self.created = 0
         self.context_ids: Iterator[str] = iter(())
         self.ws: web.WebSocketResponse | None = None
@@ -91,6 +94,8 @@ class FakeBrowser:
             if msg.get("method") == "Target.createTarget" and self.hold_create is not None:
                 self.create_held.set()
                 await self.hold_create.wait()
+            if msg.get("method") == "Target.attachToTarget" and self.hold_attach is not None:
+                await self.hold_attach.wait()
             await ws.send_str(json.dumps(self._reply(msg)))
         return ws
 
@@ -100,6 +105,9 @@ class FakeBrowser:
         if method == "Target.attachToTarget":
             self.sessions += 1
             result["sessionId"] = f"S{self.sessions}"
+            self.attached.add(result["sessionId"])
+        elif method == "Target.detachFromTarget":
+            self.attached.discard(msg["params"]["sessionId"])
         elif method == "Target.createTarget":
             self.created += 1
             result["targetId"] = "T-agent" if self.created == 1 else f"T-agent{self.created}"
@@ -348,6 +356,39 @@ async def test_relay_owned_session_events_never_reach_a_client(
         assert client.inbox.empty()
         await relay.detach(sid)
         assert not relay.owns_session(sid)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answered", [True, False])
+async def test_a_call_whose_worker_was_stopped_leaves_no_session_behind(
+    browser: FakeBrowser, relay: CdpRelay, answered: bool
+) -> None:
+    """Ten times: after the browser answered the attach, and while it still does not."""
+    async with Client(relay) as client:
+        attach = {"method": "Target.attachToTarget"}
+        await client.send({"id": 1, **attach, "params": {"targetId": "F", "kcCall": 99}})
+        kept = (await client.recv())["result"]["sessionId"]
+        for call in range(10):
+            browser.hold_attach = None if answered else asyncio.Event()
+            params = {"targetId": "F", "flatten": True, "kcCall": call}
+            await client.send({"id": 2, **attach, "params": params})
+            if answered:
+                await client.recv()
+                relay.end_call(call)
+            else:
+                await _until(lambda n=call: n in relay._attached_for.values())
+                relay.end_call(call)
+                assert browser.hold_attach is not None
+                browser.hold_attach.set()
+                await client.recv()
+            await _until(lambda: browser.attached == {kept})
+        # The mark is the relay's: the browser never saw it.
+        sent = [m["params"] for m in browser.seen if m.get("method") == "Target.attachToTarget"]
+        assert all("kcCall" not in params for params in sent)
+        # A session the worker let go of itself is not the relay's to detach.
+        gone = {"method": "Target.detachedFromTarget", "params": {"sessionId": kept}}
+        await browser.emit(gone)
+        await _until(lambda: not relay._attached_for)
 
 
 @pytest.mark.asyncio

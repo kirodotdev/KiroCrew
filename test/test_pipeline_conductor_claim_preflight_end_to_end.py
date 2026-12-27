@@ -460,6 +460,56 @@ class TestEndToEnd:
             == f"CLOSE {ITEM} merged-pr=#7900 sha=abc1234def landed=true"
         )
 
+    @pytest.mark.parametrize(
+        ("merged_at", "extra", "code"),
+        [
+            # Merged, then reopened: the fix did not hold. No clone is needed,
+            # because its ancestry cannot change the verdict.
+            ("2026-09-02T00:00:00Z", ["--repo-dir", "/clone"], 0),
+            ("2026-09-02T00:00:00Z", [], 0),
+            # Between the two reopens: only the LAST one counts.
+            ("2026-09-04T00:00:00Z", ["--repo-dir", "/clone"], 0),
+            ("2026-09-05T00:00:00Z", ["--repo-dir", "/clone"], 0),
+            (None, ["--repo-dir", "/clone"], 0),
+            # Merged after the last reopen: this is the fix.
+            ("2026-09-06T00:00:00Z", ["--repo-dir", "/clone"], 11),
+        ],
+    )
+    def test_a_fix_closes_only_when_it_merged_after_the_last_reopen(
+        self, mod, monkeypatch, capsys, merged_at, extra, code
+    ):
+        pull = a_pull(7900, state="closed", merged=True, sha="abc1234def567890")
+        forge = Forge(
+            timeline=[
+                a_xref(7900),
+                {"event": "reopened", "created_at": "2026-09-05T00:00:00Z"},
+                {"event": "reopened", "created_at": "2026-09-03T00:00:00Z"},
+            ],
+            pulls={7900: dict(pull, merged_at=merged_at)},
+            git_rc={"merge-base": 0},
+        )
+        assert run_main(mod, monkeypatch, forge, ["--json", *extra]) == code
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["checks"]["merged_prs"][0]["reopened_after_merge"] is (code == 0)
+
+    def test_a_second_fix_after_the_reopen_is_the_one_that_closes(self, mod, monkeypatch, capsys):
+        first = a_pull(7900, state="closed", merged=True, sha="1" * 40)
+        second = a_pull(7950, state="closed", merged=True, sha="2" * 40)
+        forge = Forge(
+            timeline=[
+                a_xref(7900),
+                {"event": "reopened", "created_at": "2026-09-03T00:00:00Z"},
+                a_xref(7950),
+            ],
+            pulls={
+                7900: dict(first, merged_at="2026-09-02T00:00:00Z"),
+                7950: dict(second, merged_at="2026-09-04T00:00:00Z"),
+            },
+            git_rc={"merge-base": 0},
+        )
+        assert run_main(mod, monkeypatch, forge, ["--repo-dir", "/clone"]) == 11
+        assert "merged-pr=#7950" in capsys.readouterr().out
+
     def test_a_merged_pr_that_landed_elsewhere_still_claims(self, mod, monkeypatch, capsys):
         forge = Forge(
             timeline=[a_xref(7901)],

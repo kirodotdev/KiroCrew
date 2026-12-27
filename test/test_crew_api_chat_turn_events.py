@@ -41,7 +41,13 @@ from kiro_crew.dashboard import turn_end_event as tee
 from kiro_crew.dashboard.crew_api_event_records import Resync
 from kiro_crew.dashboard.crew_api_instance_events import OWNER_STREAM, InstanceLog
 from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK
-from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout, finished
+from kiro_crew.testing.wait import (
+    FALLBACK_TIMEOUT_SECS,
+    async_wait_until,
+    await_until,
+    default_timeout,
+    finished,
+)
 
 audit, clock, store = kit.audit, kit.clock, kit.store
 
@@ -50,6 +56,10 @@ SECRET = b"s" * 32
 
 @pytest.fixture
 def log(tmp_path, monkeypatch) -> InstanceLog:
+    # Its lines are read right after a revoke: wait for them however slow the disk is.
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.local_authorization_streams.WAIT_SECS", FALLBACK_TIMEOUT_SECS
+    )
     log = InstanceLog(directory=tmp_path / "instance")
     monkeypatch.setattr(instance_events, "gateway_instance_log", lambda: log)
     monkeypatch.setattr("kiro_crew.dashboard.token_secret._get_secret", lambda: SECRET)
@@ -727,14 +737,14 @@ async def test_two_turns_lines_keep_their_order_even_when_the_first_write_is_slo
     release = threading.Event()
     written: list[int] = []
 
-    def announce(_recipients: Any, turn: int, _result: str) -> bool:
+    def write_line(_recipients: Any, turn: int, _result: str) -> bool:
         if turn == 1:
             assert release.wait(10)
         written.append(turn)
         return True
 
-    monkeypatch.setattr(turn_events, "_recipients", lambda *_a: ("chat_a", (OWNER_STREAM,)))
-    monkeypatch.setattr(turn_events, "_announce", announce)
+    monkeypatch.setattr(turn_events, "_recipients", lambda *_a: None)
+    monkeypatch.setattr(turn_events, "_write_line", write_line)
     state: Any = _State(_row("c1", 1))
     first = turn_events.publish_chat_turn_end(state, state.slot, 1, "completed")
     second = turn_events.publish_chat_turn_end(state, state.slot, 2, "completed")
@@ -761,7 +771,7 @@ async def test_a_write_whose_readers_cannot_be_read_still_holds_the_order(
         if row["key"] == "broken":
             failed.set()
             raise OSError("grant record gone")
-        return ("chat_a", (OWNER_STREAM,))
+        return turn_events._Recipients("chat_a", (OWNER_STREAM,))
 
     def announce(found: Any, turn: int, _result: str) -> bool:
         if turn == 1:
@@ -1074,10 +1084,8 @@ async def test_startup_returns_before_stream_preparation(
         assert log._open_path(key).exists() is not close_before_release
 
 
-def test_recipient_preparation_after_shutdown_leaves_no_markers(log, store, clock) -> None:
+def test_reading_who_receives_a_line_marks_no_stream(log, store, clock) -> None:
     grant = _grant(store, clock)["grant_id"]
-    log.close()
-    log.closed_cleanly()
     assert turn_events._recipients(OWNER, _row("c1", 1), _slot()) is not None
     for key in (OWNER_STREAM, grant):
         assert not log._open_path(key).exists()

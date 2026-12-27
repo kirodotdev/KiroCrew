@@ -44,3 +44,7 @@ export const DEFAULT_CREWMATE_HIGHLIGHT_ANCHOR = 'default-crewmate'
  *  (`KiroCrewCfgTab`), keyed on the config path it writes. Settings → Session
  *  Environments links here when the strict tier withholds git logins. */
 export const AGENT_SANDBOX_HIGHLIGHT_ANCHOR = 'agent.sandbox'
+/** `data-setting-key` of the screenshots switch in the desktop agent's setup on
+ *  Settings → Computer Use (`DesktopAgentCard`). Settings search leaves that card
+ *  out, so it has no registry id. The chat's live card links here. */
+export const DESKTOP_AGENT_SCREENSHOTS_HIGHLIGHT_ANCHOR = 'desktop-agent-screenshots'

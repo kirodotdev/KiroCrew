@@ -156,3 +156,17 @@ def timed_out_for_model(member: str) -> str:
         "pane has a Try again button, and that the gateway log names the Bot and "
         "how long the read took."
     )
+
+
+async def shown_bot_file(member: str) -> str:
+    """Where *member*'s own file is, as a refusal shows it, or ``""``.
+
+    Worked out off the event loop and within the read deadline: it loads the
+    config and stats the file. Past the deadline the refusal names no file.
+    """
+    from kiro_crew.agent_capabilities_fields import shown_file
+
+    try:
+        return await bounded_read(shown_file, member, what="Bot file location")
+    except TimeoutError:
+        return ""

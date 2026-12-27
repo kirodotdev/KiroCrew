@@ -16,6 +16,7 @@ from typing import TypeVar
 import pytest
 
 from kiro_crew.history import ConversationLog
+from kiro_crew.history_summaries import read_intent_summary_strict
 
 # Not UTF-8: 0xff never starts a UTF-8 sequence.
 _UNDECODABLE = b'\xff\xfe{"summary": "x"}'
@@ -59,6 +60,17 @@ def test_an_undecodable_intent_cache_reads_as_no_cache(log: ConversationLog) -> 
     _plant_intent_cache(log)
 
     assert _read(lambda: log.get_cached_intent_summary("k")) is None
+
+
+def test_the_strict_read_tells_a_bad_summary_from_none(log: ConversationLog) -> None:
+    assert read_intent_summary_strict(log, "k") == (None, False), "no file is no fault"
+    path = log._intent_summary_cache_path("k")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for bad in (_UNDECODABLE, b"{", b"[]", b'{"intents": null}'):
+        path.write_bytes(bad)
+        with pytest.raises(ValueError):
+            read_intent_summary_strict(log, "k")
+        assert log.read_intent_summary("k") == (None, False)
 
 
 def test_an_undecodable_intent_cache_reads_as_absent_not_stale(log: ConversationLog) -> None:
