@@ -37,6 +37,7 @@ async def _feed_write_refusal(request: web.Request, operation: str) -> web.Respo
 
 
 async def api_notifications(request: web.Request) -> web.Response:
+    from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
     from kiro_crew.notifications import inbox
 
     state: DashboardState = request.app["state"]
@@ -52,7 +53,46 @@ async def api_notifications(request: web.Request) -> web.Response:
     # A note held while Smart notification was on keeps its own priority once it is off.
     on = inbox.enabled()
     notes = inbox.as_served(notes, on=on)
-    return web.json_response({"notifications": notes, "unread": unread_count(notes, on=on)})
+    body: dict = {"notifications": notes, "unread": unread_count(notes, on=on)}
+    if on and is_owner_dashboard_request(request):
+        # Their ids name chats, so only a caller who may read the chat list gets them.
+        body["inbox_dismissed"] = await asyncio.to_thread(state.inbox_dismissed.ids)
+    return web.json_response(body)
+
+
+async def api_notification_inbox_dismiss(request: web.Request) -> web.Response:
+    """POST /api/notifications/inbox/dismiss — take waits off the Smart notification inbox.
+
+    Body ``{"ids": [id, ...]}``, ids of ``GET /api/notifications/inbox``. It answers and
+    rejects nothing: each wait goes on in its chat and is only listed no more. The answer
+    names the ids taken (``dismissed``) and counts the ones there was no room for
+    (``refused``): the record is full of waits that still go on.
+    """
+    from kiro_crew.dashboard.handlers.notification_inbox import live_wait_ids
+    from kiro_crew.notifications.inbox_dismissed import MAX_IDS, valid_ids
+
+    denied = await _feed_write_refusal(request, "notifications.inbox_dismiss")
+    if denied is not None:
+        return denied
+    state: DashboardState = request.app["state"]
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
+    ids = valid_ids(body.get("ids")) if isinstance(body, dict) else None
+    if ids is None:
+        return web.json_response(
+            {"error": f"ids: 1 to {MAX_IDS} item ids", "code": "invalid_ids"}, status=400
+        )
+    try:
+        full = await asyncio.to_thread(state.inbox_dismissed.needs_room, ids)
+        live = await live_wait_ids(state, request) if full else set()
+        kept = await asyncio.to_thread(state.inbox_dismissed.add, ids, live)
+    except OSError:
+        return _persist_failed()
+    if kept:
+        state.broadcast_ws_owners("notification_inbox_dismissed", {"ids": kept})
+    return web.json_response({"ok": True, "dismissed": kept, "refused": len(ids) - len(kept)})
 
 
 async def api_notification_delete(request: web.Request) -> web.Response:

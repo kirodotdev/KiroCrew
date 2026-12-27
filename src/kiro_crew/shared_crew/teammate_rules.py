@@ -339,7 +339,10 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
     OwnerRule("hosts.attach", Reason.SECURITY, ("/api/hosts/attached/**",), methods=ANY),
     # Chooses the code the gateway runs next.
     OwnerRule(
-        "gateway.cutover", Reason.SECURITY, ("/api/gateway/live-target/cutover/**",), methods=ANY
+        "gateway.cutover",
+        Reason.SECURITY,
+        ("/api/gateway/live-target/cutover/**", "/api/gateway/live-target/restore/**"),
+        methods=ANY,
     ),
     OwnerRule(
         "desktop.watch",

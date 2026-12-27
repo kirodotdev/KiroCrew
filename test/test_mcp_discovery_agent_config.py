@@ -58,7 +58,12 @@ class TestInstallAgentRemote:
         data = json.loads((kiro_dir / "kirocrew.json").read_text(encoding="utf-8"))
         assert "deepwiki" in data["mcpServers"]
         assert data["mcpServers"]["deepwiki"]["url"] == "https://mcp.deepwiki.com/mcp"
-        assert "local-srv" not in data["mcpServers"]
+        # The spec is the agent-only server's one copy: kept, muted, until it resolves.
+        assert data["mcpServers"]["local-srv"] == {
+            "command": "nonexistent-cmd-xyz",
+            "disabled": True,
+            "x-kirocrew-missing": True,
+        }
 
     def test_install_merges_kiro_mcp_json(self, tmp_path, monkeypatch) -> None:
         """install_agent picks up servers from ~/.kiro/settings/mcp.json."""

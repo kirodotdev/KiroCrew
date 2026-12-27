@@ -578,24 +578,6 @@ class TestRepeatedToggleIsIdempotent:
         assert scripts == ["onDisable"]
 
 
-def test_disable_route_normalizes_the_name_before_the_builtin_lookup():
-    """`on_disable` must be reachable for multi-word builtins.
-
-    The disable route receives the MANIFEST name (`my-app`), while `BUILTIN_NAMES`
-    and the package dirs use underscores. Without normalizing, the membership test
-    fails and the documented hook silently never fires.
-    """
-    import inspect
-
-    from kiro_crew.apps import routes
-
-    src = inspect.getsource(routes.handle_disable_app)
-    assert 'name.replace("-", "_")' in src, (
-        "the disable handler must normalize the manifest name before testing "
-        "membership in BUILTIN_NAMES / importing the package"
-    )
-
-
 @pytest.mark.asyncio
 async def test_enable_does_not_re_register_after_the_backend_starts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

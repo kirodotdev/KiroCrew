@@ -1874,7 +1874,10 @@ relay door a Bot's channel server posts by (`channel_host/slack_relay.py`:
 days), off the event loop. A row is `time`, `kind`, `channel`, `ts`, `thread_ts`,
 `sender` and, for an upload, `file`; never the message text. `channel` is the
 conversation Slack's answer names (a post addressed to a user id records its DM),
-and rows reach the file in the order Slack accepted them. The sender is the one
+and a message or stream row is timed by the ts Slack returned when that ts is within
+an hour of the local clock (else, and for an upload, by when the answer arrived), so a
+post made just before UTC midnight stays in its own day-file. The sender, capped at the
+longest dashboard session key (`dashboard:` plus `MAX_SLOT_KEY_CHARS`), is the one
 the caller named with `sent_log.posted_by` (the `/api/send-message` Slack leg and
 the Slack `file_send` leg name the `X-Session-Key` session only when the transport
 attests it, a script cron's `cron:<job id>` included, a run key recorded as its job;
@@ -1887,13 +1890,16 @@ thread (at most `MAX_PENDING_WRITES`, 256, held; past that a row is dropped with
 warning), so no await sits between Slack accepting a post and its caller getting the ts.
 `kirocrew slack-posts` lists the rows (see [cli](cli.md)),
 reading through the same pinned folder descriptor the sweep uses with no-follow opens,
-so a link under a day-file's name is skipped and a linked folder is an error. The
+so a link or a folder under a day-file's name is skipped and a linked folder is an
+error. The daily sweep skips an expired file it cannot delete and deletes the rest. The
 reader treats the files as untrusted: it opens non-blocking and reads only a single-link
 regular file, at most `MAX_FILE_BYTES` of it (naming a longer one on stderr), splits on
 `\n` only, skips a line that does not parse (a too-deep one included), and keeps only
 the known fields, each a string capped at the writer's length, dropping a row with no
 ts and no file. It reads one day-file at a time and holds at most `MAX_LISTED_ROWS`
-(100,000) rows, the newest, naming a cut on stderr. Every table cell goes through `safe_terminal_line`, and `--json` is
+(100,000) rows, the newest, naming a cut on stderr, and lists them by time and then ts,
+an upload after the posts of its second. A filter that matches nothing prints
+`No matching Slack posts`. Every table cell goes through `safe_terminal_line`, and `--json` is
 ASCII-escaped.
 
 ## Per-Channel Activation Modes
@@ -2253,7 +2259,7 @@ LLM responses ending with `[OPTIONS: choice1 | choice2 | choice3]` are rendered 
 2. Tag is stripped from the displayed message
 3. `build_options_blocks()` creates one plain button per choice (max 10, five to an `actions` row; more wrap into a second row; choices past 10 are listed numbered in a context block to answer by typing). A label over 75 characters is cut with `…`; the button `value` keeps the full choice. The last row ends in an unstyled **Choose several…** button (only when there are two or more choices; on a row of its own when the last row already holds five, so a 10-choice card keeps all ten). Every row carries the staleness token in its `block_id`; rows after the first add a `~<row>` suffix (`outbound.options_row_block_id`), which `decode_options_token` reads past.
 4. A button click → `_handle_options()` → `_answer_options()`. **Choose several…** → `_open_options_several()` opens a modal of checkboxes (option values are indices; the card is held under a nonce by `outbound.remember_options_several`), and its submission → `_handle_options_several_submission()` → `_answer_options()` with every picked index.
-5. `_answer_options()` is the one answer path: the staleness check (the asker's newest SPEECH row against the token's, `ConversationLog.last_speech_row_ts`, so a compaction or watchdog-recycle notice appended after the answer never supersedes the card), then the edition message gate (`message_gate.turn_admitted`; a refusal claims and edits nothing, so the card stays answerable), then the once-only claim under the message's edit lock, then the in-place edit that replaces the card's rows with `✅ <@user> chose <choice>[, …] · <time>` (`build_options_answered_blocks`), then the turn: the chosen button values joined with `, `, with an `[OPTIONS multi-select: …]` context entry, started through `_start_interaction_turn` so a message typed while it runs is queued and dispatched when it ends (see "Message Queue" above). A superseded card is struck through and an already-answered one left alone; either way the clicker gets a private "Already answered." and nothing is sent.
+5. `_answer_options()` is the one answer path: the staleness check (the asker's newest SPEECH row against the token's, `ConversationLog.last_speech_row_ts`, so a compaction or watchdog-recycle notice appended after the answer never supersedes the card), then the edition message gate (`message_gate.turn_admitted`; a refusal claims and edits nothing, so the card stays answerable), then the once-only claim under the message's edit lock, then the in-place edit that replaces the card's rows with `✅ <@user> chose <choice>[, …] · <time>` (`build_options_answered_blocks`; each choice in full, or each as its button showed it when they do not all fit into the line), then the turn: the chosen button values joined with `, `, with an `[OPTIONS multi-select: …]` context entry, started through `_start_interaction_turn` so a message typed while it runs is queued and dispatched when it ends (see "Message Queue" above). A superseded card is struck through and an already-answered one left alone; either way the clicker gets a private "Already answered." and nothing is sent.
    The turn runs with `interpret_commands=False`, as on the transport channels: the model-authored choice reaches the agent, or the linked slot, as the answer, never as a `!` command, privacy modifier or keyword command (`status`, `sessions`, `spawn`, `run`, `cron`). A linked slot gets it with `_commands_off` and `_expansions_off` (idle) or `COMMANDS_OFF_META_KEY` and `EXPANSIONS_OFF_META_KEY` on its queued entry (busy or paused), so the slot never runs it as a `/` command and never expands its `@prompt`, `$skill` or leading quick-prompt (`/plain`, a `slash_command` prompt) token; the label reaches the agent word for word, a recovery retry keeps both marks, and a typed message expands as before. A tap in a thread with no linked slot is sent as written too: its own turn builds the prompt with `quick_prompts` off (`build_message(quick_prompts=turn.interpret_commands)`, since commands-off reaches a Slack turn only from these presses), so a leading quick-prompt token reaches the agent word for word while the same text typed still expands.
 6. Authorization is the dispatcher's allowed-user check for a click; the modal submission re-checks the same `is_allowed_user` and the `channels` governance gate before answering.
 

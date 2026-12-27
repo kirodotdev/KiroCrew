@@ -8,7 +8,8 @@
  * - ?scene=offline  the gateway is disconnected: the cards are off.
  * - ?scene=failed  the suggestions request fails: three cards under the error line.
  * - ?scene=crew    Crew serves three suggestions, and "Show more ideas" is pressed.
- * - ?scene=settings  the preview's own row in Settings > Developer > Feature Previews.
+ * - ?scene=try     Explore is on: Try today takes the third place, and "Show more ideas" is pressed.
+ * - ?scene=settings the preview's own row in Settings > Developer > Feature Previews.
  * - ?scene=page  the whole chat page (the REAL ChatPage): sidebar, start screen and message box.
  * - ?scene=schedule  the page guide on the REAL SchedulePage, without jobs.
  * - ?scene=german  the whole chat page with German chosen, while Crew's answer is still the set written for English.
@@ -33,7 +34,7 @@ import WelcomeView from '../src/components/WelcomeView'
 import SchedulePage from '../src/pages/SchedulePage'
 import { FeaturePreviewsSection } from '../src/pages/settings/FeaturePreviewsSection'
 import { i18nT } from '../src/i18n/t'
-import { PREVIEW_FIRST_RUN_CARDS } from '../src/utils/previewFlags'
+import { PREVIEW_EXPLORE, PREVIEW_FIRST_RUN_CARDS } from '../src/utils/previewFlags'
 import '../src/index.css'
 
 const params = new URLSearchParams(location.search)
@@ -41,6 +42,11 @@ const theme = params.get('theme') === 'light' ? 'light' : 'dark'
 localStorage.setItem('mc-theme', theme)
 localStorage.setItem('mc-color-theme', 'kiro')
 localStorage.setItem(PREVIEW_FIRST_RUN_CARDS, '1')
+if (params.get('scene') === 'try') {
+  // Explore reads as on in this document alone: nothing is stored, so no other scene sees it.
+  const stored = Storage.prototype.getItem
+  Storage.prototype.getItem = function (this: Storage, key: string) { return key === PREVIEW_EXPLORE ? '1' : stored.call(this, key) }
+}
 document.documentElement.setAttribute('data-theme', theme === 'light' ? 'kiro-light' : 'kiro-dark')
 
 const german = params.get('scene') === 'german'
@@ -65,13 +71,17 @@ globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
 }) as typeof globalThis.fetch
 Object.assign(api, { suggestions: async () => {
   if (scene === 'failed') throw new Error('capture: suggestions down')
+  // Never answered: the cards are drawn after their second, with Explore's answer there.
+  if (scene === 'try') return new Promise(() => {})
   const suggestions = writtenFor === 'de'
     ? ['Meine offenen Pull Requests prüfen', 'Das Release dieser Woche planen', 'Instabile Tests in meinem Repo finden']
     : scene === 'crew' || writtenFor ? ['Review my open pull requests', 'Plan this week\'s release', 'Find flaky tests in my repo'] : []
   return { suggestions, generated_at: 1, stale: false, ...(writtenFor ? { language: writtenFor } : {}) }
 } })
+// One untried feature, so the start screen has a Try today card.
+if (scene === 'try') Object.assign(api, { milestones: async () => ({ enabled: true, groups: [{ id: 'features', items: [{ id: 'mate', state: 'open', done_at: null, source: null, video: null, starter: { kind: 'route', send: 'prefill' } }] }] }) })
 
-const drawnIn = (await initI18n(choice || undefined)).language
+const drawnIn =(await initI18n(choice || undefined)).language
 const languageValue: LanguageContextValue = { language: choice, resolved: drawnIn, detected: drawnIn, setLanguage: () => {}, syncFailed: false, catalogFailed: false }
 
 // The whole page: the real ChatPage on one connected, empty chat, as `chatpage-scroll-shell.tsx` preloads it.
@@ -140,10 +150,11 @@ if (scene === 'page') {
   }
   ready()
 }
-if (scene === 'more' || scene === 'crew') {
+if (scene === 'more' || scene === 'crew' || scene === 'try') {
   const press = () => {
     const button = document.querySelector<HTMLButtonElement>('[data-testid="show-more-ideas"]')
-    if (button) button.click()
+    // Pressed once the cards are drawn: before that the card it adds is hidden and takes no focus.
+    if (button && !button.closest('[aria-hidden]')) button.click()
     else requestAnimationFrame(press)
   }
   press()

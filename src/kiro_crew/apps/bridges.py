@@ -80,7 +80,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _read_agent_config,
         _register_agents,
         _render_shipped_agent,
-        _shipped_builtin_placeholder_values,
         _strip_ungoverned_auto_approve,
         _template_record,
         _unlink_unheld_app_lock,

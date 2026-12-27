@@ -107,10 +107,24 @@ SOURCE_KEY = "x-kirocrew-app-source"
 # carries none and is never removed.
 COPIED_KEY = "x-kirocrew-copied"
 
+# A SIXTH reserved key: the agent-spec rebuild wrote this entry's
+# ``disabled: true`` itself, because its program was not found and the agent
+# spec is the entry's only copy (no MCP config file declares it). Dropping it
+# would lose the declaration for good; the mute keeps it out of every session
+# instead, and the rebuild lifts it the first pass the program resolves again.
+# It is not the user's mute: the MCP page lists the server with its "program not
+# found" note, and the drop record still names it.
+MISSING_KEY = "x-kirocrew-missing"
+
 
 def is_withheld_mute(entry: Any) -> bool:
     """True when *entry*'s mute is the rebuild's :data:`WITHHELD_KEY` mute."""
     return isinstance(entry, dict) and entry.get(WITHHELD_KEY) is True
+
+
+def is_missing_mute(entry: Any) -> bool:
+    """True when *entry*'s mute is the rebuild's :data:`MISSING_KEY` mute."""
+    return isinstance(entry, dict) and entry.get(MISSING_KEY) is True
 
 
 # Inside the record: what the field was derived FROM, and what we EMITTED. The

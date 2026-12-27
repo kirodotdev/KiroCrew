@@ -439,6 +439,7 @@ POST /api/desktop-agent-screen/draw
 POST /api/desktop-agent-sessions/open
 POST /api/gateway/live-target/cutover
 POST /api/gateway/live-target/removal-lease
+POST /api/gateway/live-target/restore
 POST /api/guide/agent/cancel
 POST /api/guide/agent/observe
 POST /api/guide/agent/start

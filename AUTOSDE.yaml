@@ -708,6 +708,19 @@ custom-rules:
           "is it up" probe) (testing-conventions § What the host lends the
           suite, a port that is bound but not listening is refused only on
           Linux).
+      30. (D11) A test that replaces an owner gate on its SOURCE module and
+          lets a request through it, when that gate is not listed in
+          `OWNER_GATE_NAMES` in `test/conftest_floor_facades.py`. A module
+          whose body first runs under the patch (a lazy handler import) copies
+          the stand-in and keeps it after the undo, so a later test on the
+          worker gets its `owner_only` 403 (`test_the_page_answer_names_the_field`,
+          `403 == 409` on the macOS shard alone, four PRs: #59087, #60014,
+          #60015, #60043; fixed in #60121). Also FLAG a change to that floor
+          that drops a gate a test still patches, replaces its source scan
+          with a hand list, or stops importing a module that binds a gate by
+          name. A patch on the module that reads the gate is fine
+          (testing-conventions § A patch on a gate's source reaches modules
+          imported under it).
 
       Allowed (do NOT flag):
       - a sleep inside a stub that simulates slow work while the test waits

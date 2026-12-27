@@ -1800,9 +1800,13 @@ agents directory (registration declines to write there, and a deleted file would
 never come back), or an agent the new version ships unreadable. Once the new files
 are in, `_prune_dropped_resources` removes the files the installed manifest no longer
 declares (`_prune_stale_app_resources`), and an app the update left unable to run
-loses them all: suspended on success, deregistered on a registry failure (a failed
-local update restores the old tree and record together, so its app runs as before).
-Pinned by `test_an_update_keeps_an_agent_file_it_cannot_rewrite` and
+loses them all: suspended or deregistered on success, deregistered on a failure. Only
+a record that says the app is off or waits for consent drops them: when `installed.json`
+cannot be read the app stays down and the files stay (`_deregister_app_that_may_not_run`).
+A former built-in the package still ships resolves to the package's copy while its record
+cannot be read, so `_prune_dropped_resources` prunes by that copy only when a record that
+reads leads to it too.
+Pinned by `test_an_unreadable_record_keeps_the_users_agent_edits`, `test_an_update_keeps_an_agent_file_it_cannot_rewrite` and
 `test_an_update_that_needs_consent_leaves_no_agent_file`.
 
 This keeps a user's `model` or `description` across a registry update, a pin-follow
@@ -4695,7 +4699,8 @@ proof to equal the freshly resolved install row, refusing otherwise with
 `app_trust_switch_not_applicable` or `app_trust_repository_mismatch` and writing
 nothing. It then writes the grant the consent dialog writes for a fresh install
 (binding set, local marker dropped), so no repository byte is fetched under the
-local grant. When the install fails or raises, the local marker is put back
+local grant. When the install fails or raises before the new version is in place
+(no `version_landed` in its result), the local marker is put back
 (only while the binding still names that repository) before the old app is
 restored, so its backend starts admitted. A failure before the take-down puts
 the grant back and then starts the old backend again, because the health watch
@@ -6175,18 +6180,6 @@ written its record self-managed, even if a later step fails or the update is can
 (`AppProcess.is_running`) rather than asserted from the record merely existing.
 For an adopted backend, where we hold no handle to poll, "we still track it"
 is the only honest answer and `healthy` is the load-bearing signal.
-
-**A built-in app skipped at boot is reported as unavailable.** When
-`dashboard.routes.system.register` cannot import a built-in app because reading
-its files raises `OSError`, it logs the warning, skips the app's routes and
-records the skip with `apps.builtin_unavailable.record_unavailable_builtin`, on
-the aiohttp application, keyed by the installed-app name (`builtin_app_name`: the
-package name with `_` spelled `-`, pinned for every shipped built-in). `GET /api/apps` and `GET /api/apps/{name}` then carry
-`unavailable: {"reason": "<ExceptionType>: <message>"}` (redacted) on that app's
-built-in record, and the Library tile and the app detail page show it as
-unavailable with the reason (an `ErrorNotice` with the agent hand-off) instead of
-as a working app. A record that loaded
-carries no `unavailable` key. Only `origin == "builtin"` records are stamped.
 
 Writers: `apps/backend_runtime/supervision.py` (`_health_check_loop`,
 `_watch_backend_health`, `_supervise_backend_health`, `_start_health_supervisor`,
@@ -7885,9 +7878,9 @@ change lands in its owner.
 | `registry_pipeline/manifests.py` | An app's `app.json` for the store: subdirectory containment, fetch from the verified checkout or a throwaway clone, resolution through the cache, and the merge with its blob-proxy asset paths |
 | `registry_pipeline/catalog.py` | The store listing and lookups: seed, catalog and external precedence, install status, trust fields, refresh, and the row and candidate resolution install and consent go through |
 | `registry_pipeline/install_desktop_gate.py` | The desktop build-step verdict (`_desktop_build_refusal`) and its code `DESKTOP_BUILD_STEP_UNSUPPORTED`, judged on the copy the install would produce (`_installed_tree_preview`) with the runtime's own provisioning predicates, and the build step's probe of it (`_desktop_gate_probe`) |
-| `registry_pipeline/install_rollback.py` | Putting a refused checkout back: the rejected-checkout rollback (`_unpoison_rejected_checkout`), the layout snapshot taken before `onInstall` (`_desktop_layout_present`), and the post-script removal or set-aside of the layout files the script created (`_roll_back_post_script_refusal`), and the self-managed registration with its check of whether the record was written (`_register_and_check`) |
+| `registry_pipeline/install_rollback.py` | Putting a refused checkout back: the rejected-checkout rollback (`_unpoison_rejected_checkout`), the layout snapshot taken before `onInstall` (`_desktop_layout_present`), and the post-script removal or set-aside of the layout files the script created (`_roll_back_post_script_refusal`), and the self-managed registration in its worker (`_register_and_check`), which asks the registration, never the file, whether its record is in place (`AppResult.record_written`, which `install_app` and `update_app` set too, through `recorded_outcome.finish_recorded`) |
 | `registry_pipeline/install_clone.py` | Clone and build under the per-app lock: clone or pull, the identity, admission and downgrade gates before the build (`_refuse_identity_mismatch`, `_downgrade_refusal`), the facade's build step, the restore of a same-origin previous checkout when the build fails, the verb-named refusal lines (`_refusal_line`), and the report of the move-asides the install's exits leave retained (`_report_retained_stale_checkouts`) |
-| `registry_pipeline/install.py` | The install transaction: every gate before repository bytes run, the clone and build through `install_clone`, the sandboxed `setup.onInstall` run, the checks after the build and after the script, registration, provenance, and the single restore-and-report `finally`. A self-managed App registers in a worker, which can wait for the record lock, and a cancel is held until it has ended: the checkout that stays is then the one `installed.json` names, also when the registration fails after its record is written. A gateway process killed in the middle gives no such guarantee |
+| `registry_pipeline/install.py` | The install transaction: every gate before repository bytes run, the clone and build through `install_clone`, the sandboxed `setup.onInstall` run, the checks after the build and after the script, registration, provenance, and the single restore-and-report `finally`. A self-managed App registers in a worker, which can wait for the record lock, and a cancel is held until it has ended: the checkout that stays is then the one `installed.json` names, also when the registration fails after its record is written. The copy of a managed App holds a cancel the same way. The version, the registry, the commit and the signer are in the one record write. A result that failed after the new version was in place carries `version_landed: true` beside its error, for a managed App too: the trust grant switched for it stays, the old App is not started again, a default install keeps its grant and the turns of a grant it ended are stopped. A gateway process killed in the middle gives no such guarantee |
 | `registry_git_preflight.py` | Outside the pipeline order, importing nothing from it: whether the registry has a `git` to run, on the `PATH` every registry git spawn inherits or, on Windows, in an install folder (`git_unavailable_refusal`, code `git_unavailable`). `install.py` asks it once the row's clone URL is known, before the trust gate, and the registry branch of the update route asks it before it stops the backend |
 
 Imports only point down this order: `subprocess_env`, `git_targets`, `gh_credential`, `caches`,
@@ -8674,7 +8667,7 @@ which module owns which part, so a change lands in its owner.
 | `manager.py` | The facade: the only import path and patch surface. It defines nothing and installs `kiro_crew._facade_mirror` over the owners below |
 | `manager_records.py` | Where an app lives (`apps_dir`, `app_dir`, `app_data_dir`), its `installed.json` record (`InstalledApp`, `_read_installed`, `_write_installed`), the approved `permissions.api` / `permissions.events` set, the update-in-flight fencing every grant read checks (`staged_app_grants`), the declared entries still waiting for approval that a refusal names (`held_back_app_grants`), `AppResult` and `get_app_manifest` |
 | `manager_tree.py` | Validating a source directory (`_validate_source_path`, `_check_min_version`), the copy (`_copy_app_tree`, `copy_app_tree_as_installed`), the preserved-`data/` rules (`gateway_data_dir_obstruction`, `_owned_data_dir`), `_remove_any_shape` and `InstalledTreeRefused` |
-| `manager_install.py` | `install_app`, `update_app`, the per-app `app_lifecycle_lock` and the scoped `registry_source_repository` |
+| `manager_install.py` | `install_app`, `update_app`, the per-app `app_lifecycle_lock` and the scoped `registry_source_repository`, which carries where a registry install came from into the record write |
 | `manager_activation.py` | `enable_app`, `disable_app` and the governance check every activation passes (`_app_activation_denied`) |
 | `manager_builtins.py` | `register_builtin_apps` and the definitions it reads, the default-on backfill, `resolve_mcp_backend_url`, orphan detection with its cache, and the migrated-builtin cleanup |
 | `manager_external.py` | `register_external_app`, the record of a self-managed app |
@@ -8815,30 +8808,22 @@ this repository without core changing.
 | `stopped_loop_tombstone` | `StoppedLoopTombstone`: `keeps_stopped_loop(slot_key, app_id)` | `dashboard/session_directive_apply_monitor.py` `_keeps_stopped_loop` (the stop of a legacy autonudge loop) | the loop row is removed, as for every other legacy loop (see `knowledge.md`, "Repository boundary") |
 | worker slot modes | `register_worker_slot_mode(app_id)`, one per app | `dashboard/chat_handlers.py` `_CREATABLE_MODES` (section 23a) | the chat create paths accept `""` alone, plus an installed app's own id when it declares `permissions.hiddenSessions` (section 23a) |
 
-A builtin app registers from a `seams.py` at its package root. The first lookup of any
-seam, or a `seams.release_app` that runs before any lookup, imports every such module
-once, for each name in `BUILTIN_NAMES`, found by file so that no other app's package is
-imported. A seam therefore answers the same in the gateway, a CLI process and a test.
-That module is imported by core callers that never load the app's backend, so it binds
-paths and small provider objects, and each provider
-method imports what it delegates to at call time. No app that ships has such a module
-(`BUILTIN_NAMES` is empty). Any other in-process code, such as
-an installed app's `on_startup` hook, calls `seams.register` itself.
+The first lookup of any seam, or a `seams.release_app` that runs before any lookup, runs
+one load: the seams hook of each adopted former built-in's tree and the worker slot modes
+the pin rows froze (below). A seam therefore answers the same in the gateway, a CLI process
+and a test. Any other in-process code, such as an installed app's `on_startup` hook, calls
+`seams.register` itself.
 
-An installed copy of a builtin (an adopted former built-in, section 33) registers under
-the builtin's id from its `on_startup`, so its provider answers while it is loaded,
-whether its `on_startup` runs before or after the one-time load: a load that finds the
-seam already held by the same id keeps the builtin's provider for the hand-back only.
-Its provider imports the copy's own modules at call time, and a disable, an update or an
-uninstall unloads them (`module_loader.unload_app_modules`), after which it could only
-raise. The unload therefore calls `seams.release_app(name)`. It first runs the one-time
-load if no lookup has run it yet, then hands each seam that app holds back to the
-provider its builtin's `seams.py` registered during that load (kept in
-`_builtin_providers`). The core feature then answers from the wheel copy exactly as it
-did before adoption, whether or not the app is enabled. A seam no builtin provides stays
-with its app, and a builtin's own provider is never touched. A CLI process, and a
-gateway that boots with the app disabled, never run the copy's `on_startup`, so the
-builtin's provider answers there throughout.
+An adopted former built-in (section 33) may also register from its `on_startup`, under its
+own id: a one-time load that finds the seam already held by the same id keeps its provider
+for the hand-back only. Its `on_startup` provider imports the app's own modules at call
+time, and a disable, an update or an uninstall unloads them
+(`module_loader.unload_app_modules`), after which it could only raise. The unload therefore
+calls `seams.release_app(name)`. It first runs the one-time load if no lookup has run it
+yet, then hands each seam that app holds back to the provider its tree's hook registered
+during that load (kept in `_builtin_providers`). A seam no hook provides stays with its
+app. A CLI process, and a gateway that boots with the app disabled, never run
+`on_startup`, so the hook's provider answers there throughout.
 
 A provider answers whether or not its app is enabled, because the core features above
 work with the app switched off. The one exception is a provider an
@@ -11044,28 +11029,13 @@ ordinary registry install. A record that cannot be read, a path occupied by some
 else, or a swap in flight (`_update_in_progress`) keeps today's behaviour. It can
 only remove first-party status, never grant it. It gates:
 
-- the `BUILTIN_NAMES` route loop (`dashboard/routes/system.py`): no route,
-  `on_startup` or `on_cleanup` from a released package. The loop reads the set from
-  the app key `RELEASED_BUILTIN_PACKAGES`, which `_apply_builtin_adoptions` fills
-  right after APPLY, off the event loop, from `released_builtin_packages` (every
-  package dir mapped to its manifest name in one walk of the shipped manifests,
-  without importing a package, and only a pinned or marked name asked, so a host
-  with no pin and no marker walks nothing); with the key absent every package
-  registers;
-- the `on_disable` import of `apps/routes_enable.py` (the check awaited off the
-  loop), and the `mcp-<pkg>` CLI verb (refused with a pointer to
-  `kirocrew app mcp <name>`), through the one-package form
-  `builtin_package_released`;
 - `execution.shipped_builtin_app_root`, so every root chooser
   (`hooks_integration._app_hook_root`, `bridges_sources`, `lifecycle`,
   `manager_lookup`, `manager_activation`, `bridges_crons`, `bridges_mcp`,
   `backend_runtime.startup`, `backend_runtime.restart`, `cron_sdk`, `backend`, `bridges`,
 `manager`, `app_agent_tools`, `webhook_sources`) resolves the data-home tree for
   a released name, and `is_builtin_app` and the PreToolUse first-party sets drop
-  it; the same answer keeps the wheel's `agent_placeholders` module unimported for
-  any template naming only the host placeholder set
-  (`bridges_agents._shipped_builtin_placeholder_values`, §34), so the adopted
-  agents render from that set;
+  it;
 - the core's packaged skill copies (`builtin_skills/`, `app: <name>` frontmatter),
   through `released_builtin_names` (only a pinned or marked name asked):
   `skills_builtin_sync._ensure_builtin_skills` neither installs nor updates a copy
@@ -11412,7 +11382,7 @@ frozen-copy tests above; row 8 reads no wheel file; row 10 is no limit.
 | 2 | the own-server grant (`builtin_adoption_gate.adopted_app_own_mcp_servers`, with the wheel agent map `execution.builtin_app_agents`) | **handled**: the frozen `mcpServers` and `agentNames` keep the grant the copy gave; a row without them grants nothing, so an adopted app's calls to its own servers ask and an unattended run is refused when its card expires | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 3 | the `agentTools` ceiling (`app_agent_tools.adopted_first_party_apps`, `_within_wheel_copy`) | **handled**: the frozen `agentTools` is the ceiling and stays in the deny universe; a row without it lists nothing, and a call is refused as `unknown_tool` (`dashboard/handlers/app_agent_tools.py`, `mcp_tools/app_tools.py`) | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 4 | the gate's `app-own-tools` row (`own_agent_tools.gate_grants`: the wheel agent map and the wheel `agentTools`) | **handled** through the frozen `agentNames` (frozen beside a server or a tool) and row 3; a row without their frozen inputs approves nothing, so the app's own agent's calls to its own tools ask | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
-| 5 | the built-in seam providers (`seams._load_builtin_seams` imports `builtins/<package>/seams.py`) | a worker slot mode is **handled**: the row's frozen `workerSlotModes` is registered in its place ("The row carries the copy's worker slot mode" above), so design-critique's, frozen in its row, stays in `chat_handlers._CREATABLE_MODES`; a row without it leaves the mode out, so unless the app may hide sessions (section 23a) `POST /api/chat/slots` refuses it and a send that recreates the slot drops it to `""`. A provider is **handled from level 33** for a record adopted under pin trust whose tree ships the `backend.seams:register` hook (§30, "An adopted tree whose wheel copy is gone"); without such a record or hook it answers None, so its core callers degrade. The pinned aws-control tree's hook registers nothing: the tree registers `aws_account_policy` through `ctx.seams` (level 66) while the app is enabled, so while the app is off the consent card degrades and the project pill reads the profile's settings itself. Releases 0.1.2 and 0.1.8, which a host may have adopted, register it from the hook, so there it answers whether or not the app is enabled. No core caller asks `crew_runtime`. `transfer_staging` needs no provider since level 33 (§51) | fail-closed only past the frozen mode (worker slot mode); breaks, fail-closed, without a pin-trusted tree that ships the hook (providers) | none: no copy that ships registers a provider |
+| 5 | the built-in seam providers (a deleted copy's `builtins/<package>/seams.py`) | a worker slot mode is **handled**: the row's frozen `workerSlotModes` is registered in its place ("The row carries the copy's worker slot mode" above), so design-critique's, frozen in its row, stays in `chat_handlers._CREATABLE_MODES`; a row without it leaves the mode out, so unless the app may hide sessions (section 23a) `POST /api/chat/slots` refuses it and a send that recreates the slot drops it to `""`. A provider is **handled from level 33** for a record adopted under pin trust whose tree ships the `backend.seams:register` hook (§30, "An adopted tree whose wheel copy is gone"); without such a record or hook it answers None, so its core callers degrade. The pinned aws-control tree's hook registers nothing: the tree registers `aws_account_policy` through `ctx.seams` (level 66) while the app is enabled, so while the app is off the consent card degrades and the project pill reads the profile's settings itself. Releases 0.1.2 and 0.1.8, which a host may have adopted, register it from the hook, so there it answers whether or not the app is enabled. No core caller asks `crew_runtime`. `transfer_staging` needs no provider since level 33 (§51) | fail-closed only past the frozen mode (worker slot mode); breaks, fail-closed, without a pin-trusted tree that ships the hook (providers) | none: no copy that ships registers a provider |
 | 6 | the built-in host grants (`builtin_host_grants.builtin_host_grants` imports `builtins/<package>/host_grants.py` only) | **handled**: the row's frozen `hostGrants` stands in (`builtin_host_grants.frozen_host_grants`, § 34): its relay credential paths stay in `kiro_relay.limits`' relay refusal whatever the record (read on each request; while that read raises, every path a frozen row could name is refused), and its strict internal paths, BUILD rlimit and forwarded variables apply only to a record adopted under pin trust; a row without it grants nothing, so dev-fleet's two pod-token mint routes would leave the relay refusal, which `adoption_pin.py verify` refuses for a copy that shipped grants | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 7 | the record's `app.json` copy and approved grants, which `register_builtin_apps` rewrites from the wheel at every start | **handled**: both stay as the host's last release left them, so E9 and the swap read the row's `deletedCopy` instead (`builtin_adoption_baseline.no_copy_baseline`, "The row freezes the deleted copy for E9" above): the host adopts with the grants the last copy's registration would have stored; a row without one vouches for nothing, so any declared grant is `permission_widening` | fail-closed only past the frozen copy | none once the deletion PR freezes the copy (`adoption_pin.py freeze`) |
 | 8 | not a wheel read: `registry_pipeline/install._adoption_pending` with `builtin_adoption.pending_install_refusal` | when STAGE is refused (rows 1 and 7), the builtin-owned record runs no code and an App Store install is refused `adoption_pending` with a message saying the app "stays a built-in app", which no longer holds: a dead end | fail-closed, no way out | the apps of rows 1 and 7 |
@@ -12207,14 +12177,8 @@ of a built-in's state out of a layout core created, is a core row keyed on the a
   call, so an app that states the contract reads what is rendered. Every value is
   computed in the gateway and none is read from a file, and rendering grants nothing:
   the rendered config passes through the same MCP policy, tool ceiling and
-  auto-approve strip as one naming no placeholder. A built-in may also ship
-  `agent_placeholders.py` with a `placeholder_values()` that adds its own; a result
-  that is not a `{"{NAME}": str}` mapping is refused whole. While its wheel copy is the
-  one registering, every value is taken. For a released name (§33) the module is
-  imported only when a template names a placeholder outside the host set, and only
-  those names are taken from it, and a tree naming the host set alone never imports
-  it, so it keeps registering once the package leaves core. No shipped built-in has
-  the module today: PPTX Maker's, the one that did, left core with its package. Its
+  auto-approve strip as one naming no placeholder. PPTX
+  Maker's core package also had a module of its own that added names. Its
   adopted tree names the host set alone; a tree adopted at its earlier pin `8fa8a42`
   (pinned on main for under a day, in no release tag) names the built-in's own
   `{ENGINE_ROOT}` family. The module spelled those four in host placeholders
@@ -12222,8 +12186,7 @@ of a built-in's state out of a layout core created, is a core row keyed on the a
   row, so a record adopted under pin trust takes them from the row and keeps its
   agents (§ 33, "The row carries the copy's own agent placeholders"). A placeholder no
   source computes leaves the template unrendered and the agent unregistered. Tests:
-  `test/test_app_bridges_agent_configs.py` (`TestABuiltinsOwnPlaceholderModule`, on a
-  fixture package, and `TestATreeAdoptedAtAnEarlierPinOnceThePackageLeft`) and
+  `test/test_app_bridges_agent_configs.py` (`TestATreeAdoptedAtAnEarlierPinOnceThePackageLeft`) and
   `test/test_builtin_adoption_placeholder_spellings.py`. App authors:
   `docs/app-kit/manifest-reference.md` "Host paths in an agent file".
 
@@ -17718,7 +17681,8 @@ target check: the target is always the gateway's own to judge.
 | Route | Who | What |
 |---|---|---|
 | `POST /api/gateway/live-target/cutover` | the machine owner | The cutover, staged cancel and undo: `{path, dry_run?, expected_staged?, undo?}`, answered with the cutover's own result. The shared owner gate, with this path in the `gateway.cutover` row of `teammate_rules.OWNER_RULES`, so a teammate, an app token, an internal-secret caller and every other session are refused `403 owner_only` |
-| `GET /api/gateway/live-target` | an app token holding `=/api/gateway/live-target` | The pointer state: `{ok, live, staged, staged_cancel_available, previous, live_verified, service}`, paths and the service facts (level 78, below) and no secret |
+| `POST /api/gateway/live-target/restore` | the machine owner (level 117) | The way back: `{dry_run?}`. Clears the pointer and the service definition a cutover staged (the systemd drop-in, or on launchd the installer's launcher is written back from the record `gateway_cutover.installer_launcher` kept) and restarts into the installed build, behind the cutover's lock, latch, removal-lease and pod checks (`gateway_cutover.restore_installed`). A staged-only restore, where no manager can restart the gateway, clears the pointer and sets `restore_restart_pending` until the owner restarts the gateway by hand; until then every in-place restart (`POST /api/restart` and its callers, and the CLI's in-place mode) refuses, because it would exec the worktree's interpreter again (`restore_pending`). A restore refuses `restore_installed_missing`, before it restarts and with everything unwound, when the program the installed definition runs is not an executable file, `restore_installed_unverified` when the service manager does not say which program that is, and `restore_installed_is_a_checkout` when that program lies inside a Kiro Crew checkout. When this process never ran the checkout (a staged cutover that was not applied), the restore only clears the pointer and restarts nothing, even where a manager could, and answers `cleared_only` with plan `restart: "none"`, waiting on no restart. An installer launcher is one whose program lies outside every Kiro Crew checkout, both as written and as its symlinks resolve, so another worktree's `service install` is not taken for it; the saved launchd record is held to the same rule when it is read. A program counts as runnable only when it is an executable file and, for a `#!` script, the interpreter its first line names (with `env X`, X on the gateway's `PATH`; in the `/bin/sh` script pip and uv write for a Python whose path is long or holds a space, that Python) is one too (`installer_launcher.program_runs`). Same owner gate, `gateway.cutover` row and audit row as the cutover |
+| `GET /api/gateway/live-target` | an app token holding `=/api/gateway/live-target` | The pointer state: `{ok, live, staged, staged_cancel_available, previous, live_verified, pinned, restore_restart_pending, service}` (`pinned` and `restore_restart_pending` from level 117), paths and the service facts (level 78, below) and no secret |
 | `POST`, `PUT`, `DELETE /api/gateway/live-target/removal-lease` | an app token holding `=/api/gateway/live-target/removal-lease` | Take (`{path}`, answers `{granted, token}`), renew and release (`{token}`) a lease that holds a cutover off while a worktree is removed |
 | `ctx.checkout_start_reservation(path)` (level 57, in-process) | an app holding `=/api/gateway/live-target/removal-lease` | Hold a checkout against removal leases while a start from it runs in the gateway |
 
@@ -19387,7 +19351,9 @@ write, until it is repaired or removed. `updated` posts "`<name>` updated to `<v
 installed record reports afterwards. An apply that succeeds but leaves the installed
 version where it was (the clone carries an older `app.json` than the index row says)
 is `no_change`: one note, and that published version is not retried, so the app is
-not rebuilt every interval. `needs_consent`
+not rebuilt every interval. An apply that failed after the new version was in place
+(`version_landed`) is judged the same way, and its `updated` note says that the setup did
+not finish and carries the redacted error. `needs_consent`
 posts one needs-consent note, titled `<name> <version> wants new permissions` with a body
 that starts with the permissions it adds (the feed truncates a row at its end), whose
 "Review update" action (id `review`) only opens the app page, and that version is not
@@ -19768,7 +19734,11 @@ grant is otherwise judged as before (`works_now`). The sweep stops the turns liv
 reads the grants, so a turn an App turned on again starts during an earlier cancel's wait
 is not stopped; a turn that registers later under a grant that ended is refused by its own
 admission (`runs_listed_bot`), which runs after it registers. A committed change whose
-sweep raises still answers its success (`stop_ended_grant_turns_after`). When the revoke write fails the uninstall still
+sweep raises still answers its success (`stop_ended_grant_turns_after`). The update, the
+registry install and the background updater run the sweep after a failure and a cancel
+too, because the new version can be in place by then; one that changed nothing ended no
+grant and stops nothing. An external registration does the same, and holds a cancel until
+its worker has ended. When the revoke write fails the uninstall still
 goes on, the failure is an audit row (`local_auth.installed.revoke`, outcome `failed`,
 the error type and grant id only), the token is refused because the owner-enable marker
 is gone and because `verify` compares the grant's install with the App's current one
@@ -19776,8 +19746,10 @@ on every request, the next enable never keeps a grant made for an earlier instal
 the name,
 and the next gateway start revokes it (`crew_api_grant.reconcile_after_listen`, a tracked
 task after the listener serves, from `app_platform._kick_interrupted_update_sweep`, which
-holds each listed App's lifecycle lock and only revokes, pauses or narrows). It goes through
-the Apps that have a grant, one by one (`crew_api_grant._reconcile_app`). That start revokes
+only revokes, pauses or narrows). It goes through
+the Apps that have a grant, one by one (`crew_api_grant.reconcile_app`), and holds the
+lifecycle lock of the one it judges only, so a change of another App does not wait for that
+App's locks; two changes of the grant record still take turns. That start revokes
 a grant whose App folder is gone, holds only the `data/` an uninstall kept, or holds
 another install; an App whose files are still
 there but whose record or install cannot be read keeps its grant, and so does one whose
@@ -19786,8 +19758,9 @@ of an App that is on to its approval, read and settled. It reads the App's folde
 enable marker and approval and writes the
 grant under the App's record lock, taken before the grant record's lock as an enable takes
 them, so what another process installs, updates, enables or approves meanwhile is kept. It
-does not wait for that lock: the grant of an App another writer is changing is left to that
-writer or a later start, with a log line, and each request still refuses the token of an App
+waits for that lock at most `RECORD_LOCK_SECS` (10 s), since some holders change no grant:
+the grant of an App whose lock is still held then is left to the App's
+next record write or a later start, with a log line, and each request still refuses the token of an App
 that is gone or off and bounds the others by the live approval. While its install
 cannot be read `verify` refuses that grant's token, and while its record cannot be read
 the grant has no effective scope. An unreadable or unparsable protected approval record,

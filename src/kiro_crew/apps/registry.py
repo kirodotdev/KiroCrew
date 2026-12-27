@@ -992,7 +992,6 @@ if _typing.TYPE_CHECKING:
         is_reserved_app_name,
         registry_source_repository,
         repository_bound_grant_denied,
-        set_app_provenance,
         trusted_app_repository,
         unknown_permissions_warnings,
         update_app,
@@ -1039,8 +1038,6 @@ if _typing.TYPE_CHECKING:
         _roll_back_post_script_refusal,
         _set_aside_new_layout_files,
         _unpoison_rejected_checkout,
-        app_record_lock,
-        read_bytes_with_retry,
     )
     from kiro_crew.apps.registry_pipeline.manifests import (  # noqa: F401
         _REGISTRY_ROW_KEYS,

@@ -332,6 +332,29 @@ async def test_a_failed_swap_rolls_back_exactly_what_the_grant_added(world, monk
 # Rows 7 and 8: transient and deterministic failures
 
 
+async def test_a_swap_that_fails_after_its_record_keeps_the_grant_the_app_runs_on(
+    world, monkeypatch
+):
+    await _stage()
+    real_data_dir = manager.app_data_dir
+
+    def data_dir(name):
+        if name == NAME and not manager.builtin_owns_installed(NAME):
+            monkeypatch.setattr(manager, "app_data_dir", real_data_dir)
+            raise OSError("no space left")
+        return real_data_dir(name)
+
+    monkeypatch.setattr(manager, "app_data_dir", data_dir)
+    assert await _boot() == {NAME: "applied"}
+    assert manager.app_data_dir is real_data_dir, "the late step failed"
+    assert not manager.builtin_owns_installed(NAME)
+    agent = agent_section(world.home)
+    assert NAME in agent["apps_trusted"]
+    assert agent["apps_trusted_repositories"][NAME] == REPOSITORY
+    assert agent["apps_builtin_adoption"][NAME]["state"] == "adopted"
+    assert read_ledger(NAME).state == "adopted"
+
+
 async def test_offline_backs_off_deterministically_and_leaves_the_built_in(world, audit):
     import urllib.error
 
