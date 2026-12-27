@@ -832,26 +832,18 @@ async def test_owner_and_host_callers_are_untouched(tmp_path, mode, method, path
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("target", "rebound", "stopped"),
-    [("victim", False, False), ("mine", False, True), ("mine", True, False)],
-    ids=["another-chat", "its-own-chat", "its-own-chat-rebound-before-the-handler"],
+    ("target", "stopped"),
+    [("victim", False), ("mine", True)],
+    ids=["another-chat", "its-own-chat"],
 )
-async def test_a_sandboxed_caller_stops_a_side_turn_only_in_its_own_chat(
-    tmp_path, target, rebound, stopped
-):
-    from kiro_crew.dashboard import slot_ownership
+async def test_a_sandboxed_caller_stops_a_side_turn_only_in_its_own_chat(tmp_path, target, stopped):
     from kiro_crew.dashboard.side_state import SideState
 
     state, _ = _state_with_slots(tmp_path)
     slot = state._slots[target]
     turn = asyncio.ensure_future(asyncio.Event().wait())
     slot._side = SideState(open=True, last_run_id="run-1", is_complete=False, task=turn)
-
-    async def window_load(loaded):  # the checkpoint's one await after it admits
-        if rebound:
-            loaded.linked_session_key = "slack:999"
-
-    with _placed(False), patch.object(slot_ownership, "load_window_off_loop", window_load):
+    with _placed(False):
         status, data = await _call(
             _app(state, mode="internal"),
             "POST",

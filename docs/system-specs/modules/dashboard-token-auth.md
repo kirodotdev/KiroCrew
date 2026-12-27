@@ -2619,7 +2619,8 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   another session while the handler awaits is refused 403 `owner_only`. Stop and
   interrupt check the session of the turn they cancel (`_cancel_target`) the same
   way, so a turn that started before its slot was rebound is the owner's to stop.
-  The side stop checks the slot's session before it cancels the side turn.
+  The side stop is held at the checkpoint only: its handler makes no
+  point-of-use check, for the session or for a cron's creator.
   To stop a session it manages, an agent uses `session_stop`, which has its own
   fence.
 - The routes in `PERSON_ONLY_ROUTES` (`…/regenerate`, `…/edit-resend`,

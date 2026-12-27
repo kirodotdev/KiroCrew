@@ -83,8 +83,8 @@ PERSON_ONLY_ROUTES: frozenset[tuple[str, str]] = frozenset(
 )
 
 #: Request key for the session an admitted sandboxed caller was held to; the
-#: handlers compare the session they are about to act on with it
-#: (:func:`rebound_refusal`), so a slot rebound while they await is refused.
+#: handlers, the side stop's excepted, compare the session they are about to act on
+#: with it (:func:`rebound_refusal`), so a slot rebound while they await is refused.
 OWN_SESSION_KEY = "sandboxed_internal_caller.own_session"
 
 #: Request key for the ``cron:`` creator a cron was admitted as; a slot replaced
