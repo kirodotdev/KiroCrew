@@ -37,6 +37,8 @@ DENIED = (
     "set | findstr.exe AWS_SESSION",
     "set AWS | findstr AWS_SECRET",
     "set a | findstr AWS_S",
+    # A prefix that goes on from a secret head still lists it.
+    "set AWS_SECRET_ACCESS_KEY | findstr AWS_SECRET",
     f"echo \"'{D}env:AWS_SECRET_ACCESS_KEY'\"",
     "Get-ChildItem Env: | Select-String AWS_SECRET",
     "gci env: | sls AWS_SESSION",
