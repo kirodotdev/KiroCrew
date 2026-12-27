@@ -111,7 +111,7 @@ AUDIT_TERMINAL = "memory_restore_cli"
 async def _login() -> RestoreRemote:
     from kiro_crew.memory_cloud_sync.service import _shared_crew
 
-    if _shared_crew():
+    if await asyncio.to_thread(_shared_crew):
         raise cloud.CloudError("Restore", cloud.KIND_FORBIDDEN)
     return await RestoreRemote.from_login()
 
