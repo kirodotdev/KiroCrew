@@ -28,6 +28,16 @@ class _RootUnlistable(Exception):
     """
 
 
+class _ProvedRows(dict[str, "tuple[str, str, int] | None"]):
+    """A listing's proved rows, and how many of them the slot-index file lacks.
+
+    The count travels with the rows from one listing to the next, so it is dropped
+    whenever they are.
+    """
+
+    unsaved = 0
+
+
 def shared_listing(
     root: Path,
     *,
@@ -150,7 +160,7 @@ def _list_slot_index(
     if held_memo is None:
         # A new process: the rows an earlier one proved (``slot_index_file``).
         prior = slot_index_file.load(root, root_id)
-    memo: "dict[str, tuple[str, str, int] | None]" = {}
+    memo = _ProvedRows()
     # When the listing only GAINED names since the map this memo built, read just those
     # and change only the slots they joined; any name of the memo gone from the listing
     # (names are unique, so the count says it) rebuilds in full. ``prior`` is non-empty
@@ -160,10 +170,11 @@ def _list_slot_index(
     if cached is not None and held_memo is not None and prior:
         visit = [name for name in names if name not in prior]
         if len(names) - len(visit) == len(prior):
-            memo = dict(prior)
+            memo.update(prior)
         else:
             visit = None
-    read_now = 0
+    # Counted across listings: chats started minutes apart add one unit to each.
+    unsaved = getattr(prior, "unsaved", 0)
     for name in names if visit is None else visit:
         if name in prior:
             row = prior[name]
@@ -171,7 +182,6 @@ def _list_slot_index(
             if row is not None:
                 rows.setdefault(row[0], []).append((row[2], row[1]))
             continue
-        read_now += 1
         parsed = su._proved_header(root / name)
         if parsed is None:
             # Kept, not forgotten. ``create`` makes the directory and PUBLISHES the
@@ -192,6 +202,7 @@ def _list_slot_index(
             # never ran on one. It is not a pending unit and cannot become one: the
             # header is written once. So it is not re-checked.
             memo[name] = None
+            unsaved += 1
             continue
         created = parsed.get("createdAt")
         # A header with no usable ``createdAt`` still belongs to the slot, and
@@ -199,6 +210,7 @@ def _list_slot_index(
         # position that lets any dated unit's later state win over it.
         order = created if isinstance(created, int) and not isinstance(created, bool) else 0
         memo[name] = (unit_slot, unit_id, order)
+        unsaved += 1
         rows.setdefault(unit_slot, []).append((order, unit_id))
     if visit is not None:
         # Only the slots a new unit joined change; their pairs are taken from the rows
@@ -212,8 +224,9 @@ def _list_slot_index(
     if visit is not None and cached is not None:
         by_slot = {**cached[1], **by_slot}
     built = (fingerprint, by_slot, tuple(unproven))
-    if read_now >= slot_index_file.WRITE_AFTER_READS:
-        slot_index_file.save(root, root_id, memo)
+    if unsaved >= slot_index_file.WRITE_AFTER_READS and slot_index_file.save(root, root_id, memo):
+        unsaved = 0
+    memo.unsaved = unsaved
     su._PROVED_ROWS[0] = (root_id, memo, built)
     su._slot_index = built
     su._SLOT_INDEX_TRUST[0] = su._next_trust(stat_key, built, now_ns, listed_ns)

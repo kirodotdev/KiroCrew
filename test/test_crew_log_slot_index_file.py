@@ -59,6 +59,57 @@ def test_a_restart_reads_only_the_headers_of_units_new_since(monkeypatch) -> Non
     }
 
 
+def _grow_one_at_a_time(first: int, last: int) -> None:
+    """One new unit, then one listing, as chats started minutes apart make them."""
+    for i in range(first, last):
+        CrewLog.create(KIND_SESSION, f"sess-g{i}", owner="o", agent="kirocrew", slot=f"chat-{i}")
+        assert store_units.session_units_by_slot()[f"chat-{i}"] == (f"sess-g{i}",)
+
+
+def test_units_added_one_per_listing_are_kept_too(monkeypatch) -> None:
+    """The rows the file lacks are counted across listings, so a restart reads back
+    fewer than ``WRITE_AFTER_READS`` headers however slowly the units came."""
+    monkeypatch.setattr(slot_index_file, "WRITE_AFTER_READS", 3)
+    store.crew_log_root(KIND_SESSION).mkdir(parents=True, exist_ok=True)
+    _restart(monkeypatch)
+    _grow_one_at_a_time(0, 7)
+
+    _restart(monkeypatch)
+    reads = _counting(monkeypatch)
+    assert len(store_units.session_units_by_slot()) == 7
+    assert len(reads) == 1, reads
+
+    # The one row read back still counts towards the next write.
+    _grow_one_at_a_time(7, 9)
+    _restart(monkeypatch)
+    reads.clear()
+    assert len(store_units.session_units_by_slot()) == 9
+    assert reads == []
+
+
+def test_a_failed_write_is_tried_again_at_the_next_new_unit(monkeypatch) -> None:
+    from kiro_crew import atomic_write
+
+    monkeypatch.setattr(slot_index_file, "WRITE_AFTER_READS", 3)
+    root = store.crew_log_root(KIND_SESSION)
+    root.mkdir(parents=True, exist_ok=True)
+    _restart(monkeypatch)
+    with monkeypatch.context() as full_disk:
+
+        def refused(*_args, **_kwargs):
+            raise OSError("no space left on device")
+
+        full_disk.setattr(atomic_write, "atomic_write", refused)
+        _grow_one_at_a_time(0, 3)
+    assert not slot_index_file.path_for(root).exists()
+
+    _grow_one_at_a_time(3, 4)
+    _restart(monkeypatch)
+    reads = _counting(monkeypatch)
+    assert len(store_units.session_units_by_slot()) == 4
+    assert reads == []
+
+
 def test_a_file_for_another_root_is_not_used(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(slot_index_file, "WRITE_AFTER_READS", 1)
     root = store.crew_log_root(KIND_SESSION)

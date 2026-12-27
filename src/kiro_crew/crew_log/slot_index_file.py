@@ -23,7 +23,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-#: Rows read from headers in one scan before that scan rewrites the file. Bounds both
+#: Rows the file lacks, counted across scans, before a scan rewrites it. Bounds both
 #: the rewrite rate during a burst of new units and the headers a restart re-reads.
 WRITE_AFTER_READS = 256
 _VERSION = 1
@@ -67,8 +67,8 @@ def load(root: Path, root_id: "tuple[Any, ...]") -> "dict[str, tuple[str, str, i
 
 def save(
     root: Path, root_id: "tuple[Any, ...]", rows: "dict[str, tuple[str, str, int] | None]"
-) -> None:
-    """Keep *rows* for *root*, owner-only and atomic. Never raises."""
+) -> bool:
+    """Keep *rows* for *root*, owner-only and atomic; whether they were kept. Never raises."""
     from kiro_crew.atomic_write import atomic_write
 
     body = {
@@ -80,3 +80,5 @@ def save(
         atomic_write(path_for(root), json.dumps(body, separators=(",", ":")), mode=0o600)
     except Exception as exc:  # noqa: BLE001 - a cache not kept is read again next time
         logger.debug("crew log: slot index rows not kept (%s)", type(exc).__name__)
+        return False
+    return True
