@@ -142,6 +142,12 @@ def _made_by_create(instance: dict[str, Any], started: Any) -> bool:
     return started - CREATE_SLACK_SECS <= created <= started + CREATE_SLACK_SECS
 
 
+def _launch_made(instance: dict[str, Any], name: str) -> bool:
+    """Whether *instance* carries the tag this launch's create set: its own random tag,
+    which is also the instance's name. One made by anyone else under the name lacks it."""
+    return lightsail.carries_tag(instance, iam_lightsail.LAUNCH_TAG_KEY, name)
+
+
 def _arn_account(arn: str) -> str:
     """The account id an ARN names (``arn:aws:lightsail:<region>:<account>:...``)."""
     parts = str(arn or "").split(":")
@@ -454,7 +460,9 @@ class LightsailLaunchEngine:
         try:
             self._create(name, zones[0], bundle.bundle_id, activation, tag, profile, region)
         except AWSError as exc:
-            if self._refused(exc) and not self._exists(name, profile, region):
+            # A refused create made nothing unless the instance carries this launch's tag
+            # (the CLI's own retry of an accepted create is refused the taken name).
+            if self._refused(exc) and not self._holds(name, profile, region):
                 self._delete_activation(activation.activation_id, profile, region)
                 raise _created_nothing(_scrubbed(exc, activation)) from None
             # The answer may be lost on an accepted create: look for the instance a while,
@@ -597,6 +605,10 @@ class LightsailLaunchEngine:
         notes.note(text)
         say(text)
 
+    def _holds(self, name: str, profile: str, region: str) -> bool:
+        instance = self._instance(name, profile, region)
+        return instance is not None and _launch_made(instance, name)
+
     def _record_instance(
         self, name: str, notes: Any, profile: str, region: str, *, settle: float = 0
     ) -> Optional[dict[str, Any]]:
@@ -604,8 +616,8 @@ class LightsailLaunchEngine:
         before the identity phase delete the instance this launch created.
 
         Read again for *settle* seconds until it has one. ``None`` when the read failed or
-        found none. An instance whose createdAt is not this launch's create
-        (``create_started_at``) is another one and raises.
+        found none. An instance without this launch's tag, or whose createdAt is not this
+        launch's create (``create_started_at``), is another one and raises.
         """
         deadline = self._clock() + settle
         while True:
@@ -621,7 +633,10 @@ class LightsailLaunchEngine:
         if notes.get("instance_arn"):
             return instance
         started = notes.get("create_started_at")
-        if started is not None and not _made_by_create(instance or {}, started):
+        seen = instance or {}
+        if not _launch_made(seen, name) or (
+            started is not None and not _made_by_create(seen, started)
+        ):
             raise _failure(
                 HOST_IDENTITY_MISMATCH,
                 f"The instance now named {name} was not created by this launch.",
@@ -1019,7 +1034,7 @@ class LightsailLaunchEngine:
                 f"Nothing this launch wrote down identifies {name}, so it was kept; "
                 "delete it in the Lightsail console if it is this launch's host.",
             )
-        elif not _made_by_create(instance, started):
+        elif not (_launch_made(instance, name) and _made_by_create(instance, started)):
             raise _failure(HOST_IDENTITY_MISMATCH, other)
         on = [
             str(a.get("name") or "an add-on")

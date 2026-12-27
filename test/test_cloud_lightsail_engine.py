@@ -1074,6 +1074,45 @@ def test_a_lost_create_answer_still_records_the_arn(world, tmp_path) -> None:
     assert notes.get("instance_arn") == world._instance_arn(TAG)
 
 
+def test_a_name_someone_else_takes_first_is_never_recorded_or_deleted(world, tmp_path) -> None:
+    """An instance made between the name check and the create carries no launch tag: the
+    refused create made nothing, and neither the record nor a removal takes it."""
+    real = world._lightsail_create_instances
+
+    def taken(args):
+        world.add_instance(TAG, {"kirocrew:managed": "true"})
+        return real(args)
+
+    world._lightsail_create_instances = taken
+    notes = _notes()
+    with pytest.raises(AWSError) as raised:
+        _launch(world, tmp_path, notes=notes)
+    assert getattr(raised.value, "created_nothing", False) is True
+    assert not notes.get("instance_arn") and TAG in world.instances
+    engine = _engine(world, tmp_path)
+    started = world.now - 2
+    with pytest.raises(AWSError, match="now belongs to another instance"):
+        engine.teardown(tag=TAG, profile="p", region=REGION, create_started_at=started)
+    assert TAG in world.instances
+
+
+def test_a_retried_create_refused_the_name_it_just_took_is_still_rolled_back(
+    world, tmp_path
+) -> None:
+    real = world._lightsail_create_instances
+
+    def retried(args):
+        real(args)
+        return real(args)
+
+    world._lightsail_create_instances = retried
+    notes = _notes()
+    with pytest.raises(AWSError) as raised:
+        _launch(world, tmp_path, notes=notes)
+    assert getattr(raised.value, "created_nothing", False) is False
+    assert notes.get("instance_arn") == world._instance_arn(TAG)
+
+
 def test_without_an_arn_the_create_time_tells_this_launchs_instance(world, tmp_path) -> None:
     world.add_instance(TAG, {"kirocrew:managed": "true", "kirocrew:launch": TAG})
     engine = _engine(world, tmp_path)

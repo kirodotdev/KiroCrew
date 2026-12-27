@@ -348,6 +348,10 @@ class World:
                 resource = resource[:-1] + arn_id
             self._authorize("CreateInstances", "lightsail:TagResource", resource, ctx)
         name = _arg(args, "--instance-names")
+        if name in self.instances:
+            raise _service_error(
+                "InvalidInputException", "CreateInstances", f"Some names are already in use: {name}"
+            )
         self.instances[name] = Instance(name, tags, self.now, arn_id=arn_id)
         self.user_data_file = _arg(args, "--user-data")
         return {"operations": []}
