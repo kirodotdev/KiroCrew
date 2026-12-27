@@ -445,3 +445,26 @@ async def test_tries_stop_when_the_runs_time_is_up(
     monkeypatch.setattr(wakes, "send", send)
     with pytest.raises(Fault):
         await wakes._send_retried(CHAT, {"id": "e"}, EVERY, chat_wakes.time.monotonic() + 1)
+
+
+@pytest.mark.asyncio
+async def test_a_quiet_time_under_a_minute_is_kept_as_asked(key: None, home: Path) -> None:
+    """NU-A31: 15 s is today's floor; ``cron_add``'s 60 s floor is not applied to it, also as
+    a restart reads it back."""
+    state = SimpleNamespace(get_slot=lambda _key: None, notify=lambda *a, **k: None)
+    orch = SimpleNamespace(dashboard_state=state)
+    wakes = ChatWakes(orch, ENTRY)
+    await wakes.start()
+    try:
+        made = await wakes.schedule(CHAT, "check", {"every_secs": 20}, follows=True)
+        assert wakes.idle_every(made["id"]) == 20
+        listed = await wakes.list(CHAT)
+        assert listed[0]["when"] == "after 20s quiet"
+        again = ChatWakes(orch, ENTRY)
+        await again.start()
+        try:
+            assert again.idle_every(made["id"]) == 20
+        finally:
+            await again.stop()
+    finally:
+        await wakes.stop()

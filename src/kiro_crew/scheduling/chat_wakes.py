@@ -824,6 +824,10 @@ class ChatWakes:
                 # On its minute: a wake-up names the time it is due, with no jitter.
                 strict_schedule=True,
             )
+            if when.get("every_secs"):
+                # A quiet time keeps today's 15 s floor (NU-A31), not cron_add's 60 s one,
+                # which the builder applies. Only this store holds such a job.
+                job.schedule = replace(job.schedule, every_secs=int(when["every_secs"]))
             job.header = await asyncio.to_thread(
                 wake_rights.sign_grant, chat.inbox, name, [safe, time_rule(job)], follows=follows
             )
