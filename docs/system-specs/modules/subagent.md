@@ -2943,6 +2943,11 @@ set from those modules' AST and fails when it stops matching the table, so a new
 parked state cannot be added by a producer without a teardown rule. A companion test drives
 each rule in the table on its own, so a classification nothing reads cannot go unchecked.
 
+The desktop agent's one Stop uses the same gate and the same disarming of follow-ups with no
+parent that ends (`subagent_manager/spawn_tree.py`, `TreeStop`; see `computer-use.md`, "The run
+and its helpers"): it owns the ids of a chat's spawn tree taken at the press, stops those and drops each report of them, the tab
+route's too, which asks the gate again once it has waited for the tab's turn.
+
 ### `cancel_for_teardown(agent_ids) -> stopped`
 The CANCELLATION half. Takes ids rather than a parent key, because a key would be
 re-resolved here and that is the defect the snapshot exists to avoid. Every id is
