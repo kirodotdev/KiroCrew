@@ -205,6 +205,7 @@ OWN_ENGINE_REFUSALS: Final = STRUCTURAL_REFUSALS | {
     "session_workspace",
     "memory_mode_not_shareable",
     "origin_not_dashboard",
+    "desktop_agent_chat",
     "member_session",
 }
 #: The count limits a structural refusal leaves lifted: none of them sizes memory.

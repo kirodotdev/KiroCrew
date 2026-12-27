@@ -544,6 +544,7 @@
           "values": [
             "auto_permission_mode",
             "backend_not_chat_shareable",
+            "desktop_agent_chat",
             "harness_below_recorded_floor",
             "harness_switched_off",
             "harness_version_unrecorded",

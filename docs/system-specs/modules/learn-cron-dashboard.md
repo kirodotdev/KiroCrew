@@ -1926,7 +1926,12 @@ channel-first ladder above and keep Slack as the fallback:
   `last_error`) as its own task: a slow delivery never holds the run's claim
   past its deadline into the reaper's. It alerts exactly the timeouts that
   count toward auto-pause, so a run that already recorded its failure is not
-  told twice and a run whose payload never started is not told at all. The
+  told twice, a run whose payload never started is not told at all, and a run
+  `cancel()` already took is neither counted nor told: `cancel()` flags the
+  claim (`_RunClaim.cancelled`) before its kill awaits and cancels the task
+  only after them, so the deadline can expire inside that window, and the
+  `_wait_awake` arm reads that flag (as the success arm does) so a cancel the
+  user owns is no strike and no alert, only a one-shot it still parks. The
   `_wait_awake` arm clears the dedup anchor first, so consecutive timeouts each
   alert, up to `_AUTO_PAUSE_THRESHOLD` before the job auto-pauses.
 - a run the service's own `stop()` cut short, on a gateway stop or restart:
@@ -2208,7 +2213,7 @@ Jobs can define `skip_dates` — a list of dates (YYYY-MM-DD) on which the job s
 
 ### Strict Schedule (`strict_schedule`)
 
-Jobs receive random jitter by default (0-5min hourly, 0-59min daily) to spread load. Sub-hourly schedules receive no jitter: intervals shorter than one hour, and cron expressions whose parsed minute field fires more than once per hour. The cron parser expands and deduplicates wildcard, step, list, range, and combined forms; a single literal minute keeps the existing hourly, multi-hour, or daily band selected from the hour field. Set `strict_schedule: true` on a job to disable jitter entirely — the job fires at the exact cron/interval time. A `notify_only` reminder gets no jitter either (`jitter_bound` returns 0): it runs no agent turn, so a wait would spread no load and only deliver the reminder late.
+Jobs receive random jitter by default (0-5min hourly, 0-59min daily) to spread load. Sub-hourly schedules receive no jitter: intervals shorter than one hour, and cron expressions whose parsed minute field fires more than once per hour. The cron parser expands and deduplicates wildcard, step, list, range, and combined forms; a single literal minute keeps the existing hourly, multi-hour, or daily band selected from the hour field. Set `strict_schedule: true` on a job to disable jitter entirely — the job fires at the exact cron/interval time. A `notify_only` reminder gets no jitter either (`jitter_bound` returns 0): it runs no agent turn, so a wait would spread no load and only deliver the reminder late. Nor does a Bot's Daily Goal Reminder: its job fires at the time a person set on the Bot's page. The Weekly report and the Monthly review share that time and keep their jitter, since a check-in that finds the Bot busy with an ordinary turn is skipped, not run later. Only a Resume of the Bot holds a fired check-in back: `goal_reminder._after_resume` waits, up to `RESUME_WAIT_SECS`, for the Resume and the turn it continued.
 
 The jitter wait (`_sleep_out_jitter` in `cron.py`) is a spread on the **wall-clock** fire time, so it ends at whichever comes first: the wall-clock deadline or the monotonic one. It sleeps in slices of at most `_JITTER_WALL_SLICE_SECS` (30 s), rechecking both clocks after each slice. The wall-clock deadline is what counts host-suspend time. On macOS `time.monotonic()` is `mach_absolute_time` and stops while the machine sleeps, so a bare `asyncio.sleep(jitter)` let a daily job fired in a brief DarkWake wait out its jitter in awake seconds only. That held it as Running for hours, with no in-flight marker, no history row and `next_run` already moved past it. A resumed host starts the run within one slice. The monotonic deadline means a backward wall-clock step can never stretch the wait past `jitter`. The reaper's `jitter_allowance` is unchanged: the wait's monotonic length is at most `jitter`.
 

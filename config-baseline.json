@@ -12456,6 +12456,7 @@
         "recent_tint_count": 0,
         "warm_task_brief_away_minutes": 30,
         "smart_notification": false,
+        "smart_notification_remote_crews": true,
         "show_unread_dot": true,
         "expand_linked_items": false,
         "command_bar_enabled": true,
@@ -14457,6 +14458,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
+    },
+    {
+      "path": "dashboard.smart_notification_remote_crews",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Smart notification: remote crews",
+      "help": "While Smart notification is on, the bell also lists what waits on you on every connected remote crew, and you answer it there. Each crew needs its own Smart notification on. No restart.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
     },
     {
       "path": "dashboard.show_unread_dot",

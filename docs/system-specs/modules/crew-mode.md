@@ -3754,7 +3754,7 @@ view: a stage opened for another of its sessions closes the older one.
   milestone; the count at the header's right), and
   **Reports** (with none yet, "No reports yet. Turn on Weekly report or Monthly
   review in Schedules.", **Schedules** a link that switches the card to that
-  tab).
+  tab; while either of those two is on, only "No report yet").
   The **Heartbeat** and the goal **check-ins** are NOT on this tab: they are
   the Schedules tab's Proactive section (see the Schedules tab above, decided
   2026-12-02), because each wakes the Bot on its own, which is what Schedules

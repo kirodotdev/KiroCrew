@@ -33,7 +33,7 @@ from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp_backends import ACP_BACKEND_KAS
 from kiro_crew.agent_sdk.kas_engine_native import warm_tool_lists
-from kiro_crew.agent_sdk.tool_search import ToolSearchSettings
+from kiro_crew.agent_sdk.tool_search import DESKTOP_CHAT_TOOLS, ToolSearchSettings
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.fabric_session_verdict import SessionFacts, Tri
 from kiro_crew.providers import chat_share_fabric
@@ -322,6 +322,19 @@ class TestTheInstalledAgents(_Admitted):
     def test_the_engine_is_sent_the_list_it_was_placed_under(self, monkeypatch):
         placed = self.surface("one")
         assert share.surface_of(self._handshaken(monkeypatch, "one", placed)) == placed
+
+    def test_a_desktop_chat_s_engine_keeps_its_tools_loaded_whatever_list_it_is_keyed_by(
+        self, monkeypatch
+    ):
+        """A joined list without its tools does not fit it, so its own goes out."""
+        self.specs["one"] = self.spec(tools=["read", "@srv/one", "@kirocrew-computer"])
+        placed = self.surface("one")
+        own = share._listed(share.surface_of(self._handshaken(monkeypatch, "one", "")))
+        monkeypatch.setattr(runtime_spawn_launch, "is_desktop_chat_key", lambda _key: True)
+        sent = share._listed(share.surface_of(self._handshaken(monkeypatch, "one", placed)))
+        mounted = {i for i in DESKTOP_CHAT_TOOLS if i.startswith("kirocrew-computer::")}
+        assert mounted and not own & mounted
+        assert sent == own | mounted
 
     def test_the_founding_engine_reads_the_list_its_chat_is_keyed_by(self):
         """Through the table, whose founding may run on a task of its own."""

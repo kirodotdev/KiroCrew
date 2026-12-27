@@ -372,6 +372,12 @@ def chat_sharing_ineligible_reason(
         return "memory_mode_not_shareable"
     if not _origin_shares(backend, session_key):
         return "origin_not_dashboard"
+    from kiro_crew.computer_use.desktop_agent.identity import is_desktop_chat_key
+
+    if backend == ACP_BACKEND_KAS and is_desktop_chat_key(session_key or ""):
+        # Its KAS process keeps the desktop tools loaded (``desktop_chat_tool_ids``), for
+        # every session on it. Other harnesses take no such list.
+        return "desktop_agent_chat"
     if member_context and not member_scope_known:
         return "member_session"
     return ""

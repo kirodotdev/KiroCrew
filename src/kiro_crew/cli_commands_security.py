@@ -612,6 +612,17 @@ def _control_text(control: object) -> str:
     return safe_terminal_line(str(control))
 
 
+#: ``policy show``, ``validate`` and ``explain`` read the policy themselves, so a gateway
+#: that runs may have an older one. True with and without a central source. A refresh does
+#: not rebuild what a gateway decides at its start, such as the selectable agent backends.
+_POLICY_RESTART_NOTE = (
+    "   This command read the policy itself. "
+    "A gateway already running keeps the policy it started with until it is restarted "
+    "or refreshes from a central source.\n"
+    "   Some controls, such as agent_backend, change only at a restart, even after a refresh."
+)
+
+
 def _policy(args: argparse.Namespace) -> None:
     """Governance policy + profile inspection (read-only; safe to expose to LLM).
 
@@ -629,6 +640,7 @@ def _policy(args: argparse.Namespace) -> None:
     if action == "show":
         if ceiling is None:
             print("No enterprise security policy is active (editable secure-defaults).")
+            print(_POLICY_RESTART_NOTE)
             _print_denied_command_summary(ids=getattr(args, "ids", False))
             return
         # Report the PROVEN provenance, not the claimed one: printing a bare
@@ -636,6 +648,7 @@ def _policy(args: argparse.Namespace) -> None:
         # distinguishes verified / signed-but-unverified / unsigned so an operator
         # can tell an established issuer from a decorative one.
         print(f"🛡️  Security policy v{ceiling.version}")
+        print(_POLICY_RESTART_NOTE)
         print(f"   provenance: {ceiling.signature_summary()}")
         print(
             f"   boot: require_sandbox={ceiling.boot.require_sandbox} "
@@ -678,6 +691,7 @@ def _policy(args: argparse.Namespace) -> None:
                     "      Omission does not deny. Name each row explicitly "
                     "(enabled true or false) if you meant to decide it."
                 )
+        print(_POLICY_RESTART_NOTE)
         # Force-load every profile; the store records invalid ones as deny-all.
         from kiro_crew.platform.governance_profiles import (
             _STORE,
@@ -757,6 +771,7 @@ def _policy(args: argparse.Namespace) -> None:
         print(f"   rule/layer     : {record['rule']} / {record['layer'] or '—'}")
         print(f"   reason         : {record['reason']}")
         print(f"   gate verdict   : {record['gate_verdict']} ({record['gate_reason']})")
+        print(_POLICY_RESTART_NOTE)
 
     elif action == "profile":
         from kiro_crew.config.paths import data_home_display

@@ -1,4 +1,4 @@
-"""A conversation bound to its own working directory never shares an engine.
+"""A conversation main keeps on a process of its own never shares an engine.
 
 Main's rule (``acp.chat_runtime_sharing.chat_sharing_ineligible_reason``) refuses a
 session ``session_mounts`` binds to a working directory (``session_workspace``): a
@@ -157,4 +157,19 @@ def test_a_workspace_bound_session_never_joins_a_shared_engine(bound, key):
     assert _resolve(key, refused, engine_read) is None, "bound, it spawns its own process"
     refused.assert_called_once_with("session_workspace", backend=ACP_BACKEND_KAS)
     # Refused by the pass that reads nothing: no engine probe for a start that never shares.
+    engine_read.assert_not_called()
+
+
+def test_a_desktop_agent_chat_keeps_an_engine_of_its_own(monkeypatch):
+    """Its KAS process keeps the desktop tools loaded for every session on it."""
+    from kiro_crew.computer_use.desktop_agent import identity
+
+    desktop, plain = "dashboard:chat-1-1790000000", "dashboard:chat-2-1790000000"
+    monkeypatch.setattr(identity, "is_desktop_chat_key", lambda key: key == desktop)
+    refused, engine_read = MagicMock(), MagicMock(return_value=True)
+    assert _resolve(plain, refused, engine_read) is not None
+    refused.assert_not_called()
+    engine_read.reset_mock()
+    assert _resolve(desktop, refused, engine_read) is None
+    refused.assert_called_once_with("desktop_agent_chat", backend=ACP_BACKEND_KAS)
     engine_read.assert_not_called()
