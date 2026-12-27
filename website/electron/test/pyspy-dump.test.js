@@ -1,6 +1,8 @@
 const { test } = require("node:test");
 const assert = require("node:assert");
-const { capturePySpyDump, resolvePySpy } = require("../pyspy-dump");
+const os = require("node:os");
+const path = require("node:path");
+const { capturePySpyDump, resolvePySpy, PYSPY_CANDIDATES } = require("../pyspy-dump");
 
 test("writes dump file and returns ok on success", async () => {
   const writes = [];
@@ -179,4 +181,10 @@ test("backstop is cleared when py-spy answers normally (no late timeout)", async
   });
   assert.strictEqual(res.ok, true);
   assert.strictEqual(cleared, true);
+});
+
+test("resolvePySpy never probes ~/.cargo/bin (#59499: agent-writable, run unsandboxed)", () => {
+  const cargo = path.join(os.homedir(), ".cargo", "bin", "py-spy");
+  assert.ok(!PYSPY_CANDIDATES.includes(cargo));
+  assert.strictEqual(resolvePySpy((p) => p === cargo, "linux"), "py-spy");
 });

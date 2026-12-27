@@ -355,7 +355,7 @@ def pyspy_candidates() -> tuple[Path, ...]:
 
     Mirrors ``website/electron/pyspy-dump.js``, which learned this the hard way:
     a process launched by the desktop app (or by launchd) gets a minimal ``PATH``
-    with no shell profile sourced, so a py-spy installed by homebrew, cargo or
+    with no shell profile sourced, so a py-spy installed by homebrew or
     ``pip --user`` is present on disk but invisible to a ``PATH`` lookup. Probing
     the known locations first is what stops the attach path reporting itself
     unavailable on a machine that has py-spy.
@@ -383,10 +383,11 @@ def pyspy_candidates() -> tuple[Path, ...]:
         # and the PATH fallback still work, so degrade rather than raise out of a
         # discovery helper.
         return absolute
-    return absolute + (
-        home / ".cargo" / "bin" / "py-spy",
-        home / ".local" / "bin" / "py-spy",
-    )
+    # No ``~/.cargo/bin``: the owner runs what this returns outside the sandbox
+    # (``kirocrew perf``, the desktop's wedge dump), and an agent can write there
+    # (#59499). A cargo install is still found through PATH.
+    # ``~/.local/bin`` (pip's user scripts folder) stays for now: see #59499.
+    return absolute + (home / ".local" / "bin" / "py-spy",)
 
 
 def pyspy_path() -> str | None:

@@ -22,10 +22,12 @@ const path = require("path");
 
 // Electron's PATH under launchd is minimal (no shell profile is sourced), so
 // probe the common install locations explicitly before falling back to PATH.
+// No ~/.cargo/bin: the dump runs outside the sandbox and an agent can write
+// there (#59499); a cargo install is still found through PATH. Kept in sync
+// with perf_sampler.pyspy_candidates.
 const PYSPY_CANDIDATES = [
   "/opt/homebrew/bin/py-spy",
   "/usr/local/bin/py-spy",
-  path.join(os.homedir(), ".cargo", "bin", "py-spy"),
   path.join(os.homedir(), ".local", "bin", "py-spy"),
 ];
 

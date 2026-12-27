@@ -331,7 +331,7 @@ class TestPySpy:
         names = {p.as_posix() for p in perf_sampler.pyspy_candidates()}
         assert "/opt/homebrew/bin/py-spy" in names
         assert "/usr/local/bin/py-spy" in names
-        assert any(n.endswith(".cargo/bin/py-spy") for n in names)
+        assert not any(".cargo/" in n for n in names)  # #59499: agent-writable, run unsandboxed
         assert any(n.endswith(".local/bin/py-spy") for n in names)
 
     def test_candidates_are_empty_on_windows(self, monkeypatch):
