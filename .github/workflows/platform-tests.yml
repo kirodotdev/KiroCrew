@@ -234,8 +234,12 @@ jobs:
       # Darwin shows what it refuses and what it leaves alone: four cases, one refused and
       # three that connect as before. As above, `-q` names no test and a skip exits 0, so
       # it runs by node id here, and the step fails unless pytest's summary line is
-      # exactly "4 passed" (warnings allowed).
+      # exactly "4 passed" (warnings allowed). The test binds a socket at the launchd
+      # agent's own path shape, so it is opt-in: only this step sets the variable, and
+      # the cases skip in the shards and on a developer's machine.
       - name: Assert the launchd ssh-agent socket cases pass on macOS
+        env:
+          KIROCREW_TEST_LAUNCHD_SOCKET: "1"
         run: |
           set -o pipefail
           echo "::remove-matcher owner=python::"

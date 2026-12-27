@@ -1236,8 +1236,10 @@ def test_the_live_profile_denies_the_launchd_agent_only_on_strict_without_the_fo
     live_host: Path, tier: str, forward: bool, denied: bool
 ) -> None:
     profile = sandbox._build_seatbelt_profile(tier, forward_ssh_auth_sock=forward)
-    lines = [line for line in profile.splitlines() if "launchd" in line]
-    assert lines == ([_socket_rule(_LAUNCHD), *_seal_rules(_LAUNCHD)] if denied else [])
+    # By the exact rules, not by a word: the live profile also names the test's own paths.
+    rules = [_socket_rule(_LAUNCHD), *_seal_rules(_LAUNCHD)]
+    lines = [line for line in profile.splitlines() if line in rules]
+    assert lines == (rules if denied else [])
     # The host adapter is not the one that adds it: its patterns follow the forward alone.
     request = SandboxRequest(tier=tier, backend=BACKEND_SEATBELT, forward_ssh_auth_sock=forward)
     assert _LAUNCHD not in sandbox._live_plan_host(request).denied_socket_patterns
@@ -1426,8 +1428,16 @@ print(
 _LAUNCHD_AGENT_NAMES = ("tmp", "private", "socket_link", "folder_link", "relative")
 _LAUNCHD_WAYS_ROUND = ("hard_link", "rename_folder", "moved_folder", "rename_socket")
 _LAUNCHD_AS_BEFORE = ("control", "other_leaf", "tmp_file", "entry_inside")
+#: The kernel test binds a socket at the launchd ssh agent's own path shape under ``/tmp``.
+#: A gateway on the same Mac whose ``SSH_AUTH_SOCK`` is stale looks its agent up by that
+#: shape, so the test runs only where this is set to ``1``: the macOS lane's own step.
+_LAUNCHD_SOCKET_OPT_IN = "KIROCREW_TEST_LAUNCHD_SOCKET"
 
 
+@pytest.mark.skipif(
+    os.environ.get(_LAUNCHD_SOCKET_OPT_IN) != "1",
+    reason=f"opt-in: {_LAUNCHD_SOCKET_OPT_IN}=1 binds a socket shaped like the launchd ssh agent's",
+)
 @pytest.mark.parametrize(
     ("tier", "forward", "without_the_entry", "refused"),
     [
@@ -1458,9 +1468,11 @@ def test_the_kernel_refuses_the_launchd_ssh_agent_only_on_strict_without_the_for
     aside = f"/tmp/kc-{tag}"
     sock = f"{folder}/Listeners"
     listeners: list[socket.socket] = []
+    made: list[str] = []
     try:
         for path in (folder, aside):
             os.mkdir(path, 0o700)
+            made.append(path)
         for path in (sock, f"{aside}/Listeners", f"{folder}/org.xquartz:0"):
             listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             listeners.append(listener)
@@ -1513,7 +1525,8 @@ def test_the_kernel_refuses_the_launchd_ssh_agent_only_on_strict_without_the_for
     finally:
         for listener in listeners:
             listener.close()
-        for path in (folder, aside):
+        # Only the folders this run made: a leftover one at the same name is not its own.
+        for path in made:
             shutil.rmtree(path, ignore_errors=True)
 
 
