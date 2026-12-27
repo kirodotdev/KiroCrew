@@ -229,11 +229,16 @@ def test_a_finish_refuses_a_build_input_git_does_not_track(crew, capsys, exclude
     assert marker.is_file()
 
 
-@pytest.mark.parametrize("bit", ["--assume-unchanged", "--skip-worktree"])
-def test_a_finish_refuses_an_edit_git_is_told_to_skip(crew, capsys, bit):
+@pytest.mark.parametrize(
+    ("bit", "gone"),
+    [("--assume-unchanged", False), ("--skip-worktree", False), ("--assume-unchanged", True)],
+)
+def test_a_finish_refuses_an_edit_git_is_told_to_skip(crew, capsys, bit, gone):
     marker = _pending_checkout(crew)
     _git(crew.proj, "update-index", bit, "website/app.txt")
     (crew.proj / "website" / "app.txt").write_text("edited\n", encoding="utf-8")
+    if gone:
+        (crew.proj / "website" / "app.txt").unlink()
     assert _git(crew.proj, "status", "--porcelain") == ""
 
     with pytest.raises(SystemExit) as stop:
@@ -245,7 +250,28 @@ def test_a_finish_refuses_an_edit_git_is_told_to_skip(crew, capsys, bit):
     assert marker.is_file()
 
 
-@pytest.mark.parametrize("name", ["public/debug.log", ".env.local"])
+def test_a_finish_runs_in_a_sparse_checkout(crew):
+    marker = _pending_checkout(crew)
+    _git(crew.proj, "sparse-checkout", "set", "--no-cone", "/website/")
+    assert not (crew.proj / "a.txt").exists()
+
+    cli_server._update()
+
+    assert _counts(crew) == (1, 1, 1)
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "public/Thumbs.db",
+        "public/.DS_Store",
+        "public/debug.log",
+        "src/node_modules/react/index.js",
+        "scripts/node_modules/vite/index.js",
+        ".env.local",
+    ],
+)
 def test_a_finish_refuses_an_ignored_file_the_build_uses(crew, capsys, name):
     root = Path(__file__).resolve().parents[1]
     (crew.work / ".gitignore").write_bytes((root / ".gitignore").read_bytes())
@@ -253,10 +279,9 @@ def test_a_finish_refuses_an_ignored_file_the_build_uses(crew, capsys, name):
     _git(crew.work, "commit", "-q", "-m", "ignore rules")
     _git(crew.work, "push", "-q", _git(crew.proj, "remote", "get-url", "origin"), "main")
     marker = _pending_checkout(crew)
-    for left in (name, "public/.DS_Store", "public/Thumbs.db"):
-        path = crew.proj / "website" / left
-        path.parent.mkdir(exist_ok=True)
-        path.write_text("local\n", encoding="utf-8")
+    path = crew.proj / "website" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("local\n", encoding="utf-8")
     assert _git(crew.proj, "status", "--porcelain") == ""
 
     with pytest.raises(SystemExit) as stop:
@@ -265,11 +290,10 @@ def test_a_finish_refuses_an_ignored_file_the_build_uses(crew, capsys, name):
     out = capsys.readouterr().out
     assert stop.value.code == 1
     assert f"      website/{name}\n" in out
-    assert ".DS_Store\n" not in out and "Thumbs.db\n" not in out
     assert _counts(crew) == (0, 0, 0)
     assert marker.is_file()
 
-    (crew.proj / "website" / name).unlink()
+    path.unlink()
     cli_server._update()
 
     assert _counts(crew) == (1, 1, 1)

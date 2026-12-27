@@ -46,16 +46,16 @@ def has_tracked_changes(proj: str, env: dict[str, str]) -> bool:
 
 _UNTRACKED = ("ls-files", "-z", "--others", "--exclude-per-directory=.gitignore", "--", "website")
 
-#: Read whatever git ignores: Vite copies ``public/`` into the dashboard, and reads these
-#: env files. The two names left out are what macOS and Windows write by themselves.
+#: Read whatever git ignores: the build publishes from ``public/`` and ``src/``, runs
+#: ``scripts/`` and reads these env files.
 _IGNORED_TOO = (
     "ls-files",
     "-z",
     "--others",
-    "--exclude=.DS_Store",
-    "--exclude=Thumbs.db",
     "--",
     "website/public",
+    "website/src",
+    "website/scripts",
     "website/.env",
     "website/.env.local",
 )

@@ -1468,6 +1468,9 @@ def hidden_worktree_edits(proj: str) -> list[str] | None:
     local config overrides, which is the silent no-op this whole change exists to
     remove.
 
+    A ``skip-worktree`` path that is not on disk is no edit: a sparse checkout leaves
+    it out. An ``assume-unchanged`` one is a deletion git hides, and is returned.
+
     ``None`` means git could not answer, which the caller must treat as unsafe.
     """
     # `-z` names each path verbatim: line output C-quotes a name holding a quote,
@@ -1477,12 +1480,16 @@ def hidden_worktree_edits(proj: str) -> list[str] | None:
     if listing is None:
         return None
 
+    from kiro_crew.crewmate_worktree import _in_folder
+
     flagged: list[str] = []
     for line in listing.split("\0"):
         # "<tag> <path>"; lowercase tag == assume-unchanged, "S" == skip-worktree.
         if len(line) < 3 or line[1] != " ":
             continue
         tag, path = line[0], line[2:]
+        if tag in "sS" and not _in_folder(proj, path):
+            continue
         if tag.islower() or tag == "S":
             flagged.append(path)
     if not flagged:
@@ -1491,7 +1498,7 @@ def hidden_worktree_edits(proj: str) -> list[str] | None:
     differing: list[str] = []
     for path in flagged:
         recorded = _git_probe(proj, "rev-parse", f"HEAD:{path}")
-        actual = _git_probe(proj, "hash-object", "--", path)
+        actual = _git_probe(proj, "hash-object", "--", path) if _in_folder(proj, path) else ""
         if recorded is None or actual is None:
             # Cannot compare this one, so cannot prove it is safe.
             return None
