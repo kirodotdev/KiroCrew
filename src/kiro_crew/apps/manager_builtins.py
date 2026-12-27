@@ -410,6 +410,8 @@ def resolve_mcp_backend_url(mcp_servers: Any) -> str | None:
     if not isinstance(mcp_servers, dict):
         return None
     gateway_port = int(os.environ.get("KIROCREW_PORT", "5476"))
+    # Where the gateway really listens, ``--port`` too (dashboard/server_runtime/listener.py).
+    bound_port = os.environ.get("KIROCREW_BOUND_PORT", "")
     for server_cfg in mcp_servers.values():
         if not isinstance(server_cfg, dict):
             continue
@@ -436,9 +438,11 @@ def resolve_mcp_backend_url(mcp_servers: Any) -> str | None:
             # Non-IP host, unparsable port, or any other malformed component.
             logger.warning("Refusing unusable backend URL %s: %s", url, exc)
             continue
-        if port_num == gateway_port:
+        if port_num == gateway_port or str(port_num) == bound_port:
             logger.warning("Refusing self-referential backend URL %s", url)
             continue
+        if ":" in host:
+            host = f"[{host}]"  # an IPv6 literal keeps its brackets
         return f"{parsed.scheme}://{host}:{port_num}"
     return None
 
