@@ -310,6 +310,7 @@
     "notification_count_other": "{{count}} notifiche",
     "resource_critical": "Memoria critica",
     "resource_posture_tooltip_critical": "La memoria di questo computer è molto scarsa ({{gb}} GB liberi). Evita il lavoro pesante in parallelo.",
+    "resource_posture_tooltip_critical_no_figure": "La memoria di questo computer è molto scarsa. Evita il lavoro pesante in parallelo.",
     "resource_posture_tooltip_tight": "La memoria di questo computer è scarsa ({{gb}} GB liberi). Il lavoro pesante può rallentare.",
     "resource_posture_tooltip_tight_no_figure": "La memoria di questo computer è scarsa. Il lavoro pesante può rallentare.",
     "resource_tight": "Memoria scarsa",

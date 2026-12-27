@@ -298,6 +298,7 @@
     "notification_count_other": "{{count}} सूचनाएँ",
     "resource_critical": "मेमोरी बहुत कम",
     "resource_posture_tooltip_critical": "इस कंप्यूटर में मेमोरी बहुत कम है ({{gb}} GB खाली)। एक साथ भारी काम चलाने से बचो।",
+    "resource_posture_tooltip_critical_no_figure": "इस कंप्यूटर में मेमोरी बहुत कम है। एक साथ भारी काम चलाने से बचो।",
     "resource_posture_tooltip_tight": "इस कंप्यूटर में मेमोरी कम है ({{gb}} GB खाली)। भारी काम धीमा हो सकता है।",
     "resource_posture_tooltip_tight_no_figure": "इस कंप्यूटर में मेमोरी कम है। भारी काम धीमा हो सकता है।",
     "resource_tight": "मेमोरी कम",

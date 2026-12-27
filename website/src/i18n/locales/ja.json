@@ -286,6 +286,7 @@
     "notification_count_other": "{{count}} 件の通知",
     "resource_critical": "メモリ逼迫",
     "resource_posture_tooltip_critical": "このコンピューターのメモリが大幅に不足しています（空き {{gb}} GB）。重い作業を並行して動かさないことをおすすめします。",
+    "resource_posture_tooltip_critical_no_figure": "このコンピューターのメモリが大幅に不足しています。重い作業を並行して動かさないことをおすすめします。",
     "resource_posture_tooltip_tight": "このコンピューターのメモリが不足しています（空き {{gb}} GB）。重い作業は遅くなることがあります。",
     "resource_posture_tooltip_tight_no_figure": "このコンピューターのメモリが不足しています。重い作業は遅くなることがあります。",
     "resource_tight": "メモリ不足",
