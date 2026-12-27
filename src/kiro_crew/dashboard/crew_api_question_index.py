@@ -42,6 +42,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Final
 
+from kiro_crew.dashboard.crew_api_stream_pool import stream_write
+
 logger = logging.getLogger(__name__)
 
 CHOICE: Final = "choice"
@@ -527,7 +529,7 @@ async def _write_requested(state: Any, question: Question, slot: Any) -> None:
     # Set first: a line that fails to be written still owes its reader the end.
     question.told = True
     data = {"chat": question.chat, "question_id": question.id, "kind": question.kind}
-    await asyncio.to_thread(_write, QUESTION_REQUESTED, data)
+    await stream_write(_write, QUESTION_REQUESTED, data)
 
 
 def _slot_listed(state: Any, chats: Any, slot: Any) -> bool:
@@ -584,9 +586,9 @@ async def _write_resolved(
     else:
         chat = visible_chat(state, chats, question)
     if chat is not None:
-        await asyncio.to_thread(_write, QUESTION_RESOLVED, {"chat": chat, **ending})
+        await stream_write(_write, QUESTION_RESOLVED, {"chat": chat, **ending})
     elif question.told is None:
-        await asyncio.to_thread(_mark_lost)
+        await stream_write(_mark_lost)
 
 
 def unfinished(state: Any) -> bool:
