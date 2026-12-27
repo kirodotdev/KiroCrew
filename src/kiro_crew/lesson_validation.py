@@ -155,7 +155,7 @@ LESSON_APPLIES_INSTRUCTION = (
 )
 
 #: What every prompt that asks a model for a lesson's ``negative`` says. The
-#: Memory page puts "Don't:" and the session context puts "NOT:" in front of the
+#: Memory page puts "Don't:" and every text render puts "NOT:" in front of the
 #: value, so a value that opens with its own prohibition reads as the opposite.
 LESSON_NEGATIVE_INSTRUCTION = (
     "The thing to avoid, without a leading 'do not' or 'never', because it is "
