@@ -1753,14 +1753,12 @@ def test_a_hard_linked_file_in_configured_hooks_dir_refuses_linux_spawn(
     hooks: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A writable second hard link on a regular file in agent.kiro_hooks_dir refuses spawn."""
-    from kiro_crew import sandbox_argv
-
     configured = hooks.parents[2] / "custom-hooks"
     configured.mkdir()
     hook = configured / "gate.json"
     hook.write_text("{}", encoding="utf-8")
     os.link(hook, hooks.parents[2] / "second-custom-gate.json")
-    monkeypatch.setattr(sandbox_argv, "_configured_kiro_hooks_dirs", lambda: [str(configured)])
+    monkeypatch.setattr(sandbox, "_configured_kiro_hooks_dirs", lambda: [str(configured)])
 
     with pytest.raises(sandbox.SandboxCeilingUnsealable) as raised:
         _namespace_plan()
@@ -1775,8 +1773,6 @@ def test_a_configured_hooks_dir_without_hard_links_or_with_symlink_starts(
     hooks: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Regular files with one link pass, and symlinks inside configured hooks are not followed."""
-    from kiro_crew import sandbox_argv
-
     configured = hooks.parents[2] / "custom-hooks"
     configured.mkdir()
     (configured / "ok.json").write_text("{}", encoding="utf-8")
@@ -1784,7 +1780,7 @@ def test_a_configured_hooks_dir_without_hard_links_or_with_symlink_starts(
     outside.write_text("{}", encoding="utf-8")
     os.link(outside, hooks.parents[2] / "outside-hook-copy.json")
     (configured / "linked.json").symlink_to(outside)
-    monkeypatch.setattr(sandbox_argv, "_configured_kiro_hooks_dirs", lambda: [str(configured)])
+    monkeypatch.setattr(sandbox, "_configured_kiro_hooks_dirs", lambda: [str(configured)])
 
     _namespace_plan()
 
@@ -1794,14 +1790,12 @@ def test_two_hard_links_both_directly_in_configured_hooks_dir_start(
     hooks: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Two names for one file both directly in agent.kiro_hooks_dir are both sealed read-only."""
-    from kiro_crew import sandbox_argv
-
     configured = hooks.parents[2] / "custom-hooks"
     configured.mkdir()
     hook = configured / "gate.json"
     hook.write_text("{}", encoding="utf-8")
     os.link(hook, configured / "gate-alias.json")
-    monkeypatch.setattr(sandbox_argv, "_configured_kiro_hooks_dirs", lambda: [str(configured)])
+    monkeypatch.setattr(sandbox, "_configured_kiro_hooks_dirs", lambda: [str(configured)])
 
     _namespace_plan()
 
@@ -1811,14 +1805,14 @@ def test_configured_hooks_hard_link_exemption_requires_matching_mount_id(
     hooks: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A bind-mounted or unverifiable entry is not counted toward the sealed hard-link exemption."""
-    from kiro_crew import sandbox_argv, sandbox_seals
+    from kiro_crew import sandbox_seals
 
     configured = hooks.parents[2] / "custom-hooks"
     configured.mkdir()
     hook = configured / "gate.json"
     hook.write_text("{}", encoding="utf-8")
     os.link(hook, configured / "gate-alias.json")
-    monkeypatch.setattr(sandbox_argv, "_configured_kiro_hooks_dirs", lambda: [str(configured)])
+    monkeypatch.setattr(sandbox, "_configured_kiro_hooks_dirs", lambda: [str(configured)])
 
     # Different mount ID on one entry (as with a file bind mount) retains the writable-link check.
     calls = 0

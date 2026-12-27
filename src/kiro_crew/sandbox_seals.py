@@ -20,7 +20,6 @@ from typing import TYPE_CHECKING
 
 from kiro_crew import platform_compat
 from kiro_crew.config.paths import config_dir, kiro_agents_dir
-from kiro_crew.sandbox_broken_hook_links import _broken_hook_link_seals  # noqa: F401
 from kiro_crew.sandbox_precreate import (
     _CEILING_TEMP_PREFIX,
     _CREW_NOFOLLOW_READONLY_DIR_LEAVES,
@@ -325,6 +324,19 @@ def _fd_mount_id(fd: int) -> bytes | None:
     except OSError:
         pass
     return None
+
+
+def _broken_hook_link_seals(
+    names: list[str],
+    sealed: list[str],
+    folder_sealable: Callable[[str], bool] | None,
+    work_folders: tuple[str, ...] = (),
+    owner_uid: int | None = None,
+) -> tuple[list[tuple[str, str]], list[str]]:
+    """Lazy wrapper so ``sandbox_seals`` does not import the helper on first calls."""
+    from kiro_crew.sandbox_broken_hook_links import _broken_hook_link_seals as _impl
+
+    return _impl(names, sealed, folder_sealable, work_folders, owner_uid)
 
 
 def _linked_kiro_hook_files(
