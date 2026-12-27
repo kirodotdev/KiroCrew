@@ -210,6 +210,7 @@ Switches that change what is written or injected:
 | `memory.lesson_origin_gate: "enforce"` (default) | A lesson from turns no person sent is saved as an `on_topic` finding, never a standing rule, and without its NOT clause: re-saving a rule that is already stored attaches the new clause to the stored row and keeps that row's tier, so the clause would reach a standing rule; a span with a message from you keeps its tiers, and judging each lesson by your own words is `memory.lesson_tier_policy` (`"off"` lets such a lesson keep the tier it was given) | Unchanged |
 | `memory.fact_origin_gate: "enforce"` (default) | Consolidation of turns no person sent writes no `pref.*` or `user.*` fact and, on an install whose memory is not yet migrated, leaves the preferences file alone; `project.*` facts and episodes are written as before (`"off"` writes them as before) | Unchanged |
 | `memory.defer_unattended_consolidation: true` | An automatic consolidation pass over turns no person sent waits, with no model call, for a pass that includes a message from you, and runs anyway at 120 waiting rows or once the oldest is 24 hours old; a manual consolidate and messaging-channel sessions never wait, and nothing waits while `memory.fact_origin_gate` or `memory.lesson_origin_gate` is `"enforce"`, the default of both (default `false` consolidates as before) | Unchanged |
+| `memory.batch_preference_passes: true` | The per-turn pass over a chat waits for 300 new messages instead of 30 and makes no model call over messages none of which you sent; the idle and session-end passes still read them, so what they hold is learned then, and a chat over 5 MB gets that pass after a turn before its oldest messages are archived (default `false` runs the pass every 30 messages) | Unchanged |
 | `memory.lesson_tier_policy: "enforce"` | A new consolidation lesson is a standing rule only when your own words in a message say what the rule says; otherwise it is saved as an `on_topic` finding (`"shadow"` only counts, with one extra small model call per pass that has an `always` lesson; default `"off"` does neither) | Unchanged |
 | `memory.lesson_fold: "enforce"` (default) | Unchanged | A rule that repeats another one takes no room in the rule block; the block says how many were folded, `learn_list` shows all, and rules you taught are never folded (`"off"` keeps every copy) |
 | `memory.rule_authority_order: "enforce"` (default) | Unchanged | Rules saved as yours (`learn_add`, dashboard, CLI) come first in the rule block, then inferred rules (`"off"` keeps the old order) |
@@ -481,7 +482,8 @@ original diagnostic text.
 ## Consolidation
 
 Kiro Crew automatically consolidates conversations into memory:
-- **Preferences/projects**: every 30 messages per session. The pass writes
+- **Preferences/projects**: every 30 messages per session (300 with
+  `memory.batch_preference_passes`). The pass writes
   `pref.*`, `user.*` and `project.*` facts; only an install whose memory is not
   yet migrated also rewrites `preferences.md` and `projects.md`
 - **Daily history + lessons**: after 3 hours idle per session (`memory.history_idle_hours`)

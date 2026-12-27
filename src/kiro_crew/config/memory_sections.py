@@ -762,6 +762,19 @@ class MemoryConfig:
             "(the default of both, so set both to off to use this).",
         ),
     )
+    batch_preference_passes: bool = field(
+        default=False,
+        metadata=_meta(
+            "Batch Preference Passes",
+            "On: the per-turn memory pass over a chat waits for 300 new messages instead "
+            "of 30, and makes no model call over messages none of which you sent (only "
+            "automation, cron or heartbeat runs, or another session's messages). The "
+            "idle and session-end passes still read those messages, so what they hold is "
+            "learned then; a chat over 5 MB gets that pass after a turn, before its oldest "
+            "messages are archived. Off (default) runs the pass every 30 messages. "
+            "Messaging-channel sessions wait for 300 messages and are never skipped.",
+        ),
+    )
     lesson_tier_policy: str = field(
         default="off",
         metadata=_meta(

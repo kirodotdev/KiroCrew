@@ -117,14 +117,12 @@ async def _consolidate(
     :data:`_CONSOLIDATION_BUSY` when another process already holds that
     lease, and :data:`_CONSOLIDATION_EMPTY` when a preference-only pass
     (*include_history* False) got no usable answer; every other completion
-    returns ``None``. Callers distinguish
-    any of them from a completed pass with :func:`_no_pass_ran`, never
-    against one instance. A changed source remains pending rather than consuming
-    the failure/abandon budget of a different span.
+    returns ``None``. Callers distinguish any of them from a completed pass with
+    :func:`_no_pass_ran`, never against one instance. A changed source remains
+    pending rather than consuming the failure/abandon budget of a different span.
 
-    *prefs_window* is the preference-only caller's window: the pass
-    prompts from its ``start`` and records the absolute count it covered in its
-    ``end`` (see :class:`PrefsWindow`). Ignored by a history pass.
+    *prefs_window* is the preference-only caller's window: where the pass starts,
+    and the count it covered (:class:`PrefsWindow`). Ignored by a history pass.
 
     *defer_unattended* is set by the automatic entry points only: with
     ``memory.defer_unattended_consolidation`` on, a span no person sent a row of
@@ -581,6 +579,8 @@ async def _consolidate(
             )
         if not include_history and prefs_window is not None:
             prefs_window.end = attempted.prompted
+            if prefs_window.skips(key, chunk):
+                return None
 
         # Resolve the owning execution once. V2 learning requires its exact
         # database; only V1 retains Markdown and JSONL learning handles.

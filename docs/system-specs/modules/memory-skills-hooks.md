@@ -928,6 +928,45 @@ Off, nothing new is read and prompts and bookkeeping are byte-for-byte as before
 there is no shadow mode and no counter. Pinned by
 `test_history_consolidation_defer_unattended.py`.
 
+**Batching the per-turn pass** (`memory.batch_preference_passes`, default `false`).
+A preference-only prompt is mostly fixed text (the harness's own instructions, the
+semantic table, the extraction rules), so its cost follows the number of passes, and
+the history pass later reads the same rows again. With it on, `_threshold_pass` reads
+the setting live in a worker thread (`consolidation_defer.batch_preference_passes`),
+waits for `BATCH_PREFS_ROWS` = 300 rows, re-seeds a transcript with no recorded
+position at most four batches back, and sets `PrefsWindow.skip_unattended`.
+`_consolidate` then asks `PrefsWindow.skips` about the chunk it would prompt, after
+the snapshot, the privacy checks and the retry gate: a chunk holding no row a person
+sent (`memory_origin_gate.has_human_turn`) is covered with no model call and one info
+line. Only the preference offset moves. The history marker does not, so the idle,
+session-end and manual passes prompt those rows and write their episodes and
+`project.*` facts, and an origin gate judges the span it would have judged. That is
+why, unlike the deferral above, it applies with the origin gates at `enforce`. A
+messaging-channel session waits for the batch and is never skipped. A chunk is still
+one prompt budget, so a batch of long rows is read over several passes, and a person's
+row past a skipped chunk waits for the next batch or a history pass, whichever is
+first.
+
+A batch is larger than the `_SESSION_KEEP_LINES` (200) rows an append's rotation keeps,
+and that rotation resets the marker. A busy chat gets no idle or session-end pass, so
+without more the rows it archives would reach no pass. So with it on, a turn whose
+live file is at least half of `_SESSION_MAX_BYTES` and has half the kept rows (100)
+past the marker runs `_drain_history` in place of its preference pass
+(`consolidation_defer.rotation_drain_due`, a stat and a metadata-line read in a
+worker thread). Those history passes take the marker to the end, so the rows the
+next rotation archives were read first. They prompt the semantic and episodic keys a
+preference-only pass prompts, so the drain branch then moves the preference
+position, in memory and on the metadata line, to the marker, or to the recorded
+position when that is further (`consolidation_defer.drain_position`). Past half the
+size the per-turn pass is then a history pass every 100 rows. A drain whose answer is
+discarded as stale or deferred sets the same `_CONSOLIDATION_STALE_RETRY_SECS` wait as
+the preference pass. A single turn that appends more than about 100 rows across the
+rotation size can still archive some unread. So can a chat whose turns each append
+more than one prompt budget while a pass runs: the drain then reads one budget a turn,
+as the preference pass does with the setting off. Off, no turn starts a history pass.
+Turning it off applies at the next turn; the offset stands, so nothing is prompted
+twice. Pinned by `test_history_consolidation_batch_preferences.py`.
+
 The history prompt lets the model answer `"history_entry": ""` when a span holds no
 decision, outcome or fact, and tells it never to write a "No substantive
 conversation" placeholder; a scheduled or automated run that did real work still

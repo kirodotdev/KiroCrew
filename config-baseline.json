@@ -3441,6 +3441,7 @@
         "lesson_origin_gate": "enforce",
         "fact_origin_gate": "enforce",
         "defer_unattended_consolidation": false,
+        "batch_preference_passes": false,
         "lesson_tier_policy": "off",
         "lesson_fold": "enforce",
         "pinned_memory": "enforce",
@@ -4211,6 +4212,20 @@
       "tags": [],
       "label": "Wait for Your Message to Consolidate",
       "help": "On: an automatic consolidation pass over turns with no message from you (only automation, cron or heartbeat runs, or another session's messages) waits until a pass that includes one of your messages, and runs anyway once 120 rows are waiting or the oldest waiting row is 24 hours old. Off (default) consolidates as before. A manual consolidate and messaging-channel sessions are never deferred. Nothing waits while memory.fact_origin_gate or memory.lesson_origin_gate is enforce (the default of both, so set both to off to use this).",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "memory.batch_preference_passes",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Batch Preference Passes",
+      "help": "On: the per-turn memory pass over a chat waits for 300 new messages instead of 30, and makes no model call over messages none of which you sent (only automation, cron or heartbeat runs, or another session's messages). The idle and session-end passes still read those messages, so what they hold is learned then; a chat over 5 MB gets that pass after a turn, before its oldest messages are archived. Off (default) runs the pass every 30 messages. Messaging-channel sessions wait for 300 messages and are never skipped.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false

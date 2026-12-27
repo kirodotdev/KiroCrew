@@ -4136,7 +4136,10 @@ writer:
 ## HistoryConsolidator (`history_consolidation.py` and its `history_consolidation_*.py` owners, re-exported by `history.py`)
 
 Background task that fires once a session's message count reaches
-`_CONSOLIDATION_THRESHOLD` (30) messages past its last consolidation offset.
+`_CONSOLIDATION_THRESHOLD` (30) messages past its last consolidation offset
+(`BATCH_PREFS_ROWS` = 300 with `memory.batch_preference_passes`, which also runs
+the history passes from a turn once the live file is half of `_SESSION_MAX_BYTES`;
+see [memory-skills-hooks](memory-skills-hooks.md)).
 A preference-only pass whose result is discarded because the user spoke while
 the model read the window (`_CONSOLIDATION_STALE`, "conversation changed during
 extraction") keeps the window pending and waits

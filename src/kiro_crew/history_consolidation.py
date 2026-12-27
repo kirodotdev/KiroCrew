@@ -201,7 +201,8 @@ class HistoryConsolidator:
     """Summarize old messages into structured memory via LLM.
 
     Two consolidation paths:
-    - Preferences/projects: triggered by message count (30 messages)
+    - Preferences/projects: triggered by message count (30 messages, or 300 with
+      ``memory.batch_preference_passes``)
     - Daily history: triggered by idle time (3h default) or end of day
     """
 
@@ -877,21 +878,34 @@ class HistoryConsolidator:
             if counted is None:
                 return
             total, pending, counted_generation = counted
+            # Function-local: a module-level name here would join the facade's surface.
+            from kiro_crew.consolidation_defer import (
+                BATCH_PREFS_ROWS,
+                batch_preference_passes,
+                drain_position,
+                rotation_drain_due,
+            )
+
+            batched = await asyncio.to_thread(batch_preference_passes)
+            threshold = BATCH_PREFS_ROWS if batched else _CONSOLIDATION_THRESHOLD
+            drain = batched and await asyncio.to_thread(rotation_drain_due, self._log, key, total)
             if seed is not None and seed[1] != counted_generation:
                 self._prefs_seed.pop(key, None)
                 floor = None
             if floor is None:
                 # Nothing recorded: a new session, or one from before the position
                 # was recorded. ``pending`` counted from the marker; re-read at most
-                # the newest _PREFS_RESEED_MAX_ROWS of it. The rows before stay
-                # unconsolidated for the history pass, which reads from the marker.
-                floor = max(total - pending, total - _PREFS_RESEED_MAX_ROWS)
+                # the newest _PREFS_RESEED_MAX_ROWS of it (four thresholds, batched
+                # too, or a restart would drop rows short of one batch). The rows before
+                # stay unconsolidated for the history pass, which reads from the marker.
+                reseed = 4 * threshold if batched else _PREFS_RESEED_MAX_ROWS
+                floor = max(total - pending, total - reseed)
                 floor_generation = counted_generation
                 # Keep the seed across every non-success exit. Recomputing it
                 # after new rows arrive would skip the start of a failed window.
                 self._prefs_seed[key] = (floor, floor_generation)
                 pending = total - floor
-            if pending < _CONSOLIDATION_THRESHOLD:
+            if pending < threshold and not drain:
                 return
             # Cheap pre-check mirroring the other automatic entry points. During
             # a backoff window every message past the threshold would otherwise
@@ -910,7 +924,39 @@ class HistoryConsolidator:
             self._running.add(key)
         finally:
             self._release_count(claim)
-        window = PrefsWindow(floor, floor_generation)
+        if drain:
+            # In place of this turn's preference pass, which the next turn runs if due.
+            try:
+                result = await self._drain_history(key)
+            except Exception:
+                return  # logged by _consolidate; the next turn asks again
+            finally:
+                self._running.discard(key)
+            if result is _CONSOLIDATION_STALE or result is _CONSOLIDATION_DEFERRED:
+                # As for the preference pass below: a live chat would bill a pass
+                # per turn whose answer is discarded, so the next one waits.
+                failures = self._prefs_retry.get(key, (0, 0.0))[0]
+                self._prefs_retry[key] = (failures, _time.time() + _CONSOLIDATION_STALE_RETRY_SECS)
+            elif not _no_pass_ran(result):
+                self._history_consolidated[key] = _time.time()
+                # Those passes prompted the semantic and episodic keys a preference
+                # pass prompts, over the same rows, so the next batch starts after them.
+                try:
+                    end, generation = await asyncio.to_thread(drain_position, self._log, key)
+                    if self._prefs_generation.get(key) != generation or (
+                        self._prefs_offset.get(key, 0) < end
+                    ):
+                        self._prefs_offset[key], self._prefs_generation[key] = end, generation
+                        self._prefs_seed.pop(key, None)
+                        await asyncio.to_thread(
+                            self._log.mark_prefs_consolidated, key, end, generation
+                        )
+                except Exception:
+                    self._logger.warning(
+                        "Could not record the preference-only position for %s", key, exc_info=True
+                    )
+            return
+        window = PrefsWindow(floor, floor_generation, skip_unattended=batched)
         try:
             result = await self._consolidate(
                 key, include_history=False, prefs_window=window, defer_unattended=True

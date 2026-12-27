@@ -94,15 +94,27 @@ class PrefsWindow:
     it was recorded under (``None``: unknown, read as current). A pass whose
     snapshot is of another generation starts at the snapshot's own offset
     instead, and writes the generation it read to ``snapshot_generation``.
+
+    ``skip_unattended`` (``memory.batch_preference_passes``) covers a chunk no
+    person wrote in without a model call.
     """
 
-    __slots__ = ("end", "generation", "snapshot_generation", "start")
+    __slots__ = ("end", "generation", "skip_unattended", "snapshot_generation", "start")
 
-    def __init__(self, start: int, generation: int | None = None) -> None:
+    def __init__(
+        self, start: int, generation: int | None = None, *, skip_unattended: bool = False
+    ) -> None:
         self.start = start
         self.generation = generation
+        self.skip_unattended = skip_unattended
         self.end: int | None = None
         self.snapshot_generation: int | None = None
+
+    def skips(self, key: str, chunk: list[dict]) -> bool:
+        """Whether the pass covers *chunk* of session *key* with no model call."""
+        from kiro_crew.consolidation_defer import skip_unattended_prefs
+
+        return self.skip_unattended and skip_unattended_prefs(key, chunk)
 
 
 def _no_pass_ran(outcome: object) -> bool:
