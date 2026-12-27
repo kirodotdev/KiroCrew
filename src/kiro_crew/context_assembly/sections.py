@@ -1123,15 +1123,30 @@ _JOBS_RULE_HEAD = (
     "result says so. Start independent commands at once, each as its own job, and go on "
     "with work that does not need their results. A job's result reaches you by itself: "
     "between two tool calls of this turn, or in a new turn once this one has ended. So "
-    "never `sleep`, `wait`, loop `tail` or call `job_list` to see whether a job is done"
+    "never `sleep`, `wait`, loop `tail` or call `job_list` to see whether a job is done. To "
+    "act on a line a job prints while it still runs (a server is ready, an error), start the "
+    "job itself with the flag alone, no `&`, and then a second job, also with the flag, that "
+    "searches the first one's log file (its start result names it) every second, prints a "
+    "line each minute and ends when it finds that line, for at most 30 minutes. Then go on "
+    "or end your turn: the second job's end brings you the line. For the next such line, "
+    "start it again from the line after"
+)
+# What Kiro Crew itself does to a running job, which no notice from KAS says: KAS names
+# every stop a client asks for ``user``, and gives a kill signal no reason. The hours are
+# ``dashboard.background_job_limits.MAX_RUN_SECS``.
+_JOBS_STOP_RULE = (
+    "A job may run for at most 2 hours: Kiro Crew then stops it, a server too. A notice's "
+    '`stopReason="user"` can mean Kiro Crew stopped the job: at 2 hours, or before that to free memory. '
+    "So never say a person did unless one told you. A job that failed on a kill signal nobody "
+    "here sent was probably stopped to free memory: check free memory before you run it again."
 )
 JOBS_RUNTIME_PROCESS_RULE = (
     f"{_JOBS_RULE_HEAD}. When you start a job, say so in one line. When nothing is left to "
     "do without a result, end your turn: tell the user what still runs and that you will "
     "report its result. While a job runs, this chat is kept busy and is not recycled. A "
     "gateway restart still ends it: the job is then `outcome_unknown`, so check its work "
-    "before you call it done. Work that must survive a gateway restart belongs outside "
-    "Kiro Crew: give the user the command to start there."
+    f"before you call it done. {_JOBS_STOP_RULE} Work that must survive a gateway restart or "
+    "run longer belongs outside Kiro Crew: give the user the command to start there."
 )
 # A cron run and a ``spawn_run`` sub-agent wait for their own jobs and read each end as a
 # turn of theirs, and their result is every turn's text in order
@@ -1145,7 +1160,7 @@ JOBS_RUN_RUNTIME_PROCESS_RULE = (
     "when it printed nothing for minutes: end that one without text. The text of all your "
     "turns is joined into the run's one result, so write the full report once, when no "
     "job runs any more. A job still running when this run reaches its time, turn or "
-    "credit limit is stopped, and the run's result names it."
+    f"credit limit is stopped, and the run's result names it. {_JOBS_STOP_RULE}"
 )
 # The same rule on native Windows, which refuses a ``command`` cron at create
 # (``mcp_cron_vet._command_cron_platform_refusal``): it names a ``script`` job instead.

@@ -176,8 +176,10 @@ sibling has to be that sibling's SIBLING, not its child.
 bar is showing and its bottom controls fall off screen. Use `svh` for app shells, since it
 does not reflow as the bar animates, and `dvh` only for surfaces that must track the exact
 visible area (a chat container, a modal). Safe area is **padding, not size**:
-`padding-bottom: env(safe-area-inset-bottom)`, which resolves to 0 without
-`viewport-fit=cover`.
+`padding-bottom: var(--safe-area-bottom)`, which resolves to 0 without
+`viewport-fit=cover`. Read the bottom inset through `--safe-area-bottom`, never bare
+`env(safe-area-inset-bottom)`: the token is zeroed for the AEA Android WebView, which
+reports a false bottom inset (`src/test/safeArea.guard.test.ts` enforces it).
 
 **Inset all four edges, not only top and bottom.** Side insets are real: the notch sits
 on one side in iOS landscape, and a foldable's outer display can move the system

@@ -1,4 +1,6 @@
-import { useState, useRef, useEffect, memo, useMemo, useCallback, useContext, useId, type SyntheticEvent } from 'react'
+import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
+import { useState, useRef, useEffect, memo, useMemo, useCallback, useContext, useId, type SyntheticEvent, type Dispatch, type SetStateAction } from 'react'
+import { readsOffline, readsOfflineNow } from '../lib/offlineReading'
 import { LayoutGroup, AnimatePresence } from 'framer-motion'
 import { X, Tag as TagIcon } from 'lucide-react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -13,6 +15,7 @@ import type { RootState } from '../store'
 import { useConnected, useGatewayConnecting } from '../hooks/useConnected'
 import { fetchHistory, deleteHistorySession, switchSlot, clearHistorySessions, requestFolderReveal } from '../store/chatSlice'
 import { SharedCrewReadNotices, useSharedCrewListView } from './chat-sidebar/CreatorFilter'
+import { isUnknownPrincipal } from '../api/sharedCrewUi'
 import { useSidebarCreators } from './chat-sidebar/creators'
 import { PEOPLE_POLL_ID, PEOPLE_REFRESH_MS, sharedCrewKeys } from '../hooks/sharedCrew/sharedCrewSocket'
 import { requestRefresh } from '../lib/pollRule'
@@ -114,7 +117,7 @@ import { renderSessionCleanupPanel, useSessionCleanup } from './chat-sidebar/ses
 import { renderBulkModelPanel, useBulkModelSwitch } from './chat-sidebar/bulkModelSwitch'
 import BroadcastPanel from './chat-sidebar/BroadcastPanel'
 import { makeKindOf, type KindSections } from './chat-sidebar/kindSections'
-import type { Slot } from './chat-sidebar/types'
+import type { HistoryItem, Slot } from './chat-sidebar/types'
 export type { Slot } from './chat-sidebar/types'
 export { useInterruptedRowLabel } from './chat-sidebar/interruptedRowLabel'
 import { foldersForSessionList } from '../utils/mateFolders'
@@ -385,7 +388,21 @@ function ChatSidebarBody({
   const [manageTagsOpen, setManageTagsOpen] = useState(false)  // header ⋮ → "Manage tags…" panel (list-view tag CRUD)
   const [broadcastOpen, setBroadcastOpen] = useState(false)  // header ⋮ → "Broadcast message…" panel
   // 'folders': the board notice's Show opened the menu for its folder list (SearchDock).
-  const [filterSortOpen, setFilterSortOpen] = useState<boolean | 'folders'>(false)
+  const [filterSortOpen, setFilterSortOpenRaw] = useState<boolean | 'folders'>(false)
+  // Its trigger is held offline and its folder-order and sort rows write to the
+  // gateway, so a Sort and filter menu left open closes on the drop and every
+  // open request (the trigger, the board notice's Show) is refused while
+  // offline: a pick made now would queue and run on reconnect.
+  const filterMenuHeld = readsOffline() && !connected && !gatewayConnecting
+  const filterMenuHeldRef = useRef(filterMenuHeld)
+  filterMenuHeldRef.current = filterMenuHeld
+  const setFilterSortOpen = useCallback<Dispatch<SetStateAction<boolean | 'folders'>>>((v) => {
+    setFilterSortOpenRaw((prev) => {
+      const next = typeof v === 'function' ? v(prev) : v
+      return filterMenuHeldRef.current && next !== false ? false : next
+    })
+  }, [])
+  useEffect(() => { if (filterMenuHeld) setFilterSortOpenRaw(false) }, [filterMenuHeld])
   // The preview excludes the open session, so the panel reads it while it is open.
   const cleanupOpenSlot = useRowStatusSelect(cleanupOpen ? selectActiveSlot : selectNoSlot)
   const sessionCleanup = useSessionCleanup({ cleanupOpen, setCleanupOpen, activeSlot: cleanupOpenSlot, dispatch, queryClient })
@@ -1101,17 +1118,25 @@ function ChatSidebarBody({
       confirmLabel: i18nT('pages.chatSidebar.delete_column'),
     }).then(ok => { if (ok) deleteColumnMutation.mutate(columnId) })
   }
+  const clearSessionsHeld = useOwnerOnlyAction('sessions.clear')
   const clearClosedSessionsWithConfirm = async () => {
     const ok = await askAppConfirm({
       title: i18nT('pages.chatSidebar.clear'),
       body: i18nT('pages.chatSidebar.clear_closed_sessions_active_tabs_and_pinned_ses'),
       confirmLabel: i18nT('pages.chatSidebar.clear'),
     })
-    if (ok) {
+    // The link can drop while the confirm is open: a delete sent then would
+    // fail against the unreachable gateway.
+    if (ok && !readsOfflineNow(store.getState().dashboard)) {
       const action = await dispatch(clearHistorySessions())
       if (clearHistorySessions.fulfilled.match(action)) historyOlder.reset()
       dispatch(fetchHistory(false))
     }
+  }
+  const deleteHeld = useOwnerOnlyAction('session.delete')
+  const mayDeleteHistorySession = (session: HistoryItem) => {
+    const creator = session.attribution?.creator
+    return !deleteHeld || (!!creator && !isUnknownPrincipal(creator) && creatorView.viewerIds.has(creator.id))
   }
   const deleteHistorySessionWithConfirm = (key: string) => {
     // A delete releases the jobs this chat owns (they keep running, ownerless).
@@ -1123,7 +1148,7 @@ function ChatSidebarBody({
         : i18nT('pages.chatSidebar.are_you_sure_you_want_to_delete_this_history_ses'),
       confirmLabel: i18nT('pages.chatSidebar.delete_history_session'),
     }).then(async ok => {
-      if (!ok) return
+      if (!ok || readsOfflineNow(store.getState().dashboard)) return
       const action = await dispatch(deleteHistorySession(key))
       if (deleteHistorySession.fulfilled.match(action)) historyOlder.drop(key)
     })
@@ -1160,13 +1185,13 @@ function ChatSidebarBody({
     activeTagIds, activeTagNames, addColumnAfterMutation, allHiddenFolders, armHold, attachStripEdges,
     autoTitleError, availableLanes, boardColumnsLoading, boardError, boardFolderCollapsed, boardLaneActive, boardPeerCount,
     broadcastOpen, bulkModel, changeRecentUnit, citedCreatorExists, cleanupOpen,
-    clearClosedSessionsWithConfirm, clearHiddenFilters, clearModelFilter, clearTagFilter, closeColumnPopover,
+    clearClosedSessionsWithConfirm, clearSessionsHeld, clearHiddenFilters, clearModelFilter, clearTagFilter, closeColumnPopover,
     closeRefused, collapseAllFolders, collapsedCrews, collapsedHistoryGroups, collapsedSpaces, collapsible, columnEditId,
     columnMatches, columnPopoverImeLatch, columnPopoverRef, columnsError, columnsFailed, columnsReady, commitRecentAmount, creatorFilter,
     conductorExpanded, conductorMatching, conductorRows, conductorView, connected, gatewayConnecting, createChatInFolder,
     createAppSessionMutation, createChatMutation, createEphemeralChatMutation, createFolderMutation, createRemoteChatMutation,
     creatingSlot, crewEnable, cycleLane, defaultAgent, deleteColumnWithConfirm,
-    deleteFolderWithConfirm, deleteHistorySessionWithConfirm, derivedHintCol, disarmHold, dismissSortError, dismissUnfiledAboveFoldersError, dispatch,
+    deleteFolderWithConfirm, deleteHistorySessionWithConfirm, mayDeleteHistorySession, derivedHintCol, disarmHold, dismissSortError, dismissUnfiledAboveFoldersError, dispatch,
     dndSensors, dropSlotMutation, editingId, editName, editScope, filterCounts, filterHiddenFolders,
     filterSortOpen, filtersPaused, pausedFilters, flatLaneActive, flatSlots, flatView, folderActionError, folderCleanupOpen, folderOfflineNotice,
     folderCompare, folderConductorPin, countSubfolderContents, folderCreateError, folderDragWithheld, folderEditInputRef, folderCancelEscapeRef,

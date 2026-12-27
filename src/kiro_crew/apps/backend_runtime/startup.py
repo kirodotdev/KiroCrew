@@ -23,7 +23,12 @@ from kiro_crew.apps.backend_runtime.ports import (
 )
 from kiro_crew.apps.backend_runtime.registration import _app_enabled_state, _set_backend_health
 from kiro_crew.apps.backend_runtime.stale_reap import _reap_stale_app_backends
-from kiro_crew.apps.execution import app_execution_denied, shipped_builtin_app_root
+from kiro_crew.apps.execution import (
+    UnreadDenial,
+    app_execution_denied,
+    exempt_from_admission,
+    shipped_builtin_app_root,
+)
 from kiro_crew.apps.manager import _app_activation_denied, get_app_manifest, list_apps
 from kiro_crew.sel import sel
 
@@ -98,6 +103,7 @@ def start_enabled_app_backends() -> list[str]:
                 _deregister_mcp_servers,
                 _deregister_skills,
                 _scrub_legacy_shared_mcp,
+                discard_agent_copies,
                 reconcile_app_skills,
                 reconcile_enabled_app_resources,
             )
@@ -108,13 +114,14 @@ def start_enabled_app_backends() -> list[str]:
         # Governance/admission/execution vetting is deny-by-default. Builtins
         # remain exempt from signature/allowlist admission, but their execution
         # exemption still requires immutable shipped name + path provenance.
+        unread = False
         try:
             gov_denied = _app_activation_denied(name)
             adm_denied = None
-            if not gov_denied and app_info.get("origin") != "builtin":
-                adm_denied = app_admission_denied(
-                    name, manifest=get_app_manifest(name), action="boot"
-                )
+            if not gov_denied and not exempt_from_admission(name, app_info.get("origin", "")):
+                boot_manifest = get_app_manifest(name)
+                adm_denied = app_admission_denied(name, manifest=boot_manifest, action="boot")
+                unread = bool(adm_denied) and boot_manifest is None
             execution_denied = None
             if not gov_denied and not adm_denied:
                 execution_denied = app_execution_denied(
@@ -127,12 +134,19 @@ def start_enabled_app_backends() -> list[str]:
             gov_denied = f"governance/admission/execution vetting raised: {exc}"
             adm_denied = None
             execution_denied = None
+            unread = True
 
         denied = gov_denied or adm_denied or execution_denied
         if denied:
+            unread = unread or isinstance(denied, UnreadDenial)
+
+            def _copy_and_deregister_agents(app_name: str) -> int:
+                # The owner took nothing away when only a read failed: keep their edits.
+                return _deregister_agents(app_name, copy_edits=True)
+
             revoke_failed = False
             for resource_kind, deregister in (
-                ("agents", _deregister_agents),
+                ("agents", _copy_and_deregister_agents if unread else _deregister_agents),
                 ("skills", _deregister_skills),
                 ("MCP servers", _deregister_mcp_servers),
             ):
@@ -147,6 +161,8 @@ def start_enabled_app_backends() -> list[str]:
                         name,
                         exc,
                     )
+            if not unread:
+                discard_agent_copies(name)
             if not revoke_failed:
                 logger.warning(
                     "Boot resource reconcile: revoked executable resources for "
@@ -197,7 +213,7 @@ def start_enabled_app_backends() -> list[str]:
         # across restarts. Builtins (origin == "builtin") are trusted first-party
         # code shipped unsigned, so they are exempt (same carve-out as enable_app)
         # — otherwise a require_signature policy would strand every core app.
-        if app_info.get("origin") != "builtin":
+        if not exempt_from_admission(name, app_info.get("origin", "")):
             try:
                 denied = app_admission_denied(name, manifest=get_app_manifest(name), action="boot")
             except Exception as exc:  # noqa: BLE001 — boot must never crash on re-vet

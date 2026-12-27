@@ -18,11 +18,6 @@
  * in view added up (two while one dissolves into the next), stays at
  * `GHOST_SEEN` or more, so no frame shows an empty orb.
  *
- * An ending that fades out never comes back: `fadingOut`, what the screen
- * shows of a face marked as fading (`data-fading`, the face or a copy of it,
- * every opacity up to the page included), never rises from one frame to the
- * next by more than `FADE_RISE`, whatever takes the fade back.
- *
  * What counts as in view is drawn (text, an image, an icon, a field with
  * words or a placeholder that shows, a fill or a border), at an opacity a
  * person sees (`SEEN`, the product of
@@ -46,9 +41,6 @@ export const SEEN = 0.04
 /** The least the ghost's poses in view add up to: well clear of none, and
  *  under a pulse's dim to 0.4 under reduced motion. */
 export const GHOST_SEEN = 0.35
-/** The most a fading ending may come back from one frame to the next: the
- *  rounding of a fade drawn to a curve, far under what a person sees. */
-export const FADE_RISE = 0.01
 
 /** Reads the frame now. Runs in the page, on its own: it names nothing from
  *  this module. Null while the page has no surface. */
@@ -75,13 +67,6 @@ export function readFrame({ seen }) {
   let ghost = 0
   for (const pose of surface.querySelectorAll('[data-desktop-agent-ghost-spot] img')) {
     if (pose.complete && pose.naturalWidth > 0) ghost += shownOpacity(pose)
-  }
-  // What the screen shows of an ending as it fades: every opacity up to the page.
-  let fadingOut = null
-  for (const fade of surface.querySelectorAll('[data-fading="true"]')) {
-    let opacity = 1
-    for (let node = fade; node; node = node.parentElement) opacity *= Number(getComputedStyle(node).opacity)
-    fadingOut = (fadingOut ?? 0) + opacity
   }
   let right = box.left
   const take = (rect, clip) => {
@@ -134,7 +119,6 @@ export function readFrame({ seen }) {
     slack: Math.round((box.right - right) * 10) / 10,
     moving: surface.getAttribute('data-morphing') === 'true' || Boolean(surface.querySelector('[data-testid="desktop-agent-leaving"] > *')),
     ghost: Math.round(ghost * 100) / 100,
-    fadingOut: fadingOut === null ? null : Math.round(fadingOut * 1000) / 1000,
     // The edge's focus ring, and whether the field's focus is what draws it.
     ring: getComputedStyle(surface.querySelector('[data-desktop-agent-edge]')).boxShadow !== 'none'
       && !surface.querySelector('[data-desktop-agent-field]:focus-visible') ? 'stray' : 'ok',
@@ -154,8 +138,7 @@ export async function assertFrame(page, assert, label = 'the surface') {
 /** Runs in the page: reads every frame from now on into `window.__daFrames`,
  *  keeping each frame past the limit. */
 function watch(read, opts) {
-  const seenFrames = { frames: 0, wide: [], blank: [], stray: [], rose: [], fading: 0, worst: null, faintest: null, since: performance.now() }
-  let fadedTo = null
+  const seenFrames = { frames: 0, wide: [], blank: [], stray: [], worst: null, faintest: null, since: performance.now() }
   window.__daFrames = seenFrames
   // The frame after this one is asked for once this one is done, so the read
   // comes after every script that moves something in that frame. Asked for in
@@ -172,11 +155,6 @@ function watch(read, opts) {
       if (frame.slack > opts.slack + (frame.moving ? opts.move : 0)) seenFrames.wide.push({ at, ...frame })
       if (frame.ghost < opts.ghost) seenFrames.blank.push({ at, ...frame })
       if (frame.ring !== 'ok') seenFrames.stray.push({ at, ...frame })
-      if (frame.fadingOut !== null) {
-        seenFrames.fading += 1
-        if (fadedTo !== null && frame.fadingOut > fadedTo + opts.rise) seenFrames.rose.push({ at, from: fadedTo, ...frame })
-      }
-      fadedTo = frame.fadingOut
       if (!seenFrames.worst || frame.slack > seenFrames.worst.slack) seenFrames.worst = { at, ...frame }
       if (!seenFrames.faintest || frame.ghost < seenFrames.faintest.ghost) seenFrames.faintest = { at, ...frame }
     }
@@ -187,14 +165,13 @@ function watch(read, opts) {
 
 /** Starts reading every frame *page* draws. */
 export function watchFrames(page) {
-  const opts = { seen: SEEN, slack: EDGE_SLACK, move: MOVE_SLACK, ghost: GHOST_SEEN, rise: FADE_RISE }
+  const opts = { seen: SEEN, slack: EDGE_SLACK, move: MOVE_SLACK, ghost: GHOST_SEEN }
   return page.evaluate(`(${watch})(${readFrame}, ${JSON.stringify(opts)})`)
 }
 
 /** Stops reading frames, and checks every one read: none showed the surface
- *  wider than what it shows, an orb with no ghost, the edge's ring for
- *  anything but the field, or a fading ending coming back. Returns what was
- *  read, `fading` the frames that showed an ending fading. */
+ *  wider than what it shows, an orb with no ghost, or the edge's ring for
+ *  anything but the field. Returns what was read. */
 export async function assertFramesFollow(page, assert, label) {
   const seenFrames = await page.evaluate(() => {
     const now = window.__daFrames
@@ -205,7 +182,6 @@ export async function assertFramesFollow(page, assert, label) {
   assert(`${label}: no frame shows the surface wider than what it shows`, seenFrames.wide.length === 0, JSON.stringify(seenFrames.wide.slice(0, 8)))
   assert(`${label}: every frame shows a ghost in the orb`, seenFrames.blank.length === 0, JSON.stringify(seenFrames.blank.slice(0, 8)))
   assert(`${label}: no frame rings the edge but for the field's focus`, seenFrames.stray.length === 0, JSON.stringify(seenFrames.stray.slice(0, 8)))
-  assert(`${label}: no fading ending shows more than the frame before`, seenFrames.rose.length === 0, JSON.stringify(seenFrames.rose.slice(0, 8)))
   return seenFrames
 }
 

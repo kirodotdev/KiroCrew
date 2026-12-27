@@ -295,8 +295,8 @@ script}` entries. `script` is Python source defining `def refresh(ctx)` that
 calls `ctx.crew_log_append(type, data, max_age_s=2 * every_min * 60)`; bind
 `custom.latest.<type>`. It is versioned with the page and runs only once the
 page is applied and the person has turned it on in Schedule (a new or changed
-script waits for that; tell them it does): every `every_min` minutes and on each
-Heartbeat, with no model turn. A rollback runs the older script. Leave `refresh` out of a save to keep the stored scripts; pass
+script waits for that; tell them it does): every `every_min` minutes, on each
+Heartbeat, and when the person presses **Refresh data** on the tab, all with no model turn. A rollback runs the older script. Leave `refresh` out of a save to keep the stored scripts; pass
 `[]` to remove them.
 
 `custom` is what a script cron bound to you feeds without a model turn: each

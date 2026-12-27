@@ -88,10 +88,10 @@ class TestConnect:
         monkeypatch.setattr(ssm, "open_port_forward", lambda *a, **k: FakeProc())
         monkeypatch.setattr(ssm, "wait_for_local_port", lambda *a, **k: True)
         monkeypatch.setattr(connect, "_browser_open_supported", lambda: True)
-        # A user's own lookup value keeps the faked opener in process on Windows too.
-        monkeypatch.setenv("NoDefaultCurrentDirectoryInExePath", "1")
         opened = {}
-        monkeypatch.setattr(connect.webbrowser, "open", lambda u, **_k: opened.update(url=u))
+        monkeypatch.setattr(
+            connect, "browser_open_with_user_lookup", lambda _o, u, **_k: opened.update(url=u)
+        )
         conn = connect.connect("i-0abc", "dev", "us-east-1")
         assert conn.token == "tok"
         assert conn.url == "http://127.0.0.1:5599/?token=tok"
@@ -106,7 +106,9 @@ class TestConnect:
         monkeypatch.setattr(ssm, "wait_for_local_port", lambda *a, **k: True)
         called = {"opened": False}
         monkeypatch.setattr(connect, "_browser_open_supported", lambda: True)
-        monkeypatch.setattr(connect.webbrowser, "open", lambda u, **_k: called.update(opened=True))
+        monkeypatch.setattr(
+            connect, "browser_open_with_user_lookup", lambda _o, u, **_k: called.update(opened=True)
+        )
         connect.connect("i-0abc", "dev", open_browser=False)
         assert called["opened"] is False
 

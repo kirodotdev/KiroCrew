@@ -780,12 +780,14 @@ class _SlackHome:
         """The agent specs and ``mcp.json`` files that carry the operator's Client ID.
 
         ``config.json`` is where Settings -> Connections keeps the public Client ID,
-        so that file and the copies Kiro Crew keeps of it are not among them.
+        so that file and the copies Kiro Crew keeps of it, beside it and in
+        ``config-history``, are not among them.
         """
         return [
             name
             for name in self.files_holding(OP_ID)
             if not pathlib.PurePath(name).name.startswith("config.json")
+            and pathlib.PurePath(name).parent.name != "config-history"
         ]
 
 

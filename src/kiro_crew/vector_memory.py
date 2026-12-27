@@ -1303,6 +1303,7 @@ class VectorMemoryStore:
         conversation_id: str = "",
         session_affinity: float = 0.0,
         recency_boost: float = 0.0,
+        above_cosine: float | None = None,
     ) -> list[dict]:
         """Search episodic memories by vector similarity with decay scoring."""
         return _episodic_search.search_episodic(
@@ -1317,6 +1318,7 @@ class VectorMemoryStore:
             conversation_id=conversation_id,
             session_affinity=session_affinity,
             recency_boost=recency_boost,
+            above_cosine=above_cosine,
         )
 
     def _search_episodic_v2(
@@ -1353,10 +1355,19 @@ class VectorMemoryStore:
         mmr: bool = True,
         tag_filter: list[str] | None = None,
         relevance_filter: bool = False,
+        *,
+        above_cosine: float | None = None,
     ) -> list[dict]:
         """Cosine similarity search using embeddings stored in SQLite."""
         return _episodic_search.sqlite_vector_search(
-            self, query_embedding, query_text, limit, mmr, tag_filter, relevance_filter
+            self,
+            query_embedding,
+            query_text,
+            limit,
+            mmr,
+            tag_filter,
+            relevance_filter,
+            above_cosine=above_cosine,
         )
 
     def _semantic_scoring_set(self) -> _SemanticScoringSet | None:
@@ -1382,10 +1393,20 @@ class VectorMemoryStore:
         now: datetime,
         *,
         instructed: bool = False,
+        above_cosine: float | None = None,
     ) -> list[dict]:
         """Score, filter and rank from the resident set; resolve winner bodies."""
         return _episodic_search.rank_from_scoring_set(
-            self, scoring, q, limit, mmr, tag_filter, relevance_filter, now, instructed=instructed
+            self,
+            scoring,
+            q,
+            limit,
+            mmr,
+            tag_filter,
+            relevance_filter,
+            now,
+            instructed=instructed,
+            above_cosine=above_cosine,
         )
 
     def _episodic_candidate(self, r: sqlite3.Row, cosine_sim: float, now: datetime) -> dict:

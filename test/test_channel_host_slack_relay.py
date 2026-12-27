@@ -720,7 +720,7 @@ def test_a_relay_mode_server_needs_no_slack_token_and_has_no_file_tools(
     mcp, seen = _relay_server(monkeypatch)
     assert seen == ["http://127.0.0.1:9/api/ door-key", "relay feed"]
     names = {t.name for t in mcp._tool_manager.list_tools()}
-    assert {"send_message", "reply_in_thread", "events_poll"} <= names
+    assert {"send_message", "reply_in_thread"} <= names and "events_poll" not in names
     assert not {"upload_file", "download_file", "search"} & names
     assert "cannot be fetched or sent" in (mcp.instructions or "")
 

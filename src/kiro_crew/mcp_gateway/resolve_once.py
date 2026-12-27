@@ -636,7 +636,9 @@ _GROUP_REAP_SECS = 2.0
 _GROUP_REAP_PAUSE_SECS = 0.02
 
 
-def _kill_group_until_empty(pgid: int, instance: str) -> tuple[dict, dict]:
+def _kill_group_until_empty(
+    pgid: int, instance: str, *, pinned_only: bool = False
+) -> tuple[dict, dict]:
     """SIGKILL the spawn's vouched members until none is left, or the time runs out.
 
     Each pass re-reads the group, so a child forked after the previous read, or a
@@ -648,7 +650,9 @@ def _kill_group_until_empty(pgid: int, instance: str) -> tuple[dict, dict]:
     killed: dict = {}
     deadline = time.monotonic() + _GROUP_REAP_SECS
     while True:
-        vouched, signalled = signal_orphaned_spawn_group(pgid, SIGKILL, instance)
+        vouched, signalled = signal_orphaned_spawn_group(
+            pgid, SIGKILL, instance, pinned_only=pinned_only
+        )
         killed.update(signalled)
         if not vouched or time.monotonic() >= deadline:
             return vouched, killed

@@ -741,7 +741,7 @@ def _legacy_context(
     for name in always:
         if name in project_keys:
             continue
-        content = loader.load_skill(name, project_dir)
+        content = loader.load_visible_skill(name, project_dir)
         if content:
             stripped = loader.strip_frontmatter(content)
             parts.append(f"### Skill: {name}\n\n{stripped}")
@@ -806,7 +806,13 @@ def _append_project_skill_bodies(
             if max_bytes <= 0 or int(skill.get("size_bytes", 0)) > max_bytes:
                 skip(key, over_budget)
                 continue
-        content = loader.load_skill(key, project_dir, max_bytes=max_bytes)
+        content = loader.load_selected_skill(
+            key,
+            skill["path"],
+            skill["confine_root"],
+            project_dir=project_dir,
+            max_bytes=max_bytes,
+        )
         if not content:
             skip(key, "unreadable, empty or over its byte limit")
             continue

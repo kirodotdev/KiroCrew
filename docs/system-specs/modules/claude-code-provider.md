@@ -357,7 +357,13 @@ pushes them out, so the session refuses to start. The message says to shorten th
 project's settings, and to upgrade claude-agent-acp to 0.114.0 only where the adapter's
 version is all that keeps the settings off stdin (not on the shared runtime, nor after
 a launcher refused stdin)
-(`client_claude_session._credential_asks_over_argv_budget`).
+(`client_claude_session._credential_asks_over_argv_budget`). Neither that warning nor
+that refusal applies where the folder's own rules hold every credential-path ask, as
+an ask or a deny rule, because those rules keep each one. The only warning there is
+for a write-protected ask that was cut. A seed whose provenance record is
+gone is such a file: its rules are Crew's own. Such settings can still exceed one
+argument's limit. The check under "In the flag" below refuses that session's start for an
+old adapter that would put them in `--settings`.
 The 11,071 bytes left under Linux's limit with 4 KiB pages
 (`_CLAUDE_SETTINGS_ARG_LIMIT`) are for what the adapter merges into that argument
 itself (`CLAUDE_MODEL_CONFIG` from its environment) and the keys the envelope adds
@@ -537,6 +543,17 @@ In the flag:
 - Settings past `_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET` go without the key: one argument
   that long can fail the spawn, so the adapter's own choice stands, which on 0.114.0 is
   stdin and has no such limit. Behind such a launcher that session is still refused.
+  Below 0.114.0 Crew never names stdin. With the key left out, the adapter picks the
+  flag when a per-session launch names its CLI in `CLAUDE_CODE_EXECUTABLE`
+  (`cliDelivery`). In that case an envelope whose settings exceed
+  `_CLAUDE_SETTINGS_ARG_LIMIT` is refused before the spawn fails (`E2BIG` on Linux), with a
+  message that says to upgrade claude-agent-acp or shorten the project's settings
+  (`client_claude_file_asks._refuse_settings_past_arg_limit`). That refusal and the
+  credential-ask one above are `AcpToolGateUnroutable` (not transient, user-worded),
+  so `ensure_ready` starts no second adapter and a channel shows the message as it is. With no
+  `CLAUDE_CODE_EXECUTABLE` the adapter picks stdin for its own bundled CLI (checked
+  in 0.110.0 and 0.113.0). That session, an adapter whose version is not plain x.y.z,
+  and the shared runtime keep the delivery described above.
   The exclusion's envelope grows past the budget when a project file's own
   `permissions.deny`/`permissions.ask` rules are long. Those rules cannot be dropped,
   so such a session sends them over stdin, which a plain `claude` takes: the exclusion
@@ -3005,8 +3022,11 @@ compaction restart. A Side Chat or reply thread opened on an incognito or tempor
 chat starts its own session with `include_memory=False`, so it gets the same envelope;
 the Side Chat's binding carries that restriction, so a side session kept from before
 the parent was tightened is destroyed and cold-started (a thread cold-starts every
-turn). Not covered: a live chat tightened to incognito or temporary while its claude
-session runs, which keeps the envelope it started with until its next `session/new`.
+turn). A chat that others read (`is_shared_session_key`: a group's on Webex, Feishu or
+WhatsApp, or a channel guest's) gets the same envelope on every start and never takes a
+warm-pool child, so what the owner's own chats saved for a project stays out of it. Not
+covered: a live chat tightened to incognito or temporary while its claude session runs,
+which keeps the envelope it started with until its next `session/new`.
 Contract tests: `test_claude_auto_memory_envelope.py`.
 
 ### `/clear` is answered by the dashboard

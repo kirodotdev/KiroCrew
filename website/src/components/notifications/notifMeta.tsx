@@ -109,6 +109,7 @@ export function notePriority(n: { priority?: string }): Priority {
  *  maps do not hold falls back to them. */
 const SYSTEM_NOTE_TITLE_KEY = {
   bot_limits_held: 'components.notifications.systemNote.bot_limits_held_title',
+  bot_turn_limit_paused: 'components.notifications.systemNote.bot_turn_limit_paused_title',
   turn_limit: 'components.notifications.systemNote.turn_limit_title',
   default_model_applied: 'components.notifications.systemNote.default_model_applied_title',
   default_model_failed: 'components.notifications.systemNote.default_model_failed_title',
@@ -173,12 +174,17 @@ const SYSTEM_NOTE_TITLE_KEY = {
   slack_undelivered_message_channel: 'components.notifications.systemNote.slack_undelivered_title',
   cron_deny_refused_offer: 'components.notifications.systemNote.cron_deny_refused_title',
   cron_deny_refused: 'components.notifications.systemNote.cron_deny_refused_title',
+  bots_missing: 'components.notifications.systemNote.bots_missing_title',
+  bots_loss_stopped: 'components.notifications.systemNote.bots_loss_stopped_title',
+  stores_loss_stopped: 'components.notifications.systemNote.stores_loss_stopped_title',
+  sandbox_off: 'components.notifications.systemNote.sandbox_off_title',
 } as const
 type SystemNoteId = keyof typeof SYSTEM_NOTE_TITLE_KEY
 /** A heartbeat note's body is the user's task and the agent's result, so only
  *  its title is copy and its body shows as stored. */
 const SYSTEM_NOTE_BODY_KEY: Record<Exclude<SystemNoteId, 'heartbeat_result'>, string> = {
   bot_limits_held: 'components.notifications.systemNote.bot_limits_held_body',
+  bot_turn_limit_paused: 'components.notifications.systemNote.bot_turn_limit_paused_body',
   turn_limit: 'components.notifications.systemNote.turn_limit_body',
   default_model_applied: 'components.notifications.systemNote.default_model_applied_body',
   default_model_failed: 'components.notifications.systemNote.default_model_failed_body',
@@ -242,6 +248,10 @@ const SYSTEM_NOTE_BODY_KEY: Record<Exclude<SystemNoteId, 'heartbeat_result'>, st
   slack_undelivered_message_channel: 'components.notifications.systemNote.slack_undelivered_message_channel_body',
   cron_deny_refused_offer: 'components.notifications.systemNote.cron_deny_refused_offer_body',
   cron_deny_refused: 'components.notifications.systemNote.cron_deny_refused_body',
+  bots_missing: 'components.notifications.systemNote.bots_missing_body',
+  bots_loss_stopped: 'components.notifications.systemNote.loss_stopped_body',
+  stores_loss_stopped: 'components.notifications.systemNote.stores_loss_stopped_body',
+  sandbox_off: 'components.notifications.systemNote.sandbox_off_body',
 }
 
 /** The note's title and body, in the dashboard's language when the gateway
@@ -274,6 +284,8 @@ export function noteText(n: Notification): { title: string; body: string } {
 const SYSTEM_NOTE_LINK_KEY: Partial<Record<SystemNoteId, string>> = {
   mcp_share_paused: 'components.notifications.systemNote.mcp_share_paused_link',
   app_permissions_waiting: 'components.notifications.systemNote.app_permissions_waiting_link',
+  bots_missing: 'components.notifications.systemNote.bots_missing_link',
+  sandbox_off: 'components.notifications.systemNote.sandbox_off_link',
 }
 
 export function noteLinkLabel(n: Notification): string {

@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew import context_omissions, injection_receipts
 from kiro_crew import memory_lesson_fold as _lesson_fold
 from kiro_crew import memory_lesson_topic_index as _topic_index
+from kiro_crew import memory_lesson_words as _lesson_word_rules
 from kiro_crew import memory_relevance_rule as _relevance_rule
 from kiro_crew import memory_rule_authority as _rule_authority
 from kiro_crew import memory_usage
@@ -36,7 +37,6 @@ from kiro_crew.config.memory_sections import (
 from kiro_crew.constants import MAX_SHORT_STRING
 from kiro_crew.embeddings import PRIORITY_INTERACTIVE
 from kiro_crew.lesson_validation import (
-    _NON_WORD_TO_SPACE,
     LESSON_APPLIES_ON_TOPIC,
     LESSON_APPLIES_UNSTATED,
     LESSON_APPLIES_VALUES,
@@ -535,46 +535,10 @@ def lesson_keywords(text: str) -> set[str]:
     A word is a run of letters, digits, underscores and combining marks, so a word whose
     vowel signs or virama are combining marks (Devanagari, Tamil) is one keyword, and the
     "longer than 2" rule counts its code points, marks included. Text with no combining
-    mark splits exactly as ``\\W+`` splits it.
+    mark splits exactly as ``\\W+`` splits it (``memory_lesson_words.keywords``, which the
+    dedup checks also read, through a folded copy).
     """
-    stop = {
-        "always",
-        "never",
-        "use",
-        "do",
-        "dont",
-        "don't",
-        "the",
-        "a",
-        "an",
-        "to",
-        "in",
-        "for",
-        "and",
-        "or",
-        "not",
-        "is",
-        "it",
-        "my",
-        "i",
-        "me",
-        "should",
-        "must",
-        "that",
-        "this",
-        "with",
-        "be",
-        "of",
-        "on",
-        "no",
-        "yes",
-    }
-    if text.isascii():
-        words = re.split(r"\W+", text)
-    else:
-        # The shared table spaces an underscore, which ``\w`` keeps inside a word.
-        words = "_".join(part.translate(_NON_WORD_TO_SPACE) for part in text.split("_")).split()
-    return {w for w in words if len(w) > 2 and w not in stop}
+    return _lesson_word_rules.keywords(text)
 
 
 def _lesson_words(text: str) -> set[str]:

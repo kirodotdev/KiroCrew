@@ -508,6 +508,37 @@ class _ConnectSetupRetryHandler(AsyncRetryHandler):
         return isinstance(error, aiohttp.ClientConnectorError)
 
 
+def _record_post(*args: Any, **kwargs: Any) -> None:
+    """:func:`sent_log.record_off_loop`, imported on first post.
+
+    Lazy on purpose: the record pulls in the pinned-file append stack, which the
+    client's importers (the test conftest included) do not otherwise load.
+    """
+    from kiro_crew.slack import sent_log
+
+    sent_log.record_off_loop(*args, **kwargs)
+
+
+def _answered_channel(resp: Any, channel: str) -> str:
+    """The conversation Slack posted into: a user id asked for answers as its DM's id."""
+    try:
+        return str(resp.get("channel") or channel)
+    except Exception:
+        return channel
+
+
+def _uploaded_file_id(resp: Any) -> str:
+    """The file id in a ``files_upload_v2`` answer, or ``""`` when it names none."""
+    try:
+        file = resp.get("file")
+        if not isinstance(file, dict):
+            files = resp.get("files")
+            file = files[0] if isinstance(files, list) and files else None
+        return str(file.get("id") or "") if isinstance(file, dict) else ""
+    except Exception:
+        return ""
+
+
 class RealSlackClient(SlackClientOps):
     """Slack Web API client backed by slack_sdk."""
 
@@ -661,6 +692,7 @@ class RealSlackClient(SlackClientOps):
         self._inject_team(channel, kwargs)
         resp = await self._web.chat_postMessage(**kwargs)
         note_message(channel, resp["ts"])
+        _record_post("message", _answered_channel(resp, channel), resp["ts"], thread_ts=thread_ts)
         return resp["ts"]
 
     async def post_blocks(
@@ -693,6 +725,7 @@ class RealSlackClient(SlackClientOps):
         self._inject_team(channel, kwargs)
         resp = await self._web.chat_postMessage(**kwargs)
         note_message(channel, resp["ts"])
+        _record_post("message", _answered_channel(resp, channel), resp["ts"], thread_ts=thread_ts)
         return resp["ts"]
 
     async def update_message(
@@ -845,7 +878,7 @@ class RealSlackClient(SlackClientOps):
         # rely on. Explicit kwargs, not a dict spread, because the SDK's kwargs
         # are heterogeneously typed (list/bool/str), which mypy cannot check
         # through a single dict[str, str].
-        await self._web.files_upload_v2(
+        resp = await self._web.files_upload_v2(
             channel=channel,
             thread_ts=thread_ts,
             file=file,
@@ -853,6 +886,9 @@ class RealSlackClient(SlackClientOps):
             title=title,
             initial_comment=initial_comment,
         )
+        # Slack shares an uploaded file into the channel after it answers, so the
+        # answer carries the file id and no message ts; the id is what deletes it.
+        _record_post("file", channel, "", thread_ts=thread_ts, file_id=_uploaded_file_id(resp))
 
     async def open_dm(self, user_id: str) -> str:
         resp = await self._web.conversations_open(users=[user_id])
@@ -1010,6 +1046,12 @@ class RealSlackClient(SlackClientOps):
                 body["chunks"] = chunks
             resp = await self._web.api_call("chat.startStream", json=body)
             note_message(channel, resp.get("ts"))
+            _record_post(
+                "stream",
+                _answered_channel(resp, channel),
+                resp.get("ts") or "",
+                thread_ts=thread_ts,
+            )
             return resp.get("ts")
         except Exception as exc:
             # A turn with no originating Slack user -- a subagent run, or a cron

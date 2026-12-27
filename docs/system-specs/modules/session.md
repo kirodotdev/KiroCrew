@@ -2542,8 +2542,8 @@ against sweep completeness, and are torn down at `close_all`.
   accident:
 
   Before any of them, a harness-managed (KAS) dashboard chat that the
-  `background_compaction` Feature Preview covers
-  (`background_compaction_scope.applies`: the preview is on, the chat is not a
+  background compaction covers
+  (`background_compaction_scope.applies`: `session.background_compaction` is on, the default (an old `background_compaction` Feature preview switch is not carried over), the chat is not a
   cron chat, Incognito or Temporary, the autocompact setting is at least 50%,
   the window at least 400K tokens, the session has not fallen back to Crew's
   own compaction, for a failed summary's cooldown or for the rest of its life
@@ -2552,7 +2552,7 @@ against sweep completeness, and are torn down at `close_all`.
   the chat switches between two turns
   (`dashboard/chat_turn/background_compaction.py`,
   `rfc-background-compaction.md`), so neither Crew's threshold compaction nor
-  the idle trigger compacts it. With the preview off this rung never answers.
+  the idle trigger compacts it. With the setting off this rung never answers.
   The rung sits before the method ladder, so on a covered chat no
   `session.compaction_method` runs, `soft` included (see Compaction method).
 
@@ -2689,7 +2689,7 @@ against sweep completeness, and are torn down at `close_all`.
   turn still holds the semaphore or a hold starts after the rotation commits
   (the `busy` deferrals below, re-attempted at the next check). With `native`
   the dispatch is the one without a rotation,
-  exactly. A KAS dashboard chat the `background_compaction` preview covers
+  exactly. A KAS dashboard chat background compaction covers
   never reaches the ladder: the gate declines it as `"background_compaction"`
   first, and `reaches_method_ladder` answers False for it, so its turns report
   no rotation. Before the dashboard's turn end takes a session on, and once a
@@ -5484,7 +5484,18 @@ retry after a failed write), the dashboard turn awaits `SessionManager.aflush()`
 before it goes out, so the marker is on disk, written off the event loop, and a
 failed write fails the turn instead of sending it. A kiro-cli session never
 carries the marker, so its turns await no flush. The marker is cleared by
-`consume_first_turn_history_owed` through `clear_sid_unlanded`. `close_all`
+`consume_first_turn_history_owed` through `clear_sid_unlanded`. On KAS it is
+also cleared as soon as the engine first answers the turn that carried the
+history (its first text or tool call, `_report_consumed` in
+`chat_turn/turn_ledgers.py` calling `note_first_turn_history_held`): KAS keeps
+a prompt it has answered whatever ends the turn, because a cancel reverts
+nothing and `discard_unanswered_prompt` refuses once the engine answered. So a
+restart that cuts a chat's first turn loads the session that holds the prompt
+and its tool calls, instead of starting a new one. Only the on-disk marker goes
+then, and it is flushed before that first answer is shown, as the marker was
+flushed before the prompt was sent. A failed write there is logged and leaves
+the marker on disk, so a restart replays the history as before and the answered
+turn goes on. The in-memory debt keeps the settle rules above. `close_all`
 rewrites the same sid at shutdown and leaves the marker alone. After a restart,
 `SessionMap.get` refuses a sid named by the marker on every backend other than
 kiro-cli. It refuses without repairing the entry, because `get` also runs while
@@ -6048,7 +6059,14 @@ session or Stop generation, or a claimed cancel ends it with no cancel, and so
 does a client whose `steer_reaches_next_step` is True (a claude steer queued as a
 `session/prompt`, `acp/claude_queued_steer.py`): the model reads that steer at its
 next step without the running tool being cut, so a cancel would only throw the
-turn's work away. The
+turn's work away. On a KAS session with background jobs and Auto background on, a shell
+command that holds the steer back is moved to the background 1.5 s after the steer, or
+1.5 to 2 s after it starts (`acp/kas_steer_move.py`, [acp-client](acp-client.md)). A command that
+started late can still be on its way out when the timer fires (the client's
+`steer_moving_command`), so
+the timer then waits another 3.0 s and asks again. The cancel is the fallback: for another tool,
+for a command whose move failed,
+and for one whose job Kiro Crew's limits would stop at once. The
 unconsumed steer stays registered, so the cancelled turn's teardown requeues it
 once through `_requeue_unconsumed_steers` as protected priority on its existing
 row; a turn that ends during the grace requeues it the same way. The turn-end

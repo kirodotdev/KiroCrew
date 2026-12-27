@@ -213,6 +213,12 @@ def _run_inner_pytest(tmp_path, env, *args):
     )
 
 
+# One worker for all three cases: each starts a whole xdist session (a controller and
+# a worker, each importing the root conftest). `--dist loadgroup` collects this file
+# near the end of `Backend Tests (Windows) (1)`, so ungrouped the three sessions started
+# in the same second on three workers at the shard's memory peak, and they died of
+# `MemoryError`, `WinError 1450` and `can't start new thread`.
+@pytest.mark.xdist_group("xdist_escape_guard_child")
 @pytest.mark.timeout(240)
 @pytest.mark.parametrize("escape_site", ["makereport", "logreport", "teardown_logreport"])
 def test_escaped_failed_is_reported_against_its_test_not_as_internalerror(tmp_path, escape_site):
@@ -235,6 +241,15 @@ def test_escaped_failed_is_reported_against_its_test_not_as_internalerror(tmp_pa
     env.pop("KIROCREW_WORKSPACE", None)
     env["ESCAPE_SITE"] = escape_site
     env["REPORTS_PATH"] = str(reports_path)
+    # The inner worker makes its own `kc-pytest-*` temp root under the inherited temp
+    # dir. Under `tmp_path` it goes with this test, even when the inner session dies
+    # before its teardown removes it; under the outer worker's temp root it would be
+    # reported against whatever test that worker ran last. On macOS the root conftest
+    # moves the child's temp base to `/tmp` anyway, for its short paths.
+    inner_tmp = tmp_path / "inner-tmp"
+    inner_tmp.mkdir()
+    for name in ("TMPDIR", "TEMP", "TMP"):
+        env[name] = str(inner_tmp)
 
     proc = _run_inner_pytest(
         tmp_path,
@@ -245,8 +260,10 @@ def test_escaped_failed_is_reported_against_its_test_not_as_internalerror(tmp_pa
         "escape_plugin",
         "-p",
         "pytest_split",
+        # One worker: the inner module is one xdist group, so a second worker would
+        # only be one more idle interpreter.
         "-n",
-        "2",
+        "1",
         "--dist",
         "loadgroup",
         "-q",

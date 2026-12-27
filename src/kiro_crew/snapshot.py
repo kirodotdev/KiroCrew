@@ -62,7 +62,6 @@ from kiro_crew.memory_stores import (  # noqa: F401 - facade re-exports
     named_store_product_file,
 )
 from kiro_crew.snapshot_agent_config import (  # noqa: F401 - facade re-exports
-    _AGENT_CONFIG_NAMES,
     _NOTE_NAMES,
     _agent_config_paths,
     _hold_back_agent_config,
@@ -98,6 +97,7 @@ from kiro_crew.snapshot_archive import (  # noqa: F401 - facade re-exports
     _chain_is_link_free,
     _copy_database_consistently,
     _copytree_safe,
+    _could_not_carry,
     _data_filter,
     _dir_flags_nofollow,
     _entries_refusal,
@@ -138,6 +138,7 @@ from kiro_crew.snapshot_build import (  # noqa: F401 - facade re-exports
     _staged_trees,
 )
 from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
+    _AGENT_CONFIG_NAMES,
     _APP_DATA_TREES,
     _BOM_TOLERANT_JSON_OBJECTS,
     _BYTES_PARSED_JSON_OBJECTS,
@@ -201,6 +202,26 @@ from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     set_app_data_trees,
     set_named_workspace_trees,
 )
+from kiro_crew.snapshot_left_out import (  # noqa: F401 - facade re-exports
+    _DATABASE_SIDECARS,
+    _LONGEST_NAME,
+    _SQLITE_HEADER,
+    _VIEW_FILES,
+    LeftOut,
+    _brings,
+    _is_in,
+    _is_plain,
+    _is_sqlite,
+    _manifest,
+    _redaction_entry,
+    _report_redacted_bundle,
+    brings_no_memory,
+    lost_in_staging,
+    never_missed,
+    read_left_out,
+    take_out,
+    why_not_replace,
+)
 from kiro_crew.snapshot_merge import (  # noqa: F401 - facade re-exports
     _MERGE_ALLOWED_TABLES,
     _NOTIFICATION_RECORD_CAP,
@@ -238,6 +259,7 @@ from kiro_crew.snapshot_merge_driver import (  # noqa: F401 - facade re-exports
 )
 from kiro_crew.snapshot_order import newest_first
 from kiro_crew.snapshot_restore import (  # noqa: F401 - facade re-exports
+    LeftOutFilesHere,
     NamedStoresInUse,
     RollbackIncomplete,
     SourceComponentUnsound,
@@ -257,6 +279,7 @@ from kiro_crew.snapshot_restore import (  # noqa: F401 - facade re-exports
     _lock_down_restored,
     _refuse_corrupt_source_databases,
     _refuse_dropped_entries,
+    _refuse_left_out_files,
     _refuse_unless_json_list,
     _refuse_unless_json_object,
     _refuse_unless_sound,
@@ -549,6 +572,11 @@ def redacted_bundle_copy(
             f"the database this backup exists to carry cannot be shown free of "
             f"credentials: {shown}"
         ) from e
+    except _redactor().CredentialInPath as e:
+        shown = ", ".join(_safe_name(p) for p in sorted(e.paths)[:10])
+        raise RedactionFailed(
+            f"{len(e.paths)} file or folder name(s) hold a credential. Rename them: {shown}"
+        ) from None
     except _redactor().OpaqueFilesPresent as e:
         shown = ", ".join(_safe_name(p) for p in sorted(e.paths)[:10])
         more = "" if len(e.paths) <= 10 else f" (+{len(e.paths) - 10} more)"
@@ -563,6 +591,8 @@ def redacted_bundle_copy(
         raise RedactionFailed(f"the redaction pass failed ({e})") from e
     redacted = workdir / f"{outfile.stem}.redacted.tar.gz"
     try:
+        # The masks and the names of missing files can make it larger than what was read.
+        _refuse_oversized_tree(roots[0])
         with tarfile.open(redacted, "w:gz") as tf:
             tf.add(str(roots[0]), arcname=roots[0].name)
         # The workdir is locked to the owner before any child is created (see the caller),
@@ -571,7 +601,7 @@ def redacted_bundle_copy(
         # not the protection.
         rd = str(redacted)
         platform_compat.restrict_to_owner(rd)  # lockdown-ok: re-assert, owner-only workdir
-    except OSError as e:
+    except (OSError, _ArchiveTooLarge) as e:
         raise RedactionFailed(f"could not write the redacted archive ({e})") from e
     return redacted, report
 
@@ -630,54 +660,6 @@ def prepare_redacted_copy(outfile: Path, workdir: Path, selected: list[str]) -> 
 
 
 # ── Snapshot ──────────────────────────────────────────────────────────────────
-
-
-def _report_redacted_bundle(snap: Path) -> None:
-    """Tell the operator up front that this bundle's credentials are inert.
-
-    A redacted bundle is structurally sound — the databases open, the JSON parses, the
-    trees are complete — so nothing downstream refuses it, and that is deliberate. What it
-    is NOT is a bundle you can restore and walk away from: the fields that authenticate
-    have been replaced. Saying so here is the difference between an operator who re-enters
-    a token and one who spends an evening debugging a bot that will never connect.
-    """
-    mf = snap / "MANIFEST.json"
-    if not mf.is_file():
-        return
-    try:
-        data = json.loads(mf.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return
-    info = data.get("redaction") if isinstance(data, dict) else None
-    if not isinstance(info, dict) or not info.get("redacted"):
-        return
-
-    print("🛡️  This bundle was REDACTED before it left its host.")
-    reps = info.get("replacements")
-    if isinstance(reps, dict) and reps:
-        total = sum(v for v in reps.values() if isinstance(v, int))
-        print(f"   {total} value(s) were replaced across {len(reps)} path(s):")
-        for rel, n in sorted(reps.items())[:12]:
-            # BOTH halves come out of a manifest this host did not write, so both are
-            # escaped. Filtering non-integers while SUMMING does not make the count safe
-            # to PRINT: a crafted value here is what repaints the report the operator is
-            # reading to decide whether the upload can be trusted.
-            print(f"     {_safe_name(rel)}: {_safe_name(str(n))}")
-    dropped = info.get("dropped")
-    if isinstance(dropped, list) and dropped:
-        print(
-            "   Left out entirely: " + ", ".join(_safe_name(d) for d in sorted(map(str, dropped)))
-        )
-    rebuild = info.get("indexes_needing_rebuild")
-    if isinstance(rebuild, list) and rebuild:
-        print(
-            "   Search index(es) absent and will need rebuilding: "
-            + ", ".join(_safe_name(d) for d in sorted(map(str, rebuild)))
-        )
-    print(
-        "   Your memory and settings restore normally; anything that AUTHENTICATES does "
-        "not. Re-enter those credentials after restoring."
-    )
 
 
 #: Exit status of `kirocrew snapshot --strict` when the bundle was written but omits
@@ -1777,6 +1759,17 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
         if mode == "replace":
             _print_replace_settings_notice(snap, mc, components, include_config)
 
+        # Before any write, and for a dry run too, so both give the same answer.
+        try:
+            if mode == "replace":
+                _refuse_left_out_files(snap, mc, components)
+        except LeftOutFilesHere as exc:
+            if not args.dry_run:
+                why = f"reason=left_out_files_here from={snap_path.name}"
+                _audit("state_restore_rejected", why)
+            print(f"❌ {exc}")
+            return 1
+
         if args.dry_run:
             print(f"\n🔍 Dry run — would restore to {mc} in {mode} mode")
             print("Files in snapshot:")
@@ -1910,10 +1903,9 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             # sentence rather than a stack trace. The pre-flight validator raises the same
             # type and is caught above; this handler covers the execution boundary, which
             # had no catch for it at all.
-            _audit(
-                "state_restore_rejected",
-                f"reason=rollback_dir_unavailable from={snap_path.name}",
-            )
+            left_out = isinstance(e, LeftOutFilesHere)
+            why = "left_out_files_here" if left_out else "rollback_dir_unavailable"
+            _audit("state_restore_rejected", f"reason={why} from={snap_path.name}")
             print(f"❌ {e}")
             return 1
         except RollbackIncomplete as e:

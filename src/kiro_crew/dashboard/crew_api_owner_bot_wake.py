@@ -62,6 +62,7 @@ from kiro_crew.dashboard.crew_api_owner_bot_config import (
     _load_config,
     _resolve_bot,
 )
+from kiro_crew.dashboard.crew_api_stream_pool import StreamBusy, stream_ask, stream_write
 from kiro_crew.dashboard.handlers._shared import read_bounded_json
 from kiro_crew.dashboard.slot_ownership import bot_rows_unreadable
 from kiro_crew.dashboard.turn_dispatch import TURN_CUT
@@ -568,7 +569,7 @@ def _end_soon(state: Any, bot: str, refs: list[str], result: str | None) -> None
 
     async def write() -> None:
         async with wakes.writing:
-            await asyncio.to_thread(_write_ends, bot, refs, result)
+            await stream_write(_write_ends, bot, refs, result)
 
     task = asyncio.get_running_loop().create_task(write())
     wakes.ending.add(task)
@@ -619,7 +620,7 @@ async def lose_owner_wakes(app: web.Application) -> None:
     if not (waiting or wakes.running or wakes.ending):
         return
     try:
-        await asyncio.to_thread(bot_wake._lose, {bot_wake.OWNER_STREAM})
+        await stream_write(bot_wake._lose, {bot_wake.OWNER_STREAM})
     except Exception as exc:  # noqa: BLE001 - the other shutdown steps still run
         logger.warning("owner wake stream not marked lost: %s", type(exc).__name__)
 
@@ -691,15 +692,23 @@ async def _open_chat(request: web.Request, cfg: Any, slug: str, bot: str) -> str
         # With no key the open below refuses with the store's own reason.
         return bool(key) and not state.get_slot(key) and state.live_slot_count() >= MAX_LIVE_SLOTS
 
+    def refuse_new() -> web.Response | None:
+        if state.live_slot_count() < MAX_LIVE_SLOTS:
+            return None
+        return _too_many(request, "concurrency_limit", "too many sessions are live", "turns", 5)
+
     if key and not full():
         # A chat the restore deferred, or a closed one, comes back with what was parked in
         # it. What it cannot load, the open below refuses with its reason.
         await _load_thread(state, key)
-    if full():
-        # Asked again after the load: another request may have taken the last place.
-        return _too_many(request, "concurrency_limit", "too many sessions are live", "turns", 5)
     answer = await open_member_thread(
-        state, slug, caller=str(request.get("user") or "owner"), origin=SlotOrigin.SYSTEM
+        state,
+        slug,
+        caller=str(request.get("user") or "owner"),
+        origin=SlotOrigin.SYSTEM,
+        # Asked by the open, about the chat it makes: the Bot may have moved to another
+        # chat, or another request taken the last place, since the look above.
+        refuse_new=refuse_new,
     )
     if answer.status != 200:
         return answer
@@ -707,22 +716,22 @@ async def _open_chat(request: web.Request, cfg: Any, slug: str, bot: str) -> str
     return str(opened["slot_key"]) if opened.get("member") == bot else other
 
 
-def _admit(bot: str, member_id: str, key: str) -> bool | None:
+async def _admit(request: web.Request, bot: str, member_id: str, key: str) -> bool | None:
     """:func:`_still_wakeable`, with the owner's stream marked open so that a crash after
-    the 202 reads as lost. Blocks. Raises :class:`bot_wake._Unmarked`."""
+    the 202 reads as lost. Raises :class:`bot_wake._Unmarked`, and :class:`StreamBusy` when
+    the stream's lock is not free in time."""
     from kiro_crew.dashboard import crew_api_instance_events as instance_events
-    from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK
 
-    if not (wakeable := _still_wakeable(bot, member_id, key)):
-        return wakeable
-    stream = instance_events.OWNER_STREAM
-    with RETENTION_LOCK:
+    def mark_open() -> None:
         log = instance_events.gateway_instance_log()
-        log.prepare_if_open((stream,))
+        log.prepare_if_open((instance_events.OWNER_STREAM,))
         # A closed log is the stop step, which ``stopping`` refuses.
-        if not log.closed and not log.prepared(stream):
+        if not log.closed and not log.prepared(instance_events.OWNER_STREAM):
             raise bot_wake._Unmarked
-    return True
+
+    await stream_ask(request, mark_open)
+    # Read last, so that nothing waits between this read and the answer to it.
+    return await asyncio.to_thread(_still_wakeable, bot, member_id, key)
 
 
 async def _accept(request: web.Request, ref: str) -> web.StreamResponse:
@@ -775,7 +784,10 @@ async def _accept(request: web.Request, ref: str) -> web.StreamResponse:
     try:
         # On disk before a ref can wait: a key never runs its wake twice, a restart included.
         await idempotency.keep_first(request)
-        admitted = await asyncio.to_thread(_admit, bot, member_id, key)
+        admitted = await _admit(request, bot, member_id, key)
+    except StreamBusy:
+        # Nothing waits yet, so the 503 frees the key to run again.
+        return _unavailable(request, "the event streams are busy; ask again")
     except Exception as exc:
         # Nothing waits yet, so the 500 frees the key to run again.
         logger.warning("owner wake not recorded: %s", type(exc).__name__)

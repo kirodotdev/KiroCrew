@@ -26,7 +26,7 @@ under `scenarios/` says how the lane checks it.
 
 | | Total | smoke | nightly | native-only | needs-secret | excluded |
 |---|---|---|---|---|---|---|
-| **All features** | 253 | 42 | 156 | 11 | 21 | 23 |
+| **All features** | 252 | 42 | 156 | 11 | 20 | 23 |
 | Chat sessions (`chat`) | 26 | 3 | 19 | 0 | 2 | 2 |
 | Side panel tabs (`side-panel`) | 4 | 1 | 3 | 0 | 0 | 0 |
 | Terminal panel (`terminal`) | 3 | 0 | 3 | 0 | 0 | 0 |
@@ -42,7 +42,7 @@ under `scenarios/` says how the lane checks it.
 | Artifacts (`artifacts`) | 10 | 1 | 5 | 0 | 3 | 1 |
 | File viewer & project files (`files`) | 1 | 1 | 0 | 0 | 0 | 0 |
 | Browser panel (`browser-panel`) | 3 | 0 | 1 | 1 | 0 | 1 |
-| Apps & App Store (`apps`) | 9 | 3 | 4 | 0 | 1 | 1 |
+| Apps & App Store (`apps`) | 8 | 3 | 4 | 0 | 0 | 1 |
 | Task Runner (`task-runner`) | 1 | 1 | 0 | 0 | 0 | 0 |
 | Schedule (cron jobs) (`schedule`) | 6 | 2 | 4 | 0 | 0 | 0 |
 | Headless API surfaces (`api`) | 5 | 0 | 0 | 0 | 0 | 5 |
@@ -61,7 +61,7 @@ under `scenarios/` says how the lane checks it.
 | Security & governance (`security`) | 10 | 1 | 9 | 0 | 0 | 0 |
 | Developer tools (`developer`) | 11 | 0 | 11 | 0 | 0 | 0 |
 
-Priorities: P0 10 · P1 37 · P2 151 · P3 55. Deduped from 387 raw records.
+Priorities: P0 10 · P1 37 · P2 151 · P3 54. Deduped from 387 raw records.
 
 ## Chat sessions (`chat`)
 
@@ -267,7 +267,7 @@ Priorities: P0 10 · P1 37 · P2 151 · P3 55. Deduped from 387 raw records.
 
 | Priority | Id | User story | Start URL | Seed | Runnable | Steps |
 |---|---|---|---|---|---|---|
-| P2 | `settings-webhooks` | As an integrator, I want inbound webhook tokens and contexts, so that external systems can wake an agent. | `/settings/webhooks` | minimal | nightly | 4 |
+| P2 | `settings-webhooks` | As an integrator, I want to connect another program to a chat, a Bot or a new chat, so that its messages reach my agent. | `/settings/webhooks` | minimal | nightly | 4 |
 | P2 | `standalone-webhooks` | As an integrator, I want inbound webhook tokens, contexts and run history on one page, so that I can debug callbacks. | `/webhooks` | minimal | nightly | 4 |
 
 ## Chat channel integrations (`channels`)
@@ -446,7 +446,6 @@ Features the lane cannot drive on its target. Listed so the gap is a decision, n
 | needs-secret | `artifacts-deploy` | artifacts | Deploy | The deploy action needs an external AWS account and network, which the target has neither of. Only the config/scan page renders offline — that read-only render could be split out as a nightly check later. |
 | needs-secret | `artifacts-publishing` | artifacts | Publishing | Publishing targets a real external provider; the empty-provider share menu is the only offline-renderable part. |
 | needs-secret | `artifacts-remote` | artifacts | Remote artifacts | Browsing requires a live provider account and network; no fixture stands in for it. |
-| needs-secret | `app-aws-control-drive` | apps | AWS Control: view account health and browse the S3 cloud drive | Every meaningful surface (account health, drive listing, share links) requires live AWS credentials and an S3 bucket the user owns; the target has no network and no credentials. |
 | needs-secret | `chat-channel-mirroring` | channels | Channel mirroring | Linking requires a real messaging-provider token to list channel targets; the menu shell alone renders without one. |
 | needs-secret | `settings-channel-connect-slack` | channels | Connect Slack in the Slack channel panel | Requires real bot tokens; form rendering is nightly-testable. |
 | needs-secret | `settings-channels-feishu-wecom-configure` | channels | Configure Feishu / WeCom channels | Requires real platform app credentials to verify a connection. |

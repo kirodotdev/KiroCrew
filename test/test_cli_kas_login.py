@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from kiro_crew import cli_kas, cli_kas_login
+from kiro_crew import cli_kas, cli_kas_login, http_proxy
 from kiro_crew.auth.store import KasToken, TokenStore
 from kiro_crew.auth.whoami import START_URL_EXTRA_KEY
 from kiro_crew.cloud import login_vault
@@ -325,6 +325,8 @@ def fake_service(monkeypatch):
     monkeypatch.setattr(service, "KasLoginService", _FakeService)
     # No real waiting between polls: the cadence is the issuer's concern, not this test's.
     monkeypatch.setattr(cli_kas_login, "POLL_INTERVAL_SECS", 0)
+    # No read of the test host's own proxy settings.
+    monkeypatch.setattr(http_proxy, "sys", SimpleNamespace(platform="linux"))
     return _FakeService
 
 
@@ -540,6 +542,37 @@ class TestLogin:
             "connection refused.\n"
             "   Nothing was stored. Check your network connection, then run the command again.\n"
         )
+
+    @pytest.mark.parametrize("step", ["begin_device", "poll_device"])
+    @pytest.mark.parametrize(
+        "platform, reader, name",
+        [
+            ("win32", "_pac_script_url", "Windows"),
+            ("darwin", "_macos_pac_script_url", "macOS"),
+        ],
+    )
+    def test_a_proxy_set_only_by_a_setup_script_is_named_instead_of_the_network(
+        self, home_store, fake_service, capsys, monkeypatch, step, platform, reader, name
+    ):
+        import aiohttp
+
+        async def _drop(self, *_args, **_kwargs):
+            raise aiohttp.ClientConnectionError("boom")
+
+        monkeypatch.setattr(fake_service, step, _drop)
+        monkeypatch.setattr(http_proxy, "sys", SimpleNamespace(platform=platform))
+        monkeypatch.setattr(http_proxy, "proxy_environment", dict)
+        monkeypatch.setattr(http_proxy, "_system_proxies", dict)
+        monkeypatch.setattr(http_proxy, reader, lambda: "http://pac.example/proxy.pac")
+        assert cli_kas.kas_cmd(_parse("login")) == 1
+        err = capsys.readouterr().err
+        assert err.endswith(
+            f": boom.\n   Nothing was stored. {name} proxy: only a setup script (PAC) is set, "
+            "which Kiro Crew cannot run, so it connects directly; if this network needs a "
+            "proxy, set HTTPS_PROXY to the proxy the script returns and NO_PROXY to the "
+            "hosts it sends direct. Then run the command again.\n"
+        )
+        assert "Check your network connection" not in err
 
     def test_a_connect_timeout_keeps_the_host_its_text_names(
         self, home_store, fake_service, capsys, monkeypatch

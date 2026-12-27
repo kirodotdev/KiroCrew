@@ -807,6 +807,17 @@ class SessionMap:
         entry = self._resolve_alias(key)[1]
         return bool(entry and entry.get("sid"))
 
+    def may_resume(self, key: str) -> bool:
+        """Read-only, in-memory: is there a ``sid`` for *key* that :meth:`get` may resume?
+
+        :meth:`get` without its look at the transcript files and without its prune, so it
+        is safe on the event loop and can say yes where :meth:`get` then says no. A sid
+        that never landed its history (:data:`UNLANDED_SID_FIELD`) is a no.
+        """
+        entry = self._resolve_alias(key)[1] or {}
+        sid = entry.get("sid")
+        return bool(sid) and entry.get(UNLANDED_SID_FIELD) != sid
+
     def mapped_sid(self, key: str) -> str:
         """Read-only, in-memory: the session ID *key* maps to, or ``""``.
 

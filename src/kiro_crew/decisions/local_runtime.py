@@ -755,7 +755,20 @@ def _sandboxed_run(
 
 
 def _kill_and_reap(proc: "subprocess.Popen[str]") -> None:
-    proc.kill()
+    """End the installer *proc* runs, then collect its output within a bound.
+
+    On Linux *proc* is the sandbox launcher, which forks the installer and only
+    waits for it, so killing the handle alone leaves the installer writing. The
+    installer shares the gateway's process group, so its tree is ended by pid.
+    """
+    if platform_compat.IS_POSIX:
+        try:
+            platform_compat.terminate_popen_tree_pinned(proc)
+        except Exception:  # noqa: BLE001 - the stop must still end the child it holds
+            logger.warning("local decision model installer tree stop failed", exc_info=True)
+            proc.kill()
+    else:
+        proc.kill()
     try:
         proc.communicate(timeout=STOP_GRACE_SECS)
     except subprocess.TimeoutExpired:

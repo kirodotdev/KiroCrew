@@ -58,6 +58,7 @@ from kiro_crew.discord.transport_dispatch_model_picker import (
 from kiro_crew.messaging.dispatch import inbound_permitted
 from kiro_crew.messaging.identity import channel_inbound_permitted, channel_outbound_permitted
 from kiro_crew.messaging.transport import InboundMessage
+from kiro_crew.row_cut import cut_text
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 
@@ -315,6 +316,18 @@ async def on_interaction(self: DiscordDispatcher, itx: "DiscordInteraction") -> 
         body = data[2:]
         head, _, flag = body.rpartition(":")
         rid, _, nonce = head.rpartition(":")
+        from kiro_crew.messaging.spawn_approval_delivery import OWNER_QUESTION_PREFIX
+
+        if rid.startswith(OWNER_QUESTION_PREFIX) and not self._is_owner(itx.user_id):
+            # An owner question is the owner's to answer, Deny too: the prompt stays.
+            sel().log_api_access(
+                caller=itx.user_id or "unknown",
+                operation="discord.owner_question",
+                outcome="denied",
+                source="discord",
+                error="not_owner",
+            )
+            return
         # Only the owner approves a tool; anyone else's press is a Deny. In a
         # shared thread the owner's own prompt is visible to every member.
         approved = flag == "1" and self._is_owner(itx.user_id)
@@ -749,7 +762,7 @@ def _quoted_message_turn(target: "DiscordTargetMessage") -> str:
     else:
         kind = ""
     author = f" from <@{target.author_id}>{kind}" if target.author_id else kind
-    body, _ = redact_exfiltration_urls(target.text[:_QUOTE_MAX_CHARS])
+    body, _ = redact_exfiltration_urls(cut_text(target.text, _QUOTE_MAX_CHARS))
     body, _ = redact_credentials(body)
     # Every quoted line is indented four columns, which the prompt builder reads
     # as literal text (``image_refs.mask_literal_spans``): a path in the quote

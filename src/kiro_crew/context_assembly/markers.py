@@ -615,6 +615,30 @@ def neutralize_semantic_frame(text: str) -> str:
     )
 
 
+# The closer of the wrapper a cron delivery is framed in
+# (``state_parts.injected_turns``: ``[Cron notification from "<job>"]`` ...
+# ``[End of cron notification]``). A cron's message and its job name are job-authored,
+# so a copy of the closer in either would end the frame early and the text after it
+# would read as outside the notification. Only the exact bracketed closer matches;
+# the opener is matched by the drain at the start of the turn text only, so a copy
+# inside the body is left as written.
+_CRON_NOTIFY_CLOSER_RES: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\[\s*END\s*OF\s*CRON\s*NOTIFICATION\s*\]", re.IGNORECASE),
+)
+
+
+def neutralize_cron_notify_closer(text: str) -> str:
+    """*text* with every look-alike ``[End of cron notification]`` closer neutralized."""
+    return _apply_marker_spans(
+        text, _marker_spans(text, _CRON_NOTIFY_CLOSER_RES, drop_controls=True)
+    )
+
+
+def cron_notify_label(name: str) -> str:
+    """A cron job's *name* as the wrapper's one-line label, closer neutralized."""
+    return neutralize_cron_notify_closer(" ".join(name.split()))
+
+
 # The frame ``pinned_memory.render`` mints around a session's pinned memory:
 # ``[Kiro Crew pinned memory]`` ... ``[End of pinned memory]``. Not in
 # ``_STRUCTURAL_MARKER_RES``, for the member-marker reason: the post-compaction block

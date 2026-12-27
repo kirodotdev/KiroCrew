@@ -1421,8 +1421,10 @@ def test_the_operators_own_group_turn_is_also_minimal(monkeypatch):
     in a group injected their memory, lessons and skills into that shared session,
     and ACP replays native history, so a member's own minimal-context turn could be
     answered out of it. A group turn is therefore minimal for everyone, including
-    the operator.
+    the operator. The group's dashboard tab reads the same answer from the session key.
     """
+    from kiro_crew.messaging.dispatch import is_shared_session_key
+
     d, _client, _sessions, transport = _make()
     d.transport.group_gate.verdict = GroupVerdict(respond=True, may_steer=True)
     transport.pending_verdicts.clear()
@@ -1433,6 +1435,7 @@ def test_the_operators_own_group_turn_is_also_minimal(monkeypatch):
     )
     assert turn is not None, "the operator's group turn should have been driven"
     assert turn.minimal_context is True
+    assert is_shared_session_key(turn.session_key) is True
 
 
 # ── restart safety: the generation counter is seeded from disk ──────────────

@@ -37,7 +37,11 @@ from kiro_crew.dashboard.slot_queue_repository import UNREADABLE_SOURCE_CHANNEL
 from kiro_crew.dashboard.state import durable_row_count
 from kiro_crew.llm_helpers import _billing_stats
 from kiro_crew.members import DM_SLOT_MODE, is_dispatchable_member_name, member_lifecycle
-from kiro_crew.messaging.dispatch import guest_allocation_kwargs, is_guest_session_key
+from kiro_crew.messaging.dispatch import (
+    guest_allocation_kwargs,
+    is_guest_session_key,
+    is_shared_session_key,
+)
 from kiro_crew.platform import redact_log_via_context
 from kiro_crew.prompt_segments import SOURCE_USER, SegmentedPrompt, segments_of
 from kiro_crew.quick_prompts import QUICK_PROMPTS, user_quick_prompt
@@ -129,6 +133,7 @@ if TYPE_CHECKING:
         _read_and_tighten_turn_execution,
         unavailable_agent_message,
     )
+    from kiro_crew.dashboard.chat_turn.turn_entry import _stop_pressed
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
     from kiro_crew.dashboard.chat_turn.turn_marker import (
         _begin_local_turn_marker,
@@ -1010,6 +1015,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     _guest_kwargs = await guest_allocation_kwargs(session_key, _allocation_kwargs["agent"])
     _allocation_kwargs.update(_guest_kwargs)
     turn._guest_session = is_guest_session_key(session_key)
+    turn._shared_session = is_shared_session_key(session_key)
     turn._allocation_kwargs = _allocation_kwargs
 
     # The switch lock is held for the COLD START only: the window it
@@ -1121,13 +1127,26 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     from kiro_crew.agent_sdk.spec_hooks_reproject import reproject_person_turn
 
     async def _claim_session(wait_if_busy: bool) -> tuple[Any, bool, bool]:
-        with person_turn_claim(_person_turn):
-            return await state.sessions.get_or_create(
-                session_key,
-                wait_if_busy=wait_if_busy,
-                identity_checked=True,
-                **_allocation_kwargs,
-            )
+        # A loop, not a call of itself: that would keep the turn alive in a cycle.
+        started_again = False
+        while True:
+            try:
+                with person_turn_claim(_person_turn):
+                    return await state.sessions.get_or_create(
+                        session_key,
+                        wait_if_busy=wait_if_busy,
+                        identity_checked=True,
+                        **_allocation_kwargs,
+                    )
+            except Exception as exc:
+                # The engine could not read the organization's settings at its start, so
+                # it had no tools (``KasGovernanceOffError``). Nothing was sent yet: one
+                # more start, in a new process, before the person is told.
+                reads_again = getattr(exc, "new_start_reads_again", False) is True
+                if started_again or not reads_again or _stop_pressed(turn):
+                    raise
+                started_again = True
+            logger.info("Slot %s: org settings unread, starting once more", slot.key)
 
     turn_timing.mark("claim_start")
     turn_timing.note(priority=getattr(_turn_priority, "value", _turn_priority))

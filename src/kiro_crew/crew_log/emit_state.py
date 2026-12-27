@@ -98,15 +98,14 @@ _child_origin: "OrderedDict[str, tuple[str, int, bool, int]]" = OrderedDict()
 #: the way ``TurnTracker.closing`` covers a turn's terminal. A key is dropped at zero.
 _child_closers_owed: "dict[str, int]" = {}
 
-#: Superseded crew logs whose tail THIS process has repaired, oldest first, so a
-#: predecessor walk (:func:`_walk_to_predecessor`) stops at one rather than walking
-#: the slot's whole history again on every supersede. Membership is only a
-#: shortcut: a log in here was repaired and its own walk went on from it, and a
-#: superseded log is never resumed, so nothing reopens a tail this process closed.
-#: Bounded FIFO by :data:`_MAX_REPAIR_WALKED`, and an evicted id costs one more
-#: whole-file scan of a tail already closed, never a wrong outcome. Cleared by
-#: ``reset_caches``, because a new process has repaired nothing yet.
-_repair_walked: "OrderedDict[str, None]" = OrderedDict()
+#: Superseded crew logs whose predecessor walk ran in THIS process, oldest first.
+#: Membership still stops a walk at one rather than walking the slot's whole history
+#: again. The value is True only when that log's own tail scan succeeded here; False
+#: means the scan refused a record it could not trust, so a resumed re-attach retries
+#: the scan even though later walks still stop at this log. Bounded FIFO by
+#: :data:`_MAX_REPAIR_WALKED`; an evicted id costs one more scan, never a wrong outcome.
+#: Cleared by ``reset_caches``, because a new process has scanned nothing yet.
+_repair_walked: "OrderedDict[str, bool]" = OrderedDict()
 
 
 #: Consumers to wake when a session's log grows. Registered by

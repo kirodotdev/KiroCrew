@@ -608,18 +608,14 @@ class TestUnresolvedMcpRefs:
         assert "codex has no mirror" in out
         assert "@kirocrew-core" in out
 
-    def test_pi_explains_which_sessions_get_spec_mcp_servers(self, monkeypatch, capsys):
+    def test_pi_explains_how_the_spec_servers_reach_it(self, monkeypatch, capsys):
         self._arrange(monkeypatch, [("pi", ["@review"], False)])
         cli_doctor._doctor_unresolved_mcp_refs()
         out = " ".join(capsys.readouterr().out.split())
         assert "pi needs a live session to check: '@review'" in out
-        assert (
-            "agent spec's own MCP servers directly only in crewmate DMs and crewmate worker "
-            "sessions on Pi" in out
-        )
-        assert "Other Pi sessions get only Kiro Crew's own core and cron servers" in out
+        assert "hands Pi the agent spec's own MCP servers" in out
         assert "pooled broker stubs and Crew-owned Connections" in out
-        assert "A switched-off tool can withhold its entire server" in out
+        assert "a pattern Pi cannot match withholds its server" in out
         assert "Pi may load the same name from its own mcp.json" in out
 
     def test_the_no_mirror_verdict_claims_only_what_the_wire_proves(self, monkeypatch, capsys):
@@ -810,17 +806,31 @@ class TestBackendAbilityCardRows:
     def _cfg(self, backend: str):
         return SimpleNamespace(agent=SimpleNamespace(acp_backend=backend))
 
-    def test_the_section_reports_the_install_and_the_cross_harness_cost(self, capsys):
-        """What the section claims to answer, and nothing wider."""
-        from kiro_crew.providers.mirrors import PROJECTIONS, PerToolDeny
+    @staticmethod
+    def _declare_whole_server(monkeypatch, *backends):
+        """*backends* as harnesses with no per-tool channel, which no shipped one is."""
+        from dataclasses import replace
 
+        from kiro_crew.agent_sdk import backend_mcp_ability as mod
+
+        real = mod.ability_for
+
+        def ability(backend):
+            shipped = real(backend)
+            return (
+                replace(shipped, per_tool_deny="whole-server") if backend in backends else shipped
+            )
+
+        monkeypatch.setattr(mod, "ability_for", ability)
+
+    def test_the_section_reports_the_install_and_the_cross_harness_cost(self, monkeypatch, capsys):
+        """What the section claims to answer, and nothing wider."""
+        self._declare_whole_server(monkeypatch, "goose")
         cli_doctor._doctor_backend_ability_cards(self._cfg("claude"))
         out = capsys.readouterr().out
         assert "mcp ability:" in out
         assert cli_doctor._backend_policy_label("claude") in out
-        for backend, declared in PROJECTIONS.items():
-            if declared.per_tool_deny is PerToolDeny.WHOLE_SERVER:
-                assert cli_doctor._backend_policy_label(backend) in out, backend
+        assert cli_doctor._backend_policy_label("goose") in out
 
     def test_only_the_harness_in_use_gets_a_row(self, capsys):
         """One card, for the install being diagnosed, and none for the rest."""
@@ -857,61 +867,39 @@ class TestBackendAbilityCardRows:
 
     def test_the_in_use_row_states_the_declared_reach(self, capsys):
         """The line the maintainer's ruling turned into a row."""
-        from kiro_crew.providers.mirrors import PROJECTIONS, PerToolDeny
+        from kiro_crew.acp_backends import selectable_backend_values
+        from kiro_crew.providers.mirrors import PROJECTIONS
 
-        declared = sorted(
-            backend
-            for backend, projection in PROJECTIONS.items()
-            if projection.per_tool_deny is PerToolDeny.WHOLE_SERVER
-        )
-        assert declared, "no harness declares the whole-server reach any more"
-        for backend in declared:
+        for backend in selectable_backend_values():
+            reach = PROJECTIONS[backend].per_tool_deny
             cli_doctor._doctor_backend_ability_cards(self._cfg(backend))
-            out = capsys.readouterr().out
-            label = cli_doctor._backend_policy_label(backend)
-            row = next(
-                line for line in out.splitlines() if line.strip().startswith(f"{label} (in use):")
-            )
-            assert "per-tool deny: 'whole-server'" in row, backend
+            label = f"{cli_doctor._backend_policy_label(backend)} (in use):"
+            lines = capsys.readouterr().out.splitlines()
+            row = next(line for line in lines if line.strip().startswith(label))
+            stated = "per-tool deny: " in row
+            assert stated is (reach is not None), backend
+            assert reach is None or f"per-tool deny: '{reach.value}'" in row, backend
 
-    def test_the_whole_server_reach_says_what_it_costs_once(self, capsys):
-        """The consequence a reader cannot recover from the declared value alone."""
+    def test_the_whole_server_reach_says_what_it_costs_once(self, monkeypatch, capsys):
+        """The consequence a reader cannot recover from the declared value alone, and only
+        for the harnesses that have it: every shipped one switches off the tool alone."""
         import re as _re
 
-        from kiro_crew.providers.mirrors import PROJECTIONS, PerToolDeny
+        from kiro_crew.acp_backends import selectable_backend_values
 
-        declared = sorted(
-            b for b, p in PROJECTIONS.items() if p.per_tool_deny is PerToolDeny.WHOLE_SERVER
-        )
-        assert declared, "no harness declares the whole-server reach any more"
         cli_doctor._doctor_backend_ability_cards(self._cfg("claude"))
-        out = capsys.readouterr().out
-        flat = " ".join(out.split())
+        assert "withholds the whole server" not in " ".join(capsys.readouterr().out.split())
+
+        self._declare_whole_server(monkeypatch, "goose", "copilot")
+        cli_doctor._doctor_backend_ability_cards(self._cfg("claude"))
+        flat = " ".join(capsys.readouterr().out.split())
         assert "where that server is kirocrew-core" in flat
         assert flat.count("kirocrew-core") == 1, "one sentence, not one per harness"
         named = _re.search(r"On (.+?), switching a single MCP tool off", flat)
         assert named, flat
-        for backend in declared:
-            assert cli_doctor._backend_policy_label(backend) in named.group(1), backend
-
-    def test_a_harness_whose_tool_off_costs_one_tool_is_not_named_in_the_caveat(self, capsys):
-        """The sentence holds for the reach it describes, and for no other."""
-        import re as _re
-
-        from kiro_crew.providers.mirrors import PROJECTIONS, PerToolDeny
-
-        spared = sorted(
-            b
-            for b, p in PROJECTIONS.items()
-            if p.per_tool_deny in (PerToolDeny.SETTINGS_FILE, PerToolDeny.PER_CALL)
-        )
-        assert spared, "no harness keeps a tool-off per tool any more"
-        cli_doctor._doctor_backend_ability_cards(self._cfg("claude"))
-        out = capsys.readouterr().out
-        named = _re.search(r"On (.+?), switching a single MCP tool off", " ".join(out.split()))
-        assert named, out
-        for backend in spared:
-            assert cli_doctor._backend_policy_label(backend) not in named.group(1), backend
+        for backend in selectable_backend_values():
+            label = cli_doctor._backend_policy_label(backend)
+            assert (label in named.group(1).split(", ")) is (backend in ("goose", "copilot")), label
 
     def test_a_withhold_is_named_by_the_key_the_spec_spells(self, capsys):
         """The reader is holding the agent file, so the row names its own keys."""
@@ -1031,18 +1019,18 @@ class TestSelectedBackendProjectionRow:
         assert "Tracked at:" in out
 
     def test_the_deny_reach_is_stated_once_in_the_report(self, capsys):
-        """The consequence of a whole-server reach is this report's, not this ROW's.
+        """How a tool stays off is this report's, not this ROW's.
 
         ``_doctor_backend_ability_cards`` states the reach; the selected-harness row
         states only its kind's gap, so one field never gets two readings. Driven on the
-        shipped goose declaration, which carries `whole-server`.
+        shipped goose declaration, which carries `relay`.
         """
         cli_doctor._doctor_selected_backend_projection(self._cfg("goose"))
         assert capsys.readouterr().out == ""
 
         cli_doctor._doctor_backend_ability_cards(self._cfg("goose"))
         out = capsys.readouterr().out
-        assert out.count("per-tool deny: 'whole-server'") == 1, out
+        assert out.count("per-tool deny: 'relay'") == 1, out
 
     def test_the_shipped_tables_hold_exactly_the_declared_no_channel_backends(self):
         """The row's own subject, read off the SHIPPED tables rather than a stub.

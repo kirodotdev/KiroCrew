@@ -58,6 +58,12 @@ from kiro_crew import member_goals
 from kiro_crew import members as members_mod
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.control_chars import _named_dropped
+from kiro_crew.dashboard.crew_api_owner_remote import admitted
+from kiro_crew.dashboard.external_turns import (
+    EXTERNAL_TURN_CODE,
+    EXTERNAL_TURN_ERROR,
+    external_turn_active,
+)
 from kiro_crew.dashboard.guide_runs import GuideError
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 
@@ -261,7 +267,7 @@ async def api_member_goals_get(request: web.Request) -> web.Response:
     An app token gets its own trimmed view instead (``members_app.app_bot_goals``,
     behind ``permissions.bots: read`` and the owner's ticked Bots), or a 404.
     """
-    if request.get("app", ""):
+    if request.get("app", "") and admitted(request) is None:
         from kiro_crew.dashboard.handlers.members import app_bot_goals
 
         return await app_bot_goals(request)
@@ -909,6 +915,10 @@ async def api_member_self_notes(request: web.Request) -> web.Response:
     if isinstance(who, web.Response):
         return who
     sk, slug, _member = who
+    if external_turn_active(request.app["state"], sk):
+        # The notes ride every later prompt, so they are memory by another name.
+        _audit(sk, OP_GOAL_WRITE, "denied", EXTERNAL_TURN_CODE)
+        return _deny(403, EXTERNAL_TURN_CODE, EXTERNAL_TURN_ERROR)
     body = await _agent_body(request)
     try:
         written = await asyncio.to_thread(

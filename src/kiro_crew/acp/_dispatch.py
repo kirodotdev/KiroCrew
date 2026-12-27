@@ -727,6 +727,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         STRANDS_SIDE_READ_ONLY_REFUSAL,
         StrandsCallIdentity,
         _anchored_in_workspace,
+        _approved_script,
         _args_name_another_call,
         _envelope_mcp_owner,
         _is_cached_command,
