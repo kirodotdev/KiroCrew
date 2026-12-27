@@ -894,6 +894,7 @@
       "deleteHistory": {
         "confirm": "Elimina",
         "desc": "Questa operazione elimina definitivamente tutta la cronologia della conversazione e avvia una nuova sessione. Non può essere annullata.",
+        "failed": "Impossibile eliminare la cronologia della chat. Riprova.",
         "title": "Eliminare la cronologia della chat?"
       },
       "editor": {
@@ -1065,6 +1066,9 @@
         "cancel": "Annulla",
         "confirm": "Reimposta",
         "desc": "Reimpostazione completa: cancella conversazione, registro attività, screenshot e tutte le preferenze apprese. «{{name}}» riparte completamente da zero.",
+        "failed": "Impossibile reimpostare «{{name}}». La chat non è stata eliminata. Riprova.",
+        "history_kept": "Tutto il resto è stato cancellato, ma la chat non è stata eliminata. Premi «Reimposta» per eliminare anche la chat.",
+        "owner_only": "Solo il proprietario di questo Crew può reimpostare «{{name}}».",
         "title": "Reimpostare «{{name}}»?"
       },
       "settingsPanel": {
