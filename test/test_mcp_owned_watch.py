@@ -39,6 +39,40 @@ WATCH = "kirocrew-watch"
         ({"tools": ["*"], "excludedTools": ["@mcp"]}, False),
         ({"tools": ["*"], "excludedTools": [{"odd": 1}]}, False),
         ({"tools": ["*"], "excludedTools": ["@other/x"]}, True),
+        ({"tools": ["*"], "excludedTools": ["mcp_kirocrew_core_monitor_watch"]}, False),
+        ({"tools": ["*"], "excludedTools": ["@KiroCrew-Core/monitor_watch"]}, False),
+        ({"tools": ["*"], "excludedTools": ["@kirocrew_core/monitor_watch"]}, False),
+        ({"tools": ["*"], "excludedTools": ["monitor_watch"]}, False),
+        ({"tools": ["*"], "excludedTools": "monitor_watch"}, False),
+        (
+            {
+                "tools": ["*"],
+                "permissions": {
+                    "rules": [
+                        {"effect": "deny", "capability": "tool", "match": ["@kirocrew-core/*"]}
+                    ]
+                },
+            },
+            False,
+        ),
+        (
+            {
+                "tools": ["*"],
+                "permissions": {
+                    "rules": [{"effect": "deny", "capability": "mcp", "match": ["mcp_kirocrew_*"]}]
+                },
+            },
+            False,
+        ),
+        (
+            {
+                "tools": ["*"],
+                "permissions": {
+                    "rules": [{"effect": "deny", "capability": "fs", "match": ["/etc/*"]}]
+                },
+            },
+            True,
+        ),
         (
             {"tools": ["*"], "permissions": {"rules": [{"effect": "deny", "capability": "mcp"}]}},
             False,
@@ -96,14 +130,22 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(deliver, "_resolve_slot", resolve)
     monkeypatch.setattr(auto_boot, "mcp_server_permitted", ceiling)
-    monkeypatch.setattr(mcp_owned_watch, "_agent_spec", lambda agent: knobs["spec"])
+    monkeypatch.setattr(
+        mcp_owned_watch,
+        "_agent_specs",
+        lambda agent: (
+            knobs["spec"]
+            if isinstance(knobs["spec"], list)
+            else ([] if knobs["spec"] is None else [knobs["spec"]])
+        ),
+    )
     return knobs
 
 
-def _ask(audit: bool = False) -> Any:
+def _ask(audit: bool = False, offered: bool = True) -> Any:
     return asyncio.run(
         mcp_owned_watch.owned_watch_permitted(
-            _State(None), "dash:k1", WATCH, "agent", "", audit=audit
+            _State(None), "dash:k1", WATCH, "agent", "", audit=audit, offered=offered
         )
     )
 
@@ -144,6 +186,21 @@ def test_an_agent_defining_its_own_server_of_that_name_is_refused(wired: dict[st
     assert _ask() is False
 
 
+def test_every_spec_the_name_may_run_must_give_the_tool(wired: dict[str, Any]) -> None:
+    wired["spec"] = [{"tools": ["*"]}, {"tools": ["@other"]}]
+    assert _ask() is False
+    wired["spec"] = [{"tools": ["*"]}, {"tools": ["@kirocrew-core"]}]
+    assert _ask() is True
+
+
+def test_a_name_not_offered_passes_only_for_the_users_own_server(wired: dict[str, Any]) -> None:
+    wired["spec"] = {"tools": ["*"]}
+    assert _ask(offered=False) is False  # the daemon may still serve the owned one
+    wired["spec"] = {"tools": ["*"], "mcpServers": {WATCH: {"command": "mine"}}}
+    assert _ask(offered=False) is True
+    assert wired["asked"] == []  # the server's own ceiling was asked by the caller
+
+
 def test_the_events_policy_adds_the_check_only_for_an_owned_server(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -170,15 +227,21 @@ def test_the_events_policy_adds_the_check_only_for_an_owned_server(
     assert asked == [WATCH, WATCH, WATCH]
 
 
-def test_without_owned_servers_the_policy_is_as_on_main(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_table_name_this_gateway_does_not_offer_is_still_checked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     import kiro_crew.channel_host.auto_boot as auto_boot
     from kiro_crew.dashboard import mcp_event_sink
 
     monkeypatch.setattr(auto_boot, "mcp_server_permitted", lambda *a, **k: True)
+    offered: list[bool] = []
 
-    async def never(*args: Any, **kw: Any) -> bool:
-        raise AssertionError("the owned check ran with no owned server")
+    async def owned(*args: Any, **kw: Any) -> bool:
+        offered.append(kw["offered"])
+        return False
 
-    monkeypatch.setattr(mcp_owned_watch, "owned_watch_permitted", never)
+    monkeypatch.setattr(mcp_owned_watch, "owned_watch_permitted", owned)
     permitted = mcp_event_sink._permitted_for(lambda: None)
-    assert asyncio.run(permitted("dash:k1", WATCH, ("agent", ""))) is True
+    assert asyncio.run(permitted("dash:k1", WATCH, ("agent", ""))) is False
+    assert asyncio.run(permitted("dash:k1", "eventsfake", ("agent", ""))) is True
+    assert offered == [False]

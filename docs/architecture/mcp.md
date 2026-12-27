@@ -3904,11 +3904,17 @@ is in no agent spec:
   `mcp_event_sink._permitted_for` asks, after the server's own `mcp` ceiling,
   `mcp_owned_watch.owned_watch_permitted`: the chat may host a loop
   (`autonudge_authz.loop_hosting_refusal`), its agent's spec reaches
-  `@kirocrew-core/monitor_watch` or `monitor_start` with nothing in `excludedTools` or a
-  `deny` rule that may cover it and defines no server of that name, and the governance
-  ceiling permits that tool. So only a chat that may start a pull request watch today
-  reaches the owner's `gh`; any other is refused and sees no entry in
-  `list(kind=sources)`. No credential is passed or stored: `gh` reads its own sign-in.
+  `@kirocrew-core/monitor_watch` or `monitor_start` (every spec the name resolves to, in
+  the agents and the crewmates folder) with no `excludedTools` entry or tool `deny` rule
+  that may name it in any spelling (a glob, an `mcp_` form, the server with case and
+  `-`/`_` folded, the bare tool) and defines no server of that name, and the governance
+  ceiling permits `@kirocrew-core/<tool>` as the PreToolUse gate asks it. So only a chat
+  that may start a pull request watch today reaches the owner's `gh`; any other is
+  refused and sees no entry in `list(kind=sources)`. A name of the table this gateway
+  does not offer passes only for an agent that defines that server itself, so a daemon
+  still offering it cannot be reached past the check. The answer is reused for 30 s
+  like every server's (`mcp_source.CHECK_SECS`). No credential is passed or stored:
+  `gh` reads its own sign-in.
 - **Life.** The daemon restarts a dead backend like any pooled one (often by a
   transparent respawn no holder sees) and each row goes on from its stored cursor. The
   daemon counts each death of an owned backend it did not cause

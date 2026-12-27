@@ -44,8 +44,14 @@ async def owned_watch_permitted(
     app: str,
     *,
     audit: bool = False,
+    offered: bool = True,
 ) -> Optional[bool]:
-    """Whether the chat *session_key*, bound to *agent* and *app*, may use owned *server*."""
+    """Whether the chat *session_key*, bound to *agent* and *app*, may use owned *server*.
+
+    *offered* False is a name of the owned table this gateway does not offer: only an
+    agent that defines a server of that name itself (the user's own) passes, on the
+    ceiling already asked; any other is refused, as the daemon could still serve the
+    owned one."""
     from kiro_crew.autonudge_authz import loop_hosting_refusal
     from kiro_crew.channel_host.deliver import _resolve_slot
 
@@ -58,10 +64,20 @@ async def owned_watch_permitted(
         return None
     if slot is None:
         return None
+    if not offered:
+        return await asyncio.to_thread(_defines_own, agent, server)
     if loop_hosting_refusal(slot):
         return False
     return await asyncio.to_thread(
         functools.partial(_spec_and_ceiling_permit, session_key, server, agent, app, audit)
+    )
+
+
+def _defines_own(agent: str, server: str) -> bool:
+    """Whether every spec *agent* may run defines a server named *server*. Blocking."""
+    specs = _agent_specs(agent)
+    return bool(specs) and all(
+        isinstance(spec.get("mcpServers"), dict) and server in spec["mcpServers"] for spec in specs
     )
 
 
@@ -71,15 +87,18 @@ def _spec_and_ceiling_permit(
     """Checks 2 and 3 of the module docstring. Blocking."""
     from kiro_crew.channel_host.auto_boot import mcp_server_permitted
 
-    spec = _agent_spec(agent)
-    if spec is None:
+    specs = _agent_specs(agent)
+    if not specs:
         return False
-    own = spec.get("mcpServers")
-    if isinstance(own, dict) and server in own:
-        # The agent defines a server of this name: it is the user's, never the owned one.
-        return False
+    for spec in specs:
+        own = spec.get("mcpServers")
+        if isinstance(own, dict) and server in own:
+            # The agent defines a server of this name: it is the user's, never the owned one.
+            return False
     for tool in MONITOR_TOOLS:
-        if not spec_reaches_tool(spec, MONITOR_SERVER, tool):
+        # Every spec the name may resolve to must give the tool: a reading of the wrong
+        # one is never a yes.
+        if not all(spec_reaches_tool(spec, MONITOR_SERVER, tool) for spec in specs):
             continue
         if mcp_server_permitted(
             session_key,
@@ -93,25 +112,31 @@ def _spec_and_ceiling_permit(
     return False
 
 
-def _agent_spec(agent: str) -> Optional[dict[str, Any]]:
-    """The spec *agent* runs, from the agents or the crewmates folder, or None. Blocking."""
+def _agent_specs(agent: str) -> list[dict[str, Any]]:
+    """Every spec *agent* may run: the agents folder's and the crewmates folder's, when
+    both hold one by that name. Empty when none, or any, cannot be read. Blocking."""
     from kiro_crew.agent_discovery import read_agent_spec_strict
     from kiro_crew.agent_parts.spec_lookup import agent_spec_path
     from kiro_crew.config.paths import mate_agents_dir
 
     if not agent:
-        return None
+        return []
+    specs: list[dict[str, Any]] = []
     try:
-        path: Optional[Path] = agent_spec_path(agent)
-        if path is None and mate_agents_dir().is_dir():
-            path = agent_spec_path(agent, agents_dir=mate_agents_dir())
-        if path is None:
-            return None
-        spec = read_agent_spec_strict(path, operation="mcp_owned_watch", source="mcp_events")
+        paths: list[Optional[Path]] = [agent_spec_path(agent)]
+        if mate_agents_dir().is_dir():
+            paths.append(agent_spec_path(agent, agents_dir=mate_agents_dir()))
+        for path in paths:
+            if path is None:
+                continue
+            spec = read_agent_spec_strict(path, operation="mcp_owned_watch", source="mcp_events")
+            if not isinstance(spec, dict):
+                return []
+            specs.append(spec)
     except (OSError, ValueError):
         logger.warning("owned watch: the agent's spec could not be read")
-        return None
-    return spec if isinstance(spec, dict) else None
+        return []
+    return specs
 
 
 def spec_reaches_tool(spec: dict[str, Any], server: str, tool: str) -> bool:
@@ -143,29 +168,55 @@ def spec_reaches_tool(spec: dict[str, Any], server: str, tool: str) -> bool:
     return not _taken_away(spec, server, tool)
 
 
+#: Characters that make an ``excludedTools`` entry or a rule pattern a glob.
+_GLOB = frozenset("*?[")
+
+
+def _may_name(ref: str, server: str, tool: str) -> bool:
+    """Whether *ref*, in any spelling a host may use, can name ``@server/tool``.
+
+    Read wide on purpose: a false yes costs a refused subscription, a false no would
+    hand the owner's ``gh`` to an agent the author took the tool from. Any glob, any
+    ``mcp_`` or ``@mcp`` form, any spelling of the server (case and ``-``/``_``
+    folded) and the bare tool name count."""
+    folded = ref.casefold()
+    if _GLOB.intersection(folded) or folded.startswith(("mcp_", "@mcp")):
+        return True
+    flat = folded.replace("-", "_")
+    return server.casefold().replace("-", "_") in flat or flat in (tool, f"@{tool}")
+
+
+#: Rule capabilities that may cover an MCP tool. A rule of another capability (a file
+#: or network rule) does not take a tool away.
+_TOOL_CAPABILITIES = frozenset({"mcp", "all", "tool", "tools"})
+
+
 def _taken_away(spec: dict[str, Any], server: str, tool: str) -> bool:
-    forms = (f"@{server}/{tool}", f"@{server}", "@mcp", f"mcp_{server}_{tool}", tool)
+    """Whether an ``excludedTools`` entry or a ``deny`` rule may take ``@server/tool``
+    away. Anything unreadable, and any rule this cannot rule out, counts as taking it."""
     excluded = spec.get("excludedTools")
-    for ref in excluded if isinstance(excluded, list) else ():
-        if not isinstance(ref, str):
-            return True
-        if any(fnmatch.fnmatchcase(form, ref) for form in forms):
-            return True
-        if ref.startswith(f"@{server}") and any(c in ref for c in "*?["):
+    if excluded is not None and not isinstance(excluded, list):
+        return True
+    for ref in excluded or ():
+        if not isinstance(ref, str) or _may_name(ref, server, tool):
             return True
     permissions = spec.get("permissions")
+    if permissions is not None and not isinstance(permissions, dict):
+        return True
     rules = permissions.get("rules") if isinstance(permissions, dict) else None
-    for rule in rules if isinstance(rules, list) else ():
-        if not isinstance(rule, dict) or rule.get("effect") != "deny":
+    if rules is not None and not isinstance(rules, list):
+        return True
+    for rule in rules or ():
+        if not isinstance(rule, dict):
+            return True
+        if rule.get("effect") != "deny":
             continue
-        if rule.get("capability") not in ("mcp", "all"):
+        capability = rule.get("capability")
+        if isinstance(capability, str) and capability.casefold() not in _TOOL_CAPABILITIES:
             continue
         match = rule.get("match")
         if not match or not isinstance(match, list):
+            return True  # A deny rule with no match denies everything of its capability.
+        if any(not isinstance(p, str) or _may_name(p, server, tool) for p in match):
             return True
-        for pattern in match:
-            if not isinstance(pattern, str):
-                return True
-            if fnmatch.fnmatchcase(server, pattern.partition("/")[0]):
-                return True
     return False
