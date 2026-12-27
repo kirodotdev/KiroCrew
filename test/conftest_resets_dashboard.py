@@ -272,7 +272,7 @@ _CLEARED_IN_PLACE = {
     _DASH + "warm_task_brief_inputs": ("_live_cache",),
     # The tool calls YOLO alone approved, which a timed grant's end stops, the calls put
     # to a card, which a YOLO switched on may answer, and whose YOLO holds each noted job.
-    _DASH + "background_tasks": ("_GRANT_CALLS", "_CARD_CALLS", "_NOTED_JOB_HOLDERS"),
+    _DASH + "background_tasks": ("_GRANT_CALLS", "_CARD_CALLS"),
     # Each test sees its own first scoped-hook miss logged.
     "kiro_crew.hook_scope": ("_LOGGED_MISSES",),
 }
@@ -343,6 +343,11 @@ def _forget_dashboard_plain_caches():
             module = sys.modules.get(name)
             for attr, empty in empties.items() if module is not None else ():
                 setattr(module, attr, empty() if callable(empty) else empty)
+        # A zone name's lookup, which a test that swaps the zone data would leave behind.
+        usage_rows = sys.modules.get("kiro_crew.usage_rows")
+        zone_clear = getattr(getattr(usage_rows, "_loaded_zone", None), "cache_clear", None)
+        if zone_clear is not None:
+            zone_clear()
 
     clear()
     try:

@@ -11643,6 +11643,8 @@
         "stopped_shutdown": "Se detuvo al apagarse Kiro",
         "stopped_memory": "Se detuvo porque usaba demasiada memoria",
         "stopped_trust_expired": "Se detuvo porque caducó el permiso de confianza que la permitía",
+        "stopped_time_limit": "Se detuvo al alcanzar el límite de 2 horas",
+        "stopped_run_deadline": "Se detuvo porque la ejecución terminó o alcanzó un límite",
         "waiting_for_approval": "Espera tu aprobación",
         "wake_job_end": "Terminó una tarea en segundo plano y Kiro continuó",
         "wake_check_in": "Kiro revisó una tarea en segundo plano",
