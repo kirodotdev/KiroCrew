@@ -51,6 +51,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from _checkout_retry import without_retries
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "fork-pr-description.yml"
@@ -719,11 +720,12 @@ def test_it_never_checks_out_fork_code() -> None:
     On `pull_request_target` checkout's default ref is the base; naming any ref
     (the PR head above all) would run fork-controlled rules with a write token.
     """
-    uses = [s["uses"] for s in _doc()["jobs"]["describe"]["steps"] if "uses" in s]
+    steps = without_retries(_doc()["jobs"]["describe"]["steps"])
+    uses = [s["uses"] for s in steps if "uses" in s]
     # The only other action is the rate-limit wrapper, read from that same
     # base checkout.
     assert uses[1:] == ["./.github/actions/gh-rate-limit"]
-    checkouts = [s for s in _doc()["jobs"]["describe"]["steps"] if "uses" in s][:1]
+    checkouts = [s for s in steps if "uses" in s][:1]
     assert checkouts[0]["uses"].startswith("actions/checkout@")
     # The whole `with` mapping, so neither `ref` nor `repository` can point it at the fork.
     assert checkouts[0]["with"] == {

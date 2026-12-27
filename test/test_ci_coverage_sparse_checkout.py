@@ -24,6 +24,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from _checkout_retry import without_retries
 
 ROOT = Path(__file__).resolve().parents[1]
 CI_TEXT = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
@@ -32,7 +33,7 @@ SPARSE_JOBS = ("coverage-combine", "coverage-gate")
 
 
 def _steps(job: str) -> list[dict]:
-    return JOBS[job]["steps"]
+    return without_retries(JOBS[job]["steps"])
 
 
 def _uses(step: dict, action: str) -> bool:

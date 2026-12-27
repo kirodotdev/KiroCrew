@@ -929,7 +929,10 @@ def test_the_workflow_is_kicked_by_a_completed_fast_gate_and_its_kick_cannot_red
     assert wd.KICK_EVENT == "workflow_run"
     body = wd._workflow_without_full_line_comments(text)
     assert "continue-on-error: ${{ github.event_name == 'workflow_run' }}" in body
-    assert body.count("continue-on-error:") == 1
+    # The other one is the sparse checkout's, whose retry twin is pinned by
+    # test_workflow_checkout_stall_retry.py.
+    assert body.count("continue-on-error:") == 2
+    assert body.count("continue-on-error: true") == 1
     # The debounce window is the schedule's own interval, so the cron the
     # workflow declares and the interval the script debounces on must agree.
     assert '- cron: "*/10 * * * *"' in body

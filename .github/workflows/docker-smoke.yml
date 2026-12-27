@@ -49,6 +49,13 @@ concurrency:
   group: docker-smoke-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # A stalled HTTP fetch sends no error, so actions/checkout never retries it.
+  # Abort any git transfer that stays under 1000 B/s for 120 s: the fetch then
+  # fails and checkout retries it.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "120"
+
 jobs:
   smoke:
     name: Build image + host-reachability probe

@@ -27,6 +27,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from _checkout_retry import without_retries
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "ship-report.yml"
@@ -247,7 +248,7 @@ def test_a_rate_limited_read_waits_for_the_reset_and_succeeds(runner: Runner) ->
 def test_the_wrapper_is_installed_before_every_other_step(runner: Runner) -> None:
     """Every gh call in the job comes after it, so every one is covered.
     Only the sparse checkout that fetches the action comes first."""
-    checkout, install = _steps()[:2]
+    checkout, install = without_retries(_steps())[:2]
     assert checkout["uses"].startswith("actions/checkout@")
     assert checkout["with"]["sparse-checkout"] == ACTION_REF.removeprefix("./")
     assert install["name"] == INSTALL_STEP

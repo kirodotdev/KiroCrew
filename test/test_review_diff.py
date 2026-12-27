@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from _checkout_retry import without_retries
 from git_maintenance_helpers import git_maintenance_off_entries
 from skill_script_helpers import load_skill_script
 
@@ -854,7 +855,8 @@ def test_the_scope_diff_job_holds_nothing_worth_reaching() -> None:
     assert diff["runs-on"] == jobs["validate"]["runs-on"]
     # A failed build must not red a run that never reads the diff.
     assert diff["continue-on-error"] is True
-    (checkout,) = [s for s in diff["steps"] if "actions/checkout@" in str(s.get("uses") or "")]
+    steps = without_retries(diff["steps"])
+    (checkout,) = [s for s in steps if "actions/checkout@" in str(s.get("uses") or "")]
     assert checkout["with"]["ref"] == _BASE_SHA_EXPR["same-repo"]
     assert checkout["with"]["persist-credentials"] is False
     (upload,) = [s for s in diff["steps"] if "actions/upload-artifact@" in str(s.get("uses"))]

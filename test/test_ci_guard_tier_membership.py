@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 import yaml
+from _checkout_retry import without_retries
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 from scripts import ci_guard_tier_membership as membership
@@ -234,7 +235,8 @@ def test_the_membership_gate_runs_on_pull_requests_with_a_reachable_base(
     assert "scripts/ci_guard_tier_membership.py" in step["run"]
     assert '--summary "$GITHUB_STEP_SUMMARY"' in step["run"]
     assert not step.get("continue-on-error")
-    (checkout,) = [s for s in job["steps"] if s.get("uses", "").startswith("actions/checkout@")]
+    steps = without_retries(job["steps"])
+    (checkout,) = [s for s in steps if s.get("uses", "").startswith("actions/checkout@")]
     assert checkout["with"]["fetch-depth"] == 0
 
 

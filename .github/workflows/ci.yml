@@ -55,6 +55,13 @@ concurrency:
 # on which test, in the report. If a suite here starts needing one again, add the guard
 # -- not a deselect.
 
+env:
+  # A stalled HTTP fetch sends no error, so actions/checkout never retries it.
+  # Abort any git transfer that stays under 1000 B/s for 120 s: the fetch then
+  # fails and checkout retries it.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "120"
+
 jobs:
   # ── Surface detection (issue #1556) ──────────────────────────────────
   # Most tests only exercise their own surface, so a single-surface diff can
@@ -163,6 +170,8 @@ jobs:
       windows_runner: ${{ steps.windows-runner.outputs.windows_runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        continue-on-error: true
         with:
           # The leaf-test selector diffs against the PR base, so the base commit
           # must be present. Paid once here rather than on every shard job.
@@ -170,6 +179,16 @@ jobs:
           # history the diffs below walk is all there, and a blob an older commit
           # needs is fetched on demand. The full-history clone carries ~3.5 GB of
           # old blobs and took ~140s of this job; blobless is ~85 MB.
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      # actions/checkout retries its fetch but not its checkout phase, where this
+      # blobless or sparse clone fetches blobs on demand: retry the step once.
+      - name: Retry the checkout after a failed attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -908,6 +927,18 @@ jobs:
       # is the real control, and the commit being POLLED stays head-derived via
       # the SHA/BRANCH env below.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        continue-on-error: true
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+          sparse-checkout-cone-mode: false
+
+      # actions/checkout retries its fetch but not its checkout phase, where this
+      # blobless or sparse clone fetches blobs on demand: retry the step once.
+      - name: Retry the checkout after a failed attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: .github/scripts
@@ -977,6 +1008,18 @@ jobs:
       # Sparse, shallow and credential-free, like the barrier's checkout: only
       # .github/scripts is needed, and the gh calls authenticate with GH_TOKEN.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        continue-on-error: true
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+          sparse-checkout-cone-mode: false
+
+      # actions/checkout retries its fetch but not its checkout phase, where this
+      # blobless or sparse clone fetches blobs on demand: retry the step once.
+      - name: Retry the checkout after a failed attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: .github/scripts
@@ -1470,12 +1513,24 @@ jobs:
       # pinned per job by test_file_line_cap.py's
       # TestWorkflowWiring::test_ratchet_gates_run_on_a_reachable_diff_base.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        continue-on-error: true
         with:
           persist-credentials: false
           # Every commit and tree, but only the blobs the checkout needs: the
           # history the diffs below walk is all there, and a blob an older commit
           # needs is fetched on demand. The full-history clone carries ~3.5 GB of
           # old blobs and took ~140s of this job; blobless is ~85 MB.
+          fetch-depth: 0
+          filter: blob:none
+
+      # actions/checkout retries its fetch but not its checkout phase, where this
+      # blobless or sparse clone fetches blobs on demand: retry the step once.
+      - name: Retry the checkout after a failed attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
           fetch-depth: 0
           filter: blob:none
 
@@ -3395,12 +3450,24 @@ jobs:
         shell: ${{ matrix.os == 'ubuntu-latest' && '/usr/local/bin/ci-shell {0}' || 'bash' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        continue-on-error: true
         with:
           persist-credentials: false
           # Every commit and tree, but only the blobs the checkout needs: the
           # history the diffs below walk is all there, and a blob an older commit
           # needs is fetched on demand. The full-history clone carries ~3.5 GB of
           # old blobs and took ~140s of this job; blobless is ~85 MB.
+          fetch-depth: 0
+          filter: blob:none
+
+      # actions/checkout retries its fetch but not its checkout phase, where this
+      # blobless or sparse clone fetches blobs on demand: retry the step once.
+      - name: Retry the checkout after a failed attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
           fetch-depth: 0
           filter: blob:none
 
@@ -4167,6 +4234,23 @@ jobs:
       # the tree. test/test_ci_coverage_sparse_checkout.py holds the list
       # against the `--cov` targets and setup.cfg.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        continue-on-error: true
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /src/
+            /setup.cfg
+            /pyproject.toml
+            /scripts/ci/coverage_chunked_report.py
+            /.github/actions/seed-python-tool-cache/
+          sparse-checkout-cone-mode: false
+
+      # actions/checkout retries its fetch but not its checkout phase, where this
+      # blobless or sparse clone fetches blobs on demand: retry the step once.
+      - name: Retry the checkout after a failed attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: |
@@ -4495,6 +4579,22 @@ jobs:
       # test/test_ci_coverage_sparse_checkout.py holds the list against the
       # paths this job runs and the script's imports.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        continue-on-error: true
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /scripts/check_per_file_coverage.py
+            /.github/coverage-baselines/
+            /pyproject.toml
+            /.github/actions/seed-python-tool-cache/
+          sparse-checkout-cone-mode: false
+
+      # actions/checkout retries its fetch but not its checkout phase, where this
+      # blobless or sparse clone fetches blobs on demand: retry the step once.
+      - name: Retry the checkout after a failed attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: |
@@ -4725,11 +4825,22 @@ jobs:
       # base branch merged. This job is the cap gate's only home on a
       # frontend-only diff, because `backend-ratchets` is skipped there.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        continue-on-error: true
         with:
           # Every commit and tree, but only the blobs the checkout needs: the
           # history the diffs below walk is all there, and a blob an older commit
           # needs is fetched on demand. The full-history clone carries ~3.5 GB of
           # old blobs and took ~140s of this job; blobless is ~85 MB.
+          fetch-depth: 0
+          filter: blob:none
+
+      # actions/checkout retries its fetch but not its checkout phase, where this
+      # blobless or sparse clone fetches blobs on demand: retry the step once.
+      - name: Retry the checkout after a failed attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
           fetch-depth: 0
           filter: blob:none
 
