@@ -1,9 +1,9 @@
 "use strict";
 
 /**
- * Borrow the gateway session the MAIN WINDOW already established, for
- * Mochi's poller — a plain Node process in the main process with no browser
- * session of its own.
+ * Borrow the gateway session the MAIN WINDOW already established, for the
+ * shell's own pollers, which run in the main process with no browser session
+ * of their own.
  *
  * Two paths already cover how the shell gets a gateway credential: the local
  * secret (local-token.js, same machine) and an explicitly configured SSH
@@ -19,7 +19,7 @@
  * token_auth_middleware sets an `mc_token_<port>` session cookie on that
  * response (httpOnly, hours-long `session_exp`; see
  * docs/system-specs/modules/security.md). This reads that cookie back out of
- * Electron's own cookie store so Mochi can present the SAME credential.
+ * Electron's own cookie store so a poller can present the SAME credential.
  *
  * FAILS CLOSED: a missing session/cookie API, an unparsable backendUrl, or no
  * matching cookie all resolve to "". This never mints or fabricates a
