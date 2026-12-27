@@ -6,7 +6,7 @@
  * the rest of this module.
  *
  * What these guard: a credential borrowed from the main window's ALREADY
- * -established session (see ../../mochi-session-token.js) must be delivered
+ * -established session (see ../../gateway-session-token.js) must be delivered
  * as a `Cookie` header, never as `?token=`. The gateway's auth middleware
  * checks a query-delivered value against its 5-minute link-click `exp` claim,
  * which is almost always already in the past for a borrowed session

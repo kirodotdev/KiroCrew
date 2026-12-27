@@ -37,7 +37,7 @@ const HOST_FILES = [
 const APP_SHELL_DIRS = ["crew-companion", "mochi"];
 
 /** main.js's requires of app-owned shell code. Shrink only. */
-const APP_SHELL_REQUIRES = ["./crew-companion/index", "./mochi-session-token", "./mochi/index"];
+const APP_SHELL_REQUIRES = ["./crew-companion/index", "./mochi/index"];
 
 /**
  * Every built-in app name: the packages the wheel still ships, and every app its
