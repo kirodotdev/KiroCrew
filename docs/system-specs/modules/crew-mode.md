@@ -6930,11 +6930,13 @@ when that attempt failed, leaving the report held for the writer retry.
 The file holds at most 8 MiB. A report admitted as durable is never evicted to
 make room for another report. A report that does not fit stays in memory, so a
 restart before it is delivered can lose it, as it did before persistence.
-Deleting a Bot does not remove its kept reports. They are keyed by the thread key,
-which carries the private memory store every create allocates afresh, so a Bot
-re-made under a deleted Bot's slug has another thread and is never given them; they
-stay in the file under its size cap. A re-create that adopts the deleted Bot's kept
-store (`adopt_memory_store`) takes its thread, and so its kept reports, with it.
+Kept reports are keyed by the thread key, which carries the private memory store every
+create allocates afresh, so a Bot re-made under a deleted Bot's slug has another thread
+and is never given them. A re-create that adopts the deleted Bot's kept store
+(`adopt_memory_store`) takes its thread, and with it the reports the delete did not
+drop (below). A delete made from the CLI while a gateway runs drops nothing that
+gateway holds, so a re-create that adopts the store before that gateway restarts is
+given them.
 A flush whose thread's reports were dropped while it read the thread's page starts
 no wake.
 At start the writer merges the kept reports back before its first write. For the same worker, the newer in-memory reply, cut flag and unusable-server
