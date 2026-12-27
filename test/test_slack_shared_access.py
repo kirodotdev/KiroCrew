@@ -1524,11 +1524,8 @@ _ADMISSION_SITES = {
 
 def test_only_the_named_sites_admit_a_shared_user() -> None:
     import ast
-    from pathlib import Path
 
-    import kiro_crew
-
-    root = Path(kiro_crew.__file__).parent
+    root = source_corpus.src_root()
     callers = set()
     for path, _text, tree in source_corpus.parsed_candidates(
         require_any=("is_shared_user",), skip_syntax_errors=False

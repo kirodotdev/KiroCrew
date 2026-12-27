@@ -793,11 +793,7 @@ def _reaches(calls: dict[str, set[str]], start: str, target: str) -> bool:
 
 
 def test_only_the_resolver_reads_an_agents_guards_and_every_start_goes_through_it():
-    from pathlib import Path
-
-    import kiro_crew
-
-    root = Path(kiro_crew.__file__).parent
+    root = source_corpus.src_root()
     # A file naming neither can hold no reader reference and reach no resolver.
     files = [
         path

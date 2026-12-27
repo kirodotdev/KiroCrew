@@ -6682,15 +6682,16 @@ for path, _text, tree in source_corpus.parsed_candidates(
         ...
 ```
 
-Pass `skip_syntax_errors=False` so a module that does not parse still fails the
-test, as it does without the filter. Name in `require_any` every identifier the
+Pass `skip_syntax_errors=False` so a module that spells the name and does not
+parse still fails the test. A module that spells none of the names is never
+parsed. Name in `require_any` every identifier the
 assertions can match: a missed one hides an offender. Where a scan has no literal
 to filter on, wrap a pure read in `@source_corpus.untraced()`, so the coverage
 tracer does not run on it.
 
 Measured on an eight-vCPU Linux host with `-n0` and `--cov` (C tracer), two runs
 each: fourteen source-scan tests took 386 s and 369 s parsing the whole package,
-and about 43 s once thirteen of them filtered. Those thirteen went from 14-47 s
+and about 43 s once thirteen of them filtered. Those thirteen went from 14-48 s
 each to under 3 s. The other cannot filter: reading statements only took it from
 29-30 s to 16 s, and `untraced()` from 16 s to 14 s.
 

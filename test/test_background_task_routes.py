@@ -582,10 +582,9 @@ def test_a_persons_stop_holds_live_in_one_helper_both_stops_call():
     import ast
     from pathlib import Path
 
-    import kiro_crew
     from kiro_crew.dashboard.chat_api import turn_stop
 
-    src = Path(kiro_crew.__file__).parent
+    src = source_corpus.src_root()
     holds: list[str] = []
     for path, _text, tree in source_corpus.parsed_candidates(
         require_any=("mate_thread_wakes", "stop_report_hold"), skip_syntax_errors=False

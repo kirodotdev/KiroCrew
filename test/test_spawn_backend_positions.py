@@ -6,7 +6,6 @@ The position table of ``test_spawn_backend_guards.py``, in its own module.
 from __future__ import annotations
 
 import ast
-from pathlib import Path
 from typing import Any
 
 import source_corpus
@@ -221,9 +220,7 @@ _POSITIONS: dict[tuple[str, str, str], str] = {
 
 
 def _call_sites() -> set[tuple[str, str, str]]:
-    import kiro_crew
-
-    root = Path(kiro_crew.__file__).parent
+    root = source_corpus.src_root()
     sites: set[tuple[str, str, str]] = set()
     for path, _text, tree in source_corpus.parsed_candidates(
         require_any=tuple(_PRIMITIVES), skip_syntax_errors=False

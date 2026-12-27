@@ -233,14 +233,11 @@ def test_every_production_caller_of_the_replace_helpers_passes_the_flag_explicit
     """A caller that forgets the flag must not silently choose for the user."""
     import ast
 
-    root = Path(snap.__file__).parent
     seen = 0
     missing = []
     for path, _text, tree in source_corpus.parsed_candidates(
         require_any=_REPLACE_HELPERS, skip_syntax_errors=False
     ):
-        if not path.is_relative_to(root):
-            continue
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
