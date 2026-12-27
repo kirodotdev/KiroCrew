@@ -354,8 +354,8 @@ export function resetDesktopAgentPageCase() {
   windowKeys.here = true
   vi.spyOn(document, 'hasFocus').mockImplementation(() => windowKeys.here)
   vi.spyOn(api, 'summonDesktopAgent').mockImplementation(async () => { calls.push('summon'); return { front_app: null } })
-  vi.spyOn(api, 'askDesktopAgent').mockImplementation(async () => { calls.push('ask'); return { ok: true, slot: SLOT, session_key: 'session-1' } })
-  vi.spyOn(api, 'stopDesktopAgent').mockImplementation(async () => { calls.push('stop'); return state('stopped') })
+  vi.spyOn(api, 'askDesktopAgent').mockImplementation(async () => { calls.push('ask'); return { ok: true, slot: SLOT, session_key: 'session-1', stops: 0 } })
+  vi.spyOn(api, 'stopDesktopAgent').mockImplementation(async () => { calls.push('stop'); return { ...state('stopped'), run: { ...state('stopped').run, stops: 1 } } })
   vi.spyOn(api, 'pauseDesktopAgent').mockResolvedValue(state('paused'))
   vi.spyOn(api, 'resumeDesktopAgent').mockResolvedValue(state('running'))
   vi.spyOn(api, 'noteDesktopAgentPanelInput').mockResolvedValue({ ok: true })

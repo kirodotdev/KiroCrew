@@ -1892,7 +1892,10 @@ turn's `TurnScope`, else empty. A refused post, a post the Stop fence drops, an
 edit, a delete and an ephemeral message write no row. Writing the row never fails
 the post, and the post does not wait for it: the row is queued on the log's own
 thread (at most `MAX_PENDING_WRITES`, 256, held; past that a row is dropped with a
-warning), so no await sits between Slack accepting a post and its caller getting the ts.
+warning, and once the backlog drains one warning gives how many were dropped), so no
+await sits between Slack accepting a post and its caller getting the ts. The row is
+built before a slot is taken, so a field that cannot be rendered logs a warning and
+holds no slot.
 `kirocrew slack-posts` lists the rows (see [cli](cli.md)),
 reading through the same pinned folder descriptor the sweep uses with no-follow opens,
 so a link or a folder under a day-file's name is skipped and a linked folder is an

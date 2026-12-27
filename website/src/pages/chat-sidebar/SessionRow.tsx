@@ -39,6 +39,7 @@ import { startWaitStatus, startWaitText } from '../chat/startWait'
 import { slotStatusText } from './slotStatusText'
 import { isMemoryWait, queuedWaitText } from '../chat/subagentQueuedReason'
 import { focusSiblingSessionRow } from '../chat/sessionRowNav'
+import { StartNowButton } from '../chat/shared-crew/StartNowButton'
 import { fmtRelativeTime, slotActivityTs } from '../chat/sessionOrder'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { useKeyboardLayout } from '../../hooks/useNavShortcutHint'
@@ -1016,6 +1017,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
           return (
             <div className={ROW_STATUS_LINE_ACCENT_CLS} title={text}>
               {queuedLabel ? <Clock size={ROW_ICON_PX} className="shrink-0" aria-hidden /> : <Loader size={ROW_ICON_PX} className="shrink-0 text-accent animate-spin" aria-hidden />}{text}
+              {s.running && s.admission_queued && <StartNowButton slotKey={s.key} workId={s.admission_work_id} feedbackOverlay />}
             </div>
           )
         },

@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
@@ -506,6 +506,8 @@ async def stop_slot_turn(
     cancel_key: str = "",
     escalate: bool = True,
     cron_cancel: bool = False,
+    spare: Collection[str] = (),
+    pressed_at: float | None = None,
 ) -> dict[str, Any]:
     """Stop the slot's turn: cooperative cancel, hard kill on a second call.
 
@@ -538,6 +540,9 @@ async def stop_slot_turn(
     *cron_cancel*: the caller passed the cron cancel route's own checks
     (:func:`_may_cancel_cron_run`), so a linked cron run is ended by the cron
     service's cancel. Every other stop of a cron tab's run leaves it alone.
+
+    *spare*: ids of queued entries that a hard kill leaves queued, and *pressed_at*: the
+    time from which it leaves the messages that wait on disk, where that is not now.
     """
     name = slot.key
     cancel_key = cancel_key or _cancel_target(slot)
@@ -617,10 +622,13 @@ async def stop_slot_turn(
         # acknowledged as queued; a clear after the await would discard it with
         # nothing settled and nothing said. The kill discards what was queued
         # when it was pressed, and a later send stays queued for the next turn.
-        discarded = list(slot._queue)
+        spared = [entry for entry in slot._queue if entry.get("id") in spare]
+        discarded = [entry for entry in slot._queue if entry.get("id") not in spare]
         slot._queue.clear()
+        slot._queue.extend(spared)
         from kiro_crew.dashboard.queue_removal import save_removal, unsaved_removal_warning
 
+        # The queue it saves has the spared messages in it again.
         _removal = save_removal(state, slot, discarded)
         # The webhook messages that wait on disk for this chat go with it: none that came
         # in by now is delivered from here on, and the cutoff is written once the turn is
@@ -629,7 +637,7 @@ async def stop_slot_turn(
         from sys import modules as _loaded
 
         _webhook_inbox = _loaded.get("kiro_crew.dashboard.webhook_inbox")
-        _webhook_cutoff = _clock.now().timestamp()
+        _webhook_cutoff = pressed_at or _clock.now().timestamp()
         if _webhook_inbox is not None:
             _webhook_inbox.note_hard_stop(slot.key, _webhook_cutoff)
         # A drop reported while the settle below suspends must find no take-back,
@@ -1004,7 +1012,9 @@ async def stop_slot_turn(
         preserve_queue=True,
         on_soft=_on_soft,
         on_hard=_on_hard,
-        **compact_command_stop_wait(state, slot, pressed=source == "dashboard" and escalate),
+        **compact_command_stop_wait(
+            state, slot, pressed=source in ("dashboard", "desktop_agent") and escalate
+        ),
     )
     # A genuine in-flight turn whose cooperative cancel does not confirm within
     # the budget answers ``stop_turn`` with a non-acked outcome, which that

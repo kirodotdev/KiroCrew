@@ -816,6 +816,8 @@ SITES = {
     ],
     "dashboard/chat_turn/turn_ending.py": ["_turn_ending_chain -> build_infra_retry_prompt"],
     "dashboard/chat_turn/acp_recovery.py": [
+        # Fixed wording after an oversized conversation was made smaller.
+        "_on_acp_context_overflow -> marker POSTTOKEN_RECOVERY_PREFIX",
         "_on_acp_retryable -> build_recovery_requeue",
         "_on_acp_session_not_found -> build_recovery_requeue",
         "_on_process_died -> build_recovery_requeue",

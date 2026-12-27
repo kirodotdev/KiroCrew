@@ -1496,6 +1496,13 @@ the fallback port was already busy (free it, then click again), or the new
 gateway answered but its port holder could not be identified (the app stops it;
 the terminal route is named instead of the button).
 
+A restart through a fresh copy gives that copy the single-instance lock
+(`runtime/gateway/successor-handoff.js`). When it fails, the app stops the copy
+and asks for the lock back at once. If another instance still holds it, the app
+asks again each time a copy it started exits, until it has the lock, so the next
+launch focuses this window. It does not ask while it quits, or while a newer
+restart is still running, whose copy needs the lock.
+
 ### Crash diagnostics
 
 The shell keeps its own crash ledger beside `gateway-launch.log` in the app's

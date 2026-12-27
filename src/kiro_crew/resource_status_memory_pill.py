@@ -1,0 +1,43 @@
+"""What the dashboard's top-bar memory pill shows, decided once on the gateway.
+
+Off macOS the pill follows the posture, which holds available memory against the
+tight and critical lines. On macOS that figure misreads the machine both ways: it
+is low on a small Mac whose kernel reports no critical pressure, and high on a
+large one that is out of room. So the pill follows the kernel's own level there,
+and the posture only when that level cannot be read.
+
+Display only: every gate, and the model's ``[RESOURCES]`` line, reads
+:class:`~kiro_crew.resource_status.ResourceStatus` itself.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, TypedDict
+
+from kiro_crew.platform_compat import MEMORY_PRESSURE_CRITICAL
+
+if TYPE_CHECKING:
+    from kiro_crew.resource_status import ResourceStatus
+
+
+class MemoryPill(TypedDict):
+    """The pill the dashboard draws."""
+
+    level: str  # "tight" or "critical"
+    #: The figure the level was judged on. None when the kernel's level decided:
+    #: a Mac can be out of room with gigabytes reported available.
+    available_gb: float | None
+
+
+def memory_pill(status: ResourceStatus) -> MemoryPill | None:
+    """The pill for *status*, or ``None`` when the dashboard draws none.
+
+    WARN draws none: the pill marks critical pressure only.
+    """
+    if status.memory_pressure_level is None:
+        if not status.under_pressure:
+            return None
+        return {"level": status.posture, "available_gb": round(status.available_gb, 2)}
+    if status.memory_pressure_level < MEMORY_PRESSURE_CRITICAL:
+        return None
+    return {"level": "tight", "available_gb": None}

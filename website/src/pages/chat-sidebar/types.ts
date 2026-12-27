@@ -9,6 +9,8 @@ export interface Slot {
   running: boolean
   /** Shared Crew: the running turn still waits in fair admission and has not started. */
   admission_queued?: boolean
+  /** The waiting turn's work id, which Start now names. */
+  admission_work_id?: string
   /** What this chat's start waits for (`startWaitText`); absent while it waits for nothing. */
   start_wait?: string
   /**

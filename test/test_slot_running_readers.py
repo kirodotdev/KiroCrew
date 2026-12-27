@@ -140,6 +140,12 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
         **{
             site: reservation
             for site in {
+                # The desktop agent's run: a turn, also one still in admission, ends it
+                # itself, so the watch waits for that end.
+                ("desktop_run_end.py", "_watch"),
+                # A Stop on the chat page: the end of the turn it finds ends the desktop
+                # run, and with none this does.
+                ("stop_report_hold.py", "hold"),
                 # A crewmate's first greeting (Mate's, or a new crewmate's goal
                 # question) must not land on a slot a send has already reserved,
                 # so it reads the reservation, not the turn.

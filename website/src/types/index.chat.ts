@@ -541,6 +541,8 @@ export interface ChatSlot extends TurnIdentityFields {
   /** Shared Crew: the turn is accepted but still waits in fair admission, so it
    *  has not started. Only ever true while `running`; absent from an older gateway. */
   admission_queued?: boolean
+  /** The waiting turn's work id, which Start now names; "" when none waits. */
+  admission_work_id?: string
   /** What the chat's start waits for (`startWaitText`), or `seat` on a conductor whose
    *  dispatched starts wait for a free session while its own turn may run. Absent while nothing waits. */
   start_wait?: string
