@@ -50,6 +50,7 @@ DELETE /v1/files/{file_id}
 GET /.well-known/oauth-authorization-server
 GET /api/admin/compliance/yolo-status
 GET /api/agent-panel/dashboard/fields
+GET /api/agent-panel/dashboard/read
 GET /api/agent-panel/dashboard/snapshot
 GET /api/agent-panel/dashboard/templates
 GET /api/agent-panel/dashboard/types
