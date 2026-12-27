@@ -1196,6 +1196,10 @@ profile cannot be written, loaded, or verified, you get a warning and the
 install continues. `kirocrew service uninstall` unloads and removes it, so a
 host is left as it was found rather than carrying an orphaned userns permission.
 
+**Without sudo rights**, run it anyway: when sudo refuses and no profile for Kiro Crew
+is on disk yet, it prints one command that installs it, for an administrator to run, or
+why there is none.
+
 The one-line installer (`cli.sh`) reads the same sysctl. When it is `1` and
 `/etc/apparmor.d/kirocrew-userns` is not there, the installer says, before its
 next steps, that agents cannot run until this command installs the profile. Those

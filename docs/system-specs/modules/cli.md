@@ -3773,7 +3773,12 @@ pins the contract.
     with a clear `ServiceInstallError` rather than an uncaught
     `FileNotFoundError`. A unit write that `sudo install` refuses ends with
     the no-service fallback: keep `kirocrew gateway` running under tmux or
-    screen, or ask an administrator for sudo access. `cli.sh`'s Next steps
+    screen, or ask an administrator for sudo access. On a host that needs the
+    AppArmor profile and has none on disk, neither ours nor one written by hand for
+    this launcher, it instead says that agents cannot run in their sandbox without
+    one, and prints one command for an administrator that writes and loads it, or why
+    there is none (`apparmor.without_sudo_advice`).
+    `cli.sh`'s Next steps
     mark the `service install` line `asks for sudo on Linux` for the same reason
     (run without `sudo` in front: a root `HOME` would write the installer's venv
     path into the unit again). Where the AppArmor profile is missing, they name
