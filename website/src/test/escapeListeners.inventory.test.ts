@@ -65,7 +65,6 @@ const OFF_STACK: Record<string, string> = {
 const PREDATES_STACK = [
   'apps/crew-companion/BreathingOverlay.tsx',
   'apps/crew-companion/ContextMenu.tsx',
-  'apps/crew-companion/GalleryPanel.tsx',
   'apps/crew-companion/panel.tsx',
   'components/InstantTip.tsx',
   'components/MarkdownPanel.tsx',
