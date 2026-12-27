@@ -637,6 +637,44 @@ class TestADiscordDmMirrorOfADashboardSession:
         assert _resolve_mirror_target(state, self._KEY) == (stored, transport)
 
     @pytest.mark.asyncio
+    async def test_a_channel_born_conductor_refusal_opens_no_dm(self, tmp_path, monkeypatch):
+        transport = self._discord()
+        state = self._state(tmp_path, monkeypatch, transport)
+        slot = state.get_slot(self._SLOT)
+        slot.channel_origin = True
+        slot.agent = "kirocrew-conductor"
+        async with TestClient(TestServer(_make_mirror_app(state))) as http:
+            resp = await http.post(
+                f"/api/chat/slots/{self._SLOT}/mirror-link",
+                json={"channel_type": "discord", "target_id": "user:55"},
+            )
+            assert resp.status == 409, await resp.text()
+            assert (await resp.json())["code"] == "conductor_already_mirrored"
+        # user:55 has no pairing, so the audience check could not place the
+        # target without opening the DM. It refused; no POST happened.
+        assert transport.client._dm_recipients == {}
+
+    @pytest.mark.asyncio
+    async def test_a_channel_born_conductor_relinks_its_own_origin(self, tmp_path, monkeypatch):
+        transport = self._discord()
+        state = self._state(tmp_path, monkeypatch, transport)
+        slot = state.get_slot(self._SLOT)
+        slot.channel_origin = True
+        slot.agent = "kirocrew-conductor"
+        # The origin conversation is already open and paired; record it the way
+        # the inbound path does.
+        assert await transport.resolve_configured_target("user:42") == ("dm-chan-9", None)
+        state.sessions.set_origin_link(self._KEY, ChannelLink("discord", channel_id="dm-chan-9"))
+        async with TestClient(TestServer(_make_mirror_app(state))) as http:
+            resp = await http.post(
+                f"/api/chat/slots/{self._SLOT}/mirror-link",
+                json={"channel_type": "discord", "target_id": "user:42"},
+            )
+            assert resp.status == 200, await resp.text()
+        stored = state.sessions.get_mirror_link(self._KEY)
+        assert stored == ChannelLink("discord", channel_id="dm-chan-9")
+
+    @pytest.mark.asyncio
     async def test_a_peer_revoked_after_linking_is_refused_at_delivery(self, tmp_path, monkeypatch):
         """The record names the peer; the LIVE roster still judges each send."""
         from kiro_crew.dashboard.chat_runner import _resolve_mirror_target

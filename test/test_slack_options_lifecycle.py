@@ -782,7 +782,9 @@ class TestControlPostedAfterTheWindowIsSpent:
 
         src = inspect.getsource(chat_slack.link_slot_to_slack)
         snap = src.find("_prior_owner_keys = slack_options_owner_keys_snapshot(")
-        link = src.find("state.link_slack(slot.key, thread_ts, target_channel)")
+        # The link call may wrap across lines (it carries the owner-DM mark and
+        # the atomic second-audience check), so match the call, not its layout.
+        link = src.find("state.link_slack(")
         assert snap != -1 and link != -1, "both the snapshot and the link must be present"
         assert snap < link, (
             "resolving after link_slack names the NEW owner, so the previous "

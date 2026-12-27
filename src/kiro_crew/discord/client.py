@@ -1102,6 +1102,21 @@ class DiscordClient:
         self._dm_recipients[channel_id] = peer
         return peer
 
+    def cached_dm_channel_for_user(self, user_id: str) -> str | None:
+        """Which DM channel is paired with *user_id*, from the cache ALONE?
+
+        The reverse of :meth:`cached_dm_recipient`, for the pre-resolution
+        audience check that must not create a DM. ``None`` when this process has
+        no pairing for that user, which a caller reads as "cannot place it
+        without opening the conversation" -- never as permission.
+        """
+        if not user_id or len(user_id) > _MAX_SNOWFLAKE_LEN:
+            return None
+        for channel_id, peer in self._dm_recipients.items():
+            if peer == user_id:
+                return channel_id
+        return None
+
     async def is_thread_channel(self, channel_id: str) -> bool:
         """Confirm ``channel_id`` is a Discord thread, failing closed.
 
