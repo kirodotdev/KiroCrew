@@ -1,9 +1,6 @@
 {
   "src/api/authBannerStyles.ts": 7,
   "src/api/client.ts": 5,
-  "src/apps/crew-companion/ContextMenu.tsx": 7,
-  "src/apps/crew-companion/bubble.css": 12,
-  "src/apps/crew-companion/ghostEyes.ts": 1,
   "src/apps/mochi/panel/MochiCodeBlock.tsx": 1,
   "src/apps/mochi/panel/PanelErrorBoundary.tsx": 6,
   "src/apps/mochi/panel/PendingAttachments.tsx": 2,

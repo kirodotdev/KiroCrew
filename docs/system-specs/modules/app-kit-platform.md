@@ -12629,8 +12629,8 @@ first stable shell whose host accepts the declaration. A newer gateway can meet 
 shell: the desktop app's bundled gateway is never newer than the app, but one installed
 separately, run as a service or reached over a tunnel updates on its own. Over an adopted
 record, a shell without the window host (0.12 and earlier) or with one that refuses
-`displays`, `background` and `gutter` (0.13.0-rc.1) draws built-in windows from the pages
-`/app-windows/crew-companion/`, which nothing newer reads. The other way round, this shell
+`displays`, `background` and `gutter` (0.13.0-rc.1) looks for the built-in's pages under
+`/app-windows/crew-companion/`, gets a 404 and shows no window. The other way round, this shell
 over a gateway of 0.13 or older, whose record is still the built-in's and declares no
 windows, shows none; so does a record whose move to the repository has not finished,
 which has no backend either. A fix to the app lands in that repository.
