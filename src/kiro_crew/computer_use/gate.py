@@ -73,11 +73,13 @@ ELEMENT_VALUE_KEY = "value"
 ELEMENT_TITLE_KEY = "title"
 APP_WINDOW_TITLE_KEY = "window_title"
 
-# The SEL ``resources`` item a keyboard focus take is recorded with, and its two
-# values: the driver moved the user's keyboard focus, or it may have.
+# The SEL ``resources`` item a keyboard focus take is recorded with, and its values: the
+# driver moved the user's keyboard focus, or it may have, or it borrowed the target's own
+# window for the keys, which leaves the user's focus where it is.
 AUDIT_FOCUS_ITEM = "focus={take} cause={cause} outcome={outcome}"
 AUDIT_FOCUS_TAKEN = "taken"
 AUDIT_FOCUS_POSSIBLE = "possible"
+AUDIT_FOCUS_BORROWED = "borrowed"
 
 
 def require_computer_use(
@@ -196,7 +198,41 @@ def audit_focus_take(
     """
     if taken is False:
         return
-    take = AUDIT_FOCUS_TAKEN if taken is True else AUDIT_FOCUS_POSSIBLE
+    _audit_focus(
+        action,
+        AUDIT_FOCUS_ITEM.format(
+            take=AUDIT_FOCUS_TAKEN if taken is True else AUDIT_FOCUS_POSSIBLE,
+            cause=cause,
+            outcome=focus_guard.OUTCOME_LEFT,
+        ),
+        session_key=session_key,
+        agent=agent,
+        app_label=app_label,
+    )
+
+
+def audit_focus_borrow(
+    action: str, *, session_key: str, agent: str = "", app_label: str = ""
+) -> None:
+    """SEL-audit a keyboard call that borrowed its target's window. Best-effort; never raises.
+
+    In the trail of :func:`audit_focus_take`, written before the first key is sent. It
+    names the verb and the app, never what was typed.
+    """
+    _audit_focus(
+        action,
+        AUDIT_FOCUS_ITEM.format(
+            take=AUDIT_FOCUS_BORROWED,
+            cause=focus_guard.CAUSE_ACTION,
+            outcome=focus_guard.OUTCOME_IN_CALL,
+        ),
+        session_key=session_key,
+        agent=agent,
+        app_label=app_label,
+    )
+
+
+def _audit_focus(action: str, item: str, *, session_key: str, agent: str, app_label: str) -> None:
     try:
         from kiro_crew.sel import sel
 
@@ -207,13 +243,10 @@ def audit_focus_take(
             tool_name=f"{AUDIT_TOOL_PREFIX}{action}",
             tool_kind="computer_use_focus",
             outcome="ok",
-            resources=(
-                AUDIT_FOCUS_ITEM.format(take=take, cause=cause, outcome=focus_guard.OUTCOME_LEFT)
-                + (f" app={app_label}" if app_label else "")
-            ),
+            resources=item + (f" app={app_label}" if app_label else ""),
         )
     except Exception:
-        logger.debug("focus-take audit failed", exc_info=True)
+        logger.debug("focus audit failed", exc_info=True)
 
 
 def is_mutating_action(action: str) -> bool:

@@ -158,8 +158,13 @@ async def _retire_sessions_on_identity_change(
         # proven switch between two real accounts (non-empty ``live`` with no
         # dropped source) defers, which is the per-turn regression being fixed.
         spare_children = bool(live) and not service.identity_component_dropped(live)
+        # On a proven switch between two real accounts a busy holdout is flagged by the
+        # sweep and replaced at its own next claim, so it must not keep the sweep (and
+        # its drain of every cold-start permit and the warm pool) re-running for everyone.
+        # After a sign-out or a dropped source the retry stays: it is what cancels an
+        # idle parent's children once its turn ends.
         retired, complete = await sessions.retire_kiro_identity_sessions(
-            fingerprint=live, spare_children=spare_children
+            fingerprint=live, spare_children=spare_children, settle_flagged=spare_children
         )
         # Advance THIS consumer's baseline ONLY on a complete sweep AND a real
         # identity. Anything left running -- a busy session, a child that would not
@@ -195,6 +200,12 @@ async def _retire_sessions_on_identity_change(
         # fail-closed gates carry their own freshness bound.
         if not live:
             service.mark_signed_out()
+        flagged_holdouts = getattr(sessions, "identity_sweep_waiting_on", ()) if complete else ()
+        if flagged_holdouts and spare_children:
+            logger.info(
+                "Kiro identity sweep complete; flagged for recycle at their next acquire: %s",
+                ", ".join(flagged_holdouts),
+            )
         if not complete:
             # WARNING, not INFO: an incomplete sweep re-runs on every turn and
             # recycles idle sessions each time, so the holdout it names is what

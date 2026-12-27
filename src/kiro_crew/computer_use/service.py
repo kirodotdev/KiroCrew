@@ -260,8 +260,7 @@ class ComputerUseService:
         asks :meth:`live_block`, which makes no owner either. On a Linux gateway with no
         desktop session the native driver can use, while the keystone *state* (read here
         when omitted) leaves the private desktop off, that is the offer to start one
-        (``private_desktop.offer_refusal``). Otherwise, and always under the open-source
-        driver, it is the backend's own read
+        (``private_desktop.offer_refusal``). Otherwise it is the backend's own read
         (``backend.session_refusal``).
         """
         from kiro_crew.computer_use import private_desktop

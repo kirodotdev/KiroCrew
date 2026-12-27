@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import itertools
 from typing import Any
 
 from kiro_crew.dashboard.state import _normalize_slot_key
@@ -19,6 +20,7 @@ from kiro_crew.security import (
     redact_credentials,
     redact_exfiltration_urls,
 )
+from kiro_crew.security.redaction import _wrapped_b64_runs
 from kiro_crew.validation import infer_use_case
 
 #: Shown in the Source column when an artifact's originating session does not
@@ -228,12 +230,18 @@ def _id_embeds_hard_credential(value: str) -> bool:
     text. A benign high-entropy id decodes to non-credential bytes (or fails to
     decode), so this preserves the exemption while closing the encoded-token
     hole. Only the hard floor is applied to the decoded bytes — NOT the entropy
-    heuristic — so a benign id that merely *looks* base64 is not rewritten."""
+    heuristic — so a benign id that merely *looks* base64 is not rewritten.
+
+    A base64 block wrapped over lines is read as the run it wraps
+    (``_wrapped_b64_runs``), by the same hard floor, so a wrapped id answers as
+    its one-run form does."""
     if _HARD_CREDENTIAL_RE.search(value):
         return True
-    for m in _B64_CHUNK_RE.finditer(value):
+    chunks = (m.group() for m in _B64_CHUNK_RE.finditer(value))
+    joined = (run for run in _wrapped_b64_runs(value) if _B64_CHUNK_RE.fullmatch(run))
+    for chunk in itertools.chain(chunks, joined):
         try:
-            decoded = base64.b64decode(m.group(), validate=True).decode("utf-8", errors="ignore")
+            decoded = base64.b64decode(chunk, validate=True).decode("utf-8", errors="ignore")
         except Exception:
             continue
         if _HARD_CREDENTIAL_RE.search(decoded):

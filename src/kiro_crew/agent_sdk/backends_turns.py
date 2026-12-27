@@ -16,8 +16,9 @@ in ``VOCABULARY_PATHS``, which is what lets its ``ACP_BACKEND*`` names be define
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from types import MappingProxyType
+from typing import Any
 
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_ANTIGRAVITY,
@@ -160,6 +161,19 @@ ACP_BACKENDS_STEER = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
 # while a Bash call ran was held until the call completed, then sent and answered
 # ``injected``; the model's next request carried the tool result and then the steered
 # text, and the turn ended ``end_turn``.
+#
+# That hold is the fallback. claude-agent-acp also advertises
+# ``agentCapabilities._meta.claudeCode.promptQueueing`` (every release from 0.24.0),
+# and then ``AcpClient`` sends a claude steer as a second ``session/prompt`` instead
+# (``acp.claude_queued_steer``), with no hold: the adapter pushes it onto the
+# running query with no priority, Claude Code reads that as ``next`` and drains it
+# at its next step, beside the next tool result, without backgrounding the running
+# tool, so no steer waits behind a call that never gets a terminal update. The
+# adapter answers the running prompt ``end_turn`` when
+# Claude Code takes the steer in, and the steer's prompt owns the rest of the work,
+# so the turn goes on until that answer. claude stays out of
+# ``ACP_BACKENDS_STEER_CONCURRENT_PROMPT``: the verb is chosen per session, by the
+# advertisement, and the steer keeps this set's capability rows.
 #
 # pi is a member on a LIVE capture against pi-acp 0.0.35 over pi 1.10.0, driven through
 # Crew's own ``AcpClient``: ``test/fixtures/acp_frames/pi/steering-live.jsonl``. pi-acp
@@ -519,8 +533,9 @@ ACP_BACKENDS_SENT_IMAGE_RECORD = frozenset(
 #
 # One reader is the send-once binding in ``build_message``
 # (``context_assembly.turn_message``, through ``LLMProvider.reports_compaction``):
-# in the set the reply-format rules block and the ``[RUNTIME]`` and ``[PROJECT]``
-# lines are bound as the provider's delivery envelopes, so the engine is sent
+# in the set the reply-format rules block and the rest of
+# ``essential_delivery.SEND_ONCE_SLOTS`` (the ``[RUNTIME]`` and ``[PROJECT]`` lines, say)
+# are bound as the provider's delivery envelopes, so the engine is sent
 # each once per conversation and again after a compaction; outside it, and on a
 # harness that is not known, they are sent on every message, so a compaction the
 # harness ran on its own can never leave a conversation without them
@@ -842,6 +857,18 @@ ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS = frozenset({ACP_BACKEND_CLAUDE})
 ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS = frozenset({ACP_BACKEND_KAS})
 #: The ``_meta.kiro.type`` of such a row; the only type forwarded.
 ADVERTISED_PROMPT_TYPE = "prompt"
+
+
+def advertises_prompt(commands: Iterable[Mapping[str, Any]], name: str) -> bool:
+    """Whether *commands*, the rows a session advertised, list the prompt *name*: a row
+    of :data:`ADVERTISED_PROMPT_TYPE` under that name or under the name as written.
+    """
+    return any(
+        row.get("type") == ADVERTISED_PROMPT_TYPE
+        and name in (row.get("name"), row.get("original_name"))
+        for row in commands
+    )
+
 
 # Backends where the dashboard answers ``/clear`` itself, by dropping the
 # conversation the way ``reset_conversation`` does, instead of sending it on.

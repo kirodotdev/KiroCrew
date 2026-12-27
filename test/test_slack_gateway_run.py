@@ -1646,8 +1646,6 @@ class TestBgSessionDashboardBranch:
             opened.set()
 
         orch._auto_open_dashboard = _open
-        # A user's own lookup value keeps the faked opener in process on Windows too.
-        monkeypatch.setenv("NoDefaultCurrentDirectoryInExePath", "1")
         monkeypatch.delenv("SSH_CONNECTION", raising=False)
         monkeypatch.delenv("SSH_CLIENT", raising=False)
         stdout = io.StringIO()
@@ -1688,7 +1686,12 @@ class TestBgSessionDashboardBranch:
             stack.enter_context(patch.object(stdout, "isatty", return_value=tty))
             stack.enter_context(patch("sys.stdout", stdout))
             # Raising TimeoutError takes the branch the 5 s bound takes, with no wait.
-            browser = stack.enter_context(patch("webbrowser.open", side_effect=TimeoutError))
+            browser = stack.enter_context(
+                patch(
+                    "kiro_crew.platform_compat.browser_open_with_user_lookup",
+                    side_effect=TimeoutError,
+                )
+            )
             # The boot's subprocess-pool jobs, the browser open among them, run on the
             # test loop's own executor, which teardown joins, so no shared
             # kiro_crew.executors pool is left busy.
@@ -1706,7 +1709,7 @@ class TestBgSessionDashboardBranch:
             browser.assert_not_called()
             return
         assert "Dashboard:\n" in printed
-        assert "?token=" in browser.call_args.args[0]
+        assert "?token=" in browser.call_args.args[1]
         if tty:
             assert printed.count("   http://127.0.0.1:6779?token=") == 2
         else:

@@ -465,6 +465,15 @@ describe("first-download installer design contract", () => {
     assert.equal(pkg.build.nsis.runAfterFinish, true);
   });
 
+  it("repaints every faded page so the version text stands above the bottom divider line", () => {
+    assert.match(installer, /!define KIRO_RDW_REPAINT 0x185\b/);
+    const fadeIn = installer.match(/Function KiroFadeInPage[\s\S]*?FunctionEnd/)[0];
+    assert.match(
+      fadeIn,
+      /AnimateWindow[\s\S]*?RedrawWindow\(p \$HWNDPARENT, p 0, p 0, i \$\{KIRO_RDW_REPAINT\}\)[\s\S]*?StrCpy \$KiroWindowVisible 1/
+    );
+  });
+
   it("cross-fades native pages without stalling extraction and enforces an install-time ceiling", () => {
     const assistedInstallerTemplate = fs.readFileSync(ASSISTED_INSTALLER_TEMPLATE, "utf8");
     assert.doesNotMatch(installer, /Page custom/);
@@ -781,10 +790,16 @@ describe("first-download installer design contract", () => {
       ],
       "the update progress contract must cover every default electron-builder installer language"
     );
-    assert.match(
-      installer,
-      /LangString KiroUpdateProgress 1033 "This can take several minutes\. \$\{PRODUCT_NAME\} will reopen automatically\."/
-    );
+    assert.match(installer, /^LangString KiroUpdateProgress 1033 "This can take several minutes\."$/m);
+    // The same text shows after a plain quit, which leaves the app closed, so no
+    // language may promise a reopen: no product name, no word for "again".
+    for (const [, language, text] of installer.matchAll(/^LangString KiroUpdateProgress (\d+) "(.*)"$/gm)) {
+      assert.doesNotMatch(
+        text,
+        /PRODUCT_NAME|Kiro|reopen|wieder|rouvr|volver|重新|再び|다시|riapr|opnieuw|igen|igjen|uudelleen|снова|reabert|ponownie|знову|znov|újra|سيُعاد|yeniden|อีกครั้ง|mở lại/i,
+        `the update progress text for language ${language} must not promise a reopen`
+      );
+    }
     assert.match(
       installer,
       /Function KiroWelcomePre[\s\S]*?\$KiroVisibleUpdate == 1[\s\S]*?Abort[\s\S]*?FunctionEnd/

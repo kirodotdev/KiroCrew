@@ -18,7 +18,7 @@ import { highlightAsync } from './highlightClient'
 import { getImageDims, rememberImageDims } from './imageDims'
 import { setInternalNavHandler, wouldOpenInternalLink } from './internalNav'
 import { beginPanelSlide, slideHeld } from './panelSlide'
-import { PREVIEW_WEBHOOKS, setPreviewFlag, setPreviewFlagPersister } from './previewFlags'
+import { PREVIEW_WIDGETS, setPreviewFlag, setPreviewFlagPersister } from './previewFlags'
 import { registerSourceProvider, sourceProviderDescriptor, type SourceProviderDescriptor } from './pullRequestLinks'
 import { claimScrollOwnership } from './searchScroll'
 import { recordSlotSuccession, resolveSlotSuccession } from './slotSuccession'
@@ -154,7 +154,7 @@ describe('previewFlags', () => {
   })
   it(LOAD_STATE, () => {
     const before = persisted.length
-    expect(setPreviewFlag(PREVIEW_WEBHOOKS, true)).toBe(true)
+    expect(setPreviewFlag(PREVIEW_WIDGETS, true)).toBe(true)
     expect(persisted).toHaveLength(before)
   })
 })

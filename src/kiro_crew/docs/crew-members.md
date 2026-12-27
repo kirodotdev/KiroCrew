@@ -526,6 +526,9 @@ goal set, its switches are off and it says **Set a goal to turn these on.**
   sharing one time of day: **Daily Goal Reminder** (the Bot
   takes fresh readings, then carries on with its next task), **Weekly report** (on
   a weekday you pick) and **Monthly review** (on a day of the month you pick).
+  The Daily Goal Reminder has no random delay after that time; the other two
+  start up to an hour later. A check-in that finds the Bot busy is skipped, but one
+  that comes due while you resume a paused Bot waits for the resumed work first.
   These check-ins do not appear on the Schedule page or in the Bot's list of
   schedules; the switches are their only control.
   The weekly report and the monthly review cover the readings and the tasks the
@@ -588,7 +591,9 @@ runs on its memory and workspace but has no worker and no sub-agents, so the bot
 does that work in the chat itself. Abilities added to the bot are not available
 there, because they reach only its worker. A scheduled turn runs on its worker,
 so it cannot message other sessions; its result comes back to the bot's thread
-as a worker report. To hand work to another session at a set time, have the
+as a worker report. That report is the run's delivery, so the result is not
+also posted to your Slack DM; give the job a `channel` when it should post to
+Slack too. To hand work to another session at a set time, have the
 scheduled turn report back, and send the message from the bot's thread when
 that report arrives.
 

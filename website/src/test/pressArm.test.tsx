@@ -164,6 +164,48 @@ describe('usePressArm: a control inside a card that keeps its box', () => {
     expect(act1).toHaveBeenCalledTimes(1)
   })
 
+  it('a press begun on a control of which a part showed is refused, however long it is held after all of it came into view', () => {
+    boxes.body = [0, 36, 340, 310]
+    render(<Capped />)
+    after(ARM_MS)
+    fireEvent.pointerDown(screen.getByTestId('allow'))
+    boxes.body = [0, 36, 340, 360]
+    act(() => { fireEvent.scroll(screen.getByTestId('body')) })
+    after(ARM_MS * 2)
+    click('allow')
+    expect(act1).not.toHaveBeenCalled()
+    fireEvent.pointerDown(screen.getByTestId('allow'))
+    click('allow')
+    expect(act1).toHaveBeenCalledTimes(1)
+  })
+
+  it('a Space held from while only a part showed is refused as it comes up, and one after it is not', () => {
+    boxes.body = [0, 36, 340, 310]
+    render(<Capped />)
+    const allow = screen.getByTestId('allow')
+    // As a browser does: the key's release is the button's click. A release called off
+    // would leave the button its pressed look.
+    const up = () => {
+      expect(fireEvent.keyUp(allow, { key: ' ' })).toBe(true)
+      fireEvent.click(allow, { detail: 0 })
+      after(0)
+    }
+    after(ARM_MS)
+    fireEvent.keyDown(allow, { key: ' ' })
+    boxes.body = [0, 36, 340, 360]
+    act(() => { fireEvent.scroll(screen.getByTestId('body')) })
+    after(ARM_MS)
+    fireEvent.keyDown(allow, { key: ' ', repeat: true })
+    after(ARM_MS)
+    up()
+    expect(act1).not.toHaveBeenCalled()
+    fireEvent.click(allow, { detail: 0 })
+    expect(act1).toHaveBeenCalledTimes(1)
+    fireEvent.keyDown(allow, { key: ' ' })
+    up()
+    expect(act1).toHaveBeenCalledTimes(2)
+  })
+
   it('a control taller than its room takes a press once it fills that room', () => {
     boxes.body = [0, 36, 340, 84]
     boxes.allow = [72, 60, 330, 124]

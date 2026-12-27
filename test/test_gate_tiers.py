@@ -65,6 +65,10 @@ _TOOLS_APP = "clock"
 _TOOLS_AGENT = "clock-keeper"
 
 
+#: The desktop agent's own chat, the one ``desktop-drawing`` answers.
+_DESKTOP_CHAT = "dashboard:desk"
+
+
 class Scenario(NamedTuple):
     """One call and the tier that must decide it."""
 
@@ -292,6 +296,18 @@ TIER_SCENARIOS: tuple[Scenario, ...] = (
         ),
     ),
     Scenario(
+        "desktop-drawing",
+        TOOL_AUTO_APPROVE,
+        ToolCall(
+            title="Running: @kirocrew-core/screen_draw",
+            mcp_server="kirocrew-core",
+            mcp_tool="screen_draw",
+            identity_trusted=True,
+        ),
+        surface={"session_key": _DESKTOP_CHAT},
+        flags={"read_only": False},
+    ),
+    Scenario(
         "read-only",
         TOOL_AUTO_APPROVE,
         ToolCall(title="Running: ls -la", is_shell=True, command="ls -la"),
@@ -374,7 +390,13 @@ BRANCH_SCENARIOS: tuple[Scenario, ...] = (
     Scenario(
         "read-only",
         TOOL_AUTO_APPROVE,
-        ToolCall(title="Reading README.md", kind="read", mcp_tool="fs_read", identity_trusted=True),
+        ToolCall(
+            title="Reading README.md",
+            kind="read",
+            raw_params={"path": os.path.abspath(os.path.join(os.sep, "srv", "notes", "README.md"))},
+            mcp_tool="fs_read",
+            identity_trusted=True,
+        ),
         {"classifier_only": True},
     ),
     Scenario("read-only", TOOL_ALLOW, ToolCall(title=_OPAQUE), {"classifier_only": True}),
@@ -503,6 +525,12 @@ def gate_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(app_agent_tools, "declared_tools", lambda: (declared,))
     monkeypatch.setattr(app_tools, "app_enabled_state", lambda app: app == _TOOLS_APP)
 
+    from kiro_crew.computer_use import desktop_agent
+
+    monkeypatch.setattr(desktop_agent.platform_compat, "IS_MACOS", True)
+    monkeypatch.setattr(
+        desktop_agent.identity, "is_desktop_chat_key", lambda key: key == _DESKTOP_CHAT
+    )
     monkeypatch.setattr(
         browser_sites,
         "app_browser_sites",
@@ -562,6 +590,7 @@ def test_the_table_is_the_gate_order() -> None:
         ("operator-grants", "grant"),
         ("spec-builtin-grant", "grant"),
         ("batch-guard-grant", "grant"),
+        ("desktop-drawing", "grant"),
         ("read-only", "classify"),
     ]
     targets = next(t for t in GATE_TIERS if t.name == "targets")
@@ -861,6 +890,24 @@ def test_every_deny_beats_every_grant(scenario: Scenario, grant: str) -> None:
     assert (verdict.action, verdict.tier) == (TOOL_DENY, scenario.tier), verdict.reason
 
 
+def test_a_configured_profile_keeps_the_card_of_a_drawing(monkeypatch) -> None:
+    """A profile with a say on the drawing tool keeps its prompt, as the ceiling does,
+    also when that profile permits the tool."""
+    drawing = next(s for s in TIER_SCENARIOS if s.tier == "desktop-drawing")
+    assert judge_scenario(drawing).tier == "desktop-drawing"
+    asked: list[str] = []
+
+    def governs(ref: str) -> bool:
+        asked.append(ref)
+        return True
+
+    monkeypatch.setattr(gp, "any_configured_profile_governs", governs)
+    verdict = judge_scenario(drawing)
+    assert (verdict.action, verdict.tier) != (TOOL_AUTO_APPROVE, "desktop-drawing")
+    assert verdict.action == TOOL_ALLOW
+    assert "@kirocrew-core/screen_draw" in asked
+
+
 def test_classifier_only_drops_every_grant_tier() -> None:
     """Under ``classifier_only`` a grant does not run: the operator-granted build falls
     to the classifier (not read-only, so allow) and the app's own server is not
@@ -872,6 +919,7 @@ def test_classifier_only_drops_every_grant_tier() -> None:
         "app-own-tools",
         "spec-builtin-grant",
         "batch-guard-grant",
+        "desktop-drawing",
     )
     for tier in grant_tiers:
         verdict = judge_scenario(by_tier[tier], classifier_only=True)

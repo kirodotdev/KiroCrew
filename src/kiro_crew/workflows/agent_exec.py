@@ -419,6 +419,7 @@ async def vet_step_spawn(
     # ``slack/gateway.py`` imports ``workflows/service.py`` (which imports this
     # module); that chain is acyclic only while ``slack/__init__`` stays lazy.
     from kiro_crew.subagent import _vet_spawn_governance, validate_cwd
+    from kiro_crew.subagent_backend_guards import allowed_cwd_roots
 
     for name in (agent,) if agent else unnamed_step_agents(sessions, can_claim_pool=can_claim_pool):
         denial = _vet_spawn_governance(session_key, name, app=app)
@@ -433,7 +434,7 @@ async def vet_step_spawn(
         from kiro_crew.config.loader import KiroCrewConfig
 
         try:
-            allowed_roots = KiroCrewConfig.load().agent.subagent_cwd_allowed_roots
+            allowed_roots = allowed_cwd_roots(KiroCrewConfig.load())
         except Exception:
             # Fail closed, as the admission gate does: an unreadable config must
             # not re-enable an override an operator disabled with an empty list.

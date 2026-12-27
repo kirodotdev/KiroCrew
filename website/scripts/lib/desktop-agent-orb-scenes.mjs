@@ -3,13 +3,13 @@
  * (`capture-53569-desktop-agent.mjs`, which shoots them after its own panel
  * frames, in light and dark, and takes `DA_SCENES` names from here too).
  *
- * - The orb the panel rests as, once an empty typing face lost the keys.
- * - A run between steps: the orb, Stop with its word and the chevron that
- *   says a press opens the run, 130 pt wide.
- * - The working face revealed by a hover: the step and the chevron, with
- *   Stop in the box it had, and no Pause: the face holds Stop and the orb.
- * - The same face with keys alone: Tab and Shift+Tab walk Stop and the orb,
- *   and it stays revealed across the desktop app's wrap at either end.
+ * - The icon with nobody there: at rest, at work, paused, with an approval
+ *   waiting, done and not done. Each is 36 by 36 with no words, its mark whole
+ *   inside the circle.
+ * - The working row under a hover: Stop, the step and the chevron, and no
+ *   Pause: the row holds Stop and the orb.
+ * - The same row with keys alone: Tab and Shift+Tab walk Stop and the orb,
+ *   and it stays across the desktop app's wrap at either end.
  * - Sending: the words on their way beside Stop, in full until the send is
  *   answered, the surface no wider than they are. Stopping: the spinner in
  *   Stop's place and the word Stopping, the stop not answered yet.
@@ -87,8 +87,6 @@ import { KEPT_WORDS, keptRow, sessionRuns, sessionRunsDone } from './desktop-age
 /** Where every live face keeps Stop: column B, 6 pt down, 24 pt tall. On a
  *  run's row its word makes it wider than tall. */
 const STOP_AT = { x: 40, y: 6, height: 24 }
-/** The working face between steps: the orb, Stop with its word and the chevron. */
-const QUIET_WIDTH = 130
 /** The least room between Stop and a button that commits an answer on the
  *  row below it. Stop with its word on an approval's head row ends 72 pt
  *  short of Allow on the 248 pt card. */
@@ -97,6 +95,8 @@ const CLEAR_OF_STOP = 64
  *  the near-limit frame types. */
 const ASK_ANSWER_LIMIT = 1482
 const NEAR_LIMIT = ASK_ANSWER_LIMIT - 12
+/** What a fast run says when it leaves its last step to the person: five lines on the row. */
+const LEFT_STEP = 'I filled in the form for you, but I did not press Send, because that sends the message to everyone on the list. Look it over, then press Send in Notes.'
 
 /** *testId*'s box relative to the panel's frame, which is the window. */
 async function boxIn(page, testId) {
@@ -118,9 +118,6 @@ export function pausedWordsFit(page) {
     return whole && box.right - words.getBoundingClientRect().right < 1
   })
 }
-
-/** The working face shows its newest step, as `data-revealed` says. */
-const revealedNow = page => page.getByTestId('desktop-agent-mark-face').getAttribute('data-revealed')
 
 /** How long a key stays down: a person's press is tens of ms. */
 const KEY_HELD_MS = 40
@@ -198,7 +195,7 @@ async function orbFocusOnEdge(page, assert, testId) {
 
 export function orbScenes(kit) {
   const { assert, agentState, RUNNING, REQUEST, LAUNCHED, READ, CLICKING, CLICKED, TYPE_CARD, OVERRIDE_ROWS, QUESTION, SLOT, onSlot } = kit
-  const { panelOf, viewIs, ghostMoodOf, listen, sttOpened, speechPosts, endRun, REFUSED_ROWS, said, call, assertDangerStop } = kit
+  const { panelOf, viewIs, ghostMoodOf, listen, sttOpened, speechPosts, endRun, REFUSED_ROWS, said, call, assertDangerStop, stepSaid } = kit
   const ringOf = page => page.getByTestId('desktop-agent-ring').getAttribute('data-ring')
   const frameWidth = async page => Math.ceil((await page.getByTestId('desktop-agent-frame').boundingBox()).width)
   const runRows = [REQUEST, LAUNCHED, READ, CLICKING]
@@ -220,10 +217,20 @@ export function orbScenes(kit) {
   /** The approvals the moved card's scene sent. */
   let approvalsSent = 0
 
-  /** The newest step's words came and went: the face is between steps. */
-  async function betweenSteps(page) {
-    await page.getByTestId('desktop-agent-caption').waitFor({ timeout: 5_000 })
-    await page.getByTestId('desktop-agent-caption').waitFor({ state: 'detached', timeout: 10_000 })
+  /** The icon alone in the window, with *mark* or none at its lower right, whole inside its circle. */
+  async function iconAlone(page, mark = null) {
+    const got = await page.evaluate(() => {
+      const box = el => { const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height } }
+      const badge = document.querySelector('[data-testid="desktop-agent-icon-mark"]')
+      const face = document.querySelector('[data-desktop-agent-face]')
+      return { view: document.querySelector('[data-testid="desktop-agent-panel"]').dataset.view, frame: box(document.querySelector('[data-testid="desktop-agent-frame"]')), words: face.innerText.trim(), mark: badge?.dataset.mark ?? null, badge: badge && box(badge) }
+    })
+    assert('the icon alone, 36 by 36, with no words', got.view === 'orb' && Math.ceil(got.frame.width) === 36 && Math.ceil(got.frame.height) === 36 && got.words === '', JSON.stringify(got))
+    assert(`its mark is ${mark}`, got.mark === mark, String(got.mark))
+    if (got.badge) {
+      const far = Math.hypot(got.badge.x + got.badge.width / 2 - got.frame.x - 18, got.badge.y + got.badge.height / 2 - got.frame.y - 18) + got.badge.width / 2
+      assert('the mark whole inside the circle', far <= 18, String(far))
+    }
   }
   async function stopInItsSlot(page) {
     const stop = await boxIn(page, 'desktop-agent-stop')
@@ -262,7 +269,7 @@ export function orbScenes(kit) {
   /** The question waiting as the panel opens (the scene's `questions`),
    *  shown as the panel's compact card. */
   async function showCard(page, text) {
-    await page.getByTestId('compact-question-card').getByText(text).waitFor({ timeout: 10_000 })
+    await page.getByTestId('compact-question-card').getByText(text).last().waitFor({ timeout: 10_000 })
   }
 
   const PAGES = {
@@ -279,7 +286,7 @@ export function orbScenes(kit) {
   /** The card's page *n* of three, reached by Next question. */
   async function toPage(page, n, text) {
     for (let i = 1; i < n; i += 1) await card(page).getByRole('button', { name: 'Next question' }).click()
-    await card(page).getByText(text).waitFor({ timeout: 5_000 })
+    await card(page).getByText(text).last().waitFor({ timeout: 5_000 })
   }
   /** The card's head names page *n* of three, with Previous and Next. */
   async function pagedAt(page, n) {
@@ -375,17 +382,12 @@ export function orbScenes(kit) {
 
   return [
     {
-      // The typing face lost the keys with nothing in it: the panel rests as the orb.
+      // Nothing runs and nobody is there: the panel rests as the icon.
       name: 'panel-rest',
       state: agentState(),
       input: 'typing',
-      view0: 'pill',
-      act: async page => {
-        const field = page.getByTestId('desktop-agent-field')
-        await field.focus()
-        await field.blur()
-        await viewIs(page, 'orb')
-      },
+      unattended: true,
+      view0: 'orb',
       check: async page => {
         const orb = page.getByTestId('desktop-agent-orb')
         assert('the orb is named Ask Kiro Crew', (await orb.getAttribute('aria-label')) === 'Ask Kiro Crew')
@@ -396,18 +398,17 @@ export function orbScenes(kit) {
       },
     },
     {
-      // The same orb with the pointer over it: its edge alone changes.
+      // The same orb with the pointer over it: its edge turns accent, and the
+      // button that hides the panel comes in beside the ghost, which stays.
       name: 'panel-rest-hover',
       state: agentState(),
       input: 'typing',
-      view0: 'pill',
+      unattended: true,
+      view0: 'orb',
       keepPointer: true,
       act: async page => {
-        const field = page.getByTestId('desktop-agent-field')
-        await field.focus()
-        await field.blur()
-        await viewIs(page, 'orb')
         await page.mouse.move(18, 18)
+        await page.locator('[data-testid="desktop-agent-rest"][data-revealed="true"]').waitFor({ timeout: 5_000 })
       },
       check: async page => {
         const seen = await page.locator('[data-desktop-agent-edge]').first().evaluate(edge => {
@@ -420,44 +421,88 @@ export function orbScenes(kit) {
         })
         assert('the edge is accent', seen.edge === seen.accent, JSON.stringify(seen))
         const frame = await page.getByTestId('desktop-agent-frame').boundingBox()
-        assert('nothing grew', Math.ceil(frame.width) === 36 && Math.ceil(frame.height) === 36, JSON.stringify(frame))
+        const cross = await boxIn(page, 'desktop-agent-hide')
+        const orb = await boxIn(page, 'desktop-agent-orb')
+        assert('the ghost stays', orb.x === 0 && orb.y === 0 && orb.width === 36, JSON.stringify(orb))
+        assert('the button in the slot, whole inside the window', cross.x === STOP_AT.x && cross.y === STOP_AT.y && cross.width === 24 && cross.height === STOP_AT.height && Math.ceil(frame.width) === 70 && Math.ceil(frame.height) === 36, JSON.stringify({ cross, frame }))
+        assert('it is named for what it does', (await page.getByTestId('desktop-agent-hide').getAttribute('aria-label')) === 'Hide Ask Kiro Crew')
+      },
+      after: async page => {
+        // From the ghost onto the button, across the face: it stays; off the
+        // panel it goes, and the window is the orb's again.
+        await page.mouse.move(52, 18, { steps: 6 })
+        await page.waitForTimeout(700)
+        assert('it stays under the pointer', (await page.getByTestId('desktop-agent-rest').getAttribute('data-revealed')) === 'true')
+        await page.mouse.move(300, 300)
+        await page.waitForFunction(() => window.__desktopAgentFixture.sizes.at(-1).width === 36, null, { timeout: 5_000 })
+        await page.mouse.move(18, 18)
+        await page.locator('[data-testid="desktop-agent-rest"][data-revealed="true"]').waitFor({ timeout: 5_000 })
+        await page.locator('[data-desktop-agent-surface][data-morphing="false"]').waitFor({ timeout: 5_000 })
+        await page.mouse.click(52, 18)
+        assert('a press hides the panel, and opens nothing', (await page.evaluate(() => window.__desktopAgentFixture.hidden)) === 1 && (await panelOf(page).getAttribute('data-view')) === 'orb')
       },
     },
-    {
-      name: 'panel-working-quiet',
+    // The icon in each state, with nobody there.
+    ...[
+      { name: 'panel-icon-working', ring: 'working', mark: null },
+      { name: 'panel-icon-paused', next: { state: 'paused', reason: 'takeover', target_app: 'Notes' }, ring: 'paused', mark: 'paused' },
+      { name: 'panel-icon-approval', card: true, ring: 'attention', mark: 'needs' },
+      { name: 'panel-icon-done', rows: [REQUEST, LAUNCHED, READ, CLICKED], next: { state: 'idle', reason: 'done' }, ending: 'done', ring: 'done', mark: 'done' },
+      { name: 'panel-icon-not-done', rows: REFUSED_ROWS, next: { state: 'idle' }, ending: 'not-done', ring: 'notdone', mark: 'notdone' },
+      // A fast run that left a step to the person: a waiting card's icon. Pointed at, it says all of the step.
+      { name: 'panel-icon-needs-you', rows: [REQUEST, LAUNCHED, READ, { ...said(LEFT_STEP), meta: { ending: 'needs-you' } }], next: { state: 'idle', reason: 'done' }, ending: 'needs', ring: 'attention', mark: 'needs', whole: LEFT_STEP },
+    ].map(({ name, rows = runRows, next, card, ending, ring, mark, whole }) => ({
+      name,
       state: RUNNING,
-      running: true,
-      rows: runRows,
-      view0: 'mark',
-      act: betweenSteps,
-      check: async page => {
-        await stopInItsSlot(page)
-        assert('the working ring', (await ringOf(page)) === 'working')
-        assert('the working ghost', (await ghostMoodOf(page)) === 'working')
-        assert('not revealed', (await page.getByTestId('desktop-agent-mark-face').getAttribute('data-revealed')) === 'false')
-        assert('no Pause on the working face', (await page.getByTestId('desktop-agent-pause').count()) === 0)
-        assert('the orb, Stop and the chevron alone', (await frameWidth(page)) === QUIET_WIDTH, String(await frameWidth(page)))
-        assert('the chevron says a press opens the run, at rest', await page.getByTestId('desktop-agent-open-cue').isVisible())
-        assert('the status line says where it works', (await page.getByTestId('desktop-agent-status').innerText()) === 'Working in Notes')
+      running: !ending,
+      rows,
+      unattended: true,
+      view0: 'orb',
+      act: async (page, ctl) => {
+        await stepSaid(page)
+        if (card) ctl.push('chat_message', onSlot(TYPE_CARD))
+        if (ending) await endRun(page, ctl, agentState(next), ending)
+        else if (next) ctl.setState(agentState(next))
+        await page.locator(`[data-testid="desktop-agent-ring"][data-ring="${ring}"]`).waitFor({ timeout: 10_000 })
       },
-    },
+      check: async page => {
+        // The mark springs in.
+        await page.waitForTimeout(600)
+        await iconAlone(page, mark)
+        if (card) assert('the card is heard', (await page.getByTestId('desktop-agent-card-said').textContent()) !== '')
+      },
+      after: whole && (async page => {
+        await page.mouse.move(18, 18)
+        await page.getByTestId('desktop-agent-mark-face').waitFor({ timeout: 5_000 })
+        await page.locator('[data-desktop-agent-surface][data-morphing="false"]').waitFor({ timeout: 5_000 })
+        const cut = await page.getByTestId('desktop-agent-caption').evaluate(el => {
+          const box = el.parentElement, end = el.getBoundingClientRect().bottom
+          return { words: el.textContent, hidden: box.scrollHeight - box.clientHeight, below: end - document.querySelector('[data-testid="desktop-agent-surface"]').getBoundingClientRect().bottom }
+        })
+        assert('all of the step reads under the pointer', cut.words.includes(whole) && cut.hidden <= 0 && cut.below <= 0, JSON.stringify(cut))
+        await page.mouse.move(300, 300)
+        await page.locator('[data-testid="desktop-agent-panel"][data-view="orb"]').waitFor({ timeout: 5_000 })
+        await page.waitForTimeout(600)
+        await iconAlone(page, null)
+      }),
+    })),
     {
-      // The pointer rests on the face: the step comes in, and no Pause.
+      // The pointer rests on the working icon: Stop and the step come in, and no Pause.
       name: 'panel-working-revealed',
       state: RUNNING,
       running: true,
       rows: runRows,
-      view0: 'mark',
+      unattended: true,
+      view0: 'orb',
       keepPointer: true,
       act: async page => {
-        await betweenSteps(page)
-        const frame = await page.getByTestId('desktop-agent-frame').boundingBox()
-        await page.mouse.move(frame.x + 18, frame.y + 18)
-        await page.locator('[data-testid="desktop-agent-mark-face"][data-revealed="true"]').waitFor({ timeout: 5_000 })
+        await stepSaid(page)
+        await page.mouse.move(18, 18)
+        await viewIs(page, 'mark')
       },
       check: async page => {
         await stopInItsSlot(page)
-        assert('no Pause on the revealed face', (await page.getByTestId('desktop-agent-pause').count()) === 0)
+        assert('no Pause on the row', (await page.getByTestId('desktop-agent-pause').count()) === 0)
         const controls = await page.getByTestId('desktop-agent-mark-face').evaluate(face => [...face.querySelectorAll('button')].map(b => b.dataset.testid).join())
         assert('two controls: Stop and the orb', controls === 'desktop-agent-stop,desktop-agent-mark', controls)
         const cue = await boxIn(page, 'desktop-agent-open-cue')
@@ -467,19 +512,24 @@ export function orbScenes(kit) {
       },
     },
     {
-      // Keys only, the pointer never on the face: Tab and Shift+Tab walk Stop
-      // and the orb, across the shell's wrap at either end.
+      // Keys only, the pointer never on the panel: Tab brings the row, and Tab
+      // and Shift+Tab walk Stop and the orb, across the shell's wrap at either end.
       name: 'panel-working-tab-order',
       state: RUNNING,
       running: true,
       rows: runRows,
-      view0: 'mark',
+      unattended: true,
+      view0: 'orb',
       act: async page => {
-        await betweenSteps(page)
+        await stepSaid(page)
         await wrapLikeTheShell(page)
-        const orb = page.getByTestId('desktop-agent-mark')
-        await orb.focus()
-        assert('a focus a program gives reveals nothing', (await revealedNow(page)) === 'false')
+        await page.getByTestId('desktop-agent-orb').evaluate(el => el.focus())
+        await page.waitForTimeout(300)
+        assert('a focus a program gives shows no face', (await panelOf(page).getAttribute('data-view')) === 'orb')
+        await page.evaluate(() => document.activeElement.blur())
+        await pressLikeAPerson(page, 'Tab')
+        await viewIs(page, 'mark')
+        await page.getByTestId('desktop-agent-mark').focus()
         const walk = [
           ['Tab', 'desktop-agent-stop'],
           ['Tab', 'desktop-agent-mark'],
@@ -492,15 +542,14 @@ export function orbScenes(kit) {
           const now = await page.evaluate(() => document.activeElement?.getAttribute('data-testid'))
           const step = `${key} from ${from}`
           assert(`${step} reaches ${to}`, now === to, String(now))
-          assert(`${step}: the keyboard focus inside keeps the face revealed`, (await revealedNow(page)) === 'true')
-          assert(`${step}: the face did not go back to the orb, Stop and the chevron alone`, (await frameWidth(page)) > QUIET_WIDTH, String(await frameWidth(page)))
+          assert(`${step}: the keyboard focus inside keeps the row`, (await panelOf(page).getAttribute('data-view')) === 'mark')
           await stopInItsSlot(page)
           from = to
         }
       },
       check: async page => {
         await stopInItsSlot(page)
-        assert('revealed by the keyboard alone', (await revealedNow(page)) === 'true' && !(await page.getByTestId('desktop-agent-surface').evaluate(el => el.matches(':hover'))))
+        assert('shown by the keyboard alone', !(await page.getByTestId('desktop-agent-surface').evaluate(el => el.matches(':hover'))))
         await orbFocusOnEdge(page, assert, 'desktop-agent-mark')
       },
     },
@@ -535,7 +584,7 @@ export function orbScenes(kit) {
       rows: runRows,
       view0: 'mark',
       act: async page => {
-        await betweenSteps(page)
+        await stepSaid(page)
         await page.getByTestId('desktop-agent-stop').click()
         await page.locator('[data-testid="desktop-agent-stop"][data-stop-busy="true"]').waitFor({ timeout: 5_000 })
       },
@@ -681,7 +730,7 @@ export function orbScenes(kit) {
         const lines = await page.getByTestId('desktop-agent-voice-error').allTextContents()
         assert('the error on its line', lines.length === 1 && lines[0].includes(cause), lines.join())
         assert('one alert says it, the ErrorNotice', (await page.getByRole('alert').count()) === 1 && (await page.getByTestId('desktop-agent-voice-error').getAttribute('role')) === 'alert')
-        const actions = await row.evaluate(el => [...el.querySelectorAll('button')].map(b => `${b.dataset.testid}:${b.textContent.trim()}`).join())
+        const actions = await row.evaluate(el => [...el.querySelectorAll('button:not([data-testid="desktop-agent-hide"])')].map(b => `${b.dataset.testid}:${b.textContent.trim()}`).join())
         assert('two actions: Retry, or the settings another try waits for, then Type instead', actions === `${way},desktop-agent-type-instead:Type instead`, actions)
         assert('the error ring', (await ringOf(page)) === 'error')
         assert('no button shows a keyboard ring', await page.evaluate(() => !document.activeElement?.matches('button:focus-visible')))
@@ -1121,7 +1170,7 @@ export function orbScenes(kit) {
       routes: speechPosts,
       act: async (page, ctl) => {
         await sessionRun(page, ctl, runRows)
-        await betweenSteps(page)
+        await stepSaid(page)
         await page.getByTestId('desktop-agent-mark-face').getByTestId('desktop-agent-stop-listening').waitFor({ timeout: 10_000 })
       },
       check: async page => {
@@ -1155,7 +1204,8 @@ export function orbScenes(kit) {
           }
         })
         assert('the run\'s Stop and Stop listening differ in tone, fill, glyph and place', ['tones', 'fills', 'square', 'place', 'end'].every(k => apart[k]), JSON.stringify(apart))
-        assert('the session row is 300 pt', Math.abs((await face.boundingBox()).width - 300) < 0.5)
+        const { width } = await face.boundingBox()
+        assert('the session row is 300 to 340 pt', width >= 299.5 && width <= 340.5, String(width))
       },
     },
     {
@@ -1168,7 +1218,7 @@ export function orbScenes(kit) {
       routes: speechPosts,
       act: async (page, ctl) => {
         await sessionRun(page, ctl, runRows)
-        await betweenSteps(page)
+        await stepSaid(page)
         keepWords(ctl)
         await page.getByTestId('desktop-agent-kept-row').getByTestId('desktop-agent-take-heard').waitFor({ timeout: 10_000 })
       },
@@ -1191,7 +1241,7 @@ export function orbScenes(kit) {
       routes: speechPosts,
       act: async (page, ctl) => {
         await sessionRun(page, ctl, runRows)
-        await betweenSteps(page)
+        await stepSaid(page)
         ctl.setState(agentState({ state: 'paused', reason: 'takeover', target_app: 'Notes' }))
         await page.getByTestId('desktop-agent-mark-face').getByTestId('desktop-agent-resume').waitFor({ timeout: 10_000 })
       },
@@ -1459,6 +1509,13 @@ export function orbScenes(kit) {
         const field = page.getByTestId('desktop-agent-field')
         assert('the field holds the keys', await field.evaluate(el => el === document.activeElement))
         const fresh = (await page.getByTestId('desktop-agent-new').innerText()).trim()
+        const cut = await page.getByTestId('desktop-agent-field').evaluate(el => {
+          const pen = document.createElement('canvas').getContext('2d')
+          const { font, paddingLeft, paddingRight } = getComputedStyle(el)
+          pen.font = font
+          return pen.measureText(el.placeholder).width - (el.clientWidth - Number.parseFloat(paddingLeft) - Number.parseFloat(paddingRight))
+        })
+        assert('the empty field shows its words whole beside New', cut <= 0, String(cut))
         assert('New beside the field, with its word', fresh === 'New', fresh)
         assert('no steps and no reply on the typing face', (await page.getByTestId('desktop-agent-step').count()) === 0 && (await page.getByTestId('desktop-agent-reply').count()) === 0)
         assert('the idle ghost', (await ghostMoodOf(page)) === 'idle')

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -21,6 +22,7 @@ from kiro_crew.acp.provider_labels import PROVIDER_LABEL_KAS
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, AcpEvent
 from kiro_crew.agent_sdk import background_settle as settle
 from kiro_crew.agent_sdk import background_tasks as bt
+from kiro_crew.context_assembly import agent_spec, sections
 from kiro_crew.cron_service import held_fires
 from kiro_crew.testing.wait import DEFAULT_INTERVAL_SECS, async_wait_until
 
@@ -135,17 +137,106 @@ def test_a_run_gets_no_jobs_where_kiro_crews_own_job_limits_do_not_watch(preview
     assert jobs.session_gets_jobs("dashboard:chat-1", "default", _CAPS) is True
 
 
-def test_a_run_that_reads_its_jobs_keeps_todays_operating_contract(preview):
+_PROMPT = (Path(jobs.__file__).parents[1] / "config" / "prompt.md").read_text(encoding="utf-8")
+
+
+def _contract(key: str, jobs_mode) -> str:
+    return agent_spec._render_contract(
+        "kirocrew",
+        _PROMPT,
+        key,
+        cap_figure=lambda: "3",
+        computer_use=lambda: False,
+        browser=lambda: False,
+        substitute_bot_name=lambda s: s,
+        background_jobs=jobs_mode,
+    )
+
+
+@pytest.mark.parametrize("key", ["cron:nightly", "subagent:abc"])
+def test_a_run_that_reads_its_jobs_is_told_the_run_waits_for_them(preview, monkeypatch, key):
+    """Its long calls move to jobs by themselves (``auto_background_on``), so its
+    contract tells it so, in a run's words: no person to tell, and the run, not a
+    turn of its own, waits for the job."""
+    from kiro_crew.agent_sdk import background_job_contract as contract
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    runtime = SimpleNamespace(_agent_capabilities=_CAPS, _harness=SimpleNamespace())
+    today = _contract(key, lambda: "")
+    settle.admit(key)
+    try:
+        assert asyncio.run(jobs.kas_jobs_on(runtime, key, "default")) is True
+        assert contract.contract_jobs_mode(PROVIDER_LABEL_KAS, key) == contract.CONTRACT_JOBS_RUN
+        rendered = _contract(key, lambda: agent_spec._live_background_jobs(PROVIDER_LABEL_KAS, key))
+    finally:
+        settle.release(key)
+    expected = today.replace(
+        sections.RUNTIME_PROCESS_RULE, sections.JOBS_RUN_RUNTIME_PROCESS_RULE
+    ).replace(sections.WAIT_UNTIL_PID_SENTENCE, sections.JOBS_WAIT_SENTENCE)
+    if key.startswith("subagent:"):
+        # A sub-agent reads the agent-reader span, whose line on waiting changes too.
+        assert sections.AGENT_READER_WAIT_SENTENCE in today
+        expected = expected.replace(
+            sections.AGENT_READER_WAIT_SENTENCE, sections.JOBS_RUN_AGENT_READER_WAIT_SENTENCE
+        )
+    assert rendered == expected and rendered != today
+    assert sections.JOBS_RUNTIME_PROCESS_RULE not in rendered
+    # A person's chat keeps the chat's words.
+    assert asyncio.run(jobs.kas_jobs_on(runtime, "dashboard:chat-1", "default")) is True
+    assert (
+        contract.contract_jobs_mode(PROVIDER_LABEL_KAS, "dashboard:chat-1")
+        == contract.CONTRACT_JOBS_CHAT
+    )
+
+
+def test_a_chat_whose_auto_background_is_off_keeps_todays_contract(preview, monkeypatch):
+    """With the switch off KAS's shell tool takes no ``start_in_background``, so the chat
+    can start no job itself: its start records that (``MOVED_JOBS``), its request reads
+    the switch from the same record, and its contract keeps today's words."""
+    from kiro_crew.agent_sdk import background_job_contract as contract
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    monkeypatch.setattr(jobs, "auto_background_on", lambda key, cfg=None: False)
+    runtime = SimpleNamespace(_agent_capabilities=_CAPS, _harness=SimpleNamespace())
+    key = "dashboard:chat-auto-off"
+    today = _contract(key, lambda: "")
+    assert asyncio.run(jobs.kas_jobs_on(runtime, key, "default")) is True
+    assert bt.session_jobs_record(key) == contract.MOVED_JOBS
+    assert jobs.moves_long_calls(key) is False
+    # Jobs are still on for it: the panel and a person's move of a call still apply.
+    assert contract.started_with_jobs(key) is True
+    assert contract.contract_jobs_mode(PROVIDER_LABEL_KAS, key) == contract.CONTRACT_JOBS_OFF
+    live = _contract(key, lambda: agent_spec._live_background_jobs(PROVIDER_LABEL_KAS, key))
+    assert live == today
+    monkeypatch.setattr(jobs, "auto_background_on", lambda key, cfg=None: True)
+    assert asyncio.run(jobs.kas_jobs_on(runtime, key, "default")) is True
+    assert bt.session_jobs_record(key) is True and jobs.moves_long_calls(key) is True
+    assert contract.contract_jobs_mode(PROVIDER_LABEL_KAS, key) == contract.CONTRACT_JOBS_CHAT
+
+
+def test_a_run_reads_as_many_job_turns_as_a_chat_may_take_in_an_hour():
+    """One turn reads each job's end, so the caps bound a runaway, not a long task: a
+    fix-and-test loop that runs its tests as jobs opens one turn for each run of them."""
+    from kiro_crew.dashboard import background_tasks as dash_bt
+
+    assert settle.MAX_RUN_WAKES == dash_bt.WAKE_CAP == 60
+    assert dash_bt.GATEWAY_WAKE_CAP == 240
+
+
+def test_a_run_whose_start_stated_jobs_off_keeps_todays_contract(preview, monkeypatch):
+    from kiro_crew.agent_sdk import background_job_contract as contract
+
+    monkeypatch.setattr(bt.STORE, "watched", lambda: False)
     runtime = SimpleNamespace(_agent_capabilities=_CAPS, _harness=SimpleNamespace())
     settle.admit("cron:nightly")
     try:
-        assert asyncio.run(jobs.kas_jobs_on(runtime, "cron:nightly", "default")) is True
+        assert asyncio.run(jobs.kas_jobs_on(runtime, "cron:nightly", "default")) is False
+        assert (
+            contract.contract_jobs_mode(PROVIDER_LABEL_KAS, "cron:nightly")
+            == contract.CONTRACT_JOBS_OFF
+        )
     finally:
         settle.release("cron:nightly")
-    # The contract tells of calls that move by themselves, which these do not.
-    assert bt.contract_jobs_on(PROVIDER_LABEL_KAS, "cron:nightly") is False
-    assert asyncio.run(jobs.kas_jobs_on(runtime, "dashboard:chat-1", "default")) is True
-    assert bt.contract_jobs_on(PROVIDER_LABEL_KAS, "dashboard:chat-1") is True
 
 
 def test_two_runs_on_one_key_keep_it_until_both_end():

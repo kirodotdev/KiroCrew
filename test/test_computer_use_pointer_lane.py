@@ -38,7 +38,6 @@ from kiro_crew.computer_use import (
 )
 from kiro_crew.computer_use import service as cu_service
 from kiro_crew.computer_use.backend import UnsupportedBackend
-from kiro_crew.computer_use.driver_runtime.backend import CuaBackend
 from kiro_crew.computer_use.index import SnapshotIndex
 from kiro_crew.computer_use.linux_driver import LinuxBackend
 from kiro_crew.computer_use.macos_driver import MacOSBackend
@@ -140,7 +139,7 @@ class TestWhichDriversSerialize:
 
     @pytest.mark.parametrize(
         "cls",
-        [LinuxBackend, CuaBackend, FakeComputerUseBackend, UnsupportedBackend],
+        [LinuxBackend, FakeComputerUseBackend, UnsupportedBackend],
         ids=lambda cls: cls.__name__,
     )
     def test_every_other_backend_leaves_it_off(self, cls: type) -> None:

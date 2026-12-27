@@ -153,14 +153,20 @@ def _transcript_key(slot_key: str) -> str:
 def _session_texts(slot_key: str) -> list[str]:
     """Every message body in *slot_key*'s own transcript. Never raises.
 
-    Read through ``derive_messages``, the guarded read: the rows feed a decision
+    Read through ``derive_messages_full``, the guarded read, rows size rotation
+    archived included: the rows feed a decision
     rather than the transcript's own rendering, so a restricted transcript is
     withheld and the loop simply stays on its timer.
     """
     try:
         from kiro_crew.history import ConversationLog
+        from kiro_crew.history_archive_tail import forget_parsed_rows
 
-        rows = ConversationLog().derive_messages(_transcript_key(slot_key))
+        log = ConversationLog()
+        try:
+            rows = log.derive_messages_full(_transcript_key(slot_key))
+        finally:
+            forget_parsed_rows(log)
     except Exception:
         logger.debug("AutoNudge: could not read the session log for %s", slot_key, exc_info=True)
         return []

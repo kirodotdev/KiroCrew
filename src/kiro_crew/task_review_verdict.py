@@ -68,11 +68,14 @@ def read_review_verdict(text: str) -> dict | None:
     ``parse_llm_json`` reads it, and so does a pure-JSON reply, except that an object
     whose ``ok`` cannot be read comes before a first object with no boolean ``ok``. An ``ok`` sent as the text ``true`` or ``false``
     is that boolean throughout, and in the object returned.
+
+    ``self_review`` passes a step whose reply holds no object, so a reply that ends
+    inside a JSON value is still searched (``search_cut_off``): a rejection in it counts.
     """
-    first = _read_ok(parse_llm_json(text))
+    first = _read_ok(parse_llm_json(text, search_cut_off=True))
     readable = isinstance(first, dict) and isinstance(first.get("ok"), bool)
     for wanted in (_is_rejection, _is_answer) if readable else _KINDS:
-        found = _read_ok(_extract_json_of_type(text, dict, _first_of(wanted)))
+        found = _read_ok(_extract_json_of_type(text, dict, _first_of(wanted), search_cut_off=True))
         if wanted(found):
             return found
     return first

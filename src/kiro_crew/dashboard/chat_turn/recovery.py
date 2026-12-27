@@ -673,13 +673,14 @@ def _replay_live(state: DashboardState, slot: _ChatSlot) -> LiveSlot:
     # The ledger is its own module, imported where it is used: a composed owner's
     # functions read the runner's globals, never this module's.
     from kiro_crew.dashboard.recovery_replays import LiveSlot
+    from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
 
     sessions = getattr(state, "sessions", None)
     return LiveSlot(
         session_key=effective_session_key(slot),
         stop_generation=getattr(slot, "_stop_generation", 0),
         stopping=slot._stopping,
-        user_input=bool(getattr(slot, "_pending_steers", None)) or _has_user_queued_followup(slot),
+        user_input=bool(person_pending_steers(slot)) or _has_user_queued_followup(slot),
         session_stop_generation=lambda key: _session_stop_generation_for(sessions, key),
     )
 

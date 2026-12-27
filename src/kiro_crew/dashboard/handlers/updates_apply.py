@@ -30,7 +30,7 @@ from kiro_crew import (
     work_holders,
 )
 from kiro_crew.cron import stop_cron_before_restart
-from kiro_crew.dashboard import restart_resume
+from kiro_crew.dashboard import interrupted_job_turns, kept_wake_marks, restart_resume
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.handlers.updates_check import _do_update_check
 from kiro_crew.dashboard.state import DashboardState
@@ -64,6 +64,25 @@ WHEN_CANCEL = "cancel"
 _RESTART_TARGET_TIMEOUT_SECS = 10.0
 
 
+def _restore_pending_refusal() -> tuple[str, str] | None:
+    """``(code, sentence)`` while a restore waits on a manual restart, else ``None``.
+
+    A restore cleared the live-target pointer while this process still runs a
+    worktree's interpreter, and every in-place restart execs this process's own image,
+    so it would start the worktree again. Read off the loaded module only: a gateway
+    that never restored has not imported it.
+    """
+    cutover = sys.modules.get("kiro_crew.gateway_cutover.cutover")
+    if cutover is None or not getattr(cutover, "_RESTORE_RESTART_PENDING", False):
+        return None
+    return (
+        "restore_pending",
+        "Cannot restart in place: this gateway still runs the worktree a restore "
+        "released. Stop it and start the installed build from a terminal outside "
+        "any worktree folder",
+    )
+
+
 async def _resolve_restart_target(
     resolver: Callable[[], str] | None = None,
     *,
@@ -82,6 +101,9 @@ async def _resolve_restart_target(
     the same question without acting on the answer (:func:`restart_can_run`):
     a missing interpreter then leaves a deferred restart in place.
     """
+    restoring = _restore_pending_refusal()
+    if restoring is not None:
+        return None, None, restoring
     try:
         async with asyncio.timeout(_RESTART_TARGET_TIMEOUT_SECS):
             # Resolve off-loop. An explicit broken launcher must not fall back to the
@@ -267,6 +289,10 @@ async def _restart_gateway(
             # Logged as each step starts, so a restart that stalls names its step.
             logger.info("Gateway restart: %s (+%.1fs)", name, loop.time() - started)
 
+        # The exec skips the gateway's _shutdown, which records these: done here, before
+        # the save, which keeps the notice rows it writes.
+        step("recording background jobs")
+        await interrupted_job_turns.record_stop(state, restart=True)
         step("saving chat history")
         try:
             # Offload the synchronous per-slot save (per-session lock + disk I/O)
@@ -388,16 +414,19 @@ async def _restart_gateway(
         if cli_module is not None:
             await cli_module.flush_log_queue_before_exec()
         # The exec skips the orderly exit that marks the crash dump clean, so it
-        # is marked here, with nothing left between the mark and the exec.
+        # is marked here, with only one bounded write left before the exec.
         from kiro_crew.dashboard import crash_dump_store
 
         await crash_dump_store.mark_clean_exit()
+        await kept_wake_marks.save_at_exit(state)
         try:
             if launcher is not None:
                 reexec_launcher(launcher, sys.argv[1:])
             else:
                 reexec_python_module("kiro_crew", sys.argv[1:], executable=exe)
         except OSError:
+            # The loop runs again until this process exits, so the marks may change.
+            await kept_wake_marks.withdraw()
             await crash_dump_store.unmark_clean_exit()
             await exit_after_failed_restart_exec(launcher or exe)
         return True
@@ -902,6 +931,10 @@ async def _start_gateway_restart(
     # grant and the cutover run on this same loop, so either they see the hold or this
     # check sees their lease or lock.
     overlap = restart_pending.refusal()
+    if overlap is None:
+        # Read again here, after the target probe's await: a restore that finished
+        # meanwhile set it with the cutover lock already released.
+        overlap = _restore_pending_refusal()
     if overlap is not None:
         code, sentence = overlap
         if refusal_caller is not None:

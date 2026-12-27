@@ -70,6 +70,7 @@ const {
   isAppListBody,
   keyPressChords,
   pressedChord,
+  APP_LIST_PATH,
 } = require("./app-window-host-rules");
 const { boundShortcuts, createMachinePrefs } = require("./app-window-prefs");
 const { WORK_AREA_MARGIN, placeBesideAnchor } = require("./app-window-placement");
@@ -191,7 +192,9 @@ function pointInRegions(regions, x, y) {
  *   backendUrl: string,
  *   fetchGatewayAuth?: () => Promise<{value: string, viaCookie?: boolean}>,
  *   cookieHeader?: (backendUrl: string, value: string) => string,
+ *   portShared?: (backendUrl: string) => boolean,
  *   fetchImpl?: typeof fetch,
+ *   cookieFetchImpl?: typeof fetch | null,
  *   preloadPath: string,
  *   log?: (line: string) => void,
  *   platform?: string,
@@ -208,6 +211,7 @@ function pointInRegions(regions, x, y) {
  *   userActive?: () => boolean,
  *   overlayContentProtection?: boolean,
  * }} deps `userActive` is true while one of the shell's windows is focused.
+ *   `cookieFetchImpl` sends what carries a borrowed session cookie (gateway-request.js).
  */
 function createAppWindowHost(deps) {
   const { electron, preloadPath } = deps;
@@ -218,6 +222,7 @@ function createAppWindowHost(deps) {
   const now = deps.now || Date.now;
   const idleTicks = createIdleTicks(deps.userActive || (() => false));
   const fetchImpl = deps.fetchImpl || globalThis.fetch;
+  const fetchAs = (auth) => (auth.viaCookie && deps.cookieFetchImpl) || fetchImpl;
   const reservations = deps.reservations || shellShortcutReservations;
   const timers = deps.timers || {};
   const registerCaptureSurface = deps.registerCaptureSurface
@@ -226,6 +231,13 @@ function createAppWindowHost(deps) {
   const machinePrefs = createMachinePrefs(deps.prefsStore || memoryStore());
   const gateways = createGatewayResolver({ fetchHost: (p, init) => fetchHost(p, init), fetchImpl, now });
   let stopWatchingReservations = null;
+  /** What the declarations said this run: a refused or left-out block is read every tick. */
+  const saidOfDeclarations = new Set();
+  const logOnce = (line) => {
+    if (saidOfDeclarations.has(line)) return;
+    saidOfDeclarations.add(line);
+    log(line);
+  };
   // Whether overlays are hidden from screen capture: the desktop app's pet
   // content-protection setting (pet-content-protection.js), on unless false.
   let overlayContentProtection = deps.overlayContentProtection !== false;
@@ -315,6 +327,8 @@ function createAppWindowHost(deps) {
 
   /** The URL and headers that carry *auth* to this shell's gateway, or null. */
   function withAuth(path, auth) {
+    // A shared `localhost` port gets no credential, cached or not.
+    if (deps.portShared && deps.portShared(backendUrl)) return null;
     let url = `${backendUrl}${path}`;
     const headers = {};
     if (auth.viaCookie) {
@@ -334,7 +348,7 @@ function createAppWindowHost(deps) {
     const req = auth.value ? withAuth(path, auth) : null;
     if (!req) return null;
     try {
-      const res = await fetchImpl(req.url, {
+      const res = await fetchAs(auth)(req.url, {
         method,
         headers: req.headers,
         redirect: "manual",
@@ -357,18 +371,19 @@ function createAppWindowHost(deps) {
     if (!backendOrigin || targetOf(app).instanceId !== SELF_GATEWAY) return;
     const request = async () => {
       const auth = await authFor(false);
-      return auth.value ? withAuth(APP_VIEW_PATH, auth) : null;
+      const req = auth.value ? withAuth(APP_VIEW_PATH, auth) : null;
+      return req && { ...req, fetchImpl: fetchAs(auth) };
     };
-    reportShortcutOpen({ app, fetchImpl, request, timeoutMs: PROBE_TIMEOUT_MS });
+    reportShortcutOpen({ app, request, timeoutMs: PROBE_TIMEOUT_MS });
   }
 
   /** @returns {Promise<{state: "ok"|"unauthorized"|"unknown", body?: unknown}>} */
   async function probe(auth) {
     if (!backendOrigin || typeof fetchImpl !== "function") return { state: "unknown" };
-    const req = withAuth("/api/apps", auth);
+    const req = withAuth(APP_LIST_PATH, auth);
     if (!req) return { state: "unknown" };
     try {
-      const res = await fetchImpl(req.url, {
+      const res = await fetchAs(auth)(req.url, {
         headers: req.headers,
         redirect: "manual",
         signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
@@ -1290,12 +1305,15 @@ function createAppWindowHost(deps) {
         auth = await authFor(true);
         if (!auth.value) return;
         result = await probe(auth);
-        if (result.state === "unauthorized") cachedAuth = { value: "", viaCookie: false };
+        if (result.state === "unauthorized") {
+          cachedAuth = { value: "", viaCookie: false };
+          logOnce("app-window-host: the gateway refused this app's sign-in (401 or 403); no app window opens until it accepts it");
+        }
       }
       // Re-checked after the awaits: a suspend that landed mid-probe wins.
       if (suspended || !started || result.state !== "ok") return;
       target(auth);
-      const listed = desktopDeclarations(result.body, log, { platform, disabledToo: true });
+      const listed = desktopDeclarations(result.body, logOnce, { platform, disabledToo: true });
       const untold = await resolveTargets(listed);
       if (suspended || !started) return;
       const { served, holding } = servedDeclarations(listed, untold);

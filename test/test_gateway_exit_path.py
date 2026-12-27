@@ -37,6 +37,7 @@ from kiro_crew import session as session_mod
 from kiro_crew import skill_usage
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.slack import gateway as gw
+from kiro_crew.slack import sent_log
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 from kiro_crew.tracing import provider as tracing_provider
 
@@ -223,6 +224,26 @@ async def test_ctrl_c_still_force_exits_a_sigterm_shutdown(monkeypatch, seams) -
 
     assert orch._force_exit_claimed.is_set()
     _join_force_exit(seams)
+    seams.compat.hard_exit.assert_called_once_with(0)
+
+
+@pytest.mark.asyncio
+async def test_the_force_exit_runs_every_force_exit_stop(monkeypatch, seams) -> None:
+    """``os._exit`` skips the pre-exec stops: a child they end gets a blocking stop here."""
+    from kiro_crew import pre_exec_stops
+
+    monkeypatch.setattr(gw, "logger", MagicMock(name="logger"))
+    monkeypatch.setattr(pre_exec_stops, "_force_exit_stops", {})
+    ran: list[str] = []
+    pre_exec_stops.register_force_exit_stop("child", lambda: ran.append("child"))
+    pre_exec_stops.register_force_exit_stop("broken", lambda: 1 / 0)
+    handlers = _install(monkeypatch)
+
+    handlers[signal.SIGINT]()
+    handlers[signal.SIGINT]()
+
+    _join_force_exit(seams)
+    assert ran == ["child"]
     seams.compat.hard_exit.assert_called_once_with(0)
 
 
@@ -448,6 +469,7 @@ def test_the_deadline_never_cuts_a_drain_keeping_to_its_bound() -> None:
         + pre_exec_stops.QUEUED_WRITE_DRAIN_DEADLINE_SECS
         + tracing_provider.EXIT_FLUSH_SECS
         + eventlog_hooks.SHUTDOWN_DRAIN_SECONDS
+        + sent_log.SHUTDOWN_DRAIN_SECONDS
         + 2.0
     )
     assert gw._FORCE_EXIT_DEADLINE_SECS > bounds
@@ -662,6 +684,29 @@ async def test_a_shutdown_held_past_its_deadline_names_the_step_and_the_time(
         assert "session close failed" not in traceback_text
     else:
         assert "RuntimeError: session close failed" in traceback_text
+
+
+@pytest.mark.asyncio
+async def test_a_deadline_in_the_broker_wait_is_no_warning(monkeypatch, seams, caplog) -> None:
+    """The broker's own bound outlasts the graceful one and its stop is shielded, so a
+    deadline in that last wait is an expected exit: one plain line, no traceback."""
+    _graceful_exit_seams(monkeypatch)
+    # A zero budget cuts at the stop's first wait, which is the broker's here.
+    monkeypatch.setattr(gw, "GRACEFUL_SHUTDOWN_SECS", 0)
+    orch = _bare_orchestrator()
+
+    async def _only_the_broker_is_left() -> None:
+        orch._shutdown_step = "stopping the MCP broker"
+        await asyncio.Event().wait()
+
+    orch._shutdown = _only_the_broker_is_left
+
+    with caplog.at_level(logging.INFO, logger="kiro_crew.slack.gateway"):
+        await orch._shutdown_and_exit()
+
+    assert _deadline_lines(caplog) == []
+    (line,) = [r for r in caplog.records if r.getMessage().startswith("MCP broker still stopping")]
+    assert line.levelno == logging.INFO and line.exc_info is None
 
 
 @pytest.mark.asyncio
@@ -1002,6 +1047,29 @@ def _graceful_exit_seams(monkeypatch: pytest.MonkeyPatch) -> _NoExitOs:
 
 
 @pytest.mark.asyncio
+async def test_the_graceful_exit_saves_who_wrote_in_each_chat_with_nothing_after_it(
+    monkeypatch, seams
+) -> None:
+    """A turn that opened after the save would come back as if nobody had written it."""
+    from kiro_crew.dashboard import kept_wake_marks
+
+    order: list[str] = []
+    no_exit = _graceful_exit_seams(monkeypatch)
+    no_exit._exit.side_effect = lambda _code: order.append("exit")
+    orch = _bare_orchestrator()
+    orch.dashboard_state = SimpleNamespace(_bind_refused_stop=False)
+
+    async def _save(state: object) -> None:
+        assert state is orch.dashboard_state
+        order.append("marks saved")
+        asyncio.get_running_loop().call_soon(order.append, "the loop ran")
+
+    monkeypatch.setattr(kept_wake_marks, "save_at_exit", _save)
+    await orch._shutdown_and_exit()
+    assert order[:2] == ["marks saved", "exit"]
+
+
+@pytest.mark.asyncio
 async def test_a_claimed_force_exit_parks_the_graceful_exit_before_its_drains(
     monkeypatch, seams
 ) -> None:
@@ -1104,25 +1172,34 @@ async def test_the_exit_path_marks_the_clean_exit_last_before_its_hard_exit(
 
 
 @pytest.mark.asyncio
-async def test_a_force_exit_claimed_during_the_clean_exit_mark_still_owns_the_exit(
-    monkeypatch, seams
+@pytest.mark.parametrize("written", ["clean-exit-mark", "who-wrote-in-each-chat"])
+async def test_a_force_exit_claimed_during_a_last_write_still_owns_the_exit(
+    monkeypatch, seams, written
 ) -> None:
-    # The mark is awaited off the loop, so a second signal can land while it is
+    # Each is awaited off the loop, so a second signal can land while it is
     # written; the graceful exit must then park instead of exiting over the force
     # thread's drains.
-    from kiro_crew.dashboard import crash_dump_store
+    from kiro_crew.dashboard import crash_dump_store, kept_wake_marks
 
     no_exit = _graceful_exit_seams(monkeypatch)
     orch = _bare_orchestrator()
     orch._force_exit_claimed = threading.Event()
-    monkeypatch.setattr(
-        crash_dump_store, "record_clean_exit", lambda *_: orch._force_exit_claimed.set()
-    )
+
+    async def _save(_state) -> None:
+        orch._force_exit_claimed.set()
+
+    if written == "clean-exit-mark":
+        monkeypatch.setattr(
+            crash_dump_store, "record_clean_exit", lambda *_: orch._force_exit_claimed.set()
+        )
+    else:
+        orch.dashboard_state = SimpleNamespace(_bind_refused_stop=False)
+        monkeypatch.setattr(kept_wake_marks, "save_at_exit", _save)
     parked = asyncio.Event()
     real_park = orch._park_if_force_exit_claimed
 
     async def _park() -> None:
-        # The mark is the only thing that claims, so a claimed park comes after it.
+        # The write is the only thing that claims, so a claimed park comes after it.
         if orch._force_exit_claimed.is_set():
             parked.set()
         await real_park()

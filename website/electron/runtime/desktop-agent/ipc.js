@@ -24,13 +24,15 @@
 // after it; a refusal is never kept; and the top frame and the panel's own
 // contents are checked on every call.
 //
-// Main to renderer, no payload: `desktop-agent:shortcut`,
+// Main to renderer, no payload but for the last to the panel: `desktop-agent:shortcut`,
 // `desktop-agent:summon` (the Ask app's `kirocrew://ask`, a link any program
 // can open: the field takes the keys, and it is never a listen, a send or a
 // stop), `desktop-agent:shell-stop` (a stop the shell sent, so the panel
 // ends its own listening and sends) and `desktop-agent:panel-hidden` (the
 // panel's window hid, so the panel ends its listening) and
-// `desktop-agent:panel-shown` (it is in view again) to the panel,
+// `desktop-agent:panel-shown` (it is in view again) and
+// `desktop-agent:first-click` (where the click that activated it went down and
+// came up, `{ down, x, y }` in CSS pixels) to the panel,
 // `desktop-agent:stop-other-voice` to every other dashboard document.
 
 const { SUGGESTED_HOTKEY } = require("./hotkey");
@@ -38,7 +40,7 @@ const { reportedTrayFace } = require("./tray-face");
 
 /** What `get-config` answers a sender it refuses, or when the read fails. */
 function refusedConfig() {
-  return { enabled: false, hotkey: "", suggested: SUGGESTED_HOTKEY, offered: false, owned: false };
+  return { enabled: false, hotkey: "", suggested: SUGGESTED_HOTKEY, offered: false, owned: false, registered: "", menuBarIcon: false };
 }
 
 /**
@@ -49,11 +51,14 @@ function refusedConfig() {
  *   real-input watch (computer-use-grant.js `watchRealInput`)
  * @param {object} deps.agent what each channel does once admitted:
  *   `getConfig()`, `setConfig(cfg)`, `micStatus()`, `askMic(arrival)`,
- *   `openAskApp()`, `reportState(state)`, `hidePanel()`, `claimMic(sender)`,
+ *   `openAskApp()`, `reportState(state)`, `hidePanel()`, `passClicks(on)`, `claimMic(sender)`,
  *   `fitPanel(size)`, `isPanelContents(webContents)` and, optionally,
  *   `panelDocument(webContents)` (the panel's document now, null for any other
- *   contents; without it every panel call goes through the gate)
+ *   contents; without it every panel call goes through the gate) and
+ *   `openInApp(request)` (open-in-app.js; without it an open answers false)
  * @param {(line: string) => void} [deps.log]
+ * @returns {{ inTurn: (run: () => void) => Promise<void> }} `inTurn` runs the shell's
+ *   own act on the panel after every call of the panel's that already arrived
  */
 function registerDesktopAgentIpc({ ipcMain, assertLocalDashboard, inputWatch, agent, log = () => {} }) {
   async function admitted(event, channel) {
@@ -237,6 +242,18 @@ function registerDesktopAgentIpc({ ipcMain, assertLocalDashboard, inputWatch, ag
 
   ipcMain.on("desktop-agent:hide", (event) => fromPanel(event, "desktop-agent:hide", () => agent.hidePanel()));
 
+  // The pointer is over a clear corner of the panel's window, or no longer. It
+  // changes nothing but that window's own clicks, so it takes no turn behind the
+  // panel's calls and no gate of its own: a click can follow the move at once.
+  ipcMain.on("desktop-agent:pass-clicks", (event, on) => {
+    if (!fromPanelTop(event)) return;
+    try {
+      agent.passClicks(on === true);
+    } catch (err) {
+      log(`desktop agent: desktop-agent:pass-clicks failed: ${err && err.message}`);
+    }
+  });
+
   ipcMain.on("desktop-agent:claim-mic", (event) => fromPanel(
     event, "desktop-agent:claim-mic", () => agent.claimMic(event.sender),
   ));
@@ -254,6 +271,30 @@ function registerDesktopAgentIpc({ ipcMain, assertLocalDashboard, inputWatch, ag
     if (!Number.isFinite(width) || !Number.isFinite(height)) return false;
     return sizeFromPanel(event, { width, height });
   });
+
+  // The desktop agent's open_in_app (open-in-app.js): the main window comes up on a
+  // session or a dashboard page. Only from the panel, in its order; answers whether
+  // the window showed it, and null to a page that is not the panel, which then leaves
+  // the answer to the panel. The target is checked again where it is opened.
+  ipcMain.handle("desktop-agent:open-in-app", async (event, request) => {
+    let shown = null;
+    await fromPanel(event, "desktop-agent:open-in-app", async () => {
+      shown = false;
+      shown = typeof agent.openInApp === "function" && (await agent.openInApp(request)) === true;
+    });
+    return shown;
+  });
+
+  return {
+    inTurn(run) {
+      const done = panelQueue.then(run);
+      panelQueue = done.then(() => true, (err) => {
+        log(`desktop agent: an act on the panel failed: ${err && err.message}`);
+        return false;
+      });
+      return panelQueue.then(() => {});
+    },
+  };
 }
 
 module.exports = { registerDesktopAgentIpc, refusedConfig };

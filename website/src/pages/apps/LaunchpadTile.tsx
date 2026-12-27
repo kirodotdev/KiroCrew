@@ -111,12 +111,9 @@ export default function LaunchpadTile({
   const iconUrlDark = installedIcon(m?.iconPathDark, m?.iconUrlDark, app.name)
   const pageIcon = m?.ui?.pages?.[0]?.icon || ''
 
-  // A built-in app the gateway skipped at boot has no routes, so it renders like a
-  // disabled app and its tile opens the detail page, which says why.
-  const unavailable = !!app.unavailable
-  const disabled = !app.enabled || unavailable
+  const disabled = !app.enabled
   const hasUI = !!(m?.ui?.entry) || (m?.ui?.pages?.length || 0) > 0
-  const openable = app.enabled && !unavailable && (hasUI || !!m?.openCommand)
+  const openable = !disabled && (hasUI || !!m?.openCommand)
   const canUninstall = app.lifecycle !== 'locked'
   // Permissions wait for the owner: they are approved on the detail page (the
   // menu's Details), so the mark only says so. A disabled app needs nothing yet.
@@ -135,13 +132,11 @@ export default function LaunchpadTile({
   const actionInFlight = !!actionLoading && actionLoading.startsWith(`${name}:`)
   const caption = actionInFlight
     ? i18nT('apps.commandBar.working')
-    : unavailable
-      ? i18nT('pages.libraryPage.tile_unavailable')
-      : !pinnable
-        ? i18nT('pages.libraryPage.tile_no_sidebar_page')
-        : pinned
-          ? i18nT('pages.libraryPage.tile_pinned')
-          : i18nT('pages.libraryPage.tile_unpinned')
+    : !pinnable
+      ? i18nT('pages.libraryPage.tile_no_sidebar_page')
+      : pinned
+        ? i18nT('pages.libraryPage.tile_pinned')
+        : i18nT('pages.libraryPage.tile_unpinned')
 
   return (
     <div
@@ -211,9 +206,7 @@ export default function LaunchpadTile({
         aria-label={i18nT('pages.libraryPage.tile_actions', { name: display })}
         className="flex items-center gap-0.5 rounded-lg min-h-[24px]"
       >
-        {/* The stored switch, not `disabled`: an unavailable app that is still
-            enabled shows its Unavailable caption here, not an Enable button. */}
-        {!app.enabled ? (
+        {disabled ? (
           // The button stays mounted while its own action runs and says so in
           // its label, so keyboard focus stays on it. `aria-disabled` rather than
           // `disabled`: a disabled button drops the focus it holds. Offline it is
@@ -276,8 +269,7 @@ export default function LaunchpadTile({
               </DropdownMenuItem>
             )}
             <DropdownMenuSeparator />
-            {/* The stored switch, not `disabled`: an unavailable app may still be enabled. */}
-            {!app.enabled ? (
+            {disabled ? (
               <DropdownMenuItem
                 disabled={actionInFlight}
                 {...offlineMenuRow(connected, offlineVerb, i18nT('components.appstore.installedAppCard.enable'), () => onAction(name, 'enable'), connecting)}

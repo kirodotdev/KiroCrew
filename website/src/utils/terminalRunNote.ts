@@ -3,8 +3,8 @@
  * came from hears it (`POST /api/chat/slots/{slot}/terminal-run`,
  * `dashboard/handlers/mate_terminal_run.py`). A run that names its terminal tab
  * (`sessionId`) is watched by the gateway until it ends, and its exit code and
- * output tail reach that chat's next turn; otherwise only a crewmate's own thread
- * is told, and any other chat nothing.
+ * output tail reach that chat in a turn the gateway starts; otherwise a crewmate's
+ * own thread is told, and any other chat gets a row saying its agent cannot see it.
  *
  * Fire and forget: it never navigates, never shows anything, and a failed request
  * is dropped. The run itself has already happened (or not) by the time this is sent.

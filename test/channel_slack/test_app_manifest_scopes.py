@@ -12,6 +12,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from kirocrew_channel_slack.socket_feed import message_update
+
 REPO = Path(__file__).resolve().parents[2]
 SERVER = REPO / "src" / "kirocrew_channel_slack"
 MANIFEST = REPO / "website" / "src" / "pages" / "members" / "slackChannelManifest.ts"
@@ -52,6 +54,32 @@ EVENT_SUBSCRIPTIONS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     ),
     "app_mention": (frozenset({"app_mention"}), frozenset({"app_mentions:read"})),
     "reaction_added": (frozenset({"reaction_added"}), frozenset({"reactions:read"})),
+}
+
+#: What the server can use but the manifest leaves out, and what goes without it.
+#: Reading every message of a private channel is a scope a workspace admin may
+#: refuse, so a new app does not ask for it: an @mention there still arrives, as
+#: ``app_mention``. An owner who adds both to the app in Slack gets them back.
+#: Viewing the people in a workspace (``users:read``) is such a scope too: a person
+#: is named from the profile on their own message, else keeps the id alone. A
+#: reaction carries no profile, so without ``users:read`` its author cannot be told
+#: from a bot, and reactions are not asked for either.
+NOT_ASKED_SCOPES: dict[str, str] = {
+    "groups:history": "private channels: messages with no @mention, and history reads",
+    "users:read": "a name for a sender whose own message carried no profile",
+    "reactions:read": "needs users:read to tell a person's reaction from a bot's",
+}
+NOT_ASKED_EVENTS: dict[str, str] = {
+    "message.groups": "needs groups:history",
+    "reaction_added": "needs reactions:read",
+}
+
+#: The scope Slack wants before it sends each ``message.*`` event.
+MESSAGE_EVENT_SCOPE: dict[str, str] = {
+    "message.channels": "channels:history",
+    "message.groups": "groups:history",
+    "message.im": "im:history",
+    "message.mpim": "mpim:history",
 }
 
 _METHOD_LITERAL = re.compile(
@@ -95,7 +123,9 @@ def test_the_manifest_asks_for_exactly_the_scopes_the_server_uses():
         needed |= METHOD_SCOPES[method]
     for event in _handled_events():
         needed |= EVENT_SUBSCRIPTIONS[event][1]
-    assert _manifest_list("SLACK_CHANNEL_BOT_SCOPES") == needed
+    # A left-out scope the server stopped using must leave this list too.
+    assert set(NOT_ASKED_SCOPES) <= needed
+    assert _manifest_list("SLACK_CHANNEL_BOT_SCOPES") == needed - set(NOT_ASKED_SCOPES)
 
 
 def test_the_manifest_subscribes_to_exactly_the_events_the_feed_handles():
@@ -103,7 +133,54 @@ def test_the_manifest_subscribes_to_exactly_the_events_the_feed_handles():
     for event in _handled_events():
         wanted |= EVENT_SUBSCRIPTIONS[event][0]
     assert _handled_events() == set(EVENT_SUBSCRIPTIONS)
-    assert _manifest_list("SLACK_CHANNEL_BOT_EVENTS") == wanted
+    assert set(NOT_ASKED_EVENTS) <= wanted
+    assert _manifest_list("SLACK_CHANNEL_BOT_EVENTS") == wanted - set(NOT_ASKED_EVENTS)
+
+
+def test_every_message_event_the_manifest_subscribes_to_has_its_scope():
+    # Slack refuses a manifest whose event lacks its scope.
+    scopes = _manifest_list("SLACK_CHANNEL_BOT_SCOPES")
+    for event in _manifest_list("SLACK_CHANNEL_BOT_EVENTS") & set(MESSAGE_EVENT_SCOPE):
+        assert MESSAGE_EVENT_SCOPE[event] in scopes, event
+    for event in set(NOT_ASKED_EVENTS) & set(MESSAGE_EVENT_SCOPE):
+        assert MESSAGE_EVENT_SCOPE[event] in NOT_ASKED_SCOPES, event
+
+
+def test_the_default_manifest_asks_for_no_users_scope_and_no_reactions():
+    scopes = _manifest_list("SLACK_CHANNEL_BOT_SCOPES")
+    assert not [s for s in scopes if s.startswith("users:")]
+    # users.info falls back to the id; a second method that needs the scope must
+    # not ride in on that exemption.
+    assert [m for m in sorted(_server_methods()) if "users:read" in METHOD_SCOPES[m]] == [
+        "users.info"
+    ]
+    assert "reactions:read" not in scopes
+    assert "reaction_added" not in _manifest_list("SLACK_CHANNEL_BOT_EVENTS")
+    # Posting a reaction of its own needs no read scope.
+    assert "reactions:write" in scopes
+
+
+def test_the_default_manifest_reads_no_private_channel_history_and_has_no_user_scope():
+    assert "groups:history" not in _manifest_list("SLACK_CHANNEL_BOT_SCOPES")
+    assert "message.groups" not in _manifest_list("SLACK_CHANNEL_BOT_EVENTS")
+    oauth = re.search(r"oauth_config: \{ scopes: \{(.*?)\} \}", MANIFEST.read_text("utf-8"))
+    assert oauth is not None, "oauth_config not found"
+    assert re.findall(r"(\w+):", oauth.group(1)) == ["bot"]
+
+
+def test_a_private_channel_mention_is_delivered_without_a_message_event():
+    # What Slack sends an app that holds app_mentions:read and not groups:history.
+    event = {
+        "type": "app_mention",
+        "channel": "G1",
+        "user": "U1",
+        "ts": "1.2",
+        "text": "<@UBOT> hi",
+    }
+    got = message_update(event, "UBOT")
+    assert got is not None
+    assert got[1]["kind"] == "message" and got[1]["mentions_bot"] is True
+    assert got[1]["conversation"] == "G1"
 
 
 def test_the_manifest_asks_for_no_agent_session_scope():

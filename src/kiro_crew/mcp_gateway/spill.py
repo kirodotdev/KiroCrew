@@ -13,6 +13,7 @@ never broken.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -34,7 +35,8 @@ _INLINE_PREFIX_BYTES = 16 * 1024
 # Spill directory (created mode 0700 on first use).
 _SPILL_DIR_NAME = "mcp_spill"
 
-# Max age (seconds) for spill files — older ones are cleaned on startup.
+# Max age (seconds) for spill files — older ones are cleaned on gatewayd
+# startup and hourly while it runs.
 _SPILL_MAX_AGE_SECS = 24 * 60 * 60
 
 
@@ -64,25 +66,26 @@ def cleanup_old_spill_files() -> int:
     unprivileged Windows writer can plant. An ``is_symlink()`` guard let a
     junction at the spill dir name through, so the sweep followed it and
     deleted 24h-old files under the junction's target.
+
+    Every delete goes through a handle of the folder (``pinned_directory``), so
+    one swapped for a link after the check loses nothing in the link's target.
+    A folder that cannot be opened that way is left alone.
     """
     spill_dir = _spill_dir()
     if platform_compat.is_link_or_junction(spill_dir) or not spill_dir.is_dir():
         return 0
     now = time.time()
     deleted = 0
-    try:
-        for entry in spill_dir.iterdir():
-            try:
-                st = entry.lstat()  # never follows — a symlink reports itself
-                if not stat_mod.S_ISREG(st.st_mode):
+    with contextlib.suppress(OSError):
+        with platform_compat.pinned_directory(spill_dir, links_only=True) as held:
+            for name in held.names():
+                st = held._lstat(name)  # never follows — a symlink reports itself
+                if st is None or not stat_mod.S_ISREG(st.st_mode):
                     continue  # skip symlinks / dirs / anything non-regular
                 if (now - st.st_mtime) > _SPILL_MAX_AGE_SECS:
-                    entry.unlink()
-                    deleted += 1
-            except OSError:
-                continue
-    except OSError:
-        pass
+                    with contextlib.suppress(OSError):
+                        held.unlink(name)
+                        deleted += 1
     if deleted:
         logger.info("spill cleanup: removed %d files older than 24h", deleted)
     return deleted

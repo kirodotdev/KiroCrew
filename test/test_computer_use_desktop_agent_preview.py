@@ -7,6 +7,7 @@ hold runs on fakes whose poll never starts.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,7 +15,7 @@ from typing import Any
 
 import pytest
 from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
 from kiro_crew.computer_use.desktop_agent import hold as hold_mod
 from kiro_crew.config import live
@@ -210,6 +211,61 @@ async def test_a_new_ask_is_refused_while_the_preview_is_off(
         assert [(row["operation"], row["outcome"]) for row in audits] == [
             (f"desktop_agent.{name}", "denied") for name in NEW_ASKS
         ]
+
+
+class _Falsy(web.Response):
+    """A response some aiohttp versions make: an empty mapping, so false in a truth test."""
+
+    def __bool__(self) -> bool:
+        return False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", [*NEW_ASKS, "read", "stop", "pause", "resume", "panel_input"])
+async def test_a_refusal_that_is_false_in_a_truth_test_still_refuses(
+    monkeypatch: pytest.MonkeyPatch, config: Any, held: Any, audits: list[dict[str, Any]], name: str
+) -> None:
+    def _error(code: str, status: int) -> web.Response:
+        return _Falsy(text=json.dumps({"code": code}), status=status)
+
+    async def front() -> None:
+        raise AssertionError("a refused summon reads no app")
+
+    monkeypatch.setattr(mod, "_error", _error)
+    monkeypatch.setattr(mod, "_read_front_app", front)
+    config("{}")
+    app = _app(_State())
+    request = make_mocked_request("POST", mod.PATH, app=app)
+    request["app"], request["user"], request["is_dashboard_user"] = "", OWNER, True
+    expected = (409, "desktop_agent_off")
+    if name not in NEW_ASKS:  # these answer with the preview off, so another refusal
+        request["internal_auth"], expected = True, (403, "internal_secret_required")
+    response = await getattr(mod, f"api_desktop_agent_{name}")(request)
+    assert (response.status, json.loads(response.text)["code"]) == expected
+    assert [row["outcome"] for row in audits] == ["denied"]
+
+
+@pytest.mark.asyncio
+async def test_an_ask_under_way_as_the_preview_goes_off_starts_no_run(
+    monkeypatch: pytest.MonkeyPatch, config: Any, held: Any, audits: list[dict[str, Any]]
+) -> None:
+    read = mod.read_facts
+
+    def _facts() -> Any:
+        facts = dataclasses.replace(read(), computer_use_on=True)
+        config("{}")  # the switch goes off after the worker read it as on
+        return facts
+
+    monkeypatch.setattr(mod, "read_facts", _facts)
+    state = _State()
+    config(_switch(True))
+    async with TestClient(TestServer(_app(state))) as client:
+        resp = await client.post(f"{mod.PATH}/ask", json={})
+        assert (resp.status, (await resp.json())["code"]) == (409, "desktop_agent_off")
+    assert [(row["operation"], row["outcome"]) for row in audits] == [
+        ("desktop_agent.ask", "denied")
+    ]
+    assert state.made == 0 and held.snapshot().state == hold_mod.RUN_IDLE
 
 
 @pytest.mark.asyncio

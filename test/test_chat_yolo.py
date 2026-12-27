@@ -1217,10 +1217,10 @@ class TestAllChatsYieldsToANewerPick:
         async def _body(request):
             return request.body, None
 
-        async def _noop(_mode):
+        async def _noop(_mode, **_kw):
             return True
 
-        monkeypatch.setattr(mode_scope, "_owner_only", lambda *_a: None)
+        monkeypatch.setattr(mode_scope, "_owner_only", lambda *_a, **_k: None)
         monkeypatch.setattr(chat_handlers, "read_bounded_json", _body)
         monkeypatch.setattr(mode_scope, "_write_default", _noop)
         monkeypatch.setattr(mode_scope, "apply_all_chats", _apply_all)
@@ -1323,7 +1323,7 @@ class TestAnArmYieldsToANewerEnd:
         chat_yolo.set_available(True)
         real = chat_yolo._audit
 
-        def _audit_then_end(operation, outcome, resources, *, critical=False):
+        def _audit_then_end(operation, outcome, resources, *, critical=False, **_kw):
             real(operation, outcome, resources, critical=critical)
             if outcome == "enabled":
                 chat_yolo.end(SESSION)  # Normal picked while the arm audits
@@ -1339,7 +1339,7 @@ class TestAnArmYieldsToANewerEnd:
         chat_yolo.set_available(True)
         real = chat_yolo._audit
 
-        def _audit_then_end_other(operation, outcome, resources, *, critical=False):
+        def _audit_then_end_other(operation, outcome, resources, *, critical=False, **_kw):
             real(operation, outcome, resources, critical=critical)
             if outcome == "enabled":
                 chat_yolo.end(OTHER)
@@ -1975,3 +1975,22 @@ class TestARefusedArmLeavesNoRecord:
         _new_process()
         assert _boot() == 0
         assert not chat_yolo.live(SESSION)
+
+
+def test_a_refused_flush_drops_the_record_durably(home: Path, monkeypatch) -> None:
+    # A record that still holds a grant memory has ended.
+    assert kept_grants.write_record(kept_grants.CHAT_YOLO_RECORD, "chat_yolo", {"grants": []})
+    synced: list[bool] = []
+    real_sync = kept_grants._sync_dir
+
+    def _sync(directory: Path, *, best_effort: bool = True) -> None:
+        synced.append(best_effort)
+        real_sync(directory, best_effort=best_effort)
+
+    monkeypatch.setattr(kept_grants, "commit_then_publish", lambda *a, **k: False)
+    monkeypatch.setattr(kept_grants, "_sync_dir", _sync)
+    chat_yolo._store.armed = True
+    assert chat_yolo._flush() is False
+    assert not (kept_grants.kept_dir() / kept_grants.CHAT_YOLO_RECORD).exists()
+    # The unlink alone could come back after a power loss: its directory is synced too.
+    assert synced == [False]

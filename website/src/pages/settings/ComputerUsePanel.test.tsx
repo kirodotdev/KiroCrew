@@ -127,7 +127,7 @@ describe('ComputerUsePanel', () => {
       setupDoc('not_configured', {
         platform: 'macos',
         session: { kind: 'aqua' },
-        driver: { kind: 'native', version: '' },
+        driver: { kind: 'native' },
         steps: [{ id: 'verify', status: 'current' }, { id: 'ready', status: 'pending' }],
       }),
     )
@@ -151,7 +151,7 @@ describe('ComputerUsePanel', () => {
       }),
     )
     ;(api.getComputerUseSetup as ReturnType<typeof vi.fn>).mockResolvedValue(
-      setupDoc('ready', { platform: 'macos', session: { kind: 'aqua' }, driver: { kind: 'native', version: '' } }),
+      setupDoc('ready', { platform: 'macos', session: { kind: 'aqua' }, driver: { kind: 'native' } }),
     )
     renderWithProviders(<ComputerUsePanel />, { route: '/settings/computer-use' })
     expect(await screen.findByText('Ready')).toBeInTheDocument()
@@ -177,7 +177,7 @@ describe('ComputerUsePanel', () => {
       setupDoc('not_configured', {
         platform: 'macos',
         session: { kind: 'aqua' },
-        driver: { kind: 'native', version: '' },
+        driver: { kind: 'native' },
         steps: [{ id: 'verify', status: 'current' }, { id: 'ready', status: 'pending' }],
       }),
     )
@@ -208,7 +208,7 @@ describe('ComputerUsePanel', () => {
       setupDoc('not_configured', {
         platform: 'macos',
         session: { kind: 'aqua' },
-        driver: { kind: 'native', version: '' },
+        driver: { kind: 'native' },
         steps: [{ id: 'verify', status: 'current' }, { id: 'ready', status: 'pending' }],
       }),
     )
@@ -354,6 +354,19 @@ describe('ComputerUsePanel', () => {
     await waitFor(() => expect(screen.getByTestId('cu-setup-status')).toHaveAttribute('data-state', 'not_configured'))
   })
 
+  it('does not turn on an older gateway whose driver this page no longer knows', async () => {
+    // The same switch turns on a gateway of this version (the test above).
+    ;(api.getComputerUseConfig as ReturnType<typeof vi.fn>).mockResolvedValue(snapshot())
+    ;(api.saveComputerUseConfig as ReturnType<typeof vi.fn>).mockResolvedValue(snapshot())
+    ;(api.getComputerUseSetup as ReturnType<typeof vi.fn>).mockResolvedValue(setupDoc('disabled', { driver: { kind: 'upstream' as 'native' } }))
+    renderWithProviders(<ComputerUsePanel />, { route: '/settings/computer-use' })
+    const card = await screen.findByTestId('cu-setup-status')
+    expect(within(card).getByText('Off')).toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('switch', { name: ENABLE_LABEL }))
+    expect(await screen.findByTestId('cu-setup-dialog', {}, LAZY_DIALOG)).toHaveAttribute('data-view', 'error')
+    expect(api.saveComputerUseConfig).not.toHaveBeenCalled()
+  })
+
   it('shows the setup status card from the setup document', async () => {
     await renderPanel()
     const card = await screen.findByTestId('cu-setup-status')
@@ -464,61 +477,18 @@ describe('ComputerUsePanel', () => {
     expect(screen.queryByText(/^On Linux, /)).not.toBeInTheDocument()
   })
 
-  it('keeps the way back to the built-in driver on a Mac where the open-source driver was chosen', async () => {
-    ;(api.getComputerUseConfig as ReturnType<typeof vi.fn>).mockResolvedValue(
-      snapshot({ supported: false, platform: 'macos', reason: 'the open-source desktop driver is not offered on macOS' }),
-    )
-    const macUpstream = setupDoc('unsupported', {
-      platform: 'macos',
-      session: { kind: 'aqua' },
-      driver: { kind: 'upstream', version: '', installed: false, healthy: false },
-      problem: { code: 'unsupported_platform', message: 'not offered on macOS', recoverable: false },
-      steps: [{ id: 'verify', status: 'failed' }, { id: 'ready', status: 'pending' }],
-    })
-    ;(api.getComputerUseSetup as ReturnType<typeof vi.fn>).mockResolvedValue(macUpstream)
-    ;(api.runComputerUseSetupAction as ReturnType<typeof vi.fn>).mockResolvedValue(macUpstream)
-    renderWithProviders(<ComputerUsePanel />, { route: '/settings/computer-use' })
-    expect(await screen.findByText('the open-source desktop driver is not offered on macOS')).toBeInTheDocument()
-    fireEvent.click(await screen.findByTestId('cu-open-setup'))
-    await screen.findByTestId('cu-setup-dialog', {}, LAZY_DIALOG)
-    fireEvent.click(await screen.findByTestId('cu-use-builtin', {}, LAZY_DIALOG))
-    await waitFor(() => expect(api.runComputerUseSetupAction).toHaveBeenCalledWith('use_builtin_driver'))
-  })
-
-  it('shows a failed setup read on an unsupported Mac with Check again', async () => {
-    ;(api.getComputerUseConfig as ReturnType<typeof vi.fn>).mockResolvedValue(
-      snapshot({ supported: false, platform: 'macos', reason: 'the open-source desktop driver is not offered on macOS' }),
-    )
-    ;(api.getComputerUseSetup as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('connection reset'))
-    renderWithProviders(<ComputerUsePanel />, { route: '/settings/computer-use' })
-    await screen.findByText('the open-source desktop driver is not offered on macOS')
-    await waitFor(() => expect(api.getComputerUseSetup).toHaveBeenCalled())
-    expect(await screen.findByTestId('cu-mac-recovery-error')).toBeInTheDocument()
-    // One read, not a refetch loop.
-    expect(api.getComputerUseSetup).toHaveBeenCalledTimes(1)
-    ;(api.getComputerUseSetup as ReturnType<typeof vi.fn>).mockResolvedValue(
-      setupDoc('unsupported', {
-        platform: 'macos',
-        session: { kind: 'aqua' },
-        driver: { kind: 'upstream', version: '', installed: false, healthy: false },
-        problem: { code: 'unsupported_platform', message: 'not offered on macOS', recoverable: false },
-      }),
-    )
-    fireEvent.click(screen.getByRole('button', { name: /check again/i }))
-    expect(await screen.findByTestId('cu-open-setup')).toBeInTheDocument()
-  })
-
-  it('offers no setup entry on an unsupported Mac whose cause is not the driver choice', async () => {
+  it('shows the reason alone on an unsupported Mac, with no setup entry and no setup read', async () => {
     ;(api.getComputerUseConfig as ReturnType<typeof vi.fn>).mockResolvedValue(
       snapshot({ supported: false, platform: 'macos', reason: 'ApplicationServices could not be loaded' }),
     )
     ;(api.getComputerUseSetup as ReturnType<typeof vi.fn>).mockResolvedValue(
-      setupDoc('ready', { platform: 'macos', session: { kind: 'aqua' }, driver: { kind: 'native' } }),
+      setupDoc('ready', { platform: 'macos', session: { kind: 'aqua' } }),
     )
     renderWithProviders(<ComputerUsePanel />, { route: '/settings/computer-use' })
     expect(await screen.findByText('ApplicationServices could not be loaded')).toBeInTheDocument()
-    await waitFor(() => expect(api.getComputerUseSetup).toHaveBeenCalled())
     expect(screen.queryByTestId('cu-open-setup')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('cu-setup-status')).not.toBeInTheDocument()
+    expect(api.getComputerUseSetup).not.toHaveBeenCalled()
   })
 
   it('renders only the reason and no toggle when the platform is unsupported', async () => {

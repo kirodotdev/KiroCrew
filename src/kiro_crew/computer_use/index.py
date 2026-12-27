@@ -86,6 +86,7 @@ from kiro_crew.computer_use.types import (
     MAX_INDEXED_APPS,
     SNAPSHOT_TTL_SECS,
     TOOL_GET_STATE,
+    AppRef,
     ElementRec,
     Snapshot,
     SnapshotRequest,
@@ -180,6 +181,8 @@ class SnapshotIndex:
         # the first one to evict once the cap is hit. Keyed by the COMPOSITE
         # (session, app) — see the module docstring for why app alone is unsafe.
         self._snapshots: dict[tuple[str, str], _Entry] = {}
+        #: The window each session read last of each app, for as long as any of the app is kept.
+        self._last_read: dict[tuple[str, str], str] = {}
         self._fence = TurnFence()
 
     def __len__(self) -> int:
@@ -219,9 +222,12 @@ class SnapshotIndex:
                 return
             self._snapshots.pop(composite, None)
             self._snapshots[composite] = _Entry(snap)
+            self._last_read[session_key, snap.app.key] = snap.key
             while self._count_locked(session_key) > self._max_apps:
                 oldest = next(key for key in self._snapshots if key[0] == session_key)
                 self._snapshots.pop(oldest, None)
+            kept = {(key[0], entry.snap.app.key) for key, entry in self._snapshots.items()}
+            self._last_read = {k: v for k, v in self._last_read.items() if k in kept}
             self._start_sweeper_locked()
 
     def sweep(self, *, now: float | None = None) -> None:
@@ -288,7 +294,13 @@ class SnapshotIndex:
         with self._lock:
             if self._holds_locked(composite, snap):
                 kept = tuple(rec for rec in snap.elements if rec.index in shown)
-                self._snapshots[composite] = _Entry(replace(snap, elements=kept))
+                self._snapshots[composite] = _Entry(
+                    replace(
+                        snap,
+                        elements=kept,
+                        narrowed=snap.narrowed or len(kept) < len(snap.elements),
+                    )
+                )
 
     def remember(self, snap: Snapshot, shown: "Shown", *, session_key: str) -> None:
         """Keep *shown*, the lines this session was shown of *snap*, on *snap*'s entry.
@@ -372,6 +384,12 @@ class SnapshotIndex:
             late = self._fence.late(session_key, turn)
             entry = None if late else self._snapshots.get((session_key, app_key))
         return None if entry is None else entry.snap
+
+    def last_read(self, app: AppRef, *, session_key: str) -> str | None:
+        """The key of the window of *app* that this session read last, also once that window's
+        snapshot was dropped, or ``None``."""
+        with self._lock:
+            return self._last_read.get((session_key, app.key))
 
     def require(
         self,

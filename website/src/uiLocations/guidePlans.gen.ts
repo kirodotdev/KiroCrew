@@ -2553,6 +2553,32 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
       }
     ]
   },
+  "notifications.inbox.list": {
+    "version": 2,
+    "label_key": "components.notifications.notificationInbox.title",
+    "placements": [
+      {
+        "id": "any",
+        "route": null,
+        "steps": [
+          {
+            "id": "any:shell.notifications",
+            "location": "shell.notifications",
+            "label_key": "app.notifications",
+            "scope": "menu:shell.notifications",
+            "requires": [
+              "smart_notification_on"
+            ]
+          },
+          {
+            "id": "any:notifications.inbox.list",
+            "location": "notifications.inbox.list",
+            "label_key": "components.notifications.notificationInbox.title"
+          }
+        ]
+      }
+    ]
+  },
   "schedule.batch-actions": {
     "version": 2,
     "label_key": "pages.schedulePage.batchActions.actions_for_selected",

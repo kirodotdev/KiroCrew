@@ -496,10 +496,15 @@ unavailable and the gateway holds the message as a pending steer
 of the same turn; the held attempt skips the key's refusal, marks the steer
 delivered before the injection (`slot._deferred_steer_delivered`), and the turn's
 teardown requeue skips a marked steer. A marked steer the Claude Code client only
-buffered behind an open tool call, then dropped unwritten or had refused
+buffered behind an open tool call, then dropped unwritten or had refused, or sent as a
+queued prompt that ended with no receipt and is shown to have run no tool
 (`held_steers_unsent`), loses its mark when the turn releases its client: the
 teardown queues it and its receipt reads `queued@<time>`, and a hard stop tells its
-sender it will not run. On the Claude Code and Codex paths it is
+sender it will not run. A queued prompt that nothing shows ran no tool, the default,
+keeps its mark and its sender is told it may not have run; a person's is queued with a
+note that tells Claude to check first what was done. That is the steer Claude works on
+in a turn that ran a Workflow, one never answered, and one with a tool call among the
+frames a failed turn reads after its end. On the Claude Code and Codex paths it is
 therefore injected at most once and never queued back; on the Goose, request and
 concurrent-prompt (Pi, OpenCode) paths a steer the adapter took just as its turn
 ended is reported False and can run once more from the queue. A turn that ends
@@ -1371,7 +1376,9 @@ not the `cron:<job id>` stamp a script cron's chat carries, which no verb wrote)
 non-default memory store, that is in neither registry and not read yet; a record
 carrying a member id enters the count, a record read is never read again, and an
 unreadable or absent one leaves only that slot uncounted and is read again at the
-next pass. Each pass first prunes both tables to the live keys. `fork_slot` hands its post-bind `recheck` the minted child, and
+next pass. Each pass first prunes both tables to the live keys, and a pass that makes
+a slot a teammate's session sends the slot rows once, as their `teammate_session` flag
+changed. `fork_slot` hands its post-bind `recheck` the minted child, and
 `session_tree`'s recheck leaves that key out of the count (`exclude`), so a fork one
 below the limit is not refused by its own child. Runs a session starts with
 `spawn_run` / `spawn_sub_agents` are not counted; `agent.max_subagents` (a spawn past
@@ -1542,6 +1549,7 @@ that is out of bounds is visible after the fact even though nothing happened.
 | Caller session cannot be identified | 403 | An unidentifiable caller makes the self-target guard blind |
 | Caller is an unattended session (`workflow-*`) | 403 | A `workflow-<run_id>` slot exists only once its originating tab is gone, so there is no owning session to fence it to. **Exception:** a cron slot (`cron-*` caller key) is admitted and fenced by creator ownership instead — see "Cron callers" below |
 | Caller is itself incognito, temporary, or app-scoped | 403 | Caller-side isolation — the direction the target-side checks cannot see |
+| Caller runs a turn of the owner's remote credential (`remote_turn.is_turn`) | 403 | `remote_credential_caller`. A worker it opened and a peer it drove would run on in their own mode after a revoke. See "Remote owner credential" in [dashboard-token-auth](dashboard-token-auth.md) |
 | Caller is an APP-owned cron (`created_by` starts `app:`), a cron whose job cannot be found, or a cron whose authoring session is no longer open and was not recorded as a person's tab under its current `session_key` | 403 | `app_owned_cron_caller` / `cron_owner_unverifiable`. A cron tab is minted without `app=`, so the `_app` check above cannot see an app's own scheduled job; ownership is read from the JOB instead, and an unverifiable owner fails closed — see "Cron callers" below |
 | Caller is channel-linked (`linked_session_key` set) | 403 | The exfiltration direction: a linked caller's conversation IS a channel thread, so a read would hand a private dashboard transcript to that channel's readers. `CHANNEL_AGENT_BLOCKED_TOOLS` keys on the agent identity; a linked slot is a second route to the same surface. **Two exceptions:** a `cron:<job_id>` link, which names the job's own run transcript and republishes to nobody; and a 1:1 DM whose only human is the configured owner (`owner_dm_refusal` answering `""`) — see "Owner-DM channel callers" below |
 | Caller's own session is no longer open | 403 | Nothing to attribute the operation to |
@@ -2390,7 +2398,7 @@ target answers `target_not_found` (404) when it does not exist and the refusal (
 when it does, so a caller allowed to touch nothing could enumerate the user's
 session keys and titles by the shape of the error. The unattended prefix gate is
 already on that side of the resolution for the same reason. The pre-existing
-caller-side block below the resolution (`app_scoped_caller`, `ephemeral_caller`,
+caller-side block below the resolution (`app_scoped_caller`, `remote_credential_caller`, `ephemeral_caller`,
 `linked_session_caller`, `mirrored_caller`) has the same shape and is left as it is
 here: moving those changes refusal precedence for callers that exist today.
 
@@ -3056,7 +3064,9 @@ replies, on exactly the sessions that need it most. Positions are based on the
 **durable-only** frozen-prefix counter (`_disk_older_durable_count`), which
 counts only trimmed rows a durable read returns — never the all-rows
 `_disk_older_count`, which also counts transient rows and would shift every
-position as soon as one was trimmed. A trimmed session therefore keeps an exact
+position as soon as one was trimmed. The rows a size rotation archived count too, in
+an open slot and in one rebuilt after a restart, so a cursor saved before either names
+the same row. A trimmed session therefore keeps an exact
 cursor: `next_since` is returned as usual. The one trim-related refusal left is
 a `since` **below** the trimmed prefix (409 `cursor_unavailable`): those rows
 exist only on disk now, and starting the read at the window instead would
@@ -3503,6 +3513,24 @@ Only the current binding is read. Ingest pulls only the pair the item holds, so 
 Closing a remote item (RFC §5c): after a write that closes a crew-bound item, the record route (`work_ledger_conductor._close_remote_item`, then `remote_ingest.close_remote_item`) records a `retire` on the CLOSED item with reason `owner_closed` or `item_closed` (operation `work_ledger_record.close`; the store admits these two reasons only on a closed item and every other reason only on an open one; the schema never offers them to a conductor), then sends `PATCH trust: false` to the pair the item held, then starts the close (`_schedule_closes`). When the retire did not record and the peer did not take that PATCH, `_resend_revoke` resends it in memory with the failed-close backoff until the peer takes it or `REVOKE_RESEND_SECS` (24 h, the ceiling on a grant's lifetime) passes; a hub restart drops the resend. `owner_closed` means the close ran in a turn that passes the `session_close(crew=)` gate (`agent.session_control` and `authorize_remote_dispatch`, verb `item_close`; any refusal or error reads as not the owner): the slot is deleted as soon as its crew reads connected. Any other reason (`item_closed`, and any reason not in `_CLOSE_AT_ONCE_REASONS`) is closed only when a full slot-list read shows the slot neither running nor waiting on an approval and the peer's `GET .../work-item` says `status: done`, or the list does not hold the slot (`_slot_idle_and_done`); a check that does not pass counts as a failed close and backs off. The entry is the same `retired` history entry a retire leaves, so `close_pending`, the boot and patrol sweep, `holds_retired_slot` and `destroy` all apply, across a hub restart. A closed item still bound to its crew with no such entry (the hub stopped between the close and its retire, or that retire did not land) is found by the same sweep, which records the retire itself with reason `item_closed` (`remote_puller._retire_left_bound`) once the item closed before this hub process started (`state.start_time`) or at least `LEFT_BOUND_GRACE_SECS` (600 s) ago, so a close this process made recently is left to its own step; the slot then closes as any `item_closed` entry does, its `trust: false` PATCH first, started as soon as that retire lands. This also reaches an item closed while the switch was off, or before closes recorded a retire. It records that retire only while the item's crew reads connected (`remote_ingest._crew_state`, checked just before the retire is written), so the close can follow at once: an item of a crew that is down stays as it was until the crew is back, and one whose crew was removed from this hub (no tunnel, so no status) stays as it was for good, with no retired entry and no `close_pending` on its row, as before. One try per slot an hour, kept apart from the close's own retries: a retire the store refuses (`retired_history_full`, for one) or that the sweep's time limit cuts off is tried again an hour later, not on each sweep, and a second sweep meanwhile leaves it to the first. That hour is in memory (`_LEFT_BOUND_DUE`): each sweep drops the entries whose hour has passed. Known limit: the grace is an age, not a handshake, so a close step stalled past it, or one whose own retire did not land, loses its `owner_closed` reason to the sweep's `item_closed`. A wake-turn close writes a `denied` audit row for `item_close` (the gate's own refusal); the close itself is `ok`.
 
 The read row of an item with retired bindings adds `redispatch_due` (open and unbound), `retired_crews` and `close_pending` (its retired slots not yet closed), compact rows included. The redispatch is the conductor's own `session_create(work_item=)`, so it needs a turn the owner sent, as every crew create does: a patrol wake shows `redispatch_due` and cannot place. Placement skips every crew in `retired_crews`, and its reply carries `previous_branch`, the retired worker's last pushed branch, for the seed; the conductor names a new branch, so two workers never push to one. The peer half (replacing a closed worker on the same crew, removing an empty `hub:` mailbox list) is wave 8b.
+
+## The desktop agent's session tools
+
+The desktop agent's chat has three tools of its own that read the owner's sessions
+and bring one up: `sessions_overview`, `sessions_find` and `open_in_app`, on
+`kirocrew-core`, not `kirocrew-dashboard` (computer-use.md, "Sessions and places in
+Kiro Crew"). They are not session-control verbs. `agent.session_control` does not gate
+them and `authorize_target` does not judge them, because nothing they do reaches into a
+session: they read the owner's sidebar list (less app-scoped, incognito and temporary
+sessions, sessions bound to a crew member's private store, and the desktop agent's own
+chats), its cached summaries and the dashboard's content search over those sessions,
+and `open_in_app` brings the main window forward on one of them as a click in the
+sidebar does. They never send to, steer, stop, close, rename or change a session. Only
+a desktop agent chat lists them (`desktop_tools` in the session tool policy), and each
+route refuses any other caller with 403 `not_desktop_agent`. That chat keeps the session
+tools every chat has, which find a closed chat. The desktop agent acts on
+no session; the verbs above, under their own gates, stay the only way one session acts
+on another.
 
 ## Configuration
 

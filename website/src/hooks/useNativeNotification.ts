@@ -38,7 +38,7 @@ import { useAppSelector, useAppStore, type RootState } from '../store'
 // Shared with the tab-title attention count rather than kept file-local: two
 // attention surfaces that spell this rule separately can drift apart, and the
 // backend states it once for all of them.
-import { isSilencedNote } from '../store/notificationsSlice'
+import { isSilencedNote, noteShown, smartNotificationOn } from '../store/notificationsSlice'
 import type { Notification } from '../types'
 // A note's `body` is MARKDOWN by contract -- the detail panel renders it as
 // markdown and producers write `**name** -- description`, `_italics_`,
@@ -58,8 +58,10 @@ import { quietsWorkerNote } from './quietWorkerChats'
 import { crewApiAppOf } from '../components/notifications/crewApiNote'
 
 /** An unread note this hook may toast. A quiet replacement is left out: it is
- *  a keyed note moving along its lifecycle, which lands in the bell unannounced. */
-const announcesToOs = (n: Notification): boolean => !n.acked && !isSilencedNote(n) && !n.quiet
+ *  a keyed note moving along its lifecycle, which lands in the bell unannounced.
+ *  So is a note the gateway held while Smart notification was on: listed again once
+ *  the setting is off, it is history, not news. */
+const announcesToOs = (n: Notification): boolean => !n.acked && !isSilencedNote(n) && !n.quiet && n.inbox !== 'held'
 
 // Memoized on the items array rather than filtered in the selector body: the
 // root calls this hook, so the selector runs on every store notification and
@@ -93,7 +95,10 @@ export function useNativeNotification(botName: string, avatar: string) {
     // seen: the worker's row can leave the slot list later, and a note judged
     // again then would toast as new.
     const slots = store.getState().dashboard.slots
-    const unseen = announcingNotes.filter((note) => !seen.current.has(note.ts))
+    // A note the bell does not list while Smart notification is on is seen here all the
+    // same, so turning the setting off never announces it as new.
+    const smart = smartNotificationOn()
+    const unseen = announcingNotes.filter((note) => !seen.current.has(note.ts) && noteShown(note, smart))
       .filter((note) => !quietsWorkerNote(slots, note))
     seen.current = new Set(announcingNotes.map((note) => note.ts))
     if (unseen.length > 0) {

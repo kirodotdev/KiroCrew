@@ -35,6 +35,7 @@ from kiro_crew.dashboard.handlers.artifacts import (
     api_artifacts_create,
     api_artifacts_list,
 )
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 # ── Fixtures ────────────────────────────────────────────────────────────────
 
@@ -483,6 +484,50 @@ class TestCreate:
         assert result["content"] == "<p>hello</p>"
         # Persisted on disk.
         assert (isolated_store.root / "hello" / "current.html").exists()
+
+    @pytest.mark.asyncio
+    async def test_an_import_a_read_would_redact_is_refused_and_nothing_is_stored(
+        self, isolated_store, patch_restricted
+    ) -> None:
+        body = {
+            "name": "Notes",
+            "content": f"token: {github_classic()}",
+            "kind": "text",
+            "refuse_redacted": True,
+        }
+        resp = await api_artifacts_create(_request(body=body))
+        assert resp.status == 400
+        assert _json_body(resp)["code"] == "content_redacted"
+        assert _json_body(await api_artifacts_list(_request()))["artifacts"] == []
+        # The same text saved by a tool that did not ask for the check is kept.
+        body["refuse_redacted"] = False
+        assert (await api_artifacts_create(_request(body=body))).status == 201
+        clean = {"name": "Plain", "content": "hello", "kind": "text", "refuse_redacted": True}
+        assert (await api_artifacts_create(_request(body=clean))).status == 201
+
+    @pytest.mark.asyncio
+    async def test_an_import_of_a_file_is_judged_on_the_files_own_bytes(
+        self, isolated_store, patch_restricted, linkable_project
+    ) -> None:
+        """On the first save and on a save over the artifact that file already has."""
+        src = linkable_project / "notes.md"
+        src.write_text(f"token: {github_classic()}", encoding="utf-8")
+        body = {
+            "name": "notes",
+            "content": "nothing secret",
+            "kind": "markdown",
+            "source_path": str(src),
+            "refuse_redacted": True,
+        }
+        refused = await api_artifacts_create(_request(body=body))
+        assert (refused.status, _json_body(refused)["code"]) == (400, "content_redacted")
+        assert _json_body(await api_artifacts_list(_request()))["artifacts"] == []
+        src.write_text("# plain", encoding="utf-8")
+        saved = await api_artifacts_create(_request(body=body))
+        assert saved.status == 201
+        src.write_text(f"token: {github_classic()}", encoding="utf-8")
+        assert (await api_artifacts_create(_request(body=body))).status == 400
+        assert isolated_store.get(_json_body(saved)["slug"]).version == 1
 
     @pytest.mark.asyncio
     async def test_validation_error_returns_400(self, isolated_store, patch_restricted) -> None:

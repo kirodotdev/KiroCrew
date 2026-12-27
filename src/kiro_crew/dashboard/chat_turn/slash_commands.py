@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_KAS,
     ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS,
-    ADVERTISED_PROMPT_TYPE,
+    advertises_prompt,
 )
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.agent_sdk.provider_identity import is_claude_code
@@ -44,6 +44,7 @@ from kiro_crew.dashboard.state import (
     REFUSAL_RECOVERY_PREFIX,
     SUBAGENT_SYNTHESIS_PREFIX,
 )
+from kiro_crew.dashboard.turn_dispatch import release_turn_limit
 from kiro_crew.messaging.commands import compact_unsupported_backend, compact_unsupported_reply
 from kiro_crew.prompt_segments import SOURCE_USER, SegmentedPrompt
 from kiro_crew.quick_prompts import user_quick_prompt
@@ -218,12 +219,7 @@ async def _is_advertised_prompt(
     provider = state.sessions.get_provider(session_key)
     if provider is None or await state.sessions.is_provider_alive(session_key) is not True:
         return False
-    name = first_word[1:]
-    return any(
-        row.get("type") == ADVERTISED_PROMPT_TYPE
-        and name in (row.get("name"), row.get("original_name"))
-        for row in provider.advertised_commands()
-    )
+    return advertises_prompt(provider.advertised_commands(), first_word[1:])
 
 
 async def _answer_slash_without_channel(
@@ -600,8 +596,7 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     # this stops the second and later members from repeating it; re-armed each
     # time ``slot._batch_rejected`` is set, so a second batch denied later in
     # the same turn gets its own notice.
-    _batch_cascade_steered = False
-    turn._batch_cascade_steered = _batch_cascade_steered
+    turn._batch_cascade_steered = False
     # Track how deep an unbroken hook-continuation run is, so the Stop hook can
     # see it: each consecutive hook continuation is one deeper; any other turn
     # (a real user message, a refusal recovery) breaks the run and resets it.
@@ -773,8 +768,9 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                 # fallback is ``user``, so dropping it here would record a person
                 # who never typed anything.
                 # The nested call is a whole turn with its own exit guard, so the
-                # tail is its to run, however it ends.
+                # tail is its to run, however it ends, and so is the turn's time limit.
                 turn_exit.handed_off = True
+                release_turn_limit(turn_exit.runner)
                 # The caller's trace id (tracing/inbound.py) goes to the nested turn,
                 # the one that produces the reply.
                 from kiro_crew.tracing import inbound as trace_inbound
@@ -792,6 +788,15 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                     _directive_channel_origin=_directive_channel_origin,
                     _directive_source_channels=getattr(turn, "_directive_source_channels", ()),
                     _card_origin=turn._card_origin,
+                    # Whose turn it is, for its cards and their late answers
+                    # (``approval_opener``): the nested turn is the same request.
+                    _directive_owner_origin=turn._directive_owner_origin,
+                    _directive_teammate_origin=turn._directive_teammate_origin,
+                    _live_sender_key=turn._vouched_sender,
+                    _outside_text=turn._outside_text,
+                    _turn_provenance_restored=turn._turn_provenance_restored,
+                    _approval_opener=turn._approval_opener,
+                    _mirror_reply_only=turn._mirror_reply_only,
                     _prompt_on_channel=turn._prompt_on_channel,
                     _slack_voice=turn._slack_voice,
                     _turn_actor=_turn_actor,

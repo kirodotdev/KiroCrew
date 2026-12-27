@@ -68,7 +68,7 @@ export function DesktopWindowPage({ target, bridge }: { target: DesktopWindowTar
   })
   const app = isSuccess ? apps.find(a => a.name === target.app) : undefined
   const declared = app ? declaredDesktopWindow(app.manifest, target.window) : null
-  const usable = !!app && !!declared && app.enabled !== false && !app.unavailable
+  const usable = !!app && !!declared && app.enabled !== false
   useEffect(() => {
     if (isError) {
       // eslint-disable-next-line no-console -- the window is never revealed, so the log is the only trace

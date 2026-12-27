@@ -85,8 +85,8 @@ class GrantBaseline:
     ``grants`` is ``point_grants.grant_source`` of the same copy; ``approved`` is the
     approved set the held-back check starts from. On the record path each is what the
     record holds, None where it holds nothing (no readable copy, no stored set).
-    ``owner_held_api`` is the copy's ``api`` entries only the owner approves
-    (``builtin_host_grants.owner_held_api_entries``), which both checks carry held.
+    ``owner_held_api`` is the frozen copy's ``api`` entries only the owner approves
+    (``builtin_host_grants.frozen_owner_held_api_entries``), which both checks carry held.
     """
 
     permissions: Any

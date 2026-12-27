@@ -455,6 +455,15 @@
   <script>
     if (location.pathname === '%BASE_URL%desktop-agent' || location.pathname === '%BASE_URL%desktop-agent/guide') document.documentElement.setAttribute('data-desktop-agent-island', '')
   </script>
+  <!-- The AEA browser's Android WebView reports a non-zero bottom safe-area
+       inset (~37px) while the page ends above the system bar, which painted a
+       dead band below the app. Marked before first paint so
+       src/styles/design-tokens.css zeroes --safe-area-bottom for it only; iOS
+       browsers keep the real inset (home indicator). A UA heuristic: AEA's
+       WebView exposes no other signal. -->
+  <script>
+    var ua = navigator.userAgent; if (ua.indexOf('AEAMobile') >= 0 && ua.indexOf('Android') >= 0) document.documentElement.setAttribute('data-false-safe-area', '')
+  </script>
 </head>
 <body>
   <!-- Keeps #root from being <body>'s first child. A layer that opens (a Radix

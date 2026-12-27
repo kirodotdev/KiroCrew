@@ -18,6 +18,9 @@
  * already run by then, so it does not re-add them. One harness therefore
  * captures both arms, and the difference is asserted rather than asserted-about.
  *
+ * `?summary=private` opens the Summary tab of an incognito or temporary chat.
+ * `?artifact=widget` opens a widget from a reply, whose slug is a computed id.
+ *
  * Query string: ?theme=dark&claimed=off
  */
 import { useEffect } from 'react'
@@ -33,12 +36,15 @@ import { ThemeProvider } from '../src/hooks/useTheme'
 import { store } from '../src/store'
 import SidePanel from '../src/pages/chat/SidePanel'
 import { usePanelTabs } from '../src/hooks/usePanelTabs'
+import { usePanelDocumentActions } from '../src/hooks/usePanelDocumentActions'
 
 initI18n()
 
 const params = new URLSearchParams(location.search)
 const theme = params.get('theme') === 'light' ? 'light' : 'dark'
 const claimed = params.get('claimed') === 'on'
+const privateSummary = params.get('summary') === 'private'
+const widget = params.get('artifact') === 'widget' && { slug: '1031f04dddadd5fd', name: 'Counter Widget', kind: 'widget', content: '<button>Count: 0</button>' }
 // `ThemeProvider` is the authority: it reads `mc-theme` and applies the palette
 // itself, so setting `data-theme` alone is clobbered on mount (an unset
 // preference resolves to `system`, which is LIGHT in headless Chromium). Seed
@@ -54,14 +60,21 @@ const realFetch = window.fetch.bind(window)
 window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
   const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
   if (!url.includes('/api/')) return realFetch(input, init)
-  return Promise.resolve(new Response('{}', {
+  const body = privateSummary && url.endsWith('/summary')
+    ? { enabled: true, stale: false, intents: [], constraints: [], generated_at: null, user_turns: null, last_activity: null, generate_state: 'private' }
+    : widget && url.endsWith(widget.slug) ? widget : {}
+  return Promise.resolve(new Response(JSON.stringify(body), {
     status: 200, headers: { 'Content-Type': 'application/json' },
   }))
 }
 
 function Harness() {
   const tabsCtl = usePanelTabs('capture-slot')
-  const { syncPinned } = tabsCtl
+  const { syncPinned, openView } = tabsCtl
+  useEffect(() => { if (privateSummary) openView('summary') }, [openView])
+  const { openArtifact } = usePanelDocumentActions({ tabsCtl, slotRef: { current: 'capture-slot' }, queryClient: qc, showActionError: () => {} })
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- opened once, on mount
+  useEffect(() => { if (widget) void openArtifact(widget.slug) }, [])
   useEffect(() => {
     if (!claimed) return
     // Run after SidePanel's own mount effect, so this models "the strip is

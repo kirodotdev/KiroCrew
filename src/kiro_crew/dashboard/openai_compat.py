@@ -77,6 +77,7 @@ from kiro_crew.prompt_segments import (
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
+from kiro_crew.shared_crew.turn_sender import sender_of
 from kiro_crew.tracing import inbound as trace_inbound
 from kiro_crew.validation import _AGENT_NAME_RE, is_registered_agent_name
 
@@ -949,6 +950,9 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
                     _directive_owner_origin=(
                         persons_request and is_host_owner_dashboard_request(request)
                     ),
+                    # A teammate's request carries its own mark: the turn's entry holds
+                    # the owner's turn rights for it only in a session.
+                    _directive_teammate_origin=sender_of(request) if persons_request else (),
                     _outside_text=outside,
                     # The prompt is the flattened conversation, not one typed
                     # message: it never starts a KAS MCP sign-in.

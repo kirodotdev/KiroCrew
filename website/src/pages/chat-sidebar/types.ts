@@ -215,6 +215,7 @@ export interface HistoryItem {
   agent?: string  // persisted in JSONL metadata (set on session create + agent switch)
   memory_mode?: 'persistent' | 'incognito' | 'temporary'
   folder_id?: string  // folder the session was filed in; used to group search results
+  attribution?: SessionAttribution | null  // who started it, on a Shared Crew
 }
 
 export interface AgentInfo {

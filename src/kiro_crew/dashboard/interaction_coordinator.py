@@ -9,6 +9,11 @@ from collections.abc import Callable
 from typing import Any
 
 from kiro_crew.constants import DENY_CAUSE_APPROVAL_TIMEOUT
+from kiro_crew.dashboard.crew_api_question_index import (
+    card_ended,
+    card_opened,
+    owner_read_covers,
+)
 from kiro_crew.shared_crew.collab import DecisionKind, DecisionState
 from kiro_crew.shared_crew.collaborators import (
     broadcast_to_collaborators,
@@ -257,14 +262,20 @@ class ApprovalCoordinator:
         # the lane, the command palette and Crew Companion's session watch all
         # keep reading the slot as idle until some unrelated push happens.
         _push_slots(state)
-        timeout = (
+        from kiro_crew.dashboard import deferred_approvals, session_approvals
+        from kiro_crew.dashboard.approval_posture import was_mode_answered
+        from kiro_crew.late_approvals import card_secs, note_answered_by_mode, note_yes_holds
+
+        timeout = card_secs(
             state._BACKGROUND_APPROVAL_TIMEOUT_SECS if is_background else state._APPROVAL_TIMEOUT
         )
-        from kiro_crew.dashboard import session_approvals
-
         try:
             approved = await asyncio.wait_for(future, timeout=timeout)
             session_approvals.pass_session_yes(state, approval_id, future)
+            if was_mode_answered(state, approval_id):
+                note_answered_by_mode()
+            if (holds := deferred_approvals.holds_of(future)) is not None:
+                note_yes_holds(holds)
             if deny_override is not None:
                 deny_override["scope"] = str(record.get(_OVERRIDE_SCOPE, "")) if approved else ""
                 deny_override["by"] = str(record.get(_OVERRIDE_BY, "")) if approved else ""
@@ -570,6 +581,16 @@ def _embed_is_polling(state: Any, slot_key: str) -> bool:
     return polled is not None and _monotonic() - polled <= _EMBED_POLL_LIVE_SECS
 
 
+def _card_payload(fields: dict[str, Any], brief: dict[str, str]) -> dict[str, Any]:
+    """A blocking card's ``question_card`` payload: *fields*, its ``brief`` when it has
+    one, then ``ts``. A card with no brief is the payload it always was."""
+    payload = dict(fields)
+    if brief:
+        payload["brief"] = brief
+    payload["ts"] = time.time()
+    return payload
+
+
 class QuestionCoordinator:
     """Own stateless cards and legacy blocking question futures."""
 
@@ -607,12 +628,28 @@ class QuestionCoordinator:
         redact_url: _Redactor,
         redact_secret: _Redactor,
     ) -> list[dict]:
+        from kiro_crew.validation_parts.ask_question_card import (
+            _ASK_MAX_CONSEQUENCE_LEN,
+            _ASK_MAX_REASON_LEN,
+            brief_text_cut,
+        )
+
         safe_questions: list[dict] = []
         seen_questions: set[str] = set()
         for question in questions:
             safe_question = dict(question)
             for field in ("question", "header"):
                 safe_question[field] = _redact(safe_question.get(field), redact_url, redact_secret)
+            if "recommended_reason" in safe_question:
+                safe_question["recommended_reason"] = _redact(
+                    safe_question["recommended_reason"], redact_url, redact_secret
+                )
+            if "recommended_reason" in safe_question:
+                # The brief fields are cut after redaction (``validate_ask_user_question``
+                # leaves them whole within a bound).
+                safe_question["recommended_reason"] = brief_text_cut(
+                    str(safe_question["recommended_reason"] or ""), _ASK_MAX_REASON_LEN
+                )
             normalized = " ".join(str(safe_question.get("question") or "").split()).casefold()
             if normalized in seen_questions:
                 raise ValueError(
@@ -625,8 +662,15 @@ class QuestionCoordinator:
             seen_labels: set[str] = set()
             for option in safe_question.get("options") or []:
                 safe_option = dict(option)
-                for field in ("label", "description"):
-                    safe_option[field] = _redact(safe_option.get(field), redact_url, redact_secret)
+                for field in ("label", "description", "consequence"):
+                    if field in safe_option or field != "consequence":
+                        safe_option[field] = _redact(
+                            safe_option.get(field), redact_url, redact_secret
+                        )
+                if "consequence" in safe_option:
+                    safe_option["consequence"] = brief_text_cut(
+                        str(safe_option["consequence"] or ""), _ASK_MAX_CONSEQUENCE_LEN
+                    )
                 normalized_label = " ".join(str(safe_option.get("label") or "").split()).casefold()
                 if normalized_label in seen_labels:
                     raise ValueError(
@@ -636,8 +680,41 @@ class QuestionCoordinator:
                 seen_labels.add(normalized_label)
                 safe_options.append(safe_option)
             safe_question["options"] = safe_options
+            if "recommended" in safe_question:
+                # Redacted as its label is, so it still names that option; one it no
+                # longer names is dropped with its reason.
+                recommended = _redact(safe_question["recommended"], redact_url, redact_secret)
+                if recommended in {str(o.get("label") or "") for o in safe_options}:
+                    safe_question["recommended"] = recommended
+                else:
+                    safe_question.pop("recommended", None)
+                    safe_question.pop("recommended_reason", None)
             safe_questions.append(safe_question)
         return safe_questions
+
+    @staticmethod
+    def redact_brief(
+        brief: dict[str, str] | None,
+        *,
+        redact_url: _Redactor,
+        redact_secret: _Redactor,
+    ) -> dict[str, str]:
+        """The card's brief (``background``, ``why_you``) redacted like its questions."""
+        from kiro_crew.validation_parts.ask_question_card import (
+            _ASK_MAX_BACKGROUND_LEN,
+            _ASK_MAX_WHY_YOU_LEN,
+            brief_text_cut,
+        )
+
+        caps = {"background": _ASK_MAX_BACKGROUND_LEN, "why_you": _ASK_MAX_WHY_YOU_LEN}
+        # Redacted whole, then cut: a cut first could split a credential so its
+        # pattern does not match.
+        safe = {
+            field: brief_text_cut(_redact(brief.get(field), redact_url, redact_secret), cap)
+            for field, cap in caps.items()
+            if brief and brief.get(field)
+        }
+        return {field: value for field, value in safe.items() if value}
 
     @staticmethod
     async def post_card(
@@ -762,16 +839,15 @@ class QuestionCoordinator:
         slot_key: str,
         questions: list[dict],
         timeout: int | None,
+        brief: dict[str, str] | None = None,
     ) -> dict[str, str] | None:
         loop = asyncio.get_running_loop()
         future: asyncio.Future[dict[str, str] | None] = loop.create_future()
         safe_questions = state._redact_questions(questions)
-        payload = {
-            "ask_id": ask_id,
-            "slot": slot_key,
-            "questions": safe_questions,
-            "ts": time.time(),
-        }
+        payload = _card_payload(
+            {"ask_id": ask_id, "slot": slot_key, "questions": safe_questions},
+            state._redact_brief(brief) if brief else {},
+        )
         state._pending_questions[ask_id] = payload
         state._question_futures[ask_id] = future
         state.mark_question_pending(slot_key, blocking=True, card_id=ask_id)
@@ -787,6 +863,7 @@ class QuestionCoordinator:
 
         window = timeout if timeout is not None else state._QUESTION_TIMEOUT_DEFAULT
         window = max(1, min(int(window), state._QUESTION_TIMEOUT_MAX))
+        card_opened(state, payload, time.time() + window, future)
         terminal_reason = "withdrawn"
         try:
             answers = await asyncio.wait_for(future, timeout=window)
@@ -804,6 +881,10 @@ class QuestionCoordinator:
         finally:
             state._pending_questions.pop(ask_id, None)
             state._question_futures.pop(ask_id, None)
+            # Ended already unless nobody settled it: its window ran out or its caller left.
+            card_ended(
+                state, ask_id, "expired" if terminal_reason == "expired" else "tool_cancelled"
+            )
             settle_after_wait(
                 state,
                 decision_id,
@@ -883,6 +964,7 @@ class QuestionCoordinator:
             ask["reason"] = terminal_reason
         QuestionCoordinator._record_resolution(state, ask_id, terminal_reason)
         future.set_result(answers)
+        card_ended(state, ask_id, terminal_reason)
         if responder is None:
             # No verified responder: an expiry or withdrawal closes the decision,
             # any other ending resolves it with an Unknown responder.
@@ -960,6 +1042,7 @@ class QuestionCoordinator:
         slot_key: str,
         session_key: str,
         questions: list[dict],
+        brief: dict[str, str] | None = None,
     ) -> int | None:
         """Show a blocking card for *session_key*'s own slot; return clients reached.
 
@@ -967,22 +1050,22 @@ class QuestionCoordinator:
         Zero clients means nobody can answer. The ask is then torn down at once so
         the caller can fall back instead of blocking on a card no one sees, unless it
         was already settled during the send, whose outcome is kept for collection, or
-        an app embed is polling the slot's cards (counted as one client).
+        an app embed is polling the slot's cards or the machine owner read the whole
+        list of waiting questions lately (``owner_read_covers``, never for a card that
+        approves a browser step), each counted as one client.
         An ask withdrawn while the send was still awaiting its sockets also yields 0.
         ``None``
         means only live asks occupy the retention cap, so this ask was not registered.
         """
         safe_questions = state._redact_questions(questions)
+        safe_brief = state._redact_brief(brief) if brief else {}
         if not QuestionCoordinator._reserve_agent_ask_slot(state):
             return None
         loop = asyncio.get_running_loop()
         future: asyncio.Future[dict[str, str] | None] = loop.create_future()
-        payload = {
-            "ask_id": ask_id,
-            "slot": slot_key,
-            "questions": safe_questions,
-            "ts": time.time(),
-        }
+        payload = _card_payload(
+            {"ask_id": ask_id, "slot": slot_key, "questions": safe_questions}, safe_brief
+        )
         now = _monotonic()
         state._agent_asks[ask_id] = {
             "session_key": session_key,
@@ -1009,7 +1092,13 @@ class QuestionCoordinator:
             # The tool gave up while this send was awaiting a slow socket, and its
             # withdrawal already retired the card: nothing is left to watch.
             return 0
-        if clients == 0 and not future.done() and not _embed_is_polling(state, slot_key):
+        unseen = clients == 0 and not future.done() and not _embed_is_polling(state, slot_key)
+        if unseen:
+            unseen = not await owner_read_covers(state, slot_key, safe_questions)
+            if state._agent_asks.get(ask_id) is not retained:
+                # Withdrawn while the owner's chat list was read.
+                return 0
+        if unseen and not future.done():
             QuestionCoordinator.resolve(state, ask_id, None, reason="no_client")
             state._agent_asks.pop(ask_id, None)
             return 0
@@ -1017,6 +1106,10 @@ class QuestionCoordinator:
         # awaiting the sockets in its snapshot. That outcome was already accepted, so
         # keep it for the tool to collect even when the send itself reached nobody.
         clients = max(clients, 1)
+        card_opened(state, payload, time.time() + retained["deadline"] - _monotonic())
+        if future.done():
+            # Settled during the awaits above, when there was no question to end yet.
+            card_ended(state, ask_id, retained["reason"])
         retained["watcher"] = asyncio.create_task(
             QuestionCoordinator._watch_agent_ask(state, ask_id, state._AGENT_ASK_STALE_SECS)
         )
@@ -1082,10 +1175,22 @@ class QuestionCoordinator:
 
     @staticmethod
     def withdraw_agent_ask(state: Any, ask_id: str, session_key: str) -> bool:
-        """The tool call was cancelled: pull the card and forget the ask."""
+        """The tool call was cancelled: pull the card and forget the ask.
+
+        A card two tool calls wait on (``ask["waiters"]``, set where a second call
+        joins it) stays, open or answered, for the other one: only the last call
+        to leave pulls it and forgets its answer.
+        """
         ask = state._agent_asks.get(ask_id)
         if ask is None or ask["session_key"] != session_key:
             return False
+        waiters = ask.get("waiters", 1)
+        if waiters > 1:
+            ask["waiters"] = waiters - 1
+            return True
+        if not ask["future"].done():
+            # The index tells a withdrawn tool call from a stopped turn; the card does not.
+            card_ended(state, ask_id, "tool_cancelled")
         QuestionCoordinator.resolve(state, ask_id, None, reason="withdrawn")
         state._agent_asks.pop(ask_id, None)
         return True

@@ -389,7 +389,7 @@ class TestEveryGovernedPath:
         """A save whose pass runs in full whatever the setting (``always_scan``: a
         teammate's turn) never reads the entry the owner's save built with it off."""
         from kiro_crew.dashboard import chat_persistence
-        from kiro_crew.dashboard.slot_persistence.transcript_merge import _row_digest
+        from kiro_crew.dashboard.row_digests import row_digest
         from kiro_crew.security.redaction_switch import always_scan
 
         token = _github_token()
@@ -404,7 +404,7 @@ class TestEveryGovernedPath:
             if build == "entry":
                 return chat_persistence._build_message_entry(dict(row), attachments=attachments)
             entry, _line = chat_persistence._build_message_line(
-                dict(row), attachments=attachments, digest=_row_digest(row)
+                dict(row), attachments=attachments, digest=row_digest(row)
             )
             return entry
 

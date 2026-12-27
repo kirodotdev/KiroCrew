@@ -10,8 +10,11 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import random
 import sys
+import threading
+import time
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -482,14 +485,119 @@ def test_the_parent_watch_exits_when_the_gateway_is_gone(monkeypatch) -> None:
         exited.append(code)
         raise SystemExit(code)
 
-    monkeypatch.setattr(cwc, "_parent_gone", lambda parent: True)
+    monkeypatch.setattr(cwc, "_parent_gone", lambda parent, started: True)
     monkeypatch.setattr(cwc, "_PARENT_POLL_SECS", 0)
     monkeypatch.setattr(cwc.os, "_exit", fake_exit)
 
     with pytest.raises(SystemExit):
-        cwc._watch_parent(1)
+        cwc._watch_parent(1, None)
 
     assert exited == [0]
+
+
+# Fake pids for the parent watch, distinct from this process and its parent, so
+# a fake liveness or token answer never stands for a real process here.
+_GATEWAY = max(os.getpid(), os.getppid()) + 1_000_000
+_LAUNCHER = _GATEWAY + 1
+
+
+def _windows_gateway(monkeypatch, alive: set[int], tokens: list[str | None]) -> list[float]:
+    """Look like Windows, the gateway pid reading *tokens* in turn; the watcher's sleeps."""
+    import kiro_crew.embeddings_child as child_mod
+    import kiro_crew.platform_compat as platform_compat
+
+    reads = iter(tokens)
+    monkeypatch.setattr(child_mod, "_IS_WINDOWS", True)
+    monkeypatch.setattr(platform_compat, "pid_exists", lambda pid: pid in alive)
+    monkeypatch.setattr(
+        platform_compat,
+        "process_start_time",
+        lambda pid: next(reads, None) if pid == _GATEWAY else None,
+    )
+    watcher = threading.get_ident()
+    sleeps: list[float] = []
+
+    class _Clock:
+        def __getattr__(self, name: str) -> Any:
+            return getattr(time, name)
+
+        def sleep(self, secs: float) -> None:
+            if threading.get_ident() != watcher:
+                time.sleep(secs)
+                return
+            if len(sleeps) == 3:
+                raise AssertionError("the watch kept a gateway that is gone")
+            sleeps.append(secs)
+
+    def fake_exit(code: int) -> None:
+        raise SystemExit(code)
+
+    monkeypatch.setattr(cwc, "time", _Clock())
+    monkeypatch.setattr(cwc.os, "_exit", fake_exit)
+    return sleeps
+
+
+def test_the_parent_watch_exits_when_windows_reuses_the_gateway_pid(monkeypatch) -> None:
+    # The gateway exited and Windows gave its pid to another process.
+    sleeps = _windows_gateway(monkeypatch, {_GATEWAY}, ["1000", "2000"])
+
+    with pytest.raises(SystemExit) as exited:
+        cwc._watch_parent(_GATEWAY, "1000")
+
+    assert exited.value.code == 0
+    assert len(sleeps) == 1
+
+
+def test_a_live_venv_launcher_does_not_keep_a_gone_gateway(monkeypatch) -> None:
+    # The child's own parent is a venv redirector that outlives the gateway.
+    sleeps = _windows_gateway(monkeypatch, {_GATEWAY, _LAUNCHER}, ["1000", "2000"])
+    monkeypatch.setattr(os, "getppid", lambda: _LAUNCHER)
+
+    parent = cwc._watched_parent(["consolidation_write_child.py", str(_GATEWAY), "1000"])
+    with pytest.raises(SystemExit):
+        cwc._watch_parent(*parent)
+
+    assert parent == (_GATEWAY, "1000")
+    assert len(sleeps) == 1
+
+
+def test_the_spawn_names_the_gateway_on_the_child_command_line(monkeypatch) -> None:
+    import subprocess
+
+    import kiro_crew.platform_compat as platform_compat
+
+    seen: list[list[str]] = []
+
+    class _Subprocess:
+        def __getattr__(self, name: str) -> Any:
+            return getattr(subprocess, name)
+
+        def Popen(self, argv: list[str], **kwargs: Any) -> Any:  # noqa: N802 - stands in for Popen
+            seen.append(argv)
+            raise OSError("not started")
+
+    monkeypatch.setattr(cwc, "subprocess", _Subprocess())
+    with pytest.raises(OSError):
+        WriteChild()._spawn()
+
+    assert seen == [
+        platform_compat.isolated_python_argv(
+            "-P", "-m", cwc._CHILD_MODULE, *cwc.parent_identity_argv()
+        )
+    ]
+    assert seen[0][-2] == str(os.getpid())
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="reads a real Windows creation token")
+def test_a_live_windows_gateway_keeps_its_token_across_checks() -> None:
+    import kiro_crew.embeddings_child as child_mod
+    import kiro_crew.platform_compat as platform_compat
+
+    me = os.getpid()
+    started = platform_compat.process_start_time(me)
+
+    assert started
+    assert [child_mod._parent_gone(me, started) for _ in range(3)] == [False, False, False]
 
 
 def test_a_kept_store_is_closed_when_the_cap_is_passed(tmp_path) -> None:

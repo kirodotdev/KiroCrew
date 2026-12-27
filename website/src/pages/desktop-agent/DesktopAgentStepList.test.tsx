@@ -1,9 +1,10 @@
 /**
  * The opened run's step feed and reply keep their newest line in view, and
  * with their scrollbars hidden at rest each fades the edge that hides more of
- * it: at the newest line the top, since the start is out of view.
+ * it: at the newest line the top, since the start is out of view. A reply
+ * that was finished when the island opened shows from its top.
  */
-import { describe, expect, it, onTestFinished, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, fireEvent, screen } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
 import { installInitialResizeObserver } from '../../test/initialResizeObserver'
@@ -114,5 +115,52 @@ describe('desktop agent reply: edge cues', () => {
     content.px = 496
     view.rerender(replyOf(`Done. ${'More words came. '.repeat(40)}`))
     cuesFromNewest(screen.getByTestId('desktop-agent-reply'))
+  })
+})
+
+describe('desktop agent reply: where it starts', () => {
+  const replied = (reply: string, streaming: boolean) => feedOf({ reply, streaming })
+  const reply = () => screen.getByTestId('desktop-agent-reply')
+
+  /** jsdom lays nothing out: every element is 500 px tall. */
+  beforeEach(() => { vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(500) })
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('opens at its top when it is finished, and stays there', () => {
+    const view = renderWithProviders(<Reply feed={replied('9 sessions. Waiting for you: "A".', false)} slot="s" />)
+    expect(reply().scrollTop).toBe(0)
+    view.rerender(<Reply feed={replied('9 sessions. Waiting for you: "A". More.', false)} slot="s" />)
+    expect(reply().scrollTop).toBe(0)
+  })
+
+  it('follows its newest line while it streams, also once it is done', () => {
+    const view = renderWithProviders(<Reply feed={replied('9 sess', true)} slot="s" />)
+    expect(reply().scrollTop).toBe(500)
+    reply().scrollTop = 440
+    view.rerender(<Reply feed={replied('9 sessions.', true)} slot="s" />)
+    expect(reply().scrollTop).toBe(500)
+    reply().scrollTop = 440
+    view.rerender(<Reply feed={replied('9 sessions. Done.', false)} slot="s" />)
+    expect(reply().scrollTop).toBe(500)
+  })
+
+  it('stays where the person scrolled while it streams', () => {
+    const view = renderWithProviders(<Reply feed={replied('9 sess', true)} slot="s" />)
+    reply().scrollTop = 100
+    fireEvent.scroll(reply())
+    view.rerender(<Reply feed={replied('9 sessions.', true)} slot="s" />)
+    expect(reply().scrollTop).toBe(100)
+  })
+
+  it('follows a new reply that starts to stream in the open box', () => {
+    const view = renderWithProviders(<Reply feed={replied('Looking.', false)} slot="s" />)
+    expect(reply().scrollTop).toBe(0)
+    view.rerender(<Reply feed={replied('9 sess', true)} slot="s" />)
+    expect(reply().scrollTop).toBe(500)
+    // From then on it is a box like any other: scrolled up, it stays.
+    reply().scrollTop = 100
+    fireEvent.scroll(reply())
+    view.rerender(<Reply feed={replied('9 sessions.', true)} slot="s" />)
+    expect(reply().scrollTop).toBe(100)
   })
 })

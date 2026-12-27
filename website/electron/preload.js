@@ -486,6 +486,8 @@ if (!REMOTE_GATEWAY && process.platform === "darwin") {
       return ipcRenderer.invoke("desktop-agent:state", state);
     },
     hidePanel: () => ipcRenderer.send("desktop-agent:hide"),
+    // The pointer is over a clear corner of the panel's window (true), or not.
+    passClicks: (on) => ipcRenderer.send("desktop-agent:pass-clicks", on === true),
     getMicStatus: () => ipcRenderer.invoke("desktop-agent:mic-status"),
     askMic: () => ipcRenderer.invoke("desktop-agent:ask-mic"),
     onShellStop: (cb) => subscribe("desktop-agent:shell-stop", cb),
@@ -493,6 +495,13 @@ if (!REMOTE_GATEWAY && process.platform === "darwin") {
     onPanelHidden: (cb) => subscribe("desktop-agent:panel-hidden", cb),
     // The panel is in view again: its window shows, and no lock covers it.
     onPanelShown: (cb) => subscribe("desktop-agent:panel-shown", cb),
+    // Where the click that activated the panel's window went down (`down`) and
+    // came up, in CSS pixels. The page got no event of the press.
+    onFirstClick: (cb) => {
+      const heard = (_event, at) => cb({ down: at?.down === true, x: Number(at?.x), y: Number(at?.y) });
+      ipcRenderer.on("desktop-agent:first-click", heard);
+      return () => ipcRenderer.removeListener("desktop-agent:first-click", heard);
+    },
     onStopOtherVoice: (cb) => subscribe("desktop-agent:stop-other-voice", cb),
     claimMic: () => ipcRenderer.send("desktop-agent:claim-mic"),
     // The panel page's measured size; the main process clamps it and answers
@@ -502,6 +511,13 @@ if (!REMOTE_GATEWAY && process.platform === "darwin") {
       const { width, height } = size;
       if (!Number.isFinite(width) || !Number.isFinite(height)) return Promise.resolve(false);
       return ipcRenderer.invoke("desktop-agent:panel-size", { width, height });
+    },
+    // The agent's open_in_app: the main window comes up on a session or a
+    // dashboard page. Answers whether it showed it, null where this is not the panel.
+    openInApp: (request) => {
+      const { id, route, expiresAt } = request && typeof request === "object" ? request : {};
+      if (typeof id !== "string" || typeof route !== "string" || !Number.isFinite(expiresAt)) return Promise.resolve(false);
+      return ipcRenderer.invoke("desktop-agent:open-in-app", { id, route, expiresAt });
     },
   });
 }

@@ -14,6 +14,7 @@ const {
   buildGatewayEnvironment,
   bundledKasEnvironment,
   gatewayBytecodeEnvironment,
+  withoutAppImageMount,
 } = require("./gateway-env");
 const { readSystemProxyEnvironment } = require("./system-proxy-env");
 const {
@@ -381,11 +382,7 @@ function createGatewaySupervisor({
     resolveBin: resolveGatewayBin,
     // Built per spawn, not here: recovering the launchd PATH shells out, and
     // a launch whose crew never opted in must not pay for it.
-    getEnv: () => {
-      const { KIROCREW_PORT: _unused, ...tunnelEnv } = processObj.env;
-      const recovered = recoverLaunchdPath(tunnelEnv.PATH || "");
-      return recovered ? { ...tunnelEnv, PATH: recovered.path } : tunnelEnv;
-    },
+    getEnv: sshHelperEnv,
     isWindows: IS_WIN,
     log: glog,
     setTimeoutFn,
@@ -425,8 +422,10 @@ function createGatewaySupervisor({
     });
   }
 
-  function connectedComputersHostEnv() {
-    const { KIROCREW_PORT: _unused, ...hostEnv } = processObj.env;
+  // The environment of both ssh helpers. ssh runs the user's own programs
+  // (ProxyCommand, askpass), so an AppImage's mount entries are dropped.
+  function sshHelperEnv() {
+    const { KIROCREW_PORT: _unused, ...hostEnv } = withoutAppImageMount(processObj.env);
     const recovered = recoverLaunchdPath(hostEnv.PATH || "");
     return recovered ? { ...hostEnv, PATH: recovered.path } : hostEnv;
   }
@@ -435,7 +434,7 @@ function createGatewaySupervisor({
     enabled: readConnectedComputersPreview,
     spawn,
     resolveBin: resolveGatewayBin,
-    getEnv: connectedComputersHostEnv,
+    getEnv: sshHelperEnv,
     getInstances: () => instancesFromStore(store),
     onState: (state) => onConnectedComputersState(state),
     supported: processObj.platform === "linux",
@@ -491,7 +490,7 @@ function createGatewaySupervisor({
     waitForPortFree,
     waitForIncumbentExit,
   });
-  const { fetchRemoteToken, mintLocalToken, ownsLocalListener } = createTokenSources({
+  const { fetchRemoteToken, mintLocalToken, ownsLocalListener, loopbackNameUncovered } = createTokenSources({
     store,
     port: PORT,
     backendUrl: BACKEND_URL,
@@ -704,8 +703,13 @@ function createGatewaySupervisor({
   // Host-capability IPC may verify only this launch's primary gateway. Keep the
   // port out of the public call shape so an untrusted renderer cannot turn the
   // supervisor's process inspection into an arbitrary-port probe.
-  function probePrimaryPortOwner() {
-    return probeGatewayPortOwner(PORT);
+  // A gateway that reports its other loopback family held elsewhere shares
+  // `localhost` with that holder, so the port is not ours whatever the pids say.
+  async function probePrimaryPortOwner() {
+    if (loopbackNameUncovered(BACKEND_URL)) return "foreign";
+    const verdict = await probeGatewayPortOwner(PORT);
+    // Asked again: a listener can be lost while the pid probe runs.
+    return loopbackNameUncovered(BACKEND_URL) ? "foreign" : verdict;
   }
 
   // The LISTEN socket, not an HTTP answer, is the mutex. A wedged process or
@@ -1225,7 +1229,8 @@ function createGatewaySupervisor({
   // userStop: true only for a Quit the user chose; restart: the app relaunches next.
   function stopGatewayOnQuit({ userStop = false, restart = false } = {}) {
     tunnelKeeper.stop();
-    stopGatewayGracefully({ userStop, restart })
+    // Returned so the quit can wait for it (quit-hold.js); it never rejects.
+    return stopGatewayGracefully({ userStop, restart })
       .catch((error) => console.error("Gateway stop failed:", error?.message));
   }
 
@@ -1549,7 +1554,7 @@ function createGatewaySupervisor({
     start: startGateway,
     connect: showLoadingThenConnect,
     mintLocalToken,
-    ownsLocalListener, getGatewayOwnership,
+    ownsLocalListener, getGatewayOwnership, loopbackNameUncovered,
     fetchRemoteToken,
     entryUrl: dashboardEntryUrl,
     probePrimaryPortOwner,

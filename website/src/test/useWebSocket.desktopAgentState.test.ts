@@ -9,7 +9,7 @@ import { Provider } from 'react-redux'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createTestStore } from './helpers'
 import { useWebSocket } from '../hooks/useWebSocket'
-import { DESKTOP_AGENT_STATE_QUERY_KEY } from '../api/desktopAgentStateQuery'
+import { DESKTOP_AGENT_STATE_QUERY_KEY, DUPLEX_VOICE_CHOICE_QUERY_KEY } from '../api/desktopAgentStateQuery'
 
 vi.mock('../api/client', () => ({
   api: {
@@ -82,6 +82,25 @@ describe('useWebSocket desktop_agent_state', () => {
   it('caches the State the frame carries as its data, the envelope every owner frame uses', () => {
     deliver({ type: 'desktop_agent_state', data: STATE })
     expect(qc.getQueryData(DESKTOP_AGENT_STATE_QUERY_KEY)).toEqual(STATE)
+  })
+
+  it('reads the voice provider\'s choice again with every frame, also when none is in use before and after', () => {
+    const store = createTestStore()
+    const wrapper = ({ children }: { children: React.ReactNode }) =>
+      createElement(Provider, { store }, createElement(QueryClientProvider, { client: qc }, children))
+    renderHook(() => useWebSocket(), { wrapper })
+    act(() => { WS_INSTANCES[0].simulateOpen() })
+    const stale = () => qc.getQueryState(DUPLEX_VOICE_CHOICE_QUERY_KEY)?.isInvalidated
+    const frame = (duplex_voice: string) => {
+      qc.setQueryData(DUPLEX_VOICE_CHOICE_QUERY_KEY, {})
+      act(() => { WS_INSTANCES[0].simulateMessage({ type: 'desktop_agent_state', data: { ...STATE, duplex_voice } }) })
+    }
+    frame('acme')
+    expect(stale()).toBe(true)
+    frame('')
+    expect(stale()).toBe(true)
+    frame('')
+    expect(stale()).toBe(true)
   })
 
   it('takes no State from beside the type', () => {

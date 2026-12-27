@@ -1,3 +1,4 @@
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { useId, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -71,7 +72,8 @@ export default function McpToolAlwaysAllow({ server, tool, toolOff }: { server: 
   const handoffHint = useMcpHandoffHint()
   const ref = toolGrantRef(server, tool)
   const on = !!ref && !!data?.grants.some(g => g.ref.toLowerCase() === ref.toLowerCase())
-  const refusal = refusalText(data?.refusal)
+  const held = useOwnerOnlyAction('security_policy.write')
+  const refusal = held ? i18nT('sharedCrew.owner_only') : refusalText(data?.refusal)
   const set = useMutation({
     mutationFn: (next: boolean) => api.mcpToolGrantSet(ref, next),
     onSuccess: (snap: McpToolGrants) => { qc.setQueryData(toolGrantsKey(server), snap) },
@@ -81,7 +83,7 @@ export default function McpToolAlwaysAllow({ server, tool, toolOff }: { server: 
   // An off tool shows its switch only while granted, and keeps it once pressed, so the focus stays.
   if (!ref || (toolOff && !on && set.isIdle)) return null
   // Existing base grants stay removable; an overlay-owned list cannot be changed here.
-  const refused = !!refusal && (!on || data?.refusal === 'set_elsewhere')
+  const refused = held || (!!refusal && (!on || data?.refusal === 'set_elsewhere'))
   const description = refused ? refusal : i18nT(on ? 'pages.overview.mcpTab.always_allow_undo' : 'pages.overview.mcpTab.always_allow_hint')
   // `contents`: the switch sits in the tool's own grid cell beside the tool name,
   // and the hint and error take the cell's full width under both.
@@ -154,6 +156,7 @@ export function McpOtherToolGrants({ servers, listsTools }: {
 function McpOtherToolGrant({ grantRef, granted, onOff }: { grantRef: string; granted: boolean; onOff: (ref: string) => void }) {
   const qc = useQueryClient()
   const refId = useId()
+  const held = useOwnerOnlyAction('security_policy.write')
   const handoffWouldLoseEdits = useMcpHandoffWouldLoseEdits()
   const handoffHint = useMcpHandoffHint()
   const off = useMutation({
@@ -172,7 +175,7 @@ function McpOtherToolGrant({ grantRef, granted, onOff }: { grantRef: string; gra
       <span className="inline-flex items-center gap-2">
         <Toggle
           checked={granted}
-          disabled={!granted}
+          disabled={!granted || held}
           busy={off.isPending}
           label={i18nT('pages.overview.mcpTab.always_allow')}
           describedBy={refId}

@@ -351,6 +351,11 @@ class WarmSessionPool:
         await self._ensure_background_unless_lazy()
         self._deps.logger.info("Background session ready")
 
+        # This start runs in its caller's task, which ``close_all`` does not
+        # cancel; a close that began during the awaits above has already
+        # cancelled the pool's tasks, so a fill or loop made now outlives it.
+        if getattr(self._owner, "final_drain_started", False) is True:
+            return
         if self._pool_size:
             task = asyncio.create_task(self._owner._fill_warm_pool())
             self._owner._background_tasks.add(task)
