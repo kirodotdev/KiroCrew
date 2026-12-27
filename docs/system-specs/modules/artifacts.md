@@ -3509,6 +3509,18 @@ or the `data-sourcepos` of a fence the block assembler leaves to react-markdown)
 while a diagram or diff block, which marks no source lines, adds none of its own
 at either end of the selection. Copy still copies the rendered text.
 
+The artifact page's advice follows the kind (`ArtifactDetailPageBody.tsx`). Its tip
+asks to select text on `markdown` only. A `text` artifact has a button in that place
+which opens and closes the Comments panel, and every other kind gets the tip that
+names the panel and Agent chat. A closed panel stays mounted, hidden, and reopening it
+shows the text typed there, the submit bar's overall instruction too. With nothing to
+send the bar draws nothing and keeps its instruction. The empty Comments panel asks for
+a selection on `markdown`, `widget` and `html`, and otherwise says only that there
+are no comments (`CommentsSidebar`'s `selectable`, default true for its other
+hosts). A `text` body is drawn in a shadow root, which a selection does not reach;
+when the highlighter cannot start it is plain page text, and a selection still opens
+the composer there, though the page does not advise it.
+
 ## Not built
 
 - **Live refresh bindings**: no cron, script or MCP-tool source rewrites an

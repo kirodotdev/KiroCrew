@@ -57,10 +57,18 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.sessions")
 
 
 async def api_session_delete(request: web.Request) -> web.Response:
-    """DELETE /api/sessions/{key} — permanently delete a history session."""
+    """DELETE /api/sessions/{key} — permanently delete a history session.
+
+    ``app_launch=<app>`` says an app's page asked the person for it, and holds it to the
+    chats that app declares (``app_chat_launch.app_delete_refusal``).
+    """
+    from kiro_crew.dashboard.app_chat_launch import app_delete_refusal
+
     state: DashboardState = request.app["state"]
     key = request.match_info["key"]
     refusal = await _app_transcript_refusal(request, state, key, "session_delete")
+    if refusal is None:
+        refusal = await app_delete_refusal(request, state, key)
     if refusal is not None:
         return refusal
     if not state.conversation_log:

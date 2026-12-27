@@ -516,6 +516,7 @@ class TestReading:
         there, other = _stage_windows(fakes, [("Plan", _THERE, True), (title, _THERE_TOO, False)])
         field = _stage_element(fakes, {"role": "AXTextArea"})
         fakes.ax.attrs[(field, "AXSelectedText")] = fakes.new_string("chosen words")
+        fakes.ax.attrs[(field, "AXValue")] = fakes.new_string("The chosen words.")
         fakes.ax.attrs[(_H_ELEMENT, "AXFocusedUIElement")] = field
         fakes.ax.attrs[(field, "AXWindow")] = other
         # The focus moved to the named window while that was walked.
@@ -528,6 +529,7 @@ class TestReading:
         there, other = _stage_windows(fakes, [("", _THERE, True), ("", _THERE_TOO, False)])
         field = _stage_element(fakes, {"role": "AXTextArea"})
         fakes.ax.attrs[(field, "AXSelectedText")] = fakes.new_string("chosen words")
+        fakes.ax.attrs[(field, "AXValue")] = fakes.new_string("The chosen words.")
         fakes.ax.attrs[(_H_ELEMENT, "AXFocusedUIElement")] = field
         if owner:
             fakes.ax.attrs[(field, "AXWindow")] = other if owner == "untitled" else there

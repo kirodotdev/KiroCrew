@@ -491,6 +491,12 @@
       "app_off": "Diese App ist ausgeschaltet und kann den Browser nicht zeigen. Schalte sie unter Apps ein, um die Seite wieder zu sehen.",
       "actions": "Was der Bot getan hat"
     },
+    "chatDelete": {
+      "asked_by": "Die App {{app}} möchte diesen Chat mit dem gesamten Verlauf löschen. Das lässt sich nicht rückgängig machen.",
+      "confirm": "Chat löschen",
+      "running": "In diesem Chat läuft noch eine Antwort. Durch das Löschen wird sie abgebrochen.",
+      "title": "„{{title}}“ löschen?"
+    },
     "browserSites": {
       "add_title": "Neue Website erlauben?",
       "add_asked_by": "{{app}} möchte die Website unten zu den Seiten hinzufügen, die sein eigener Agent besuchen darf.",
@@ -600,73 +606,6 @@
       "mate_also_called": "auch {{identity}} genannt",
       "no_mates_yet_open": "Noch keine Bots — Bots-Seite öffnen",
       "action_open_crewmates": "Bots öffnen"
-    },
-    "crewCompanion": {
-      "accessory": {
-        "coffee": "Kaffee",
-        "noprop": "Kein Objekt",
-        "partyhat": "Partyhut",
-        "popper": "Knallbonbon",
-        "shades": "Sonnenbrille",
-        "sleepmask": "Schlafmaske"
-      },
-      "break": {
-        "breathe": {
-          "1": "Lust auf ein paar langsame Atemzüge?",
-          "2": "Eine Minute Atmen könnte helfen.",
-          "3": "Magst du kurz mit mir atmen?",
-          "4": "Lass uns zusammen ein paar langsame Atemzüge nehmen.",
-          "5": "Eine kurze Atempause, wenn du magst."
-        },
-        "distance": {
-          "1": "Schau kurz auf etwas in der Ferne.",
-          "2": "Gönn deinen Augen einen weiten Blick.",
-          "3": "Ruh deine Augen zwanzig Sekunden am Horizont aus.",
-          "4": "Schau kurz aus dem Fenster.",
-          "5": "Lass deinen Blick in die Ferne schweifen."
-        },
-        "stretch": {
-          "1": "Wie wär's mit einer Dehnung?",
-          "2": "Roll kurz die Schultern nach hinten.",
-          "3": "Steh auf und schüttel dich kurz aus.",
-          "4": "Dein Rücken hätte gern eine Dehnung.",
-          "5": "Eine kurze Dehnung, dann geht's weiter."
-        },
-        "water": {
-          "1": "Kurze Wasserpause?",
-          "2": "Zeit für einen Schluck Wasser.",
-          "3": "Dein Glas könnte einen Nachschub vertragen.",
-          "4": "Ein bisschen Wasser täte jetzt gut.",
-          "5": "Kurzer Trink-Check — magst du etwas trinken?"
-        }
-      },
-      "breathe": {
-        "start": "Mit mir atmen"
-      },
-      "gallery": {
-        "noArt": "Dieser Begleiter hatte keine verwendbaren Grafiken",
-        "saveFailed": "Speichern fehlgeschlagen"
-      },
-      "menu": {
-        "change_avatar": "Avatar wechseln",
-        "quit": "Begleiter ausschalten"
-      },
-      "notif": {
-        "finishedTask": "Aufgabe erledigt",
-        "jobs_finished": "{{count}} Aufgaben abgeschlossen",
-        "open_session": "Sitzung öffnen",
-        "stoppedNamed": "Abgebrochen: {{name}}",
-        "taskStopped": "Aufgabe abgebrochen"
-      },
-      "panel": {
-        "breathe": {
-          "title": "Kurze Atempause?"
-        },
-        "close": "Schließen"
-      },
-      "state": {
-        "approval_pending": "Freigabe ausstehend"
-      }
     },
     "mochi": {
       "approval": {
@@ -4299,6 +4238,8 @@
       "systemNote": {
         "bot_limits_held_title": "Ein Bot fragt jetzt vor manchen Aktionen nach",
         "bot_limits_held_body": "Einige Grenzen für {{name}} ließen sich nicht wie festgelegt anwenden. Deshalb fragt er dich vor jeder Aktion, die sie betreffen, und das bleibt so. Erlaube oder lehne jede Aktion ab, wenn er fragt.",
+        "bot_turn_limit_paused_title": "Beiträge nicht gelisteter Bots in einem Thread pausiert",
+        "bot_turn_limit_paused_body": "{{name}} hat in einem Thread oder Kanal das Limit für aufeinanderfolgende Beiträge nicht gelisteter Bots erreicht ({{limit}}) und ignoriert dort jetzt deren Beiträge. Erwähnt eine Person den Bot dort in einer Nachricht, beginnt die Zählung von vorn.",
         "turn_limit_title": "Gespräch pausiert: Durchlauflimit",
         "turn_limit_body": "Ein Gespräch in {{surface}} hat sein Durchlauflimit erreicht und ist pausiert. Setze es im Dashboard zurück, um fortzufahren.",
         "default_model_applied_title": "Standardmodell übernommen",
@@ -20535,7 +20476,7 @@
       "bot_channels_senders": "Wem er zuhört",
       "bot_channels_senders_hint": "Slack-Mitglieds-IDs oder Profillinks, durch Kommas getrennt. Nur deine eigene ID eintragen, damit er nur dir zuhört. In Slack ein Profil öffnen, auf More klicken und Copy member ID oder Copy link to profile wählen.",
       "bot_channels_senders_trust_hint": "Bei {{trust}} kann ein Slack-Bot, den du hier einträgst, Werkzeuge ausführen, ohne dich zu fragen, wie eine eingetragene Person. Mit * dürfen das alle Personen und Slack-Bots in den unten eingetragenen Kanälen und Gruppen-Direktnachrichten auch, nie in einer Direktnachricht zu zweit.",
-      "bot_channels_senders_bot_limit_hint": "Mit * bekommt ein Slack-Bot, den du nicht mit seiner ID eingetragen hast, in einem Thread nur wenige Durchläufe in Folge (standardmäßig 5) und wartet dann, bis dort eine Person schreibt.",
+      "bot_channels_senders_bot_limit_hint": "Mit * bekommt ein Slack-Bot, den du nicht mit seiner ID eingetragen hast, in einem Thread nur eine begrenzte Zahl von Durchläufen in Folge (standardmäßig 200) und wartet dann, bis dort eine Person schreibt.",
       "bot_channels_conversations": "In welchen Kanälen er zuhört",
       "bot_channels_conversations_hint": "Leer heißt: jeder Kanal, in dem die App ist; Direktnachrichten zwischen zwei Personen kommen immer durch. Lade die App zuerst ein: Tippe im Kanal /invite @ und ihren Namen. Für eine Kanal-ID auf den Kanalnamen klicken und in About nach unten scrollen.",
       "bot_channels_relay_conversations_hint": "Gib mindestens eine Kanal-ID an: Der Bot hört nur in diesen Kanälen, nie in Direktnachrichten.",

@@ -54,7 +54,6 @@ from kiro_crew import platform_compat
 from kiro_crew.computer_use import (
     macos_ffi,
     other_space_macos,
-    render,
     session_macos,
     stuck_windows,
     walk_stop,
@@ -330,7 +329,7 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
         )
         elements: tuple[ElementRec, ...] = ()
         stats = WalkStats()
-        selected_text = ""
+        selected_text = selected_from = ""
         # Read ONCE per snapshot, then passed DOWN into the walk. Both answer a
         # question that has one answer for the whole tree, so reading either
         # per-node would add an AX round-trip to every one of up to ~1,400 nodes.
@@ -382,7 +381,17 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
 
                 # Of the whole app, so it can be the selection of a window that is off limits.
                 if focused is not None and other_space_macos.owner_may_be_read(focused, app):
-                    selected_text = _selected_text(focused, text_limit=req.text_limit)
+                    selected_text = _selected_text(focused)
+                    # The focused element may lie past the walk's budget, so its text is
+                    # read here.
+                    selected_from = macos_ffi.ax_str(focused, AX_VALUE) if selected_text else ""
+                    if not selected_from and (
+                        macos_ffi.ax_read_timed_out()
+                        or macos_ffi.ax_str(focused, AX_ROLE) in LABELLED_ROLES
+                    ):
+                        # A field has a text: this one could not be read, so its part is not
+                        # shown. A web page has none, and its rows are what can tell.
+                        selected_text = ""
 
                 snap = Snapshot(
                     app=app,
@@ -407,6 +416,7 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
                     window_bounds=bounds,
                     selected_text=selected_text,
                     web_page=_holds_page(app, stats),
+                    selected_from=selected_from,
                 )
                 return other_space_macos.placed(snap, shown)
             finally:
@@ -721,7 +731,7 @@ def _focused_element(app_elem: object) -> Iterator[object]:
         macos_ffi.release_all([ref] if ref is not None else [])
 
 
-def _selected_text(focused: object, *, text_limit: int) -> str:
+def _selected_text(focused: object) -> str:
     """The operator's current text selection inside *focused*, or ``""``.
 
     Worth one AX read per snapshot because it is the difference between "there is a
@@ -737,9 +747,8 @@ def _selected_text(focused: object, *, text_limit: int) -> str:
     ordinary search box, and refusing the whole window's selection for that would
     withhold a value that is not sensitive.
 
-    Clipped through the same ``text_limit`` as every other string, and flattened,
-    for the tree-forging reason documented on ``render._clip``: a selection is
-    arbitrary user content and may contain newlines.
+    Whole, as the app gave it: the renderer takes every credential out of it, clips it at
+    ``text_limit`` and puts it on one line, as it does every other text.
     """
     if not focused:
         return ""
@@ -747,7 +756,7 @@ def _selected_text(focused: object, *, text_limit: int) -> str:
     subrole = macos_ffi.ax_str(focused, AX_SUBROLE)
     if _is_secure(role, subrole):
         return ""
-    return render._clip(macos_ffi.ax_str(focused, AX_SELECTED_TEXT), text_limit)
+    return macos_ffi.ax_str(focused, AX_SELECTED_TEXT)
 
 
 def _needs_manual_accessibility(

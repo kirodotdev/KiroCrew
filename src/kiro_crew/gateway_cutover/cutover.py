@@ -1042,8 +1042,9 @@ async def _make_live_inner(
         if can_restart and isinstance(svc, backends.LaunchdBackend):
             # The launcher about to be rewritten may be the installer's; keep it for
             # the restore, which cannot re-derive it from a checkout. A failed record
-            # never blocks the cutover: the restore then answers
-            # restore_no_installer_record and the owner reinstalls by hand.
+            # never blocks the cutover: the write also deletes any older record, so
+            # the restore answers restore_no_installer_record and the owner
+            # reinstalls by hand.
             try:
                 await _off(
                     subprocess_executor(),
@@ -1054,7 +1055,8 @@ async def _make_live_inner(
             except OSError as exc:
                 host_tools.logger.warning(
                     "make-live: the installed build's launchd launcher could not be "
-                    "recorded, so a restore will not be able to put it back: %s",
+                    "recorded (an older record is deleted when it can be), so a restore "
+                    "will not be able to put it back: %s",
                     redact_log_via_context(str(exc)),
                 )
 

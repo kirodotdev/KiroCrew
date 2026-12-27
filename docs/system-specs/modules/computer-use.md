@@ -588,7 +588,7 @@ Exactly what `validation.build_tool_response` emits:
 {"content": [{"type": "text", "text": "…"}]}
 ```
 
-Text only, capped at `MAX_RESPONSE_LEN`. **There is no `isError` field and no
+Text only, at most `render.REPLY_LIMIT` long. **There is no `isError` field and no
 image block** — `build_tool_response` adds an image block only to an answer that
 is a `validation.TextWithImage`, and no computer-use handler returns one (the one
 producer is the browser `screenshot` op with `inline: true`), so "tree-first,
@@ -860,26 +860,100 @@ that a claimed saving, or a new cost, is a number CI checks. The lengths are wha
 dispatcher returns. The windows are models, not recordings, so the numbers are
 estimates; what a real session spends is in its usage records.
 
-**A tree longer than the response ends at a row, with its notes.** The transport
-keeps the first `MAX_RESPONSE_LEN` characters of a result, so a tree rendered past
-that would end mid-row and lose every line after the rows: the walk's truncation
-note, the window origin line and the screenshot path. `render.render_tree` renders
-the rows and, when the whole text is longer than `TREE_RESPONSE_BUDGET`
-(`MAX_RESPONSE_LEN` less `RESPONSE_RESERVE`, the room the dispatcher's action line
-and notes around the tree take), keeps the longest run of leading rows that fits. It
-measures again after redaction, which can lengthen a row, and adds
-`RESPONSE_CUT_NOTE` after the last row shown: how many of the walked elements are
-shown, and that a lower `text_limit` or `max_tree_nodes` fits more. It returns a
-`RenderedTree`, a `str` whose `shown` names the indices of the rows it shows, and
+**A reply stays under what the engine passes on whole, and the cut keeps the
+content.** KAS gives its model a tool result only while the joined text is under
+30,000 UTF-16 units. From there on it saves the text to a file and gives the model the
+first and last 500 characters, so a mail or notes window read as its title and one
+line. `render.REPLY_LIMIT` (29,000, measured by `render.reply_length`: UTF-16 units
+after the NFC normalization the transport applies) is the most any computer-use reply
+takes, for every engine: none is known to cut sooner, and the transport's own
+`MAX_RESPONSE_LEN` is far above it. The renderer does not know which engine asked.
+`render.render_tree` renders the rows and, when the whole text is longer than
+`TREE_RESPONSE_BUDGET` (`REPLY_LIMIT` less `RESPONSE_RESERVE`, the room the
+dispatcher's action line and notes around the tree take), keeps the rows
+`tree_cut.wanted` puts first. A walk lists a sidebar before the content beside it, so
+the order is not the walk's: the focused record; everything above it, password fields
+and selected rows; then what can be seen inside the window and the scroll areas and
+lists around it; then the rest; and last the
+records that say nothing (no text, trait or listed action). Within each, every list
+gives `LIST_TURN` records, or `LIST_LENGTH` of text, before the next records of any list, so one long list cannot
+take the room of the open message. A row's cells count as its list's, and a list is
+counted among the records of the same step, so a scrolled list starts at its first
+visible row. The titles, the selection and each row have a most of their own
+(`TITLE_SHARE`, `SELECTION_SHARE`, `ROW_SHARE`), so no single text takes the reply: a
+longer one is cut with `…`, and its row keeps its index, role and label. These apply
+only to a tree that is over the budget, and when they are enough every row stays.
+**Credentials go before anything is cut or placed.** The redactor knows a credential by
+all of it and by what stands around it. `render.cleaned` runs once, where a walk comes in
+(`service.snapshot`), and reads every text of the window (the app's name, the title, each
+row's label and value, the selection) as the app gave it, uncut, in document order and as
+one document (`credential_fields.clean_rows`). It takes the credentials out of the texts.
+One that runs over several rows leaves its tag in the text of each row it touches, a
+private key's first and last line included. The installed credential policy can know
+more. When it still finds something, each text goes through it alone, and is shown only
+when that is what the policy leaves of it among the others too. So a match over several
+texts takes every one it touches.
+
+A part of a credential can be selected alone, so the walk hands over the text the
+selection lies in as well (`Snapshot.selected_from`, not kept): the focused element's
+value on macOS, on Linux `READ_END` characters on each side. When that text, or the rows,
+hold the selection fewer times once they are cleaned, the selection is withheld. Of a text
+over twice `credential_fields.END` long only both ends are searched, and a selection in it
+is withheld.
+
+The tree, the structured rows and the cache all hold these cleaned texts, each at most
+as long as the largest `text_limit` with its `…`. The app's and the window's own titles
+stay as they are, since the window is recognised by them; `Snapshot.heading` holds them as
+a reply shows them. Only texts change: an index, a role, the actions and a frame come from
+the row's own record, never from the text of a reply. A tree that fits and one that does
+not have cleaned texts only, and no cut falls inside a tag. The walks therefore hand over
+whole texts with their line breaks. The Linux one asks for ranges (`atspi_text`):
+`READ_PAST_LIMIT` characters past the limit, and the last `READ_END` of a longer text, for
+a key that starts there and goes on in the next node. An unread part shows as `…` in the
+text read.
+
+What tells two elements apart is what the app gave, not what is shown:
+`render.known_by` holds a key (a hash) of the original title and one of the value, which
+`render.fingerprint`, `point_click.matches`, the structured call's checks and a drawing's
+comparison use. An element read alone, as a native lookup or a hit test does, has nothing
+around it that would tell a credential, so a refusal names it by its role: `was Button
+"Save", now another Button`. The tree under a drift refusal shows it.
+
+A rule of an installed policy can match only what a line of the tree writes, such as a
+label with its value. `render.cleaned` therefore asks the policy about the whole tree as
+it is written, too, and one pass (`_as_a_reply_shows`) owns every text of a snapshot that
+can leave: the app, the window title, the selection, and a record's title, value, actions
+and role. Of a line that changes as little goes as is enough, and when two lines join no
+text is left. A selection or a window title that is part of a withheld text, or holds one,
+goes with it. So the structured rows, the cache and a refusal say no more than the reply
+does. `TestEveryTextThatLeaves` holds the list of these fields and fails for a new one.
+
+The app list is cleaned the same way. The final pass over the finished text stays. If it
+joins two lines after all, a row's index would stand before another row's frame, so
+`_redacted_tree` then shows the tree without any of its texts. If no share fits, the reply is `HARD_CUT_NOTE` and no index is offered; what `render_tree`
+returns is never over the budget. A note about a missing screenshot does
+not call a cut tree complete. A row that does not fit is passed over and the
+ones after it are still tried (`tree_cut.pack`); the focused row is always shown. The
+rows shown keep the walk's order and their own
+indices. A `… N more elements` line stands in each gap that held something, and
+`RESPONSE_CUT_NOTE` after the last row says how many of the walked elements are shown,
+that scrolling brings other rows into view and that a lower `text_limit` fits more. It
+measures again after redaction, which can lengthen a row. It returns a `RenderedTree`,
+a `str` whose `shown` names the indices of the rows it shows, and
 `tools._render_snapshot` narrows the cached snapshot to those rows
 (`SnapshotIndex.keep_shown`, which leaves the entry alone when a later walk has
-replaced it), so an index past the cut is refused as not in the last state instead
-of acting on an element the model was never shown. What a reply writes ahead of a
+replaced it), so an index left out is refused as not in the last state instead of
+acting on an element the model was never shown. The entry keeps the whole walk as
+`Snapshot.walked`, which only tells two elements apart (the ring of the desktop agent's
+drawing). `render.render_apps` keeps the leading
+apps that fit and counts the rest (`APPS_CUT_NOTE`, which also says that a name shared by
+several windows takes the first of them). What a reply writes ahead of a
 tree (a launch line, an action's line and its notes, or the refusal over
 `Current state:`) is redacted, then cut by `render.fit_ahead` to `AHEAD_LIMIT`
 characters by dropping its middle, so a window title or an app name that nothing else
-bounds cannot push the tree's last rows past the transport's cut while the cache keeps
-them; the start still names the call and the end its next step. Pinned by
+bounds cannot push the reply past the limit; the start still names the call and the
+end its next step. A refusal with no tree is cut the same way. Pinned by
+`test_computer_use_reply_size.py` (six modeled windows, each reply measured whole) and
 `test_computer_use_response_fit.py` (`::TestTheLinesAheadOfATreeFit` and
 `::TestFitAhead` for the lines ahead of the tree).
 
@@ -2739,9 +2813,9 @@ answers "where is this app's caret", including for a background app. Identity is
 compared with `CFEqual`, never pointer equality: `AXFocusedUIElement` is a
 Copy-Rule read returning a fresh reference to a node the walk reaches under a
 different one, so an address comparison would answer "not focused" for every element
-and the marker would silently never appear. The selection is flattened and clipped
-to `text_limit` with `render._clip` when it is read, so `Snapshot.selected_text`
-never holds more than the caller asked for, whoever consumes it.
+and the marker would silently never appear. A walk hands over the selection
+whole, like every text of a record. `render.cleaned` takes credentials out of it, and the
+renderer puts it on one line and clips it to `text_limit`.
 
 **Alternate child collections** (`AXRows`, `AXVisibleChildren`, merged with
 `AXChildren`). `AXChildren` alone is not the whole tree: a table, outline or list
@@ -3031,18 +3105,16 @@ default depth of 64, presses the button before the one the model was shown.
 walks to the position the model's walk reached the element at
 (`ElementRec.walk_position`), and that walk is breadth-first, so a wider budget only
 appends nodes after every position a narrower one reached: its lookup keeps the
-ceiling's node cap and takes `budget.max_depth` and `budget.text_limit`. The depth
+ceiling's node cap and takes `budget.max_depth`. The depth
 matters because an empty wrapper spends no level (below), so one breadth-first round
 holds elements at different levels, and a deeper cap reads, in the middle of a round,
 children the model's walk left out, moving every later position onto another
-element. The text limit matters because the lookup compares the name it reads
-with `rec.title`, which the model's walk clipped at it, so a name clipped at another
-length refuses every control whose name is longer than the shorter of the two as
-drift. Pinned by
+element. The text limit does not: the lookup compares whole names, since a record's
+title is the name as UI Automation gave it. Pinned by
 `test_computer_use_macos_lookup_budget.py`, which drives every element tool through
 the dispatch chokepoint onto ten identical buttons behind such a branch, and checks
 every backend accepts the keyword, and for Windows by
-`test_computer_use_windows_lookup_stop.py::TestTheLookupStopsAtItsIndex::test_a_long_name_resolves_at_the_text_limit_the_model_was_shown`.
+`test_computer_use_windows_lookup_stop.py::TestTheLookupStopsAtItsIndex::test_a_long_name_is_compared_whole`.
 
 Plus `computer_end_turn` for explicit early release, and `reset_shared_backend()`
 drops the cache too (indices from one driver's walk are meaningless against
@@ -3595,8 +3667,9 @@ truncation line is added). A full budget comes first because the rows shown end 
 even when the macOS walk's secure-field scan past it then runs out of time. A Windows
 time cut between two parents ends the walk there, so its count stands. Only a budget
 cut names a remedy argument: `computer_get_state` with a larger `max_tree_nodes`, and
-only below `MAX_TREE_NODES_LIMIT` and when the rows were not already cut to the
-response size (`RESPONSE_CUT_NOTE` then gives the remedy). A time cut says to read
+only below `MAX_TREE_NODES_LIMIT`. When the rows were also cut to the response size it
+says what a larger budget does then: the reply keeps its size, but the walk can reach
+the focus or content that is shown ahead of these rows. A time cut says to read
 again once the app is idle and that a larger budget does not help, because a larger
 budget only makes the next walk longer. For the cuts a budget does not lift,
 `walk_stop.window_note` replaces `TRUNCATED_WINDOW_NOTE`, which asks for a higher
@@ -5300,7 +5373,7 @@ touch them. They sit with `_SENSITIVE_HOME_DIRS` and the credential redaction:
   prose about the desktop: a fingerprint-drift message embeds
   `render.describe_record` for the cached AND the fresh element (two accessibility
   titles, each clipped to `DESCRIBE_TITLE_LIMIT` on one line, so no title line can
-  pass for a tree line; `render.fit_ahead` keeps any refusal ahead of a tree inside
+  pass for a tree line; `render.fit_ahead` keeps any refusal inside
   `RESPONSE_RESERVE`), a driver failure quotes the app label, `check_app` names
   the resolved bundle id. So `_refusal` applies both controls in the same order the
   result path does — `gate.apply_observation_ceiling` over the sentence as the
@@ -6184,8 +6257,8 @@ Every asymmetry below follows from that:
     still answers; it is why the gateway's faulthandler dumps the current thread only on
     Windows ([slack-gateway: Fatal-error dump](slack-gateway.md#event-loop-stall-watchdog--blocking-work-executors)).
   * **The snapshot confirms the hit by role, title and live frame.** `hit` converts the
-    name and the rectangle exactly as `snapshot_windows.build_snapshot` does (`_text` at
-    the walk's `text_limit`, `_local_frame` against `Snapshot.window_bounds`), so
+    name and the rectangle exactly as `snapshot_windows.build_snapshot` does (`_text`,
+    `_local_frame` against `Snapshot.window_bounds`), so
     `point_click.matches` compares them field by field. The live frame must hold the
     window-local point first: a climb can end at a control whose rect does not hold it
     (a tab item around the content panel the point is on), and that refuses as no
@@ -6216,7 +6289,7 @@ Every asymmetry below follows from that:
     runs the hit test again and asks `CompareElements` whether the control on top is
     that element: UIA itself decides identity, at the moment it matters. A different
     control refuses with its own text (`point_hit_windows.ERR_POINT_NOW_ANOTHER`), which
-    names the control now on top (its role and name as the climb cached them) and the
+    names the control now on top by its role and the
     record the point matched, gives both causes (the window changed, or the app's hit
     test first answered another control) and names clicking the same point again as the
     first recovery; no retry here turns a mismatch into a press, because a hit test that
@@ -12024,8 +12097,11 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/types_cursor_motion.py` | The cosmetic cursor's path, settle-spring and sampling numbers `cursor_motion` reads |
 | `computer_use/keymap.py` | The platform-free spec grammar (`parse_spec()` → `KeySpec`, `KEY_ALIASES` / `MODIFIER_ALIASES` and their canonicalizers, `shifted_glyph()` and `key_character()` for a live-layout driver) over macOS's Carbon keycodes, which are US key positions, + CG flag masks (`parse_key()`) |
 | `computer_use/policy.py` | The one retained app refusal (Kiro Crew's own window) + the operator's allow/deny lists, secure-target + text refusals, the click-target/method/button refusals + `resolve_click_method`, `redact_result` |
+| `computer_use/atspi_text.py` | Which parts of a long AT-SPI text a walk reads, and how they stand together |
+| `computer_use/credential_fields.py` | Takes credentials out of the texts of a tree or an app list, read whole and together, before any is cut |
 | `computer_use/render.py` | Tree/app-list rendering, `fingerprint`, secure placeholder |
 | `computer_use/index.py` | `SnapshotIndex`: TTL, cap, `resolve`, `end_turn`, the shared index's sweep of expired entries, drift message, and `ReadAgain`, the drift or stale refusal after which the window is read again |
+| `computer_use/tree_cut.py` | Which records a tree over `TREE_RESPONSE_BUDGET` shows: `wanted` (their order), `shown_lines` (the rows, and a line for each gap), platform-free |
 | `computer_use/refresh_diff.py` | The changed-rows refresh behind `computer_use.refresh_diff`: `Shown` (the lines one session was shown of one window), `keep`, `refreshed`, the rules and the words (`REPLACED`, `ONLY_CHANGED`, `GONE_ROWS`), platform-free |
 | `computer_use/window_change.py` | Whether a mutating action closed the window it acted on or opened another one of its app, and the dialog that holds a window's input: `read`, `compare`, `with_opened`, `blocker`, `blocked_line`, `with_blocker`, the two calls `tools._run` makes (`held_notes`, `with_named`, which apply `policy.check_app`) and the words (`WINDOW_CLOSED`, `NEW_WINDOW`, `NOT_READ`, `BLOCKED_BY`), platform-free |
 | `computer_use/lookup_drift.py` | The drift a backend's own element lookup found (`DriftFact`, `DriftResult`, `refused`) and `Drifted`, which `service.drift_refusal` maps to the drift refusal |

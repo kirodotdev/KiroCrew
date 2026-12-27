@@ -511,6 +511,12 @@
       "app_off": "Questa app è disattivata, quindi non può mostrare il browser. Attivala in App per rivedere la pagina.",
       "actions": "Cosa ha fatto il Bot"
     },
+    "chatDelete": {
+      "asked_by": "L'app {{app}} chiede di eliminare questa chat e tutta la sua cronologia. L'operazione non può essere annullata.",
+      "confirm": "Elimina chat",
+      "running": "In questa chat è ancora in corso una risposta. Eliminandola, la risposta si interrompe.",
+      "title": "Eliminare “{{title}}”?"
+    },
     "browserSites": {
       "add_title": "Permettere un nuovo sito?",
       "add_asked_by": "{{app}} chiede di aggiungere il sito qui sotto alle pagine su cui il suo agente può navigare.",
@@ -538,73 +544,6 @@
       "refused_page_lead": "{{productName}} ha rifiutato questa pagina all'avvio, perché in questa copia è configurata in modo errato. Riprovare non la ripristinerà — deve correggerlo chi ha assemblato questa copia.",
       "refused_page_title": "Impossibile caricare {{route}}",
       "retry": "Riprova"
-    },
-    "crewCompanion": {
-      "accessory": {
-        "coffee": "Caffè",
-        "noprop": "Nessun accessorio",
-        "partyhat": "Cappellino da festa",
-        "popper": "Sparacoriandoli",
-        "shades": "Occhiali da sole",
-        "sleepmask": "Mascherina per dormire"
-      },
-      "break": {
-        "breathe": {
-          "1": "Ti va qualche respiro lento?",
-          "2": "Un minuto di respirazione potrebbe aiutare.",
-          "3": "Vuoi respirare con me per un momento?",
-          "4": "Facciamo insieme qualche respiro lento.",
-          "5": "Una breve pausa di respirazione, se ti va."
-        },
-        "distance": {
-          "1": "Guarda qualcosa in lontananza per un momento.",
-          "2": "Concedi ai tuoi occhi una vista più ampia.",
-          "3": "Posa gli occhi sull'orizzonte per venti secondi.",
-          "4": "Dai un'occhiata fuori dalla finestra per un po'.",
-          "5": "Lascia che i tuoi occhi mettano a fuoco qualcosa di lontano."
-        },
-        "stretch": {
-          "1": "Ti va uno stretching?",
-          "2": "Ruota indietro le spalle per un attimo.",
-          "3": "Alzati e sgranchisciti.",
-          "4": "La tua schiena gradirebbe uno stretching.",
-          "5": "Un rapido stretching e poi si riprende."
-        },
-        "water": {
-          "1": "Pausa acqua?",
-          "2": "È il momento di un sorso d'acqua.",
-          "3": "Il tuo bicchiere avrebbe bisogno di un rabbocco.",
-          "4": "Un po' d'acqua ci starebbe bene.",
-          "5": "Controllo idratazione — vai a bere qualcosa?"
-        }
-      },
-      "breathe": {
-        "start": "Respira con me"
-      },
-      "gallery": {
-        "noArt": "Quel compagno non aveva grafica utilizzabile",
-        "saveFailed": "Salvataggio non riuscito"
-      },
-      "menu": {
-        "change_avatar": "Cambia avatar",
-        "quit": "Disattiva companion"
-      },
-      "notif": {
-        "finishedTask": "Attività completata",
-        "jobs_finished": "{{count}} attività completate",
-        "open_session": "Apri sessione",
-        "stoppedNamed": "Interrotta: {{name}}",
-        "taskStopped": "Attività interrotta"
-      },
-      "panel": {
-        "breathe": {
-          "title": "Una piccola pausa per respirare?"
-        },
-        "close": "Chiudi"
-      },
-      "state": {
-        "approval_pending": "In attesa di approvazione"
-      }
     },
     "mochi": {
       "approval": {
@@ -4371,6 +4310,8 @@
       "systemNote": {
         "bot_limits_held_title": "Un Bot ora chiede prima di alcune azioni",
         "bot_limits_held_body": "Alcuni limiti impostati per {{name}} non si sono potuti applicare così come sono. Per questo ti chiede prima di ogni azione che riguardano, e continuerà a farlo. Approva o rifiuta ogni azione quando te lo chiede.",
+        "bot_turn_limit_paused_title": "Messaggi dei bot fuori elenco in pausa in un thread",
+        "bot_turn_limit_paused_body": "{{name}} ha raggiunto il limite di messaggi consecutivi dei bot fuori elenco in un thread o canale ({{limit}}) e ora ignora i loro messaggi in quel punto. Se una persona menziona il bot in un messaggio nello stesso punto, il conteggio riparte.",
         "turn_limit_title": "Conversazione in pausa: limite di turni",
         "turn_limit_body": "Una conversazione {{surface}} ha raggiunto il limite di turni ed è in pausa. Reimpostala dalla dashboard per continuare.",
         "default_model_applied_title": "Modello predefinito applicato",
@@ -21009,7 +20950,7 @@
       "bot_channels_senders": "Chi ascolta",
       "bot_channels_senders_hint": "ID membro o link al profilo di Slack, separati da virgole. Metti solo il tuo ID perché ascolti solo te. In Slack apri un profilo, fai clic su More e scegli Copy member ID o Copy link to profile.",
       "bot_channels_senders_trust_hint": "Con {{trust}}, un bot Slack che indichi qui può eseguire strumenti senza chiedertelo, come una persona che indichi. * permette a tutte le persone e a tutti i bot nei canali e nei messaggi diretti di gruppo indicati sotto di fare lo stesso, mai in un messaggio diretto a due.",
-      "bot_channels_senders_bot_limit_hint": "Con *, un bot che non hai indicato con il suo ID ha solo pochi turni di fila in un thread (5 per impostazione predefinita), poi aspetta che una persona scriva lì.",
+      "bot_channels_senders_bot_limit_hint": "Con *, un bot che non hai indicato con il suo ID ha un numero limitato di turni di fila in un thread (200 per impostazione predefinita), poi aspetta che una persona scriva lì.",
       "bot_channels_conversations": "In quali canali ascolta",
       "bot_channels_conversations_hint": "Vuoto significa tutti i canali in cui si trova l'app; i messaggi diretti individuali arrivano sempre. Invita prima l'app: scrivi /invite @ e il suo nome nel canale. Per copiare un ID canale, fai clic sul nome e scorri in About.",
       "bot_channels_relay_conversations_hint": "Indica almeno un ID canale: il Bot ascolta solo in quei canali, mai nei messaggi diretti.",

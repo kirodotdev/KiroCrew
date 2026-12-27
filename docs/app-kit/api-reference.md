@@ -170,6 +170,15 @@ const slotKey = await createChat({ slotKey: 'notes-followup-42', agent: 'notes-r
 openChat({ slotKey })
 ```
 
+`requestDelete({ slotKey })` (seam level 121, feature-detect it) asks the person to delete
+such a chat with its whole history. The dashboard shows the question in its own dialog and
+deletes only on the person's click; your page draws no question of its own. It resolves to
+`'deleted'` (no history of the chat is left: also when there was none, and an open chat
+without a message then stays open) or `'kept'` (the person said no, or was not asked:
+another question is open, your page left the screen, or it asked from a desktop window that is
+no `panel`), and rejects with the gateway's refusal when the chat was not deleted, so
+keep what you show until it resolves to `'deleted'`.
+
 Level-1 additions to the SDK, each also re-exported by the vendor stub an app's bundle
 resolves through:
 
@@ -972,6 +981,18 @@ const [caughtUp, setCaughtUp] = useState(sdk.APP_SDK_LEVEL < 45)
 />
 ```
 
+Set `attachRef` to put files into the panel's composer, a screenshot your app took for
+example. The ref is filled while the panel's chat is on screen and `null` otherwise. The files
+go the way of a drop: the chat checks their number and size, uploads them and shows them as
+chips. The person writes, sends or takes them off; nothing is sent for them. A host before
+`APP_SDK_LEVEL` 122 never fills the ref.
+
+```tsx
+const attachRef = useRef(null)
+<sdk.ChatPanel slotKey="coder-abc123" conversationOnly attachRef={attachRef} />
+<button onClick={() => attachRef.current?.([new File([png], 'capture.png', { type: 'image/png' })])}>Add</button>
+```
+
 | Prop | Type | Required | Purpose |
 |---|---|---|---|
 | `slotKey` | `string` | yes | Select the Kiro Crew session rendered by the panel |
@@ -979,6 +1000,7 @@ const [caughtUp, setCaughtUp] = useState(sdk.APP_SDK_LEVEL < 45)
 | `expandSteps` | `boolean` | no | Show the transcript's reasoning and tool steps expanded in this panel, without changing the user's settings |
 | `hide` | `readonly ChatPanelHideKey[]` | no | Parts of this panel's chat not to mount (level 42) |
 | `onStatus` | `(status: ChatPanelStatus) => void` | no | Told what the panel's chat shows: opening, shown with its row ids, failed or gone (level 45) |
+| `attachRef` | `{ current: ((files: readonly File[]) => void) \| null }` | no | Filled while the chat is on screen: puts files into its composer (level 122) |
 
 ## Pull Request Panel
 

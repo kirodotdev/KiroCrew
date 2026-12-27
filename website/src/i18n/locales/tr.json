@@ -194,6 +194,12 @@
     "unsent": "{{error}}\n\nMesaj gönderilmedi. Yeniden denemek için kopyalayın:\n{{message}}"
   },
   "appSdk": {
+    "chatDelete": {
+      "asked_by": "{{app}} uygulaması bu sohbeti tüm geçmişiyle silmek istiyor. Bu işlem geri alınamaz.",
+      "confirm": "Sohbeti sil",
+      "running": "Bu sohbette hâlâ bir yanıt sürüyor. Sohbeti silmek yanıtı durdurur.",
+      "title": "“{{title}}” silinsin mi?"
+    },
     "browserSites": {
       "add_allow": "Siteye izin ver",
       "add_app_details": "Geliştiren: {{author}} · uygulama kimliği {{id}}",
@@ -432,73 +438,6 @@
       "will_send": "Gönderilecek",
       "will_send_clipped": "Kalanını okumak için kaydırın — bu talimat aşağıda devam ediyor.",
       "working": "Çalışıyor…"
-    },
-    "crewCompanion": {
-      "accessory": {
-        "coffee": "Kahve",
-        "noprop": "Aksesuar yok",
-        "partyhat": "Parti şapkası",
-        "popper": "Konfeti",
-        "shades": "Güneş gözlüğü",
-        "sleepmask": "Uyku maskesi"
-      },
-      "break": {
-        "breathe": {
-          "1": "Birkaç yavaş nefese ne dersiniz?",
-          "2": "Bir dakikalık nefes egzersizi iyi gelebilir.",
-          "3": "Bir süre benimle nefes almak ister misiniz?",
-          "4": "Birlikte birkaç yavaş nefes alalım.",
-          "5": "İsterseniz kısa bir nefes molası verelim."
-        },
-        "distance": {
-          "1": "Bir süre uzaktaki bir şeye bakın.",
-          "2": "Gözlerinize daha uzak bir manzara sunun.",
-          "3": "Gözlerinizi yirmi saniye ufukta dinlendirin.",
-          "4": "Biraz pencereden dışarı bakın.",
-          "5": "Gözleriniz uzaktaki bir şeye odaklansın."
-        },
-        "stretch": {
-          "1": "Biraz esnemeye ne dersiniz?",
-          "2": "Bir saniyeliğine omuzlarınızı geriye çevirin.",
-          "3": "Ayağa kalkıp biraz silkelenin.",
-          "4": "Sırtınız esnemek istiyor.",
-          "5": "Kısa bir esneme, sonra işe dönüş."
-        },
-        "water": {
-          "1": "Su molası?",
-          "2": "Bir yudum su içme zamanı.",
-          "3": "Bardağınızı doldurmanın zamanı gelmiş.",
-          "4": "Biraz su iyi gider.",
-          "5": "Su kontrolü — bir şeyler içmeye ne dersiniz?"
-        }
-      },
-      "breathe": {
-        "start": "Benimle nefes al"
-      },
-      "gallery": {
-        "noArt": "Bu yol arkadaşının kullanılabilir görseli yoktu",
-        "saveFailed": "Kaydedilemedi"
-      },
-      "menu": {
-        "change_avatar": "Avatarı değiştir",
-        "quit": "Yol arkadaşını kapat"
-      },
-      "notif": {
-        "finishedTask": "Bir görev tamamlandı",
-        "jobs_finished": "{{count}} iş tamamlandı",
-        "open_session": "Oturumu aç",
-        "stoppedNamed": "Durduruldu: {{name}}",
-        "taskStopped": "Bir görev durduruldu"
-      },
-      "panel": {
-        "breathe": {
-          "title": "Kısa bir nefes molası verelim mi?"
-        },
-        "close": "Kapat"
-      },
-      "state": {
-        "approval_pending": "Onay Bekliyor"
-      }
     },
     "mochi": {
       "approval": {
@@ -5615,6 +5554,8 @@
         "auto_approve_kept_until_stop_body": "{{productName}} durdurulmadan yeniden başlatıldı; bu nedenle otomatik onay hâlâ açık. {{productName}} durdurulana veya başka bir onay modu seçilene kadar açık kalır.",
         "bot_limits_held_body": "{{name}} için ayarlanan bazı sınırlar yazıldığı gibi uygulanamadı. Artık bu sınırların kapsadığı her eylemden önce size soruyor ve sormayı sürdürecek. Her sorduğunda onaylayın veya reddedin.",
         "bot_limits_held_title": "Bir Bot artık bazı eylemlerden önce soruyor",
+        "bot_turn_limit_paused_title": "Bir ileti dizisinde listede olmayan botların gönderileri duraklatıldı",
+        "bot_turn_limit_paused_body": "Bir ileti dizisinde veya kanalda listede olmayan botların art arda gönderi sayısı sınıra ({{limit}}) ulaştığı için {{name}} artık orada bu botların gönderilerini yok sayıyor. Bir kişi aynı yerde bir mesajda bottan bahsettiğinde sayım yeniden başlar.",
         "bots_follow_settings_harness_body": "Botlar artık, kendi ajanı ayarlanmış olanlar dışında, Kiro Agent yerine Ayarlar → Ajan Altyapısı bölümünde seçilen ajanı ({{harness}}) kullanıyor. Bir botun sonraki mesajı yeni bir konuşma başlatır. Bir botu Kiro Agent üzerinde tutmak için Botlar sayfasında botun Profil → Ayarlar bölümünden Ajan altyapısı ayarını yapın.",
         "bots_follow_settings_harness_title": "Botlar artık şunu kullanıyor: {{harness}}",
         "chat_stopped_agent_restarting_body": "Ajan süreci sürekli yeniden başladı ve tur tamamlanmadı. Yeniden denemek için sohbeti açın.",
@@ -15131,7 +15072,7 @@
       "bot_channels_senders": "Kimi dinler",
       "bot_channels_senders_hint": "Virgülle ayrılmış Slack üye kimlikleri veya profil bağlantıları. Yalnızca seni dinlemesi için yalnızca kendi kimliğini yaz. Slack'te bir profil aç, More menüsüne tıkla ve Copy member ID veya Copy link to profile'ı seç.",
       "bot_channels_senders_trust_hint": "{{trust}} modunda, burada listelediğin bir Slack botu, listelediğin bir kişi gibi sana sormadan araç çalıştırabilir. * aşağıdaki kanallardaki ve grup doğrudan mesajlarındaki her kişinin ve her botun da aynısını yapmasını sağlar; birebir doğrudan mesajı hiçbir zaman kapsamaz.",
-      "bot_channels_senders_bot_limit_hint": "* ile, kimliğiyle listelemediğin bir bot bir ileti dizisinde art arda yalnızca birkaç tur alır (varsayılan olarak 5), sonra orada bir kişi yazana kadar bekler.",
+      "bot_channels_senders_bot_limit_hint": "* ile, kimliğiyle listelemediğin bir bot bir ileti dizisinde art arda sınırlı sayıda tur alır (varsayılan olarak 200), sonra orada bir kişi yazana kadar bekler.",
       "bot_channels_conversations": "Hangi kanalları dinler",
       "bot_channels_conversations_hint": "Boş, uygulamanın bulunduğu her kanal demektir; bire bir doğrudan mesajlar her zaman ulaşır. Önce uygulamayı davet et: kanala /invite @ ve adını yaz. Kanal kimliğini kopyalamak için kanal adına tıkla ve About'ta aşağı in.",
       "bot_channels_relay_conversations_hint": "En az bir kanal kimliği yaz: Bot yalnızca bu kanalları dinler, doğrudan mesajları asla.",

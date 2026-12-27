@@ -511,6 +511,12 @@
       "app_off": "Cette app est désactivée, elle ne peut donc pas afficher le navigateur. Active-la dans Apps pour revoir la page.",
       "actions": "Ce que le Bot a fait"
     },
+    "chatDelete": {
+      "asked_by": "L’app {{app}} demande à supprimer ce chat et tout son historique. Cette action est irréversible.",
+      "confirm": "Supprimer le chat",
+      "running": "Une réponse est encore en cours dans ce chat. Le supprimer l’interrompt.",
+      "title": "Supprimer « {{title}} » ?"
+    },
     "browserSites": {
       "add_title": "Autoriser un nouveau site ?",
       "add_asked_by": "{{app}} demande à ajouter le site ci-dessous aux pages sur lesquelles son propre agent peut naviguer.",
@@ -622,73 +628,6 @@
       "mate_also_called": "aussi appelé {{identity}}",
       "no_mates_yet_open": "Pas encore de Bots — ouvre la page des Bots",
       "action_open_crewmates": "Ouvrir les Bots"
-    },
-    "crewCompanion": {
-      "accessory": {
-        "coffee": "Café",
-        "noprop": "Aucun accessoire",
-        "partyhat": "Chapeau de fête",
-        "popper": "Cotillon",
-        "shades": "Lunettes",
-        "sleepmask": "Masque de nuit"
-      },
-      "break": {
-        "breathe": {
-          "1": "Envie de quelques respirations lentes ?",
-          "2": "Une minute de respiration pourrait aider.",
-          "3": "Tu veux respirer avec moi un instant ?",
-          "4": "Prenons quelques respirations lentes ensemble.",
-          "5": "Une courte pause respiration, si tu veux."
-        },
-        "distance": {
-          "1": "Regarde au loin un instant.",
-          "2": "Offre à tes yeux une vue plus lointaine.",
-          "3": "Pose tes yeux sur l’horizon vingt secondes.",
-          "4": "Jette un œil par la fenêtre un moment.",
-          "5": "Laisse tes yeux se poser sur quelque chose de lointain."
-        },
-        "stretch": {
-          "1": "Ça vaut un étirement ?",
-          "2": "Roule les épaules en arrière un instant.",
-          "3": "Lève-toi et secoue-toi un peu.",
-          "4": "Ton dos aimerait s’étirer.",
-          "5": "Un petit étirement, puis on reprend."
-        },
-        "water": {
-          "1": "Une pause eau ?",
-          "2": "C’est le moment d’une gorgée d’eau.",
-          "3": "Ton verre mériterait d’être rempli.",
-          "4": "Un peu d’eau te ferait du bien.",
-          "5": "Point hydratation — un petit verre ?"
-        }
-      },
-      "breathe": {
-        "start": "Respirez avec moi"
-      },
-      "gallery": {
-        "noArt": "Ce compagnon n’avait aucune illustration utilisable",
-        "saveFailed": "Échec de l’enregistrement"
-      },
-      "menu": {
-        "change_avatar": "Changer d’avatar",
-        "quit": "Désactiver le compagnon"
-      },
-      "notif": {
-        "finishedTask": "Tâche terminée",
-        "jobs_finished": "{{count}} tâches terminées",
-        "open_session": "Ouvrir la session",
-        "stoppedNamed": "Interrompue : {{name}}",
-        "taskStopped": "Tâche interrompue"
-      },
-      "panel": {
-        "breathe": {
-          "title": "Une petite pause respiration ?"
-        },
-        "close": "Fermer"
-      },
-      "state": {
-        "approval_pending": "Approbation en attente"
-      }
     },
     "mochi": {
       "approval": {
@@ -4371,6 +4310,8 @@
       "systemNote": {
         "bot_limits_held_title": "Un Bot demande maintenant avant certaines actions",
         "bot_limits_held_body": "Certaines limites définies pour {{name}} n’ont pas pu être appliquées telles quelles. Il te demande donc avant chaque action qu’elles couvrent, et cela reste ainsi. Accepte ou refuse chaque action quand il te le demande.",
+        "bot_turn_limit_paused_title": "Messages des bots hors liste en pause dans un fil",
+        "bot_turn_limit_paused_body": "{{name}} a atteint la limite de messages consécutifs de bots hors liste dans un fil ou un canal ({{limit}}) et y ignore désormais leurs messages. Si une personne mentionne le bot dans un message au même endroit, le compteur repart à zéro.",
         "turn_limit_title": "Conversation en pause : limite de tours",
         "turn_limit_body": "Une conversation {{surface}} a atteint sa limite de tours et est en pause. Réinitialise-la depuis le tableau de bord pour continuer.",
         "default_model_applied_title": "Modèle par défaut appliqué",
@@ -21009,7 +20950,7 @@
       "bot_channels_senders": "Qui il écoute",
       "bot_channels_senders_hint": "ID de membres ou liens de profil Slack, séparés par des virgules. Mets seulement ton ID pour qu’il n’écoute que toi. Dans Slack, ouvre un profil, clique sur More et choisis Copy member ID ou Copy link to profile.",
       "bot_channels_senders_trust_hint": "Avec {{trust}}, un bot Slack que tu indiques ici peut lancer des outils sans te demander, comme une personne que tu indiques. * permet à toutes les personnes et à tous les bots des canaux et messages directs de groupe ci-dessous d’en faire autant, jamais dans un message direct à deux.",
-      "bot_channels_senders_bot_limit_hint": "Avec *, un bot que tu n’as pas indiqué par son ID n’a droit qu’à quelques tours de suite dans un fil (5 par défaut), puis attend qu’une personne y écrive.",
+      "bot_channels_senders_bot_limit_hint": "Avec *, un bot que tu n’as pas indiqué par son ID n’a droit qu’à un nombre limité de tours de suite dans un fil (200 par défaut), puis attend qu’une personne y écrive.",
       "bot_channels_conversations": "Dans quels canaux il écoute",
       "bot_channels_conversations_hint": "Vide signifie tous les canaux où se trouve l’app  ; les messages directs en tête-à-tête passent toujours. Invite d’abord l’app  : tape /invite @ et son nom dans le canal. Pour copier un ID de canal, clique sur son nom et descends dans About.",
       "bot_channels_relay_conversations_hint": "Indique au moins un ID de canal : le Bot n’écoute que ces canaux, jamais les messages directs.",

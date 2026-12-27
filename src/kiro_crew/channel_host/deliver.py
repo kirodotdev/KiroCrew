@@ -514,6 +514,7 @@ async def deliver_to_session(
     tab: str = "",
     turn_ids: tuple[str, ...] = (),
     row_meta: dict[str, Any] | None = None,
+    on_turn: Callable[[Any], None] | None = None,
 ) -> bool:
     """True when *text* started a turn in the session; False to retry later.
 
@@ -557,6 +558,9 @@ async def deliver_to_session(
     the ids of every message one turn takes: the row carries them all.
     *row_meta* (:func:`sender_meta`, never a steer) rides the message's user row or
     its queue entry, so the turn names its Slack sender.
+    *on_turn* is called with the resolved chat slot when *text* starts a turn of its
+    own, before the save is awaited (``slot.task`` is that turn). A message that only
+    joins the chat's queue does not call it.
     """
     from kiro_crew import crew_pause
     from kiro_crew.dashboard import session_deliver
@@ -681,6 +685,8 @@ async def deliver_to_session(
         )
     if outcome not in (session_deliver.DELIVERED_TURN, session_deliver.DELIVERED_QUEUED):
         return False
+    if on_turn is not None and outcome == session_deliver.DELIVERED_TURN and slot.turn_running:
+        on_turn(slot)
     return await _saved(state, slot, session_key)
 
 

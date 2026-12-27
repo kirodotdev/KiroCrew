@@ -714,15 +714,19 @@ def _aim(request: Request, session_key: str) -> "_Aim | None":
         fresh is not None
         and snap.window_bounds == fresh.window_bounds
         # What was not read can hold another one just like it.
-        and not any(s.truncated or s.depth_truncated or s.narrowed for s in (snap, fresh))
+        and not any(
+            s.truncated or s.depth_truncated or (s.narrowed and not s.walked) for s in (snap, fresh)
+        )
     )
+    # The rows the reply had no room for count too: one of them may be just like it.
+    walked = snap.walked or snap.elements
     for index in wanted:
         try:
             svc.element(snap, index)
         except StaleIndex as exc:
             frames[index] = redact_via_context(str(exc))
             continue
-        at = _found(index, snap.elements, fresh.elements) if whole and fresh else None
+        at = _found(index, walked, fresh.elements) if whole and fresh else None
         frames[index] = ELEMENT_MOVED if at is None or not fresh else _seen(fresh.elements, at)
     bounds = fresh.window_bounds if fresh is not None else None
     return _Aim(target.window_id, target.pid, bounds, frames)
@@ -767,7 +771,9 @@ def _found(index: int, shown: "tuple[Any, ...]", now: "tuple[Any, ...]") -> "int
 
 
 def _says(rec: Any) -> "tuple[str, str, str, str]":
-    return rec.role, rec.subrole, rec.title, rec.value
+    from kiro_crew.computer_use import render
+
+    return rec.role, rec.subrole, *render.known_by(rec)
 
 
 def _line(walk: "tuple[Any, ...]", at: int) -> "list[int]":
