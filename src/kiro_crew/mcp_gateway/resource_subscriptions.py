@@ -839,6 +839,7 @@ class ResourceSubscriptionService:
                                 budget_reported_day=(
                                     kept.budget_reported_day if kept is not None else ""
                                 ),
+                                revision=(kept.revision if kept is not None else 0) + 1,
                             )
                             budget.allowance("the durable subscribe commit")
                             try:

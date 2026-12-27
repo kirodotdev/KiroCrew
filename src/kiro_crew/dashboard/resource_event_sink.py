@@ -80,10 +80,14 @@ def uri_only_texts(server: str, sub_id: str, uri: str, instruction: str) -> list
     ]
 
 
-def _said(server: str, sub_id: str, uri: str, instruction: str) -> list[Any]:
-    """What a row's grant signs: the row, and the whole text of every wake that may follow
-    the chat's mode. A wake with any other text (the server's own words) is not covered."""
-    return [server, uri, instruction, uri_only_texts(server, sub_id, uri, instruction)]
+def _said(server: str, sub_id: str, uri: str, instruction: str, revision: int = 0) -> list[Any]:
+    """What a row's grant signs: the row, the subscribe that committed it (*revision*), and
+    the whole text of every wake that may follow the chat's mode. A wake with any other text
+    (the server's own words), or of another revision, is not covered."""
+    said: list[Any] = [server, uri, instruction]
+    return (
+        said + ([revision] if revision else []) + [uri_only_texts(server, sub_id, uri, instruction)]
+    )
 
 
 def signed_event(
@@ -99,7 +103,7 @@ def signed_event(
     from kiro_crew.channel_host import wake_rights
 
     source = row["source"]
-    said = _said(source["server"], row["id"], source["uri"], instruction)
+    said = _said(source["server"], row["id"], source["uri"], instruction, row.get("revision", 0))
     # The whole text is the setter's own only when it is one of the texts the grant signed.
     own = not payload.get("server_text") and text in said[-1]
     follows = own and wake_rights.grant_follows(row["grant"], row["to"], row["id"], said)
@@ -153,11 +157,9 @@ def build_source(
 
     async def address_of(session_key: str) -> Optional[str]:
         current = state()
-        slot = await reports._resolve_slot(current, session_key) if current else None
-        if current is None or slot is None:
+        slot = await own_chat(current, session_key) if current else None
+        if slot is None:
             return None
-        if not reports._slot_is_current(current, slot, session_key):
-            return None  # A tab that runs another session now is not this chat.
         chat = conversation_of(slot)
         return chat.inbox if chat is not None else None
 
@@ -184,46 +186,98 @@ def build_source(
     )
 
 
-async def hold_row(
-    state: Any, session_key: str, server: str, uri: str, sub_id: str, instruction: str
-) -> None:
-    """Make the row of a subscription the calling turn just held, with its grant.
+def own_tab(session_key: str) -> str:
+    """The tab a session key names: the session's own chat. A resource subscription and
+    its wakes belong to it, never to a result tab that shares the session."""
+    from kiro_crew.dashboard.state import _normalize_slot_key
 
-    The grant says yes only when one turn of one tab runs on *session_key* now, it follows
-    the chat's mode, and its own open call is the one that subscribed: a late call of an
-    earlier turn, or a tab that shares the session, lends no right. A failure leaves the
-    row to be made at the first update, with no grant."""
-    from kiro_crew.agent_sdk.open_calls import take_open_call
+    return _normalize_slot_key(session_key)
+
+
+async def own_chat(state: Any, session_key: str) -> Any:
+    """The session's own chat, brought back from history when it is not open. None when
+    its close is recorded, or when that tab runs another session now."""
+    from kiro_crew.channel_host.deliver import _resolve_tab
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+    name = own_tab(session_key)
+    slot = await _resolve_tab(state, name)
+    if slot is None or state.get_slot(name) is not slot or slot.is_closing:
+        return None
+    return slot if effective_session_key(slot) == session_key else None
+
+
+def calling_turn(state: Any, session_key: str) -> "tuple[Any, Any] | None":
+    """The tab whose running turn calls now, and that turn, read before anything is
+    awaited. None when no single tab runs the session."""
+    from kiro_crew.dashboard.handlers.automation import _calling_slot
+
+    slot = _calling_slot(state, session_key)
+    return (slot, slot.task) if slot is not None else None
+
+
+async def hold_row(
+    state: Any,
+    session_key: str,
+    server: str,
+    uri: str,
+    sub_id: str,
+    instruction: str,
+    turn: "tuple[Any, Any] | None",
+    revision: int = 0,
+) -> None:
+    """Add the grant of a subscribe the calling *turn* just held, to the own chat's row.
+
+    Written only when that turn still runs and its own open call, all of it, is the one
+    that subscribed; the grant says yes only when the turn follows the chat's mode. Any
+    other call writes nothing: the row is made at the first update, with no grant."""
     from kiro_crew.channel_host import wake_rights
-    from kiro_crew.dashboard.handlers.automation import _calling_slot, _conversation
+    from kiro_crew.dashboard.handlers.automation import _calling_slot, _conversation, _is_its_call
 
     source: ResourceSource | None = getattr(state, "_resource_events", None)
-    if source is None:
+    if source is None or turn is None:
         return
-    slot = _calling_slot(state, session_key)
-    if slot is None:
+    slot, task = turn
+    asked = {"server": server, "uri": uri, "instruction": instruction}
+    # The turn that subscribed, still running as the one caller: never a later one's frame.
+    if task is None or task.done() or slot.task is not task:
         return
-    # The turn that subscribed, read before anything is awaited.
+    if _calling_slot(state, session_key) is not slot:
+        return
+    if not await _is_its_call(state, session_key, _CALL, asked, lambda: not task.done()):
+        return
     follows = wake_rights.setter_follows(slot)
     # A chat whose transcript is not saved yet has no name an inbox can carry: save it.
     chat = await _conversation(state, slot, "schedule")
     if chat is None:
         return
-    provider = state.sessions.get_provider(session_key)
-    # The open call must be this call, all of it: the arguments the grant signs and no other.
-    asked = {"server": server, "uri": uri, "instruction": instruction}
-    follows = follows and take_open_call(provider, _CALL, asked, exact=True)
     try:
         grant = await asyncio.to_thread(
             wake_rights.sign_grant,
             chat.inbox,
             sub_id,
-            _said(server, sub_id, uri, instruction),
+            _said(server, sub_id, uri, instruction, revision),
             follows=follows,
         )
-        await source.put(session_key, server, uri, sub_id, grant=grant, to=chat.inbox)
+        await source.adopt(session_key, server, uri, sub_id, grant, chat.inbox, revision)
     except Exception:  # noqa: BLE001 - the subscribe stands; its row comes at the first update
         logger.warning("events: could not hold the row of %s", sub_id, exc_info=True)
+
+
+def _own_chat(
+    direct: "Callable[[ResourceSubscriptionService], EventSink]",
+) -> "Callable[[ResourceSubscriptionService], EventSink]":
+    """*direct* with its wakes sent to each session's own chat, as the Event path sends
+    them, while the switch is on and the store is not used."""
+
+    def sink_for(service: "ResourceSubscriptionService") -> "EventSink":
+        sink = direct(service)
+        dispatcher = getattr(sink, "__self__", None)
+        if dispatcher is not None:
+            dispatcher._slot_key = own_tab
+        return sink
+
+    return sink_for
 
 
 async def through_events(
@@ -244,18 +298,18 @@ async def through_events(
             "events: event_service is on but channel_servers.wakes is not usable; "
             "resource wakes go straight into the chat"
         )
-        return direct
+        return _own_chat(direct)
     wakes = ChatInbox(lambda: getattr(orch, "_wakes", None))
     try:
         events = await asyncio.to_thread(LocalEvents, store_path(data_home()), wakes)
     except Exception:  # noqa: BLE001 - an unreadable store must not stop the wakes
         logger.exception("events: the events store did not open; wakes go into the chat")
-        return direct
+        return _own_chat(direct)
 
     def sink_for(service: "ResourceSubscriptionService") -> "EventSink":
         state = orch.dashboard_state
         if state is None:
-            return direct(service)
+            return _own_chat(direct)(service)
         source = build_source(
             service,
             lambda: orch.dashboard_state,

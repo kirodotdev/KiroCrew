@@ -117,8 +117,8 @@ async def test_the_grant_asks_the_open_call_for_every_argument_it_signs(
     put: list[dict] = []
 
     class Source:
-        async def put(self, *a: Any, **k: Any) -> None:
-            put.append(k)
+        async def adopt(self, *a: Any) -> None:
+            put.append({"grant": a[4], "to": a[5]})
 
     def take(provider: Any, tool: str, args: dict, *, exact: bool = False) -> bool:
         assert exact is True
@@ -128,26 +128,54 @@ async def test_the_grant_asks_the_open_call_for_every_argument_it_signs(
     async def conversation(*_a: Any) -> Conversation:
         return CHAT
 
-    slot = SimpleNamespace(running=True)
+    import asyncio
+
+    from kiro_crew.dashboard import chat_utils_slots
+
+    task = asyncio.get_running_loop().create_future()
+    slot = SimpleNamespace(key="x", task=task)
     state = SimpleNamespace(
         _resource_events=Source(),
         sessions=SimpleNamespace(get_provider=lambda _key: object()),
+        get_slot=lambda _key: slot,
     )
+    monkeypatch.setattr(chat_utils_slots, "effective_session_key", lambda _slot: "dashboard:x")
+    monkeypatch.setattr(automation, "_OPEN_CALL_LOOKS", 1)
     monkeypatch.setattr(automation, "_calling_slot", lambda *_a: slot)
     monkeypatch.setattr(automation, "_conversation", conversation)
     monkeypatch.setattr(open_calls, "take_open_call", take)
     monkeypatch.setattr(wake_rights, "setter_follows", lambda _slot: True)
     for instruction in ("another instruction", "the one the turn asked for"):
-        await sink.hold_row(state, "dashboard:x", "files", "file:///a", "rs1", instruction)
+        await sink.hold_row(
+            state, "dashboard:x", "files", "file:///a", "rs1", instruction, (slot, task)
+        )
     assert asked == [
         ("resource_subscribe", {"server": "files", "uri": "file:///a", "instruction": i})
         for i in ("another instruction", "the one the turn asked for")
     ]
-    said = [
-        sink._said("files", "rs1", "file:///a", i)
-        for i in ("another instruction", "the one the turn asked for")
-    ]
-    follows = [
-        wake_rights.grant_follows(k["grant"], CHAT.inbox, "rs1", s) for k, s in zip(put, said)
-    ]
-    assert follows == [False, True]
+    # Only the call whose own frame was read writes a grant.
+    (row,) = put
+    said = sink._said("files", "rs1", "file:///a", "the one the turn asked for")
+    assert wake_rights.grant_follows(row["grant"], CHAT.inbox, "rs1", said) is True
+
+
+def test_a_grant_holds_only_for_the_revision_it_was_signed_for() -> None:
+    said = sink._said("files", "rs1", "file:///a", "look again", 2)
+    grant = wake_rights.sign_grant(CHAT.inbox, "rs1", said, follows=True)
+    # The holder's current revision is the one delivery checks it against.
+    assert wake_rights.event_follows(
+        CHAT.inbox, _event({**_row(grant), "revision": 2}, server_text=False)
+    )
+    for current in (1, 3):
+        event = _event({**_row(grant), "revision": current}, server_text=False)
+        assert wake_rights.event_follows(CHAT.inbox, event) is False
+
+
+def test_a_revision_is_kept_on_disk_and_a_bad_one_reads_as_none() -> None:
+    from kiro_crew.mcp_gateway.resource_subscription_store import SubscriptionMeta
+
+    meta = SubscriptionMeta.from_json(SubscriptionMeta("rs1", revision=4).to_json())
+    assert meta is not None and meta.revision == 4
+    for bad in ("4", True, None):
+        meta = SubscriptionMeta.from_json({"id": "rs1", "revision": bad})
+        assert meta is not None and meta.revision == 0

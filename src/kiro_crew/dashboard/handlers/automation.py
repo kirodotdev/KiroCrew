@@ -160,13 +160,17 @@ def _calling_slot(state: Any, session_key: str) -> Any:
     return running[0] if len(running) == 1 else None
 
 
-async def _is_its_call(state: Any, session_key: str, tool: str, args: dict[str, Any]) -> bool:
+async def _is_its_call(
+    state: Any, session_key: str, tool: str, args: dict[str, Any], alive: Any = None
+) -> bool:
     """Whether the running turn itself made this call: a late one of the turn before it
     comes with the same session. The harness's frame of the call may be read a moment
     after the call is here."""
     from kiro_crew.agent_sdk.open_calls import take_open_call
 
     for _ in range(_OPEN_CALL_LOOKS):
+        if alive is not None and not alive():
+            return False  # The calling turn ended: another turn's frame is left alone.
         if take_open_call(state.sessions.get_provider(session_key), tool, args, exact=True):
             return True
         await asyncio.sleep(_OPEN_CALL_LOOK_SECS)

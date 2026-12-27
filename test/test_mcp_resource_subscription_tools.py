@@ -135,7 +135,7 @@ def _request(
     attested: bool = True,
 ) -> web.Request:
     app = web.Application()
-    app["state"] = MagicMock() if state is None else state
+    app["state"] = MagicMock(_resource_events=None) if state is None else state
     headers = {"X-Session-Key": sk} if sk else {}
     req = make_mocked_request(method, path, app=app, headers=headers)
     if internal:

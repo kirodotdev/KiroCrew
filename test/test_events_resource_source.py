@@ -375,7 +375,7 @@ async def test_an_update_before_the_chat_has_an_inbox_waits_for_it(tmp_path: Pat
     rig.source.handle(update())
     await rig.settle()
     assert [e["data"]["subject"] for e in rig.drain()] == ["sub:rs1"]
-    assert asks["n"] == 3
+    assert asks["n"] == 4  # once more as the window opens, for the own chat then
     await rig.source.close()
 
 
@@ -687,3 +687,139 @@ async def test_a_quick_restart_waits_for_the_window_of_the_last_wake(tmp_path: P
     assert box["waiting"] == 1
     assert box["first"]["created"] >= fired_at + 60
     await again.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("step", ["get", "put", "set_state"])
+async def test_a_store_failure_keeps_the_update_queued_until_it_is_stored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    import sqlite3
+
+    from kiro_crew.events import resource_source
+
+    rig = Rig(tmp_path)
+    rig.holders.hold("chat-1", "files", "file:///a", "rs1")
+    real = getattr(rig.source._events, step)
+    fails = {"n": resource_source.INTAKE_TRIES + 5}  # past the old give-up count
+
+    def locked(*a: Any, **k: Any) -> Any:
+        if fails["n"]:
+            fails["n"] -= 1
+            raise sqlite3.OperationalError("database is locked")
+        return real(*a, **k)
+
+    # Reading the row, making it or writing its owed window meets a locked store.
+    monkeypatch.setattr(rig.source._events, step, locked)
+    rig.source.handle(update())
+    await rig.settle()
+    # The URI-only update stays URI-only: no lost text is counted.
+    assert [e["data"]["text"] for e in rig.drain()] == ["rs1 file:///a did "]
+    await rig.source.close()
+
+
+@pytest.mark.asyncio
+async def test_the_overflow_mark_is_retried_like_any_update(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+
+    from kiro_crew.events import resource_source
+
+    monkeypatch.setattr(resource_source, "INTAKE_MAX", 3)
+    rig = Rig(tmp_path)
+    rig.holders.hold("chat-1", "files", "file:///a", "rs1")
+    rig.source._drainers[("chat-1", "files", "file:///a")] = None  # type: ignore[assignment]
+    for n in range(resource_source.INTAKE_MAX + 1):
+        rig.source.handle(update(text=f"t{n}"))
+    real, fails = rig.source._events.set_state, {"n": 0}
+
+    def flaky(row_id: str, state: dict, **k: Any) -> Any:
+        # The store fails once, on the overflow mark's own write.
+        if state.get("may_have_changed") and not fails["n"]:
+            fails["n"] = 1
+            raise sqlite3.OperationalError("database is locked")
+        return real(row_id, state, **k)
+
+    monkeypatch.setattr(rig.source._events, "set_state", flaky)
+    key = ("chat-1", "files", "file:///a")
+    rig.source._drainers[key] = rig.source._spawn(rig.source._drain(key), "events-test")
+    await rig.settle()
+    assert fails["n"] == 1
+    assert any(e["data"]["text"].startswith("rs1 file:///a may ") for e in rig.drain())
+    await rig.source.close()
+
+
+@pytest.mark.asyncio
+async def test_a_close_with_a_queued_update_keeps_it_owed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.events import resource_source
+
+    rig = Rig(tmp_path)
+    rig.holders.hold("chat-1", "files", "file:///a", "rs1")
+    rig.source.handle(update())
+    await rig.settle()
+    rig.drain()
+    stuck = asyncio.Event()
+
+    async def blocked(*_a: Any, **_k: Any) -> None:
+        await stuck.wait()
+
+    monkeypatch.setattr(rig.source, "_take", blocked)
+    monkeypatch.setattr(resource_source, "CLOSE_DRAIN_SECS", 0.5)  # flake-ok: drain never ends
+    rig.source.handle(update(text="queued"))
+    await asyncio.sleep(0)
+    await rig.source.close()
+    state = rig.source._events.get("rs1")["state"]
+    assert state["owed"] is True and state["may_have_changed"] is True
+
+
+@pytest.mark.asyncio
+async def test_the_pause_notice_comes_once_when_the_first_uri_has_no_inbox(
+    tmp_path: Path,
+) -> None:
+    rig = Rig(tmp_path)
+    rig.holders.hold("chat-2", "files", "file:///a", "rs1")  # chat-2 has no inbox
+    rig.holders.hold("chat-1", "files", "file:///b", "rs2")
+    noticed: list[str] = []
+    rig.source._holder_paused = lambda event: noticed.append(event.uri)
+    rig.holders.paused_servers.add("files")
+    first = update(uri="file:///a", kind="paused", reason="stopped", session_key="chat-2")
+    rig.source.handle(first)
+    rig.source.handle(update(uri="file:///b", kind="paused", reason="stopped", notify=False))
+    await rig.settle()
+    assert noticed == ["file:///a"]
+    assert rig.source._events.get("rs2")["health"] == HEALTH_RETRYING
+    await rig.source.close()
+
+
+@pytest.mark.asyncio
+async def test_a_late_grant_for_a_newer_or_removed_subscription_is_dropped(
+    tmp_path: Path,
+) -> None:
+    rig = Rig(tmp_path)
+    rig.holders.hold("chat-1", "files", "file:///a", "rs1")
+    rig.holders.held[("chat-1", "files", "file:///a")].revision = 2
+    key = ("chat-1", "files", "file:///a")
+    await rig.source.adopt(*key, "rs1", "old", rig.address, 1)
+    assert rig.source._events.get("rs1") is None
+    await rig.source.adopt(*key, "rs1", "new", rig.address, 2)
+    assert rig.source._events.get("rs1")["grant"] == "new"
+    del rig.holders.held[key]
+    await rig.source.adopt(*key, "rs1", "late", rig.address, 2)
+    assert rig.source._events.get("rs1")["grant"] == "new"
+    await rig.source.close()
+
+
+@pytest.mark.asyncio
+async def test_a_window_opens_to_the_own_chat_whatever_the_row_names(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    rig.holders.hold("chat-1", "files", "file:///a", "rs1")
+    # A row from before, naming another inbox, with that inbox's grant.
+    await rig.source.put("chat-1", "files", "file:///a", "rs1", grant="g", to="elsewhere")
+    rig.source.handle(update())
+    await rig.settle()
+    got = rig.drain()
+    assert [e["data"]["subject"] for e in got] == ["sub:rs1"]
+    await rig.source.close()

@@ -337,6 +337,8 @@ class ResourceWakeDispatcher:
     ) -> None:
         self._service = service
         self._state = state
+        #: The tab a session's wakes go to: the published one, or its own chat.
+        self._slot_key: Callable[[str], str] = slot_key_for
         self._window = window_secs
         self._limit = wakes_per_day
         self._today = today
@@ -554,7 +556,7 @@ class ResourceWakeDispatcher:
         meta = self._service.subscription(*key)
         if state is None or meta is None:
             return False
-        slot = state.get_slot(slot_key_for(key[0]))
+        slot = state.get_slot(self._slot_key(key[0]))
         return slot is not None and queued_wake(slot, meta.id, covers_read=True)
 
     async def _fire(self, key: Key) -> None:
@@ -747,11 +749,12 @@ class ResourceWakeDispatcher:
         meta = self._service.subscription(*key)
         return meta is not None and meta.id == subscription_id
 
-    @staticmethod
-    def _slot_is_current(state: "DashboardState", slot: "_ChatSlot", session_key: str) -> bool:
+    def _slot_is_current(
+        self, state: "DashboardState", slot: "_ChatSlot", session_key: str
+    ) -> bool:
         """Whether *slot* can still take a turn for *session_key* without awaiting."""
         return (
-            state.get_slot(slot_key_for(session_key)) is slot
+            state.get_slot(self._slot_key(session_key)) is slot
             and not slot.is_closing
             and effective_session_key(slot) == session_key
         )
@@ -760,7 +763,7 @@ class ResourceWakeDispatcher:
         self, state: "DashboardState", session_key: str
     ) -> Optional["_ChatSlot"]:
         """The session's slot, rehydrated if it is not loaded; None if closed or gone."""
-        slot_key = slot_key_for(session_key)
+        slot_key = self._slot_key(session_key)
         slot = state.get_slot(slot_key)
         if slot is None:
             if channel_slots.slot_closed_since(state, slot_key, 0.0):

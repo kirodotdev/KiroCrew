@@ -87,6 +87,18 @@ def _switch_on() -> bool:
     return bool(cfg.mcp_gateway.resource_subscriptions.enabled)
 
 
+def _event_switch_on(state: Any) -> bool:
+    """Whether resource wakes go through the Event service: while it runs, and while
+    ``mcp_gateway.resource_subscriptions.event_service`` is on and its store fell back."""
+    from kiro_crew.config import live
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    if getattr(state, "_resource_events", None) is not None:
+        return True
+    cfg = live.snapshot() or KiroCrewConfig.load()
+    return getattr(cfg.mcp_gateway.resource_subscriptions, "event_service", False) is True
+
+
 def _service() -> Optional["ResourceSubscriptionService"]:
     """The running service, without importing the module when nothing started it."""
     module = sys.modules.get(_SERVICE_MODULE)
@@ -284,6 +296,14 @@ async def _body(request: web.Request) -> Optional[dict[str, Any]]:
 async def api_resource_subscribe(request: web.Request) -> web.Response:
     """POST /api/resource-subscriptions — subscribe the calling session (§4.9.3)."""
     operation = "resource_subscribe"
+    state = request.app["state"]
+    turn = None
+    events = _event_switch_on(state)
+    if events:
+        from kiro_crew.dashboard import resource_event_sink as sink
+
+        # The calling tab and turn, read before anything is awaited.
+        turn = sink.calling_turn(state, request.headers.get("X-Session-Key", ""))
     sk, refusal = await _caller(request, operation)
     if refusal is not None:
         return refusal
@@ -328,6 +348,17 @@ async def api_resource_subscribe(request: web.Request) -> web.Response:
         )
     from kiro_crew.mcp_gateway.resource_subscriptions import SubscribeRefused
 
+    if events:
+        # A resource subscription belongs to the session's own chat, and its wakes go
+        # there: a result tab that shares the session is sent to that chat.
+        own = sink.own_tab(sk)
+        if turn is None or turn[0].key != own:
+            _audit(sk, operation, "denied", f"server={server} refused=not_own_chat")
+            return _refused(
+                REFUSED_NO_DASHBOARD_SLOT,
+                f"resource subscriptions of this session belong to its own chat {own!r}; "
+                "subscribe from that chat",
+            )
     try:
         reply = await service.subscribe(sk, server, uri, instruction=instruction)
     except SubscribeRefused as exc:
@@ -345,11 +376,10 @@ async def api_resource_subscribe(request: web.Request) -> web.Response:
         )
     meta = service.subscription(sk, server, uri)
     _audit(sk, operation, "allowed", f"server={server} id={meta.id if meta else ''}")
-    if meta is not None and getattr(request.app["state"], "_resource_events", None) is not None:
-        from kiro_crew.dashboard.resource_event_sink import hold_row
-
-        # Through the Event service: the row, with the grant of the turn that subscribed.
-        await hold_row(request.app["state"], sk, server, uri, meta.id, meta.instruction)
+    if meta is not None and events:
+        # Through the Event service: the grant of the turn that subscribed, when its own
+        # call frame is read.
+        await sink.hold_row(state, sk, server, uri, meta.id, meta.instruction, turn, meta.revision)
     return web.json_response(
         {
             "ok": True,

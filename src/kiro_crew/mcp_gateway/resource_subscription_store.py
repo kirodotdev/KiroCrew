@@ -74,6 +74,8 @@ class SubscriptionMeta:
     wakes: int = 0
     #: The UTC day the budget pause was last reported, so it is reported once.
     budget_reported_day: str = ""
+    #: Raised by each subscribe that commits: a wake's grant holds only for its own.
+    revision: int = 0
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -82,6 +84,7 @@ class SubscriptionMeta:
             "wake_day": self.wake_day,
             "wakes": self.wakes,
             "budget_reported_day": self.budget_reported_day,
+            "revision": self.revision,
         }
 
     @classmethod
@@ -100,6 +103,7 @@ class SubscriptionMeta:
             wake_day=raw.get("wake_day", ""),
             wakes=wakes,
             budget_reported_day=raw.get("budget_reported_day", ""),
+            revision=revision if type(revision := raw.get("revision")) is int else 0,
         )
 
 

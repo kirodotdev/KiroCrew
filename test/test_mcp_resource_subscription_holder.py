@@ -242,6 +242,26 @@ async def test_the_update_reaches_the_holder_after_the_kiro_cli_stub_detaches(
 
 
 @pytest.mark.asyncio
+async def test_each_subscribe_that_commits_raises_the_revision_and_keeps_the_id(
+    monkeypatch: pytest.MonkeyPatch, paths: dict[str, Path]
+) -> None:
+    service = _service(paths, RecordingSink())
+    async with _daemon(monkeypatch, paths), AsyncExitStack() as stack:
+        await service.start()
+        stack.push_async_callback(service.close)
+        await _kiro_cli_stub(stack, paths)
+        seen = []
+        for _ in range(2):
+            assert "result" in await service.subscribe(SESSION, "fake", URI)
+            held = service.subscription(SESSION, "fake", URI)
+            assert held is not None
+            seen.append((held.id, held.revision))
+        assert seen[0][0] == seen[1][0] and [r for _i, r in seen] == [1, 2]
+        (record,) = ResourceSubscriptionStore(paths["store"]).load()
+        assert record.subscriptions[URI].revision == 2
+
+
+@pytest.mark.asyncio
 async def test_the_update_reaches_the_holder_after_the_backend_is_killed(
     monkeypatch: pytest.MonkeyPatch, paths: dict[str, Path]
 ) -> None:
