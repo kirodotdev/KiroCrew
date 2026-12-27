@@ -701,7 +701,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
         && (crewWork?.moving ?? 0) + (crewWork?.stalled ?? 0) === 0))
     // Nothing runs, but the ledger has open work: gone quiet, or moving on the
     // next check. Both read as their own state, never as "Waiting on you".
-    const crewStalled = crewIdle && (crewWork?.stalled ?? 0) > 0 && !(crewWork?.remoteRunning ?? 0)
+    const crewStalled = crewIdle && (crewWork?.stalled ?? 0) > 0
     const crewMoving = crewIdle && (crewWork?.moving ?? 0) > 0
     const crewLooping = crewMoving && ((crewWork?.remoteRunning ?? 0) > 0 || crewWork?.looping === crewWork?.moving)
     const crewRunningText = crewLooping ? i18nT('components.crewMode.conductor_mode_row_count_running', { count: (crewWork?.looping ?? 0) + (crewWork?.remoteRunning ?? 0) }) : ''

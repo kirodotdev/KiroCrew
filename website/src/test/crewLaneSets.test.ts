@@ -68,6 +68,24 @@ describe('crewLaneSets — the board lane of a conductor', () => {
     expect(crewLaneSets(slots, NOW).busy.has('k')).toBe(true)
   })
 
+  it('a conductor whose only running work is a remote worker files under Working, and Idle once that answer ages out', () => {
+    const slots = [
+      { key: 'k', running: false, has_options: true,
+        crew_work: { open: 1, person: 0, items: [{ worker: '', stale_at_ms: 0, remote_running_until_ms: NOW + 60_000 }] } },
+    ]
+    expect(inferLane(slots[0], laneExtrasFor('k', signals(crewLaneSets(slots, NOW))))).toBe('working')
+    expect(inferLane(slots[0], laneExtrasFor('k', signals(crewLaneSets(slots, NOW + 60_000))))).toBe('idle')
+  })
+
+  it('a remote worker running beside a stalled local item files under Waiting on you, like its Stalled row', () => {
+    const slots = [
+      { key: 'k', running: false, has_options: true,
+        crew_work: { open: 2, person: 0, items: [{ worker: '', stale_at_ms: 0, remote_running_until_ms: NOW + 60_000 }, { worker: 'w', stale_at_ms: NOW - 1 }] } },
+      { key: 'w', running: false, created_by: 'k' },
+    ]
+    expect(inferLane(slots[0], laneExtrasFor('k', signals(crewLaneSets(slots, NOW))))).toBe('waiting')
+  })
+
   it('with no crew at all, an [OPTIONS:] line still files under Waiting on you', () => {
     const slots = [{ key: 'k', running: false, has_options: true }]
     expect(inferLane(slots[0], laneExtrasFor('k', signals(crewLaneSets(slots, NOW))))).toBe('waiting')
