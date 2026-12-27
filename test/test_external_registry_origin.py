@@ -1161,6 +1161,7 @@ class TestCloneOriginProbeOffLoop:
             ),
             patch("kiro_crew.apps.registry.cgroup_scope_argv", side_effect=lambda a: a),
             patch("kiro_crew.apps.registry.create_subprocess_limited", side_effect=_fake_spawn),
+            patch("kiro_crew.apps.registry._trusted_git", return_value="/usr/bin/git"),
         ):
             assert await reg._clone_origin_url(dest) == origin
 
@@ -1191,7 +1192,7 @@ class TestCheckoutSafeDirectory:
         assert env["GIT_CONFIG_COUNT"] == "2"
         assert env["GIT_CONFIG_KEY_0"] == "core.longpaths"
         assert env["GIT_CONFIG_KEY_1"] == "safe.directory"
-        assert env["GIT_CONFIG_VALUE_1"] == str(dest)
+        assert env["GIT_CONFIG_VALUE_1"] == dest.as_posix()
 
     @pytest.mark.asyncio
     async def test_origin_read_names_the_checkout_as_safe(self, tmp_path):
@@ -1219,6 +1220,7 @@ class TestCheckoutSafeDirectory:
             ),
             patch("kiro_crew.apps.registry.cgroup_scope_argv", side_effect=lambda a: a),
             patch("kiro_crew.apps.registry.create_subprocess_limited", side_effect=_fake_spawn),
+            patch("kiro_crew.apps.registry._trusted_git", return_value="/usr/bin/git"),
         ):
             assert await reg._clone_origin_url(dest) == origin
 
@@ -1228,4 +1230,4 @@ class TestCheckoutSafeDirectory:
             (env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"])
             for i in range(int(env["GIT_CONFIG_COUNT"]))
         ]
-        assert ("safe.directory", str(dest)) in pairs
+        assert ("safe.directory", dest.as_posix()) in pairs

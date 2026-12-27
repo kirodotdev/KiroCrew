@@ -53,6 +53,10 @@ _NOT_A_GIT_ENV = {
     "test/test_external_registry_credentials.py": (
         "builds the env a network step is expected to carry, compared in asserts; runs no git"
     ),
+    "test/test_external_registry_origin.py": (
+        "builds the input mapping for registry._with_safe_directory and mocks the "
+        "origin spawn; runs no git under it"
+    ),
     "test/test_sandbox_windows_mask.py": (
         "builds the input mapping for the launcher's trust_project_for_git, which keeps "
         "the entries it is handed, and runs no git under it"

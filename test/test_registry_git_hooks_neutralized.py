@@ -361,7 +361,12 @@ async def test_install_local_git_steps_keep_the_operator_git_config(monkeypatch,
         sub = argv[_git_subcommand_index(argv)]
         assert "GIT_CONFIG_NOSYSTEM" not in env, (sub, env)
         assert "GIT_CONFIG_GLOBAL" not in env, (sub, env)
-        assert env == {"HOME": str(tmp_path / "gateway-home")}, (sub, env)
+        assert env == {
+            "HOME": str(tmp_path / "gateway-home"),
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "safe.directory",
+            "GIT_CONFIG_VALUE_0": (tmp_path / "dest").as_posix(),
+        }, (sub, env)
     _assert_neutralized([argv for argv, _env in seen])
 
 
@@ -403,7 +408,12 @@ async def test_pinned_install_local_git_steps_keep_the_operator_git_config(monke
     local = [(argv, env) for argv, env in seen if not env.get("NETWORK")]
     assert any(argv[_git_subcommand_index(argv)] == "checkout" for argv, _env in local), seen
     for argv, env in local:
-        assert env == {"HOME": str(tmp_path / "gateway-home")}, (argv, env)
+        assert env == {
+            "HOME": str(tmp_path / "gateway-home"),
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "safe.directory",
+            "GIT_CONFIG_VALUE_0": (tmp_path / "dest").as_posix(),
+        }, (argv, env)
     _assert_neutralized([argv for argv, _env in seen])
 
 
@@ -417,7 +427,10 @@ async def test_prewarm_local_git_steps_carry_longpaths_on_windows(monkeypatch, t
     local = [env for _argv, env in seen if not env.get("NETWORK")]
     assert local, seen
     for env in local:
-        assert _command_config(env) == [("core.longpaths", "true")], env
+        assert _command_config(env) == [
+            ("core.longpaths", "true"),
+            ("safe.directory", (tmp_path / "dest").as_posix()),
+        ], env
         assert env.get("GIT_CONFIG_NOSYSTEM") == "1", env
 
 
@@ -426,7 +439,11 @@ async def test_prewarm_local_git_steps_carry_no_longpaths_off_windows(monkeypatc
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
     seen = await _capture_fetch_branch_envs(monkeypatch, tmp_path, mask_local_git_config=True)
     for _argv, env in seen:
-        assert "GIT_CONFIG_COUNT" not in env, env
+        assert ("core.longpaths", "true") not in _command_config(env), env
+        if not env.get("NETWORK"):
+            assert _command_config(env) == [
+                ("safe.directory", (tmp_path / "dest").as_posix())
+            ], env
 
 
 def _command_config(env: dict[str, str]) -> list[tuple[str, str]]:
@@ -587,6 +604,7 @@ async def test_the_gh_sign_in_transfer_gets_schannel_before_its_helper(monkeypat
         _SCHANNEL,
         ("credential.helper", ""),
         ("credential.helper", f"!{shlex.quote(gh)} auth git-credential"),
+        ("safe.directory", (tmp_path / "dest").as_posix()),
     ]
     assert env["GIT_CONFIG_NOSYSTEM"] == "1"
     assert env["GIT_CONFIG_GLOBAL"] == os.devnull

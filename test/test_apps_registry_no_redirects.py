@@ -972,4 +972,8 @@ async def test_the_local_checkout_keeps_the_agent_only_when_the_wrap_kept_it(
     else:
         assert "SSH_AUTH_SOCK" not in seen["env"]
         assert "SSH_AGENT_PID" not in seen["env"]
-    assert not any(k.startswith("GIT_CONFIG_") for k in seen["env"])
+    assert {k: v for k, v in seen["env"].items() if k.startswith("GIT_CONFIG_")} == {
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "safe.directory",
+        "GIT_CONFIG_VALUE_0": tmp_path.as_posix(),
+    }

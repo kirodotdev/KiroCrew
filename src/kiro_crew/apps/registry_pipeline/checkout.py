@@ -530,7 +530,7 @@ def _with_safe_directory(env: dict[str, str], dest: Path) -> dict[str, str]:
     the env pairs, like every other gateway-supplied config here, so the path
     stays out of the argv.
     """
-    return _append_git_config_pairs(env, [("safe.directory", str(dest))])
+    return _append_git_config_pairs(env, [("safe.directory", dest.as_posix())])
 
 
 def _read_owner_transfer_config(

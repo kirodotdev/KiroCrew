@@ -542,17 +542,25 @@ class TestFetchAppManifest:
         # private-repo classifier reads in. The owner credential subset is empty
         # because that mocked env has no HOME, so git reads no global config.
         assert "HOME" not in env and "XDG_CONFIG_HOME" not in env
-        assert env == {
-            **registry._git_network_env({"SENTINEL": "owner"}, "https://github.com/o/demo.git"),
-            "LC_ALL": registry._GIT_CLONE_LOCALE,
-        }
+        assert env == registry._with_safe_directory(
+            {
+                **registry._git_network_env(
+                    {"SENTINEL": "owner"}, "https://github.com/o/demo.git"
+                ),
+                "LC_ALL": registry._GIT_CLONE_LOCALE,
+            },
+            clone / "branch",
+        )
         # The LOCAL checkout runs under the NORMAL builder env, not the isolated
         # transfer env: the smudge/filter drivers resolve from the operator's config.
-        assert seen_env[1] == {
-            "SENTINEL": "owner",
-            "LC_ALL": registry._GIT_CLONE_LOCALE,
-            **_lfs_network_keys(),
-        }
+        assert seen_env[1] == registry._with_safe_directory(
+            {
+                "SENTINEL": "owner",
+                "LC_ALL": registry._GIT_CLONE_LOCALE,
+                **_lfs_network_keys(),
+            },
+            clone / "branch",
+        )
         assert grants == ["fetch_app_manifest"]
 
     @pytest.mark.asyncio
@@ -588,16 +596,24 @@ class TestFetchAppManifest:
         # git config and credential helpers are out of scope; they are temp dirs.
         assert "kirocrew-git-home-" in env.pop("HOME")
         assert "kirocrew-git-xdg-" in env.pop("XDG_CONFIG_HOME")
-        assert env == {
-            **registry._git_network_env({"SENTINEL": "anon"}, "https://github.com/o/demo.git"),
-            "LC_ALL": registry._GIT_CLONE_LOCALE,
-        }
+        assert env == registry._with_safe_directory(
+            {
+                **registry._git_network_env(
+                    {"SENTINEL": "anon"}, "https://github.com/o/demo.git"
+                ),
+                "LC_ALL": registry._GIT_CLONE_LOCALE,
+            },
+            clone / "branch",
+        )
         # The LOCAL checkout runs under the NORMAL (anonymous) env, not isolated.
-        assert seen_env[1] == {
-            "SENTINEL": "anon",
-            "LC_ALL": registry._GIT_CLONE_LOCALE,
-            **_lfs_network_keys(),
-        }
+        assert seen_env[1] == registry._with_safe_directory(
+            {
+                "SENTINEL": "anon",
+                "LC_ALL": registry._GIT_CLONE_LOCALE,
+                **_lfs_network_keys(),
+            },
+            clone / "branch",
+        )
         # Both the network transfer and the local checkout are wrapped strict for
         # an anonymous fetch (the default posture).
         assert modes == ["strict", "strict"]
