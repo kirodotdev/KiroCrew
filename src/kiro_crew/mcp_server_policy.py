@@ -105,7 +105,7 @@ def _is_host_runner(program: str) -> bool:
     try:
         # Windows starts ``npx.cmd`` for a path that ends in ``npx``.
         return os.path.samefile(shutil.which(program) or program, own)
-    except OSError:
+    except (OSError, ValueError):  # ``ValueError``: a path no file can have
         return False
 
 
@@ -125,13 +125,46 @@ def server_items(entry: Mapping[str, Any]) -> tuple[str, ...]:
     )
 
 
+#: The item of an entry nothing here can read. No rule is asked about it: while a policy
+#: or a profile names the scope it is refused, and the servers beside it are judged as usual.
+_UNREAD = "unread:"
+
+
+def _items_of(name: str, entry: Mapping[str, Any]) -> tuple[str, ...]:
+    """:func:`server_items`, or :data:`_UNREAD` for an entry that raises. Blocking."""
+    from kiro_crew.platform.context import PlatformCompositionError
+
+    try:
+        return server_items(entry)
+    except PlatformCompositionError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - one entry must not end the check of the others
+        logger.warning("MCP server %r cannot be read (%s)", name, type(exc).__name__)
+        return (_UNREAD,)
+
+
+def _unread_decision(layer: str = "default") -> "Decision":
+    from kiro_crew.platform.governance import Decision
+
+    return Decision(permitted=False, reason=_CANNOT_READ, rule="default", layer=layer)
+
+
+_CANNOT_READ = (
+    "Kiro Crew cannot read what this MCP server starts, so it cannot check the server "
+    "against the policy that applies here. Correct the server's entry."
+)
+
+
 def shown_item(item: str) -> str:
     """*item* as a person or a log may read it: no arguments and no address path.
 
     Both can hold a key (``--api-key …``, a per-user address).
     """
     if item.startswith(COMMAND_PREFIX):
-        words = shlex.split(item[len(COMMAND_PREFIX) :])
+        try:
+            words = shlex.split(item[len(COMMAND_PREFIX) :])
+        except ValueError:  # no closing quote
+            words = []
         return COMMAND_PREFIX + (words[0] if words else "")
     if item.startswith("url:"):
         return "its address"
@@ -140,6 +173,8 @@ def shown_item(item: str) -> str:
 
 
 def _reason(item: str, decision: object) -> str:
+    if item == _UNREAD:
+        return _CANNOT_READ
     who = (
         "The active security profile"
         if getattr(decision, "layer", "") == "profile"
@@ -191,8 +226,17 @@ def _exempt_names(
     agent spec that says which are an app's, where *servers* carries no owner.
     """
     from kiro_crew.agent import _app_owned_mcp_server_apps, is_crew_owned_launch
+    from kiro_crew.platform.context import PlatformCompositionError
 
-    own = (n for n, e in servers.items() if isinstance(e, Mapping) and is_crew_owned_launch(n, e))
+    def _crews(name: str, entry: Any) -> bool:
+        try:
+            return isinstance(entry, Mapping) and is_crew_owned_launch(name, entry)
+        except PlatformCompositionError:
+            raise
+        except Exception:  # noqa: BLE001 - an entry that cannot be read proves nothing
+            return False
+
+    own = (n for n, e in servers.items() if _crews(n, e))
     origins = servers if spec is None else spec
     stamped = any(isinstance(e, Mapping) and SOURCE_KEY in e for e in origins.values())
     return frozenset((*own, *(_app_owned_mcp_server_apps(origins) if stamped else ())))
@@ -204,9 +248,11 @@ def refusals(
     """``{name: reason}`` for each server of *servers* that governance refuses.
 
     With *audit_as* every refusal is written to the SEL under that action. *new* is an
-    entry a person is writing now: its name is theirs to choose, so no name exempts it. An
-    evaluation error refuses nothing, logged and audited as ``governance_degraded``:
-    the scope is open unless a policy names it. ``PlatformCompositionError`` propagates.
+    entry a person is writing now: its name is theirs to choose, so no name exempts it.
+    Each entry is judged by itself: one that cannot be read is refused, and the others
+    keep their own answer. An error while the policy itself is read refuses nothing, logged
+    and audited as ``governance_degraded``: the scope is open unless a policy names it.
+    ``PlatformCompositionError`` propagates.
     """
     from kiro_crew.extension_governance import _audit_degraded
     from kiro_crew.platform.context import PlatformCompositionError
@@ -219,13 +265,14 @@ def refusals(
             governance_permits_each,
         )
 
-        items = {n: server_items(e) for n, e in servers.items() if isinstance(e, Mapping)}
+        items = {n: _items_of(n, e) for n, e in servers.items() if isinstance(e, Mapping)}
         decisions = governance_permits_each(
             MCP_SERVERS_SCOPE,
-            {item for own in items.values() for item in own},
+            {item for own in items.values() for item in own if item != _UNREAD},
             session_key=HOST_SESSION_KEY,
             log_warning=False,
         )
+        decisions[_UNREAD] = _unread_decision()
         refused = {
             n: (item, decisions[item])
             for n, own in items.items()
@@ -480,7 +527,7 @@ def _judged_items(
     """
     if _exempt_names({name: entry}, spec=dict([declared]) if declared else {}):
         return ()
-    return server_items(entry)
+    return _items_of(name, entry)
 
 
 def _is_wrapper(element: Mapping[str, Any]) -> bool:
@@ -550,7 +597,8 @@ def _is_apps_server(server: str, agent: str, items: tuple[str, ...]) -> bool:
     found = _entry_behind(server, agent)
     if found is None or not _exempt_names({}, spec=dict([found])):
         return False
-    return server_items(found[1]) == items
+    own = _items_of(server, found[1])
+    return own == items and _UNREAD not in own
 
 
 def tool_call_refusal(
@@ -606,9 +654,12 @@ def tool_call_refusal(
         found = (server, entry) if entry is not None else _entry_behind(server, agent)
         if found is None:
             return None
-        items = server_items(found[1])
+        items = _items_of(server, found[1])
     for item in items:
-        decision = resolve(ceiling, profile, MCP_SERVERS_SCOPE, item)
+        if item == _UNREAD:
+            decision = _unread_decision("policy" if policy else "profile")
+        else:
+            decision = resolve(ceiling, profile, MCP_SERVERS_SCOPE, item)
         if decision.permitted:
             continue
         if found is not None and _exempt_names(dict([found])):

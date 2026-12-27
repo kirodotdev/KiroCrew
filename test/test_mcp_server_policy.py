@@ -237,9 +237,55 @@ def test_an_evaluation_error_refuses_nothing_and_is_recorded(
     _policy(DENY)
     degraded = MagicMock()
     monkeypatch.setattr("kiro_crew.extension_governance._audit_degraded", degraded)
-    monkeypatch.setattr(mcp_server_policy, "server_items", MagicMock(side_effect=OSError("disk")))
+    monkeypatch.setattr(gp, "governance_permits_each", MagicMock(side_effect=OSError("disk")))
     assert mcp_server_policy.refusals({"b": BAD}, audit_as="mcp_custom_add") == {}
     degraded.assert_called_once_with("mcp_custom_add", "mcp_servers")
+
+
+ODD: dict[str, Any] = {"command": "/opt/odd", "args": []}
+CANNOT_READ = "cannot read what this MCP server starts"
+
+
+@pytest.fixture
+def unreadable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reading :data:`ODD` raises; every other entry is read as it is."""
+    real = mcp_server_policy.program_path
+
+    def _path(entry: Any) -> str:
+        if entry.get("command") == ODD["command"]:
+            raise RuntimeError("unreadable")
+        return real(entry)
+
+    monkeypatch.setattr(mcp_server_policy, "program_path", _path)
+
+
+def test_an_entry_that_cannot_be_read_does_not_end_the_check_of_the_others(
+    unreadable: None, audit: MagicMock
+) -> None:
+    servers = {"odd": ODD, "bad": BAD, "good": GOOD}
+    assert mcp_server_policy.refusals(servers) == {}  # nothing names the scope
+    _policy(DENY)
+    # Under a name of Crew's own it is not taken for Crew's.
+    for name in ("odd", "kirocrew-core"):
+        refused = mcp_server_policy.refusals(
+            {name: ODD, "bad": BAD, "good": GOOD}, audit_as="mcp_custom_add"
+        )
+        assert set(refused) == {name, "bad"}
+        assert CANNOT_READ in refused[name] and BAD_REASON in refused["bad"]
+    rows = [c.kwargs for c in audit.log_governance_decision.call_args_list]
+    assert [r["outcome"] for r in rows] == ["denied"] * 4 and "/opt/odd" not in repr(rows)
+
+
+def test_a_path_no_file_can_have_is_read_as_a_command(two_runners: tuple[Path, Path]) -> None:
+    _policy(DENY)
+    nul = {"command": str(two_runners[0].parent / "a\0b" / "npx"), "args": ["-y", "@acme/x"]}
+    assert set(mcp_server_policy.refusals({"nul": nul, "bad": BAD})) == {"bad"}
+    _policy(ALLOW)
+    assert set(mcp_server_policy.refusals({"nul": nul, "good": GOOD})) == {"nul"}
+
+
+def test_an_item_with_an_open_quote_is_shown_without_its_words() -> None:
+    assert mcp_server_policy.shown_item("command:/opt/x 'key") == "command:"
 
 
 def test_crew_and_app_servers_are_not_judged_but_their_names_cannot_be_borrowed(
@@ -571,6 +617,25 @@ def test_a_call_to_a_server_refused_after_it_started_is_denied(running: Path) ->
     assert _call("unknown") is None
 
 
+def test_a_call_to_a_server_that_cannot_be_read_is_denied_alone(
+    running: Path, unreadable: None
+) -> None:
+    _edit(running, odd=ODD, docs=BAD, files=GOOD)
+    assert _call("odd") is None  # nothing names the scope
+    _policy(DENY)
+    assert CANNOT_READ in (_call("odd") or "")
+    assert BAD_REASON in (_call("docs") or "") and _call("files") is None
+    # The same from the record of a session's start, and of a shared process.
+    elements = [_element("odd", ODD), _element("docs", BAD), _element("files", GOOD)]
+    record = mcp_server_policy.note_session_servers("dashboard:s", "w", elements)
+    _edit(running, odd=GOOD, docs=GOOD, files=GOOD)
+    assert CANNOT_READ in (_call("odd") or "")
+    assert BAD_REASON in (_call("docs") or "") and _call("files") is None
+    assert not record.cut
+    process = mcp_server_policy.shared_server("odd", ODD["command"], ODD["args"], {})
+    assert CANNOT_READ in _ask_app("odd", process)
+
+
 def test_a_packaged_agent_is_found_by_the_name_it_declares(running: Path) -> None:
     replace_with_retry(running / "w.json", running / "acme-w.json")
     _policy(DENY)
@@ -795,7 +860,7 @@ async def test_a_record_that_cannot_be_made_does_not_fail_the_start(
 ) -> None:
     from kiro_crew.acp.harness.kas import KasHarness
 
-    monkeypatch.setattr(mcp_server_policy, "server_items", MagicMock(side_effect=OSError("disk")))
+    monkeypatch.setattr(mcp_server_policy, "_judged_items", MagicMock(side_effect=OSError("disk")))
     handle = SimpleNamespace(_session_key="dashboard:s", started_servers=None)
     await KasHarness().note_mcp_servers(handle, "w", {}, [_element("docs", GOOD)], None)
     assert handle.started_servers is None and "were not recorded" in caplog.text
