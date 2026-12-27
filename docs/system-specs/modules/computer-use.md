@@ -582,8 +582,11 @@ with `UNLISTED_APPS_NOTE`, so neither a short list nor an empty one reads as eve
 app that is open; the note names no hidden app and counts none.
 It names what is left out by kind: Kiro Crew, any other blocked target, with a system
 sign-in or permission prompt as its example of a built-in one, and apps blocked in
-Computer Use settings. An app `policy.check_app` allows is not a blocked target and is
-listed.
+Computer Use settings. An app `policy.check_app` allows is not a blocked target, and the
+note is not about it. Of the apps a driver reports, an allowed one is listed unless the
+shape check above drops it or the reply budget cuts it (`APPS_CUT_NOTE` counts those);
+the macOS driver itself leaves out an app on another Space that did not answer in time,
+and the reply says how many (`NOTE_APPS_SILENT`).
 
 ### Result shape: text only, by construction
 
