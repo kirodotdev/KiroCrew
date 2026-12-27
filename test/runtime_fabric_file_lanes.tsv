@@ -284,6 +284,7 @@ src/kiro_crew/mcp_gateway/daemon/control.py	L5a
 src/kiro_crew/mcp_gateway/daemon/identity.py	L5a
 src/kiro_crew/mcp_gateway/daemon/replacement.py	L5a
 src/kiro_crew/mcp_gateway/daemon/sweepers.py	L5a
+src/kiro_crew/mcp_gateway/daemon/telemetry.py	L5a
 src/kiro_crew/mcp_gateway/daemon/warm_pool.py	L5a
 src/kiro_crew/mcp_gateway/daemon/wire.py	L5a
 src/kiro_crew/mcp_gateway/folder_scope.py	L5a

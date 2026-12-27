@@ -392,6 +392,7 @@ same-daemon re-grant's verdict).
 | `daemon/wire.py` | JSONL framing, bounded writes, the stub writer pump, keepalive probes |
 | `daemon/sweepers.py` | the idle, backend-temp (hourly, with the 24 h cleanup of `mcp_spill/`), socket-liveness, owner-liveness and heartbeat sweeps (the heartbeat also names the claims whose stubs never came), and the backend record writer |
 | `daemon/warm_pool.py` | prewarm passes, the hot-key flush, the top-up and the credential-rotation drain |
+| `daemon/telemetry.py` | the recorder built before the event loop starts and the edition's provider composed after it ([metrics](metrics.md)) |
 | `daemon/diagnostics.py` | zombie post-mortems and backend-acquire metrics |
 | `daemon/audit.py` | every SEL row the daemon's own code writes (`app_call.py`, `backend_mcp_apps.py` and `backend_liveness.py` write theirs) |
 | `daemon/cli.py` | the argument parser and `_amain` |

@@ -1062,7 +1062,7 @@ Wired sites:
   process: it never runs `boot_platform` and never installs a context (see the
   reasoning at `mcp_gateway/app_call.py`, which relies on the same fact for the
   security ceiling; its one telemetry-only composition, under
-  `mcp_gateway/gatewayd.py::_compose_and_apply` below, installs nothing). So
+  `mcp_gateway/daemon/telemetry.py::_compose_and_apply` below, installs nothing). So
   routing those sites through the context could not reach a
   companion policy in the first place, and would only trade the baseline for a
   lazily-composed standalone default resolved per stderr line on the event loop.
@@ -1207,7 +1207,7 @@ Wired sites:
   (`CronJob.wait_for_host_sign_in` false). Any reading at all, expired or not,
   is also what `preflight.has_host_sign_in()` reads to offer that field. The public build answers `None`, so every run
   starts as before.
-- `mcp_gateway/gatewayd.py::_compose_and_apply`: **the one exception to "the
+- `mcp_gateway/daemon/telemetry.py::_compose_and_apply`: **the one exception to "the
   daemon never composes": telemetry only.** On a consenting non-standalone host
   the daemon calls `platform/bootstrap.py::compose_telemetry_provider` on a
   background thread, after its startup recorder build. That runs the same

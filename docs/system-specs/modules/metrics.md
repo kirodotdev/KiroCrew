@@ -365,7 +365,7 @@ boot, shared with `bootstrap_context` through `_checked_companion`) and hands it
 `provider.use_telemetry_provider`. NO context is installed, so every other
 `current_context()` reader in the daemon keeps the behavior it had (why the daemon
 composes rather than receiving destinations from its parent is recorded in
-`platform-context.md`, under `mcp_gateway/gatewayd.py::_compose_and_apply`). Composition builds
+`platform-context.md`, under `mcp_gateway/daemon/telemetry.py::_compose_and_apply`). Composition builds
 the edition's whole context and keeps only `.telemetry`; because it is off the boot path
 and the event loop, a slow edition never delays the daemon. Only when it adds a
 destination the startup build lacked is the recorder dropped and rebuilt (on the

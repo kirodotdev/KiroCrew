@@ -103,7 +103,9 @@ def session_mcp_states(provider: Any) -> dict[str, tuple[str, ...]] | None:
             dict(report.not_ready()), getattr(report, "secret_withheld", ())
         )
         if runtime_fabric_on():
-            states = _reconnecting_as_connecting(states, report.reconnecting)
+            # Set by ``acp.mcp_reattempt.reattempt_front_now`` once it asked for a connect.
+            under_way = getattr(report, "reconnecting", None)
+            states = _reconnecting_as_connecting(states, under_way)
         unusable = {name for names in states.values() for name in names}
         ready = (report.payload() or {}).get("ready") or ()
         connected = tuple(n for n in ready if isinstance(n, str) and n not in unusable)
