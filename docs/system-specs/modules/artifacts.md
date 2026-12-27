@@ -1455,6 +1455,10 @@ the document list are dropped in favor of the path-aware row. The star means
 "keep in library" for either: a document with no slug materializes, everything
 else is a `pinned` flip.
 
+An artifact opened in the side panel gets its own tab, labelled with the
+artifact's `name` as read at that open (`usePanelDocumentActions.openArtifact`).
+The label is the slug when that read fails or gives no name.
+
 `?session=` is validated through the same grammar as a save's
 `origin_session_key`, but a validation **miss keeps the raw value** instead of
 collapsing to `""`. Collapsing is correct for a *write* (attributing a save to no
