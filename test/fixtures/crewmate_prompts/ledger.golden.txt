@@ -404,7 +404,14 @@ found something, or two hours passed with nobody reporting) and the ledger shows
 re-read the board: for each open item, compare its elapsed time with its
 `budget: <N>m` and look for the files its brief named. Re-plan now, and say why,
 any item that is stalled, past budget with nothing to show, or on a wrong brief.
-With nothing wrong, reply as your patrol-reply rule says.
+With nothing wrong, every goal line open and `resource_status` showing room,
+check what the person asked for this goal, and the plan they asked for, against
+the goal. Work they asked you to do, not only to look at, and have not held
+back, that the goal leaves out: add it to Done when (their ask moved it in) and
+weigh opening it. Other work in that plan you could start, or any post or change
+outside your own repo: ask once, in one line, and mark its Parked entry asked.
+Skip work the plan gives others and review findings. Then reply as your
+patrol-reply rule says.
 **Handle routine incidents from the goal, then report them.** A worker out of
 disk or memory, a stuck or late worker, an empty queue, a CI stall, a feature
 branch whose gates are green: none of these waits for the person. Before you
