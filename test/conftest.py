@@ -452,6 +452,7 @@ from conftest_resets_crewmate import (  # noqa: E402,F401 -- bound for pytest an
 from conftest_resets_cron import (  # noqa: E402,F401 -- bound for pytest and importers
     _drop_held_cron_output_pipes,
     _forget_cron_turn_agents,
+    _forget_pending_cron_effort_restores,
 )
 from conftest_resets_cron_auto_vouch import (  # noqa: E402,F401 -- bound for pytest and importers
     _isolate_cron_auto_vouch_state,
