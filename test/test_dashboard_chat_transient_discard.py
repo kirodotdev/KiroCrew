@@ -392,6 +392,7 @@ class TestRunChatContextOverflow:
         backend="claude",
         verdict="completed",
         on_compact=None,
+        on_scan=None,
         images=False,
     ):
         from kiro_crew.acp.client import AcpError
@@ -442,6 +443,16 @@ class TestRunChatContextOverflow:
             self.transcript = path
         else:
             state.sessions.mapped_sid = MagicMock(return_value="")
+        if on_scan:
+            from kiro_crew.dashboard import chat_runner
+
+            scan = chat_runner._has_strippable_images
+
+            def _scan(sid):
+                on_scan(slot)
+                return scan(sid)
+
+            monkeypatch.setattr(chat_runner, "_has_strippable_images", _scan)
         slot._titled = True
         await _run_chat(state, slot, "look at the screenshots")
         await self._drain_bg(state)
@@ -475,6 +486,8 @@ class TestRunChatContextOverflow:
         assert ("was made smaller" in calls[1]) is tool_first
         assert any("grew too big" in t for t in self._err_texts(slot))
         assert any("recovered" in t for t in self._assistant_texts(slot))
+        # claude ends /compact inside that turn, so no status is waited for.
+        client.wait_for_compaction.assert_awaited_once_with(timeout=0.0)
 
     @pytest.mark.asyncio
     async def test_a_second_overflow_ends_on_the_error(self, tmp_path, monkeypatch):
@@ -491,6 +504,19 @@ class TestRunChatContextOverflow:
 
         assert len(calls) == 1
         assert any(t.startswith("Error:") for t in self._err_texts(slot))
+        # The next turn may still try.
+        assert slot._poisoned_reset_used is False
+
+    @pytest.mark.asyncio
+    async def test_a_stop_during_the_image_scan_keeps_the_images(self, tmp_path, monkeypatch):
+        def _stop(slot):
+            slot._stop_generation += 1
+
+        _, calls, client = await self._run(tmp_path, monkeypatch, images=True, on_scan=_stop)
+
+        assert len(calls) == 1
+        client.compact.assert_not_awaited()
+        assert '"image"' in self.transcript.read_text(encoding="utf-8")
 
     @pytest.mark.asyncio
     async def test_a_backend_that_cannot_keep_its_session_is_left_alone(

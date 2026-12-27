@@ -1258,6 +1258,12 @@ session is reset, the file rewritten, and the replay resumes it. With no image t
 take out, `/compact` runs in the live session. Each step runs once until a turn
 lands; nothing is discarded, and a conversation that stays too big ends on the
 error card. A non-persistent chat or one with attached sub-agents is not rewritten.
+Only the history after the last `compact_boundary` row is read or changed, and
+only the blocks Claude Code sends (message images, tool-result images, the Read
+tool's image record); recorded tool arguments stay. A Stop or a newer message
+before the rewrite cancels it. On claude the `/compact` verdict is that turn's
+own end, so a refused or stopped `/compact` fails at once instead of waiting
+for a status frame. The one-shot is spent only by a compaction that completed.
 
 ### Multiplexed _bg runtime
 

@@ -161,6 +161,7 @@ from kiro_crew.dashboard.chat_turn.acp_recovery import (  # noqa: F401
     _on_process_died,
     _on_request_timeout,
     _overflow_recovered,
+    _overflow_superseded,
     _pre_token_transient_step,
     _strippable_sid,
 )

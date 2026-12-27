@@ -28,6 +28,7 @@ IMAGE_REMOVED_NOTE = (
 )
 
 _IMAGE_MARK = '"image"'
+_BOUNDARY_MARK = '"compact_boundary"'
 
 
 def transcript_path(session_id: str) -> Path | None:
@@ -44,23 +45,63 @@ def transcript_path(session_id: str) -> Path | None:
     return found[0] if len(found) == 1 and not found[0].is_symlink() else None
 
 
-def _strip(value: Any) -> tuple[Any, int]:
-    """*value* with every image block replaced by a text note, and how many were."""
-    if isinstance(value, list):
-        pairs = [_strip(item) for item in value]
-        return [item for item, _ in pairs], sum(n for _, n in pairs)
-    if not isinstance(value, dict):
-        return value, 0
-    if value.get("type") == "image":
-        # ``source`` is a content block; ``file`` is the Read tool's own result record.
-        if isinstance(value.get("source"), dict) or isinstance(value.get("file"), dict):
-            return {"type": "text", "text": IMAGE_REMOVED_NOTE}, 1
-    out: dict[str, Any] = {}
+def _is_image(block: Any) -> bool:
+    """Whether *block* is an image the next request would send."""
+    return (
+        isinstance(block, dict)
+        and block.get("type") == "image"
+        and isinstance(block.get("source"), dict)
+    )
+
+
+def _strip_blocks(blocks: list[Any]) -> tuple[list[Any], int]:
+    """*blocks* with each image replaced by a note, and how many were."""
+    out: list[Any] = []
     count = 0
-    for key, item in value.items():
-        out[key], n = _strip(item)
-        count += n
+    for block in blocks:
+        if _is_image(block):
+            out.append({"type": "text", "text": IMAGE_REMOVED_NOTE})
+            count += 1
+            continue
+        if (
+            isinstance(block, dict)
+            and block.get("type") == "tool_result"
+            and isinstance(block.get("content"), list)
+        ):
+            inner, n = _strip_blocks(block["content"])
+            if n:
+                block = {**block, "content": inner}
+                count += n
+        out.append(block)
     return out, count
+
+
+def _strip_row(row: Any) -> int:
+    """Replace, in place, the images *row* carries; returns how many were.
+
+    Only the shapes Claude Code sends to the model are touched: the message's own
+    content blocks, the content of a tool result among them, and the Read tool's
+    image record. A tool call's arguments are left as they were recorded.
+    """
+    if not isinstance(row, dict):
+        return 0
+    count = 0
+    message = row.get("message")
+    if isinstance(message, dict) and isinstance(message.get("content"), list):
+        message["content"], n = _strip_blocks(message["content"])
+        count += n
+    result = row.get("toolUseResult")
+    if (
+        isinstance(result, dict)
+        and result.get("type") == "image"
+        and isinstance(result.get("file"), dict)
+    ):
+        row["toolUseResult"] = {"type": "text", "text": IMAGE_REMOVED_NOTE}
+        count += 1
+    elif isinstance(result, list):
+        row["toolUseResult"], n = _strip_blocks(result)
+        count += n
+    return count
 
 
 def _stripped_line(line: str) -> tuple[str, int]:
@@ -70,25 +111,55 @@ def _stripped_line(line: str) -> tuple[str, int]:
         row = json.loads(line)
     except ValueError:
         return line, 0
-    row, count = _strip(row)
+    count = _strip_row(row)
     if not count:
         return line, 0
     return json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n", count
 
 
-def has_images(path: Path) -> bool:
-    """Whether the transcript carries at least one image block."""
+def _is_boundary(line: str) -> bool:
+    if _BOUNDARY_MARK not in line:
+        return False
+    try:
+        row = json.loads(line)
+    except ValueError:
+        return False
+    return (
+        isinstance(row, dict)
+        and row.get("type") == "system"
+        and row.get("subtype") == "compact_boundary"
+    )
+
+
+def _resumed_from(path: Path) -> int:
+    """The line a resume starts from: just after the last compaction, else 0.
+
+    A resume sends only what follows the last compaction, so images before it
+    neither grow the request nor are worth taking out.
+    """
+    start = 0
     with path.open(encoding="utf-8", newline="") as source:
-        return any(_stripped_line(line)[1] for line in source)
+        for number, line in enumerate(source):
+            if _is_boundary(line):
+                start = number + 1
+    return start
+
+
+def has_images(path: Path) -> bool:
+    """Whether the history a resume sends carries at least one image."""
+    start = _resumed_from(path)
+    with path.open(encoding="utf-8", newline="") as source:
+        return any(_stripped_line(line)[1] for number, line in enumerate(source) if number >= start)
 
 
 def strip_images(path: Path) -> int:
-    """Replace every image block in *path*; returns how many were replaced.
+    """Replace the images a resume would send; returns how many were replaced.
 
-    The file is left untouched when it carries none, or when it changed while it
-    was being read.
+    Lines before the last compaction are copied as they are. The file is left
+    untouched when it carries none, or when it changed while it was being read.
     """
     before = path.stat()
+    start = _resumed_from(path)
     handle, name = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".tmp")
     temp = Path(name)
     try:
@@ -97,9 +168,10 @@ def strip_images(path: Path) -> int:
             path.open(encoding="utf-8", newline="") as source,
             os.fdopen(handle, "w", encoding="utf-8", newline="") as target,
         ):
-            for line in source:
-                line, count = _stripped_line(line)
-                total += count
+            for number, line in enumerate(source):
+                if number >= start:
+                    line, count = _stripped_line(line)
+                    total += count
                 target.write(line)
         if not total:
             return 0

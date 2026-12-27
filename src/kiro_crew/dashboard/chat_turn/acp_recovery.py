@@ -245,12 +245,7 @@ async def _overflow_recovered(turn) -> bool:
     client = turn.client
     if turn._prompt_depth != 0 or not capabilities_of(client).keeps_session_across_compaction:
         return False
-    if not _replay_owes_delivery(turn) and (
-        _should_suppress_requeue(turn.slot)
-        or _stop_pressed(turn)
-        or _has_user_queued_followup(turn.slot)
-        or person_pending_steers(turn.slot)
-    ):
+    if _overflow_superseded(turn):
         return False
     # Read before the awaits: a Stop landing during them must veto the replay.
     turn._overflow_stop_gens = (
@@ -258,14 +253,14 @@ async def _overflow_recovered(turn) -> bool:
         _session_stop_generation(turn),
     )
     sid = await _strippable_sid(turn)
-    if not sid and turn._escalation.one_shot_spent:
+    if _overflow_superseded(turn) or (not sid and turn._escalation.one_shot_spent):
         return False
     from kiro_crew.dashboard import gateway_notice as gn
 
     await _persist_partial_reply(turn, "error: context overflow")
     turn.slot.append(
         "error",
-        "⟳ This chat grew too big for one request — making it smaller and continuing…",
+        "⟳ This chat grew too big for one request — removing its images or compacting it, then continuing…",
         "msg msg-err",
         meta={
             "kind": TRANSIENT_RETRY_KIND,
@@ -278,11 +273,13 @@ async def _overflow_recovered(turn) -> bool:
         needs_session_reset = True  # the rewrite needs the process down
         turn.needs_session_reset = needs_session_reset
         return True
-    turn._escalation.arm_discard(clear_streak=True)
     budget = turn.state.sessions.compact_wait_budget_secs()
+    # An inline harness finishes /compact inside that turn and sends no status
+    # afterwards, so the turn's own end is the verdict; a wait would hold the slot.
+    verdict_wait = 0.0 if capabilities_of(client).compacts_inline else budget
     try:
         await asyncio.wait_for(client.compact(), timeout=budget)
-        result = await client.wait_for_compaction(timeout=budget)
+        result = await client.wait_for_compaction(timeout=verdict_wait)
     except Exception:
         logger.warning("Overflow compaction failed for slot %s", turn.slot.key, exc_info=True)
         return False
@@ -290,7 +287,21 @@ async def _overflow_recovered(turn) -> bool:
         logger.warning("Overflow compaction %s for slot %s", result.get("type"), turn.slot.key)
         return False
     _restore_skills_context_after_compaction(turn)
+    # Spent only now, so a compaction that failed leaves the next turn its try.
+    turn._escalation.arm_discard(clear_streak=True)
     return effective_session_key(turn.slot) == turn.session_key
+
+
+def _overflow_superseded(turn) -> bool:
+    """Whether a Stop or a newer message means an overflow must not go on."""
+    if _replay_owes_delivery(turn):
+        return False
+    return bool(
+        _should_suppress_requeue(turn.slot)
+        or _stop_pressed(turn)
+        or _has_user_queued_followup(turn.slot)
+        or person_pending_steers(turn.slot)
+    )
 
 
 async def _strippable_sid(turn) -> str:
@@ -303,7 +314,10 @@ async def _strippable_sid(turn) -> str:
     if slot._overflow_images_stripped or getattr(slot, "memory_mode", "persistent") != "persistent":
         return ""
     sid = turn.state.sessions.mapped_sid(turn.session_key)
-    if not sid or not await asyncio.to_thread(_has_strippable_images, sid):
+    if not sid:
+        logger.info("Overflow on slot %s: no native session to take images out of", slot.key)
+        return ""
+    if not await asyncio.to_thread(_has_strippable_images, sid):
         return ""
     if await subagents_attached_async(turn.state, slot, turn.session_key, "context_overflow"):
         return ""
@@ -313,7 +327,10 @@ async def _strippable_sid(turn) -> str:
 def _has_strippable_images(sid: str) -> bool:
     try:
         path = claude_image_strip.transcript_path(sid)
-        return path is not None and claude_image_strip.has_images(path)
+        if path is None:
+            logger.info("Overflow on session %s: its transcript was not found", sid)
+            return False
+        return claude_image_strip.has_images(path)
     except (OSError, UnicodeError):
         logger.warning("Could not read the transcript of session %s", sid, exc_info=True)
         return False

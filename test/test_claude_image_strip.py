@@ -45,6 +45,34 @@ def test_a_transcript_without_images_is_not_rewritten(tmp_path):
     assert path.stat().st_mtime_ns == before
 
 
+def test_a_tool_call_keeps_its_recorded_arguments(tmp_path):
+    call = {"type": "tool_use", "name": "draw", "input": {"layer": {**_BLOCK, "caption": "c"}}}
+    path = _write(tmp_path, {"message": {"content": [call]}})
+
+    assert not strip.has_images(path)
+    assert strip.strip_images(path) == 0
+    assert json.loads(path.read_text(encoding="utf-8"))["message"]["content"] == [call]
+
+
+def test_images_before_the_last_compaction_are_left_alone(tmp_path):
+    old = {"message": {"content": [_BLOCK]}}
+    boundary = {"type": "system", "subtype": "compact_boundary"}
+    path = _write(
+        tmp_path, old, boundary, {"message": {"content": [{"type": "text", "text": "x"}]}}
+    )
+
+    assert not strip.has_images(path)
+
+    with path.open("a", encoding="utf-8") as out:
+        out.write(json.dumps({"message": {"content": [_BLOCK]}}) + "\n")
+
+    assert strip.has_images(path)
+    assert strip.strip_images(path) == 1
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert json.loads(lines[0]) == old
+    assert "aGk=" not in lines[-1]
+
+
 @pytest.mark.parametrize("sid", ["", "../x", "*", "not-a-uuid"])
 def test_only_a_session_id_names_a_transcript(tmp_path, monkeypatch, sid):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))

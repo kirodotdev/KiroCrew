@@ -23,6 +23,7 @@ if TYPE_CHECKING:
         SUBAGENT_COMPLETION_KIND,
         DashboardState,
         _ChatSlot,
+        _overflow_superseded,
         claude_image_strip,
         effective_session_key,
         expire_slack_options,
@@ -811,7 +812,11 @@ async def _turn_release_session(turn: _ChatTurn) -> None:
                 logger.warning("Failed to reset session %s after agent switch", session_key)
             else:
                 if turn.strip_images_sid:
-                    await _strip_session_images(turn.strip_images_sid)
+                    if _overflow_superseded(turn):
+                        # The replay is cancelled, so the images stay.
+                        slot._overflow_images_stripped = False
+                    else:
+                        await _strip_session_images(turn.strip_images_sid)
             # Freshness push for open tabs. Unconditional where the old
             # write-time retirement needed an outcome gate: the helper
             # re-resolves the live child at call time, so a swallowed
