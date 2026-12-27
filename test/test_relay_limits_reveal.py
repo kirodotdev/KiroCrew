@@ -119,7 +119,7 @@ async def test_the_local_owner_still_reveals_and_the_relayed_owner_does_not(
         assert resp.status == 403
         assert (await resp.json())["code"] == limits.LOCAL_CREDENTIAL.code
 
-        token = generate_token("local-app", ttl_seconds=300)
+        token = generate_token("local-app", ttl_seconds=300)  # flake-ok: token lifetime, not a wait
         resp = await client.post(_REVEAL, params={"token": token}, json=body)
         assert resp.status == 200
         assert (await resp.json())["value"] == _VALUE

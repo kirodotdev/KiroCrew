@@ -11,8 +11,8 @@ sink.
 
 Left alone on purpose: user mentions ``<@U...>`` (an owner decision; replies tag
 people), ``user@host``, links and every other ``<!`` form. The streamed reply
-(``slack/renderer.py``) and the native turn path are not this module's and stay
-open (issue #59745).
+(``slack/renderer.py``) and the native turn path are not this module's and are not
+covered here.
 """
 
 from __future__ import annotations
