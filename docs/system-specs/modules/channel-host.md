@@ -1510,6 +1510,32 @@ are to be built on the notification bridge's action binding
 (`notifications/bridge_actions.py`), the one path chat buttons resolve a live
 decision through, rather than on a second relay.
 
+So the Slack thread is told instead (`channel_host/card_notice.py`). When a Slack
+server's message (not a reaction) starts a turn of its own (`deliver_to_session`'s
+`on_turn`, `member == "slack"`), the host remembers that chat's turn task, the chat's
+effective session key (the identity a card's asking session must match) and its thread, or the top-level message a reply opens one under,
+until the task ends. A message that only joins the chat's queue is not remembered.
+
+Only a card the turn itself raised is told: a tool approval (the permission
+prompt's waiting branch), the turn's own MCP elicitation, its question card (the
+harness's own, or `ask_question` once a client shows it, from the same session),
+and an app's host-exec grant card once it opens for the same session, as the transport attests it. A card
+`request_approval` raises knows only the chat it shows in (a sub-agent's shows in
+its parent's), so it is not told; nor is a question posted from elsewhere or a card
+a later turn raises.
+
+Each such card posts ONE line in the thread, at most five per turn, as the
+receiving bot (`ChannelHost.bot_call`) once the two gates the bot's own messaging
+tools ask allow it (`capabilities.messaging`, audited either way, then the `channels`
+member, audited on a refusal) for both the Bot's configured session and the one its
+turn runs as; the server's own posting checks, the reply grants among them, judge it as
+they judge the bot's reply. The line names the card's kind and, for a tool approval
+or a grant card, a label no argument writes (the tool's name or harness tool id, the
+app's name), redacted, on one line, at most 80 characters. It says the card is
+answered in the dashboard and links to the chat (`session_deep_link`, no click
+token); it does not say who may answer. A failed or refused post is logged; the card
+and the turn go on.
+
 ## Credentials
 
 - An entry's `env` is passed to that server process only. A credential-shaped key
@@ -1951,7 +1977,10 @@ message delivered under Trust or YOLO, its tool call at the approval card),
 `test/test_channel_host_owner_turn.py` (whose turn a message starts: a listed
 sender's live message under Trust and YOLO, one not proven live, a sender heard
 only through `*`, a person or another bot, the bot turn limit, the look-alikes,
-the owner's label),
+the owner's label, the Slack line a card the turn waits on gets and the gates it asks),
+`test/test_channel_host_card_notice.py` (that line: once per card, only while its
+turn runs and for its own session, the title redacted and cut, the cap, a host-exec
+grant card, a question, a `request_approval` card that tells nothing),
 `test/test_bot_channels.py` (the Bots page
 catalog, the grant and the routes),
 `test/test_channel_host_shared_connection.py` (two Bots on one Slack app: each
