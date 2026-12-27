@@ -990,6 +990,12 @@ export function scopeOverridesCss(css: string): {
         const start = i
         while (i < input.length && depth > 0) {
           const c = input[i]
+          // A whole unquoted url() is one token, as in the outer loop above, so
+          // a `}` inside it (`url(x}y{z)`) does not end the block early.
+          if ((c === 'u' || c === 'U') && _skipUrl(input, i) !== i) {
+            i = _skipUrl(input, i)
+            continue
+          }
           if (c === '"' || c === "'") {
             // Skip string literal so braces inside it don't affect depth.
             i++

@@ -295,3 +295,14 @@ describe('scopeOverridesCss escaped quote, brace or url name outside a string', 
     expect(r.kept).toBe(1)
   })
 })
+
+// The block-end scan skipped strings but not an unquoted url(), so a `}` inside
+// `url(x}y{z)` ended the rule early and the browser later read the rest as a
+// bad url and applied the declarations after it.
+describe('scopeOverridesCss unquoted url() with unbalanced braces', () => {
+  it('keeps the url() whole inside its rule', () => {
+    const r = scopeOverridesCss(".topbar{--a:url(x}y{z)} .sidebar{--b:');display:none;x:'}")
+    expect(r.css).toContain('.topbar{--a:url(x}y{z)}')
+    expect(r.dropped).toBe(0)
+  })
+})

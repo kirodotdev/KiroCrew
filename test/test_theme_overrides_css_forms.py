@@ -100,6 +100,10 @@ HOSTILE = {
     # An escape outside a string that decodes to a quote or brace is text to the
     # browser but a string or rule boundary to the block scanners; an escaped
     # `url` name is a url token whose bad-url swallows input up to `)`.
+    # display, pointer-events and position set through var() resolve elsewhere.
+    "display-none-through-var": ".topbar{--d:none;display:var(--d)}",
+    "pointer-events-none-through-var": ".topbar{--p:none;pointer-events:var(--p)}",
+    "position-fixed-through-var": ".topbar{--p:fixed;position:var(--p);inset:0}",
     "escaped-dquote-hides-rule": '.sidebar{x:\\"} .approval-card button{opacity:0} .sidebar{y:""}',
     "escaped-squote-hides-rule": ".sidebar{x:\\'} .approval-card button{opacity:0} .sidebar{y:''}",
     "escaped-brace-hides-rule": ".sidebar{x:a\\}} .approval-card button{opacity:0}",

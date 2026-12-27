@@ -475,6 +475,11 @@ def _overrides_layout_violation(selectors: list[str], decls: list[tuple[str, str
         m = re.fullmatch(r"[+-]?[0-9]+", z)
         if m and int(z) > _THEME_OVERLAY_MAX_ZINDEX:
             return f"overrides.css sets z-index above {_THEME_OVERLAY_MAX_ZINDEX}"
+    for prop in ("display", "pointer-events", "position"):
+        if any("(" in v for v in d.get(prop, ())):
+            # var()/env()/attr() resolve elsewhere, so `none` or `fixed` cannot
+            # be read here; neither official pack sets these through a function.
+            return f"overrides.css sets {prop} through var() or a function; use a keyword"
     if "none" in d.get("display", ()):
         return "overrides.css uses display:none (hides functional elements)"
     pe = d.get("pointer-events", [])
