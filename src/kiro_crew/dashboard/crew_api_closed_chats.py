@@ -12,7 +12,7 @@ would build from the transcript's metadata line (:func:`_stand_in`). So a chat t
 list would leave out is not found. A saved chat that could not be read is not found either,
 and the answer then says it is not complete: the id looked for may be that chat's. The chat
 of a single API turn carries no mark on its line, so its name tells it
-(:data:`_ONE_TURN_NAME`), until somebody opened it as a chat and closed it: a turn's own end
+(``remote_turn.is_one_turn``), until somebody opened it as a chat and closed it: a turn's own end
 never marks its line ``closed``.
 
 A transcript is found only when a reopened chat would keep it and its id: a dashboard
@@ -24,23 +24,15 @@ from __future__ import annotations
 
 import asyncio
 import hmac
-import re
 from collections.abc import Mapping
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Final, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from kiro_crew import remote_turn
 from kiro_crew.dashboard import crew_api_chat_rows
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.crew_api_chats import _Context
-
-#: The slot names of the chats that run one API turn: ``POST /v1/responses`` and a
-#: schedule's run (``resp-``, ``resp-g-`` for a grant), a Bot's wake (``resp-w``,
-#: ``resp-g-w``) and ``POST /v1/chat/completions`` (``oai-chatcmpl-``), each with a hex id.
-#: The id is asked for because a person's own chat may start with the same letters. A remote
-#: credential's turn (``resp-r-``) is told by ``remote_turn.is_turn``.
-_ONE_TURN_NAME: Final = re.compile(r"(?:resp-(?:g-)?w?|oai-chatcmpl-)[0-9a-f]{8,}")
 
 
 class Identity(NamedTuple):
@@ -101,11 +93,7 @@ def _stand_in(identity: Identity, meta: dict[str, Any]) -> tuple[dict[str, Any],
     slot = SimpleNamespace(
         key=identity.name,
         _pending_memory_mode=None,
-        _dashboard_card_exempt=not meta.get("closed")
-        and (
-            _ONE_TURN_NAME.fullmatch(identity.name) is not None
-            or remote_turn.is_turn(identity.name)
-        ),
+        _dashboard_card_exempt=not meta.get("closed") and remote_turn.is_one_turn(identity.name),
         channel_origin=not unattended and marks_channel(meta, identity.name, link),
         linked_session_key=identity.history_key if unattended else link,
     )
