@@ -48,6 +48,7 @@
           "truncated": false
         }
       },
+      "dismiss_id": "approval:cron:sweep:<instance-1>",
       "id": "approval:cron:sweep:<instance-1>",
       "instance": "<instance-1>",
       "kind": "approval",
@@ -120,6 +121,7 @@
           "truncated": false
         }
       },
+      "dismiss_id": "native:chat-native:req-1:<mid-2>",
       "id": "native:chat-native:req-1:<mid-2>",
       "kind": "approval",
       "open": "chat-native",
@@ -156,6 +158,7 @@
           "truncated": false
         }
       },
+      "dismiss_id": "options:chat-choice:<options-ts-3>",
       "id": "options:chat-choice:<options-ts-3>",
       "kind": "choice",
       "open": "chat-choice",
@@ -286,6 +289,7 @@
           "truncated": false
         }
       },
+      "dismiss_id": "question:chat-q:<ask-5>",
       "id": "question:chat-q:<ask-5>",
       "kind": "question",
       "open": "chat-q",

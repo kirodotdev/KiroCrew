@@ -1071,7 +1071,11 @@ One function decides, for both session start and post-compaction re-injection:
 facts — whether the agent's JSON maps skills, and whether the agent is a default
 agent or the `kirocrew-worker` derived from one (`WHOLE_CATALOG_TEMPLATES`, built
 from `KIROCREW_DEFAULT_AGENT_NAMES` plus `kirocrew-worker`, so it names `kirocrew`
-and the Bot's conductor and worker too). The harness matters for one row of the table: an
+and the Bot's conductor and worker too). A crew's private copy of one of these
+templates counts as it (`is_whole_catalog_template`): the dashboard names the copy
+after the crew, so only the copy's lineage in `agent_model_state.json` says it is
+the default agent. Every scope reader asks that predicate; only the strict read of a
+template with no file asks the set by name. The harness matters for one row of the table: an
 unmapped custom agent on kiro-cli gets the skill trees kiro-cli lets it inherit,
 and nothing on any other harness (`src/kiro_crew/docs/agent-spec-fields.md` has
 the per-harness table). `is_cc` is accepted and ignored (steering, below, is the

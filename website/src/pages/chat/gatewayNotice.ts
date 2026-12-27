@@ -1,6 +1,6 @@
 import type { ChatMessage } from '../../types'
 
-import { fmtList } from '../../i18n/format'
+import { fmtList, fmtNumber } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { isRetryNotice } from '../../lib/retryNotice'
 import { isResumePress, opensTurn } from './RecoveryCard'
@@ -164,6 +164,7 @@ const NOTICE_FAMILIES = {
   terminal_output_waiting: { role: 'notice', card: 'notice', tone: 'info' },
   webhook_message_waiting: { role: 'notice', card: 'notice', tone: 'warn' },
   program_wake_failed: { role: 'error', card: 'error' },
+  background_job_memory_stopped: { role: 'notice', card: 'notice', tone: 'warn' },
 } as const satisfies Record<string, Family>
 
 export type GatewayNoticeToken = keyof typeof NOTICE_FAMILIES
@@ -288,6 +289,7 @@ const COPY_KEY = {
   terminal_output_waiting: 'pages.chat.gatewayNotice.terminal_output_waiting',
   webhook_message_waiting: 'pages.chat.gatewayNotice.webhook_message_waiting',
   program_wake_failed: 'pages.chat.gatewayNotice.program_wake_failed',
+  background_job_memory_stopped: 'pages.chat.gatewayNotice.background_job_memory_stopped',
 } as const satisfies Record<GatewayNoticeToken, string>
 
 /** Copy for a row whose args carry a recovery ordinal (`n` of `max`). */
@@ -411,6 +413,9 @@ function composedCardVars(token: GatewayNoticeToken, args: Args, vars: Record<st
     // is a fragment the source-string gate rejects.
     if (typeof args.limit_scope === 'string') out.hint = ` ${i18nT(TURN_LIMIT_HINT_KEY[scope])}`
     return out
+  }
+  if (token === 'background_job_memory_stopped' && typeof args.mb === 'number') {
+    return { ...vars, mb: fmtNumber(args.mb) }
   }
   if (token === 'background_turn_abandoned' && typeof args.waited_minutes === 'number') {
     return { ...vars, waited: i18nT(BACKGROUND_TURN_WAITED_KEY, { count: args.waited_minutes }) }
