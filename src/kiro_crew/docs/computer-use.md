@@ -875,7 +875,11 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   goes to the desktop agent's own chat, which you also find in the dashboard and in
   History, so you can read it there, follow up, or approve a tool call. What you
   type while it works goes into the run it is doing. When the agent asks you a
-  question or needs a permission, you answer it in the panel, as in the chat. If
+  question or needs a permission, you answer it in the panel, as in the chat.
+  Reading a window or the list of apps never asks you. In the Normal approval mode a
+  click or a keystroke does.
+  Opening the panel wakes the agent of the chat in use when it was idle, so its first step
+  comes sooner. Nothing is sent until you send it. If
   voice input cannot record, the panel shows **Set up voice input in Settings**,
   which opens Settings > Voice in the dashboard.
 - **Hands-free voice.** With voice chosen, **Streaming** on in Settings > Voice and

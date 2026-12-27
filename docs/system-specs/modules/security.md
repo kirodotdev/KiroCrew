@@ -7732,13 +7732,20 @@ over QUIC (UDP 443); the user's steps are under *Where the layers stop* in
 Windows `//x/y` is a local path and nothing changes. Pinned by
 `test_hooks_windows_share_read_card.py`.
 
-Computer-use observation tools get their own **explicit** pair in that same
-branch (`_cu_read_only_auto_approve`), keyed on the code-owned
-`governance.computer_use_action_classes()` table rather than the
-`_is_read_only_tool` title heuristic — that heuristic keys on a leading verb, and
-an agent-supplied title must never decide whether a keystroke is synthesized into
-somebody's window. It is additionally gated on the keystone primary enable, so no
-auto-approval can exist while the feature is off. There is **no**
+Computer-use observation tools (`computer_list_apps`, `computer_get_state`) pass on
+their **identity** (`_cu_read_only_auto_approve`): the host-trusted `(server, tool)` pair
+names `kirocrew-computer` and a tool that the code-owned
+`governance.computer_use_action_classes()` table calls `observe`. The kind is not asked,
+because no harness sends a read kind for them: KAS stamps `other` on the `tool_call` frame
+and none on the permission request (111 cards for `computer_get_state` in two test sessions
+on a Mac), kiro-cli stamps none, claude `other` and codex `execute`. The title is not
+asked either, since an agent-supplied title must never decide whether a keystroke is
+synthesized into somebody's window: a click titled `computer_get_state` still names
+`computer_click` in its identity and asks. An opencode or deepseek call, which carries no
+trusted identity, asks as before, and so do an app's own session, a `classifier_only` turn,
+a surface that defers reads to its approver and a call a `confirm_tools` pattern names.
+The approval is additionally gated on the keystone primary enable, so none can exist while
+the feature is off. There is **no**
 `computer_use.approval` ordinal and no approval-floor clamp helper: that row was
 removed with the rest of the computer-use governance model, so nothing makes the
 feature observation-only; see [governance.md](governance.md).
@@ -7746,13 +7753,9 @@ feature observation-only; see [governance.md](governance.md).
 **The semantic `tool_kind` is an ALLOW-list, evaluated before ANY title-keyed
 fast-path.** Only `tool_kind in _READ_ONLY_TOOL_KINDS` (`read`/`fetch`) auto-approves
 outright (on Windows, not a read of an unfamiliar network share, which asks); **every other non-empty kind returns `allow`** — i.e. falls through to
-interactive approval — before the computer-use check or `_is_read_only_tool` is
-consulted. A title-keyed branch is reachable only when the kind is **absent**.
-
-**The computer-use auto-approve additionally requires an EXPLICIT read-only kind** —
-it is reached only *under* that allow-list branch, never on an absent kind. Two
-agent-controlled inputs meet there and neither may decide alone: the title, and the
-absence of a kind (indistinguishable from an honest omission). They must agree.
+interactive approval — before `_is_read_only_tool` is
+consulted. A title-keyed branch is reachable only when the kind is **absent**. Only a
+host-stamped identity (above) passes whatever the kind says.
 
 Three findings shaped this, and all are worth keeping in view:
 
@@ -7768,8 +7771,9 @@ Three findings shaped this, and all are worth keeping in view:
    mutating kinds can be complete. `kind="other"` is a real ACP value and sailed
    past it. Hence the inversion — deny-by-default on the kind.
 3. The allow-list still let an **omitted** kind through to the computer-use branch,
-   so a `computer_click` could forge an observation title, send no kind, and
-   auto-approve. Fixed by demanding the explicit kind. Deliberately *not* fixed by
+   which then keyed on the title, so a `computer_click` could carry an observation
+   title, send no kind, and auto-approve. Fixed by keying that branch on the
+   host-stamped identity instead. Deliberately *not* fixed by
    blocking absent kinds outright: the generic `_is_read_only_tool` fallback rejects
    every `mcp__kirocrew-computer__*` title anyway (asserted by a test, so it cannot
    quietly start matching), so a blanket block would have regressed every ordinary

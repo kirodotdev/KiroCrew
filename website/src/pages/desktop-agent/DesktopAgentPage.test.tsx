@@ -374,6 +374,9 @@ describe('desktop agent panel: its faces', () => {
     // New shows its word, not the icon alone.
     expect(screen.getByTestId('desktop-agent-new')).toHaveTextContent(/^New$/)
     fireEvent.click(screen.getByTestId('desktop-agent-new'))
+    expect(api.summonDesktopAgent).toHaveBeenLastCalledWith(false)
+    act(() => shortcut())
+    await waitFor(() => expect(api.summonDesktopAgent).toHaveBeenLastCalledWith(true))
     expect(screen.queryByTestId('desktop-agent-new')).toBeNull()
     type('open Notes')
     enter()

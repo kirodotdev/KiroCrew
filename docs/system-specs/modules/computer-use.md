@@ -548,7 +548,8 @@ review rather than a drift.**
   `type` name per schema, no keyword outside the set the servers use, and a description
   on every argument.
 
-`computer_list_apps` and `computer_get_state` are the observation tools;
+`computer_list_apps` and `computer_get_state` are the observation tools, which run with
+no approval card on their host-stamped identity ([security](security.md));
 `computer_end_turn` is control-plane (it drops Kiro Crew's *own* cached snapshots
 and touches no other application, so it is neither observe nor mutate). The
 class labels above are the code-owned `governance._CU_ACTION_CLASSES` table —
@@ -9118,6 +9119,23 @@ its first await and hands it to `start_run(stops_seen=...)`: a stop that lands w
 the ask is answered wins, nothing is started, and the ask answers 409
 `desktop_agent_stopped`. The ask route is the only caller of `start_run`.
 
+**The chat in use is started as the panel is summoned** (`_start_ahead`). Summon also
+starts the session of the current desktop chat, through `schedule_eager_spawn` with no
+debounce and at the owner's start priority, so the engine and its MCP servers start while
+the person speaks: the saved session is resumed, else (after a reset, say) a fresh one is
+started. That is the case of a person who stays in one chat and comes back after
+`session.timeout_secs`. It is the chat's own session under its own key, never a pooled one,
+so its first tool list holds the desktop agent's tools. It sends no prompt, seats no
+context, starts no run and opens no chat: a first ask and New open theirs at the ask, and it starts there. A summon with
+`{"new": true}`, which the panel sends while New is chosen, starts nothing. The start runs
+in the background, so the summon's answer never waits for it. Nothing starts
+while Computer Use or the preview is off, once a newer summon arrived, or while the chat's
+session is live or starting or its turn runs, and the eager start's own limits hold (the
+host's memory, the memory-pressure hold, the back-off, and the 10-minute end of a resumed
+session nobody used). On kiro-cli with Tool Search on a saved session is not resumed ahead
+(`resume_takes_tool_search_replay`). A request that a fast run finishes ("Fast runs" below)
+claims no session: one started ahead stays idle for the next request, or ends as above.
+
 **Which calls are the desktop agent's** (`desktop_agent/identity.py`). A session is
 a desktop session when it is the run's session, when its dashboard slot (named
 `dashboard:<slot>` or bare) has origin `desktop_agent`, or when a sub-agent lineage of
@@ -10393,7 +10411,9 @@ dispatch pool runs four calls) and the older read can finish last, so a summon d
 the app it replaces before its read and keeps its own only while no newer summon has
 arrived (`DesktopAgent.summons`, read and written on the loop only): an ask never
 seats an app older than the newest summon that reached the gateway, and one that lands
-during a read names no app.
+during a read names no app. Its body is `{"new": bool}` at most (400 `invalid_new`; a
+refused summon replaces no app). It also starts the current chat's session
+("The chat in use is started as the panel is summoned").
 
 Panel-input answers `{"ok": true}` and is not audited when it succeeds: it moves
 nothing, and the gate audits a refusal.
