@@ -97,8 +97,11 @@ _ENV_REF_RE = re.compile(
 )
 # After ``$env:X``: a plain ``=`` (not ``==``) makes it the target of an assignment.
 _ASSIGNED_RE = re.compile(r"[ \t]*=(?!=)")
-# What may stand before a statement's first word.
+# What may stand before a statement's first word. A lone ``&`` is PowerShell's call
+# operator and a lone ``|`` pipes into the next command, so neither starts an assignment.
 _STATEMENT_START_BEFORE = ";&|(\n{"
+# PowerShell's expandable here-string opens with ``@"`` at the end of its line.
+_HERE_STRING_OPEN_RE = re.compile(r'@"[ \t]*\r?\n')
 # The ``env:`` drive with nothing after it lists every variable, as ``env`` does.
 _ENV_DRIVE_LIST_RE = re.compile(r"(?<![\w$:-])env:(?=[\s|;&)\"']|\Z)")
 # ``env:PATH`` reads one named variable: not a dump, so its ``env`` is not a dump word.
@@ -158,6 +161,9 @@ def _literal(lower: str, doubled: "list[bool] | None" = None) -> list[bool]:
 
     *doubled*, when given, is set True for each character inside a ``"..."`` string.
 
+    An ``@"`` that ends its line opens a here-string, read as ``"..."`` up to a line that
+    starts ``"@``, so a lone ``"`` inside it closes nothing.
+
     True inside a ``'...'`` string (``''`` is a quote inside it) and for the character a
     backtick escapes outside one (`` `$env:X `` is text); a ``'`` inside a ``"..."``
     string, and one a backtick escapes, opens no string. A ``'`` in a ``#`` line comment
@@ -166,7 +172,18 @@ def _literal(lower: str, doubled: "list[bool] | None" = None) -> list[bool]:
     inside, state, i, n = [False] * len(lower), "", 0, len(lower)
     while i < n:
         ch = lower[i]
-        if state == "#":
+        if state == "@":  # inside ``@"`` + newline, until a line that starts ``"@``
+            if doubled is not None:
+                doubled[i] = True
+            if ch == "`":
+                if i + 1 < n:
+                    inside[i + 1] = True
+                i += 1
+            elif ch == '"' and lower.startswith('"@', i) and lower[i - 1 : i] == "\n":
+                state, i = "", i + 1
+        elif state == "" and _HERE_STRING_OPEN_RE.match(lower, i):
+            state, i = "@", i + 1
+        elif state == "#":
             if ch == "\n":
                 state = ""
         elif state == "'":
@@ -192,6 +209,26 @@ def _literal(lower: str, doubled: "list[bool] | None" = None) -> list[bool]:
             state = "#"
         i += 1
     return inside
+
+
+def _in_hashtable(text: str, quoted: list[bool], doubled: list[bool]) -> list[bool]:
+    """For each character of *text*, whether it is inside a PowerShell ``@{...}`` literal.
+
+    A key there is an expression PowerShell evaluates, so ``@{ $env:X = 1 }`` reads X.
+    Braces inside a string or escaped by a backtick are not counted.
+    """
+    keyed, stack, tables = [False] * len(text), [], 0
+    for i, ch in enumerate(text):
+        keyed[i] = tables > 0
+        if quoted[i] or doubled[i]:
+            continue
+        if ch == "{":
+            table = text[i - 1 : i] == "@" and not quoted[i - 1]
+            stack.append(table)
+            tables += table
+        elif ch == "}" and stack:
+            tables -= stack.pop()
+    return keyed
 
 
 def env_read_view(lower: str) -> str:
@@ -228,10 +265,12 @@ def env_read_view(lower: str) -> str:
     view += lower[at:]
     doubled = [False] * len(view)
     quoted = _literal(view, doubled)
+    keyed = _in_hashtable(view, quoted, doubled)
 
     def _assigned(m: "re.Match[str]") -> bool:
-        # A target is where a statement starts, outside ``"..."``, with a single ``=`` after.
-        if doubled[m.start()] or not _ASSIGNED_RE.match(view, m.end()):
+        # A target is where a statement starts, outside ``"..."`` and ``@{...}``, with a
+        # single ``=`` after.
+        if doubled[m.start()] or keyed[m.start()] or not _ASSIGNED_RE.match(view, m.end()):
             return False
         j = m.start() - 1
         while j >= 0 and view[j] in " \t":
@@ -241,7 +280,8 @@ def env_read_view(lower: str) -> str:
         # A backtick before CRLF escapes the whole line end, as before LF.
         crlf = view[j] == "\n" and j > 0 and view[j - 1] == "\r"
         escaped = quoted[j] or (crlf and quoted[j - 1])
-        return view[j] in _STATEMENT_START_BEFORE and not escaped
+        lone = view[j] in "&|" and view[j - 1 : j] != view[j]  # ``&`` / ``|``, not doubled
+        return view[j] in _STATEMENT_START_BEFORE and not escaped and not lone
 
     def _read(m: "re.Match[str]") -> str:
         if m.group(3) is None and (quoted[m.start()] or _assigned(m)):
