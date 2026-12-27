@@ -1438,10 +1438,12 @@ listener, so a process without it has nothing queued.
 
 An apply that replaces the install in place cannot be killed outright. `cli.sh`
 moves the managed venv aside before it rebuilds it and restores it from its
-interrupt handling. Inside a step, `_run_step`'s own trap stops the step. The
-venv-create and wheel-install steps then restore from their failure branch
-(`_venv_restore_after_failure`); the pip-upgrade step has none and exits into
-the EXIT rollback below. That failure-branch restore runs with INT, TERM and HUP
+interrupt handling. Inside a step, `_run_step`'s own trap stops the step. An
+interrupted wheel-install step then restores from its failure branch
+(`_venv_restore_after_failure`), as does a venv-create step that fails by itself.
+An interrupted venv-create step says that the install was interrupted and to run
+the same command again, names no cause, and exits 1 into the EXIT rollback below;
+the pip-upgrade step has no failure branch and exits into it too. That failure-branch restore runs with INT, TERM and HUP
 ignored and disarms the EXIT rollback only once it has returned, so a second
 INT, TERM or HUP cannot cut it short between its delete and its rename. For the
 rest of the rebuild, from just
