@@ -220,12 +220,17 @@ def env_read_view(lower: str) -> str:
     """
     # shortcut: the listing's pipeline ends at the next ``;`` / ``&`` / newline, quotes
     # not read; a quoted separator ends it early, which can only miss a refusal.
+    # shortcut: inside an ``@"`` here-string PowerShell expands ``'$env:X'`` too, and a
+    # ``#`` comment (``<#``, or ``#`` after ``)`` / ``}``) may hold an apostrophe the view
+    # takes for a quote; the view tracks neither, so with any ``@"`` or ``#`` no ``'...'``
+    # hides a read or a listing.
+    expanding = '@"' in lower or "#" in lower
     literal = _literal(lower)
     view, at = "", 0
     for listing in _WIN_LISTER_PIPED_RE.finditer(lower):
         if (
             listing.end() < at
-            or literal[listing.start()]  # inside ``'...'``: a search argument, not a listing
+            or (literal[listing.start()] and not expanding)  # ``'...'``: a search argument
             or not _set_prefix_lists_a_secret(listing.group(1))
         ):
             continue
@@ -237,9 +242,6 @@ def env_read_view(lower: str) -> str:
     quoted = _literal(view, doubled)
 
     plain = not any(mark in view for mark in _ASSIGNMENT_BLOCKERS)
-    # shortcut: inside an ``@"`` here-string PowerShell expands ``'$env:X'`` too, and the
-    # view does not track where one ends, so with any ``@"`` no ``'...'`` hides a read.
-    expanding = '@"' in view
 
     def _assigned(m: "re.Match[str]") -> bool:
         # A target is where a statement starts, outside ``"..."``, with a single ``=`` after,
