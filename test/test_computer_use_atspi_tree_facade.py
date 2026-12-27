@@ -1,14 +1,16 @@
 """``computer_use.atspi_tree`` keeps every name its errors had, as the same object.
 
-The errors the AT-SPI client raises, and the texts they carry, live in one owner,
+The errors the AT-SPI client raises, and the texts they carry, live in an owner,
 ``atspi_tree_errors``, and ``atspi_tree`` imports every name it defines: a plain
 re-export, because no test patches through ``atspi_tree`` a name that owner reads. These
-tests pin that shape: the owner is the one ``atspi_tree_*.py`` sibling and never imports
-its facade; every name it defines is bound on the facade, statically and as the owner's
-object; each class it defines names the facade as its ``__module__``, so a traceback names
-the class where it was before, and resolves its type hints there; and no test patches
-through the facade a name the owner reads, which a plain re-export could not reach -- the
-scan behind that answers both ways.
+tests pin that shape for every owner, and the owners are the ``atspi_tree_*.py`` siblings
+found on disk: none imports the facade; every name one defines is bound on the facade,
+statically and as the owner's object; and no test patches through the facade a name an
+owner reads, which a plain re-export could not reach -- the scan behind that answers both
+ways. Two tests read ``atspi_tree_errors`` alone: each class it defines names the facade
+as its ``__module__``, so a traceback names the class where it was before, and resolves
+its type hints there. One more holds ``ComputerUseError``, which the facade imports and
+does not use.
 """
 
 from __future__ import annotations
@@ -20,10 +22,12 @@ import typing
 from pathlib import Path
 
 import facade_mirror_scan
+import owner_import_scan
 import pytest
 import source_corpus
 
 from kiro_crew.computer_use import atspi_tree
+from kiro_crew.computer_use.types import ComputerUseError
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_atspi_tree_facade")
 
@@ -33,9 +37,16 @@ SHARED_FACADE_CHECKS = ("corpus_gate",)
 
 FACADE = "kiro_crew.computer_use.atspi_tree"
 SRC_DIR = Path(atspi_tree.__file__).resolve().parent
-#: The owners, lowest layer first.
-OWNERS = ("kiro_crew.computer_use.atspi_tree_errors",)
+#: The owner that holds the error classes; the two class checks read it alone.
+ERRORS = "kiro_crew.computer_use.atspi_tree_errors"
 _THIS_FILE = Path(__file__).resolve()
+
+
+def _owners() -> list[str]:
+    """Every ``atspi_tree_*.py`` sibling on disk, as a module name: the facade's owners."""
+    owners = sorted(f"kiro_crew.computer_use.{p.stem}" for p in SRC_DIR.glob("atspi_tree_*.py"))
+    assert owners, f"no atspi_tree_*.py in {SRC_DIR} -- the reader went blind"
+    return owners
 
 
 def _owner_path(owner: str) -> Path:
@@ -70,56 +81,56 @@ def _static_bindings(path: Path) -> dict[str, str]:
     return found
 
 
-def test_the_owner_is_the_one_atspi_tree_sibling_and_never_imports_the_facade() -> None:
-    on_disk = sorted(f"kiro_crew.computer_use.{p.stem}" for p in SRC_DIR.glob("atspi_tree_*.py"))
-    assert on_disk == sorted(OWNERS)
-    for owner in OWNERS:
+def test_no_owner_imports_the_facade() -> None:
+    for owner in _owners():
         tree = ast.parse(_owner_path(owner).read_text(encoding="utf-8"))
-        imported = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
-        imported |= {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+        imported = {
+            name
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.Import, ast.ImportFrom))
+            for name in owner_import_scan.imported_modules(node, owner)
+        }
         assert FACADE not in imported, owner
-        assert not any(
-            isinstance(n, ast.ImportFrom)
-            and n.module == "kiro_crew.computer_use"
-            and any(a.name == "atspi_tree" for a in n.names)
-            for n in ast.walk(tree)
-        ), owner
 
 
-def test_every_name_the_owner_defines_is_bound_on_the_facade_as_the_owners_object() -> None:
+def test_every_name_an_owner_defines_is_bound_on_the_facade_as_the_owners_object() -> None:
     """``atspi_tree.AtspiNoFrame`` and the rest keep resolving, keep type-checking (the
     facade imports each name itself) and are the owner's objects."""
-    (owner,) = OWNERS
-    module = importlib.import_module(owner)
-    names = sorted(_defined(_owner_path(owner)))
-    assert names, f"{owner} defines no name -- the reader went blind"
     bound = _static_bindings(Path(atspi_tree.__file__))
-    assert [n for n in names if bound.get(n) != owner] == []
-    for name in names:
-        assert vars(atspi_tree)[name] is vars(module)[name], name
+    for owner in _owners():
+        module = importlib.import_module(owner)
+        names = sorted(_defined(_owner_path(owner)))
+        assert names, f"{owner} defines no name -- the reader went blind"
+        assert [n for n in names if bound.get(n) != owner] == [], owner
+        for name in names:
+            assert vars(atspi_tree)[name] is vars(module)[name], name
 
 
-def _owner_classes() -> "list[type]":
-    """Every class the owner defines, read from its source and taken from the module."""
-    (owner,) = OWNERS
-    module = importlib.import_module(owner)
-    names = sorted(n for n in _defined(_owner_path(owner)) if isinstance(vars(module)[n], type))
-    assert names, f"{owner} defines no class -- the reader went blind"
+def _error_classes() -> "list[type]":
+    """Every class ``atspi_tree_errors`` defines, read from its source and taken from the module."""
+    module = importlib.import_module(ERRORS)
+    names = sorted(n for n in _defined(_owner_path(ERRORS)) if isinstance(vars(module)[n], type))
+    assert names, f"{ERRORS} defines no class -- the reader went blind"
     return [vars(module)[name] for name in names]
 
 
-def test_every_class_the_owner_defines_names_the_facade_as_its_module() -> None:
+def test_every_class_atspi_tree_errors_defines_names_the_facade_as_its_module() -> None:
     """A traceback and the class's repr name ``kiro_crew.computer_use.atspi_tree``, as
     they did before the classes moved."""
-    assert [cls.__name__ for cls in _owner_classes() if cls.__module__ != FACADE] == []
+    assert [cls.__name__ for cls in _error_classes() if cls.__module__ != FACADE] == []
 
 
-def test_every_class_the_owner_defines_resolves_its_type_hints() -> None:
+def test_every_class_atspi_tree_errors_defines_resolves_its_type_hints() -> None:
     """``typing.get_type_hints`` resolves a class's annotations in the module its
     ``__module__`` names, which is the facade, so the facade binds every name they use
     (``template: ClassVar[str]``)."""
-    for cls in _owner_classes():
+    for cls in _error_classes():
         typing.get_type_hints(cls)
+
+
+def test_the_facade_keeps_the_error_base_it_imports_and_does_not_use() -> None:
+    """``ComputerUseError`` is unused in ``atspi_tree`` and still resolves on it."""
+    assert atspi_tree.ComputerUseError is ComputerUseError
 
 
 def _test_tree_files() -> list[Path]:
@@ -146,11 +157,11 @@ def _corpus_patched_names() -> frozenset[str]:
     return frozenset(found)
 
 
-def test_no_test_patches_through_the_facade_a_name_the_owner_reads() -> None:
+def test_no_test_patches_through_the_facade_a_name_an_owner_reads() -> None:
     """A re-export binds a second name: a patch of ``atspi_tree.<name>`` rebinds the
     facade's binding and never the owner's, so the owner's code would keep the original.
     Until the facade forwards writes, no test may rely on such a patch."""
-    owner_reads = set().union(*(_owner_reads(_owner_path(owner)) for owner in OWNERS))
+    owner_reads = set().union(*(_owner_reads(_owner_path(owner)) for owner in _owners()))
     assert sorted(_corpus_patched_names() & owner_reads) == []
 
 
