@@ -2050,7 +2050,8 @@ opening the dashboard:
   does, and the stored pick still applies at the next cold start. A retiring
   session, whose next message starts fresh on the pick, names the pick.
 - Listing and selection are limited to the channel owner in a private DM:
-  `telegram.owner_user_id` while it is allow-listed, else the only allowed user id
+  `telegram.owner_user_id` when it is set and allow-listed; when it is unset, the
+  only allowed user id; a set owner who is not on the allow-list leaves nobody
   (`messaging.commands.channel_owner`, the owner approvals use). Dashboard-created Telegram links apply the same rule through
   `may_resume_from`: with several allowed users they remain outbound-only. The
   dispatcher rechecks ownership on every inbound route and callback, so a binding
