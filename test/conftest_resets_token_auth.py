@@ -13,8 +13,8 @@ import threading
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
-from conftest_floor_determinism import _runs_a_call
 import conftest_floor_restores
+from conftest_floor_determinism import _runs_a_call
 from conftest_guards import per_test_guard
 
 
