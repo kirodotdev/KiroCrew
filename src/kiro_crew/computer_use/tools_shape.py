@@ -189,6 +189,7 @@ def _element_payload(elem: ElementRec) -> dict[str, Any]:
         "traits": elem.traits,
         "focused": elem.focused,
         "on": elem.on,
+        "described": elem.described,
         "walk_position": elem.walk_position,
         "containers": elem.containers,
     }
@@ -223,6 +224,7 @@ def _element_from_payload(entry: Mapping[str, Any]) -> ElementRec:
         traits=tuple(str(t) for t in traits) if isinstance(traits, (list, tuple)) else (),
         focused=bool(entry.get("focused")),
         on=on if isinstance(on := entry.get("on"), bool) else None,
+        described=entry.get("described") is True,
         walk_position=walk_position if isinstance(walk_position, int) else -1,
         containers=tuple(i for i in containers if isinstance(i, int)),
     )
