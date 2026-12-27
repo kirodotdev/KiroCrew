@@ -462,6 +462,7 @@ def _dir_contains_sensitive(src: Path, resolved: Path) -> bool:
 def _scan_tree(src: Path) -> tuple[list, int]:
     """Recursive content scan + size sum. Blocking -- call via asyncio.to_thread."""
     from kiro_crew.hooks import safe_read_file_bytes
+    from kiro_crew.user_json import wide_text_codec
 
     findings: list = []
     resolved_root = _safe_resolve(src)
@@ -531,6 +532,14 @@ def _scan_tree(src: Path) -> tuple[list, int]:
         content = raw_bytes.decode("utf-8", errors="replace")
         cred_findings = [f for f in scan_content(content) if is_credential_finding(f)]
         findings.extend(cred_findings)
+        # UTF-16/UTF-32 text read as UTF-8 keeps a NUL beside every character, so no
+        # credential pattern matches it: read it again as the wide text it is.
+        # shortcut: unmarked UTF-16 is the 4-byte test in wide_text_codec; text it
+        # misses is read as UTF-8 only.
+        wide_codec = wide_text_codec(raw_bytes)
+        if wide_codec is not None:
+            wide = raw_bytes.decode(wide_codec, errors="replace")
+            findings.extend(f for f in scan_content(wide) if is_credential_finding(f))
 
         # Binary detection: null byte in first 8KiB -> skip non-credential
         # content scanning (internal-host, ARN, account-id heuristics produce
