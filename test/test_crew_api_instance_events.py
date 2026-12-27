@@ -15,13 +15,14 @@ from typing import Any
 from unittest.mock import Mock
 
 import pytest
+from conftest_resets_token_auth import drain_crew_stream_pool
 from test_crew_api_conversations import _Clock, _conversations, _create, _refusal
 from test_crew_api_events_sse import SSE, _Stream
 from test_crew_api_events_sse import client as _sse_client
 from test_crew_api_responses import AS_OWNER, ASK, CALLERS, _ask, _valid
 from test_local_authorization import ISSUER, REDIRECT, SUBJECT, VERIFIER, _tokens
 
-from kiro_crew import member_records
+from kiro_crew import executors, member_records
 from kiro_crew.dashboard import crew_api_events as events
 from kiro_crew.dashboard import crew_api_instance_events as instance_events
 from kiro_crew.dashboard import local_authorization as la
@@ -310,6 +311,27 @@ def test_the_gateway_has_one_instance_log_for_each_data_home(tmp_path, monkeypat
     assert first.directory.parts[-3:] == ("member-records", "crew-api-events", "instance")
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "other"))
     assert instance_events.gateway_instance_log() is not first
+
+
+def test_the_end_of_a_test_waits_for_the_work_it_queued_on_the_streams_pool() -> None:
+    """Run in the next test, such work calls ``gateway_instance_log()`` for this test's
+    home and replaces the log the next test's route shares (``drain_crew_stream_pool``)."""
+    started, release = threading.Event(), threading.Event()
+
+    def _queued() -> None:
+        started.set()
+        release.wait(FALLBACK_TIMEOUT_SECS)
+
+    job = executors.crew_stream_executor().submit(_queued)
+    try:
+        assert started.wait(FALLBACK_TIMEOUT_SECS)
+        # A bound the drain must reach: the job above cannot end before release.
+        assert not drain_crew_stream_pool(timeout=0.01)
+        release.set()
+        assert drain_crew_stream_pool()
+        assert job.done()
+    finally:
+        release.set()
 
 
 # ── the changes that write it: conversations ─────────────────────────────────

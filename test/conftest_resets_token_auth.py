@@ -7,9 +7,13 @@ never collected.
 
 from __future__ import annotations
 
+import contextlib
 import sys
+import threading
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 
+from conftest_floor_restores import _EXECUTOR_JOIN_SECS
 from conftest_guards import per_test_guard
 
 
@@ -52,7 +56,9 @@ def _forget_gateway_instance_log():
     ``crew_api_instance_events._gateway`` holds one ``InstanceLog`` per data home,
     with its open markers, file ends, closed flag and the loop its waits belong to.
     Tests that share a data home would otherwise share it, so a test that closed it
-    would end a later test's streams at once.
+    would end a later test's streams at once. The Crew API streams' pool is drained
+    first (:func:`drain_crew_stream_pool`), so no work this test queued sets it again
+    once it is cleared.
     """
 
     def clear():
@@ -65,7 +71,57 @@ def _forget_gateway_instance_log():
     try:
         yield
     finally:
+        if not drain_crew_stream_pool():
+            _drop_crew_stream_pool()
         clear()
+
+
+def _drop_crew_stream_pool() -> None:
+    """Let a pool whose work is wedged go, so a later test builds its own rather than
+    waiting on this one again."""
+    executors = sys.modules["kiro_crew.executors"]
+    with executors._lock:
+        pool, executors._crew_stream_pool = executors._crew_stream_pool, None
+    if pool is not None:
+        pool.shutdown(wait=False)
+
+
+def drain_crew_stream_pool(timeout: float = _EXECUTOR_JOIN_SECS) -> bool:
+    """Wait until the Crew API streams' pool has run all the work queued on it so far.
+
+    That work runs on the data home its caller resolved (``executors.submit_crew_stream``),
+    and a cancel ends only the caller's wait, so what a test queued can run in the next
+    test. There it still calls ``gateway_instance_log()`` for its own home, which replaces
+    the one log the next test's route and writers share: that test then holds two logs
+    for one stream, the second takes the first's open marker as a crash (``410
+    resync_required``), and a patch on the first misses the writes.
+
+    One holding call per worker, all at one barrier: the queue hands them out after
+    everything queued before them, so once every worker holds one, no earlier work is
+    still running. Whether the pool drained within *timeout*; a wedged job costs one
+    slow teardown, never a hung worker.
+    """
+    executors = sys.modules.get("kiro_crew.executors")
+    pool = getattr(executors, "_crew_stream_pool", None)
+    if not isinstance(pool, ThreadPoolExecutor):  # never built, or a test's stand-in
+        return True
+    barrier = threading.Barrier(pool._max_workers + 1)
+
+    def hold() -> None:
+        with contextlib.suppress(threading.BrokenBarrierError):
+            barrier.wait(timeout)
+
+    try:
+        for _ in range(pool._max_workers):
+            pool.submit(hold)
+    except RuntimeError:  # shut down: it takes no call to wait behind its work
+        barrier.abort()
+        return True
+    try:
+        barrier.wait(timeout)
+    except threading.BrokenBarrierError:
+        return False
+    return True
 
 
 @per_test_guard
