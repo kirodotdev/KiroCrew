@@ -120,6 +120,8 @@ cross-home flake three tests later.
      drained first so none lands after the home is gone.
    * ``config.live`` snapshot and subscriptions -- the process-global config
      watcher every point-of-use reader prefers over its own config.
+   * ``hooks._DENIED_STATE_LAST_GOOD`` and ``hooks._DENIED_STATE_GEN`` hold the last
+     readable command rules and save count for each home's `denied_commands.json`.
    * ``config.bots_missing`` state -- the Bots the config watcher last saw in the
      home, and an open loss of them. With the old ones kept, the next boot does not
      begin with its own home's, and whether it replaces ``_seen`` depends on
@@ -356,6 +358,7 @@ from kiro_crew import (
     executors,
     github_runner,
     history_listing_memo,
+    hooks,
     memory_graph_service,
     memory_startup,
     onboarding_sources,
@@ -894,6 +897,9 @@ def _reset_home_bound_globals() -> None:
     # The machine token fence's config.json read, keyed on the home's file.
     kas_machine._fence_config = None
     config_live.reset_for_tests()
+    with hooks._DENIED_STATE_LOCK:
+        hooks._DENIED_STATE_LAST_GOOD.clear()
+        hooks._DENIED_STATE_GEN.clear()
     with bots_missing._lock:
         bots_missing._known = bots_missing._seen = None
         bots_missing._kept = bots_missing._early = None
