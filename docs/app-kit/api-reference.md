@@ -42,7 +42,7 @@ import { useAppApi, useAppEvents } from '@kirocrew/app-sdk'
 
 function MyPage() {
   const api = useAppApi()        // permission-scoped GET/POST/PUT/PATCH/DELETE
-  useAppEvents('notification', (e) => console.log(e))
+  useAppEvents('my-app:changed', (data) => console.log(data))
   // ...
 }
 ```
@@ -50,6 +50,18 @@ function MyPage() {
 For type checking, the dashboard serves the declarations of both
 `@kirocrew/app-sdk` and `@kirocrew/app-sdk/ui` at `/vendor/kirocrew-app-sdk.d.ts`
 (see [getting-started.md](getting-started.md#ui-page--react-component)).
+
+`useAppEvents(event, cb)` hears two kinds of events on a page:
+
+- **What your own backend published.** `ctx.events.publish("my-app:changed", {...})` calls
+  `cb` with that payload on every open page and desktop window of
+  your app. Declare the event in `permissions.events`. No other app's page is called. The
+  gateway takes out strings that look like a known kind of credential and nothing else, so
+  never put a secret into a payload. Seam level
+  124: a page in an older host is never called, so read the state again there now and then.
+- **`slots`**: the session list changed. It carries nothing; read the list again.
+
+An event is not kept for a page that is not open. Read your state once when the page mounts.
 
 `useAppApi()` returns a client whose methods (`raw`, `request`, `get`, `post`,
 `put`, `patch`, `del`) call the Gateway endpoints listed below, scoped to the

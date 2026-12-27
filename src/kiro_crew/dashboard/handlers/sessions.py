@@ -419,6 +419,7 @@ if TYPE_CHECKING:
     from kiro_crew.platform_compat import _SUBPROCESS_NO_WINDOW  # noqa: F401
     from kiro_crew.platform_compat import kill_and_reap  # noqa: F401
     from kiro_crew.sandbox import cgroup_scope_argv  # noqa: F401
+    from kiro_crew.sandbox_wrap import held_wrap  # noqa: F401
 
 from kiro_crew import _facade_mirror
 from kiro_crew.dashboard.handlers._shared import guard_owner_surface_routes

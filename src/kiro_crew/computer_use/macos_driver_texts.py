@@ -14,6 +14,7 @@ from kiro_crew.computer_use import effect, macos_ffi
 from kiro_crew.computer_use.types import (
     AX_PRESS_ACTION,
     ERR_ACTION_FAILED,
+    TOOL_GET_STATE,
     AppRef,
     ClickRequest,
     DriverResult,
@@ -122,6 +123,14 @@ def _background_shortcut_note(app: AppRef, frontmost: "bool | None") -> str:
         "state before relying on it; if nothing changed, use computer_click, "
         "computer_set_value or computer_perform_action on an element instead, or ask "
         "the user to bring the app to the front"
+    )
+
+
+def _shortcut_text(app: AppRef, key: str, item: str) -> str:
+    """What a menu shortcut sent into the window of a background app came to: it was sent."""
+    return (
+        f"sent {key}, the shortcut for \"{item}\", to the window of '{app.name}'. What it did there "
+        f"is not checked: see the window with {TOOL_GET_STATE}, or the file for a save"
     )
 
 

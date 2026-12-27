@@ -2749,8 +2749,14 @@ the next start. The gateway's stop calls no `on_shutdown` of an app that was nev
 because the policy excludes it. First-party code is left out of the admission policy only when
 its copy ships here (`execution.exempt_from_admission`); an install record that says `builtin`
 is not enough.
+The Open route (`routes_enable.handle_open_app`) asks the same before it runs an app's
+`openCommand`: for an app the policy excludes it answers 403 `app_policy_denied` and neither
+runs the command nor hands it back. It removes nothing, and it refuses while the policy cannot
+be read. For an admission file that does not read the answer gives no reason, and the
+route's own `app_open` `denied` row says the admission policy could not be read; the loader's
+row and log line name the file.
 Tests: `test/test_hook_reconcile.py`, `test/test_app_hook_health.py`,
-`test/test_cron_app_disabled_fire_time_gate.py`.
+`test/test_cron_app_disabled_fire_time_gate.py`, `test/test_app_execution.py`.
 
 **A module body that ends the process is a failed load.** `module_loader.load_app_module`
 runs a hook module's body under `except (Exception, SystemExit)`: a body that raises, calls
@@ -2791,6 +2797,22 @@ no-op**. The gateway's broadcaster is named `broadcast_ws`, so a lookup of
 surface that constructs an app context MUST pass a real broadcaster.
 
 Writer: `apps/lifecycle.py`; consumer: an app's `publish`/`_broadcast`.
+
+The dashboard delivers the frame to the app's own pages (level 124). `EventBus` sends one
+`app_event` frame that names the publisher; `useWebSocket` hands it to
+`utils/appEvents.ts`, which calls the `useAppEvents` listeners of that app and event and of
+no other app, as `ws_event_scope` does for an app's token. Each frame asks the shared `['apps']` list
+whether the app is on and its approved `permissions.events` hold the event
+(`grantedEvents`). An app page reads its own app once; the list is read again on each
+`app_state` frame, which an enable, a disable and an approval send, by the shell and by a
+desktop window for itself (`DesktopWindowRoot`), and once after each reconnect
+(`runReconnectCatchUp`), for the frames a gap lost. An update sends `app_reload`, which reloads
+the page. Of the window events `mc:app:<name>` only `slots` reaches an app: another name can
+carry another app's data (`mc:app:badge`). The payload is handed over as data. A page that is hidden but mounted hears its events; one that is not mounted, or whose
+socket is down, misses them and gets no replay. Both hosts of app code
+(`AppHost`, `SessionControlHost`) subscribe through `subscribeAppEvent`. A desktop window
+runs the same socket, so it hears them too. `useWebSocket.appEvents.test.tsx` checks the
+way from the frame to the listener.
 
 ## 8a. `ctx.crewmate` proposes; only the owner's press creates
 

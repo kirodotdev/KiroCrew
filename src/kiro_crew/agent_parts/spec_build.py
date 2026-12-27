@@ -447,6 +447,8 @@ def _sel_hook_rejected(
     it held, so a refused matcher is not written as ``command=``. With *field*
     set, *command* and *name* identify the hook and are written only when known.
     """
+    if kiro_hooks.host_scan_muted.get():
+        return
     try:
         # redact-then-truncate on each value, through the context-aware
         # shim: slicing a value raw could cut a credential at the
@@ -498,6 +500,8 @@ def _sel_hook_rejected(
 
 def _sel_hooks_merged(requested_explicit: int, requested_autoimport: int, added: int) -> None:
     """Emit the SEL summary of one user-hooks merge (``_apply_user_kiro_hooks``)."""
+    if kiro_hooks.host_scan_muted.get():
+        return
     try:
         sel().log(
             SecurityEvent(

@@ -40,7 +40,7 @@ from __future__ import annotations
 
 import logging
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from typing import Callable, Iterator, NamedTuple
 
@@ -92,6 +92,7 @@ from kiro_crew.computer_use.macos_driver_texts import (  # noqa: F401 - the impo
     _page_takes_no_press,
     _pressed_text,
     _sent_text,
+    _shortcut_text,
     _timed_out_press,
 )
 from kiro_crew.computer_use.types import (
@@ -831,6 +832,29 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
         probed = False
         front: "bool | None" = None
 
+        def shortcut(keycode: int, flags: int, item: menu_bar_macos.MenuItem) -> DriverResult:
+            nonlocal focused, probed
+
+            def refused(why: str) -> DriverResult:
+                return DriverResult(False, menu_bar_macos.refusal(app, key, item, front, why))
+
+            if why := menu_bar_macos.why_not(item, key, flags):
+                return refused(why)
+            at = _addressed(app, rec, budget) if rec is not None else nullcontext(None)
+            with at as element:
+                if isinstance(element, DriverResult):
+                    return element
+                with type_text_macos.aimed(app, element, borrow=True, or_nothing=True) as aim:
+                    if not aim.borrowed:
+                        return refused(menu_bar_macos.WHY_NO_WINDOW)
+                    if rec is not None and aim.err != macos_ffi.AX_ERR_SUCCESS:
+                        return _focus_failed(app, rec, aim.err)
+                    focused = aim.wrote
+                    # That probe chose the route. Whose focus was written is asked again below.
+                    probed = not focused
+                    type_text_macos.press(app, keycode, flags, key, borrowed=True)
+            return DriverResult(ok=True, text=_shortcut_text(app, key, item.label), app=app)
+
         def run() -> DriverResult:
             nonlocal focused, command, probed, front
             # An unknown key or modifier raises KeyParseError, which ``_guarded`` turns
@@ -842,13 +866,11 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
             if flags & keymap.FLAG_COMMAND:
                 # A Cmd chord reads the frontmost probe before anything is sent, since
                 # the answer chooses its route: one that is a menu shortcut of a
-                # background native app is refused here, before the focus write.
+                # background native app goes into the window the call names.
                 front, probed = apps_macos.is_frontmost(app.pid), True
-                refusal = menu_bar_macos.background_chord_refusal(
-                    app, key, keycode, flags, front, table
-                )
-                if refusal is not None:
-                    return DriverResult(ok=False, text=refusal)
+                item = menu_bar_macos.background_item(app, keycode, flags, front, table)
+                if item is not None:
+                    return shortcut(keycode, flags, item)
             if rec is not None:
                 # Focus the addressed element first, same as ``type_text``, and
                 # best-effort for the same reason.
@@ -874,7 +896,8 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
         result = _guarded("press_key", lambda: type_text_macos.in_turn(run))
         # One probe answers both questions below, so a reply can never say the app is
         # in the background and that the key took the user's focus. A Cmd chord asked
-        # it before the post; any other key asks it after the post, as in
+        # it before the post; any other key, and a menu shortcut that wrote the
+        # focus of an app behind, asks it after the post, as in
         # ``type_text``, and a refusal after the focus write asks it too. A plain key
         # with no element asks neither, so the app it just reached is not read while it
         # may still be busy with that key.

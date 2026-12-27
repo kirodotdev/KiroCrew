@@ -854,8 +854,8 @@ export function useAppShell() {
   const quickSearchLauncher = commandBarOn || Boolean(slotOwners['quick-search'])
   const queryClient = useQueryClient()
   const refreshAppNav = useCallback((attempt = 0, joinPending = false) => {
-    // Cancel any pending retry up-front so external triggers (the reconnect
-    // effect, the mc:apps-changed handler) or a just-fired retry can never run
+    // Cancel any pending retry up-front so external triggers (the
+    // mc:apps-changed handler) or a just-fired retry can never run
     // overlapping fetch chains — exactly one chain is ever active.
     if (appNavRetryRef.current) { clearTimeout(appNavRetryRef.current); appNavRetryRef.current = null }
     const gen = ++appNavGenRef.current
@@ -961,7 +961,7 @@ export function useAppShell() {
         // `kirocrew update`, or the cold apps-dir scan) used to be swallowed
         // here, leaving the Apps rail empty until a manual reload or an app
         // enable/disable. Retry with bounded exponential backoff so it
-        // self-heals. The reconnect effect below covers the WS-drop case.
+        // self-heals. A dropped socket reads again when it is back (mc:apps-changed).
         if (attempt >= APP_NAV_MAX_RETRIES) return
         appNavRetryRef.current = setTimeout(() => refreshAppNav(attempt + 1), APP_NAV_RETRY_BASE_MS * 2 ** attempt)
       })
@@ -1033,20 +1033,6 @@ export function useAppShell() {
       document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [refreshAppNav, queryClient])
-  // Refetch the Apps nav when the gateway connection is *re*-established after a
-  // drop — e.g. a `kirocrew update` restart disconnects then reconnects the
-  // WebSocket. Only fires on a connected→disconnected→connected cycle, NOT the
-  // initial connect (the mount fetch already covers that), so a normal load
-  // never double-fetches.
-  const appNavConnStateRef = useRef<'init' | 'up' | 'down'>('init')
-  useEffect(() => {
-    if (connected) {
-      if (appNavConnStateRef.current === 'down') refreshAppNav()
-      appNavConnStateRef.current = 'up'
-    } else if (appNavConnStateRef.current === 'up') {
-      appNavConnStateRef.current = 'down'
-    }
-  }, [connected, refreshAppNav])
 
   const { appBadges, discoverBadges, railAppBadges, railAppRunStates, railAppPermissionsWaiting, railAppStatus } = useRailBadges(approvalCount)
   // Settings > Display > View > "Show Discover in the sidebar": off puts

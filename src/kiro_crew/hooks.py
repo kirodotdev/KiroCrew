@@ -1474,9 +1474,18 @@ class ScriptHook:
     #: the gateway writes itself instead of starting a process. In memory only,
     #: like ``spec_origin``, so no hook file can claim it.
     bundled_audit: bool = False
+    #: The kiro agents tree's revision pinned before its spec was read. In memory only.
+    spec_revision: object = field(default=None, compare=False, repr=False)
+    #: Copies folded into this hook to run once, each judged as its own. In memory only.
+    joined: tuple = field(default=(), compare=False, repr=False)
+    #: Copied into the spec from the host's hooks folder or config: no agent owns it.
+    host_import: bool = False
 
     def to_dict(self) -> dict:
         data = asdict(self)
+        data.pop("host_import", None)
+        data.pop("spec_revision", None)
+        data.pop("joined", None)
         data.pop("spec_origin", None)
         data.pop("max_output_size", None)
         data.pop("spec_name", None)
