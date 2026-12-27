@@ -173,11 +173,9 @@ class _ResumeHold:
         """Tell the gateway to stop awaiting *ids*, the members settled as deferral-held.
 
         Without this, a deferred member would hold the parent's resume until it
-        ends. Sent once before the first probe. A transport failure (sent or
-        not) or retryable store outage sends it again on the next probe; every
-        final answer, a refusal included, is sent only once. Until a final
-        answer lands the release is pending, and a failed probe must not end
-        the hold and drop it (see probe).
+        ends. Sent once before the first probe. A transport failure or
+        retryable store outage sends it again on the next probe; every final
+        answer, a refusal included, is sent only once.
         """
         if self.released or not self.parent_id or not ids:
             return
