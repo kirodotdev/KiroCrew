@@ -359,6 +359,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         windows_tree_cleanup_pending _create_windows_subprocess_owned
         _JOB_OBJECT_BASIC_PROCESS_ID_LIST _ERROR_MORE_DATA _JOB_MEMBER_READ_CAPACITY
         _query_job_member_pids windows_tree_job_member_pids windows_tree_keeps_job
+        _pinned_admission
         """.split()),
     "kiro_crew.platform_compat_kill": tuple("""
         pgroup_exists _raise_taskkill_error kill_pid kill_process_group _killpg kill_process_tree
@@ -371,7 +372,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _POST_KILL_DRAIN_SECS _STDLIB_RUN run_killing_tree_on_timeout
         stdlib_run_killing_tree_on_timeout run_stopping_own_tree_on_timeout
         _STOP_POLL_SECS _communicate_until_stopped _TREE_JOBS _TREE_JOBS_LOCK
-        start_in_tree_job _close_tree_job _end_tree_job
+        start_in_tree_job _close_tree_job _end_tree_job _end_pending_tree_job
         """.split()),
     "kiro_crew.platform_compat_swap": tuple("""
         MACOS_SWAP_GROWTH_MARGIN_BYTES _SWAP_USAGE_SYSCTL _SWAPFILE_PREFIX_SYSCTL

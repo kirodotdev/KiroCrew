@@ -231,6 +231,45 @@ def test_scan_error_preserves_failure_and_retains_owned_descendant_handles(kerne
     assert pc._PENDING_WINDOWS_TREE_CLEANUPS[(100, 10)].handles == {100: 1000, 200: 2000}
 
 
+def test_a_pinned_kill_whose_drain_raised_hands_the_tree_job_to_the_pending_tree(
+    kernel, monkeypatch, tmp_path
+):
+    from kiro_crew import session_pid
+
+    monkeypatch.setattr(session_pid, "config_dir", lambda: tmp_path)
+    monkeypatch.setattr(pc, "open_process_termination_handle", lambda pid, start: 1000)
+    monkeypatch.setattr(pc, "_TREE_JOBS", {100: (7001, 7002)})
+    ended = []
+    monkeypatch.setattr(pc, "_terminate_windows_tree_job", ended.append)
+    scan = pc.descendant_termination_handles
+    refused = [True]
+
+    def snapshot(pid, retained, handle):
+        if pid == 200 and refused[0]:
+            raise OSError("unreadable child ancestry")
+        return scan(pid, retained, handle)
+
+    monkeypatch.setattr(pc, "descendant_termination_handles", snapshot)
+
+    with pytest.raises(OSError, match="unreadable child ancestry"):
+        pc.kill_process_tree_pinned(100, "10", pc.SIGKILL)
+    state = pc._PENDING_WINDOWS_TREE_CLEANUPS[(100, 10)]
+    assert ended == []
+    assert state.job == 7001
+    assert pc._TREE_JOBS == {}
+    assert kernel.closed == [7002]
+
+    assert pc.retry_pending_windows_process_trees() == ()
+    assert ended == []
+    assert state.job == 7001
+
+    refused[0] = False
+    assert pc.retry_pending_windows_process_trees() == (100,)
+    assert ended == [7001]
+    assert 7001 in kernel.closed
+    assert state.retired
+
+
 @pytest.mark.asyncio
 async def test_failed_owner_cleanup_survives_gc_and_retries_from_maintenance(
     kernel, monkeypatch, tmp_path
