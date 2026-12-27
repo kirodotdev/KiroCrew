@@ -157,6 +157,19 @@ def answer_units(j: Any, name: str) -> list:
     return [j.answer_unit(name, port) for port in sorted(ports)]
 
 
+def _forget_worktree(j: Any, git: str, repo: str, tree: str, deadline: float) -> None:
+    """Drop *repo*'s registration of *tree*, whose folder is gone, and no other one.
+
+    Removed by path: git's sweep of every registration would also drop one whose folder
+    this process merely cannot see. A clone that never held *tree* says so (the job's git
+    runs with ``LC_ALL=C``), and that is done too.
+    """
+    argv = [git, "-C", repo, "worktree", "remove", "--force", tree]
+    done = j.run(argv, timeout=j._until(deadline, "down"))
+    if done.returncode != 0 and "is not a working tree" not in done.stderr:
+        raise j.JobError("down_failed", done.stderr[-j.TAIL :], quoted=True)
+
+
 def remove(j: Any, path: str, deadline: float) -> None:
     """Remove *path* within a ``down``'s seconds, or ``down_failed`` while it is still there.
 
@@ -265,13 +278,14 @@ def down_pod(j: Any, name: str, deadline: float) -> dict:
         if os.path.isdir(tree) and j.job_env.worktree_clone(j.ROOT, tree):
             try:
                 os.makedirs(j.pod_dir(name), exist_ok=True)
-                os.replace(tree, leaving)
+                os.replace(tree, leaving)  # rename-ok: runs on the attached host, stdlib only
             except OSError as exc:
                 raise j.JobError("down_failed", "the worktree: %s" % exc.strerror) from None
             remove(j, leaving, deadline)
         for repo in j.job_env.clones(j.ROOT):
-            for argv in (["worktree", "prune"], ["update-ref", "-d", j.IN_REF + name]):
-                j.must([git, "-C", repo, *argv], "down_failed", timeout=j._until(deadline, "down"))
+            _forget_worktree(j, git, repo, tree, deadline)
+            drop = [git, "-C", repo, "update-ref", "-d", j.IN_REF + name]
+            j.must(drop, "down_failed", timeout=j._until(deadline, "down"))
         remove(j, j.pod_dir(name), deadline)
     for leaf in (j.LOCK_LEAF, ANSWERS_LEAF):
         with contextlib.suppress(OSError):  # still held: `file_lock` minds one that waits for it

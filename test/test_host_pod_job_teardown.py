@@ -82,9 +82,26 @@ def _pod_with_tree_and_repo() -> Path:
 def test_each_step_of_a_down_has_only_the_seconds_left(host) -> None:
     _pod_with_tree_and_repo()
     assert job_mod.down(POD)["outcome"] == "stopped"
-    for verb in (("worktree", "prune"), ("update-ref", "-d")):
+    for verb in (("worktree", "remove"), ("update-ref", "-d")):
         ((argv, timeout),) = host.ran("git", *verb)
         assert timeout <= job_mod.DOWN_SECS, argv
+
+
+@pytest.mark.parametrize(
+    ("answer", "refused"),
+    [("fatal: 'x' is not a working tree", False), ("fatal: cannot remove a locked working tree", True)],
+)
+def test_a_down_asks_git_to_drop_its_own_worktree_alone(host, answer, refused) -> None:
+    """A clone that never held the tree is done; any other refusal keeps the name."""
+    _pod_with_tree_and_repo()
+    host.rules[("git", "worktree", "remove")] = (128, "", answer)
+    if not refused:
+        assert job_mod.down(POD)["outcome"] == "stopped"
+        return
+    with pytest.raises(job_mod.JobError) as caught:
+        job_mod.down(POD)
+    assert caught.value.code == "down_failed"
+    assert job_mod.read_state(POD)["phase"] == "up"
 
 
 def test_a_down_that_could_not_delete_the_pods_ref_keeps_the_name(host) -> None:
