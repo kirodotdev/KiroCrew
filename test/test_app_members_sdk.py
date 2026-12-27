@@ -1500,3 +1500,143 @@ def test_a_bots_calls_are_judged_under_its_name_and_its_agent_the_stricter_winni
         assert ok is expected and "asked" not in answered
     # A deny under the first name settles it; otherwise both names are asked.
     assert asked_under == (["Scout"] if bot == "deny" else ["Scout", "kirocrew-mate-worker"])
+
+
+def test_a_turn_of_an_app_with_an_unattended_list_streams_unattended(
+    granted, turning, monkeypatch
+) -> None:
+    from kiro_crew.apps import app_member_unattended
+
+    seen: list[dict[str, Any]] = []
+
+    class _Rung:
+        def withdrawal(self) -> None:
+            return None
+
+        async def floor(self, _event: Any) -> None:
+            return None
+
+        def answered(self, _sent: bool) -> None:
+            return None
+
+        async def settle(self, *, ended_early: bool = False) -> None:
+            settled.append(ended_early)
+
+        def approver(self, owner: Any) -> Any:
+            async def _approve(event: Any) -> bool:
+                return await owner(event)
+
+            return _approve
+
+    settled: list[bool] = []
+    rung = _Rung()
+
+    async def _for_turn(app: str, **kwargs: Any) -> Any:
+        seen.append({"app": app, **kwargs})
+        return rung
+
+    monkeypatch.setattr(app_member_unattended, "for_turn", _for_turn)
+    monkeypatch.setattr(_Provider, "approval_withdrawable", True, raising=False)
+    member = _create()
+    assert _run(_sdk(manager_=_Manager()).run(member.member_id, "go")) == "done"
+    (asked,) = seen
+    assert asked["app"] == APP and asked["agent"] == member.name
+    assert asked["session_key"] == _turn_key(member)
+    (stream,) = turning["streams"]
+    # The gate fails closed and the transport reads the rung's withdrawal check.
+    assert stream["unattended"] is True
+    assert stream["turn_withdrawal"] == rung.withdrawal
+    assert stream["turn_floor"] == rung.floor
+    assert stream["turn_approval_answered"] == rung.answered
+    # A turn that ended normally settles its last approval as sent.
+    assert settled == [False]
+
+
+def test_the_turns_rung_counts_credential_stops_from_when_the_run_was_asked(
+    granted, turning, monkeypatch
+) -> None:
+    from kiro_crew.apps import app_member_unattended, app_members_sdk
+    from kiro_crew.dashboard import remote_credential_stops
+
+    seen: list[int] = []
+    plan = app_members_sdk._turn_plan
+
+    def _plan_as_a_credential_stops(*args: Any) -> Any:
+        remote_credential_stops.note()
+        return plan(*args)
+
+    async def _for_turn(app: str, **kwargs: Any) -> Any:
+        seen.append(kwargs["remote_mark"])
+        return None
+
+    monkeypatch.setattr(app_members_sdk, "_turn_plan", _plan_as_a_credential_stops)
+    monkeypatch.setattr(app_member_unattended, "for_turn", _for_turn)
+    member = _create()
+    before = remote_credential_stops.count()
+    assert _run(_sdk(manager_=_Manager()).run(member.member_id, "go")) == "done"
+    assert seen == [before]
+
+
+def test_no_call_runs_unasked_on_a_transport_that_cannot_withdraw_under_its_lock(
+    granted, turning, monkeypatch
+) -> None:
+    from kiro_crew.apps import app_member_unattended
+
+    class _Rung:
+        def approver(self, owner: Any) -> Any:
+            raise AssertionError("the rung must not be put in front of the owner")
+
+        async def settle(self, *, ended_early: bool = False) -> None:
+            return None
+
+    async def _rung_for_turn(app: str, **kwargs: Any) -> Any:
+        return _Rung()
+
+    monkeypatch.setattr(app_member_unattended, "for_turn", _rung_for_turn)
+    monkeypatch.setattr(_Provider, "approval_withdrawable", False, raising=False)
+    member = _create()
+    assert _run(_sdk(manager_=_Manager()).run(member.member_id, "go")) == "done"
+    (stream,) = turning["streams"]
+    assert "unattended" not in stream and "turn_withdrawal" not in stream
+
+
+def test_a_turn_of_an_app_with_no_unattended_list_streams_as_before(granted, turning) -> None:
+    member = _create()
+    assert _run(_sdk(manager_=_Manager()).run(member.member_id, "go")) == "done"
+    (stream,) = turning["streams"]
+    assert "unattended" not in stream and "turn_withdrawal" not in stream
+
+
+def test_a_turn_that_fails_settles_its_unattended_approval_as_withdrawn(
+    granted, turning, monkeypatch
+) -> None:
+    from kiro_crew import llm_helpers
+    from kiro_crew.apps import app_member_unattended
+
+    settled: list[bool] = []
+
+    class _Rung:
+        withdrawal = answered = None
+
+        async def floor(self, _event: Any) -> None:
+            return None
+
+        async def settle(self, *, ended_early: bool = False) -> None:
+            settled.append(ended_early)
+
+        def approver(self, owner: Any) -> Any:
+            return owner
+
+    async def _for_turn(app: str, **kwargs: Any) -> Any:
+        return _Rung()
+
+    async def _broken(provider: Any, message: str, **kwargs: Any) -> str:
+        raise RuntimeError("engine went away")
+
+    monkeypatch.setattr(app_member_unattended, "for_turn", _for_turn)
+    monkeypatch.setattr(_Provider, "approval_withdrawable", True, raising=False)
+    monkeypatch.setattr(llm_helpers, "stream_and_collect", _broken)
+    member = _create()
+    with pytest.raises(Exception):
+        _run(_sdk(manager_=_Manager()).run(member.member_id, "go"))
+    assert settled == [True]

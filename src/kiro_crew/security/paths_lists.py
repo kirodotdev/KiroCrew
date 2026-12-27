@@ -848,6 +848,8 @@ _CREW_SECRET_LEAVES: list[str] = [
     "webhooks",
     # Holder records carry server-defined URIs and choose restored session/server pairs.
     "mcp-resource-subscriptions",
+    # Event rows choose restored session/server holders; holder Registers carry launch env.
+    "events",
     # The retired installer-provenance record: nothing in the tree reads or writes
     # it. A build that reads it lets it authorize an executable to receive staged
     # Kiro identity credentials, so the file tools neither read a copy a backup

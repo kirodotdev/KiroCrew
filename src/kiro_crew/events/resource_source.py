@@ -235,8 +235,17 @@ class ResourceSource:
             return
         self._reconciled.set()
         for row in owing:
-            if row["source"].get("kind") == SOURCE_RESOURCE and row["state"].get("owed"):
-                self._arm(row["id"], float(row["state"].get("due") or 0.0))
+            if row["source"].get("kind") != SOURCE_RESOURCE or not row["state"].get("owed"):
+                continue
+            timer = self._timers.get(row["id"])
+            if timer is not None and not timer.done():
+                # An update since the start armed it already, and that timer may be charging
+                # the day's allowance: arming again would cancel it and charge a second time.
+                continue
+            # Never before the window of its last wake closes: a stop just after one wrote
+            # its own time as the deadline.
+            due = float(row["state"].get("due") or 0.0)
+            self._arm(row["id"], max(due, self._now() + self._leading_delay(row["state"])))
         await self._flush_until_clear()
 
     async def addresses(self) -> set[str]:
@@ -271,7 +280,7 @@ class ResourceSource:
         nothing."""
         while not self._closed:
             try:
-                ids = await asyncio.to_thread(self._events.pending_ids)
+                ids = await asyncio.to_thread(self._events.pending_ids, SOURCE_RESOURCE)
             except Exception:  # noqa: BLE001 - tried again
                 logger.warning("events: the store could not list owed sends", exc_info=True)
                 ids = None

@@ -343,6 +343,7 @@ async def stream_and_collect(
     also_agent: str = "",
     turn_floor: Callable[[LLMEvent], Awaitable[tuple[str, str] | None]] | None = None,
     turn_withdrawal: Callable[[], tuple[str, str] | None] | None = None,
+    turn_approval_answered: Callable[[bool], bool] | None = None,
     refused_text: str = "",
     deny_waivers: frozenset[str] = frozenset(),
     trust_reads: Callable[[], bool] | None = None,
@@ -488,6 +489,9 @@ async def stream_and_collect(
         turn_withdrawal: The turn's own authorization ending before an approval
             without a person is sent (``_resolve_permission``): a ``(reason,
             mechanism)`` refuses the call. ``None`` (default) withdraws nothing.
+        turn_approval_answered: Called with whether such an approval was sent, once
+            the transport answered it; True when the turn audited it already
+            (``_resolve_permission``).
         refused_text: What a refusal hop cut, with nothing answered after it, in an
             earlier prompt of the same turn that this call continues (cron's post-token
             resume). Put back when this prompt ends ``refusal`` with no text, as one
@@ -753,6 +757,7 @@ async def stream_and_collect(
                             also_agent=also_agent,
                             turn_floor=turn_floor,
                             turn_withdrawal=turn_withdrawal,
+                            turn_approval_answered=turn_approval_answered,
                             deny_waivers=deny_waivers,
                             trust_reads=trust_reads,
                             late=late,

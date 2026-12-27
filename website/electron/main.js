@@ -80,7 +80,7 @@ const { createMetricsRecorder } = require("./perf-metrics");
 const { initMochi, shutdownMochi, setMochiContentProtection } = require("./mochi/index");
 const {
   borrowSessionToken, sessionCookieHeader, sessionPortShared, setSharedPortCheck,
-} = require("./mochi-session-token");
+} = require("./gateway-session-token");
 const { createAppWindowHost } = require("./app-window-host");
 const { clearCacheOnUpgrade } = require("./upgrade-cache");
 const { waitWhileGatewayStarts } = require("./gateway-wait");
@@ -798,7 +798,7 @@ const ipcRegistrar = createIpcRegistrar({
   downloadExpectations,
   readInternalSecret,
   gatewayFetchFn: (url, init) => gatewayFetch(url, init, { home: resolveHome() }),
-  fetchGatewayAuth: () => fetchMochiGatewayAuth(BACKEND_URL),
+  fetchGatewayAuth: () => resolveGatewayAuth(BACKEND_URL),
   cookieHeader: sessionCookieHeader,
   petContentProtection,
   isOsSessionEnding: () => osSessionEnding,
@@ -916,7 +916,7 @@ async function offerRelocationIfUnupdatable() {
   return location;
 }
 
-async function fetchMochiGatewayAuth(backendUrl = BACKEND_URL) {
+async function resolveGatewayAuth(backendUrl = BACKEND_URL) {
   // Keep the dashboard established credential order: local secret, explicit
   // SSH host, then a token borrowed from the already-authenticated session.
   // Every credential here is delivered to `backendUrl` as written, which is what
@@ -1309,7 +1309,7 @@ app.whenReady().then(async () => {
   // Both are best-effort and must never block an otherwise usable dashboard.
   initMochi({
     backendUrl: BACKEND_URL,
-    fetchGatewayAuth: fetchMochiGatewayAuth,
+    fetchGatewayAuth: resolveGatewayAuth,
     glog,
     getMainWindow: () => windows.getMainWindow(),
     // Seeded from Mochi's own store before the host below reads them.
@@ -1326,7 +1326,7 @@ app.whenReady().then(async () => {
       // mint alone refuses for a remote crew's port and for a gateway this app
       // adopted rather than spawned, which left the companion unable to ever ask
       // whether it was enabled.
-      fetchGatewayAuth: () => fetchMochiGatewayAuth(BACKEND_URL),
+      fetchGatewayAuth: () => resolveGatewayAuth(BACKEND_URL),
       glog,
       getDashboardWindow: () => dashboardWindowFor(windows, BACKEND_URL),
       surfaceApp: SURFACE_APP,
@@ -1341,7 +1341,7 @@ app.whenReady().then(async () => {
     appWindowHost = createAppWindowHost({
       electron,
       backendUrl: BACKEND_URL,
-      fetchGatewayAuth: () => fetchMochiGatewayAuth(BACKEND_URL),
+      fetchGatewayAuth: () => resolveGatewayAuth(BACKEND_URL),
       cookieHeader: sessionCookieHeader,
       portShared: sessionPortShared,
       preloadPath: path.join(__dirname, "app-window-preload.js"),

@@ -122,8 +122,8 @@ _LEFT_TO_ANOTHER_READING: dict[str, str] = {
 #: owner's even on a built-in (``manager.builtin_approved_grants``), so the swap carries it
 #: held until they approve it on the app's page, and any other held ``hostData`` entry
 #: refuses the adoption. ``api`` is not among them either: of it, both carry only the
-#: entries the copy's own ``host_grants`` row holds for its owner
-#: (``builtin_host_grants.owner_held_api_entries``), held the same way.
+#: entries the pin row's frozen host grants hold for its owner
+#: (``builtin_host_grants.frozen_owner_held_api_entries``), held the same way.
 #:
 #: E9 runs on the same verified tree just before the swap (``builtin_adoption_apply``),
 #: so the two agree on every tree: one E9 passes is one the swap adopts.
@@ -326,7 +326,6 @@ def permission_refusal(
     replaces the record's ``app.json`` copy and approved set, which nothing rewrites
     without a copy; the record must still exist.
     """
-    from kiro_crew.apps.builtin_host_grants import owner_held_api_entries
     from kiro_crew.apps.manager import (
         _effective_approved_grants,
         _read_installed,
@@ -343,7 +342,6 @@ def permission_refusal(
             permissions=old_manifest.permissions if old_manifest else None,
             grants=grant_source(old_manifest),
             approved=_effective_approved_grants(name, existing),
-            owner_held_api=owner_held_api_entries(name),
         )
     return widening_refusal(manifest, baseline)
 

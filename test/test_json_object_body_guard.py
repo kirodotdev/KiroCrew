@@ -585,6 +585,8 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
         "ELICITATION_BODY_MAX_BYTES",
         _BOUNDED_EXPLICIT,
     ),
+    # The machine owner's answer to the same form through the Crew API.
+    "crew_api_questions.py::answer_question": ("ELICITATION_BODY_MAX_BYTES", _BOUNDED_EXPLICIT),
     "chat_api/slot_settings.py::api_chat_slot_color": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "chat_api/pending_context.py::api_chat_slot_context": ("None", _UNBOUNDED_USER_CONTENT),
     "chat_api/slot_note.py::api_chat_slot_note": ("None", _UNBOUNDED_USER_CONTENT),

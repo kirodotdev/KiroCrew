@@ -845,11 +845,16 @@ def build_options_answered_blocks(user_id: str, chosen: list[str], when: float) 
     fallback = _time.strftime("%H:%M UTC", _time.gmtime(epoch))
     who = f"<@{user_id}>" if user_id else "Someone"
     stamp = f" · <!date^{epoch}^{{time}}|{fallback}>"
+    # The agent gets each choice in full, so the card shows it in full. When they
+    # do not all fit (escaped, plus "*", "*" and ", " each), all show as their
+    # buttons did.
+    if sum(len(escape_mrkdwn(choice)) + 4 for choice in chosen) > 2600:
+        chosen = [options_button_label(choice) for choice in chosen]
     # Whole names only, within Slack's ~3000-char context limit, and the time
     # stamp is never the part that gets cut.
     names = ""
     for i, choice in enumerate(chosen):
-        name = f"*{escape_mrkdwn(options_button_label(choice))}*"
+        name = f"*{escape_mrkdwn(choice)}*"
         joined = f"{names}, {name}" if names else name
         if len(joined) > 2600:
             names += f", …{len(chosen) - i} more"
