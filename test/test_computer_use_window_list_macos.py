@@ -23,7 +23,15 @@ from mcp_computer_helpers import home_fixture  # noqa: F401
 from mcp_computer_helpers import keystone_fixture  # noqa: F401
 from mcp_computer_helpers import _dispatch, _enable
 
-from kiro_crew.computer_use import apps_macos, enable_state, macos_driver, macos_ffi
+from kiro_crew.computer_use import (
+    apps_macos,
+    enable_state,
+    macos_driver,
+    macos_ffi,
+    macos_skylight,
+    other_space_macos,
+    render,
+)
 from kiro_crew.computer_use.types import (
     ERROR_PREFIX,
     TOOL_LIST_WINDOWS,
@@ -166,6 +174,60 @@ def test_a_macos_enumeration_failure_is_the_driver_guards_refusal(monkeypatch):
     monkeypatch.setattr(apps_macos, "list_windows", broken)
     result = macos_driver.MacOSBackend().list_windows(_NOTES)
     assert (result.ok, result.text) == (False, "list_windows failed unexpectedly (RuntimeError)")
+
+
+def _slides(window_id: int, title: str) -> "macos_ffi.WindowInfo":
+    return macos_ffi.WindowInfo(
+        window_id=window_id,
+        pid=4242,
+        owner_name="Slides",
+        title=title,
+        layer=0,
+        bounds=(100.0, 200.0, 300.0, 300.0),
+        alpha=1.0,
+    )
+
+
+def _stage_spaces(monkeypatch: pytest.MonkeyPatch, *, shown: list, elsewhere: list) -> None:
+    """*shown* on the screen and *elsewhere* on another Space, staged at the three reads
+    the windows of another Space are found by: the on-screen list, the list of every
+    window and the Space read."""
+    ids = frozenset(info.window_id for info in elsewhere)
+    monkeypatch.setattr(macos_ffi, "window_list", lambda titles=True: list(shown))
+    monkeypatch.setattr(macos_ffi, "all_windows", lambda titles=True: [*elsewhere, *shown])
+    monkeypatch.setattr(macos_skylight, "on_other_spaces", lambda found: frozenset(found) & ids)
+
+
+def test_macos_an_app_whose_windows_are_all_on_another_space_gets_an_empty_listing(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The listing reads the on-screen window list. An app whose only window is on another
+    Space has none there, so its listing is empty and ends with the note, which says such
+    a window is not listed."""
+    parked = _slides(20, "Plan")
+    _stage_spaces(monkeypatch, shown=[_mac_win(10, 99, "Inbox")], elsewhere=[parked])
+    assert [w.window_id for w in other_space_macos.windows()] == [20]
+    app = AppRef(name="Slides", pid=4242, window_id=20, window_title="Plan", other_space=True)
+    result = macos_driver.MacOSBackend().list_windows(app)
+    assert result.ok and result.windows == ()
+    out = render.render_windows(app, result.windows)
+    assert out.startswith("0 on-screen window(s) of 'Slides'")
+    assert out.endswith("\n" + UNLISTED_WINDOWS_NOTE)
+    assert "window_id" not in out
+
+
+def test_macos_an_app_with_windows_in_both_places_lists_the_on_screen_ones_only(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Of an app with one window on the screen and one on another Space, the listing
+    holds the first only."""
+    here, there = _slides(10, "Plan A"), _slides(20, "Plan B")
+    _stage_spaces(monkeypatch, shown=[here], elsewhere=[there])
+    assert [w.window_id for w in other_space_macos.windows()] == [20]
+    app = AppRef(name="Slides", pid=4242, window_id=10, window_title="Plan A")
+    assert [w.window_id for w in apps_macos.list_windows(app)] == [10]
+    out = render.render_windows(app, apps_macos.list_windows(app))
+    assert '- window_id 10 "Plan A"' in out and "Plan B" not in out
 
 
 def _mac_browser(monkeypatch: pytest.MonkeyPatch, *titles: "str | None") -> None:

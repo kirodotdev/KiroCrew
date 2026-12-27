@@ -641,10 +641,13 @@ WINDOWS_HEADER = "{count} on-screen window(s) of '{app}' (rects in screen coordi
 #: as an app whose windows all closed. Static, like :data:`UNLISTED_APPS_NOTE`: it
 #: names no hidden window and counts none, so nothing refused reaches the model. A
 #: window whose title could not be read is left out too, as that policy could not
-#: judge it.
+#: judge it. So is a window on another Space, which the listing does not read: the
+#: last sentence says so in the words of ``render.OTHER_SPACE_MARK``, since the app
+#: list can show the same app with that mark.
 UNLISTED_WINDOWS_NOTE = (
     "Windows blocked in Computer Use settings or by its built-in denylist, and windows "
-    "whose title could not be read, are never listed."
+    "whose title could not be read, are never listed. Neither is a window that is not "
+    "on the user's screen now."
 )
 
 # ── Permission probe states (ADVISORY ONLY — never a hard gate) ──

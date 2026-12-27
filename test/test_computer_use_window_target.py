@@ -441,6 +441,37 @@ def test_a_long_window_listing_reaches_the_model_whole(keystone: Path, fake_back
     assert "not listed for length" in out
 
 
+def test_a_long_listing_of_wide_titles_fits_by_the_length_the_engine_counts():
+    """A character outside the BMP is two UTF-16 units, and the engine counts units: a
+    listing of such titles fits by ``render.reply_length``, not by its count of
+    characters, and the note counts the rest."""
+    windows = tuple(WindowRef(window_id=6000 + i, title="\U0001f600" * 200) for i in range(150))
+    out = render.render_windows(FAKE_FILES_APP, windows)
+    assert render.reply_length(out) <= render.TREE_RESPONSE_BUDGET
+    listed = _listed_ids(out)
+    assert 0 < len(listed) < len(windows)
+    assert render.WINDOWS_CUT_NOTE.format(count=len(windows) - len(listed)) in out
+
+
+def test_a_value_after_a_line_separator_in_a_title_is_withheld():
+    """A title holds ``Authorization: Bearer``, a line separator and a value. Flattened
+    to one line the value stands beside the header's name, and the pass over the whole
+    listing withholds it."""
+    value = synth(40, B64, 91)
+    title = "Authorization: Bearer" + "\u2028" + value
+    out = render.render_windows(FAKE_FILES_APP, (WindowRef(window_id=5, title=title),))
+    assert _listed_ids(out) == [5]
+    assert value not in out
+
+
+def test_the_listing_note_says_a_window_off_the_screen_is_not_listed():
+    """The closing note names a window that is not on the user's screen now, in the
+    words the app list marks such an app with, so an empty listing of an app that list
+    shows does not read as an app with no window."""
+    assert render.OTHER_SPACE_MARK.strip(" ()") in UNLISTED_WINDOWS_NOTE
+    assert render.render_windows(FAKE_FILES_APP, ()).endswith("\n" + UNLISTED_WINDOWS_NOTE)
+
+
 def test_a_short_window_listing_is_not_cut():
     """A listing inside the budget lists every window and carries no count of a rest."""
     windows = _long_listing(count=40)

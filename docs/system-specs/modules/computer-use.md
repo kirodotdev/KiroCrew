@@ -613,7 +613,10 @@ the listing: no tool accepts it as an argument.
   This is a separate
   read from `ComputerUseBackend.app_windows`, which `window_change` takes around an
   action from the app's own `AXWindows`: the listing reads the CoreGraphics list,
-  which carries each window's rect.
+  which carries each window's rect. A window on another Space
+  ("A window on another Space (macOS)" below) is not listed: the listing reads the
+  on-screen window list only, so an app whose windows are all there gets an empty
+  listing.
 - **The target policy runs twice.** `tools._dispatch` runs `policy.check_app` on the
   resolved app before anything is listed; on macOS that resolution already surfaces
   a denied window of the process (the `list_apps` collapse rule), so a process
@@ -630,8 +633,9 @@ the listing: no tool accepts it as an argument.
   refused as unchecked). Every listing
   ends with `UNLISTED_WINDOWS_NOTE`, so neither a short listing nor an empty one
   reads as every window the app has; the note says that denied windows and windows
-  whose title could not be read are never listed, and names no hidden window and
-  counts none.
+  whose title could not be read are never listed, and that a window that is not on
+  the user's screen now is not listed either (the words of `render.OTHER_SPACE_MARK`),
+  and names no hidden window and counts none.
 - **Output.** The tool declares the `window_titles` channel to the gate, as
   `computer_list_apps` does, and its reply goes, each title under the app list's
   title key, through `gate.apply_observation_ceiling` (`tools_shape._render_windows`, the twin
