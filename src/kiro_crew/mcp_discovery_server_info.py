@@ -283,6 +283,19 @@ def _configured_value_spans(error: str, values: dict[str, bool]) -> list[tuple[i
     return [m.span() for m in re.finditer(pattern, error, flags=re.IGNORECASE)]
 
 
+def crew_grant_refused(key: str, held: bool | None) -> bool:
+    """Whether the grant Crew holds under *key* is the one its proxy found refused. Blocking.
+
+    The proxy's ``needs_auth`` record (``connect_card_raise.note_dead_grant``),
+    keyed by vault revision, so a fresh sign-in never reads as refused.
+    """
+    if held is not True:
+        return False
+    from kiro_crew.dashboard.connect_card_raise import grant_needs_auth
+
+    return grant_needs_auth(key)
+
+
 @dataclass
 class McpServerInfo:
     """Metadata for a single MCP server (local stdio or remote HTTP)."""
@@ -417,6 +430,9 @@ class McpServerInfo:
     # Crew holds this server's sign-in (``dashboard.feature_previews.crew_oauth`` on KAS), so
     # ``auth_grant_present`` is Crew's vault, and a KAS chat uses it via Crew.
     auth_crew_held: bool = False
+    # Crew holds this grant and its proxy found the provider refusing it
+    # (:func:`crew_grant_refused`): the row offers Sign in again.
+    auth_grant_refused: bool = False
     # Spec-declared temp keys the local probe refused, one dict per key:
     # ``key``, ``path`` (redacted like the WARNING) and ``cause`` (``sealed``,
     # ``unclassifiable`` or ``check-failed``). Same facts as the journal line,
@@ -499,6 +515,14 @@ class McpServerInfo:
                     d["authGrantPresent"] = self.auth_grant_present
                 if self.auth_crew_held:
                     d["authCrewHeld"] = True
+                    if self.auth_grant_refused:
+                        d["authGrantRefused"] = True
+            elif self.status in ("ok", "error") and self.auth_crew_held and self.auth_grant_refused:
+                # A server that answered the anonymous handshake but whose
+                # Crew-held grant the provider refused on a tool call, or whose
+                # anonymous tools/list answered 401.
+                d["authCrewHeld"] = True
+                d["authGrantRefused"] = True
         # Omitted when empty, like ``authChallenge``: absent means no refusal.
         if self.temp_refusals:
             d["tempRefusals"] = [dict(r) for r in self.temp_refusals]

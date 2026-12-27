@@ -35,7 +35,7 @@ class _IncompleteResponse(_FakeResponse):
 
 
 def _result(ok: bool, *, message: str = "done", error: str = "nope", name: str = "demo") -> Any:
-    return SimpleNamespace(ok=ok, message=message, error=error, name=name)
+    return SimpleNamespace(ok=ok, message=message, error=error, name=name, warnings=("ignored a",))
 
 
 def _registration(**kw: Any) -> Any:
@@ -387,7 +387,8 @@ class TestAppCli:
             ),
         ):
             cc._handle_app(_ns(app_action="enable", name="demo"))
-        out = capsys.readouterr().out
+        out, err = capsys.readouterr()
+        assert "⚠️  ignored a\n" in err
         assert "✅ Recorded demo as enabled." in out
         assert "No running gateway was reached" in out
         assert "Agents registered: 2" in out and "Skills registered: 1" in out

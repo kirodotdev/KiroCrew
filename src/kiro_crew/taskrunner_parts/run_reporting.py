@@ -27,7 +27,8 @@ from kiro_crew.executors import run_in_embed_pool
 from kiro_crew.learn import Lesson
 from kiro_crew.llm_helpers import stream_and_collect_json
 from kiro_crew.sandbox import SandboxCeilingUnsealable, SandboxUnavailableError
-from kiro_crew.session import BACKGROUND_KEY
+from kiro_crew.session import BACKGROUND_AGENT, BACKGROUND_KEY
+from kiro_crew.session_background import leave_unanswered_prompt
 from kiro_crew.task_models import Project, Task
 from kiro_crew.task_reporter import notify
 from kiro_crew.taskrunner_log import logger
@@ -261,12 +262,12 @@ async def _extract_lesson(self: TaskRunner, task: Task, run: Project | None = No
         else:
             if lesson_store is None:
                 return
-            # Offloaded for the same reason as write_lesson above, and now
+            # Offloaded for the same reason as write_lesson above, and
             # necessarily so: LessonStore locks per PATH, so instances in
             # different components share one lock. A dashboard writer holding
             # it across its read-and-rewrite would stall this loop if save()
-            # ran here. The lock is what makes the write atomic, so the fix is
-            # to move the caller off the loop rather than to weaken it.
+            # ran here. The lock is what makes the write atomic, so the save
+            # runs off the loop rather than under a weaker lock.
             outcome = await asyncio.to_thread(
                 lesson_store.save,
                 Lesson(
@@ -295,6 +296,7 @@ async def _call_llm_for_lesson(
         from kiro_crew.context import inherit_session_memory
 
         await inherit_session_memory(self._ctx, runtime_key, session_key)
+    client = None
     try:
         if runtime_key:
             client, _is_new, _resumed = await self._sessions.open_task_session(
@@ -305,23 +307,36 @@ async def _call_llm_for_lesson(
                 session_key,
                 agent=agent or None,
             )
+            await leave_unanswered_prompt(client)
         # Not a person's turn: a person-only directive is refused and audited;
         # the JSON text is left as it is, so the refusal lives in its SEL row.
+        from kiro_crew.dashboard.handlers.usage import turn_usage_row
         from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
 
-        # The agent spec's own PreToolUse hooks first, as on a step's turn.
-        return await stream_and_collect_json(
+        # The background session runs its own agent, whatever the run's is.
+        async with turn_usage_row(
+            session_key,
             client,
-            prompt,
-            on_event=person_only_directive_refuser(session_key, []),
-            spec_hooks=SessionSpecGate(client, session_key),
-        )
+            surface="bg:task_lesson",
+            trigger="workflow",
+            agent=agent if runtime_key else BACKGROUND_AGENT,
+        ):
+            # The agent spec's own PreToolUse hooks first, as on a step's turn.
+            return await stream_and_collect_json(
+                client,
+                prompt,
+                on_event=person_only_directive_refuser(session_key, []),
+                spec_hooks=SessionSpecGate(client, session_key),
+            )
     except Exception:
         logger.debug("LLM lesson extraction call failed", exc_info=True)
         return None
     finally:
-        self._sessions.release(session_key)
+        # Without a client the claim never returned: the permit on the shared session is
+        # the running turn's, and a recycle would wait for that turn to end.
+        if client is not None:
+            self._sessions.release(session_key)
         if runtime_key:
             await self._sessions.reset(session_key)
-        else:
+        elif client is not None:
             await self._sessions.recycle_background()

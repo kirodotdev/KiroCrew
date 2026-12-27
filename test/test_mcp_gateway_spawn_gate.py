@@ -638,7 +638,7 @@ async def _noop_pump() -> None:
     return None
 
 
-def _fake_backend() -> Backend:
+def _fake_backend(**frame: Any) -> Backend:
     proc = MagicMock()
     proc.returncode = None
     proc.pid = 4242
@@ -647,7 +647,7 @@ def _fake_backend() -> Backend:
     stdin.drain = AsyncMock()
     now = time.monotonic()
     backend = Backend(
-        pool_key=PoolKey.from_register(_register_frame()),
+        pool_key=PoolKey.from_register(_register_frame(**frame)),
         process=proc,
         stdin=stdin,
         stdout=MagicMock(),
@@ -1248,7 +1248,7 @@ class TestAcquireBackendOrder:
         from kiro_crew.mcp_gateway.pool import BackendPool
 
         pool = BackendPool(max_backends=1)
-        occupant = _fake_backend()
+        occupant = _fake_backend(server_name="other")
         await pool.add(PoolKey.from_register(_register_frame(server_name="other")), occupant)
         await occupant.attach_stub("s-occupant")  # attached: not evictable
         spawned = AsyncMock()
@@ -1343,6 +1343,47 @@ class TestAcquireBackendOrder:
         await _settle()
         assert admission.gate.in_flight == 0
         assert admission.gate.snapshot()["outcomes"]["success"] == 1
+        await admission.close()
+
+    @pytest.mark.asyncio
+    async def test_one_command_with_two_declared_envs_is_two_launch_identities(
+        self, monkeypatch
+    ) -> None:
+        """The backend's env identity is the fingerprint of the declared env its spawn
+        applied, so one command run for two accounts gives the edition two launches."""
+        import dataclasses
+
+        from kiro_crew.mcp_gateway import launch_approval
+        from kiro_crew.mcp_gateway.pool import BackendPool
+
+        pool = BackendPool(max_backends=4)
+        admission = _admission(capacity=2, max_procs=4)
+        base = PoolKey.from_register(_register_frame())
+        key_a = dataclasses.replace(base, effective_env_hash="env-a")
+        key_b = dataclasses.replace(base, effective_env_hash="env-b")
+        envs = {"env-a": {"ACCOUNT": "a"}, "env-b": {"ACCOUNT": "b"}}
+        exited = asyncio.Event()
+
+        async def fake_spawn(**kwargs: Any) -> Backend:
+            backend = _fake_backend()
+            backend.process.wait = exited.wait
+            return backend
+
+        monkeypatch.setattr(gw, "spawn_backend", fake_spawn)
+        monkeypatch.setattr(gw, "_declared_env_to_forward", lambda k: envs[k.effective_env_hash])
+        monkeypatch.setattr(gw, "resolve_secret_uris", lambda env, home: (env, []))
+        got_a, _ = await gw._acquire_backend(
+            pool, key_a, _resolver, admission=admission, prewarm=True
+        )
+        got_b, _ = await gw._acquire_backend(
+            pool, key_b, _resolver, admission=admission, prewarm=True
+        )
+        assert got_a.launch_env_hash == launch_approval.env_fingerprint({"ACCOUNT": "a"})
+        assert got_b.launch_env_hash == launch_approval.env_fingerprint({"ACCOUNT": "b"})
+        assert got_a.launch_env_hash != got_b.launch_env_hash
+        exited.set()
+        await _settle()
+        assert admission.budget.procs_in_use == 0
         await admission.close()
 
     @pytest.mark.asyncio

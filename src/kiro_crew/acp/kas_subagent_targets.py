@@ -107,7 +107,7 @@ from kiro_crew.agent_files import (
     kas_wire_agent_id,
 )
 from kiro_crew.mcp_cleanup import NOT_LAUNCH_KEYS
-from kiro_crew.mcp_provenance import COPIED_KEY
+from kiro_crew.mcp_provenance import COPIED_KEY, MOUNT_ONLY_KEY
 from kiro_crew.platform.tool_names import KAS_TOOL_FAMILY_BY_KIRO_CLI_NAME
 from kiro_crew.sel import sel
 
@@ -247,7 +247,7 @@ _RECORD_REFUSES_NOTHING: dict[str, Any] = {
 }
 
 #: Server-entry keys that never change which process a server launches or which
-#: endpoint it reaches (the shared ``mcp_cleanup.NOT_LAUNCH_KEYS`` plus the copy stamp). Here
+#: endpoint it reaches (the shared ``mcp_cleanup.NOT_LAUNCH_KEYS`` plus two stamps). Here
 #: ``disabledTools`` is carried in the target's own ``excludedTools`` whichever copy
 #: it reaches, and ``disabled`` as the whole ``@server`` there
 #: (:func:`_excluding_switched_off`), so the stub still serves the session's own
@@ -255,9 +255,10 @@ _RECORD_REFUSES_NOTHING: dict[str, Any] = {
 #: the wire, and ``timeout`` and its ``timeoutMs`` alias are a start budget
 #: (``kas_settings_mcp._with_timeout``). ``poolable`` is a hint the pooling
 #: rewriter reads, not a launch input (``rewriter_launch.py``), and
-#: :data:`~kiro_crew.mcp_provenance.COPIED_KEY` records who copied the entry.
+#: :data:`~kiro_crew.mcp_provenance.COPIED_KEY` records who copied the entry, and
+#: :data:`~kiro_crew.mcp_provenance.MOUNT_ONLY_KEY` that a change card added it.
 #: Every other key counts, so a key not named here refuses rather than shares.
-_NOT_LAUNCH_KEYS = NOT_LAUNCH_KEYS | {COPIED_KEY}
+_NOT_LAUNCH_KEYS = NOT_LAUNCH_KEYS | {COPIED_KEY, MOUNT_ONLY_KEY}
 
 #: The transport a command entry launches when it names none.
 _DEFAULT_TRANSPORT = "stdio"
@@ -950,7 +951,7 @@ def _project_target(
     The spec comes through the gates the session's own agent passes (fork
     governance, nearest-first resolution with a checkout's spec trusted for
     nothing), and the entry from the same projection, stamped with the same
-    ``mcp.json`` settings read (:func:`stamp_settings_mcp`). A derived agent is
+    ``mcp.json`` settings read (``stamp_with_env_shadows``). A derived agent is
     not registered, whatever its freshness gate answers. *parent_servers* names
     the servers the session's own entry declares: a Kiro Crew server outside them
     refuses the target, and one inside them is left out of its entry.
@@ -975,11 +976,7 @@ def _project_target(
     from kiro_crew import agent as agent_mod
     from kiro_crew.acp.harness import kas as kas_harness
     from kiro_crew.acp.kas_mcp_json_legacy import legacy_mcp_json
-    from kiro_crew.acp.kas_settings_mcp import (
-        declared_servers,
-        include_mcp_json,
-        stamp_settings_mcp,
-    )
+    from kiro_crew.acp.kas_settings_mcp_env import stamp_with_env_shadows
     from kiro_crew.acp.session_mcp import (
         session_mcp_disabled_servers,
         session_mcp_disabled_tools,
@@ -1046,7 +1043,13 @@ def _project_target(
         return _SHARED.format(servers=", ".join(elsewhere))
     # The target runs in the parent's session, whose cwd *settings_dir* is.
     scope_rules, skill_copies = kas_harness._skill_scope(
-        name, spec, prompt_dir, work_dir, own_notices, session_dir=settings_dir
+        name,
+        spec,
+        prompt_dir,
+        work_dir,
+        own_notices,
+        session_dir=settings_dir,
+        kas_subagent=True,
     )
     projected = spec
     if skill_copies:
@@ -1086,15 +1089,19 @@ def _project_target(
     # ``disabledTools`` of the ones it reaches, and kiro-cli's start budget. The
     # session's own stamp already reported an unreadable file. A switched-off
     # server is not one it declares, so a pooled stub of the file's server that no
-    # agent of the batch loads is not sent (``without_excluded_stubs``).
-    [entry] = stamp_settings_mcp(
+    # agent of the batch loads is not sent (``without_excluded_stubs``). A file
+    # server whose ``${env:NAME}`` KAS would not expand gets the target's own shadow.
+    [entry] = stamp_with_env_shadows(
         [entry],
         name,
+        spec,
         settings_dir,
-        declared=declared_servers(spec, scope_muted=scope_muted),
         legacy_mcp_json=legacy_mcp_json(name, agents_dir, spec) and prompt_dir == agents_dir,
-        # From the spec: the projected entry never carries a ``true``.
-        opted_in=include_mcp_json(spec) is True,
+        stub_server_names=stub_server_names,
+        session_key=session_key,
+        engine_features=engine_features,
+        forward_ssh_auth_sock=forward_ssh_auth_sock,
+        scope_muted=scope_muted,
     )
     entry = _withhold_session_hooks(entry, name, session_hooks)
     if for_default_mount:

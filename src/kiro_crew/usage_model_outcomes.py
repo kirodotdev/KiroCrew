@@ -23,7 +23,7 @@ Rows come sorted by model id, the blank model (no model attributed) last.
 
 With ``by_effort`` (``kirocrew usage models --by-effort``) a run is also one reasoning
 effort: the row's ``reasoning_effort`` as ``kirocrew usage --by effort`` reads it
-(``usage_series._effort_of``; blank when the caller asked for none), so a conversation
+(``usage_rows._effort_of``; blank when the caller asked for none), so a conversation
 continued at another effort counts once per effort: a model's runs by effort can add up to
 more than its runs by model, while its credits add up to the same figure. Each result row
 then carries ``effort``, and rows sort by model, then by effort with the blank one last.
@@ -66,14 +66,14 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
 )
 from kiro_crew.cli_commands_usage import _MONEY_DECIMALS, _UNATTRIBUTED_LABEL, _figure
 from kiro_crew.config.sections import TASK_KINDS
-from kiro_crew.dashboard.handlers.usage import (
+from kiro_crew.jsonl_util import bounded_records
+from kiro_crew.usage_rows import (
+    _effort_of,
     _parse_row_day,
     _parse_row_ts,
-    _shards_in_window,
     _usage_number,
+    shards_in_window,
 )
-from kiro_crew.dashboard.handlers.usage_series import _effort_of
-from kiro_crew.jsonl_util import bounded_records
 
 #: The ``surface`` a sub-agent's usage row carries.
 SUBAGENT_SURFACE = "subagent"
@@ -208,7 +208,7 @@ def read_rows(days: int, today: date) -> list[dict[str, Any]]:
     """
     oldest, last_day = first_day(days, today), today.isoformat()
     rows: list[dict[str, Any]] = []
-    for path in sorted(p for p in _shards_in_window(days) if p.stem >= oldest):
+    for path in sorted(p for p in shards_in_window(days) if p.stem >= oldest):
         try:
             with path.open("rb") as fh:
                 for line in bounded_records(fh, path, label="usage"):

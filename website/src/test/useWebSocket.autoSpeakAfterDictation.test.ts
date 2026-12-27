@@ -17,11 +17,14 @@ import { api } from '../api/client'
 import { _resetDictationProvenance, noteDictatedSend } from '../chat-core/composer/dictationProvenance'
 
 const voiceConfig = { autoSpeak: true, autoSpeakAfterDictation: true }
+// What the next `api.voiceConfig()` answers with; a test swaps it, beforeEach resets it.
+const defaultReader = () => Promise.resolve(voiceConfig)
+let voiceConfigReader: () => Promise<typeof voiceConfig> = defaultReader
 
 vi.mock('../api/client', () => ({
   api: {
     chatSlots: vi.fn().mockResolvedValue([]),
-    voiceConfig: vi.fn(() => Promise.resolve(voiceConfig)),
+    voiceConfig: vi.fn(() => voiceConfigReader()),
     voiceSynthesize: vi.fn().mockResolvedValue({}),
     voiceCancel: vi.fn().mockResolvedValue({}),
     approvals: vi.fn().mockResolvedValue([]),
@@ -64,6 +67,8 @@ describe('auto-speak only after dictated messages', () => {
     vi.clearAllMocks()
     WS_INSTANCES.length = 0
     voiceConfig.autoSpeakAfterDictation = true
+    voiceConfig.autoSpeak = true
+    voiceConfigReader = defaultReader
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     vi.stubGlobal('WebSocket', MockWebSocket)
     store.dispatch(setActiveSlot('slot-1'))
@@ -121,6 +126,44 @@ describe('auto-speak only after dictated messages', () => {
     await turn(ws, 'send-dictated', 1)
     await turn(ws, 'send-typed', 2)
     expect(api.voiceSynthesize).toHaveBeenCalledTimes(2)
+
+    hook.unmount()
+  })
+
+  it('follows an auto-speak change made elsewhere when the gateway pushes it', async () => {
+    voiceConfig.autoSpeakAfterDictation = false
+    const { hook, ws } = await mount()
+    voiceConfig.autoSpeak = false
+    act(() => { ws.simulateMessage({ type: 'refresh', data: { kinds: ['voice'] } }) })
+    await act(async () => {})
+
+    await turn(ws, 'send-typed', 1)
+    expect(api.voiceSynthesize).not.toHaveBeenCalled()
+
+    voiceConfig.autoSpeak = true
+    act(() => { ws.simulateMessage({ type: 'refresh', data: { kinds: ['voice'] } }) })
+    await act(async () => {})
+    await turn(ws, 'send-typed-2', 2)
+    expect(api.voiceSynthesize).toHaveBeenCalledTimes(1)
+
+    hook.unmount()
+  })
+
+  it('drops an older voice config read that finishes after a newer one', async () => {
+    voiceConfig.autoSpeakAfterDictation = false
+    const { hook, ws } = await mount()
+    let first!: (c: typeof voiceConfig) => void
+    let reads = 0
+    voiceConfigReader = () => ++reads === 1
+      ? new Promise(r => { first = r })
+      : Promise.resolve({ ...voiceConfig, autoSpeak: true })
+    act(() => { ws.simulateMessage({ type: 'refresh', data: { kinds: ['voice'] } }) })
+    act(() => { ws.simulateMessage({ type: 'refresh', data: { kinds: ['voice'] } }) })
+    await act(async () => {})
+    await act(async () => { first({ ...voiceConfig, autoSpeak: false }) })
+
+    await turn(ws, 'send-typed', 1)
+    expect(api.voiceSynthesize).toHaveBeenCalledTimes(1)
 
     hook.unmount()
   })

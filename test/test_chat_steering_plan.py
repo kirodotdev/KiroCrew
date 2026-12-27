@@ -380,6 +380,7 @@ def test_a_chat_with_no_project_reads_the_provider_working_directory(monkeypatch
         "binding_project": None,
         "loads_project_memory": False,
         "local_memory_held": None,
+        "user_memory_loaded": frozenset(),
     }
 
 

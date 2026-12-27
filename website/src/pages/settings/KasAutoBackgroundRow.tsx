@@ -1,8 +1,6 @@
 /**
- * Settings > Developer > Feature previews > Kiro Agent background jobs > Auto
- * background: whether a long command moves to the background on its own. Shown
- * only while that preview is on (`FeaturePreviewsSection.tsx` mounts it under
- * the preview's own switch), as kiro-cli's `/settings` "Auto background".
+ * Settings > Chat > Advanced > Turns > Auto background: whether a long command
+ * moves to the background on its own, as kiro-cli's `/settings` "Auto background".
  *
  * Server-side: the switch PATCHes `agent.kas_auto_background` and reads back
  * through the shared `['kirocrewConfig']` query. The gateway reads the key at
@@ -41,10 +39,11 @@ export function KasAutoBackgroundRow() {
   // answers, the switch shows off: a failed read must not look like a stored "on".
   const checked = cfgQ.isSuccess && stored !== false
   return (
-    <div className="pl-4" data-testid="kas-auto-background">
+    <div data-testid="kas-auto-background">
       <SettingsToggle
         configKey="agent.kas_auto_background"
         label={i18nT('pages.developer.featurePreviewsTab.kas_auto_background')}
+        description={i18nT('pages.developer.featurePreviewsTab.kas_background_jobs_cost')}
         hint={i18nT('pages.developer.featurePreviewsTab.kas_auto_background_desc')}
         checked={checked}
         onChange={on => mut.mutate(on)}

@@ -707,6 +707,17 @@ async def test_a_session_open_frame_checks_the_working_directory_as_it_is_writte
 APP = "worker-app"
 
 
+def _credential(kind: str) -> LocalCredential:
+    return LocalCredential(
+        client_id=APP,
+        grant_id=GRANT,
+        scopes=frozenset({"responses:write", "bots:chat", "conversations:read"}),
+        namespace="default",
+        kind=kind,
+        app=APP if kind == KIND_INSTALLED else "",
+    )
+
+
 @web.middleware
 async def _identity(request: web.Request, handler: Any) -> web.StreamResponse:
     """Stands in for token auth: an installed App's grant, a local grant, or the owner."""
@@ -718,19 +729,13 @@ async def _identity(request: web.Request, handler: Any) -> web.StreamResponse:
     request["user"] = f"app:{GRANT}"
     request["app"] = f"local-grant:{GRANT}"
     request["is_dashboard_user"] = False
-    request[CREDENTIAL_KEY] = LocalCredential(
-        client_id=APP,
-        grant_id=GRANT,
-        scopes=frozenset({"responses:write", "bots:chat", "conversations:read"}),
-        namespace="default",
-        kind=kind,
-        app=APP if kind == KIND_INSTALLED else "",
-    )
+    request[CREDENTIAL_KEY] = _credential(kind)
     return await handler(request)
 
 
-INSTALLED = {"X-Test-Kind": KIND_INSTALLED}
-LOCAL = {"X-Test-Kind": KIND_LOCAL}
+# The bearer is what the fake grant store reads the credential from again.
+INSTALLED = {"X-Test-Kind": KIND_INSTALLED, "Authorization": f"Bearer {KIND_INSTALLED}"}
+LOCAL = {"X-Test-Kind": KIND_LOCAL, "Authorization": f"Bearer {KIND_LOCAL}"}
 
 
 class _Recording(_Turn):
@@ -753,8 +758,15 @@ async def client(tmp_path, monkeypatch, root):
     monkeypatch.setattr(responses, "sel", lambda: audit)
     monkeypatch.setattr(crew_api_conversations, "sel", lambda: audit)
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-    grants = Mock(spec=["bots_a_turn_may_run", "memory_setting"])
+    names = ["bots_a_turn_may_run", "memory_setting", "holds_scope", "workspace_roots"]
+    names += ["verify", "_working_grant"]
+    grants = Mock(spec=names)
+    grants.holds_scope.return_value = True
+    grants.verify.side_effect = lambda token, **_expired_ok: _credential(token)
+    grants._working_grant.return_value = {"kind": KIND_INSTALLED}
     grants.bots_a_turn_may_run.side_effect = lambda grant_id, now_is: [BOT]
+    # A local grant the owner gave no work folder.
+    grants.workspace_roots.return_value = ()
     grants.memory_setting.return_value = "read"
     monkeypatch.setattr(la, "gateway_local_authorization", lambda: grants)
     monkeypatch.setattr(crew_api_grant_turn, "_bot_identities", lambda cfg: dict(ROSTER))
@@ -838,9 +850,17 @@ async def test_a_conversation_without_crew_runs_as_before(client) -> None:
 
 @pytest.mark.asyncio
 async def test_a_working_directory_needs_a_grant_that_gives_folders(client, root) -> None:
-    for headers in (LOCAL, {}):
-        status, body = await _make(client, {"workdir": os.path.join(root, "proj-a")}, headers)
-        assert (status, body["error"]["code"]) == (403, "workspace_not_granted")
+    status, body = await _make(client, {"workdir": os.path.join(root, "proj-a")}, LOCAL)
+    assert (status, body["error"]["code"]) == (403, "workspace_not_granted")
+
+
+@pytest.mark.asyncio
+async def test_the_machine_owner_works_inside_the_workspace_root(client, root) -> None:
+    status, body = await _make(client, {"workdir": os.path.join(root, "proj-a")}, {})
+    assert status == 200, body
+    assert body["crew"]["workdir"] == os.path.join(root, "proj-a")
+    status, body = await _make(client, {"workdir": os.path.abspath(os.sep + "etc")}, {})
+    assert (status, body["error"]["code"]) == (403, "mount_outside_grant")
 
 
 @pytest.mark.asyncio
@@ -1009,8 +1029,7 @@ def test_an_installed_apps_grant_gives_its_own_work_folder(workspace_base, tmp_p
     assert os.path.isdir(folder)
     # Outside the data home, where a Bot's project may live.
     assert not folder.startswith(str(tmp_path.resolve() / ".kiro"))
-    assert crew_api_conversations.workspace_roots(SimpleNamespace(kind=KIND_LOCAL, app="")) == ()
-    assert crew_api_conversations.workspace_roots(None) == ()
+    assert crew_api_conversations.workspace_roots(None) == (str(workspace_base),)
 
 
 def test_a_volume_that_ignores_case_gives_the_work_folder_its_spelling_on_disk(

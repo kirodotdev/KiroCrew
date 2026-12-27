@@ -1,6 +1,6 @@
 """A cron run's and a ``spawn_run`` sub-agent's KAS background jobs, and a person's Stop.
 
-Four routes, each behind the ``kas_background_jobs`` Feature Preview:
+Four routes:
 
 * ``GET /api/crons/{job_id}/background-jobs`` and
   ``POST /api/crons/{job_id}/background-jobs/{task_id}/stop``: the jobs of the job's
@@ -14,9 +14,6 @@ run holds, and a Stop goes through ``background_settle.stop_running`` for the on
 named. Each route admits exactly who may stop the run itself: the cron pair the gates of
 ``POST /api/crons/{id}/cancel``, the sub-agent pair those of ``DELETE /api/spawn/{id}``
 (``_spawn_scope_refusal``). Nobody who cannot stop the run can stop its jobs.
-
-While the preview is off the lists say ``enabled: false`` with no job and each Stop
-answers 409, so the dashboard shows nothing new.
 """
 
 from __future__ import annotations
@@ -105,8 +102,6 @@ def _cron_resolver(state: Any) -> _Resolve:
 
 
 def _list(keys: list[str], resolve: _Resolve = background_settle.run_jobs) -> web.Response:
-    if not bt.preview_on():
-        return web.json_response({"enabled": False, "jobs": []})
     jobs = [_job_wire(t) for key in keys for t in resolve(key)[1]]
     return web.json_response({"enabled": True, "jobs": jobs})
 
@@ -115,8 +110,6 @@ async def _stop(
     keys: list[str], task_id: str, resolve: _Resolve = background_settle.run_jobs
 ) -> web.Response:
     """Stop *task_id* on the run of *keys* that holds it."""
-    if not bt.preview_on():
-        return _error("Background jobs are off.", 409, "background_jobs_off")
     for key in keys:
         provider, jobs = resolve(key)
         task = next((t for t in jobs if t.id == task_id), None)

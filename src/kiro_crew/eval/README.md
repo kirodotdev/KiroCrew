@@ -75,6 +75,13 @@ kirocrew eval --dir ./evals --baseline eval_results/main.json --junit eval.xml
 A scenario's score is its share of passed assertions (the `assertions` field of the
 JSON summary, `passed/total`), or 1 or 0 when it has no assertions. A turn that errors
 counts every assertion it would have checked as failed, so its scenario's score falls.
+So does a turn the backend cut before the model finished (it ended at `max_tokens`,
+`max_turn_requests`, `timeout`, an `error: ...` stop, or any other stop that is not a
+normal end, or the backend sent no result: it went silent or interrupted the turn's
+tool uses): its partial answer is not graded and not judged. The report prints
+`Error: the turn did not finish (stop reason: max_tokens)` under the turn, and the
+scenario's JSON row lists each errored or cut turn in `turn_errors`. A refusal is the
+model's own answer and is graded as one.
 A scenario that checked nothing because its only assertions are `judge` ones and
 `--judge` is off has no score (see [Assertion types](#assertion-types)). `--baseline`
 takes a file an earlier run wrote, also when a Windows tool re-saved it as UTF-8 with
@@ -96,10 +103,11 @@ baseline holds but did not evaluate (its row's `not_evaluated`):
 
 `--junit PATH` writes one test case per scenario, with a failure for each failed
 scenario and a `<skipped>` for each one that checked nothing; a regression's failure
-carries its `score fell from ... to ...` (or `not evaluated; ...`) line. The file
-is written whether or not the run passes, through the same guard the benchmark reports
-use: a destination the sensitive-path check protects, or a link at the file name, is
-refused rather than written through.
+carries its `score fell from ... to ...` (or `not evaluated; ...`) line, and any
+failure also names the turns that errored or were cut. The file is written whether or
+not the run passes, through the same guard the benchmark reports use: a destination the
+sensitive-path check protects, or a link at the file name, is refused rather than
+written through.
 
 None of these flags can stop a run that would otherwise go ahead. A baseline that is
 missing, unreadable, refused by the sensitive-path check, not an eval result file, or
@@ -328,9 +336,9 @@ Scenarios are JSON files in `src/kiro_crew/eval/scenarios/`. Each defines sessio
 | `not_contains` | Response does not contain value |
 | `regex` | Response matches regex pattern |
 | `equals` | Response equals value exactly (trimmed) |
-| `judge` | Runs only with `--judge`; otherwise it is not checked. A turn, session or scenario whose only assertions are `judge` ones, and in which no turn errored, then reads `SKIP` (not evaluated), never `PASS`: the JSON summary records the count as `not_run` and marks the scenario `not_evaluated`, it is left out of the dimension rates, and it does not count as passed, so the run exits 1. A turn that also has other assertions is scored on those. A separate LLM judge scores the response 1–5 against the assertion's `value`, else the scenario's top-level `judge_criteria`, else its `description`; it passes at a score of 3 or more (`LLMJudge` `pass_threshold` 3.0, no CLI override). The verdict is the one top-level JSON object in the judge's reply that holds a `score`, so prose around it, braces included, does not hide it; a reply with no such object, or with two different ones, is unparseable, scores 0 and fails. The saved `eval_<timestamp>.md` shows each judged assertion's verdict beside its PASS or FAIL, as the terminal prints it: `(judge 4.0/5 — <reason>)` with the reason redacted, or `(judge failed: <exception class>)` when the judge call raised |
+| `judge` | Runs only with `--judge`; otherwise it is not checked. A turn, session or scenario whose only assertions are `judge` ones, and in which no turn errored, then reads `SKIP` (not evaluated), never `PASS`: the JSON summary records the count as `not_run` and marks the scenario `not_evaluated`, it is left out of the dimension rates, and it does not count as passed, so the run exits 1. A turn that also has other assertions is scored on those. A separate LLM judge scores the response 1–5 against the assertion's `value`, else the scenario's top-level `judge_criteria`, else its `description`; it passes at a score of 3 or more (`LLMJudge` `pass_threshold` 3.0, no CLI override). The verdict is the one top-level JSON object in the judge's reply that holds a `score`, so prose around it, braces included, does not hide it; a reply with no such object, with two different ones, or whose `score` does not convert (`float()`) to a finite number from 1 to 5, is unparseable, scores 0 and fails, so a numeric string such as `"4"` still scores 4; the log names only the reply's length, while the unparseable verdict's reason is `parse_error:` followed by the reply's first 100 characters. The saved `eval_<timestamp>.md` shows each judged assertion's verdict beside its PASS or FAIL, as the terminal prints it: `(judge 4.0/5 — <reason>)` with the reason redacted, or `(judge failed: <exception class>)` when the judge call raised |
 
-String-matching assertions are case-insensitive by default. Add `case_sensitive: true` to override.
+String-matching assertions are case-insensitive by default. Add `case_sensitive: true` to override. A `case_sensitive` that is not `true` or `false` stops the scenario from loading.
 
 The `value` of `contains`, `not_contains` and `equals` must be text, so quote a number
 or `yes`/`no` in YAML, and a `regex` value must be a pattern that compiles. A scenario

@@ -1,4 +1,4 @@
-"""Per-test resets of process-global ``kiro_crew.agent_scratch_trees`` state.
+"""Per-test resets of process-global scratch state (``kiro_crew.agent_scratch*``).
 
 Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
 each fixture as the suite conftest's own; see the import block there. Plain module,
@@ -96,3 +96,24 @@ def _fresh_released_sessions_warning(_floor_monkeypatch):
 
     _floor_monkeypatch.setattr(released_sessions, "_stranded_warned", False)
     _floor_monkeypatch.setattr(released_sessions, "_swept_backend", None)
+
+
+@per_test_guard
+def _reset_stripped_quarantine_trees():
+    """Start each test with no quarantined tree marked as stripped.
+
+    ``agent_scratch._STRIPPED_TREES`` is keyed by path and holds a folder's inode
+    and times. A test that rebuilds a tree at a path an earlier test marked could
+    have its strip skipped.
+    """
+
+    def clear():
+        held = getattr(sys.modules.get("kiro_crew.agent_scratch"), "_STRIPPED_TREES", None)
+        if held is not None:
+            held.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()

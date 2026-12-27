@@ -14,8 +14,14 @@ import type { ChatSlot, PendingApproval } from '../../types'
 import { approvalTitle } from '../../pages/chat/command-center/model'
 import { ApprovalInputText } from '../ApprovalInputText'
 import { showInvisible } from '../../utils/invisibleText'
+import { approvalBtnClass } from '../chat-input/approval'
+import { coversIrreversible, sessionAllowLabel } from '../chat-input/sessionAllow'
+import DenyOverrideDropdown, { DenyOverrideWarning, type DenyOverrideAction, type DenyOverrideOnly } from '../DenyOverrideDropdown'
+import { SessionRiskLine } from '../HighRiskLine'
 import { mateRootOf } from '../../lib/crewMode'
 import { registerModuleStateReset } from '../../lib/moduleStateReset'
+import { usePaneOnline } from '../../lib/offlineReading'
+import { OfflineInert } from '../OfflineInert'
 
 /** One request's identity: its worker, origin, request id and delivery
  *  (`request_mid` for a native request, `request_instance` for a coordinator
@@ -23,6 +29,12 @@ import { registerModuleStateReset } from '../../lib/moduleStateReset'
  *  request: it gets its own card (fresh state) and its own place in the stack. */
 const requestKey = (worker: string, approval: PendingApproval): string =>
   [worker, approval.origin || '', approval.request_id, approval.request_mid || '', approval.request_instance || ''].join('\u0000')
+
+type CardAction = 'approve' | 'reject' | 'trust' | DenyOverrideAction
+
+/** The one answer the server takes for an override card, or undefined for both. */
+const overrideOnly = (approval: PendingApproval): DenyOverrideOnly | undefined =>
+  approval.deny_override_session_only ? 'session' : approval.deny_override_once_only === '1' ? 'once' : undefined
 
 /** Which tree a root's workers are read from: a Crew Mode conductor's
  *  (`crew_root`), or a crewmate thread's (`mate_root`). */
@@ -105,7 +117,9 @@ export default function CrewApprovalCards({ root, compact = false, tree = 'crew'
         : i18nT('components.crewMode.approvals_label', { n: requests.length })}
       // The mate tree's stack sits in its chat's shared prompt area, which owns
       // the height budget and the scroll (ChatPane).
-      className={compact ? 'space-y-1.5' : tree === 'mate' ? 'mb-2 space-y-2' : 'mx-2 mb-2 space-y-2 max-h-[45vh] overflow-y-auto'}
+      // A flex gap: each card sits in an OfflineInert wrapper that is
+      // `display: contents` while online, and `space-y-*` margins skip it.
+      className={compact ? 'flex flex-col gap-1.5' : tree === 'mate' ? 'mb-2 flex flex-col gap-2' : 'mx-2 mb-2 flex flex-col gap-2 max-h-[45vh] overflow-y-auto'}
       data-testid="crew-approval-cards"
       data-compact={compact ? 'true' : undefined}
     >
@@ -113,8 +127,10 @@ export default function CrewApprovalCards({ root, compact = false, tree = 'crew'
           newest read failed this says so, and the cards still show the exact
           tool input, so the person can decide. Nothing to lose on hand-off: the
           requests are on the server and the draft is saved per chat. */}
-      {failed && <ErrorNotice variant="inline" message={i18nT('commandCenter.workers_error')} askAgent testId="crew-approval-workers-error" />}
-      {requests.map(r => <CrewApprovalCard key={requestKey(r.worker, r.approval)} root={root} request={r} compact={compact} tree={tree} />)}
+      {failed && <ErrorNotice variant="inline" message={i18nT('commandCenter.workers_error')} read askAgent testId="crew-approval-workers-error" />}
+      {/* Held offline like the chat's approval cards: Approve, Reject and
+          Trust write to the gateway, so they are refused until it is back. */}
+      {requests.map(r => <OfflineInert key={requestKey(r.worker, r.approval)}><CrewApprovalCard root={root} request={r} compact={compact} tree={tree} /></OfflineInert>)}
     </section>
   )
 }
@@ -141,10 +157,12 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
   const input = approval.tool_input || ''
   const headingId = `crew-approval-${worker}-${approval.request_id}`
   const trustHintId = `${headingId}-trust-hint`
+  const paneOnline = usePaneOnline()
   const mutation = useMutation({
     retry: false,
-    mutationFn: (action: 'approve' | 'reject' | 'trust') =>
-      api.crewWorkerApprove(root, worker, action, approval.request_id, approval.request_mid || '', approval.request_instance || ''),
+    mutationFn: (action: CardAction) =>
+      api.crewWorkerApprove(root, worker, action, approval.request_id, approval.request_mid || '', approval.request_instance || '',
+        ...(action === 'approve' && sessionAllowLabel(approval.session_allow) ? ['session'] as const : [])),
     onSuccess: () => setDone(true),
     onSettled: () => {
       locked.current = false
@@ -154,16 +172,19 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
   // The request is no longer pending on the server (decided elsewhere, or expired):
   // nothing this card can send will land, so its buttons go.
   const gone = isTerminalApprovalRefusal(mutation.error)
-  const decide = (action: 'approve' | 'reject' | 'trust') => {
-    if (locked.current || done || gone) return
+  const decide = (action: CardAction) => {
+    if (locked.current || done || gone || !paneOnline) return
     locked.current = true
     mutation.mutate(action)
   }
   if (done) return null
   // A gone request no longer asks for a decision, so the card drops its warn tone.
   const tone = gone ? { border: 'border-border', icon: 'text-muted' } : { border: 'border-warn', icon: 'text-warn' }
-  // A first-use AWS card takes the full form: the compact one folds the input away.
-  if (compact && approval.aws_first_use !== '1') {
+  // A deny-rule override: its own allows and warning, the chat card's, in place of Approve.
+  const override = approval.deny_override === '1'
+  // A first-use AWS card and an override take the full form: the compact one folds the
+  // input away.
+  if (compact && approval.aws_first_use !== '1' && !override) {
     const busy = mutation.isPending || gone
     // An MCP tool ("@server/tool_name") reads as its tool's own name: its raw
     // arguments can carry session keys, which belong behind Details.
@@ -177,9 +198,10 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
           <h3 id={headingId} className="flex-1 min-w-0 text-[13px] truncate" title={`${title}: ${call}`}>
             <span className="font-semibold">{title}</span><span className="text-muted">: </span><span>{call}</span>
           </h3>
-          <button type="button" className={`${small} bg-accent text-accent-fg border-accent`} disabled={busy} onClick={() => decide('approve')}>{i18nT('components.crewMode.approval_approve')}</button>
+          <button type="button" className={`${small} ${coversIrreversible(approval.session_allow) ? 'border-border-strong hover:bg-bg-hover' : 'bg-accent text-accent-fg border-accent'}`} disabled={busy} onClick={() => decide('approve')}>{sessionAllowLabel(approval.session_allow) || i18nT('components.crewMode.approval_approve')}</button>
           <button type="button" className={`${small} border-border hover:bg-bg-hover`} disabled={busy} onClick={() => decide('reject')}>{i18nT('components.crewMode.approval_reject')}</button>
         </div>
+        <SessionRiskLine sessionAllow={approval.session_allow} className="pl-[22px] text-[11px]" />
         <div className="flex items-start gap-3 pl-[22px] text-[11px] text-muted">
           <details className="group min-w-0 flex-1" data-testid="crew-approval-details">
             <summary className="inline-flex items-center gap-0.5 cursor-pointer list-none hover:text-text">
@@ -252,15 +274,31 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
         askAgent
         testId="crew-approval-failure"
       />
+      <SessionRiskLine sessionAllow={approval.session_allow} />
       {/* The two answers to THIS request in one row (primary + secondary). */}
       <div className="flex flex-wrap gap-2">
-        <Btn primary className="min-h-11" disabled={mutation.isPending || gone} onClick={() => decide('approve')}>
-          {i18nT('components.crewMode.approval_approve')}
-        </Btn>
+        {override ? (
+          // The menu opens over the input above, so it prints the call itself.
+          <DenyOverrideDropdown modal disabled={mutation.isPending || gone} className={`${approvalBtnClass} min-h-11`}
+            family={approval.deny_override_family} only={overrideOnly(approval)} covers={approval.deny_override_session_only || ''}
+            pendingCall={{ command: input ? '' : approval.deny_override_command || '', input, tool: { kind: '', name: approval.tool || '' } }}
+            onAction={decide} />
+        ) : (
+          <Btn primary={!coversIrreversible(approval.session_allow)} className="min-h-11" disabled={mutation.isPending || gone} onClick={() => decide('approve')}>
+            {sessionAllowLabel(approval.session_allow) || i18nT('components.crewMode.approval_approve')}
+          </Btn>
+        )}
         <Btn className="min-h-11" disabled={mutation.isPending || gone} onClick={() => decide('reject')}>
           {i18nT('components.crewMode.approval_reject')}
         </Btn>
       </div>
+      {/* The input above already shows the refused command, so it is not drawn twice. */}
+      {override && !gone && (
+        <div className="-mx-3 pt-1">
+          <DenyOverrideWarning rule={approval.deny_override_rule || ''} family={approval.deny_override_family} detail={approval.deny_override_detail}
+            command={input ? '' : approval.deny_override_command} irreversible={approval.deny_override_irreversible || ''} />
+        </div>
+      )}
       {/* Trust reaches past this request, so it sits on its own row with what it
           grants written beside it, read by everyone and not only on hover. */}
       {approval.trust_grantable === '1' && (

@@ -91,14 +91,14 @@ engine with the Node.js runtime it runs on and the npm packages it uses.
 THIRD-PARTY-NOTICES.txt in the engine's version directory lists Node.js and
 every one of those packages the same way.
 
-The computer-use feature can run the open-source cua-driver by Cua AI, Inc.
-(https://github.com/trycua/cua, MIT License, Copyright (c) 2025 Cua AI, Inc.),
-pinned to release 0.47.8. It is not bundled or redistributed: when the owner
-installs it, the gateway downloads the official release archive for the host,
-checks its size and sha256 against the pin in
-src/kiro_crew/computer_use/driver_runtime/pin.py, and keeps upstream's own
-license and notice files inside that archive. "Cua Driver" is a trademark of
-Cua AI, Inc.; Kiro Crew refers to it only descriptively.
+Kiro Crew's own computer-use drivers learned techniques from the open-source
+desktop driver of trycua/cua by Cua AI, Inc. (https://github.com/trycua/cua,
+MIT License, Copyright (c) 2025 Cua AI, Inc.); each paragraph of this file that
+names it says which. Earlier releases could download and run that driver when the
+owner asked. No release downloads, bundles or runs it now, and no shipped code
+derives from its code; the one rule set our macOS driver follows carries its MIT
+text under "Ported rule sets" in THIRD-PARTY-NOTICES. "Cua Driver" is a trademark
+of Cua AI, Inc.; Kiro Crew refers to it only descriptively.
 
 The built-in Linux computer-use driver (src/kiro_crew/computer_use/linux_driver.py
 with the x11_*, atspi_*, snapshot_linux.py and linux_session.py modules beside

@@ -14,13 +14,13 @@ import re
 import time
 from typing import Any
 
+from kiro_crew import usage_rows as _usage_rows
 from kiro_crew.dashboard.handlers.usage_store import (
     _SESSIONS_HISTORY_DAYS,
     SPEND_WINDOW_DAYS,
     _parse_row_day,
     _parse_row_ts,
     _shards_in_window,
-    _usage_number,
     is_session_slot,
 )
 from kiro_crew.jsonl_util import bounded_records
@@ -211,21 +211,9 @@ def daily_credits(days: int = _SESSIONS_HISTORY_DAYS) -> dict[str, float]:
     return {day: sums["credits"] for day, sums in daily_spend(days).items() if "credits" in sums}
 
 
-#: Numeric per-turn fields copied from a shard row into a usage-turns row, in
-#: the order the API returns them. One owner: the reader below and its tests
-#: both consume this tuple, so a field added to the recorder shows up in the
-#: API by being added HERE, not by editing two lists that can drift.
-TURN_USAGE_FIELDS: tuple[str, ...] = (
-    "input",
-    "output",
-    "cache_create",
-    "cache_read",
-    "credits",
-    "cost",
-    "duration_ms",
-    "context_used",
-    "context_window",
-)
+#: The numeric per-turn fields of a usage-turns row, owned by
+#: :data:`kiro_crew.usage_rows.TURN_USAGE_FIELDS` and bound here for the usage facade.
+TURN_USAGE_FIELDS: tuple[str, ...] = _usage_rows.TURN_USAGE_FIELDS
 
 
 def slot_turn_usage(
@@ -237,73 +225,10 @@ def slot_turn_usage(
 ) -> list[dict[str, Any]]:
     """Per-turn usage rows for ONE session, oldest first.
 
-    The per-turn drill-down under :func:`slot_spend`'s aggregate: each row is
-    one turn's shard record — model, token counts, credits, duration, the
-    context meter, and ``delivered`` where the row records it — for the slot
-    named. Built for the app-facing usage API: an app that runs agent
-    sessions (via app-owned slots) can account for what its own turns cost
-    without reaching into the shard files, whose location and row shape are
-    this module's private contract.
-
-    Same walk and the same reasons as :func:`context_trace`: per-session
-    per-turn detail stays OUT of the OTEL pipeline because slot keys are
-    unbounded-cardinality labels. Malformed lines and foreign slots are
-    skipped, not errors — a shard is an append-only log written by a live
-    gateway, and a torn tail line is expected during a write.
-
-    ``app`` is the ownership filter for app callers: only rows STAMPED with
-    that app at write time are returned. Ownership recorded on the row is what
-    survives the slot — a live-slot check both leaks on slot-name reuse (a
-    recreated slot vouches for the previous owner's rows) and denies an app
-    its own completed sessions. Rows written before the stamp existed carry no
-    ``app`` and are invisible to app callers: deny-by-default for ownership
-    that was never recorded. ``None`` (the dashboard) reads everything.
-
-    The window is enforced per ROW, not only per shard file: the oldest shard
-    in the window covers a whole day, so without a row-level cutoff a request
-    for N days returns rows up to a day older than asked — wrong in the one
-    place this API exists for, accounting. ``until`` ends the window at that
-    epoch instead of now (see :class:`TimeWindow`).
-
-    The rows are sorted by ``ts``. A shard is named for the local day its rows
-    were written on, so the days' order is not always the turns' order: after
-    the host's time zone moves west, a later turn lands in an earlier day's shard.
+    :func:`kiro_crew.usage_rows.slot_turn_rows` over this store's shards
+    (:func:`_shards_in_window`, which honours the ``_TOKEN_USAGE_DIR`` override) at this
+    module's clock, so a patch of either through the usage facade moves the window.
     """
-    timed: list[tuple[float, dict[str, Any]]] = []
-    cutoff = (time.time() if until is None else until) - days * 86400
-    upper = math.inf if until is None else until
-    for shard_path in _shards_in_window(days, until):
-        try:
-            with shard_path.open("rb") as fh:
-                for line in bounded_records(fh, shard_path, label="usage"):
-                    try:
-                        obj = json.loads(line)
-                    except (ValueError, RecursionError):  # past the nesting limit
-                        continue
-                    if not isinstance(obj, dict) or obj.get("_type") != "tokens":
-                        continue
-                    if str(obj.get("slot") or "") != slot:
-                        continue
-                    if app is not None and str(obj.get("app") or "") != app:
-                        continue
-                    ts = _parse_row_ts(str(obj.get("ts") or ""))
-                    if ts is None or ts < cutoff or ts >= upper:
-                        # An unparseable timestamp cannot prove it is inside the
-                        # window; accounting excludes what it cannot date.
-                        continue
-                    row: dict[str, Any] = {
-                        "ts": str(obj.get("ts") or ""),
-                        "model": str(obj.get("model") or ""),
-                    }
-                    for field in TURN_USAGE_FIELDS:
-                        value = _usage_number(obj.get(field))
-                        if value is not None:
-                            row[field] = value
-                    if isinstance(obj.get("delivered"), bool):
-                        row["delivered"] = obj["delivered"]
-                    timed.append((ts, row))
-        except (OSError, UnicodeDecodeError):
-            continue
-    # Stable: rows with the same ``ts`` keep the order they were read in.
-    timed.sort(key=lambda pair: pair[0])
-    return [row for _ts, row in timed]
+    return _usage_rows.slot_turn_rows(
+        slot, days, app=app, until=until, list_shards=_shards_in_window, now=time.time()
+    )

@@ -14,6 +14,9 @@ import type { DeniedCommandsData } from '../../api/client'
  * snapshot the panel then re-renders from.  `securityPosture` feeds the Live
  * Security Posture card, and `governancePolicy` feeds the ceiling viewer.
  */
+const holdsRules = vi.hoisted(() => vi.fn(() => false))
+vi.mock('../../hooks/sharedCrew/useOwnerOnlyAction', () => ({ useOwnerOnlyAction: holdsRules }))
+
 vi.mock('../../api/client', () => ({
   // The real class, not a stub: `trustFailureMessage` branches on `instanceof
   // ApiError` to decide whether a structured body is available to read.
@@ -28,6 +31,7 @@ vi.mock('../../api/client', () => ({
     }
   },
   api: {
+    viewerOwnerOk: vi.fn(async () => false),
     deniedCommands: vi.fn(),
     toggleBuiltinDeniedCommand: vi.fn(),
     setDeniedCommandsDisableAll: vi.fn(),
@@ -107,6 +111,7 @@ async function renderPanel(data: DeniedCommandsData = snapshot()) {
 describe('SecurityPanel — denied commands', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    holdsRules.mockReset().mockReturnValue(false)
     ;(api.toggleBuiltinDeniedCommand as ReturnType<typeof vi.fn>).mockResolvedValue(snapshot())
     ;(api.setDeniedCommandsDisableAll as ReturnType<typeof vi.fn>).mockResolvedValue(snapshot())
     // mockReset, not just clearAllMocks: a `...Once` rejection a test never
@@ -119,6 +124,21 @@ describe('SecurityPanel — denied commands', () => {
     ;(api.securityPosture as ReturnType<typeof vi.fn>).mockResolvedValue(posture())
     ;(api.kirocrewConfig as ReturnType<typeof vi.fn>).mockResolvedValue({})
     ;(api.tailnetStatus as ReturnType<typeof vi.fn>).mockResolvedValue(TAILNET_OFF)
+  })
+
+  it('a teammate searches and unfolds the rules, with every write off', async () => {
+    holdsRules.mockReturnValue(true)
+    await renderPanel()
+    expect(await screen.findAllByTestId('owner-only-notice')).toHaveLength(1)
+    expect(screen.getByLabelText(TOGGLE_DESC)).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByRole('button', { name: `Actions for pattern ${USER_PATTERN}` })).toBeDisabled()
+    expect(screen.getByLabelText(NOTE_LABEL())).toBeDisabled()
+    expect(screen.getByRole('button', { name: i18nT('pages.settings.securityPanel.denyScope.set_all') })).toBeDisabled()
+    const search = screen.getByLabelText(i18nT('pages.settings.securityPanel.search_rules_placeholder'))
+    expect(search).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Collapse all' })).toBeEnabled()
+    fireEvent.change(search, { target: { value: 'zzz-no-such-rule' } })
+    expect(screen.queryByLabelText(TOGGLE_DESC)).toBeNull()
   })
 
   it('toggling a built-in OFF opens the confirm modal and only mutates after ack', async () => {
@@ -635,6 +655,7 @@ describe('SecurityPanel — denied commands', () => {
 describe('SecurityPanel — rule search', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    holdsRules.mockReset().mockReturnValue(false)
     ;(api.deniedCommands as ReturnType<typeof vi.fn>).mockResolvedValue(snapshot())
     ;(api.governancePolicy as ReturnType<typeof vi.fn>).mockResolvedValue(govNoPolicy())
     ;(api.securityPosture as ReturnType<typeof vi.fn>).mockResolvedValue(posture())

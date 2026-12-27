@@ -903,7 +903,7 @@ TYPES: tuple[EntryType, ...] = (
         ),
         note=(
             "Appended BEST-EFFORT by the gateway to the Bot's own DM session log right "
-            "after it starts the turn (preview dashboard_stale_wake). The record of a "
+            "after it starts the turn (dashboard/stale_wake.py). The record of a "
             "model turn no one typed: a reader adding up what wakes cost reads it here."
         ),
     ),

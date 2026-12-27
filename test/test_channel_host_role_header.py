@@ -39,6 +39,14 @@ TAIL = " (slack name): list the folder"
 PROVEN, UNPROVEN = "[Channel message, allowed sender] ", "[Channel message, untrusted] "
 
 
+#: A real-Slack entry on its own app: a Socket Mode host starts none without both tokens.
+REAL_ENV = {
+    "CHANNEL_REAL": "1",
+    "SLACK_BOT_TOKEN": "secret://test-bot",
+    "SLACK_APP_TOKEN": "secret://test-app",
+}
+
+
 def _key(user_id: str) -> str:
     return people.person_key(people.CHANNEL_SLACK, user_id)
 
@@ -135,7 +143,7 @@ async def _host(
     release = asyncio.Event()
 
     class FakeHost:
-        def __init__(self, *args: Any) -> None:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
             captured.extend(args)
 
         async def run(self) -> None:
@@ -177,7 +185,7 @@ async def _host(
     cfg.channel_servers.servers = {
         SERVER: {
             "command": [sys.executable, "-m", "kirocrew_channel_slack"],
-            "env": {"CHANNEL_REAL": "1"} if real else {},
+            "env": REAL_ENV if real else {},
             "account": "momo",
             "channel_type": channel_type,
             "bots": {
@@ -250,13 +258,14 @@ _NOBODY: dict[str, dict[str, Any]] = {
     # The host did not prove the message.
     "restored after a restart": {"data": {"live": "false"}},
     "a server that sends no live mark": {"data": {"live": None}},
-    "an app's post": {"data": {"sender_is_bot": "true"}},
     "a reaction": {"data": {"kind": "reaction"}},
     "a test entry": {"real": False},
     "an entry bound to a session key by hand": {"by_session_key": True},
     "a server that no longer vouches": {"vouched": lambda: False},
     "a page no server vouched for": {"vouched": None},
     "heard only through *": {"allow": ("*",)},
+    # Proven for the turn by the listed id, and no person's own post.
+    "an app's post": {"data": {"sender_is_bot": "true"}, "trusted": True},
     # Proven for the turn, and not from the built-in Slack's own workspace.
     "another workspace": {"data": {"workspace": "T0ELSEWHERE"}, "trusted": True},
     "no proven workspace": {"data": {"workspace": ""}, "trusted": True},
@@ -302,11 +311,12 @@ async def test_an_unproven_sender_reads_guest_without_a_record_lookup(
     named = (
         case.get("allow", ("named",)) != ("*",)
         and not case.get("by_session_key")
-        # A person's message: a reaction or an app's post keeps the untrusted turn.
+        # A person's message only: a reaction or an app's post is not narrowed.
         and data.get("kind", "message") == "message"
         and data.get("sender_is_bot", "false") == "false"
     )
-    where = READ_ONLY if trusted or named else False
+    # An app's post under a listed id follows the chat's grants (2026-12-21).
+    where = READ_ONLY if named else trusted
     assert sent == [(f"{PROVEN if trusted else UNPROVEN}{HEAD}[role guest] {ANA}{TAIL}", where)]
     assert lookups == []
 
@@ -317,7 +327,8 @@ async def test_an_unproven_sender_reads_guest_without_a_record_lookup(
     [
         ({"kind": "reaction"}, UNPROVEN),
         ({"kind": "button"}, UNPROVEN),
-        ({"sender_is_bot": "true"}, UNPROVEN),
+        # The listed id proves the turn; the post is no person's, so not the owner's.
+        ({"sender_is_bot": "true"}, PROVEN),
         ({"kind": ""}, UNPROVEN),
         ({"live": "false"}, UNPROVEN),
         ({"workspace": "T0ELSEWHERE"}, PROVEN),

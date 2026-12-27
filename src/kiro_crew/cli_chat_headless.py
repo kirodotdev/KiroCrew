@@ -476,12 +476,14 @@ def usage_credits(slots: set[str], since: float) -> float:
     is not enough: it sits on the turn's reply row, so a turn that ends on tool calls
     with no reply (a conductor turn that stops after ``autonudge_stop``) has no
     footer and its credits were missed. The window starts at the run's own start, so
-    a run of any length keeps every turn it paid for.
+    a run of any length keeps every turn it paid for. The read is
+    ``usage_rows.slot_turn_rows``, outside ``kiro_crew.dashboard.handlers``, so counting
+    a run's credits does not import that package.
     """
-    from kiro_crew.dashboard.handlers.usage import slot_turn_usage
+    from kiro_crew.usage_rows import slot_turn_rows
 
     days = max(time.time() - since, 0.0) / 86400
-    return sum(float(row.get("credits", 0.0)) for k in slots for row in slot_turn_usage(k, days))
+    return sum(float(row.get("credits", 0.0)) for k in slots for row in slot_turn_rows(k, days))
 
 
 def ledger_items(client: "GatewayClient", slot: str) -> list[dict[str, Any]]:

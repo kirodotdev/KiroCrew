@@ -3,10 +3,6 @@
  * switcher chip and its unread column, the back control (the roster drawer on
  * a phone), the identity pill that opens the Profile card, and the side
  * panel's opener. On a phone it moves into the shell's single top bar.
- *
- * CAPTURED: Settings > Developer > Feature Previews shows a screenshot of the
- * Crewmates page in its "See what it looks like" dialog. A visible change here
- * makes that picture stale — re-shoot with `scripts/capture-feature-previews.mjs`.
  */
 import { useMemo, useRef } from 'react'
 import { type NavigateFunction, type Location, type SetURLSearchParams } from 'react-router-dom'
@@ -115,7 +111,7 @@ export function MembersPageThreadHeader({
   navigate, location, setSearchParams, profile, openQuick, createHeld, importHeld, active, onOpenSearch,
 }: MembersPageThreadHeaderProps) {
   const { t } = useTranslation()
-  const { rosterPinned, switcherSlotRef, setRosterPin, keepRosterOpen, turnOnKeepRosterOpen, panelVisible, showOpener } = layout
+  const { rosterPinned, switcherSlotRef, setRosterPin, panelVisible, showOpener, isMobile } = layout
   const { pillFaceRef, openProfile, schedGuardRef, schedAtStakeRef, requestCloseProfile, togglePanel } = profileCard
   const { rosterDrawerOpen, rosterDrawerMounted, openRosterDrawer, rosterDrawerAvailable, sidePanelPhase } = drawers
   const { isRunning, orderedMembers, toggleStar, starPending } = rosterView
@@ -161,8 +157,9 @@ export function MembersPageThreadHeader({
       }}
       onCreate={createHeld ? undefined : openQuick}
       canImport={!importHeld}
-      onShowRoster={() => setRosterPin(true)}
-      onKeepRosterOpen={keepRosterOpen ? undefined : turnOnKeepRosterOpen}
+      // Desktop only: a phone has no roster column, so a tap on the switcher
+      // (a channel header hosts it there) opens its list instead.
+      onShowRoster={isMobile ? undefined : () => setRosterPin(true)}
       onToggleStar={toggleStar}
       starPending={starPending}
       openRequest={switcherOpenRequest}
@@ -179,7 +176,7 @@ export function MembersPageThreadHeader({
       // push the switcher and the panel opener down to its middle.
       className={headerInBar
         ? 'relative grid grid-cols-[minmax(max-content,1fr)_minmax(0,auto)_minmax(max-content,1fr)] items-center gap-1.5 w-full min-w-0 h-full'
-        : 'absolute top-0 inset-x-0 z-20 grid grid-cols-[1fr_minmax(0,auto)_1fr] items-start gap-2 px-3 py-2 pointer-events-none'}
+        : 'absolute top-0 inset-x-0 z-20 grid grid-cols-[1fr_minmax(0,auto)_1fr] items-start gap-2 pl-rail-offset-3 pr-rail-offset-3 py-2 pointer-events-none'}
       data-testid="member-thread-header"
       data-in-topbar={headerInBar ? '' : undefined}
     >

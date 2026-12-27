@@ -90,10 +90,12 @@ def begin_member_consolidation_pass() -> Token[_MemberPassRuntime | None]:
     then the kind labels or the lesson quotes). Outside a pass each call starts
     its own engine process and retires it. Inside one, the first call keeps its
     ``memory-consolidation:<store>:<id>`` key, each later call on the same store
-    starts on a fresh conversation of that runtime (``new_conversation``), and
-    :func:`end_member_consolidation_pass` retires it the way one call's end did.
-    A call that cannot reuse it (another store, a failure, a provider without
-    ``new_conversation``) takes the one-call path.
+    first empties the conversation the call before it left (``new_conversation``),
+    and :func:`end_member_consolidation_pass` retires it the way one call's end did.
+    A call on another store, or one that fails before its turn, takes the one-call
+    path. When the conversation cannot be emptied (a provider without
+    ``new_conversation``, or one that fails), the next call retires that runtime
+    and starts its own.
     """
     return _member_pass.set(_MemberPassRuntime())
 
@@ -141,7 +143,7 @@ async def _fresh_member_conversation(client: Any, key: str) -> bool:
     return True
 
 
-def _raise_if_unfinished(event: object, text: str) -> None:
+def _raise_if_unfinished(event: object, text: str, *, limits_fail: bool = False) -> None:
     """Raise when the backend never finished the turn, so its text is cut off.
 
     The session handle ends a turn its backend did not finish within the turn
@@ -150,16 +152,20 @@ def _raise_if_unfinished(event: object, text: str) -> None:
     a one-liner would return the partial text as its answer. Raising runs the
     caller's failure path instead. The error is the prompt-timeout error, carrying
     the partial text, and it is not transient: a retry would wait out the same
-    stalled backend again.
+    stalled backend again. With *limits_fail*, a turn cut at its token or request cap
+    raises too.
     """
     from kiro_crew.agent_sdk.drivers.acp_vocab import (
+        LIMIT_STOP_REASONS,
         STOP_REASON_STALE_RECOVER,
         STOP_REASON_TIMEOUT,
         AcpTimeoutError,
     )
 
     stop_reason = str(getattr(event, "stop_reason", "") or "")
-    if stop_reason not in (STOP_REASON_TIMEOUT, STOP_REASON_STALE_RECOVER):
+    if stop_reason not in (STOP_REASON_TIMEOUT, STOP_REASON_STALE_RECOVER) and not (
+        limits_fail and stop_reason in LIMIT_STOP_REASONS
+    ):
         return
     error = AcpTimeoutError(
         text,
@@ -234,6 +240,7 @@ async def run_bg_oneliner(
     memory_gate: bool = True,
     confirm_session: Callable[[Any], Awaitable[None]] | None = None,
     prompt_gate: Callable[[], None] | None = None,
+    limits_fail: bool = False,
 ) -> str:
     """Stream a single prompt through an ephemeral background session and return
     the accumulated text.
@@ -282,6 +289,10 @@ async def run_bg_oneliner(
     ``retry_rejected_model=False`` disables the extra reactive model call for a
     caller that accounts each attempt against a hard call budget. Neither changes
     the configured-model resolution or the default behavior of other callers.
+
+    ``limits_fail=True`` raises for a turn cut at its token or request cap instead
+    of returning the cut text: for a caller whose JSON parser could take a record
+    nested in the cut object for the answer.
     """
     # Pinned before the acquisition, which is itself a suspension point: a slot
     # reset, switch or compaction meanwhile gives the successor a new ACP session
@@ -399,7 +410,7 @@ async def run_bg_oneliner(
                     source=sel_source or "bg_oneliner",
                 )
             elif event.kind == EVENT_COMPLETE:
-                _raise_if_unfinished(event, text)
+                _raise_if_unfinished(event, text, limits_fail=limits_fail)
                 break
         # kiro-cli's [STEERING steer-…] ack is protocol, not the answer.
         from kiro_crew.messaging.driver import strip_steering_markers
@@ -890,6 +901,10 @@ async def background_turn(
     (:func:`_refuse_while_memory_critical`).
     """
     from kiro_crew.session import BACKGROUND_AGENT, BACKGROUND_KEY  # circular import
+    from kiro_crew.session_background import leave_unanswered_prompt
+
+    # Function-local: a module-level name here would join the facade's served surface.
+    from kiro_crew.tracing.turn_anomalies import nobody_waits
 
     key = session_key or BACKGROUND_KEY
     # Pinned before the first suspension point: the owning slot can be reset or
@@ -907,6 +922,21 @@ async def background_turn(
         if memory_store_version(memory_store) != 2:
             raise ValueError("Dedicated member consolidation requires private V2 memory")
         member_pass = _member_pass.get()
+        # The pass's previous call left its conversation in place. It is emptied
+        # only now, so the pass's last call opens none that the pass's end would
+        # retire unused. One that cannot be emptied is retired with its runtime
+        # before this call starts its own, which the pass then keeps the same way.
+        if (
+            member_pass is not None
+            and member_pass.ready
+            and member_pass.store == memory_store
+            and member_pass.key
+            and member_pass.client is not None
+            and not await _fresh_member_conversation(member_pass.client, member_pass.key)
+        ):
+            await _retire_member_call(
+                sessions, member_pass.key, memory_store, member_pass.log, client=member_pass.client
+            )
         if (
             member_pass is not None
             and member_pass.ready
@@ -1051,7 +1081,11 @@ async def background_turn(
     # saw fail, or one a cancel or timeout cut, reports no interaction event.
     block_completed = False
     try:
-        with trace_surfaces.root(trace_surfaces.TRIGGER_BACKGROUND):
+        if key == BACKGROUND_KEY:
+            await leave_unanswered_prompt(client)
+        # The caller collects this turn's reply for its own work (a memory pass, its
+        # judges, a channel chat's title), so no person waits on what the turn shows.
+        with trace_surfaces.root(trace_surfaces.TRIGGER_BACKGROUND), nobody_waits():
             yield client
         block_completed = True
     finally:
@@ -1145,15 +1179,12 @@ async def background_turn(
                 logger.debug("background turn accounting failed task=%s", task, exc_info=True)
         finally:
             try:
-                # A member pass keeps its runtime for the pass's next call, on an
-                # empty conversation started only after this turn is accounted
-                # for. The key is the pass's own, so no other caller waits on it.
+                # A member pass keeps its runtime for the pass's next call, which
+                # starts it on an empty conversation, or for the pass's end to
+                # retire. The key is the pass's own, so no other caller waits on it.
                 member_pass = _member_pass.get() if memory_store else None
                 if member_pass is not None and member_pass.ready and member_pass.key == key:
-                    # Set first: a cancelled refresh still leaves it to the pass to retire.
                     member_pass.client = client
-                    if not await _fresh_member_conversation(client, key):
-                        await _retire_member_call(sessions, key, memory_store, log, client=client)
                 elif memory_store:
                     await _retire_member_call(sessions, key, memory_store, log, client=client)
                 elif fresh:

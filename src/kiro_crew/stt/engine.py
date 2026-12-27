@@ -59,6 +59,7 @@ import numpy as np
 from kiro_crew import extras
 from kiro_crew.cpu_affinity import affinity_cpu_count
 from kiro_crew.executors import stt_executor
+from kiro_crew.session_start_sizing import quota_capped_cpus
 from kiro_crew.stt import capabilities as caps_mod
 from kiro_crew.stt import models, preflight, telemetry
 from kiro_crew.stt.limits import (
@@ -156,8 +157,8 @@ def thread_count(configured: int = THREADS_AUTO, environ: Mapping[str, str] | No
     *environ* (the process environment by default) outranks it when it parses; an
     unusable value is logged once and ignored. A positive request is used as given,
     clamped to ``[1, available_cpus()]``. :data:`~kiro_crew.stt.limits.THREADS_AUTO`
-    derives the count from the host: half the available cores, bounded by
-    :data:`~kiro_crew.stt.limits.THREAD_CEILING`.
+    derives the count from the host: half the available cores, capped by a cgroup
+    ``cpu.max`` quota, bounded by :data:`~kiro_crew.stt.limits.THREAD_CEILING`.
 
     An explicit count is not capped by the ceiling: the ceiling bounds extrapolation
     on unmeasured hosts, and an operator who sets a count has measured theirs (on a
@@ -186,6 +187,10 @@ def thread_count(configured: int = THREADS_AUTO, environ: Mapping[str, str] | No
                 raw,
             )
     cpus = available_cpus()
+    if requested <= THREADS_AUTO:
+        # Auto also follows a cgroup cpu.max quota, which sets no affinity mask;
+        # an explicit count keeps its clamp to the affinity cores.
+        cpus = quota_capped_cpus(cpus) or 1
     return resolve_thread_count(requested, cpus)
 
 
@@ -615,7 +620,8 @@ class WhisperEngine:
         # also exactly when an unverified file would take effect.
         # Off the loop: for a custom model `model_path` resolves the path on disk.
         key_path = await asyncio.to_thread(models.model_path, model)
-        key = LoadedKey(str(key_path), language, self.thread_count())
+        # Off the loop too: the first quota read of a process probes the host.
+        key = LoadedKey(str(key_path), language, await asyncio.to_thread(self.thread_count))
         load_lock, decode_lock = self._locks()
         # The LOAD lock spans the whole episode; the DECODE lock covers only the
         # context swap. `ensure` below can download 1.6 GB, and holding the decode
@@ -763,9 +769,9 @@ class WhisperEngine:
                 # report that voice input is slow. Read from the build rather than
                 # requested: `whisper_context_default_params()` asks for `use_gpu`
                 # and gets it granted on a CPU-only wheel, so the request is not
-                # evidence. See `kiro_crew.stt.capabilities`. Off the loop: reading
-                # the build is a native call, and its preflight gate can spawn the
-                # probe child if the wheel was replaced since `probe` ran.
+                # evidence. See `kiro_crew.stt.capabilities`. Off the loop: its
+                # preflight gate can spawn the probe child if the wheel was replaced
+                # since `probe` ran.
                 backend = (await asyncio.to_thread(self.capabilities)).backend
                 logger.info(
                     "Whisper model loaded: %s (language=%s, threads=%d, backend=%s)",
@@ -838,24 +844,24 @@ class WhisperEngine:
 
     @staticmethod
     def capabilities() -> caps_mod.Capabilities:
-        """What the native build links, read from the build on every call.
+        """What the native build links, from the preflight child's report of it.
 
         A ``staticmethod`` because it is a property of the installed artifact, not
         of this instance: two engines in one process would read the same wheel.
-        Uncached for the reason :func:`kiro_crew.stt.capabilities.detect` gives --
-        a reinstall can replace the wheel under a running gateway, and that is the
-        moment a stale answer misleads most.
+        The verdict is keyed on the binary's identity, so a reinstall under a
+        running gateway is probed afresh and the answer is never stale.
 
-        Gated on the preflight verdict first, because reading the build IS a native
-        call: ``whisper_print_system_info`` runs ``ggml_cpu_init``, the first code an
-        incompatible build faults in. On a refused host the answer comes from the
-        child probe's copy of the same string, or is simply "unknown"; the process
-        never asks the library itself.
+        Never read in this process. ``whisper_print_system_info`` runs
+        ``ggml_cpu_init``, the first code an incompatible build faults in, and holds
+        the GIL until it returns, so a call that stalls freezes the whole gateway
+        past every timeout. The child ran that same call under a kill deadline and
+        handed back its string; a child that timed out leaves it empty, which reads
+        as "unknown".
         """
         checked = preflight.verdict()
         if not checked.ok:
             return caps_mod.Capabilities(raw=checked.raw, detail=checked.detail)
-        return caps_mod.detect()
+        return caps_mod.from_report(checked.raw)
 
     @property
     def loaded_key(self) -> LoadedKey | None:

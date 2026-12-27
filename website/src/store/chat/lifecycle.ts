@@ -324,17 +324,17 @@ export const PENDING_OPEN_LEASE_MS = 10_000
 
 export const resumeFromHistory = createAsyncThunk<
   { ok: boolean; key: string; surface: string; nextBefore: number; messages: ReturnType<typeof filterMessages>; queue: SlotQueueItem[]; hasMore: boolean; total: number; folderId: string },
-  /** `opensTab`: as on `SwitchSlotArg`. */
-  { key: string; title: string; leaveSplit?: boolean; opensTab?: boolean },
+  /** `opensTab`: as on `SwitchSlotArg`. `slot` and an empty `title`: as on `api.resumeChatSlot`. */
+  { key: string; title: string; slot?: string; leaveSplit?: boolean; opensTab?: boolean },
   { pendingMeta: { startedAt: number }; fulfilledMeta: Required<OriginMeta> }
 >(
   'chat/resumeFromHistory',
-  async ({ key, title }, { dispatch, getState, fulfillWithValue }) => {
+  async ({ key, title, slot }, { dispatch, getState, fulfillWithValue }) => {
     // Where the user stands when the resume starts, as `createSlot` captures
     // it. A resume rebuilds the slot from its transcript and can take seconds;
     // the fulfilled reducer asks `forkMayOpen` before it opens the session.
     const origin = captureForkOrigin(getState() as RootState)
-    const d = await api.resumeChatSlot(key, title)
+    const d = await api.resumeChatSlot(key, title, ...(slot ? [slot] : []))
     if (d.ok) {
       // A resume re-bases the cursor of the chat it opens, which may own the page in flight.
       abortActiveOlderFetch()
@@ -698,6 +698,7 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
       if (opened && opened.requestId !== action.meta.requestId && opened.seq === (state.activatedRequestSeq ?? 0)
         && opened.burst !== undefined && opened.burst === origin.burst) return
       if (!forkMayOpen({ chat: state }, origin)) return
+      const fromSlot = state.activeSlot
       if (state.activeSlot) {
         state.slotActivity[state.activeSlot] = { toolLog: state.toolLog, subagents: state.subagents, activityTab: state.activityTab, activityOpen: state.activityOpen }
         state.slotHistory = pushHistory(state.slotHistory, state.activeSlot)
@@ -713,7 +714,7 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
         // failure notice is about a click they moved past.
         state.switchSlotGone = null
       }
-      state.lastCreatedActivation = { slot: action.payload.key, requestId: action.meta.requestId, seq: origin.seq, burst: origin.burst }
+      state.lastCreatedActivation = { slot: action.payload.key, requestId: action.meta.requestId, seq: origin.seq, burst: origin.burst, fromSlot }
       // A default-folder create learns its folder only from this response, so
       // no caller can open a collapsed default folder (or a collapsed
       // ancestor) before the create, the way a folder "+" create does. The

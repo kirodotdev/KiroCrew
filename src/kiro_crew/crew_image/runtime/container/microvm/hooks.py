@@ -389,13 +389,19 @@ def spawn(
     for PID 1 (``/etc/machine-id``, the SSM registration), so the drop that
     ``USER crew`` would have done has to happen HERE for the one child that is
     the crew. Dropping both uid and gid, and not relying on sudo: ``sudo -i``
-    would also reset the environment this function was given.
+    would also reset the environment this function was given. The supplementary
+    groups are set to *as_user*'s own (``/etc/group``), as ``USER crew`` would:
+    without ``extra_groups`` Popen makes no ``setgroups()`` call, and the child
+    would keep this root process's group list.
     """
     log("child.start", name=name, argv0=argv[0], as_user=as_user or "root")
     kwargs: "dict[str, Any]" = {}
     if as_user:
         kwargs["user"] = as_user
         kwargs["group"] = as_user
+        import pwd  # the guest is Linux; imported here so the module loads anywhere
+
+        kwargs["extra_groups"] = os.getgrouplist(as_user, pwd.getpwnam(as_user).pw_gid)
     proc = subprocess.Popen(argv, env=env, stdout=sys.stdout, stderr=sys.stderr, **kwargs)
     with _lock:
         _children[name] = proc

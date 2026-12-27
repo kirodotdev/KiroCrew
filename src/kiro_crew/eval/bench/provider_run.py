@@ -19,6 +19,8 @@ State lives in :func:`~kiro_crew.config.loader_locations.memory_provider_bench_d
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import functools
 import json
 import logging
 import os
@@ -32,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.atomic_write import append_line, replace_with_retry
 
 from . import scorers, stats
 from .answer import Budget, BudgetExhausted, Llm, answer_query
@@ -299,14 +301,28 @@ def save(run: BenchRun) -> None:
 
 
 def _append(run_id: str, suffix: str, lines: Iterable[dict[str, Any]]) -> None:
-    body = "".join(json.dumps(line, separators=(",", ":")) + "\n" for line in lines)
+    body = "\n".join(json.dumps(line, separators=(",", ":")) for line in lines)
     if not body:
         return
     with _io_lock:
         path = _dir() / f"{run_id}{suffix}"
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(body)
+        # All the lines or none: _read_lines raises for good on one a full disk cut.
+        append_line(path, body)
+
+
+async def _write_through_a_pause(func: Callable[..., None], *args: Any, **kwargs: Any) -> None:
+    """One worker job no cancellation may drop: a pause or the loop's shutdown that lands
+    while it waits for a worker or runs lets it finish, then stops the run as it would have.
+    An executor future, not a task, so the shutdown's cancel of every task never reaches it."""
+    job = asyncio.get_running_loop().run_in_executor(None, functools.partial(func, *args, **kwargs))
+    try:
+        await asyncio.shield(job)
+    except asyncio.CancelledError:
+        while not job.done():
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.shield(job)
+        raise
 
 
 def _append_unit(
@@ -316,11 +332,31 @@ def _append_unit(
 
     Drained in the job that writes the rows: a pause that cancels the job before a worker
     takes it leaves the blocks to the run's rest row, and a job a worker took writes both.
+    A ``q`` tag gives the usage row another key: a unit run again keeps the same key's row.
     """
     drained = usage()
     if drained.get("reported"):
-        rows.append({**tags, "q": "usage", "dims": ["M12"], "cat": "usage", **drained})
+        rows.append({"q": "usage", **tags, "dims": ["M12"], "cat": "usage", **drained})
     _append(run_id, ".results.jsonl", rows)
+
+
+def _append_cut(run: BenchRun, pid: str, unit: ItemUnit, rows: list[dict[str, Any]]) -> None:
+    """A budget-cut unit's scored rows and its warning, as one worker job. A unit whose
+    results already hold an earlier attempt's query rows (a resume redoing it) keeps that
+    attempt whole: the cut redo writes no rows. The warning counts the query rows the unit
+    keeps, only while they are fewer than its queries, once per provider and unit."""
+    kept = {
+        r.get("q")
+        for r in _read_lines(run.id, ".results.jsonl")
+        if r.get("provider") == pid and r.get("unit") == unit.unit_id and r.get("cat") != "usage"
+    }
+    if not kept:
+        _append(
+            run.id, ".results.jsonl", [{**r, "provider": pid, "unit": unit.unit_id} for r in rows]
+        )
+    head, count = f"{pid}: {unit.unit_id} cut by the call budget after ", len(kept or rows)
+    if count < len(unit.queries) and not any(w.startswith(head) for w in run.warnings):
+        run.warnings.append(f"{head}{count} of {len(unit.queries)} queries")
 
 
 def _read_lines(run_id: str, suffix: str) -> list[dict[str, Any]]:
@@ -547,6 +583,18 @@ def _dims_for(suite: SuiteInfo, query: ItemQuery) -> list[str]:
     return [dim]
 
 
+class _UnitCut(BudgetExhausted):
+    """The call budget ran out inside a unit; carries the rows it had already scored.
+
+    A budget stop is final (a resume refuses it), so the runner writes these rows
+    before the stop ends the run, or the answers they paid for are lost.
+    """
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        super().__init__()
+        self.rows = rows
+
+
 async def _score_unit(
     run: BenchRun,
     suite: SuiteInfo,
@@ -608,15 +656,18 @@ async def _score_unit(
                 row["stale"] = scorers.stale_hit(ranked, query.forbid_ids, k_max)
             row["noise"] = scorers.noise_share(ranked, query.gold_ids, k_max)
         if options.mode in ("answer", "both") and reader is not None and suite.needs_reader:
-            answered = await answer_query(
-                query,
-                hits,
-                scorer=suite.scorer,
-                reader=reader,
-                judge=judge,
-                budget=budget,
-                budget_chars=options.budget_chars,
-            )
+            try:
+                answered = await answer_query(
+                    query,
+                    hits,
+                    scorer=suite.scorer,
+                    reader=reader,
+                    judge=judge,
+                    budget=budget,
+                    budget_chars=options.budget_chars,
+                )
+            except BudgetExhausted as exc:
+                raise _UnitCut(rows) from exc
             row["correct"] = answered.correct
             row["abstained"] = answered.abstained
         rows.append(row)
@@ -788,6 +839,7 @@ async def run_bench(
                 _stop_if_cancelled(run)
                 unit = corpus.units[u_index]
                 store = f"bench/{run.id}/{unit.unit_id}"
+                cut: _UnitCut | None = None
                 await asyncio.to_thread(
                     _append,
                     run.id,
@@ -807,10 +859,17 @@ async def run_bench(
                         count = sum(len(s.messages) for s in unit.sessions)
                     ingest_ms = (time.monotonic() - started) * 1000.0
                     _stop_if_cancelled(run)
-                    scored = await _settle_and_score(
-                        run, suite, pid, target, unit, corpus, reader, judge, budget
-                    )
-                    rows = scored[0] if scored is not None else []
+                    try:
+                        scored = await _settle_and_score(
+                            run, suite, pid, target, unit, corpus, reader, judge, budget
+                        )
+                    except _UnitCut as exc:
+                        # Written before the reset, which can raise, and through a pause,
+                        # since a resume has no budget left to answer them again.
+                        cut, scored, rows = exc, None, []
+                        await _write_through_a_pause(_append_cut, run, pid, unit, exc.rows)
+                    else:
+                        rows = scored[0] if scored is not None else []
                     if scored is not None:
                         rows.append(
                             {
@@ -847,9 +906,14 @@ async def run_bench(
                     row["unit"] = unit.unit_id
                 # Drained per unit, so the client's block cap never drops a call and a
                 # unit run again replaces its own row rather than adding a second one.
-                await asyncio.to_thread(
-                    _append_unit, run.id, rows, target.usage, provider=pid, unit=unit.unit_id
-                )
+                # A cut unit's usage: its own key (a resume may redo and cut it), best effort.
+                key = f"usage:{secrets.token_hex(8)}" if cut is not None else "usage"
+                write = _write_through_a_pause if cut is not None else asyncio.to_thread
+                tags = {"provider": pid, "unit": unit.unit_id, "q": key}
+                with contextlib.suppress(OSError) if cut is not None else contextlib.nullcontext():
+                    await write(_append_unit, run.id, rows, target.usage, **tags)
+                if cut is not None:
+                    raise cut
                 progress["done"] = u_index + 1
                 run.llm_calls = run.options.max_llm_calls - (budget.max_calls - budget.used)
                 run.checkpoint = {"provider": p_index, "unit": u_index + 1}

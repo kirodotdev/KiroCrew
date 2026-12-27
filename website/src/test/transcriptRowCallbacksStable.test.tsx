@@ -219,6 +219,10 @@ describe('row callbacks keep their identity across streamed frames', () => {
     expect(result.current.handleEditResend).toBe(before)
     act(() => { result.current.handleEditResend(2, 't3', 'edited') })
     expect(calls.rewindWithRollback).toHaveBeenCalledTimes(1)
+    // The edited row's own id goes along; a row the ts does not match gives none.
+    expect(calls.rewindWithRollback.mock.calls[0][4]).toBe('m3')
+    act(() => { result.current.handleEditResend(2, 'another-ts', 'edited') })
+    expect(calls.rewindWithRollback.mock.calls[1][4]).toBeUndefined()
     // The rollback restores the snapshot taken at press time: the newest frame's rows.
     const rollback = calls.rewindWithRollback.mock.calls[0][3] as (e: unknown) => void
     const dispatch = base.dispatch as unknown as ReturnType<typeof vi.fn>

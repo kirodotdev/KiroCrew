@@ -932,6 +932,51 @@ class TestChatTagApplier:
         assert "x-collide" not in slot.tags
         assert not result.startswith("Error:")
 
+    @pytest.mark.parametrize(
+        "args, carried",
+        [
+            pytest.param({"add": ["Shipping"]}, [], id="add"),
+            pytest.param({"remove": ["shipping"]}, ["ship-2"], id="remove"),
+            pytest.param({"set_state": "Shipping"}, ["todo"], id="set_state"),
+            # A good entry beside the shared name is not applied either.
+            pytest.param({"add": ["urgent", "SHIPPING"]}, [], id="whole-call"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_a_name_two_tags_share_is_refused_with_both_ids(self, args, carried):
+        """A rename can give two tags one name. The name does not say which tag
+        is meant, so the call changes nothing and lists the ids. Only the second
+        tag is granted here: the refusal comes before the grant check, which
+        would otherwise judge the first."""
+        vocab = list(_VOCAB) + [
+            {"id": "ship-1", "name": "Shipping"},
+            {"id": "ship-2", "name": "shipping", "agent": "add-remove"},
+        ]
+        _seed_grants(vocab)
+        state = _FakeState(vocab)
+        slot = _FakeSlot(tags=list(carried))
+        result = await _apply(state, slot, args)
+        assert result.lower().startswith("error: ambiguous_tag_name:shipping.")
+        assert "2 tags share this name (ship-1, ship-2)" in result
+        assert slot.tags == carried
+        assert state.pushes == 0
+
+    @pytest.mark.asyncio
+    async def test_an_id_reaches_a_tag_whose_name_is_shared(self):
+        vocab = list(_VOCAB) + [
+            {"id": "ship-1", "name": "Shipping"},
+            {"id": "ship-2", "name": "Shipping", "agent": "add-remove"},
+            # Two tags named like another tag's id: the id still wins.
+            {"id": "u-1", "name": "urgent"},
+            {"id": "u-2", "name": "urgent"},
+        ]
+        _seed_grants(vocab)
+        state = _FakeState(vocab)
+        slot = _FakeSlot(tags=[])
+        result = await _apply(state, slot, {"add": ["ship-2", "urgent"]})
+        assert not result.startswith("Error:")
+        assert slot.tags == ["ship-2", "urgent"]
+
     @pytest.mark.asyncio
     async def test_forged_vocabulary_fields_grant_nothing(self):
         """The forged-grants attack end to end: an agent that edits tags.json

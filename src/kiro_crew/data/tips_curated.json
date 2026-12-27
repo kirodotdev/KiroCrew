@@ -38,7 +38,8 @@
       "body": "While the agent is working, open the send button's **▾** menu: **Steer** injects your message into the live turn right away; **Queue** runs it after the current turn finishes.",
       "why": "",
       "doc": "",
-      "cta_prompt": ""
+      "cta_prompt": "",
+      "action": { "kind": "route", "label": "Open Composer settings", "route": "/settings/chat/composer" }
     },
     {
       "id": "interface-cli-mode",
@@ -78,7 +79,8 @@
       "why": "",
       "doc": "",
       "doc_link": "subagents.md",
-      "cta_prompt": ""
+      "cta_prompt": "",
+      "action": { "kind": "route", "label": "Set how many run at once", "route": "/settings/agent?highlight=key:agent.max_subagents" }
     },
     {
       "id": "local-telemetry",
@@ -87,7 +89,8 @@
       "body": "Kiro Crew records OpenTelemetry metrics under `~/.kiro/crew/metrics` by default, viewable in the Telemetry panel. Turn it off in Settings > Privacy or with `kirocrew telemetry disable`.",
       "why": "",
       "doc": "",
-      "cta_prompt": ""
+      "cta_prompt": "",
+      "action": { "kind": "route", "label": "Open Telemetry panel", "route": "/settings/developer/telemetry" }
     },
     {
       "id": "zero-token-cron",
@@ -229,7 +232,8 @@
       "why": "",
       "doc": "",
       "doc_link": "monitor-loops.md",
-      "cta_prompt": ""
+      "cta_prompt": "",
+      "action": { "kind": "route", "label": "Open Session settings", "route": "/settings/chat/sessions" }
     },
     {
       "id": "reusable-workflow",
@@ -250,7 +254,8 @@
       "why": "",
       "doc": "",
       "doc_link": "memory-and-learning.md",
-      "cta_prompt": ""
+      "cta_prompt": "",
+      "action": { "kind": "route", "label": "Open Memory settings", "route": "/settings/memory" }
     },
     {
       "id": "reusable-skill",
@@ -260,7 +265,8 @@
       "why": "",
       "doc": "",
       "doc_link": "skills.md",
-      "cta_prompt": ""
+      "cta_prompt": "",
+      "action": { "kind": "route", "label": "Open Skills", "route": "/capabilities?tab=skills" }
     },
     {
       "id": "add-mcp-server",
@@ -322,7 +328,8 @@
       "body": "Need controls, forms, or a dashboard? Ask Crew: **Build this as an interactive widget.**",
       "why": "",
       "doc": "",
-      "cta_prompt": ""
+      "cta_prompt": "",
+      "action": { "kind": "route", "label": "Open Artifacts", "route": "/artifacts" }
     },
     {
       "id": "always-on-service",
@@ -338,11 +345,12 @@
       "id": "interfaces",
       "feature": "Interfaces",
       "title": "Continue from another interface",
-      "body": "Want Crew in a terminal or Slack? Click **Learn more** for setup.",
+      "body": "Want Crew in Slack or another chat app?",
       "why": "",
       "doc": "",
       "doc_link": "getting-started.md",
-      "cta_prompt": ""
+      "cta_prompt": "",
+      "action": { "kind": "route", "label": "Open Messaging Channels", "route": "/settings/channels" }
     },
     {
       "id": "approval-modes",
@@ -351,7 +359,8 @@
       "body": "When the approval-mode picker is available, open it in the message box and choose an offered mode. **Normal**, **Reads**, and **Trust** set this chat's posture and can end an active app-wide override. **YOLO**, when offered, applies to every chat.",
       "why": "",
       "doc": "",
-      "cta_prompt": ""
+      "cta_prompt": "",
+      "action": { "kind": "route", "label": "Open Approval settings", "route": "/settings/security/approval?highlight=key:agent.yolo_duration" }
     },
     {
       "id": "shortcuts-help",

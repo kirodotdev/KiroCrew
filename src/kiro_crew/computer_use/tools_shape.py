@@ -16,7 +16,7 @@ import re
 from dataclasses import replace
 from typing import Any, Mapping, Sequence
 
-from kiro_crew.computer_use import gate, policy, refresh_diff, render, service
+from kiro_crew.computer_use import gate, policy, refresh_diff, render, service, structured
 from kiro_crew.computer_use.types import (
     GOVERNED_VALUE_PLACEHOLDER,
     OBS_ELEMENT_VALUES,
@@ -160,6 +160,7 @@ def _render_snapshot(
     )
     tree = render.render_tree(rebuilt, text_limit=req.text_limit)
     refresh_diff.keep(service.get_shared_service(), snap, tree, session_key=session_key)
+    structured.note(rebuilt, tree.shown, text_limit=req.text_limit)
     return _with_notes(tree, shaped)
 
 
@@ -187,6 +188,7 @@ def _element_payload(elem: ElementRec) -> dict[str, Any]:
         "frame": elem.frame,
         "traits": elem.traits,
         "focused": elem.focused,
+        "on": elem.on,
         "walk_position": elem.walk_position,
         "containers": elem.containers,
     }
@@ -220,6 +222,7 @@ def _element_from_payload(entry: Mapping[str, Any]) -> ElementRec:
         frame=_frame_from_payload(entry.get("frame")),
         traits=tuple(str(t) for t in traits) if isinstance(traits, (list, tuple)) else (),
         focused=bool(entry.get("focused")),
+        on=on if isinstance(on := entry.get("on"), bool) else None,
         walk_position=walk_position if isinstance(walk_position, int) else -1,
         containers=tuple(i for i in containers if isinstance(i, int)),
     )

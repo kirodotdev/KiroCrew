@@ -27,12 +27,12 @@ _glue_logger = _logging.getLogger(__name__)
 #: a capacity wait and is deliberately not counted as a memory wait.
 _START_QUEUE_MAX_SECS = 1800.0
 
-#: Longest a start may stay silent after its runtime is up (``_pid`` is recorded
-#: only once the session exists) with no frame on its own session and no turn,
-#: before it is reaped as never answering its first prompt. Without it, a runtime
-#: that finished its handshake but wedged on the first prompt ran to the full
-#: ``subagent_timeout_secs``: the startup watchdog stops looking once a PID exists.
-_FIRST_PROMPT_SILENT_SECS = 300.0
+#: Longest a start may stay silent after its runtime is up (``_pid`` is recorded once its
+#: session exists; the startup watchdog stops there) with no frame on its own session and no
+#: turn, before it is reaped as never answering its first prompt. The same for every model
+#: (one was silent 405 s on KAS before its first answer), and one reaper sweep under the turn's
+#: 600 s stale window, which would cancel and re-send the prompt first and so disarm this.
+_FIRST_PROMPT_SILENT_SECS = 540.0
 
 #: Longest the learned settled map goes without a re-read when no run recorded a
 #: settled reading. Readings age out of it (``SETTLED_SAMPLE_MAX_AGE_SECS``), and
@@ -137,7 +137,11 @@ class OrphanStallMonitor(ManagerComponent):
         if self._manager._reaper_task is None:
             self._manager._reaper_task = asyncio.create_task(self._manager._reaper_loop())
             # One-shot orphan reconciliation on startup
+            judged = self._manager._orphans_judged
+            judged.clear()
             self._manager._reconcile_task = asyncio.create_task(self._manager._reconcile_orphans())
+            # However the sweep ends, no continuation is left waiting for it.
+            self._manager._reconcile_task.add_done_callback(lambda _task: judged.set())
             # Durable rows that survived the restart are dispatched once the
             # loop runs; the dependency coordinator rebuilds its per-scope
             # schedule from the same rows (after ``WaitLedger.rebuild`` ran in
@@ -444,6 +448,12 @@ class OrphanStallMonitor(ManagerComponent):
             if not orphans:
                 return
             logger.info("Reconciling %d orphaned subagent(s)", len(orphans))
+            # Each is held until judged, so a sweep that fails part-way frees none it
+            # did not reach. What the gate judges by is kept, not read again.
+            held = self._manager._held_orphans
+            use = ("id", "conversation_key", "pid", "pid_incarnation", "pid_recorded_at", "started")
+            for state in orphans:
+                held[str(state.get("id") or "")] = {k: state[k] for k in use if k in state}
             processed = 0
             # What each orphan's notice and tombstone are built from, collected
             # while its process is ended so that no process waits on the notice
@@ -452,17 +462,26 @@ class OrphanStallMonitor(ManagerComponent):
             for state in orphans:
                 agent_id = state.get("id", "")
                 if not agent_id or agent_id in self._manager._agents:
+                    held.pop(agent_id, None)
                     continue  # tracked in current run, skip
                 try:
+                    ended = None
                     pid = state.get("pid")
                     recovery = tombstone_recovery_action(agent_id, state)
                     has_result = recovery != "notification_pending"
                     if pid:
-                        await self._manager._end_orphan_process(
+                        ended = await self._manager._end_orphan_process(
                             agent_id,
                             state,
                             reason=f"orphaned subagent {agent_id} from a prior gateway run",
                         )
+                    if ended in ("failed", "unreadable"):
+                        # It may still run on this conversation, so the run is not
+                        # resumed beside it. It stays held: the tombstone, which
+                        # carries the flag, waits for the notice.
+                        state["leaked_process"] = True
+                    else:
+                        held.pop(agent_id, None)
 
                     # The tombstone excludes the folder from every later
                     # reconciliation, so it is written only once the notice is
@@ -501,6 +520,8 @@ class OrphanStallMonitor(ManagerComponent):
                 if processed % 50 == 0:
                     await asyncio.sleep(0)
 
+            # Before the notices and the resumes below, which are continuations themselves.
+            self._manager._orphans_judged.set()
             gate = getattr(self._manager, "_orphan_notice_gate", None)
             if reconciled and gate is not None and not gate.is_set():
                 try:
@@ -531,8 +552,12 @@ class OrphanStallMonitor(ManagerComponent):
             for agent_id, state, has_result, tombstone in reconciled:
                 # A recorded run whose conversation survived continues instead of
                 # being announced lost; its parent chat gets one line saying so.
-                if agent_id in resume_ids and await subagent_restart_resume.resume_and_settle(
-                    self._manager, agent_id, state, tombstone
+                if (
+                    agent_id in resume_ids
+                    and "leaked_process" not in tombstone
+                    and await subagent_restart_resume.resume_and_settle(
+                        self._manager, agent_id, state, tombstone
+                    )
                 ):
                     continue
                 # Notify user about the orphaned agent. Injection happens
@@ -606,7 +631,8 @@ class OrphanStallMonitor(ManagerComponent):
         guarded kill an orphan gets. The flag is dropped once nothing is left
         to try -- the kill landed, the process is gone, or the lease table
         refused it because other tenants hold it -- and kept after a kill that
-        failed, so the next start tries again.
+        failed or a live pid whose identity could not be read, so the next start
+        tries again.
         """
         for state in await asyncio.to_thread(list_leaked_processes):
             agent_id = state.get("id", "")
@@ -627,6 +653,13 @@ class OrphanStallMonitor(ManagerComponent):
                     logger.warning(
                         "Leaked process of subagent %s not ended: pid=%s is running but "
                         "cannot be verified as the run's; it may still be running",
+                        agent_id,
+                        state.get("pid"),
+                    )
+                elif outcome == "unreadable":
+                    logger.warning(
+                        "Leaked process of subagent %s not ended: the identity of pid=%s "
+                        "cannot be read; the next start tries again",
                         agent_id,
                         state.get("pid"),
                     )
@@ -662,7 +695,7 @@ class OrphanStallMonitor(ManagerComponent):
                         "names no pid; dropping the flag",
                         agent_id,
                     )
-                if outcome != "failed":
+                if outcome not in ("failed", "unreadable"):
                     await asyncio.to_thread(clear_leaked_process, agent_id)
             except Exception:
                 logger.warning("Failed to end leaked process of %s", agent_id, exc_info=True)
@@ -674,10 +707,12 @@ class OrphanStallMonitor(ManagerComponent):
 
         Returns the audited outcome -- ``killed``, ``refused`` or ``failed`` --
         ``unverified`` when the recorded pid is running but cannot be shown to be
-        the run's (``_is_orphan_process`` is False: no ``/proc`` on this
-        platform, an unreadable start time, or a process started after the
-        recorded spawn: a recycled pid), so nothing was signalled, or None when the recorded pid is not
-        running, so there was nothing to end.
+        the run's (``is_recorded_process`` is False: no ``/proc`` on this
+        platform, an unreadable start time, or a later process on a recycled
+        pid), so nothing was signalled, ``unreadable`` when the identity could not
+        be read, at the record or now, and the start ticks do not rule the pid
+        out, so nothing was signalled and the process may still be the run's, or
+        None when the recorded pid is not running, so there was nothing to end.
         """
         # Imported HERE, not at this module's top, and structurally required
         # rather than a style choice: ``bind_component_globals`` rebuilds every
@@ -691,6 +726,7 @@ class OrphanStallMonitor(ManagerComponent):
         # against that and walks off the top of the package.
         from kiro_crew.process_identity import teardown_barriers
         from kiro_crew.runtime_ownership import authorize_runtime_kill
+        from kiro_crew.subagent_manager.pid_record import is_recorded_process
 
         pid = state.get("pid")
         if not pid or not self._manager._is_pid_alive(pid):
@@ -698,10 +734,10 @@ class OrphanStallMonitor(ManagerComponent):
         # Stays ``unverified`` unless the identity check below passes: a live
         # pid it cannot vouch for was not signalled, which is not "not running".
         outcome: str | None = "unverified"
-        # Use pid_recorded_at (when PID was actually written) instead of
-        # started (folder creation time) to avoid false negatives under load
-        pid_recorded_at = state.get("pid_recorded_at", state.get("started", 0))
-        if self._manager._is_orphan_process(pid, pid_recorded_at):
+        is_own = is_recorded_process(state, pid, self._manager._is_orphan_process)
+        if is_own is None:
+            return "unreadable"
+        if is_own:
             # ``state.json`` is a record this run wrote before the
             # restart, and it says nothing about who is using the
             # process NOW. A shared runtime carries the parent and
@@ -1399,14 +1435,6 @@ class OrphanStallMonitor(ManagerComponent):
                 # the wall-clock check below.
                 await self._manager._maybe_flag_stall(agent_id, info, now)
                 exec_started = info._exec_started_mono
-                if exec_started is not None:
-                    # Imported here: this ``_impl`` resolves globals in ``subagent``.
-                    from kiro_crew.subagent_manager.health_notice import (
-                        active_run_secs,
-                        notify_run_milestone,
-                    )
-
-                    await notify_run_milestone(self._manager, info, active_run_secs(info, mono_now))
                 if exec_started is None:
                     # Not executing: parked at spawn approval, approved and
                     # waiting to be admitted into startup, or between the two
@@ -1733,9 +1761,10 @@ class OrphanStallMonitor(ManagerComponent):
           two-sweep confirmation, i.e. exactly the previous behaviour.
 
         Still deliberately *surface-only*: it emits a ``subagent_stalled`` UI
-        signal, records the slow command and sends the parent a health notice
-        (``subagent_manager/health_notice``), but NEVER terminates the agent, so
-        a slow-but-healthy command can only ever produce a self-clearing badge.
+        signal and records the slow command. It sends a health notice to the parent
+        only if the run has no call stored by ``toolCallId`` and the reading is not
+        ``WORKING`` (``subagent_manager/health_notice.notice_fact_holds``). It never
+        terminates the agent, so a slow-but-healthy command only produces a self-clearing badge.
         Whether a stalled run is stopped is the parent's decision.
         """
         from kiro_crew.subagent_manager.health_notice import (

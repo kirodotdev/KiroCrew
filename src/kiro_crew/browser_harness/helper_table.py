@@ -19,7 +19,7 @@ HELPERS: Mapping[str, tuple[str, ...]] = {
     "goto": ("url",),
     "click": ("x", "y", "button", "clicks"),
     "mouse_move": ("x", "y"),
-    "drag": ("x", "y", "to_x", "to_y"),
+    "drag": ("x", "y", "to_x", "to_y", "path"),
     "type_text": ("text",),
     "fill_input": ("selector", "text", "clear_first"),
     "dispatch_key": ("selector", "key", "event"),
@@ -45,6 +45,7 @@ HELPERS: Mapping[str, tuple[str, ...]] = {
     "closed_secret_count": (),
     "page_clock": ("state",),
     "set_files": ("expression", "files"),
-    "chooser_files": ("x", "y", "files"),
+    "chooser_files": ("x", "y", "files", "opened"),
     "drop_files": ("x", "y", "files"),
+    "landing_url": ("points", "ref", "frame", "scrolls"),
 }

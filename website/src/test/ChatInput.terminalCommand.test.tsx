@@ -36,6 +36,10 @@ const terminal = vi.hoisted(() => ({
   failure: null as (() => void) | null,
   callbacks: new Map<string, () => void>(),
 }))
+const runNote = vi.hoisted(() => ({ calls: [] as Array<[string, Record<string, unknown>]> }))
+vi.mock('../utils/terminalRunNote', () => ({
+  noteTerminalRun: (slot: string, n: Record<string, unknown>) => { runNote.calls.push([slot, n]) },
+}))
 vi.mock('../hooks/useBottomTerminal', () => ({
   addTab: (cwd?: string, chatSlot?: string) => { terminal.chatSlot = chatSlot; return terminal.addTab(cwd) },
 }))
@@ -65,6 +69,7 @@ beforeEach(() => {
   terminal.ready = null
   terminal.failure = null
   terminal.callbacks.clear()
+  runNote.calls = []
 })
 afterEach(async () => {
   vi.useRealTimers()
@@ -111,6 +116,34 @@ describe('direct terminal commands', () => {
     confirmRun()
     expect(terminal.addTab).toHaveBeenCalledExactlyOnceWith('/work/p')
     expect(terminal.chatSlot).toBe('chat-7')
+  })
+
+  it('names the tab it ran in to the chat, so the output reaches the next turn', () => {
+    renderWithProviders(
+      <SlotProvider slotId="chat-7">
+        <ChatInput value="! pwd" onChange={vi.fn()} onSend={vi.fn()} terminalCommands="local" project="/work/p" />
+      </SlotProvider>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Review terminal command' }))
+    confirmRun()
+    expect(runNote.calls).toEqual([])
+    act(() => { terminal.ready?.() })
+    expect(runNote.calls).toEqual([
+      ['chat-7', { command: 'pwd', outcome: 'ran', source: 'composer', sessionId: 'terminal-1' }],
+    ])
+  })
+
+  it('tells the chat nothing when the terminal did not take the command', () => {
+    terminal.send.mockReturnValue(false)
+    renderWithProviders(
+      <SlotProvider slotId="chat-7">
+        <ChatInput value="! pwd" onChange={vi.fn()} onSend={vi.fn()} terminalCommands="local" project="/work/p" />
+      </SlotProvider>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Review terminal command' }))
+    confirmRun()
+    act(() => { terminal.ready?.() })
+    expect(runNote.calls).toEqual([])
   })
 
   it('names the workspace folder in the hint when the project chip is absent or compact', () => {

@@ -409,7 +409,7 @@ def _slack_orchestrator(
 ) -> SimpleNamespace:
     monkeypatch.setattr(events, "is_owner", lambda _caller: owner)
     monkeypatch.setattr(events, "sel", lambda: MagicMock())
-    monkeypatch.setenv("INVOCATION_ID", "restart-test")
+    monkeypatch.setenv("KIROCREW_SERVICE_MANAGED", "1")
     monkeypatch.setattr("kiro_crew.cli.drain_log_queue_before_hard_exit", AsyncMock())
     monkeypatch.setattr(platform_compat, "hard_exit", restart.end("exit"))
     return SimpleNamespace(
@@ -492,13 +492,14 @@ async def _slack_from_a_non_owner(restart: _PlannedRestart, monkeypatch) -> None
     assert "Only the owner can restart the gateway." in refusal.args[0]
 
 
-async def _slack_with_no_supervisor(restart: _PlannedRestart, monkeypatch) -> None:
+async def _slack_before_the_dashboard_is_up(restart: _PlannedRestart, monkeypatch) -> None:
     orch = _slack_orchestrator(restart, monkeypatch)
-    monkeypatch.delenv("INVOCATION_ID")
+    monkeypatch.delenv("KIROCREW_SERVICE_MANAGED")
+    orch.dashboard_state = None
     respond = AsyncMock()
     await events._handle_restart(orch, "U1", "", respond)
     (refusal,) = respond.await_args_list
-    assert "Restart requires a process supervisor" in refusal.args[0]
+    assert "still starting" in refusal.args[0]
 
 
 @pytest.mark.parametrize(
@@ -507,7 +508,7 @@ async def _slack_with_no_supervisor(restart: _PlannedRestart, monkeypatch) -> No
         pytest.param(_dashboard_with_an_invalid_launcher, id="dashboard-invalid-launcher"),
         pytest.param(_dashboard_with_its_interpreter_gone, id="dashboard-interpreter-gone"),
         pytest.param(_slack_from_a_non_owner, id="slack-non-owner"),
-        pytest.param(_slack_with_no_supervisor, id="slack-no-supervisor"),
+        pytest.param(_slack_before_the_dashboard_is_up, id="slack-not-ready"),
     ],
 )
 @pytest.mark.asyncio

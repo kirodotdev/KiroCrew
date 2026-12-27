@@ -705,7 +705,7 @@ def test_capture_uses_no_subprocess_and_no_image_library():
     assert not hasattr(capture_macos, "Image")
 
 
-# ── the live-view (PiP) relay ──
+# ── the live-view relay ──
 #
 # The relay moved above the seam: ``service.snapshot`` offers the spooled frame
 # through ``floors.emit_live_frame`` for every backend (pinned in

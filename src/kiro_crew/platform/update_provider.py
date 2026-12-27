@@ -24,9 +24,10 @@ import logging
 import os
 import platform
 import sys
+import tempfile
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
-from typing import Any, Awaitable, Callable, Coroutine, Protocol, runtime_checkable
+from typing import IO, Any, Awaitable, Callable, Coroutine, Protocol, runtime_checkable
 
 from kiro_crew import platform_compat, update_ownership
 from kiro_crew.edition_locks import locked_off
@@ -44,44 +45,53 @@ logger = logging.getLogger(__name__)
 
 
 #: Ceiling on how much of an update command's output is kept. A version string
-#: is tens of bytes and an error summary is logged truncated anyway, while a
-#: chatty package manager can emit megabytes per package. ``communicate()``
-#: buffers everything in the gateway's own memory with no bound, so a verbose
-#: command could exhaust it before the timeout fires.
+#: is tens of bytes and an error summary is logged truncated anyway.
 _MAX_CAPTURED_OUTPUT = 64 * 1024
 
 
-async def _read_bounded_output(
-    proc: asyncio.subprocess.Process, *, timeout: float, want_stdout: bool
+async def _wait_and_read(
+    proc: asyncio.subprocess.Process, out: IO[bytes], err: IO[bytes], *, timeout: float
 ) -> tuple[bytes, bytes]:
-    """Wait for *proc*, its exit included, for at most *timeout*.
+    """Wait for *proc* to exit, for at most *timeout*, then read its stdout and stderr.
 
-    Keeps at most :data:`_MAX_CAPTURED_OUTPUT` per stream.
-
-    Drains both pipes concurrently so a full pipe buffer cannot deadlock the
-    child, but stops accumulating past the cap and discards the rest.
-    ``want_stdout=False`` drains stdout without keeping any of it.
+    The command writes stdout to *out* and stderr to *err*, unlinked temporary
+    files, not pipes. So the wait ends when the
+    command exits, whatever it left running: a process it started (``sleep 30 &``,
+    an installer helper) can go on writing to the same file, and is never ended by
+    a pipe that closed under it (``SIGPIPE``). The exit status stays the verdict.
+    Keeps the first :data:`_MAX_CAPTURED_OUTPUT` bytes of each; ``os.pread`` leaves
+    the file offset alone, so a leftover's own writes are not moved. The files
+    themselves are not capped: their space is freed once the command and whatever
+    it left close them.
+    The read runs off the event loop, like the file's creation and close
+    (:func:`_open_sink`, :func:`_close_sink`), so a stalled temp filesystem cannot
+    stall the gateway.
     """
+    await asyncio.wait_for(proc.wait(), timeout=timeout)
+    return await asyncio.to_thread(lambda: (_read_head(out), _read_head(err)))
 
-    async def _drain(stream: asyncio.StreamReader | None, keep: bool) -> bytes:
-        if stream is None:
-            return b""
-        buf = bytearray()
-        while True:
-            chunk = await stream.read(8192)
-            if not chunk:
-                return bytes(buf)
-            if keep and len(buf) < _MAX_CAPTURED_OUTPUT:
-                buf.extend(chunk[: _MAX_CAPTURED_OUTPUT - len(buf)])
 
-    async def _run() -> tuple[bytes, bytes]:
-        out, err = await asyncio.gather(_drain(proc.stdout, want_stdout), _drain(proc.stderr, True))
-        await proc.wait()
-        return out, err
+def _read_head(sink: IO[bytes]) -> bytes:
+    """The first :data:`_MAX_CAPTURED_OUTPUT` bytes of *sink*.
 
-    # The exit is inside the bound too: a command that closes or redirects its
-    # own stdio ends the drain at once and would otherwise run unbounded.
-    return await asyncio.wait_for(_run(), timeout=timeout)
+    ``os.pread`` where there is one, so a leftover still writing keeps its offset.
+    Windows has none, and never runs an update command (``_shell_exec_args``), so a
+    plain seek and read serves its tests.
+    """
+    if hasattr(os, "pread"):
+        return os.pread(sink.fileno(), _MAX_CAPTURED_OUTPUT, 0)
+    sink.seek(0)
+    return sink.read(_MAX_CAPTURED_OUTPUT)
+
+
+async def _open_sink() -> IO[bytes]:
+    """An unlinked temporary file for one of a command's streams, made off the event loop."""
+    return await asyncio.to_thread(tempfile.TemporaryFile)
+
+
+async def _close_sink(sink: IO[bytes] | None) -> None:
+    if sink is not None:
+        await asyncio.to_thread(sink.close)
 
 
 async def _kill_and_reap(proc: asyncio.subprocess.Process) -> None:
@@ -507,11 +517,15 @@ class CommandProvider:
             return UpdateCheckResult(error="no trusted PATH for the update command")
 
         proc: asyncio.subprocess.Process | None = None
+        out: IO[bytes] | None = None
+        err: IO[bytes] | None = None
         try:
+            out = await _open_sink()
+            err = await _open_sink()
             proc = await asyncio.create_subprocess_exec(
                 *argv,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+                stdout=out,
+                stderr=err,
                 env=env,
                 # Own session so the whole pipeline is one killable group and
                 # cannot signal back into the gateway's group.
@@ -522,7 +536,7 @@ class CommandProvider:
                 # agent-writable checkout. Operator commands name absolute paths.
                 cwd="/",
             )
-            stdout, stderr = await _read_bounded_output(proc, timeout=60, want_stdout=True)
+            stdout, stderr = await _wait_and_read(proc, out, err, timeout=60)
         except asyncio.CancelledError:
             if proc is not None:
                 await _kill_and_reap(proc)
@@ -536,6 +550,9 @@ class CommandProvider:
             # raises a different OSError, and a manual update must get an error
             # verdict back rather than an exception escaping the provider.
             return UpdateCheckResult(error="could not start check_command")
+        finally:
+            await _close_sink(out)
+            await _close_sink(err)
 
         if proc.returncode != 0:
             # Non-zero = no update available (not an error)
@@ -580,12 +597,16 @@ class CommandProvider:
 
         logger.info("CommandProvider.apply: running apply command")
         proc: asyncio.subprocess.Process | None = None
+        out: IO[bytes] | None = None
+        err: IO[bytes] | None = None
         try:
+            out = await _open_sink()
+            err = await _open_sink()
             proc = await _start_installer(
                 asyncio.create_subprocess_exec(
                     *argv,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
+                    stdout=out,
+                    stderr=err,
                     env=env,
                     # Own session so the whole pipeline is one killable group and
                     # cannot signal back into the gateway's group.
@@ -597,9 +618,7 @@ class CommandProvider:
                     cwd="/",
                 )
             )
-            stdout, stderr = await _read_bounded_output(
-                proc, timeout=_APPLY_TIMEOUT_SECS, want_stdout=True
-            )
+            stdout, stderr = await _wait_and_read(proc, out, err, timeout=_APPLY_TIMEOUT_SECS)
         except asyncio.CancelledError:
             if proc is not None:
                 await _stop_installer(proc)
@@ -614,6 +633,9 @@ class CommandProvider:
             # OSError, not just FileNotFoundError (see check() above).
             logger.exception("CommandProvider.apply: could not start the command")
             return False
+        finally:
+            await _close_sink(out)
+            await _close_sink(err)
 
         if proc.returncode != 0:
             # Redact credentials AND token-bearing URLs before logging stderr,
@@ -730,7 +752,7 @@ __all__ = [
     "resolve_provider",
     "_current_platform_key",
     "_kill_and_reap",
-    "_read_bounded_output",
+    "_wait_and_read",
     "_shell_exec_args",
     "_trusted_path_env",
 ]

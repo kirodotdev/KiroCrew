@@ -109,7 +109,7 @@ const WS_SLOT_SCOPED_EVENTS = new Set([
   'subagent_snapshot', 'subagent_status', 'subagent_queued',
   'subagent_stalled', 'subagent_retrying', 'subagent_recovering',
   'subagent_waiting', 'subagent_resumed',
-  'subagent_injection_failed',
+  'subagent_injection_failed', 'subagent_computer_use',
   // Slack-gateway driven, slot-scoped
   'autonudge_state', 'batch_finished', 'spawn_batch_started',
   // Workflows / misc
@@ -129,7 +129,7 @@ const WS_SUBAGENT_EVENTS = new Set([
   'subagent_snapshot', 'subagent_status', 'subagent_queued',
   'subagent_stalled', 'subagent_retrying', 'subagent_recovering',
   'subagent_waiting', 'subagent_resumed',
-  'subagent_injection_failed',
+  'subagent_injection_failed', 'subagent_computer_use',
 ])
 
 /** Global events — no `slot` field; each needs an explicit scope declaration. */
@@ -148,6 +148,7 @@ const WS_GLOBAL_EVENT_TO_SCOPE: Record<string, string> = {
   yolo_expired: 'yolo',
   artifact_update: 'artifacts',
   'skills.pending_changed': 'skills',
+  'skills.drafting_changed': 'skills',
   // The global lesson store changed: {action, source, count}, never the text.
   // Re-read GET /api/lessons (a separate `permissions.api` grant) for the rows.
   'lessons.changed': 'lessons',

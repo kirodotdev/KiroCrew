@@ -413,6 +413,32 @@ def _toolbox_launcher_runs_this_version(on_path: str) -> bool:
     return result.returncode == 0 and result.stdout.strip() == version_line()
 
 
+def _print_not_on_path() -> None:
+    """Print the ``kirocrew CLI`` row for a ``kirocrew`` that PATH does not find.
+
+    ``kirocrew setup`` links a launcher only on POSIX. On Windows pip's
+    ``Scripts\\kirocrew.exe`` is the launcher, so the row names the folder holding
+    this interpreter's copy. The desktop bundle's ``.exe`` names the build
+    machine's interpreter, so a bundle gets no folder.
+    """
+    from kiro_crew import env, platform_compat
+
+    if not platform_compat.IS_WINDOWS:
+        print("  kirocrew CLI: ⏹ not on PATH (run `kirocrew setup` to link it)")
+        return
+    scripts = env._INTERPRETER_SCRIPTS_DIR
+    if (
+        scripts
+        and not platform_compat.is_bundled_interpreter()
+        and os.path.isfile(os.path.join(scripts, "kirocrew.exe"))
+    ):
+        print("  kirocrew CLI: ⏹ not on PATH (add the folder below to PATH)")
+        # Unwrapped on its own line, so the folder pastes whole.
+        print(f"{render._INDENT}{scripts}")
+    else:
+        print("  kirocrew CLI: ⏹ not on PATH")
+
+
 def _doctor_path_launcher() -> None:
     """Report which install the ``kirocrew`` command on PATH actually belongs to.
 
@@ -430,7 +456,7 @@ def _doctor_path_launcher() -> None:
     if not found:
         # Not an error on its own: the desktop app runs its bundled backend
         # directly, and a user who never wanted a terminal command is fine.
-        print("  kirocrew CLI: ⏹ not on PATH (run `kirocrew setup` to link it)")
+        _print_not_on_path()
         return
     # An agent shell on Windows finds the crew home's entry first: a launcher
     # running an interpreter, compared with this one, or a forwarder to a launcher,

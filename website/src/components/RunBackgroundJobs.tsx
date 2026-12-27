@@ -4,8 +4,7 @@
  * Shown on the Schedule page's job panel and on a sub-agent's card in the Subagents
  * panel while the run goes (`/api/crons/{id}/background-jobs`,
  * `/api/spawn/{id}/background-jobs`). The list is read every few seconds while it is
- * mounted; it renders nothing until the run has a job. While this browser reads the
- * `kas_background_jobs` Feature Preview as off it reads nothing and renders nothing.
+ * mounted; it renders nothing until the run has a job.
  * A row is drawn with the chat panel's own task parts (`BackgroundTaskParts`), so a
  * job reads the same here as in a chat. A Stop asks the engine to stop that one job;
  * the next read shows how it ended. The server admits exactly who may stop the run
@@ -17,11 +16,10 @@ import { api } from '../api/client'
 import type { RunJobsSource } from '../api/client/runBackgroundJobs'
 import ErrorNotice from './ErrorNotice'
 import { i18nT } from '../i18n/t'
-import { usePreviewFlag } from '../hooks/usePreviewFlag'
-import { PREVIEW_KAS_BACKGROUND_JOBS } from '../utils/previewFlags'
 import { reportForError, type ErrorReport } from '../utils/errorReport'
 import { ApiError, apiErrorCode } from '../api/apiError'
 import { isRelayedPane } from '../lib/basePath'
+import { CALLER_CHANGED_EVENT } from '../api/callerChannel'
 import { StopTaskBtn, TaskKindIcon, TaskStatusBadge, taskLabel, taskStopCause } from '../pages/chat/backgroundTasks/BackgroundTaskParts'
 import { useBgQueryClient } from '../pages/chat/backgroundTasks/backgroundTasksData'
 
@@ -39,7 +37,7 @@ type Props = {
 }
 
 export default function RunBackgroundJobs(props: Props) {
-  return usePreviewFlag(PREVIEW_KAS_BACKGROUND_JOBS) ? <RunJobsList {...props} /> : null
+  return <RunJobsList {...props} />
 }
 
 /** The run's owner alone may read this list: a teammate is refused, finally. */
@@ -90,6 +88,15 @@ function RunJobsList({ source, id, askAgent, className }: Props) {
   }, client)
   const jobs = useMemo(() => query.data?.jobs ?? [], [query.data])
   const refused = ownerOnly(query.error)
+  // The refusal is final only for this caller: after a sign-in (here or in another
+  // tab) the list asks again, and polls again once it is let in.
+  const { refetch } = query
+  useEffect(() => {
+    if (!refused) return
+    const again = () => { void refetch() }
+    window.addEventListener(CALLER_CHANGED_EVENT, again)
+    return () => window.removeEventListener(CALLER_CHANGED_EVENT, again)
+  }, [refused, refetch])
   const readFailed = query.isError && !refused ? { report: reportForError(query.error) } : null
 
   // What each new read settles: a not-confirmed Stop of a job that no longer runs, an
@@ -179,7 +186,9 @@ function RunJobsList({ source, id, askAgent, className }: Props) {
         {readFailed && (
           <ErrorNotice variant="inline" message={i18nT('components.runBackgroundJobs.list_failed')} report={readFailed.report} askAgent={askAgent} testId="run-background-jobs-read-error" />
         )}
-        {[...stopFailed].map(([taskId, failure]) => (
+        {/* An unknown outcome is told only beside a job the latest read still shows
+            running: a late answer to a Stop of a job that ended since says nothing. */}
+        {[...stopFailed].filter(([taskId, failure]) => !failure.unknown || jobs.some(j => j.id === taskId && j.status === 'running')).map(([taskId, failure]) => (
           <ErrorNotice key={taskId} variant="inline" message={i18nT(failure.unknown ? 'components.runBackgroundJobs.stop_unknown_named' : 'components.runBackgroundJobs.stop_failed_named', { name: failure.name })} report={failure.report} askAgent={askAgent} onDismiss={() => forgetFailure(taskId)} testId="run-background-jobs-stop-error" />
         ))}
       </section>

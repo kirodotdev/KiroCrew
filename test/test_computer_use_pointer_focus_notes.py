@@ -1001,7 +1001,6 @@ _DRIVER_MODULES = (
     "linux_driver_keys.py",
     "linux_driver_pointer.py",
     "linux_driver_elements.py",
-    "driver_runtime/backend.py",
 )
 _SHIPPED_FAKE = Path(inspect.getfile(FakeComputerUseBackend))
 # Pointer and focus wording no driver may write itself, beside the notes.

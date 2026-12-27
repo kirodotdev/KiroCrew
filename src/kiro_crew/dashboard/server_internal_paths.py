@@ -46,6 +46,10 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # handler re-asserts ``internal_auth`` and hands it to the declaring app's own
         # route. One fixed core path for every app, so no app route is admitted here.
         "/api/app-tools/call",
+        # An app tool's request for an owner action (``handlers/owner_actions.py``):
+        # posted by the ``kirocrew-core`` server with the calling chat's verified key.
+        # MCP-only, no browser caller; the handler re-asserts ``internal_auth``.
+        "/api/owner-actions/agent/request",
         # The ``app_store_search`` tool's read of the store listing; no browser page
         # calls it (the store reads ``/api/apps/registry``). A loopback cookie still
         # reaches it, as it does every strict path, and sees the same rows there.
@@ -88,6 +92,9 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # it posts a role or permission card for the caller's attested session, so a
         # dashboard cookie must not reach it. No browser caller.
         "/api/slack/permissions",
+        # The schedule tools' gateway leg. MCP-only: it acts for the caller's
+        # attested session. No browser caller.
+        "/api/automation",
         # The ``pinned_memory`` tool's gateway leg. MCP-only: it changes the
         # pinned memory of the caller's attested session. No browser caller.
         "/api/pinned-memory",
@@ -99,7 +106,19 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # caller's own ``json_schema`` turn (``handlers/crew_api_turn_result.py``).
         # MCP-only, for the attested session. No browser caller.
         "/api/crew-api/turn-result",
-        # Computer use: the live-view (PiP) frame ingress. STRICT for the same
+        # The desktop agent's session tools (``sessions_overview``, ``sessions_find``,
+        # ``open_in_app``; ``handlers/desktop_agent_sessions_routes.py``). MCP-only, for
+        # a desktop agent chat's attested session. No browser caller.
+        "/api/desktop-agent-sessions",
+        # The desktop agent's drawing tools (``screen_draw``, ``screen_clear``;
+        # ``handlers/desktop_agent_screen_routes.py``). MCP-only, for a desktop agent
+        # chat's attested session. No browser caller.
+        "/api/desktop-agent-screen",
+        # Whether this gateway holds a record of a remote credential: the tool servers
+        # ask before a call that names no session starts work (``remote_turn.py``).
+        # MCP-only; the handler re-asserts ``internal_auth``. No browser caller.
+        "/api/crew-api/remote-credential-record",
+        # Computer use: the live-view frame ingress. STRICT for the same
         # reason as ``invoke`` — its body is a frame of the operator's own desktop
         # and its only caller is this gateway's own capture thread, so no browser
         # ever posts to it. The handler re-asserts loopback itself because a
@@ -188,6 +207,9 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # fall through to cookie auth and are refused before the handler's own
         # session recognition can run.
         "/api/resource-subscriptions",
+        # MCP-only: the ``webhook_connection`` tool. A browser owner uses
+        # /api/webhooks/tokens.
+        "/api/webhook-connections",
         # MCP-only (the four kirocrew-work tools); no browser caller. Prefix
         # matching covers "/record", "/brief" and "/report". Without this entry
         # the tools' internal-secret calls fall through to cookie auth and are
@@ -251,6 +273,11 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # dashboard ingests via its own cookie-authed knowledge routes. Same
         # wiring class as "/api/notifications/agent" above.
         "/api/knowledge/agent-document",
+        # The knowledge tools' reader scope and a bot's removal of its own
+        # source. MCP-only; each handler re-asserts ``internal_auth`` and reads
+        # the caller's bot from its session, never from the request.
+        "/api/knowledge/agent-scope",
+        "/api/knowledge/agent-remove-source",
         "/api/mcp/servers",
         # Session control -- the three routes behind the session_create /
         # session_stop / session_read_message MCP tools.

@@ -25,7 +25,7 @@ On Webex, use the finite legacy path even for a supported pull request.
 
 | Work | Driver |
 |---|---|
-| User is waiting, total work under 30 minutes | Bounded in-turn `wait` + poll |
+| User is waiting, total work under 30 minutes | Bounded in-turn `wait` + poll, or a poll job where your rules name `start_in_background` |
 | One supported pull request, readiness decided by typed provider facts | `monitor_watch` |
 | One GitHub pull request that waits on others | `monitor_watch`, up to 3 of them in `also_wake_on` |
 | PR comments/advisory findings | Finite `monitor_start`, `judge: false` |
@@ -34,7 +34,8 @@ On Webex, use the finite legacy path even for a supported pull request.
 | Act on a schedule, multiple subjects, unsupported ticket or deployment | Finite `monitor_start` |
 | Fresh-session work needing no approval-bound tools | `cron_add` |
 | Post-merge cleanup after verified merge | Script cron, roughly every 5 minutes |
-| External system calls back | `register_hook` |
+| A script, job or program on this computer should wake this chat | `webhook_connection` |
+| External system calls back into a separate session | `register_hook` |
 
 Never use an agent cron or `HEARTBEAT.md` to fix and push review findings. Cron
 has no owning chat slot's trust and can time out at tool approval while still
@@ -57,8 +58,8 @@ See [references/arming-preference.md](references/arming-preference.md).
 
 ### In-turn wait and poll
 
-For a user who is waiting and work that fits in about 30 minutes, stay in this
-turn rather than arming a loop:
+For a user who is waiting and work that fits in about 30 minutes, poll it yourself
+rather than arming a loop:
 
 1. Make the change and publish it (push the revision, submit the review).
 2. `wait(seconds=300, reason="Waiting for <what> on <target>")`.
@@ -67,6 +68,13 @@ turn rather than arming a loop:
 4. Stop with an open-findings report when three settled polls read the same
    progress key with no push between them (the stall tripwire below), or the
    30 minutes run out.
+
+Where your rules name `start_in_background: true` and a command can read the state
+you wait for, poll with that command instead of step 2's `wait`: start the one
+watch-loop job your rules give for an outside system, in the form they give for
+your platform, with a check that succeeds on any final state, failed included.
+Then go on, or end your turn. The job's end brings you its result, and that is step 3. Never `wait` on
+that job: `wait` holds the turn and only delays the result.
 
 ### Structured pull-request watch
 

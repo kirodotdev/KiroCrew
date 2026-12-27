@@ -26,7 +26,7 @@ under `scenarios/` says how the lane checks it.
 
 | | Total | smoke | nightly | native-only | needs-secret | excluded |
 |---|---|---|---|---|---|---|
-| **All features** | 254 | 42 | 156 | 11 | 22 | 23 |
+| **All features** | 252 | 42 | 156 | 11 | 20 | 23 |
 | Chat sessions (`chat`) | 26 | 3 | 19 | 0 | 2 | 2 |
 | Side panel tabs (`side-panel`) | 4 | 1 | 3 | 0 | 0 | 0 |
 | Terminal panel (`terminal`) | 3 | 0 | 3 | 0 | 0 | 0 |
@@ -42,7 +42,7 @@ under `scenarios/` says how the lane checks it.
 | Artifacts (`artifacts`) | 10 | 1 | 5 | 0 | 3 | 1 |
 | File viewer & project files (`files`) | 1 | 1 | 0 | 0 | 0 | 0 |
 | Browser panel (`browser-panel`) | 3 | 0 | 1 | 1 | 0 | 1 |
-| Apps & App Store (`apps`) | 10 | 3 | 4 | 0 | 2 | 1 |
+| Apps & App Store (`apps`) | 8 | 3 | 4 | 0 | 0 | 1 |
 | Task Runner (`task-runner`) | 1 | 1 | 0 | 0 | 0 | 0 |
 | Schedule (cron jobs) (`schedule`) | 6 | 2 | 4 | 0 | 0 | 0 |
 | Headless API surfaces (`api`) | 5 | 0 | 0 | 0 | 0 | 5 |
@@ -61,7 +61,7 @@ under `scenarios/` says how the lane checks it.
 | Security & governance (`security`) | 10 | 1 | 9 | 0 | 0 | 0 |
 | Developer tools (`developer`) | 11 | 0 | 11 | 0 | 0 | 0 |
 
-Priorities: P0 10 · P1 37 · P2 151 · P3 56. Deduped from 387 raw records.
+Priorities: P0 10 · P1 37 · P2 151 · P3 54. Deduped from 387 raw records.
 
 ## Chat sessions (`chat`)
 
@@ -267,7 +267,7 @@ Priorities: P0 10 · P1 37 · P2 151 · P3 56. Deduped from 387 raw records.
 
 | Priority | Id | User story | Start URL | Seed | Runnable | Steps |
 |---|---|---|---|---|---|---|
-| P2 | `settings-webhooks` | As an integrator, I want inbound webhook tokens and contexts, so that external systems can wake an agent. | `/settings/webhooks` | minimal | nightly | 4 |
+| P2 | `settings-webhooks` | As an integrator, I want to connect another program to a chat, a Bot or a new chat, so that its messages reach my agent. | `/settings/webhooks` | minimal | nightly | 4 |
 | P2 | `standalone-webhooks` | As an integrator, I want inbound webhook tokens, contexts and run history on one page, so that I can debug callbacks. | `/webhooks` | minimal | nightly | 4 |
 
 ## Chat channel integrations (`channels`)
@@ -430,7 +430,7 @@ Features the lane cannot drive on its target. Listed so the gap is a decision, n
 | native-only | `chat-browser-panel` | browser-panel | Live browser card in the chat | The frames come from a real browser the gateway drives; on the fake-ACP, no-network target the card never leaves its empty state, so only the Settings > Browser surface is web-renderable here. |
 | native-only | `settings-channels-imessage-configure` | channels | Configure iMessage channel (enable, allowed handles, service, DB path) | Requires the macOS Messages database; form rendering is degradable to web-only but the channel cannot start on Linux. |
 | native-only | `standalone-crash-report-notice` | notifications | Crash report notice | Driven by Electron IPC (crash-reports:get/reveal) and the OS file manager; the target has no Electron shell, so the banner never appears and there is no web-only degradation. |
-| native-only | `computer-use-live-view-pip` | computer-use | Live view PiP mirrors screenshots the agent already read | Depends on a macOS/Windows accessibility capture and a model that invokes computer_get_state; neither exists on the Linux fake-ACP target. |
+| native-only | `computer-use-live-view-pip` | computer-use | Live view card in the chat mirrors screenshots the agent already read | Depends on a macOS/Windows accessibility capture and a model that invokes computer_get_state; neither exists on the Linux fake-ACP target. |
 | native-only | `settings-computer-use-enable-toggle` | computer-use | Enable computer use and tune screenshot/tree options | Persistence is web-testable (degradable) but the capability only functions with the desktop accessibility layer. |
 | native-only | `popout-chat` | popout | Popout chat window | Opening an OS window is Electron behaviour, so native-only; degradable to a web-only check by loading /popout/chat/<slug> directly and asserting the chrome-less frame. Two popout records merged. |
 | native-only | `popout-terminal-window` | popout | Pop the terminal out and re-dock it | Requires a second window and a PTY; Electron-first, so native-only. Degradable: load /popout/terminal directly and assert the frame. Moved the feature-map popout-terminal record from the chat bucket (docked terminal is … |
@@ -446,8 +446,6 @@ Features the lane cannot drive on its target. Listed so the gap is a decision, n
 | needs-secret | `artifacts-deploy` | artifacts | Deploy | The deploy action needs an external AWS account and network, which the target has neither of. Only the config/scan page renders offline — that read-only render could be split out as a nightly check later. |
 | needs-secret | `artifacts-publishing` | artifacts | Publishing | Publishing targets a real external provider; the empty-provider share menu is the only offline-renderable part. |
 | needs-secret | `artifacts-remote` | artifacts | Remote artifacts | Browsing requires a live provider account and network; no fixture stands in for it. |
-| needs-secret | `app-auto-improvement-run` | apps | Auto-Improvement: connect a GitHub repo, calibrate ruler, view findings | Primary flow depends on an authenticated gh CLI and a real GitHub repo to clone, measure, and draft PRs against; the empty setup panel alone could be checked nightly but is not the primary flow. |
-| needs-secret | `app-aws-control-drive` | apps | AWS Control: view account health and browse the S3 cloud drive | Every meaningful surface (account health, drive listing, share links) requires live AWS credentials and an S3 bucket the user owns; the target has no network and no credentials. |
 | needs-secret | `chat-channel-mirroring` | channels | Channel mirroring | Linking requires a real messaging-provider token to list channel targets; the menu shell alone renders without one. |
 | needs-secret | `settings-channel-connect-slack` | channels | Connect Slack in the Slack channel panel | Requires real bot tokens; form rendering is nightly-testable. |
 | needs-secret | `settings-channels-feishu-wecom-configure` | channels | Configure Feishu / WeCom channels | Requires real platform app credentials to verify a connection. |

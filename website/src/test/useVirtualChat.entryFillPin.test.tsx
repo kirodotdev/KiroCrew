@@ -9,10 +9,11 @@
  * Once the reader has given input (wheel, touch, a scrolling key, a scrollbar
  * grab), the rule is off and their position decides, as everywhere else.
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
 import type { RefObject } from 'react'
 import { useVirtualChat, type UseVirtualChatOptions } from '../hooks/virtualizer/useVirtualChat'
+import { ENTRY_FILL_MAX_MS } from '../hooks/virtualizer/windowRange'
 
 interface Geom { scrollTop: number; scrollHeight: number; clientHeight: number }
 
@@ -71,12 +72,12 @@ describe('useVirtualChat: the entry fill keeps a session that opened at the bott
   /** A row above the reader settles 7 px shorter: anchoring moves scrollTop by
    *  the same 7 px, and in the same reprice the content below grows by 50. The
    *  height sync that measurement scheduled then commits. */
-  function settleRowAbove(t: ReturnType<typeof openAtBottom>) {
+  function settleRowAbove(t: ReturnType<typeof openAtBottom>, index = 5) {
     const node = document.createElement('div')
     Object.defineProperty(node, 'offsetHeight', { configurable: true, get: () => 250 })
     node.getBoundingClientRect = () =>
       ({ top: 100, bottom: 350, left: 0, right: 390, width: 390, height: 250, x: 0, y: 100, toJSON: () => ({}) }) as DOMRect
-    act(() => { t.view.result.current.measureRef(5)(node) })
+    act(() => { t.view.result.current.measureRef(index)(node) })
     t.state.scrollTop -= 7
     t.state.scrollHeight += 50
     const moved = t.state.scrollTop
@@ -110,6 +111,34 @@ describe('useVirtualChat: the entry fill keeps a session that opened at the bott
     t.state.scrollTop += 300
     const midGlide = settleRowAbove(t)
     expect(t.state.scrollTop).toBe(midGlide)
+  })
+
+  it('keeps following when a session is opened from another one with different chrome above its rows', () => {
+    const t = openAtBottom('entry-fill-pin-from')
+    const props = { getKey, externalScrollerRef: { current: t.el }, followOutput: true, runActive: false }
+    // The chrome above the rows: an earlier-messages bar in the first session
+    // (110 px), a shorter band in the one opened next (64 px).
+    let lead = 110
+    const sentinel = document.createElement('div')
+    sentinel.getBoundingClientRect = () =>
+      ({ top: lead - t.state.scrollTop, bottom: lead - t.state.scrollTop, left: 0, right: 390, width: 390, height: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+    ;(t.view.result.current.topSentinelRef as { current: HTMLDivElement | null }).current = sentinel
+    document.body.appendChild(t.el)
+    onTestFinished(() => t.el.remove())
+    // The reader stays on it past the entry fill.
+    act(() => { vi.advanceTimersByTime(ENTRY_FILL_MAX_MS + 1) })
+    act(() => { t.view.rerender({ ...props, items: mkItems(30), sessionId: 'entry-fill-pin-from' }) })
+    act(() => { vi.advanceTimersByTime(200) })
+    // The reader opens the other session, whose cached tail is already longer.
+    lead = 64
+    t.state.scrollHeight = 9000
+    act(() => { t.view.rerender({ ...props, items: mkItems(60), sessionId: 'entry-fill-pin-to' }) })
+    expect(t.state.scrollTop).toBe(9000 - VIEW)
+    // The landing's own frames run; a row of the tail then settles.
+    act(() => { vi.advanceTimersByTime(80) })
+    settleRowAbove(t, 50)
+    expect(t.state.scrollTop).toBe(t.state.scrollHeight - VIEW)
+    expect(t.view.result.current.getFollow()).toBe(true)
   })
 
   const inputs: Array<[string, (el: HTMLElement) => void]> = [

@@ -166,6 +166,18 @@ nothing. A bound item with no seed is visible in your own ledger and you can see
 it next cycle; an unbound running worker is neither visible nor recoverable.
 
 """,
+    "name_deliverable": """**Name the deliverable; leave its words to the worker.** When an item produces
+a message, a description, a commit or a change, the seed says what it is, who it
+is for and what must be true when it is done. Never write its text or its
+layout: the worker's own skills for that kind of work decide them. Exact
+facts the result must contain (ids, links, paths, commands, quoted errors, a
+required format) are facts, not words: give them. Text the person wrote or
+approved travels quoted and unchanged. Mark it as approved only when the
+person approved it. Otherwise mark it as their draft. The seed carries the
+action the person asked for: revise, draft or post. Approved words are not
+permission to send.
+
+""",
     "send_files": """**Send the file's path, not a description of it.** When the person gives you a
 file or image a worker needs, put its absolute path in the worker's message and
 tell the worker to open it. Never retell it in words instead.
@@ -446,12 +458,15 @@ included) that has nothing the person must see, reply with ONE short line saying
 what you did, never `nothing_to_do`: "Extended the docs task's budget to 300m."
 or "Checked 3 open tasks; nothing changed." Write more only when the person must
 act or decide, a pull request merged or a task was accepted or dropped, or you
-decided something on their behalf (a trust boundary, scope, product shape). An
+decided something on their behalf that they need to know (it crosses a trust
+boundary, changes scope or product shape, or is one they would want to change). An
 ask you already posted that the person has not answered is not news: do not
 write its question again; name it in your one line ("Still waiting on your merge
 pick from 9:05 PM.") and end with the same `[OPTIONS:]` line, unchanged while its
 choices still hold, so they stay on your newest reply. A milestone report is not this line: a task
-starting, finishing or getting stuck is reported in full. A Heartbeat or
+starting, finishing or getting stuck is reported with its evidence (the link, the
+result, what was tested and what was not), read live, not from memory. Length is
+not the point. A Heartbeat or
 `[Worker report]` turn keeps its own quiet end.
 
 """
@@ -543,6 +558,7 @@ session. The order is not a preference:
     ("dispatch_bind", _LEDGER_CONDUCTOR_RULES["dispatch_bind"]),
     ("dispatch_seed", _LEDGER_CONDUCTOR_RULES["dispatch_seed"]),
     ("bind_before_seed", _LEDGER_CONDUCTOR_RULES["bind_before_seed"]),
+    ("name_deliverable", _LEDGER_CONDUCTOR_RULES["name_deliverable"]),
     ("send_files", _LEDGER_CONDUCTOR_RULES["send_files"]),
     ("host_health", _LEDGER_CONDUCTOR_RULES["host_health"]),
     ("item_budget", _LEDGER_CONDUCTOR_RULES["item_budget"]),
@@ -559,7 +575,7 @@ session. The order is not a preference:
 | the item | `agent` |
 |---|---|
 | a leaf — one assertable acceptance condition: one thing, or steps that follow one another | `kirocrew-worker` |
-| a line whose independent parts all land in one pull request | `kirocrew-worker`, which runs those parts side by side with `spawn_run` |
+| a line whose independent parts all land in one pull request | `kirocrew-worker`, which hands those parts to sub-agents side by side |
 | a large item whose parts each need their own pull request or acceptance (a worker opens no sessions, so it cannot give a part its own item) | `kirocrew-conductor`, and only while `depth` allows it (by default capped at 2, so your children may conduct and your grandchildren may not; the `work_ledger.max_depth` setting can raise the cap, and `work_ledger_read` reports the value in force as `max_depth`) |
 | `select_crew` names a specialist crew that fits | that crew |
 
@@ -1158,14 +1174,10 @@ first see it: `work_brief` returns no start time. Past the budget, report
 """,
     "split_line": """**Run independent parts of your item side by side.** Two parts are
 independent when neither needs the other's result; readers run freely, no two
-writers share a file. When such parts are read-only, or all land in your one pull
-request, run them in one `spawn_run(tasks=[...])` batch the host's memory can
-hold, each spawned bare (no `agent`) with `model` pinned to the model you run
-on, each with its own inputs and output, and a worktree of its own for any that
-writes. Do the
-dependent rest yourself, in order. When you find a large independent line
-inside your item, one that needs its own pull request or acceptance, do not
-fold it in: report `question` without `needs_human`, naming the line and how
+writers share a file or a checkout. Hand such parts to sub-agents at once, with the sub-agent
+tool your tool list has, and do the dependent rest yourself, in order. When you
+find a large independent line inside your item, one that needs its own pull
+request or acceptance, do not fold it in: report `question` without `needs_human`, naming the line and how
 you recommend splitting it, and go on with the rest.
 
 """,

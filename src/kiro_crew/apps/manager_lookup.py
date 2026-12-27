@@ -482,12 +482,17 @@ def list_apps(*, grant_rows: bool = True) -> list[dict[str, Any]]:
         harness_requirements_grant_row,
     )
     from kiro_crew.apps.host_data_grants import host_data_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.hosts_grant import hosts_grant_row  # noqa: PLC0415
     from kiro_crew.apps.kiro_operations import kiro_operations_grant_row  # noqa: PLC0415
     from kiro_crew.apps.members_grant import members_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.owner_actions_manifest import owner_actions_grant_row  # noqa: PLC0415
     from kiro_crew.apps.pods_grant import pods_grant_row  # noqa: PLC0415
     from kiro_crew.apps.pull_requests_grant import pull_requests_grant_row  # noqa: PLC0415
     from kiro_crew.apps.slack_grant import slack_grant_row  # noqa: PLC0415
     from kiro_crew.apps.unattended_grant import unattended_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.webhook_connections_grant import (  # noqa: PLC0415
+        webhook_connections_grant_row,
+    )
 
     root = apps_dir()
     names = _recorded_app_names(root)
@@ -563,11 +568,14 @@ def list_apps(*, grant_rows: bool = True) -> list[dict[str, Any]]:
                     **slack_grant_row(entry.name, manifest_data),
                     **pods_grant_row(entry.name, manifest_data),
                     **pull_requests_grant_row(entry.name, manifest_data),
+                    **hosts_grant_row(entry.name, manifest_data),
+                    **webhook_connections_grant_row(entry.name, manifest_data),
                     **agent_tools_grant_row(entry.name, manifest_data),
                     **github_cli_grant_row(entry.name, manifest_data),
                     **crew_api_grant_row(entry.name, manifest_data),
                     **aws_cli_grant_row(entry.name, manifest_data),
                     **workflows_grant_row(entry.name, manifest_data),
+                    **owner_actions_grant_row(entry.name, manifest_data),
                     **host_data_grant_row(entry.name, manifest_data),
                     **harness_requirements_grant_row(entry.name, manifest_data),
                     **browser_grant_row(entry.name, manifest_data),
@@ -588,8 +596,13 @@ def list_apps(*, grant_rows: bool = True) -> list[dict[str, Any]]:
     return result
 
 
-def get_app(name: str) -> dict[str, Any] | None:
-    """Return full metadata for a single installed app, or None."""
+def get_app(name: str, *, grant_rows: bool = True) -> dict[str, Any] | None:
+    """Return full metadata for a single installed app, or None.
+
+    ``grant_rows=False`` leaves out the per-family grant rows and their reads, as in
+    :func:`list_apps`: a trust check, which can run on the event loop, reads the record
+    alone.
+    """
     # Deferred: frame_sources stays off an MCP server's pre-list import budget.
     from kiro_crew.apps.agent_tool_grants import agent_tools_grant_row  # noqa: PLC0415
     from kiro_crew.apps.app_workflows import workflows_grant_row  # noqa: PLC0415
@@ -604,12 +617,17 @@ def get_app(name: str) -> dict[str, Any] | None:
         harness_requirements_grant_row,
     )
     from kiro_crew.apps.host_data_grants import host_data_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.hosts_grant import hosts_grant_row  # noqa: PLC0415
     from kiro_crew.apps.kiro_operations import kiro_operations_grant_row  # noqa: PLC0415
     from kiro_crew.apps.members_grant import members_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.owner_actions_manifest import owner_actions_grant_row  # noqa: PLC0415
     from kiro_crew.apps.pods_grant import pods_grant_row  # noqa: PLC0415
     from kiro_crew.apps.pull_requests_grant import pull_requests_grant_row  # noqa: PLC0415
     from kiro_crew.apps.slack_grant import slack_grant_row  # noqa: PLC0415
     from kiro_crew.apps.unattended_grant import unattended_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.webhook_connections_grant import (  # noqa: PLC0415
+        webhook_connections_grant_row,
+    )
 
     # The record's consent check and the row share one read of the manifest.
     read_manifest = _manifest_reader(name)
@@ -630,36 +648,41 @@ def get_app(name: str) -> dict[str, Any] | None:
                 meta.version = manifest.version
         except Exception:
             pass
-    row = {
-        **meta.to_row_dict(),
-        **_approved_grants_row(name),
-        **link_preview_grant_row(name, manifest_data),
-        **message_action_grant_row(name, manifest_data),
-        **link_open_grant_row(name, manifest_data),
-        **composer_action_grant_row(name, manifest_data),
-        **selection_action_grant_row(name, manifest_data),
-        **worker_auto_approve_grant_row(name, manifest_data),
-        **user_session_reach_grant_row(name, manifest_data),
-        **desktop_capabilities_grant_row(name, manifest_data),
-        **frame_sources_grant_row(name, manifest_data),
-        **browser_sites_grant_row(name, manifest_data),
-        **kiro_operations_grant_row(name, manifest_data),
-        **members_grant_row(name, manifest_data),
-        **unattended_grant_row(name, manifest_data),
-        **slack_grant_row(name, manifest_data),
-        **pods_grant_row(name, manifest_data),
-        **pull_requests_grant_row(name, manifest_data),
-        **agent_tools_grant_row(name, manifest_data),
-        **github_cli_grant_row(name, manifest_data),
-        **crew_api_grant_row(name, manifest_data),
-        **aws_cli_grant_row(name, manifest_data),
-        **workflows_grant_row(name, manifest_data),
-        **host_data_grant_row(name, manifest_data),
-        **harness_requirements_grant_row(name, manifest_data),
-        **browser_grant_row(name, manifest_data),
-        **browser_recipes_grant_row(name, manifest_data),
-        "manifest": manifest_data,
-    }
+    row = {**meta.to_row_dict(), **_approved_grants_row(name)}
+    if grant_rows:
+        row.update(
+            {
+                **link_preview_grant_row(name, manifest_data),
+                **message_action_grant_row(name, manifest_data),
+                **link_open_grant_row(name, manifest_data),
+                **composer_action_grant_row(name, manifest_data),
+                **selection_action_grant_row(name, manifest_data),
+                **worker_auto_approve_grant_row(name, manifest_data),
+                **user_session_reach_grant_row(name, manifest_data),
+                **desktop_capabilities_grant_row(name, manifest_data),
+                **frame_sources_grant_row(name, manifest_data),
+                **browser_sites_grant_row(name, manifest_data),
+                **kiro_operations_grant_row(name, manifest_data),
+                **members_grant_row(name, manifest_data),
+                **unattended_grant_row(name, manifest_data),
+                **slack_grant_row(name, manifest_data),
+                **pods_grant_row(name, manifest_data),
+                **pull_requests_grant_row(name, manifest_data),
+                **hosts_grant_row(name, manifest_data),
+                **webhook_connections_grant_row(name, manifest_data),
+                **agent_tools_grant_row(name, manifest_data),
+                **github_cli_grant_row(name, manifest_data),
+                **crew_api_grant_row(name, manifest_data),
+                **aws_cli_grant_row(name, manifest_data),
+                **workflows_grant_row(name, manifest_data),
+                **owner_actions_grant_row(name, manifest_data),
+                **host_data_grant_row(name, manifest_data),
+                **harness_requirements_grant_row(name, manifest_data),
+                **browser_grant_row(name, manifest_data),
+                **browser_recipes_grant_row(name, manifest_data),
+            }
+        )
+    row["manifest"] = manifest_data
     adoption_markers = _adoption_rows_context()
     if adoption_markers is not None:
         _add_adoption_row(row, name, meta, manifest_data, adoption_markers)
@@ -744,6 +767,27 @@ def _absence_is_genuine(meta_path: Path) -> bool:
         except OSError:
             return False
     return True
+
+
+def _record_absent(meta_path: Path) -> bool:
+    """Whether nothing is at *meta_path* and nothing else stands where it would be.
+
+    For a fresh registration, which clears what an earlier install left before it
+    writes: only a missing-file answer from a no-follow ``lstat`` counts, with an
+    unobstructed parent chain (:func:`_absence_is_genuine`). A link, a dangling junction,
+    a permission or I/O error, or anything else there is not absence.
+    """
+    import os
+
+    if is_link_or_junction(meta_path):
+        return False
+    try:
+        os.lstat(meta_path)
+    except FileNotFoundError:
+        return _absence_is_genuine(meta_path)
+    except OSError:
+        return False
+    return False
 
 
 def app_enabled_state(name: str) -> bool | None:
@@ -884,7 +928,9 @@ def set_app_provenance(
     marker it persists WHICH source the app actually came from (*url* plus the
     originating external *registry* id, empty for the bundled catalog), the
     *commit* resolved in that source clone, and the verified *signer* if the
-    admission layer verified one.  Updates resolve from these fields instead of
+    admission layer verified one.  An install or update writes all of these with
+    its record instead (``registry_source_repository``, ``register_external_app``);
+    this changes them on a record that is already there.  Updates resolve from these fields instead of
     re-looking-up the bare name, so a same-named entry published by a different
     registry source cannot capture an installed app's updates.
 

@@ -44,7 +44,7 @@ def candidate_hops(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Every candidate the gate sends to the pool, answered here with its realpath."""
     asked: list[str] = []
 
-    def recording(expanded: str) -> set[str]:
+    def recording(expanded: str, **_kwargs: bool) -> set[str]:
         asked.append(expanded)
         return {os.path.realpath(expanded)}
 

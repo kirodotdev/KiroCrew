@@ -42,7 +42,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from kiro_crew import kept_grants
+from kiro_crew import kept_grants, platform_compat
 from kiro_crew.config.loader import config_dir
 
 logger = logging.getLogger(__name__)
@@ -90,8 +90,10 @@ def _snapshot(so: Any) -> dict[str, Any] | None:
     """
     from kiro_crew.safety_override import POLICY_REVOKED_SOURCE
 
-    now_mono = time.monotonic()
+    # The wall clock first: a suspend between the two reads then only shortens the
+    # record's expiry and moves its activation earlier, never the other way.
     now_wall = time.time()
+    now_mono = platform_compat.deadline_now()
     with so._lock:
         permanent = bool(so._permanent)
         active = bool(so._active) and (permanent or so._expires_at > now_mono)
@@ -428,6 +430,9 @@ def _restore(body: dict[str, Any], fence: int) -> KeptYolo | None:
     if not yolo_policy_permits():
         _audit("denied", f"kept_after_restart, source:{source}, reason:policy")
         return None
+    # The deadline clock first, and the grant is installed from that read: a suspend
+    # between the two reads then only shortens what comes back, never lengthens it.
+    now_mono = platform_compat.deadline_now()
     now = time.time()
     if now < activated_at:
         # The wall clock moved back across the exit, so no remaining time read from
@@ -460,7 +465,12 @@ def _restore(body: dict[str, Any], fence: int) -> KeptYolo | None:
     # Refused at commit when the owner turned YOLO off (any deactivate, with a grant
     # or not) after this boot sampled *fence*: an acknowledged off-switch wins.
     result = so._commit_activation(
-        source, ttl=0 if permanent else remaining, permanent=permanent, fence=fence, age=age
+        source,
+        ttl=0 if permanent else remaining,
+        permanent=permanent,
+        fence=fence,
+        age=age,
+        now_mono=now_mono,
     )
     if not result.active:
         _audit("denied", f"kept_after_restart, source:{source}, reason:activation_refused")

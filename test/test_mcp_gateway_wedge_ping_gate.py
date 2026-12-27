@@ -65,6 +65,7 @@ def _make_backend(
 
     stdin.drain = _drain
     stdin.write = MagicMock()
+    stdin.is_closing = MagicMock(return_value=False)
 
     backend = backend_mod.Backend(
         pool_key=_FakePoolKey(),  # type: ignore[arg-type]

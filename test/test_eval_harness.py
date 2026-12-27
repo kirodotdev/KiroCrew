@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 from pathlib import Path
 
@@ -1153,3 +1154,49 @@ async def test_eval_context_explicitly_reads_default_store_off_loop(tmp_path):
     assert result.passed
     assert len(calls) == 1 and calls[0].startswith("eval_second_")
     assert provider.messages == ["scenario context: question"]
+
+
+class TestJudgeScoreValues:
+    @pytest.mark.asyncio
+    async def test_an_unparseable_reply_stays_out_of_the_log(self, caplog):
+        from kiro_crew.eval.judge import LLMJudge
+
+        class LeakyProvider(MockProvider):
+            async def stream(self, message):
+                self.messages.append(message)
+                yield LLMEvent(
+                    kind=EVENT_TEXT_CHUNK, text='{"score": null, "reason": "secret-token-123"}'
+                )
+                yield LLMEvent(kind=EVENT_COMPLETE)
+
+        judge = LLMJudge(provider_factory=lambda key, **kw: LeakyProvider())
+        await judge.start()
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.eval.judge"):
+            verdict = await judge.judge_turn("desc", "criteria", "user msg", "assistant msg")
+        await judge.shutdown()
+        assert verdict.score == 0
+        assert "unparseable" in caplog.text
+        assert "secret-token-123" not in caplog.text
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "score",
+        ["null", "[1]", "{}", "NaN", "Infinity", "-Infinity", "1" + "0" * 400, "1e308", "0", "6", "-3"],
+    )
+    async def test_judge_unusable_score_is_a_parse_error(self, score):
+        from kiro_crew.eval.judge import LLMJudge
+
+        class OddProvider(MockProvider):
+            async def stream(self, message):
+                self.messages.append(message)
+                yield LLMEvent(
+                    kind=EVENT_TEXT_CHUNK, text='{"score": ' + score + ', "reason": "x"}'
+                )
+                yield LLMEvent(kind=EVENT_COMPLETE)
+
+        judge = LLMJudge(provider_factory=lambda key, **kw: OddProvider())
+        await judge.start()
+        verdict = await judge.judge_turn("desc", "criteria", "user msg", "assistant msg")
+        await judge.shutdown()
+        assert verdict.score == 0
+        assert "parse_error" in verdict.reason

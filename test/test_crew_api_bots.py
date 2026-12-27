@@ -18,6 +18,9 @@ import test_crew_api_app_credential as kit
 import yaml
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
+from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
+    published_credential_holds,
+)
 from jsonschema import Draft202012Validator
 from redaction_structured_cases import github_classic
 from test_shared_crew_teammate_owner_access import TEAMMATES, _publish
@@ -336,8 +339,8 @@ async def test_nothing_of_a_bot_outside_the_grant_is_read_or_answered(world, sto
         assert name not in text
     # No thread key, and no file of any other Bot was opened.
     assert "dm-thread-" not in text
-    assert world.goals == [REVIEWER]
-    assert world.bindings == [REVIEWER]
+    assert set(world.goals) == {REVIEWER}
+    assert set(world.bindings) == {REVIEWER}
 
 
 @pytest.mark.asyncio
@@ -584,7 +587,7 @@ async def test_a_bot_made_again_under_a_granted_name_is_not_listed(world, store,
     assert [row["id"] for row in json.loads(response.body)["data"]] == [REVIEWER]
     assert "writes other things" not in response.body.decode("utf-8")
     # The new Bot's files are not opened either.
-    assert world.goals == [REVIEWER]
+    assert set(world.goals) == {REVIEWER}
     # The grant still names what the owner gave, and the owner still lists the new Bot.
     assert store.grant(tokens["grant_id"])["bots"]["ids"] == [REVIEWER, WRITER]
     assert WRITER in await _ids(_request("limit=100"))
@@ -938,7 +941,7 @@ async def test_limit_and_after_page_through_the_grants_bots(world, store, clock)
     assert [row["id"] for row in first["data"]] == [WRITER, REVIEWER]
     assert (first["first_id"], first["last_id"], first["has_more"]) == (WRITER, REVIEWER, True)
     # Only the page's Bots were read from disk.
-    assert world.goals == [WRITER, REVIEWER]
+    assert set(world.goals) == {WRITER, REVIEWER}
     _, second = await _list(_as_app(_request(f"limit=2&after={REVIEWER}"), store, tokens))
     assert [row["id"] for row in second["data"]] == [PLANNER]
     assert second["has_more"] is False
@@ -966,6 +969,91 @@ async def test_a_cursor_outside_the_grant_is_answered_alike_whether_the_bot_exis
     assert PRIVATE not in exists.body.decode("utf-8")
     # Refused before any Bot's file is read.
     assert (world.goals, world.bindings) == ([], [])
+
+
+#: The one answer to a cursor that names no Bot of the caller's list, whatever it names.
+CURSOR_REFUSED = (
+    400,
+    {"Content-Type": "application/json; charset=utf-8", "Crew-API-Version": "1.0"},
+    {
+        "error": {
+            "type": "invalid_request_error",
+            "code": "invalid_request",
+            "message": "after is not an id of this list; read the list again from the first page",
+            "param": None,
+        }
+    },
+)
+
+
+async def _cursor_answer(store, tokens: dict, name: str) -> tuple[int, dict[str, str], Any]:
+    response = await bots.api_bots(_as_app(_request(f"limit=2&after={name}"), store, tokens))
+    return _without_request_id(response)
+
+
+@pytest.mark.asyncio
+async def test_a_cursor_that_names_a_bot_taken_away_is_the_one_refusal(world, store, clock) -> None:
+    tokens = _grant(store, clock, [WRITER, REVIEWER, PLANNER])
+    _, first = await _list(_as_app(_request("limit=2"), store, tokens))
+    assert first["last_id"] == REVIEWER
+    assert store.update(tokens["grant_id"], pause=False, bots=[WRITER, PLANNER], caller=OWNER)
+    assert await _cursor_answer(store, tokens, REVIEWER) == CURSOR_REFUSED
+    # The app starts again and misses none of its Bots.
+    _, again = await _list(_as_app(_request("limit=2"), store, tokens))
+    assert [row["id"] for row in again["data"]] == [WRITER, PLANNER]
+
+
+@pytest.mark.asyncio
+async def test_a_cursor_that_names_no_bot_at_all_is_the_one_refusal(world, store, clock) -> None:
+    tokens = _grant(store, clock, [WRITER, REVIEWER, PLANNER])
+    assert await _cursor_answer(store, tokens, "never-a-bot") == CURSOR_REFUSED
+
+
+@pytest.mark.asyncio
+async def test_a_cursor_that_names_someone_elses_bot_is_the_one_refusal(
+    world, store, clock
+) -> None:
+    tokens = _grant(store, clock, [WRITER, REVIEWER])
+    _grant(store, clock, [PLANNER])  # another grant's Bot
+    assert await _cursor_answer(store, tokens, PLANNER) == CURSOR_REFUSED
+    assert await _cursor_answer(store, tokens, PRIVATE) == CURSOR_REFUSED  # the owner's own
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [1, 2, 3])
+@pytest.mark.parametrize("after", [None, WRITER])
+@pytest.mark.parametrize(
+    "taken", [{WRITER}, {REVIEWER}, {PLANNER}, {SECRET_KEEPER}, {REVIEWER, PLANNER}]
+)
+async def test_a_page_is_that_of_a_list_that_never_held_the_bot_taken_away(
+    world, store, clock, monkeypatch, limit, after, taken
+) -> None:
+    """The owner takes *taken* away while the page's files are read. Nothing in the
+    answer, the row count and ``has_more`` included, tells that the list held them."""
+    held = [WRITER, REVIEWER, PLANNER, SECRET_KEEPER]
+    query = f"limit={limit}" + (f"&after={after}" if after else "")
+    never = _grant(store, clock, [name for name in held if name not in taken])
+    expected = await bots.api_bots(_as_app(_request(query), store, never))
+    tokens = _grant(store, clock, held)
+    request = _as_app(_request(query), store, tokens)
+    read_goals, in_range, gone = member_goals.read_goals, store.bots_in_range, set()
+
+    def _read_then_taken(slug: str, member: str) -> dict[str, Any]:
+        gone.update(taken)
+        return read_goals(slug, member)
+
+    monkeypatch.setattr(member_goals, "read_goals", _read_then_taken)
+    monkeypatch.setattr(
+        store,
+        "bots_in_range",
+        lambda grant_id, now_is: [n for n in in_range(grant_id, now_is) if n not in gone],
+    )
+    response = await bots.api_bots(request)
+    assert gone == taken
+    if expected.status == 400:
+        assert _without_request_id(response) == _without_request_id(expected) == CURSOR_REFUSED
+    else:
+        assert (response.status, json.loads(response.body)) == (200, json.loads(expected.body))
 
 
 @pytest.mark.asyncio
@@ -1079,3 +1167,21 @@ def test_the_startup_prune_holds_this_path_like_the_owners_roster() -> None:
     assert server_mod._crewmate_prune_gate_holds_path(PATH)
     assert server_mod._crewmate_prune_gate_holds_path("/v1/crew/owner/bots")
     assert not server_mod._crewmate_prune_gate_holds_path("/v1/crew/botsy")
+
+
+@pytest.mark.asyncio
+async def test_a_bot_taken_away_during_the_read_is_left_out(
+    world, store, clock, monkeypatch
+) -> None:
+    tokens = _grant(store, clock, [WRITER, REVIEWER])
+    read_goals = member_goals.read_goals
+
+    def _read_then_taken(slug: str, member: str) -> dict[str, Any]:
+        record = read_goals(slug, member)
+        monkeypatch.setattr(store, "bots_in_range", lambda _grant_id, _now_is: [REVIEWER])
+        return record
+
+    monkeypatch.setattr(member_goals, "read_goals", _read_then_taken)
+    status, body = await _list(_as_app(_request(), store, tokens))
+    assert set(world.goals) == {WRITER, REVIEWER}
+    assert (status, [row["id"] for row in body["data"]]) == (200, [REVIEWER])

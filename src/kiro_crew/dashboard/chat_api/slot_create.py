@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
+from kiro_crew import chat_names
+
 if TYPE_CHECKING:
     from types import TracebackType
 
@@ -232,9 +234,24 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
     title_error = string_field_error("title", raw_title)
     if title_error is not None:
         return title_error
+    from kiro_crew.dashboard import slot_create_mute
+
+    open_muted = body.get("muted", False)
+    if not isinstance(open_muted, bool):
+        return web.json_response(
+            {"error": "muted must be a boolean", "code": "invalid_muted"}, status=400
+        )
     nest_parent, nest_refusal = _requested_nest_parent(request, body)  # display-only parent
     if nest_refusal is not None:
         return nest_refusal
+    if name := "" if body.get("name") is None else str(body["name"]):  # a key is made of text
+        if "app_launch" in body and await asyncio.to_thread(chat_names.holds_credential, name):
+            from kiro_crew.dashboard.app_chat_launch import launch_name_refusal
+
+            return launch_name_refusal()  # one answer, open or not
+        name = await chat_names.usable(state, name, request.get("app", ""), own=True)
+        if not name:
+            return chat_names.refuse("chat_slot_create", request.get("app", ""))
     # An app's page opening a person's chat it declares (`permissions.chatLaunch`):
     # held to that declaration before anything else is read.
     if "app_launch" in body:
@@ -262,11 +279,6 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         work_item, work_item_refusal = await work_item_for_create(request, body)
         if work_item_refusal is not None:
             return work_item_refusal
-    name = body.get("name")
-    if name is not None and not isinstance(name, str):
-        # `get_or_create_slot` normalizes the key with string operations, so a
-        # non-string name would surface there as an unhandled 500.
-        name = str(name)
     # A falsy agent (missing, null, "") keeps meaning "the default"; any other
     # non-string would be stored on the new slot and break every read of it.
     agent = body.get("agent") or ""
@@ -447,6 +459,18 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         # Infra failure loading config must not block slot creation outright, so
         # validation below is skipped rather than failing closed.
         logger.warning("Failed to load config for slot create", exc_info=True)
+    # A hub's `session_create(crew=)` asks (`refuse_unserved_model`) that its model be
+    # judged as a local `session_create` judges one, on the harness this unnamed chat
+    # launches on: refused before anything is made, a Kiro CLI alias stored as that
+    # harness's id. Every other create keeps its model as written.
+    if model and not name and body.get("refuse_unserved_model") is True and cfg is not None:
+        from kiro_crew.dashboard.chat_utils import _normalize_model
+        from kiro_crew.dashboard.session_control_parts.session_create_pins import _child_model_pin
+
+        birth_backend = _birth_spawn_backend(cfg) or ""
+        model, model_reason = _child_model_pin(_normalize_model(model), birth_backend)
+        if model_reason is not None:
+            return web.json_response({"error": model_reason, "code": "model_rejected"}, status=400)
     # A project the person's dashboard asks the new chat to start on, judged the way
     # the project route judges a pick and applied before the chat is first published,
     # so a refused directory leaves no session behind (an app's Sessions New row).
@@ -652,6 +676,9 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         )
         if refusal is not None:
             return refusal
+    # The person mutes every other tab from its menu; a cron's new tab rings before they can.
+    if open_muted and not cron_creator:
+        return slot_create_mute.muted_create_refusal(request, str(name or ""))
 
     # Whether this request will MINT a new live slot, decided before
     # get_or_create_slot runs. `name` can address an already-open slot, which
@@ -759,6 +786,8 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                 return refused
         # Charge only a new allocation, with no await between the check and mint.
         if is_new_slot:
+            if name and chat_names.makes_no_chat(name):  # its chat closed meanwhile
+                return chat_names.refuse("chat_slot_create", request_app)
             _rate = _service.check_session_create(admission_gate.actor_budget(request))
             if _rate is not None:
                 return _rate.refusal_response()
@@ -844,6 +873,21 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             # Same attribution as the send auto-create: a cron-opened slot
             # carries its creator and never reads as a person's own tab.
             slot._created_by = cron_creator_stamp(state, cron_creator)
+            # A reopen takes the mute its saved line holds, so a person's unmute stays.
+            if open_muted and not reopening_persisted_cron:
+                slot.muted = True
+                # The person's unmute saves through the metadata line, which a newborn lacks.
+                state.begin_slot_construction(slot.key)
+                creation_stack.callback(state.end_slot_construction, slot.key)
+                if not await slot_create_mute.write_birth_line_unlisted(
+                    state, slot, _persist_birth_line
+                ):
+                    _retract_failed_newborn(state, slot)
+                    return slot_create_mute.muted_create_unpersisted(
+                        request, slot.key, cron_creator
+                    )
+                state.end_slot_construction(slot.key)
+                slot_create_mute.muted_create_recorded(request, slot.key, cron_creator)
         if nest_parent and is_new_slot:  # before the coalesced broadcast, so it nests at once
             slot._nest_parent, slot._nest_minted = nest_parent, True
         if is_new_slot:

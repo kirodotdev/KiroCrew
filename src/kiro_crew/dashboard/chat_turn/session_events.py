@@ -811,13 +811,17 @@ async def _disarming_first_event_notice(
     A stream that fails or ends before its first event leaves the loop for a
     recovery arm that can wait for a backoff longer than the notice's wait. The
     stream did not stay silent there, so the notice must not land in that wait:
-    this ``finally`` runs before the error or the end reaches the runner.
+    this ``finally`` runs before the error or the end reaches the runner. It closes
+    *events* too, for a runner that leaves this stream early (``_close_event_stream``).
     """
     try:
         async for event in events:
             yield event
     finally:
         _disarm_first_event_notice(turn)
+        close = getattr(events, "aclose", None)
+        if close is not None:
+            await close()
 
 
 def _disarm_first_event_notice(turn: _ChatTurn) -> None:

@@ -6,6 +6,7 @@ and its started client, the autouse crew-log switch, and the ``vetted`` session 
 
 from __future__ import annotations
 
+import sys
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
@@ -25,6 +26,22 @@ from kiro_crew.dashboard.handlers import agent_panel as routes
 
 CREW = "fleet-crew"
 SLUG = "fleet-crew"
+
+
+def install_registry_stand_in(monkeypatch: pytest.MonkeyPatch, store: Any) -> None:
+    """Put *store* in place of the dashboard registry module for one test.
+
+    Both spellings are patched: once imported, ``from ... import instance`` reads the
+    package attribute. ``member_dashboard`` binds the registry when it is first imported,
+    so it is imported before the stand-in goes in: a module first imported under the
+    stand-in keeps it after the test, and a later test of the same process that reads a
+    Bot's dashboard then fails.
+    """
+    import kiro_crew.dashboard.handlers.member_dashboard  # noqa: F401
+    import kiro_crew.dashboard_templates as templates_pkg
+
+    monkeypatch.setitem(sys.modules, "kiro_crew.dashboard_templates.instance", store)
+    monkeypatch.setattr(templates_pkg, "instance", store, raising=False)
 
 
 def _crew_slot(crew_name: str) -> str:

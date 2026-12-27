@@ -253,10 +253,15 @@ async def _retire_left_bound(state: "DashboardState", board: str, item_id: str) 
         logger.warning("remote close sweep: one retire not recorded", exc_info=True)
 
 
-async def on_patrol_tick(state: "DashboardState", board: str) -> None:
-    """The patrol tick's remote step: pull *board*, then sweep closes. Never raises."""
-    await pull_on_patrol(state, board)
+async def on_patrol_tick(state: "DashboardState", board: str) -> bool:
+    """The patrol tick's remote step: pull *board*, then sweep closes. Never raises.
+
+    True when *board* needed a pull (:func:`pull_on_patrol`), which the patrol records
+    so the stranded-loop reconciler keeps such a patrol's ticks running during a turn.
+    """
+    pulled = await pull_on_patrol(state, board)
     await sweep_closes(state)
+    return pulled
 
 
 def ensure_running(_state: DashboardState) -> None:

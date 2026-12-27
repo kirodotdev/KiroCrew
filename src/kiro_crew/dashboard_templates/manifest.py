@@ -268,7 +268,7 @@ class FieldSpec:
     upkeep: Upkeep | None = None
     #: How many seconds a written value stays current, ``0`` for never stale, or
     #: ``None`` for the default (``dashboard_agentic.AGENTIC_STALE_AFTER_DEFAULT_S``).
-    #: Agentic only; read only while the ``dashboard_stale_fields`` preview is on.
+    #: Agentic only; never read in an LTS build.
     stale_after_s: int | None = None
 
 

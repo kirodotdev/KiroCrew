@@ -23,8 +23,10 @@ import sys
 from kiro_crew.channel_host.settings import valid_bot_id, valid_name
 
 
-def connect(server: str, bot: str, builtin: bool = False) -> int:
-    """*builtin*: the server is Kiro bot messaging, whose state has its own folder."""
+def connect(server: str, bot: str, builtin: bool = False, only: str = "") -> int:
+    """*builtin*: the server is Kiro bot messaging, whose state has its own folder.
+    *only*: every tool call must name this conversation (a Bot's own chat, which
+    answers its home channel alone)."""
     from kiro_crew.channel_host.boot import BUILTIN_DIRNAME, STATE_DIRNAME
     from kiro_crew.channel_host.host import runtime_file
     from kiro_crew.config.paths import config_dir
@@ -60,10 +62,18 @@ def connect(server: str, bot: str, builtin: bool = False) -> int:
     ):
         print("channel connect: the key file is not one this host wrote", file=sys.stderr)
         return 2
-    return _serve(url, key, server, member, session)
+    return _serve(url, key, server, member, session, only, builtin)
 
 
-def _serve(url: str, key: str, server: str, member: str, session: str) -> int:
+def _serve(
+    url: str,
+    key: str,
+    server: str,
+    member: str,
+    session: str,
+    only: str = "",
+    builtin: bool = False,
+) -> int:
     from kiro_crew.channel_host.facade_bridge import ChannelBridge
     from kiro_crew.config import KiroCrewConfig
     from kiro_crew.mcp_core_parts.governance import (
@@ -77,13 +87,16 @@ def _serve(url: str, key: str, server: str, member: str, session: str) -> int:
     # kirocrew-core stdio server does.
     boot_platform(KiroCrewConfig.load())
 
-    def permitted() -> bool:
+    def refusal() -> str | None:
         # The same two gates the core send_message tool asks, for the BOT's own
         # session: its capabilities.messaging grant, then the channels member.
-        return (
-            _vet_messaging_governance(session, "channel_server") is None
-            and _vet_channel_governance(session, member, "channel_server") is None
-        )
+        # Kiro bot messaging (*builtin*) is a built-in feature, not a chat app, so
+        # no channels rule applies to it, and as its only check an error evaluating
+        # the grant refuses. The first refusal's own reason is given.
+        why = _vet_messaging_governance(session, "channel_server", fail_closed=builtin)
+        if why is not None or builtin:
+            return why
+        return _vet_channel_governance(session, member, "channel_server")
 
     bridge = ChannelBridge(
         url,
@@ -91,7 +104,8 @@ def _serve(url: str, key: str, server: str, member: str, session: str) -> int:
         server=f"channel-{server}",
         out=sys.stdout.buffer,
         err=sys.stderr,
-        permitted=permitted,
+        refusal=refusal,
         redact=redact_exfiltration_urls_then_credentials,
+        only_conversation=only,
     )
     return bridge.serve(sys.stdin.buffer)

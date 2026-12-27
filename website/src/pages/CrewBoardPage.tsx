@@ -694,7 +694,7 @@ export default function CrewBoardPage() {
       <PageHeader title={i18nT('pages.crewBoard.page_title')} />
       <div className="px-4 pb-8 overflow-y-auto flex-1 min-h-0">
         {conductor ? (
-          <div className="pb-2">
+          <div className="pb-2 pl-rail-offset-0 pr-rail-offset-0">
             <Link
               to={`/chat?sid=${encodeURIComponent(conductor)}`}
               className="text-[11px] underline-offset-2 hover:underline"

@@ -80,7 +80,8 @@ const EXCHANGE_TIMEOUT_MS = 10_000;
  * sent once as a plain fetch through the window's own session, whose cookie jar
  * the page then loads with. A failed exchange still loads the bare URL; the
  * token is never put back. A given `mayLoad` is asked after the exchange, and a
- * false answer leaves the page unloaded.
+ * false answer leaves the page unloaded. Returns once the load has started, with
+ * its promise as `loading` (wrapped, so awaiting this never waits for the page).
  */
 async function loadDashboardWithToken(webContents, url, token, mayLoad) {
   if (token) {
@@ -94,8 +95,8 @@ async function loadDashboardWithToken(webContents, url, token, mayLoad) {
       // The bare load below then shows the signed-out page.
     }
   }
-  if (mayLoad && !(await mayLoad())) return;
-  if (!webContents.isDestroyed()) webContents.loadURL(url);
+  if (mayLoad && !(await mayLoad())) return {};
+  return webContents.isDestroyed() ? {} : { loading: webContents.loadURL(url) };
 }
 
 module.exports = {

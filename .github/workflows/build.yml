@@ -249,10 +249,29 @@ jobs:
           Set-Content -Encoding ascii -LiteralPath (Join-Path $out "Scripts\kirocrew.cmd") `
             -Value @('@echo off', 'setlocal', 'set "PYTHONPATH="', 'set "PYTHONHOME="', '"%~dp0..\python.exe" -s -P -m kiro_crew %*')
           # Every other pip console script in Scripts\ has the same frozen
-          # shebang; turn each into a relocatable <name>.cmd, as
+          # shebang; turn each into a relocatable <name>.exe, as
           # build_backend_windows does. Native uv.exe is left alone.
           & $python -B -s packaging/relocate_windows_scripts.py --root $out
           if ($LASTEXITCODE -ne 0) { throw "relocating the Scripts launchers failed." }
+          # Start a copy of one relocated launcher, beside a script that prints
+          # its arguments, so a pip or launcher-stub change that breaks them
+          # fails here: each argument must arrive exactly as sent.
+          $scripts = Join-Path $out "Scripts"
+          $relocated = @(Get-ChildItem -LiteralPath $scripts -File -Filter "*-script.py")
+          if ($relocated.Count -lt 1) { throw "relocate_windows_scripts.py wrote no <name>-script.py." }
+          $stem = $relocated[0].Name.Substring(0, $relocated[0].Name.Length - "-script.py".Length)
+          $probe = Join-Path $scripts "kc-argv-probe.exe"
+          $probeScript = Join-Path $scripts "kc-argv-probe-script.py"
+          Copy-Item -LiteralPath (Join-Path $scripts "$stem.exe") -Destination $probe
+          Set-Content -Encoding ascii -LiteralPath $probeScript -Value 'import json, sys; print(json.dumps(sys.argv[1:]))'
+          $env:KC_PROBE = "expanded"
+          $got = (& $probe "a&b" "x^y" "%KC_PROBE%" "two words") -join "`n"
+          $code = $LASTEXITCODE
+          $env:KC_PROBE = $null
+          Remove-Item -Force -LiteralPath $probe, $probeScript
+          if ($code -ne 0 -or $got -cne '["a&b", "x^y", "%KC_PROBE%", "two words"]') {
+            throw "a relocated Scripts launcher changed its arguments (exit $code): $got"
+          }
           # Self-containment gate, same as the packaging script's: a missing
           # dependency must fail here, not at gateway boot.
           & $python -s -P -m kiro_crew --version

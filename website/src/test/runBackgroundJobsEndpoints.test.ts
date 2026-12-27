@@ -1,6 +1,6 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { ClientTransport } from '../api/client/transport'
-import { withDeadline } from '../lib/withDeadline'
+import { withDeadline, type DeadlineOptions } from '../lib/withDeadline'
 import { createRunBackgroundJobsEndpoints, RUN_JOB_STOP_DEADLINE_MS, RUN_JOBS_READ_DEADLINE_MS } from '../api/client/runBackgroundJobs'
 
 /** A transport whose deadline helper records how it was called and runs the real one. */
@@ -12,9 +12,9 @@ function fakeTransport(send: (url: string, init?: RequestInit) => Promise<Respon
     jAccepted: vi.fn(async () => ({ ok: 'accepted' })),
     jRunBackgroundJobs: vi.fn(async () => ({ ok: 'list' })),
     sessionKeyHeader: { 'X-Session-Key': 'dashboard:ui' },
-    withJournaledDeadline: <T,>(ms: number, outer: AbortSignal | undefined, endpoint: string, attempt: (s: AbortSignal) => Promise<T>) => {
+    withJournaledDeadline: <T,>(ms: number, outer: AbortSignal | undefined, endpoint: string, attempt: (s: AbortSignal) => Promise<T>, options?: DeadlineOptions) => {
       calls.push({ ms, endpoint, outer })
-      return withDeadline(ms, outer, attempt)
+      return withDeadline(ms, outer, attempt, options)
     },
   }
   return { t, calls, transport: t as unknown as ClientTransport }
@@ -91,5 +91,40 @@ describe('run background-job endpoints', () => {
     expect((caught as Error).name).toBe('TimeoutError')
     expect(errorReport.attachedReport(caught)).toMatchObject({ status: 202, method: 'POST', code: 'timeout' })
     expect(errorReport.recentErrors()).toHaveLength(1)
+  })
+
+  it('keeps a refused Stop and a refused read as refusals when the deadline cuts their body', async () => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    const { ApiError } = await import('../api/apiError')
+    const { t, transport } = fakeTransport(async () => new Response('{', { status: 409 }))
+    // The status arrived; the body read ends only when the deadline's abort cuts it.
+    const refusal = (ms: number) => () => new Promise<never>((_res, rej) => setTimeout(() => rej(new ApiError(409, 'Conflict')), ms + 5))
+    t.jAccepted.mockImplementationOnce(refusal(RUN_JOB_STOP_DEADLINE_MS))
+    t.jRunBackgroundJobs.mockImplementationOnce(refusal(RUN_JOBS_READ_DEADLINE_MS))
+    const ep = createRunBackgroundJobsEndpoints(transport).runBackgroundJobs
+    let stopped: unknown = null
+    let read: unknown = null
+    void ep.runBackgroundJobStop('spawn', 'ab12', 'j1').then(() => {}, (e: unknown) => { stopped = e })
+    void ep.runBackgroundJobs('spawn', 'ab12').then(() => {}, (e: unknown) => { read = e })
+    await vi.advanceTimersByTimeAsync(RUN_JOB_STOP_DEADLINE_MS + 10)
+    expect(stopped).toBeInstanceOf(ApiError)
+    expect((stopped as InstanceType<typeof ApiError>).status).toBe(409)
+    expect(read).toBeInstanceOf(ApiError)
+  })
+
+  it('times out a refusal whose body the deadline cut, unless the bound keeps refusals', async () => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    const { ApiError } = await import('../api/apiError')
+    const refused = () => new Promise<never>((_res, rej) => setTimeout(() => rej(new ApiError(503, 'Service Unavailable')), 105))
+    let plain: unknown = null
+    let kept: unknown = null
+    void withDeadline(100, undefined, refused).then(() => {}, (e: unknown) => { plain = e })
+    void withDeadline(100, undefined, refused, { keepRefusal: true }).then(() => {}, (e: unknown) => { kept = e })
+    await vi.advanceTimersByTimeAsync(110)
+    // Other bounded reads still name the timeout: their notices explain it.
+    expect((plain as Error).name).toBe('TimeoutError')
+    expect(kept).toBeInstanceOf(ApiError)
   })
 })

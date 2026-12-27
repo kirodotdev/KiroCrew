@@ -971,7 +971,7 @@ describe('KiroPrerequisiteGate', () => {
     expect(screen.queryByText('Dashboard loaded')).not.toBeInTheDocument()
   })
 
-  it('asks a signed-out browser to sign in again instead of reporting a Kiro CLI check failure', async () => {
+  it('asks a signed-out browser to sign in instead of reporting a Kiro CLI check failure', async () => {
     // A 403 X-Auth-Required refusal: the gateway never ran the check, so the
     // banner's sign-in is the one remedy and no retry can succeed before it.
     vi.mocked(api.kiroPrerequisite).mockRejectedValue(new ApiError(403, 'session expired', '', true))
@@ -980,9 +980,14 @@ describe('KiroPrerequisiteGate', () => {
       <KiroPrerequisiteGate><div>Dashboard loaded</div></KiroPrerequisiteGate>,
     )
 
-    expect(await screen.findByRole('heading', { name: 'Sign in again to continue.' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Sign in to continue.' })).toBeInTheDocument()
     // The refusal is announced as an error, not dropped into a plain paragraph.
-    expect(screen.getByRole('alert')).toHaveTextContent(/Your sign-in is no longer valid/)
+    // It renders before the refresh answers, so it gives only the sign-in step:
+    // that fits a browser that never signed in as well as one whose sign-in
+    // lapsed, and it does not repeat the banner's lead.
+    const alert = screen.getByRole('alert')
+    expect(alert).toHaveTextContent(/To sign in, run kirocrew token/)
+    expect(alert.textContent).not.toMatch(/expired|no longer valid|again|not signed in/i)
     expect(screen.queryByText('We could not check Kiro CLI.')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
     expect(screen.queryByText('Dashboard loaded')).not.toBeInTheDocument()
@@ -999,7 +1004,7 @@ describe('KiroPrerequisiteGate', () => {
     )
     onTestFinished(() => queryClient.cancelQueries())
 
-    expect(await screen.findByRole('heading', { name: 'Sign in again to continue.' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Sign in to continue.' })).toBeInTheDocument()
     expect(queryClient.getQueryState(['kiro-prerequisite'])?.status).toBe('pending')
     expect(screen.queryByText('Dashboard loaded')).not.toBeInTheDocument()
   })
@@ -1016,7 +1021,7 @@ describe('KiroPrerequisiteGate', () => {
     await waitFor(() => expect(queryClient.getQueryState(['kiro-prerequisite'])?.fetchFailureCount).toBe(1))
     expect(queryClient.getQueryState(['kiro-prerequisite'])?.status).toBe('pending')
     expect(screen.getByText('Dashboard loaded')).toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: 'Sign in again to continue.' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Sign in to continue.' })).not.toBeInTheDocument()
   })
 
   it('shows the probe diagnostic when the backend backstop degrades a probe exception to 200', async () => {

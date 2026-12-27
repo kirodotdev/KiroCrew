@@ -63,6 +63,7 @@ from kiro_crew.mcp_gateway.resource_holder import (
     HolderSpec,
     ResourceHolder,
     describe_session,
+    hold_text,
 )
 from kiro_crew.mcp_gateway.resource_subscription_store import (
     STORE_DIR_LEAF,
@@ -137,6 +138,9 @@ class ResourceEvent:
     #: For ``paused``, whether this event posts the pause notice. A holder pause
     #: emits one event per URI and sets it only on the first, so it posts one notice.
     notify: bool = True
+    #: For ``updated``: the message text a server that declared
+    #: ``resource_holder.DELTA_TEXT_CAPABILITY`` sent with it; empty otherwise.
+    text: str = ""
 
 
 #: Receives every :class:`ResourceEvent`. Called from a holder's read loop: it
@@ -269,9 +273,9 @@ class _Listener:
     def _current(self) -> bool:
         return self.holder is not None and self._service._holders.get(self._key) is self.holder
 
-    def on_update(self, uri: str) -> None:
+    def on_update(self, uri: str, text: str = "") -> None:
         if self._current():
-            self._service._event_arrived(EVENT_UPDATED, self._key, uri)
+            self._service._event_arrived(EVENT_UPDATED, self._key, uri, text=text)
 
     def on_gap(self, uris: list[str]) -> None:
         if self._current():
@@ -344,6 +348,12 @@ class ResourceSubscriptionService:
         #: lands, and discarded when it fails. One entry at most: ``subscribe``
         #: holds ``_lock`` across it.
         self._unsaved: dict[tuple[str, str, str], str] = {}
+        #: The texts of updates held under ``_unsaved``, in arrival order.
+        self._unsaved_texts: dict[tuple[str, str, str], list[str]] = {}
+        #: Those that also held an update without text (it asks for a read).
+        self._unsaved_bare: set[tuple[str, str, str]] = set()
+        #: How many held texts each was over the bound for (said once on release).
+        self._unsaved_dropped: dict[tuple[str, str, str], int] = {}
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -865,9 +875,7 @@ class ResourceSubscriptionService:
                 # URI's gap is judged on the committed record instead: a refused
                 # retry of a paused URI still commits its resume.
                 if uri not in resume_held:
-                    held = self._unsaved.pop(unsaved, "")
-                    if held and saved:
-                        self._emit(held, key, uri)
+                    self._release_held(key, uri, send=saved)
                 self._release_held_events(key, resume_held)
 
     def _hold_events_until_resumed(
@@ -897,9 +905,11 @@ class ResourceSubscriptionService:
         """
         record = self._records.get(key)
         for uri in uris:
-            held = self._unsaved.pop((key[0], key[1], uri), "")
-            if held and record is not None and uri in record.uris and not self.paused(*key, uri):
-                self._emit(held, key, uri)
+            self._release_held(
+                key,
+                uri,
+                send=record is not None and uri in record.uris and not self.paused(*key, uri),
+            )
 
     async def unsubscribe(
         self,
@@ -1343,11 +1353,12 @@ class ResourceSubscriptionService:
                 _log_safe_identifier(key[0]),
             )
 
-    def _event_arrived(self, kind: str, key: tuple[str, str], uri: str) -> None:
+    def _event_arrived(self, kind: str, key: tuple[str, str], uri: str, *, text: str = "") -> None:
         """Publish *kind* for *uri*, or hold it while its subscribe is not saved yet.
 
         Held events collapse into one. A "may have changed" outranks an update,
-        because it also says updates may have been lost.
+        because it also says updates may have been lost. An update's text is
+        held too, each in order, since each carries only what is new.
         """
         if self._closed:
             return
@@ -1355,17 +1366,57 @@ class ResourceSubscriptionService:
         if unsaved in self._unsaved:
             if self._unsaved[unsaved] != EVENT_MAY_HAVE_CHANGED:
                 self._unsaved[unsaved] = kind
+            if not text and kind == EVENT_UPDATED:
+                self._unsaved_bare.add(unsaved)
+            elif text and not hold_text(self._unsaved_texts.setdefault(unsaved, []), text):
+                # Past the bounds the rest are lost: counted, and a "may have changed".
+                self._unsaved[unsaved] = EVENT_MAY_HAVE_CHANGED
+                self._unsaved_dropped[unsaved] = self._unsaved_dropped.get(unsaved, 0) + 1
             return
         record = self._records.get(key)
         if record is None or (uri not in record.uris and uri not in record.paused_uris):
             return
-        self._emit(kind, key, uri)
+        self._emit(kind, key, uri, text=text)
+
+    def _release_held(self, key: tuple[str, str], uri: str, *, send: bool) -> None:
+        """End the hold on *uri*'s events; with *send*, publish what it held.
+
+        A held "may have changed" goes out as one event, and each held text as
+        its own update after it, in arrival order; held updates without text
+        go out as one, as before.
+        """
+        unsaved = (key[0], key[1], uri)
+        held = self._unsaved.pop(unsaved, "")
+        texts = self._unsaved_texts.pop(unsaved, [])
+        bare = unsaved in self._unsaved_bare
+        self._unsaved_bare.discard(unsaved)
+        dropped = self._unsaved_dropped.pop(unsaved, 0)
+        if dropped:
+            logger.warning(
+                "resource subscriptions: %d update text(s) for %s were past the hold "
+                "bound during an unsaved subscribe and were dropped",
+                dropped,
+                _log_safe_identifier(key[0]),
+            )
+        if not (send and held):
+            return
+        if held != EVENT_UPDATED or bare or not texts:
+            self._emit(held, key, uri)
+        for text in texts:
+            self._emit(EVENT_UPDATED, key, uri, text=text)
 
     def _emit(
-        self, kind: str, key: tuple[str, str], uri: str, reason: str = "", *, notify: bool = True
+        self,
+        kind: str,
+        key: tuple[str, str],
+        uri: str,
+        reason: str = "",
+        *,
+        notify: bool = True,
+        text: str = "",
     ) -> None:
         try:
-            self._sink(ResourceEvent(kind, key[0], key[1], uri, reason, notify=notify))
+            self._sink(ResourceEvent(kind, key[0], key[1], uri, reason, notify=notify, text=text))
         except Exception as exc:  # noqa: BLE001 - a sink fault must not stop a holder's read loop
             logger.error(
                 "resource subscriptions: event sink raised: %s",

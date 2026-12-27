@@ -8,6 +8,7 @@ stop matching on the next query.
 
 from __future__ import annotations
 
+import math
 import os
 import sqlite3
 
@@ -220,7 +221,9 @@ def test_semantic_chunks_stored_before_the_archive_was_read_are_rebuilt(tmp_path
         store.sync_session(
             "alpha", st, tokenizer.signature, chunking.chunk_messages(live, tokenizer.count_tokens)
         )
-        chunking.backfill_chunks(log, store, tokenizer)
+        chunking.backfill_chunks(
+            log, store, tokenizer, budget_secs=math.inf  # flake-ok: no budget, not a wait
+        )
     finally:
         store.close()
 

@@ -1,7 +1,7 @@
 /**
  * A cron run's and a sub-agent run's background jobs (`/api/crons/{id}/background-jobs`,
  * `/api/spawn/{id}/background-jobs`): the list while the run goes, and a Stop for one
- * job. Behind the `kas_background_jobs` Feature Preview; off, the list is empty.
+ * job.
  *
  * Each job is the chat panel's own wire form (`BackgroundTask`), with an empty `slot`
  * (a run is not a chat) and `can_read_output` false.
@@ -34,7 +34,8 @@ export function createRunBackgroundJobsEndpoints({ get, jfetch, jAccepted, jRunB
   const runBackgroundJobs = {
     runBackgroundJobs: (source: RunJobsSource, id: string, signal?: AbortSignal): Promise<RunBackgroundJobList> => {
       const url = base(source, id)
-      return withJournaledDeadline(RUN_JOBS_READ_DEADLINE_MS, signal, url, s => get(url, undefined, s).then(jRunBackgroundJobs))
+      // A refusal whose body the deadline cut stays that refusal, journaled once.
+      return withJournaledDeadline(RUN_JOBS_READ_DEADLINE_MS, signal, url, s => get(url, undefined, s).then(jRunBackgroundJobs), { keepRefusal: true })
     },
     runBackgroundJobStop: (source: RunJobsSource, id: string, taskId: string): Promise<{ task_id?: string; confirmed?: boolean }> => {
       const url = base(source, id) + '/' + encodeURIComponent(taskId) + '/stop'
@@ -47,7 +48,7 @@ export function createRunBackgroundJobsEndpoints({ get, jfetch, jAccepted, jRunB
         headers: { 'Content-Type': 'application/json', ...sessionKeyHeader },
         body: '{}',
         signal,
-      }).then(r => { status = r.status; return jAccepted(r) })).catch((e: unknown) => {
+      }).then(r => { status = r.status; return jAccepted(r) }), { keepRefusal: true }).catch((e: unknown) => {
         // One journal entry per Stop, pinned to the rejection its notice receives: a
         // failure `jfetch` or `jAccepted` already journaled keeps its own. A deadline
         // that cut the receipt, or a receipt lost before it, is journaled here with the

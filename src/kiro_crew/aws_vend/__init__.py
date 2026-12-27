@@ -1,13 +1,14 @@
-"""AWS credentials for a session whose own AWS files are hidden, after a person's yes.
+"""AWS credentials for a session whose own AWS files are hidden, after a yes.
 
 A session asks with one tool (:data:`ACCESS_TOOL` on :data:`ACCESS_SERVER`). The
 gateway resolves which account and role the request means through the owner's
-host setup, and a person confirms the first use of each one since the gateway
-started (``hold``). That yes covers every session. From then on an ``aws``
+host setup, and the first use of each one since the gateway started needs a yes
+(``hold``): a person's, which covers every session, or the asking session's own
+Trust or YOLO, which covers that session alone. From then on an ``aws``
 command in a session runs a small helper (``helper``), the helper asks the
 gateway's listener (``listener``), and the listener hands back freshly resolved
-credentials for the confirmed identity (``handout``). Nothing is handed out for
-an identity no person confirmed, under any approval mode.
+credentials for the confirmed identity (``handout``). Nothing is handed out to a
+session for an identity that neither confirmed.
 
 Everything that says who may have what is in this gateway's memory (``state``):
 a restart forgets every confirm. No secret value is logged, recorded or returned

@@ -151,8 +151,10 @@ class TestTheRanking:
         log = ConversationLog(base_dir=tmp_path)
         log.update_metadata("secret-proj", {"memory_mode": "incognito"})
         _window(monkeypatch, 1)
-        rows = log.search_sessions("walrus", folders=FolderScope(frozenset({"proj", "proj-sub"})))
-        assert rows.eligible == 2
+        scope = FolderScope(frozenset({"proj", "proj-sub"}))
+        # A caller that hides private rows leaves them out; the owner counts them.
+        assert log.search_sessions("walrus", folders=scope, visible_only=True).eligible == 2
+        assert log.search_sessions("walrus", folders=scope).eligible == 3
 
     def test_the_memo_prune_sees_the_unscoped_window_and_the_content_prune_is_skipped(
         self, tmp_path: Path, monkeypatch

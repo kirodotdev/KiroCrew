@@ -234,6 +234,29 @@ async def test_a_granted_mint_is_flagged_and_nothing_else_is(isolated_status):
 
 
 @pytest.mark.asyncio
+async def test_a_granted_mint_the_engine_did_not_save_is_flagged(isolated_status):
+    # A tab that reloaded during that Connect has no mint row of its own to read it from.
+    # Nothing was saved, so grant files a failed check left on disk stay unproven.
+    _set_facts(
+        granted={_NOTION["mcp_url"]},
+        rows={
+            "notion": {"state": "granted", "token": "t", "not_saved": True},
+            "linear": {"state": "granted", "token": "t"},
+        },
+    )
+    statuses = _by_slug(await status.collect_connection_statuses())
+    assert statuses["notion"]["mintNotSaved"] is True
+    assert "mintGranted" not in statuses["notion"]
+    assert "mintNotSaved" not in statuses["linear"]
+    # An unclaimed premint is nobody's attempt.
+    _set_facts(
+        rows={"notion": {"state": "granted", "token": "t", "not_saved": True, "shared": True}}
+    )
+    statuses = _by_slug(await status.collect_connection_statuses())
+    assert "mintNotSaved" not in statuses["notion"]
+
+
+@pytest.mark.asyncio
 async def test_connected_since_is_stable_across_reads(isolated_status):
     _set_facts(granted={_NOTION["mcp_url"]})
 

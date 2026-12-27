@@ -41,11 +41,13 @@ import re
 import struct
 import subprocess
 import sys
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.kiro_cli_bundle import powershell_single_quoted
 
@@ -715,38 +717,72 @@ async def stage(
 ) -> Path:
     """Download (unless already staged) and verify the installer; return its path.
 
-    A staged file that fails verification is deleted, so the next try downloads
-    it again rather than trusting it. Two stagers of one release (the night's and
-    a terminal's ``kirocrew update``) each download to a part of their own; a
-    rename that fails while the other's file is at the target verifies that file.
+    A staged file that fails verification is never trusted: a fresh download
+    replaces it. Two stagers of one release (the night's and a terminal's
+    ``kirocrew update``) each download to a part of their own and verify it before
+    renaming it into place, so the staged name only ever receives verified files
+    and no stager deletes it: a delete could land on the file the other stager
+    just put there. A rename Windows refuses because the other stager holds the
+    staged file open to check it keeps the verified part: the staged file is used
+    when it verifies, and otherwise the rename is retried once this stager's own
+    check of it is over, so a bad leftover cannot cost a stager its download.
     """
     target = staged_path(release)
     await asyncio.to_thread(lambda: target.parent.mkdir(parents=True, exist_ok=True))
-    have = await asyncio.to_thread(target.is_file)
-    if not have:
-        part = target.with_name(f"{target.name}.{uuid.uuid4().hex}.part")
+    if await asyncio.to_thread(target.is_file):
         try:
-            await download(release, part)
-            try:
-                await asyncio.to_thread(os.replace, part, target)
-            except OSError as exc:
-                # The other stager pruned our part, or Windows holds the target open.
-                if not await asyncio.to_thread(target.is_file):
-                    raise DesktopUpdateError(
-                        ERR_DOWNLOAD, f"The installer could not be staged: {exc}"
-                    ) from exc
-        finally:
-            await asyncio.to_thread(_unlink_quietly, part)
-        await asyncio.to_thread(_prune_staging, target)
+            await _verify(target, release, publishers, signature_reader)
+            return target
+        except DesktopUpdateError:
+            pass
+    # The part keeps the installer's own suffix: its signature is read under this name.
+    part = target.with_name(f"{target.name}.{uuid.uuid4().hex}.part{target.suffix}")
     try:
-        await asyncio.to_thread(verify_digest, target, release)
-        await asyncio.to_thread(
-            lambda: verify_signature(target, publishers, reader=signature_reader)
-        )
-    except DesktopUpdateError:
-        await asyncio.to_thread(_unlink_quietly, target)
-        raise
+        await download(release, part)
+        await _verify(part, release, publishers, signature_reader)
+        await _place(part, target, release, publishers, signature_reader)
+    finally:
+        await asyncio.to_thread(_unlink_quietly, part)
+    await asyncio.to_thread(_prune_staging, target)
     return target
+
+
+async def _place(
+    part: Path,
+    target: Path,
+    release: FeedRelease,
+    publishers: tuple[str, ...],
+    signature_reader: Callable[[Path], dict[str, Any]],
+) -> None:
+    """Rename the verified *part* onto *target*, or settle for a verified target."""
+    try:
+        await asyncio.to_thread(replace_with_retry, part, target)
+        return
+    except OSError:
+        # Windows refuses the rename while another stager holds the target open to check it.
+        pass
+    if await asyncio.to_thread(target.is_file):
+        try:
+            await _verify(target, release, publishers, signature_reader)
+            return
+        except DesktopUpdateError:
+            pass
+    # Checking the target read the same file the sibling is hashing, so what is left
+    # of the sibling's hold is about its signature read.
+    try:
+        await asyncio.to_thread(replace_with_retry, part, target, budget_s=_SIGNATURE_TIMEOUT_SECS)
+    except OSError as exc:
+        raise DesktopUpdateError(ERR_DOWNLOAD, f"The installer could not be staged: {exc}") from exc
+
+
+async def _verify(
+    path: Path,
+    release: FeedRelease,
+    publishers: tuple[str, ...],
+    signature_reader: Callable[[Path], dict[str, Any]],
+) -> None:
+    await asyncio.to_thread(verify_digest, path, release)
+    await asyncio.to_thread(lambda: verify_signature(path, publishers, reader=signature_reader))
 
 
 def _unlink_quietly(path: Path) -> None:
@@ -757,13 +793,41 @@ def _unlink_quietly(path: Path) -> None:
 
 
 def _prune_staging(keep: Path) -> None:
-    """Drop installers staged for other versions; they are 400 MB each."""
+    """Drop installers staged for other versions; they are 400 MB each.
+
+    A part of *keep*'s own release stays while another stager may still be
+    downloading or verifying it, that is until it is older than both time limits
+    together; an older one was left by a stager that was killed.
+    """
     try:
         entries = list(keep.parent.iterdir())
     except OSError:
         return
+    abandoned_before = time.time() - (DOWNLOAD_TIMEOUT_SECS + _SIGNATURE_TIMEOUT_SECS)
     for entry in entries:
-        if entry != keep and entry.is_file() and entry.suffix in (".exe", ".part"):
+        if entry == keep or not entry.is_file() or entry.suffix not in (".exe", ".part"):
+            continue
+        if entry.name.startswith(f"{keep.name}."):
+            try:
+                if entry.stat().st_mtime > abandoned_before:
+                    continue
+            except OSError:
+                continue
+        _unlink_quietly(entry)
+
+
+def drop_staged_installer(version: str) -> None:
+    """Drop the installer staged for *version* once that version runs."""
+    try:
+        entries = list(staging_dir().iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        if (
+            entry.name.startswith(f"{version}-")
+            and entry.is_file()
+            and entry.suffix in (".exe", ".part")
+        ):
             _unlink_quietly(entry)
 
 
@@ -942,6 +1006,13 @@ function Finish($ok, $err) {
   $r = [pscustomobject]@{ version = $Version; ok = $ok; error = $err; finished = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
   try { $r | ConvertTo-Json -Compress | Set-Content -LiteralPath $ResultPath -Encoding UTF8 } catch { Log "result not written: $_" }
 }
+# Finish overwrites this record, so one still in this phase names a helper that
+# ended without a result (ended_helper_error), unless the installer it names runs.
+function Save-Started($InstallerPid) {
+  $r = [ordered]@{ version = $Version; phase = 'started'; pid = $PID }
+  if ($InstallerPid) { $r['installer'] = $InstallerPid }
+  try { [pscustomobject]$r | ConvertTo-Json -Compress | Set-Content -LiteralPath $ResultPath -Encoding UTF8 } catch { Log "start record not written: $_" }
+}
 function Restart-Gateway {
   if ($RestartArgv.Count -eq 0) { return }
   try {
@@ -961,6 +1032,7 @@ function Restart-Gateway {
 }
 $proc = $null
 $RunDir = $null
+Save-Started
 try {
   Log "waiting for pids $($WaitPids -join ',') to exit"
   $deadline = (Get-Date).AddSeconds($WaitSecs)
@@ -1031,6 +1103,7 @@ try {
   # directory and must come last, unquoted. An install with no install-info
   # record can still be nested below it (accepted; see the spec).
   $proc = Start-Process -FilePath $run -ArgumentList '/S', "/$Scope", "/D=$dest" -PassThru -WindowStyle Hidden
+  Save-Started $proc.Id
   if (-not $proc.WaitForExit($InstallSecs * 1000)) { throw "the installer did not finish within $InstallSecs seconds" }
   if ($proc.ExitCode -ne 0) { throw "the installer exited with $($proc.ExitCode)" }
   $now = $null
@@ -1333,11 +1406,43 @@ def hand_off(
     return pid
 
 
+def _ended_helper(result: dict[str, Any]) -> str | None:
+    """For the helper's start record: the failure once its pid is gone, else ``None``.
+
+    While the installer it started still runs, it is still replacing files: not over.
+    """
+    from kiro_crew import platform_compat
+
+    pid = result.get("pid")
+    if not isinstance(pid, int) or platform_compat.pid_exists(pid):
+        return None
+    installer = result.get("installer")
+    if isinstance(installer, int) and platform_compat.pid_exists(installer):
+        return None
+    return (
+        f"The installer helper (pid {pid}) ended without a result for the update to "
+        f"{result.get('version')}."
+    )
+
+
+def ended_helper_error(version: str) -> str | None:
+    """The failure of a helper for *version* that ended before it wrote its result."""
+    result = read_result()
+    if not result or result.get("version") != version or result.get("phase") != "started":
+        return None
+    return _ended_helper(result)
+
+
 def result_error_for(version: str) -> str | None:
-    """The helper's failure for *version*, or ``None`` when it did not fail for it."""
+    """The helper's failure for *version*, or ``None`` when it did not fail for it.
+
+    A start record counts only once its helper is gone (:func:`ended_helper_error`).
+    """
     result = read_result()
     if not result or result.get("version") != version or result.get("ok") is True:
         return None
+    if result.get("phase") == "started":
+        return _ended_helper(result)
     error = result.get("error")
     return error if isinstance(error, str) and error else "The desktop update did not install."
 
@@ -1353,6 +1458,7 @@ __all__ = [
     "app_settings_path",
     "desktop_app_running",
     "desktop_channel",
+    "ended_helper_error",
     "externally_managed",
     "fetch_feed",
     "hand_off",

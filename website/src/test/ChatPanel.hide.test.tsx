@@ -102,6 +102,10 @@ Object.defineProperty(window, 'matchMedia', {
 })
 
 import ChatPage from '../pages/ChatPage'
+import { api } from '../api/client'
+import { captureMockDefaults } from './mockDefaults'
+
+const restoreApiDefaults = captureMockDefaults(api)
 
 function makeStore() {
   return configureStore({
@@ -153,6 +157,7 @@ async function renderChat(
 }
 
 beforeEach(() => {
+  restoreApiDefaults()
   sessionStorage.clear()
   localStorage.clear()
 })
@@ -197,21 +202,16 @@ describe('ChatPanel hide on the full chat', { timeout: 20_000 }, () => {
   })
 
   it('reports no drawn rows once Split View replaces the single-chat transcript', async () => {
-    const { api } = await import('../api/client')
     const config = vi.mocked(api.dashboardConfig)
     config.mockResolvedValue({ quick_send: false, decisions_enabled: false, session_grid: true } as never)
-    try {
-      const report = vi.fn()
-      // A panel without conversationOnly mounts the page with its own chrome, Split View included.
-      await renderChat(undefined, report, undefined)
-      await waitFor(() => expect(report).toHaveBeenLastCalledWith([expect.objectContaining({ content: ASSISTANT.content })]))
-      await waitFor(() => expect(config).toHaveBeenCalled())
-      // Entering Split View, as the title bar's Split control does.
-      await act(async () => { splitControl.set?.(true) })
-      expect(await screen.findByTestId('session-grid')).toBeTruthy()
-      expect(report).toHaveBeenLastCalledWith(null)
-    } finally {
-      config.mockResolvedValue({ quick_send: false, decisions_enabled: false } as never)
-    }
+    const report = vi.fn()
+    // A panel without conversationOnly mounts the page with its own chrome, Split View included.
+    await renderChat(undefined, report, undefined)
+    await waitFor(() => expect(report).toHaveBeenLastCalledWith([expect.objectContaining({ content: ASSISTANT.content })]))
+    await waitFor(() => expect(config).toHaveBeenCalled())
+    // Entering Split View, as the title bar's Split control does.
+    await act(async () => { splitControl.set?.(true) })
+    expect(await screen.findByTestId('session-grid')).toBeTruthy()
+    expect(report).toHaveBeenLastCalledWith(null)
   })
 })

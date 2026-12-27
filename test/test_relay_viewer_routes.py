@@ -1043,17 +1043,21 @@ async def test_a_personal_crew_is_minted_with_the_sign_ins_profile(viewer) -> No
 
 
 @pytest.mark.asyncio
-async def test_a_team_crew_is_minted_with_no_profile_even_when_signed_in_with_one(
-    viewer, monkeypatch
+@pytest.mark.parametrize("profile", [PROFILE, ""])
+async def test_a_team_crew_is_minted_with_the_sign_ins_profile(
+    viewer, monkeypatch, profile
 ) -> None:
+    # CPS refuses a mint that names no profile with ValidationException, so a team
+    # Crew sends the sign-in's profile exactly as a personal one does. A sign-in with
+    # no profile of its own has none to send, and the mint goes out without one.
     async def _list(url, bearer, *, crew_domain, token_type="", profile_arn=""):
         return cps.CrewList((TEAM_CREW,))
 
     monkeypatch.setattr(cps, "list_crew_endpoints", _list)
-    viewer.profile_arn = PROFILE
+    viewer.profile_arn = profile
     async with _client() as client:
         assert (await _mint(client)).status == 200
-    assert viewer.profile_arns == [""]
+    assert viewer.profile_arns == [profile]
 
 
 @pytest.mark.asyncio

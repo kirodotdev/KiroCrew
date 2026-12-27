@@ -1,3 +1,4 @@
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { useState, useMemo, useEffect, useId, useRef } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useMutationState, useQueryClient } from '@tanstack/react-query'
@@ -33,7 +34,7 @@ import { EMPTY_FORM, useSkillDraftGuard } from './useSkillDraftGuard'
 
 import { Trans } from 'react-i18next'
 
-import { fmtDateTime, fmtList, fmtNumber, fmtRelative } from '../../i18n/format'
+import { fmtDateTime, fmtList, fmtNumber, fmtRelative, fmtUnit } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { parseErrorCode, findReport, type ErrorReport } from '../../utils/errorReport'
@@ -99,7 +100,8 @@ function sourceLabel(source: Skill['source']): string | null {
   }
 }
 
-export default function SkillsTab() {
+/** `checkHours`: idle hours after which a session that did not time out before is checked for skills; undefined while no check runs. */
+export default function SkillsTab({ checkHours }: { checkHours?: number }) {
   const { confirm, cancel, confirmDialog } = useConfirm()
   const provider = useProvider()
   const queryClient = useQueryClient()
@@ -295,6 +297,7 @@ export default function SkillsTab() {
     } else updateSkill.mutate({ key, content: assembleSkillContent(formData), base: current.hash })
   }
 
+  const deleteHeld = useOwnerOnlyAction('library.delete')
   const deleteSkill = useMutation({
     mutationFn: (key: string) => api.deleteSkill(key),
     onMutate: async (key) => {
@@ -616,7 +619,7 @@ export default function SkillsTab() {
       * `:first-child` with the pending count, so a positional rule would make
       * the gap depend on it. */}
     <h4 className="text-sm font-semibold text-text-strong mb-2 flex flex-wrap items-center gap-2">{i18nT('pages.overview.skillsTab.skills_count', { count: skills.length })} <InfoTip text={i18nT('pages.overview.skillsTab.skills_tip')} /> <span className="w-full md:w-auto md:ml-auto flex flex-col md:flex-row items-stretch md:items-center [&>button]:justify-center md:[&>button]:justify-start gap-2"><Btn onClick={showBudget} className="text-accent border-accent/30 bg-accent/5 hover:bg-accent/10">{i18nT('pages.overview.skillsTab.budget_doorway_static')}</Btn><Btn onClick={() => setSkillBrowserOpen(true)} {...uiLocation('skills.add')}><Download size={14} /> {i18nT('pages.overview.skillsTab.add_skill')}</Btn><Btn primary disabled={seeding || updateSkill.isPending} onClick={() => { if (seeding || updateSkill.isPending) return; leaveDraft(editDirty, () => { setDetailEditing(false); setFormData(EMPTY_FORM); setCreateError(''); setCreating(true) }) }} {...uiLocation('skills.create')}>{i18nT('pages.overview.skillsTab.create_new_skill')}</Btn></span></h4>
-    <p className="text-[12px] text-muted mb-2"><Trans i18nKey="pages.overview.skillsTab.auto_create_hint" components={{ settingRef: <SettingRef configKey="skills.auto_create_from_sessions" /> }} /></p>
+    <p className="text-[12px] text-muted mb-2"><Trans i18nKey={checkHours === undefined ? 'pages.overview.skillsTab.auto_create_hint' : 'pages.overview.skillsTab.auto_create_on'} values={{ hours: fmtUnit(checkHours ?? 0, 'hour', { unitDisplay: 'long' }) }} components={{ settingRef: <SettingRef configKey="skills.auto_create_from_sessions" /> }} /></p>
     <Card>
       {/* Wraps instead of squeezing the search: beside the sort and refresh
         * controls, a 320px pane leaves the field about 80px wide. */}
@@ -825,7 +828,7 @@ export default function SkillsTab() {
                           would clear the second's failure notice, and the
                           optimistic snapshots would restore each other's
                           rows. One delete at a time, like the create modal. */}
-                      <Btn danger disabled={deleteSkill.isPending} onClick={async () => {
+                      <Btn danger disabled={deleteSkill.isPending || deleteHeld} title={deleteHeld ? i18nT('sharedCrew.owner_only') : undefined} onClick={async () => {
                         if (deleteSkill.isPending) return
                         const key = selectedSkill.key
                         const ok = await confirm({

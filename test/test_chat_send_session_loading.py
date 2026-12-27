@@ -221,11 +221,11 @@ async def test_restore_publishes_its_keys_before_the_plan_is_built(state, monkey
 
     seen = []
 
-    def plan(_log, keys):
+    def plan(_log, keys, _transcripts):
         seen.append(state.restoring_open_slot_keys)
         return [], None
 
-    monkeypatch.setattr(rd, "_read_open_slots_snapshot", lambda: (["chat-1-100"], True))
+    monkeypatch.setattr(rd, "_read_open_slots_snapshot", lambda: (["chat-1-100"], {}, True))
     monkeypatch.setattr(rd, "_build_kiro_model_map", lambda: {})
     monkeypatch.setattr(rd, "_open_slot_restore_plan", plan)
     state.conversation_log = MagicMock()

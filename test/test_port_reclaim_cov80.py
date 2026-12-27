@@ -13,6 +13,7 @@ No test here shells out or signals a real process: ``subprocess.check_output``,
 
 from __future__ import annotations
 
+import logging
 import subprocess
 
 import pytest
@@ -142,14 +143,20 @@ async def test_posix_denied_sigkill_reports_failure(monkeypatch) -> None:
 
 @pytest.mark.asyncio
 async def test_windows_uses_the_process_tree_killer(monkeypatch) -> None:
-    """On Windows the whole tree is reaped, or kiro-cli children are orphaned."""
+    """On Windows the whole tree is reaped, or kiro-cli children are orphaned, and the
+    tree kill is awaited: the sync one blocks the event loop the reclaim runs on."""
     killed: list[tuple[int, int]] = []
 
+    async def _tree_async(pid: int, sig: int) -> bool:
+        killed.append((pid, sig))
+        return True
+
+    def _tree_sync(*_a, **_kw):
+        pytest.fail("port reclaim ran the blocking kill_process_tree on the event loop")
+
     monkeypatch.setattr(pr.platform_compat, "IS_WINDOWS", True)
-    monkeypatch.setattr(
-        pr.platform_compat, "kill_process_tree",
-        lambda pid, sig: killed.append((pid, sig)),
-    )
+    monkeypatch.setattr(pr.platform_compat, "kill_process_tree_async", _tree_async)
+    monkeypatch.setattr(pr.platform_compat, "kill_process_tree", _tree_sync)
     monkeypatch.setattr(cli_server, "_pid_exited", lambda _pid: True)
 
     assert await pr._terminate_pids([99], term_wait=0.05, kill_wait=0.05, poll=0.01)
@@ -181,25 +188,38 @@ async def test_windows_permission_error_reports_failure(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_windows_taskkill_oserror_rechecks_liveness(monkeypatch) -> None:
+async def test_windows_taskkill_oserror_rechecks_liveness(monkeypatch, caplog) -> None:
     """A generic taskkill failure is resolved by asking whether the pid is gone.
 
-    Still alive -> failure; already gone -> success. Guessing from the OSError
-    alone would mislabel both.
+    Still alive -> failure; already gone -> success, with the error logged.
+    Guessing from the OSError alone would mislabel both.
     """
 
     def _tree(_pid: int, _sig: int) -> None:
         raise OSError("taskkill blew up")
 
+    caplog.set_level(logging.WARNING, logger=pr.logger.name)
     monkeypatch.setattr(pr.platform_compat, "IS_WINDOWS", True)
     monkeypatch.setattr(pr.platform_compat, "kill_process_tree", _tree)
     monkeypatch.setattr(cli_server, "_pid_exited", lambda _pid: True)
 
+    def _warnings() -> list[str]:
+        return [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == pr.logger.name and r.levelno == logging.WARNING
+        ]
+
     monkeypatch.setattr(pr.platform_compat, "pid_exists", lambda _pid: True)
     assert await pr._terminate_pids([99], term_wait=0.02, kill_wait=0.02, poll=0.01) is False
+    assert not [m for m in _warnings() if "taskkill blew up" in m]
+    caplog.clear()
 
     monkeypatch.setattr(pr.platform_compat, "pid_exists", lambda _pid: False)
     assert await pr._terminate_pids([99], term_wait=0.02, kill_wait=0.02, poll=0.01) is True
+    gone = [m for m in _warnings() if "taskkill blew up" in m]
+    assert len(gone) == 1
+    assert "99" in gone[0]
 
 
 # _describe_holders — the log line an operator has to act on
