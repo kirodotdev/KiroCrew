@@ -183,10 +183,20 @@ describe('Task Runner opened at the step that asked', () => {
       runs.answered = new Promise<void>(r => { done = r })
       return async () => { await act(async () => { done() }) }
     }
-    const type = async () => {
-      await waitFor(() => expect(field()).toHaveValue('do 2 for Fruit order'))
-      fireEvent.change(field()!, { target: { value: 'half an answer' } })
-    }
+    /** Type the moment the step shows its text: in the same task as the commit that shows it,
+     *  before React runs that commit's effects, as a person typing at once does. */
+    const type = () => new Promise<void>(resolve => {
+      const typeOnce = () => {
+        const shown = field()
+        if (!shown || (shown as HTMLTextAreaElement).value !== 'do 2 for Fruit order') return false
+        watcher.disconnect()
+        fireEvent.change(shown, { target: { value: 'half an answer' } })
+        resolve()
+        return true
+      }
+      const watcher = new MutationObserver(() => { typeOnce() })
+      if (!typeOnce()) watcher.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true })
+    })
     /** Plan or run an idea, and answer a step from the bell before the plan is ready. */
     const planThenAnswer = async (how: 'Plan' | 'Run', on = true) => {
       const ready = later()
