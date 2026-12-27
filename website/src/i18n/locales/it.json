@@ -14458,6 +14458,7 @@
       "share_all_list_aria": "Server da condividere",
       "share_all_confirm": "Attiva questi {{count}}",
       "share_all_cancel": "Annulla",
+      "share_restarts_chats": "Se attivi o disattivi Condividi, le tue chat aperte possono riavviarsi. Una chat che sta rispondendo si riavvia quando finisce la risposta, ma le sue chiamate in corso ai server condivisi possono non riuscire.",
       "enable_all_review_skipped_names": "Saltati: {{names}}.",
       "approval_not_approvable_here": "Il comando di questo server non può essere approvato per la condivisione, quindi continua a essere eseguito in ogni sessione.",
       "approval_over_launch_cap": "Troppi agenti avviano questo server con impostazioni diverse (il limite è {{cap}}). Toglilo da alcuni agenti, poi premi Rimuovi: il server resta, si ferma solo la condivisione e torna il suo interruttore, così puoi condividerlo di nuovo.",

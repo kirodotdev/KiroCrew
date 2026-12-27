@@ -14458,6 +14458,7 @@
       "share_all_list_aria": "Serveurs à partager",
       "share_all_confirm": "Activer ces {{count}}",
       "share_all_cancel": "Annuler",
+      "share_restarts_chats": "Activer ou désactiver Partage peut redémarrer tes chats ouverts. Un chat en train de répondre redémarre à la fin de sa réponse, mais ses appels en cours aux serveurs partagés peuvent échouer.",
       "enable_all_review_skipped_names": "Ignorés : {{names}}.",
       "approval_not_approvable_here": "La commande de ce serveur ne peut pas être approuvée pour le partage, elle continue donc de s’exécuter dans chaque session.",
       "approval_over_launch_cap": "Trop d’agents lancent ce serveur avec des réglages différents (la limite est de {{cap}}). Enlève-le de certains agents, puis appuie sur Retirer : le serveur reste, seul le partage s’arrête, et son interrupteur revient pour que tu puisses le partager à nouveau.",

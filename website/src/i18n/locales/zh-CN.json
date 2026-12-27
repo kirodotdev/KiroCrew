@@ -13750,6 +13750,7 @@
       "share_all_list_aria": "要共享的服务",
       "share_all_confirm": "启用这 {{count}} 个",
       "share_all_cancel": "取消",
+      "share_restarts_chats": "打开或关闭“共享”可能会重启已打开的聊天。正在回复的聊天会在回复结束后重启，但它正在对共享服务器进行的调用可能会失败。",
       "enable_all_review_skipped_names": "已跳过：{{names}}。",
       "approval_not_approvable_here": "此服务器的命令无法批准共享，因此它会继续在每个会话内运行。",
       "approval_over_launch_cap": "以不同设置启动此服务器的代理太多，上限为 {{cap}} 个。请从部分代理中去掉它，然后按“移除”：服务器会保留，只停止共享，开关会重新出现，你可以再次共享它。",

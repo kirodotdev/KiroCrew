@@ -13750,6 +13750,7 @@
       "share_all_list_aria": "공유할 서버",
       "share_all_confirm": "이 {{count}}개 켜기",
       "share_all_cancel": "취소",
+      "share_restarts_chats": "‘공유’를 켜거나 끄면 열린 채팅이 다시 시작될 수 있습니다. 응답 중인 채팅은 응답이 끝나면 다시 시작되지만, 공유 서버에 대해 실행 중인 호출은 실패할 수 있습니다.",
       "enable_all_review_skipped_names": "건너뜀: {{names}}.",
       "approval_not_approvable_here": "이 서버의 명령은 공유용으로 승인할 수 없으므로 각 세션 안에서는 계속 실행됩니다.",
       "approval_over_launch_cap": "이 서버를 서로 다른 설정으로 실행하는 에이전트가 너무 많습니다. 한도는 {{cap}}개입니다. 일부 에이전트에서 이 서버를 뺀 다음 제거를 누르세요. 서버는 그대로 있고 공유만 멈춥니다. 스위치가 다시 나타나므로 다시 공유할 수 있습니다.",

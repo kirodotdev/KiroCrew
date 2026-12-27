@@ -14458,6 +14458,7 @@
       "share_all_list_aria": "Servidores a compartilhar",
       "share_all_confirm": "Ativar estes {{count}}",
       "share_all_cancel": "Cancelar",
+      "share_restarts_chats": "Ativar ou desativar Compartilhar pode reiniciar seus chats abertos. Um chat que está respondendo reinicia quando a resposta termina, mas as chamadas dele em andamento a servidores compartilhados podem falhar.",
       "enable_all_review_skipped_names": "Ignorados: {{names}}.",
       "approval_not_approvable_here": "O comando deste servidor não pode ser aprovado para compartilhamento, por isso ele continua sendo executado dentro de cada sessão.",
       "approval_over_launch_cap": "Agentes demais iniciam este servidor com configurações diferentes (o limite é {{cap}}). Tire-o de alguns agentes e depois pressione Remover: o servidor continua, só o compartilhamento para, e o interruptor dele volta para você compartilhar de novo.",
