@@ -14,6 +14,7 @@ the turn's target, replaced only once the new turn produces a reply.
 from __future__ import annotations
 
 import asyncio
+import os
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -1062,7 +1063,7 @@ async def test_a_reply_of_files_alone_keeps_them_through_regenerate_and_a_switch
     stored = state.conversation_log.read_messages(_history_key_for(slot.key))
     for rows in (slot.messages, stored):
         assert {path for path, _ts in _change_paths(rows)} == {"/p/a.txt", "/p/b.txt"}
-        assert latest_change(rows, "/p/a.txt", "/p")["after"] == "new"
+        assert latest_change(rows, os.path.normpath("/p/a.txt"), "/p")["after"] == "new"
     assert set(shown_first) == {"/p/a.txt", "/p/b.txt"}
 
 
