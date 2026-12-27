@@ -6,7 +6,8 @@ is low on a small Mac whose kernel reports no critical pressure, and high on a
 large one that is out of room. So the pill follows the kernel's own level there,
 and the posture only when that level cannot be read.
 
-Display only: every gate, and the model's ``[RESOURCES]`` line, reads
+Display and advice only: ``resource_status_advice`` words the model's ``[RESOURCES]`` line
+and the bell notes at the same level, and every gate reads
 :class:`~kiro_crew.resource_status.ResourceStatus` itself.
 """
 

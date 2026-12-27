@@ -24,6 +24,8 @@ route answers ``404``.
 Each call says what is true once it returns, so a repeat is a ``200`` that says the chat
 was closed, or open, already. A chat whose close still saves it is neither: it opens again
 when the save fails, so both routes answer ``409 chat_busy`` until that close is over.
+So does a reopen while a workflow's result tab shows the chat's transcript: two tabs must
+not write one file, so the dashboard opens no second one either.
 
 After a start an open chat has no slot until the restore built it, and an id does not say
 which saved chat it is. So an id no open chat has waits for all of them first, as on the
@@ -68,6 +70,7 @@ _REREAD_CODES: Final = frozenset(
     {"resume_identity_mismatch", "resume_conflict", "member_resume_conflict"}
 )
 _UNKNOWN: Final = "it is not known whether the chat closed; try again"
+_STILL_OPEN: Final = "the chat could not be closed and is still open; try again"
 
 
 def _not_found(request: web.Request) -> web.Response:
@@ -78,11 +81,13 @@ def _unavailable(request: web.Request, message: str) -> web.Response:
     return contract_error(503, "instance_unavailable", message, request_id_for(request))
 
 
-def _busy(request: web.Request) -> web.Response:
+def _busy(
+    request: web.Request, message: str = "the chat is being closed, reopened or deleted; try again"
+) -> web.Response:
     return contract_error(
         409,
         "chat_busy",
-        "the chat is being closed, reopened or deleted; try again",
+        message,
         request_id_for(request),
         headers={"Retry-After": "1"},
         extra={"retry_after": 1},
@@ -142,21 +147,6 @@ async def _still_coming(request: web.Request, state: Any, chat: str) -> web.Resp
     return loading
 
 
-async def _listed_ids(state: Any, ctx: Any) -> dict[str, str]:
-    """The chat id of every open chat the list shows, by slot key."""
-    from kiro_crew.dashboard.slot_list_pass import shared_slot_list
-
-    rows = await shared_slot_list(state, include_check_status=False, dashboard_user=False)
-    is_owner = ctx.is_owner()
-    return {
-        row["key"]: crew_api_chat_rows.chat_id(ctx.key, row["history_key"])
-        for row in rows
-        if crew_api_chat_rows.listed(
-            row, state._slots.get(str(row.get("key") or "")), is_owner, shared=ctx.shared
-        )
-    }
-
-
 def _end_streams(records: Iterable[Any]) -> None:
     """End the stream of each closed chat's turn that has not ended by itself: a turn the
     close cancelled as ``cancelled``, a scheduler's run, which goes on, as ``incomplete``.
@@ -204,7 +194,6 @@ async def _close(request: web.Request) -> web.StreamResponse:
         if found is not None:
             # The answer names the workers the close takes along, so they must be back.
             await _whole_conductor_line(state, found[1].key)
-        ids = await _listed_ids(state, found[2]) if found is not None else {}
     except owed_tabs.ChatStillLoading:
         raise
     except Exception as exc:
@@ -226,14 +215,39 @@ async def _close(request: web.Request) -> web.StreamResponse:
         if state._slots.get(slot.key) is not slot or not _still_listed(state, named, ctx):
             raise SlotCloseError("no chat has that id", code="not_found", status=404)
 
-    # Before the close: it takes each turn's record away with the turn.
-    records = {key: crew_api_chat_stream.running(state, key) for key in {slot.key, *ids}}
-    held = [record for record in records.values() if record is not None]
-    for record in held:
-        record.closing += 1
+    ids: dict[str, str] = {}
+    records: dict[str, Any] = {}
+    held: list[Any] = []
+
+    def hold(chat_slot: Any) -> str | None:
+        # A chat's turn takes its record away as it ends, so mark the record before that.
+        row = state.serialize_slot(chat_slot)
+        if not crew_api_chat_rows.listed(row, chat_slot, ctx.is_owner(), shared=ctx.shared):
+            return None
+        record = crew_api_chat_stream.running(state, chat_slot.key)
+        if record is not None and record is not records.get(chat_slot.key):
+            record.closing += 1
+            held.append(record)
+            records[chat_slot.key] = record
+        return row["history_key"]
+
+    def before_worker(worker: Any) -> None:
+        # Asked as each one closes: a worker can open another while the close runs.
+        try:
+            history_key = hold(worker)
+        except Exception as exc:
+            # The worker still closes: a retry would find its chat closed and pass it by.
+            logger.warning("Crew API chat close names no worker: %s", type(exc).__name__)
+            return
+        if history_key is not None:
+            ids[worker.key] = crew_api_chat_rows.chat_id(ctx.key, history_key)
+
     try:
+        # The turn of a worker that is open now can end by itself before the close reaches it.
+        for open_slot in crew_api_chat_stream.slots_with_a_turn(state):
+            hold(open_slot)
         closed_keys, failed_keys = await close_as_person(
-            state, slot, slot.key, pre_pop_check=still_listed
+            state, slot, slot.key, pre_pop_check=still_listed, before_worker=before_worker
         )
         _end_streams(records.get(key) for key in (slot.key, *closed_keys))
     except SlotCloseError as exc:
@@ -246,12 +260,13 @@ async def _close(request: web.Request) -> web.StreamResponse:
         if state._slots.get(slot.key) is not slot:
             # Its history did not save, and another chat took its place.
             return _unavailable(request, _UNKNOWN)
-        return _unavailable(request, "the chat could not be closed and is still open; try again")
+        return _unavailable(request, _STILL_OPEN)
     except owed_tabs.ChatStillLoading:
         raise
     except Exception as exc:
         logger.warning("Crew API chat close failed: %s", type(exc).__name__, exc_info=True)
-        return _unavailable(request, _UNKNOWN)
+        still_open = state._slots.get(slot.key) is slot
+        return _unavailable(request, _STILL_OPEN if still_open else _UNKNOWN)
     finally:
         # An ended record stays marked: a slow reader is still owed its end. One that
         # goes on must again be cut when its chat leaves the list some other way.
@@ -377,7 +392,12 @@ async def _reopen(request: web.Request) -> web.StreamResponse:
         if refusal.code in _REREAD_CODES and await _read_failed(state, closed, refusal.code):
             refusal = unread
         return _refused(request, refusal)
-    if outcome.already_live and built_as_listed(outcome.slot) is not None:
+    shown: Any = outcome.slot
+    if outcome.already_live and built_as_listed(shown) is not None:
+        if crew_api_chat_rows.is_result_tab(shown.key, shown):
+            return _busy(
+                request, "an open workflow result tab shows this chat; close that tab and try again"
+            )
         # Another tab shows this transcript, under a rule or an id of its own.
         return _not_found(request)
     return _reopened(chat, already=outcome.already_live)
