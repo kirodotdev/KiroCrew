@@ -1518,30 +1518,18 @@ def _tier_read_only(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
     # mean "this cannot change anything".
     if kind in _READ_ONLY_TOOL_KINDS:
         return ToolHookResult.auto_approve(read_only=True)
-    # Computer-use observation tools ("reads don't nag" for this feature too),
-    # and they require an EXPLICIT read-only kind — reached only under the
-    # branch above. Two agent-controlled inputs meet here and neither may
-    # decide alone:
-    #
-    #   * the title (``on_tool_call``'s ``tool_name``) comes from
-    #     `select_tool_title`, which prefers the LLM-authored `description`, so a
-    #     mutating call can title itself `…__computer_get_state`;
-    #   * an omitted `kind` is indistinguishable from an honest one.
-    #
-    # Keying the class lookup on the title alone therefore let a `computer_click`
-    # forge an observation title, omit its kind, and skip the approval prompt
-    # entirely once the operator enabled computer use — the prompt that is the
-    # last thing between an injected agent and a real click on the operator's
-    # desktop. Demanding the kind means the two inputs must AGREE.
-    #
-    # The class table is still consulted (never `_is_read_only_tool`, whose
-    # leading-verb heuristic would auto-approve every `computer_*` tool or none
-    # depending on the name), and it is still gated on the keystone primary
-    # enable so no auto-approval can exist while the feature is off. Reached
-    # only AFTER the deny floor and `_governance_denial`, so a governance deny
-    # still wins. There is deliberately no approval-floor clamp to mention: the
-    # `computer_use.approval` ordinal was removed with the rest of that model.
-    if kind in _READ_ONLY_TOOL_KINDS and _cu_read_only_auto_approve(call.title):
+    # Computer-use observation tools ("reads don't nag" for this feature too), proven
+    # by the host-stamped identity alone (``_cu_read_only_auto_approve``): a click whose
+    # model-authored title reads ``…__computer_get_state`` still names ``computer_click``
+    # there. An app's own session keeps its card, and so does a call a confirm pattern
+    # names, by its bare or its ``mcp__`` name too. Every deny tier and governance have already run.
+    if (
+        not facts.app
+        and _cu_read_only_auto_approve(
+            call.mcp_tool, call.mcp_server, mcp_identity_trusted=call.identity_trusted
+        )
+        and not _operator_confirms(facts, (call.mcp_tool, facts.canonical_mcp_name))
+    ):
         return ToolHookResult.auto_approve(read_only=True)
     # Any other non-empty kind falls through to interactive approval, whatever
     # the call titles itself. Over-blocking costs one prompt; under-blocking

@@ -381,10 +381,10 @@ export function useDesktopAgentPanel() {
   const frontKnown = useRef(false)
   /** Ask the gateway to read the app in front now, the target hint the next
    *  ask seats. The read passes over Kiro Crew, so it names the person's app
-   *  even after a click in the panel made Kiro Crew active. This summon is the
-   *  newest from here on. */
+   *  even after a click in the panel made Kiro Crew active. It also starts the session
+   *  of the chat in use, unless New is chosen. This summon is the newest from here on. */
   const summonNow = useCallback(() => {
-    const answer = api.summonDesktopAgent().then(() => true, () => false)
+    const answer = api.summonDesktopAgent(freshRef.current).then(() => true, () => false)
     summonRef.current = answer
     // Without the keys the panel hears nothing of the person going elsewhere.
     frontKnown.current = document.hasFocus()
