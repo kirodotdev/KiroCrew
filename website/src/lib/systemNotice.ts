@@ -21,8 +21,8 @@ const SYSTEM_NOTICE_KINDS: ReadonlySet<string> = new Set([
 ])
 
 /** The notices that say the chat's agent session was replaced. An error from the
- *  session before one is answered, so a remedy tied to that session no longer
- *  stands. Twin of `SESSION_BOUNDARY_KINDS` in `system_notice_kinds.py`. */
+ *  session before one is answered, and so is a remedy tied to that session.
+ *  Twin of `SESSION_BOUNDARY_KINDS` in `system_notice_kinds.py`. */
 const SESSION_BOUNDARY_KINDS: ReadonlySet<string> = new Set(['session_reload', 'session_switch'])
 
 export function isSystemNoticeKind(kind: string | undefined): boolean {

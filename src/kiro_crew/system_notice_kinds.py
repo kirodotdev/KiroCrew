@@ -28,8 +28,8 @@ SYSTEM_NOTICE_KINDS: frozenset[str] = frozenset(
 )
 
 #: The notices that say the chat's agent session was replaced. An error from the
-#: session before one is answered, so a remedy tied to that session (sign in, start
-#: fresh after a context overflow) no longer stands. ``SESSION_BOUNDARY_KINDS`` in
+#: session before one is answered, and so is a remedy tied to that session (sign in,
+#: start fresh after a context overflow). ``SESSION_BOUNDARY_KINDS`` in
 #: ``website/src/lib/systemNotice.ts`` is the twin.
 SESSION_BOUNDARY_KINDS: frozenset[str] = frozenset({SESSION_RELOAD_KIND, SESSION_SWITCH_KIND})
 
