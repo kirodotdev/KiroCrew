@@ -3,8 +3,8 @@
  * pose is the panel's state at a glance (`desktopAgentIsland.ts`); a new pose
  * settles in with a short fade and scale over the pose it replaces, which
  * fades out as it comes in, so the orb never shows no ghost. While it is the
- * icon it is never quite still (`GhostLife`), has a light around its edge
- * (`EdgeLight`) and a small mark for what waits or how it ended (`Badge`). Out
+ * icon it is alive (`GhostLife`; at rest it stirs now and then, `useStir`), has a
+ * light around its edge (`EdgeLight`) and a small mark for what waits or how it ended (`Badge`). Out
  * of view, and under reduced motion, nothing moves.
  * The ring (`OrbRing`) has its own shape for each state
  * (`orbRuling.ts`), drawn by desktopAgentIsland.css, and its motion here
@@ -47,8 +47,8 @@ const still0: MotionPlay = { frames: { transform: 'translateY(0px) rotate(0deg)'
 const loop = (transform: string[], duration: number, more: MotionPlay['options'] = {}): MotionPlay => ({ frames: { transform }, options: { duration, ease: 'easeInOut', repeat: Infinity, ...more } })
 const LIFE: Readonly<Record<GhostLife, readonly MotionPlay[]>> = {
   none: [still0],
-  // A slow float, with a lean to each side.
-  rest: [loop(['translateY(0.4px) rotate(-2deg)', 'translateY(-1.4px) rotate(2deg)', 'translateY(0.4px) rotate(-2deg)'], 5.2)],
+  // At rest it moves only as it stirs (`STIR`).
+  rest: [still0],
   // Off to work: quicker, and leaning into it.
   work: [loop(['translate(-0.6px, 0.6px) rotate(-4deg)', 'translate(0.8px, -1.6px) rotate(3deg)', 'translate(-0.6px, 0.6px) rotate(-4deg)'], 1.5)],
   // A wave, twice, then a look whether it was seen.
@@ -66,62 +66,62 @@ const lifePlays = (life: GhostLife): readonly MotionPlay[] => LIFE[life]
  *  anew when the state changes. */
 function GhostBody({ life, children }: { life: GhostLife; children: ReactNode }) {
   const scope = useMotionPlays<HTMLSpanElement, GhostLife>(lifePlays, life)
-  return <span ref={scope} className="relative inline-flex origin-[50%_85%]" data-desktop-agent-life={life} data-testid="desktop-agent-ghost-body">{children}</span>
+  return <span ref={scope} className="relative inline-flex origin-[50%_85%]" data-desktop-agent-life={life} data-stirs="body" data-testid="desktop-agent-ghost-body">{children}</span>
 }
 
-/** At rest the ghost looks the other way for a moment, or blinks: *beats*
- *  count up while it is alive, in a fixed round of waits so no two follow
- *  closely. */
-const LOOK_AFTER_MS = [3_800, 6_200, 5_000, 8_400] as const
-const LOOK_FOR_MS = 1_300
-function useGlance(on: boolean): boolean {
-  const [away, setAway] = useState(false)
-  if (!on && away) setAway(false)
+/** One stir of the icon at rest: the ghost leans to each side, lifts and
+ *  blinks, the light around it swells, and a glint goes round once. Each move is
+ *  one `transform` or `opacity` the compositor plays, and each ends where the
+ *  stylesheet has it, so between two stirs nothing is drawn at all. A loop would
+ *  have the screen drawn on every frame for as long as the icon is there. */
+const STIR_MS = 1_500
+/** In 20 steps a second, which a move this small does not show, and a screen
+ *  of 120 frames is drawn a sixth as often. */
+const STIR_STEPS = 'steps(30)'
+const STIR: Readonly<Record<string, Keyframe[]>> = {
+  body: [
+    { transform: 'translateY(0px) rotate(0deg)', easing: 'ease-in-out' }, { transform: 'translateY(0.4px) rotate(-4deg)', easing: 'ease-in-out', offset: 0.24 },
+    { transform: 'translateY(-1.8px) rotate(4deg)', easing: 'ease-in-out', offset: 0.62 }, { transform: 'translateY(0px) rotate(0deg)' },
+  ],
+  blink: [{ opacity: 0 }, { opacity: 0, offset: 0.46 }, { opacity: 1, offset: 0.461 }, { opacity: 1, offset: 0.539 }, { opacity: 0, offset: 0.54 }, { opacity: 0 }],
+  glow: [{ opacity: 0.45, easing: 'ease-in-out' }, { opacity: 1, easing: 'ease-in-out' }, { opacity: 0.45 }],
+  glint: [{ opacity: 0, transform: 'rotate(0deg)' }, { opacity: 1, transform: 'rotate(70deg)', offset: 0.2 }, { opacity: 1, transform: 'rotate(270deg)', offset: 0.75 }, { opacity: 0, transform: 'rotate(360deg)' }],
+}
+/** How long nothing moves after each stir, in a fixed round, so it has no beat
+ *  to it, and which stirs look the other way. */
+const REST_FOR_MS = [6_200, 7_600, 5_800, 8_000] as const
+const FIRST_STIR_MS = 600
+const LOOKS_EACH = 3
+
+/** Stirs what is inside *root* (`data-stirs`) now and then while *on*, and says
+ *  whether the ghost looks the other way. */
+function useStir(root: { readonly current: HTMLElement | null }, on: boolean): boolean {
+  const [stir, setStir] = useState({ n: 0, away: false })
+  if (!on && stir.n > 0) setStir({ n: 0, away: false })
+  const { n } = stir
   useEffect(() => {
     if (!on) return
-    let turn = 0
-    let timer: ReturnType<typeof setTimeout>
-    const next = () => {
-      timer = setTimeout(() => {
-        setAway(true)
-        timer = setTimeout(() => { setAway(false); next() }, LOOK_FOR_MS)
-      }, LOOK_AFTER_MS[turn++ % LOOK_AFTER_MS.length])
-    }
-    next()
-    return () => clearTimeout(timer)
-  }, [on])
-  return away
+    const next = setTimeout(() => setStir({ n: n + 1, away: (n + 1) % LOOKS_EACH === 0 }), n === 0 ? FIRST_STIR_MS : STIR_MS + REST_FOR_MS[n % REST_FOR_MS.length])
+    if (n === 0) return () => clearTimeout(next)
+    const moves = [...root.current?.querySelectorAll<HTMLElement>('[data-stirs]') ?? []].map(el => el.animate?.(STIR[el.dataset.stirs ?? ''], { duration: STIR_MS, easing: STIR_STEPS }))
+    const back = n % LOOKS_EACH === 0 ? setTimeout(() => setStir({ n, away: false }), STIR_MS) : undefined
+    return () => { clearTimeout(next); clearTimeout(back); for (const move of moves) move?.cancel() }
+  }, [root, on, n])
+  return stir.away
 }
 
-/** The eyes of the pose at rest close for a tenth of a second, twice in a row
- *  now and then. */
-const BLINK: readonly MotionPlay[] = [{ frames: { opacity: [0, 0, 1, 1, 0, 0, 1, 1, 0, 0] }, options: { duration: 7.6, times: [0, 0.3, 0.301, 0.318, 0.319, 0.8, 0.801, 0.815, 0.816, 1], ease: 'linear', repeat: Infinity } }]
-const blinkPlays = (): readonly MotionPlay[] => BLINK
-function Blink() {
-  const scope = useMotionPlays<HTMLSpanElement, null>(blinkPlays, null)
-  return (
-    <span ref={scope} className="pointer-events-none absolute inset-0 opacity-0" data-desktop-agent-blink="">
-      <i /><i />
-    </span>
-  )
-}
-
-/** The light around the icon's edge: it breathes, and one soft glint goes
- *  round. Behind the ghost and inside the edge, so the window needs no room
- *  around the icon for it. */
-const GLOW: readonly MotionPlay[] = [
-  { part: '[data-glow]', frames: { opacity: [0.45, 1, 0.45] }, options: { duration: 5.2, ease: 'easeInOut', repeat: Infinity } },
-  { part: '[data-glint]', frames: { transform: ['rotate(0deg)', 'rotate(360deg)'] }, options: { duration: 9, ease: 'linear', repeat: Infinity } },
-]
-/** The ground comes in once a face that closes over it has drawn back. */
-const GROUND_IN: MotionPlay = { frames: { opacity: [0, 1] }, options: { duration: 0.2, delay: 0.22, ease: 'easeOut' } }
+/** The light around the icon's edge: with each stir it swells, and one soft
+ *  glint goes round. Behind the ghost and inside the edge, so the window needs
+ *  no room around the icon for it. The ground comes in once a face that closes
+ *  over it has drawn back. */
+const GROUND_IN: readonly MotionPlay[] = [{ frames: { opacity: [0, 1] }, options: { duration: 0.2, delay: 0.22, ease: 'easeOut' } }]
 const PLAIN: readonly MotionPlay[] = [{ frames: { opacity: 1 }, options: SET_AT_ONCE }]
-const lightPlays = (kind: 'still' | 'busy' | 'rest'): readonly MotionPlay[] => (kind === 'still' ? PLAIN : kind === 'busy' ? [GROUND_IN] : [GROUND_IN, ...GLOW])
+const lightPlays = (still: boolean): readonly MotionPlay[] => (still ? PLAIN : GROUND_IN)
 function EdgeLight({ still, glint }: { still: boolean; glint: boolean }) {
-  const scope = useMotionPlays<HTMLSpanElement, 'still' | 'busy' | 'rest'>(lightPlays, still ? 'still' : glint ? 'rest' : 'busy')
+  const scope = useMotionPlays<HTMLSpanElement, boolean>(lightPlays, still)
   return (
     <span ref={scope} className={`pointer-events-none absolute inset-0 rounded-full ${still ? '' : 'opacity-0'}`} data-desktop-agent-light="" data-testid="desktop-agent-light">
-      <i data-tint="" />{glint && <><i data-glow="" /><i data-glint="" /></>}
+      <i data-tint="" />{glint && <><i data-glow="" data-stirs="glow" /><i data-glint="" data-stirs="glint" /></>}
     </span>
   )
 }
@@ -196,10 +196,10 @@ function Pose({ mood, still }: { mood: GhostMood; still: boolean }) {
  *  each new pose takes the old one's place in the same frame. Each change is
  *  a pose of its own (*turn*): one that comes back while it still fades out
  *  comes in anew, since the one on its way out would stay out. */
-function GhostArt({ mood: own, still, life, pulse }: { mood: GhostMood; still: boolean; life: GhostLife; pulse: number }) {
+function GhostArt({ mood: own, still, life, away, pulse }: { mood: GhostMood; still: boolean; life: GhostLife; away: boolean; pulse: number }) {
   const alive = life === 'rest' && !still
   // The pose that listens looks the other way.
-  const mood = useGlance(alive) ? 'listening' : own
+  const mood = alive && away ? 'listening' : own
   const [shown, setShown] = useState({ mood, turn: 0 })
   if (shown.mood !== mood) setShown({ mood, turn: shown.turn + 1 })
   return (
@@ -214,7 +214,7 @@ function GhostArt({ mood: own, still, life, pulse }: { mood: GhostMood; still: b
             </AnimatePresence>
           )}
         </span>
-        {alive && mood === 'idle' && <Blink />}
+        {alive && mood === 'idle' && <span className="pointer-events-none absolute inset-0 opacity-0" data-desktop-agent-blink="" data-stirs="blink"><i /><i /></span>}
       </GhostBody>
     </GhostPulse>
   )
@@ -337,13 +337,15 @@ export interface SurfaceGhostProps {
  *  told. */
 export function SurfaceGhost({ mood, still, life = 'none', mark = 'none', light = false, pulse = 0, ring = 'none', level = 0, summons = 0 }: SurfaceGhostProps) {
   const entrance = useSummonEntrance<HTMLSpanElement>(summons, still)
+  const lit = light && ring === 'none'
+  const away = useStir(entrance, !still && (life === 'rest' || (life === 'none' && lit)))
   return (
     <span ref={entrance} aria-hidden="true" className="pointer-events-none absolute top-0 left-0 z-10 inline-flex size-9 items-center justify-center" data-testid="desktop-agent-ghost-spot" data-desktop-agent-ghost-spot="">
-      {light && <EdgeLight still={still} glint={ring === 'none'} />}
+      {light && <EdgeLight still={still} glint={lit} />}
       <OrbRing ring={ring} level={level} still={still} />
       {/* The art gives the mark its room. */}
       <span className="inline-flex transition-transform duration-200 motion-reduce:transition-none" style={{ transform: mark === 'none' || mark === 'draft' ? 'none' : 'translate(-1.5px, -1.5px) scale(0.94)' }}>
-        <GhostArt mood={mood} still={still} life={life} pulse={pulse} />
+        <GhostArt mood={mood} still={still} life={life} away={away} pulse={pulse} />
       </span>
       <Badge mark={mark} still={still} />
     </span>
