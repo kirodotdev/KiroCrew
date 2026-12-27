@@ -1997,6 +1997,15 @@ A create that waited for the create lock is judged again under it by the route's
 (`crew_api_auth.route_refusal_now`: grant, pause, scope, entitlement) and by the Bot, before the
 job is written (`test_a_create_that_waited_for_the_lock_is_judged_by_what_its_grant_holds_then`).
 
+`POST /v1/crew/schedules/{schedule_id}/run` with an `Idempotency-Key` writes the key and the id of the
+run's `Response` to disk before it claims the run (`crew_api_idempotency.keep_first`). The grant, the
+schedule, its Bot, a restart's hold and a run in flight are judged before that write, so a run refused
+at once writes nothing, and again after it, with no await between the last check and the claim. A retry
+whose first request kept no answer is given that id while the run is in flight (`ScheduleRuns.accepted`)
+or its `Response` is kept, and is `404 idempotency_result_gone` otherwise; it starts no run. A key that
+cannot be written is `503` and starts none (`test_crew_api_schedule_run_key.py`). The Schedule page's
+Run now takes no key and is unchanged.
+
 ### App-manifest cron re-sync (`app_manifest_digest`)
 
 So that a changed `app.json` cron field reaches a machine that already has the
