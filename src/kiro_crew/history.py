@@ -160,7 +160,7 @@ from kiro_crew.history_projection import (  # noqa: F401 - facade re-exports
     TranscriptPage,
     TranscriptReadProjection,
 )
-from kiro_crew.history_rewrite import HistoryRewriteCoordinator
+from kiro_crew.history_rewrite import HistoryRewriteCoordinator, _is_header  # noqa: F401
 from kiro_crew.history_schema import (  # noqa: F401 - facade re-exports
     _COMPACT_OWNED_META_KEYS,
     HUMAN_TURN_META_KEY,
@@ -584,6 +584,8 @@ class ConversationLog:
         #: the row count that ends the wait early, and the chat's ``rotation_generation``
         #: (``HistoryRewriteCoordinator._waits_for_expiry``).
         self.rotation_waits: dict[str, tuple[Path, str, int | None, int]] = {}
+        #: File stems whose last rotation could not write; a slot save tries again later.
+        self.rotation_failed: set[str] = set()
 
     @staticmethod
     def _cache_identity(stat: os.stat_result) -> CacheIdentity:  # noqa: F811
@@ -1254,8 +1256,17 @@ class ConversationLog:
     def _rewrite_session_locked(self, key: str, messages: list[dict]) -> None:
         self._rewrite_coordinator._rewrite_session_locked(key, messages)
 
-    def _maybe_rotate(self, path: Path, key: str, *, drop_at_most: int | None = None) -> int:
-        return self._rewrite_coordinator._maybe_rotate(path, key, drop_at_most=drop_at_most)
+    def _maybe_rotate(
+        self,
+        path: Path,
+        key: str,
+        *,
+        drop_at_most: int | None = None,
+        may_drop: Callable[[list[str]], int] | None = None,
+    ) -> int:
+        return self._rewrite_coordinator._maybe_rotate(
+            path, key, drop_at_most=drop_at_most, may_drop=may_drop
+        )
 
     # -- Transcript locks and delete-in-flight marks (``history_locks``).
     _file_lock = _history_locks._file_lock

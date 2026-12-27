@@ -33,7 +33,7 @@ from kiro_crew.sandbox_tiers import _resolved_mate_ledger_targets
 from kiro_crew.terminal_safe import safe_terminal_line
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
 # Logged under the sandbox's name, which operator log filters, level settings
 # and the tests' caplog scopes key on.
@@ -211,6 +211,52 @@ def _default_kiro_hooks_dirs() -> list[str]:
     return list(dict.fromkeys(spellings))
 
 
+def _configured_kiro_hooks_dirs() -> list[str]:
+    """The safe seal targets for the configured hooks folder.
+
+    A setting whose text contains a ``..`` segment is rejected. For an accepted
+    setting, the reader follows links and the seal targets both its absolute written
+    spelling and, last, the resolved folder the reader validated. A fallback whose sensitive-path check could not finish
+    in time is not a rejection: its accepted path-rules result is sealed fail-closed.
+    Never raises.
+    """
+    try:
+        from kiro_crew import agent  # call time, as in _default_kiro_hooks_dirs
+        from kiro_crew.config.paths import (
+            kiro_hooks_dir_as_written,
+            kiro_hooks_dir_has_parent_segment,
+        )
+
+        # One snapshot for both forms, so a change between two reads cannot pair one
+        # setting's resolved folder with another setting's written path.
+        config = agent._load_json(agent._mc_config_path()) or {}
+        resolved = os.path.normpath(str(agent.resolved_kiro_hooks_dir(config)))
+        value = (config.get("agent") or {}).get("kiro_hooks_dir")
+        if not (isinstance(value, str) and value):
+            return []
+        if kiro_hooks_dir_has_parent_segment(value):
+            return []
+        written_path = kiro_hooks_dir_as_written(value)
+        written = str(written_path)
+        if resolved in _default_kiro_hooks_dirs() and os.path.realpath(written) != resolved:
+            # The reader also falls back when its sensitive-path check could not finish
+            # in time. Unless the same check now finds the folder sensitive, apply the
+            # reader's other path rules and seal their link-first result fail-closed.
+            from kiro_crew import security  # call time: the security package is heavy
+
+            reason = security.sensitive_path_refusal(written)
+            if reason is not None and not security.is_unverifiable_path_refusal(reason):
+                return []
+            within = agent.kiro_hooks_dir_within_path_rules(written_path)
+            if within is None:
+                return []
+            resolved = os.path.normpath(str(within))
+        return list(dict.fromkeys([written, resolved]))
+    except Exception:  # pragma: no cover - defensive; a spawn must not fail on this
+        logger.debug("could not resolve the configured hooks dir for sealing", exc_info=True)
+        return []
+
+
 def _resolved_kiro_hooks_targets() -> list[str]:
     """The user's hook registrations, sealed read-only as directories.
 
@@ -220,7 +266,9 @@ def _resolved_kiro_hooks_targets() -> list[str]:
     ``PreToolUse`` gate off from the next turn. The default spellings, each with its
     resolved path beside it for Seatbelt, which matches that one. Read stays open; only
     the person writes these, outside every sandbox. Not part of the agents targets, so
-    the delegated-workspace guard is unchanged. Never raises.
+    the delegated-workspace guard is unchanged. The configured folder
+    (:func:`_configured_kiro_hooks_dirs`) is sealed with the project files instead, so
+    it never refuses an operator write exception that holds it. Never raises.
     """
     spellings = _default_kiro_hooks_dirs()
     for spelling in tuple(spellings):
@@ -701,20 +749,26 @@ def _broken_hook_link_seals(
     return candidates, absent
 
 
-def _materialize_kiro_hooks_dirs() -> list[str]:
-    """Create an absent default hooks directory so the Linux seal has one to bind.
+def _materialize_kiro_hooks_dirs(configured_hooks_dirs: Sequence[str] | None = None) -> list[str]:
+    """Create an absent default or configured hooks directory so the Linux seal has one to bind.
 
     The namespace launcher seals only a name that exists, and an absent hooks directory
     could be created from inside the sandbox with a hook of the agent's own in it. Only
-    the default spellings, each made 0o700 under a parent directory that exists; any
-    other existing name is left alone. A dangling link is kept, and its absent referent
-    is created (like the MCP registry's, with ``_registry_chain_end``) only when the
-    referent's parent is a real directory. Never raises, like the MCP registry: a
-    directory that cannot be created is logged and left unsealed for this spawn, and
-    the file tools stay refused on it either way.
+    the default spellings, each made 0o700 under a parent directory that exists, and the
+    configured folder; any other existing name is left alone. A dangling default link is
+    kept, and its absent referent is created (like the MCP registry's, with
+    ``_registry_chain_end``) only when the referent's parent is a real directory. The
+    configured folder, unless it is a default spelling, is made with any missing parents
+    by a walk that follows no link (``pinned_fs``), as the reader resolved and
+    validated it: never through a link it became, and never by pathname. Never raises,
+    like the MCP registry: a directory that cannot be created is logged and left
+    unsealed for this spawn, and the file tools stay refused on it either way.
+    *configured_hooks_dirs* is the configured folder as the launch already read it;
+    ``None`` reads it here.
     """
     created: list[str] = []
-    for target in _default_kiro_hooks_dirs():
+    defaults = _default_kiro_hooks_dirs()
+    for target in defaults:
         try:
             link_value = os.readlink(target)
         except OSError:
@@ -753,7 +807,51 @@ def _materialize_kiro_hooks_dirs() -> list[str]:
             )
             continue
         created.append(target)
-    return created
+    return created + _materialize_configured_kiro_hooks_dir(configured_hooks_dirs)
+
+
+def _materialize_configured_kiro_hooks_dir(configured: Sequence[str] | None = None) -> list[str]:
+    """The configured half of :func:`_materialize_kiro_hooks_dirs`, all the Seatbelt
+    launcher calls: no default folder, and nothing with the setting unset."""
+    configured = list(_configured_kiro_hooks_dirs() if configured is None else configured)
+    # Only the reader's resolved folder is made: the written spelling names the same
+    # folder through links, and resolving it again here would follow one re-pointed since.
+    if not configured or configured[-1] in _default_kiro_hooks_dirs():
+        return []
+    target = configured[-1]
+    # Anything already there is left alone, a link included: the walk below follows none.
+    if os.path.lexists(target):
+        return []
+    # Its parents may not exist yet, unlike the default's (``~/.kiro`` always does): make
+    # each missing one 0o700, so the folder is present and sealed before a sandbox could.
+    missing = [target]
+    while not os.path.lexists(os.path.dirname(missing[-1])):
+        missing.append(os.path.dirname(missing[-1]))
+    existing_parent = os.path.dirname(missing[-1])
+    if not os.path.isdir(existing_parent):
+        return []
+    # Call time: the helper servers that load this module never create a folder.
+    from kiro_crew import pinned_fs
+
+    try:
+        if not pinned_fs.supports_pinned_walk():
+            raise pinned_fs.PinnedPathRefusal("no descriptor-relative walk here")
+        # Opened in the folder above, following no link and never by pathname.
+        fd = pinned_fs.pin_parent(existing_parent, what="hooks folder", traverse_only=True)
+        try:
+            for name in reversed(missing):
+                child = pinned_fs.create_and_open_dir_at(fd, os.path.basename(name), what="hooks")
+                os.close(fd)
+                fd = child
+        finally:
+            os.close(fd)
+    except (OSError, pinned_fs.PinnedPathRefusal):
+        logger.warning(
+            "could not create %s; hooks left unsealed for this spawn",
+            safe_terminal_line(target),
+        )
+        return []
+    return [target]
 
 
 #: What an absent kiro-cli MCP registry is created with: the same "no servers" every

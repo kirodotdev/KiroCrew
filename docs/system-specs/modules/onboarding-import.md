@@ -28,6 +28,25 @@ open, the host does not derive the Customize tour from the completion flags, so
 only one first-run chapter is on screen; the importer's own exits open the next
 chapter.
 
+A reload during the Customize tour resumes it from two browser keys
+`website/src/components/OnboardingFlow.tsx` owns: `mc-onboarding-step` in
+`sessionStorage` (this tab's step, which wins) and `localStorage` (the step a tab
+without its own starts from), and `mc-onboarding-profile` in `sessionStorage`
+(the About you fields changed but not yet saved: `role`, `other`, `tech`). A field
+in that draft is shown over the saved `dashboard.user_*` value and counts as
+unsaved, so Continue or Skip writes it when it differs from the last config read
+(an `other` text the user emptied is always written); other fields come from config. When config was never read, About you names only the
+missing answers (an `other` text never typed included), and shows no line when none is; when a later read
+fails, it says it could not check for newer answers. An
+unusable draft value is ignored. A failed save leaves only the fields
+that failed in the draft (a saved one follows config again), and it is removed when Continue saves the answers. When
+Skip or Escape fails to save on another step, the tour moves to About you, where
+the error shows, before a second press discards the answers. Each tab reloads to its own step and draft,
+whatever another tab does. Both keys
+are removed when the tour ends or the user is onboarded by any path, and neither
+is read or written once `mc-onboarded` is set, so an `/onboarding` replay after
+first run starts at step 1 with the saved answers.
+
 The module is a **projection**, not a mirror: it reads a foreign layout and
 writes only into Kiro Crew's own containers through Kiro Crew's own APIs. It never
 invents a storage format, never writes a file Kiro Crew does not otherwise read,
@@ -63,7 +82,7 @@ the first one a process imports.
 
 | Module | Owns |
 |--------|------|
-| `onboarding_scan.py` | The scan accumulator (`_Scan`), the candidate item (`_Item`, whose `fingerprint` is the identity the ledger and outcomes key on) and `CATEGORY_IDS`. Also: the never-raising probes (`_exists_safe`, `_is_link_like`, `_stat_kind`); bounded, symlink-safe reads (`_safe_regular_file`, `_walk_files`, `_read_bytes`); the parsers (JSON, JSON5, TOML through the `_toml` tomllib/tomli ladder, and YAML through `_load_no_alias_yaml`); the SQLite snapshot helpers, including the hardlink refusal in `_sqlite_database_is_safe`; and the shared content screens: `_sanitize_text`, `_count_secret_fields`, `_decoded_value_is_unsafe`, and the skill activation screen (`_frontmatter`, `_column0_activation_declared`, `_skill_package`, which refuses `triggers`). It is the only module that calls the credential redactor, so it is the "Onboarding import" row of `security_posture._REDACTION_SINKS`. Category-specific refusals (the MCP field allowlist and URL/argument secret checks, the persona identity guard, schedule semantics) sit with their projection in `onboarding_plan.py`. |
+| `onboarding_scan.py` | The scan accumulator (`_Scan`), the candidate item (`_Item`, whose `fingerprint` is the identity the ledger and outcomes key on) and `CATEGORY_IDS`. Also: the never-raising probes (`_exists_safe`, `_is_link_like`, `_stat_kind`); bounded, symlink-safe reads (`_safe_regular_file`, `_walk_files`, `_read_bytes`); the parsers (JSON, JSON5, TOML through the `_toml` tomllib/tomli ladder, and YAML through `_load_no_alias_yaml`); the SQLite snapshot helpers, including the hardlink refusal in `_sqlite_database_is_safe`; and the shared content screens: `_sanitize_text`, `_count_secret_fields`, `_decoded_value_is_unsafe`, and the skill activation screen (`_frontmatter`, `_column0_activation_declared`, `_skill_package`, which refuses `triggers`; it reads `SKILL.md` lines as the loader does, CR and CRLF folded to LF and split at LF only, so it ends front matter where the loader does). It is the only module that calls the credential redactor, so it is the "Onboarding import" row of `security_posture._REDACTION_SINKS`. Category-specific refusals (the MCP field allowlist and URL/argument secret checks, the persona identity guard, schedule semantics) sit with their projection in `onboarding_plan.py`. |
 | `onboarding_plan.py` | The normalized plan. It holds the category projections that turn parsed foreign data into `_Item` payloads through those screens (instructions and the identity guard, memories, database directives, MCP specs, skills, schedules, workspaces, settings). It also holds in-scan dedup (`_deduplicate_items`), the per-source summary, the plan document (`_plan_from_scans`), and the readers `apply_import` uses (`_selected_pairs`, `_plan_roots`, …). |
 | `onboarding_sources/` | The package's `__init__.py` is the registry: the builtin descriptors, `_normalize_source`, the per-context cache behind `_sources()`, root and context resolution (`_source_roots`, `_source_context`), failure-isolated dispatch (`_scan_source`), and the managed / superseded MCP name sets. Each adapter module (`codex`, `claude_code`, `gemini`, `openclaw`, `hermes`, `amazon_quick`, `lineage`) knows one layout. It reads file and database content only through the bounded readers in `onboarding_scan.py` and projects it through `onboarding_plan.py`; path probes (`exists`, `is_file`, `is_dir`, `iterdir`, `glob`) and the `is_sensitive_path` / `contains_injection` screens are called directly. OpenClaw's bespoke root and context rules and the Hermes `%LOCALAPPDATA%` root live in their adapters. |
 | `onboarding_apply.py` | The file-backed half of apply: the ledger (`_load_ledger`, `_record_ledger`, `_write_json`), the conflict strategies and restore copies, and the writers whose destination is a Kiro Crew file (`_write_workspace`, `_write_settings`, `_write_mcp`, `_write_skill`). |
@@ -294,6 +313,14 @@ Durable tiers only:
    Instruction content passes the same two gates as memory: a *redaction* (not a
    size truncation) drops the file as `credential_bearing_instruction`, and
    `contains_injection` drops it as `injection_instruction_excluded`.
+   Memory and instruction files are read with `_read_text(..., wide=True)`: a
+   file whose UTF-8 read holds a NUL is also read with its NULs removed and,
+   when `user_json.wide_text_codec` names one (a mark, or UTF-16 with none),
+   decoded as UTF-16/UTF-32; a reading that redaction changes or
+   `_refuses_text` refuses is what both gates read, so the file is dropped.
+   Otherwise the file imports as the UTF-8 read, as before, so a UTF-8 part
+   appended to a wide file keeps its text. The JSON, YAML and hermes manifest
+   readers keep the plain UTF-8 read.
 2. **Narrative knowledge → episodic memory.** Prose and notes that are not
    directives: `MEMORY.md`, `USER.md`, `memories/*.md`, project-local memory
    dirs. Chunked by `_memory_chunks` (paragraph-packed, ≤2000 chars),

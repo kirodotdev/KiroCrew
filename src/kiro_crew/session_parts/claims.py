@@ -894,6 +894,11 @@ def has_queued(self: SessionManager, key: str) -> bool:
     return self._allocation_boundary().has_queued(key)
 
 
+def turn_awaited(self: SessionManager, key: str) -> bool:
+    """Whether a message or another turn waits for the turn that holds *key* to end."""
+    return self._allocation_boundary().turn_awaited(key)
+
+
 def dequeue(self: SessionManager, key: str) -> tuple[str, str, dict] | None:
     """Pop the next non-cancelled queued message."""
     return self._allocation_boundary().dequeue(key)

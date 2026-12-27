@@ -156,7 +156,7 @@ const isAlwaysVisible = (it: TurnItem) => it.kind === 'single' && (
   it.msg.meta?.kind === 'mcp_client_secret_needed' || it.msg.meta?.kind === 'mcp_organization_sign_in_needed' ||
   it.msg.meta?.kind === 'tools_withheld' ||
   isProjectHooksNotice(it.msg) ||
-  (it.msg.role === 'inject' && it.msg.meta?.injectKind === 'mcp_app')
+  (it.msg.role === 'inject' && (it.msg.meta?.injectKind === 'mcp_app' || it.msg.meta?.injectKind === 'webhook'))
 )
 
 /**

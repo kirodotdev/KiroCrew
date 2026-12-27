@@ -196,17 +196,22 @@ def _agent_includes_cross_session_context(
 ) -> bool:
     """Whether this session of *agent* gets the memory and lessons kept from other sessions.
 
-    ``False`` only for a custom agent whose effective spec sets
+    ``False`` for a conversation that others read (``is_shared_session_key``): a group on
+    a Bot would get the Bot's saved preferences and projects. Else ``False`` only for a
+    custom agent whose effective spec sets
     ``includeCrossSessionContext`` to anything but ``true``, or cannot be read
     (:func:`_agent_spec._read_include_cross_session_context`). *project* is where
     the session's agent template is looked up ahead of the global directories, and
     *session_key* finds the file a pinned session runs from. No agent and a
-    built-in agent always answer ``True``: its spec is generated, so it has no
+    built-in agent then answer ``True``: its spec is generated, so it has no
     author to opt out.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.agent_files import is_kirocrew_default_agent
+    from kiro_crew.messaging.dispatch import is_shared_session_key
 
+    if is_shared_session_key(session_key or ""):
+        return False
     if not agent or is_kirocrew_default_agent(agent):
         return True
     return _agent_spec._read_include_cross_session_context(

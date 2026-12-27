@@ -246,7 +246,15 @@ each flag closes a divergence: `--fixed-strings` (both python passes match
 unconditionally), `--no-ignore` (`os.walk` cannot honour ignore files),
 `--max-filesize` and `--max-count 1` to match the fallback's own ceilings, and
 `--no-config`, because `RIPGREP_CONFIG_PATH` can carry `--pre=<binary>` and the
-child inherits this process's environment. Both text engines number lines as
+child inherits this process's environment. Both text engines handle a byte-order
+mark as ripgrep does with no `--encoding`: a UTF-8 or UTF-16 mark is dropped and the
+rest transcoded, so UTF-16 text is searched and a first-line preview carries no mark.
+The rest is the python walk's own (`_text_as_ripgrep_reads`): it decodes every other
+file as UTF-8 with replacement characters, and it skips a file as binary for a NUL
+anywhere in it (after the transcode for a marked file). ripgrep differs on both: a
+hit on a line that is not valid UTF-8 comes back as `lines.bytes`, which
+`_grep_rg_hit_of` does not read, so its preview is empty, and ripgrep can report a
+match that sits before a later NUL. Both text engines number lines as
 ripgrep does, by `\n` alone, and a preview drops its trailing `\r`. Document containers
 are excluded with `--iglob`, not `--glob`: the document pass claims a file by
 `splitext(name)[1].lower()`, so a case-sensitive exclusion leaves `REPORT.DOCX` in

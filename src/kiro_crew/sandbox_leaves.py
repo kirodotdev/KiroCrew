@@ -182,9 +182,9 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # ``transfer-staging`` reason.
     "file-diff-cache",
     "file-snapshots",
-    # The staging leaf the AWS Control app's own copies stage under, with exactly the
-    # disposition above, so a host that holds files there keeps them masked. It stays
-    # until a later change confirms no host still holds data under it.
+    # The staging leaf releases 0.1.2 to 0.1.8 of the AWS Control app stage under, with
+    # exactly the disposition above. A host that adopted one keeps running it until its
+    # owner updates the app, and a file left there stays masked.
     "aws-control-staging",
     # Kiro Space store sign-ins (``apps.market_registries.MARKET_REGISTRIES_LEAF``):
     # one folder per added store holding that store's CLI config and credential file,
@@ -198,6 +198,13 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # unsandboxed gateway reads or writes it. Deliberately NOT under ``trust/``,
     # which stays read-write for the SEL log.
     "vouched-executions",
+    # The direct tailnet listener's TLS certificate and private key
+    # (``dashboard/tailnet_direct_tls``): ``tailscale cert`` writes them and the gateway
+    # loads them, outside any sandbox. The key is valid for every port of the machine's
+    # MagicDNS name, so a same-UID agent or app backend that read it could impersonate
+    # the dashboard; mode 0600 does not separate two processes of one user. A TOP-LEVEL
+    # leaf for the ``transfer-staging`` reason: a mask covers the leaf, not its ancestors.
+    "tailnet-tls",
     # Quarantine markers for Auto-Improvement app clones whose provisional rollback AND
     # retirement both failed. Each marker is the only durable record that a clone still
     # carrying a REFUSED, unscanned commit must never be reused, and the process it has to
@@ -233,6 +240,12 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # restores. Nothing in-sandbox reads them, so the directory is HIDDEN rather
     # than merely READONLY. The whole directory covers its lock and write temps.
     "mcp-resource-subscriptions",
+    # The Event service's rows (``events/events.db``) and the MCP event holders'
+    # Registers (``events/mcp-event-holders.json``): a row picks which session/server
+    # holder the unsandboxed gateway restores, and a Register carries a server's launch
+    # environment. Only the gateway reads or writes them, so the whole directory is
+    # HIDDEN, as the resource-subscription store is.
+    "events",
     # The durable task queue (``tasks/tasks.db`` + SQLite siblings). Fenced
     # from agent file tools by ``security._CREW_SECRET_LEAVES``; masked here so
     # a spawned shell's ``sqlite3`` cannot read other sessions' task prompts or
@@ -307,6 +320,11 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # and in ``_CREW_PRECREATE_HIDDEN_DIR_LEAVES`` because it is created on the
     # first connect, i.e. absent at the first spawn.
     "browser-harness-ipc",
+    # The attach lane's shared ssh connections (``cloud.ssh_pod_transport.CONTROL_LEAF``).
+    # Whoever can connect to one of these sockets runs commands on the owner's attached
+    # machine as its SSH user, so no sandboxed process may see it; only the gateway's
+    # own ssh children use it. Precreated like ``browser-harness-ipc``.
+    "ssh-attach",
     # Kiro's Chromium profile (``browser_harness.supervisor.PROFILE_LEAF``). A
     # takeover login leaves its cookies here, and the agent must not read them as
     # a file: the only path to a logged-in page is the live browser, where the
@@ -372,6 +390,11 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # it would reorder for must not rewrite it on disk. Gateway-only reader and
     # writer, like tag-grants above.
     "pinned-order",
+    # The owner's standing grants for apps' owner actions
+    # (``owner_actions.grants``): a copy written back would restore a revoked grant or
+    # spent uses. Gateway-only reader and writer, like tag-grants above. Whole
+    # directory, so the ``atomic_write`` temp is covered too.
+    "owner-action-grants",
     "agentcore-inbound",
     "routing",
     "webhooks",
@@ -489,6 +512,10 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # Masked, not read-only, like ``.vault``: an agent that could read the policy
     # learns the allowlist, and one that could write it could plant entries.
     _SECRET_REQUEST_POLICY_LEAF,
+    # Earlier versions of ``config.json`` (``config.config_history``), each with whatever
+    # secret the file held then, one the owner has since removed included. Hidden, unlike
+    # ``config-provenance``: no in-sandbox loader reads a copy. Whole directory: names change.
+    "config-history",
     # No producer and no consumer left in the tree; masked so a backup restore that
     # resurrects a stale file cannot make it readable either.
     ".kiro_cli_binary_trust.json",
@@ -640,6 +667,8 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # Same class as ``decisions_consent.json`` above: a writable grant lets an
     # auto-approved agent consent, for itself, to its memory leaving the machine.
     "memory_provider_consent.json",
+    # The duplex voice provider the owner picked: it names who hears the microphone.
+    "duplex_voice_choice.json",
     # Memory move jobs and their id ledgers (``memory_provider.migration``). A
     # rollback deletes from the provider every id the ledger marks inserted, so a
     # writable ledger lets an agent have Crew delete provider items of its choosing.
@@ -1196,6 +1225,7 @@ _CREW_CHILD_WITHHELD_LEAVES: tuple[str, ...] = (
     "oauth_endpoints.json",
     "decisions_consent.json",
     "memory_provider_consent.json",
+    "duplex_voice_choice.json",
     "shared_crew_preview.json",
     "ssh_auth_sock_consent.json",
     "project_hooks_consent.json",

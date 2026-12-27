@@ -82,7 +82,9 @@ from kiro_crew.embeddings_child import (
     _child_creationflags,
     _kill,
     _parent_gone,
+    _watched_parent,
     _write_msg,
+    parent_identity_argv,
 )
 
 logger = logging.getLogger("kiro_crew.history")
@@ -227,7 +229,9 @@ class WriteChild:
 
         # -P: never put the working directory on the child's sys.path, so a
         # kiro_crew/ directory in the gateway's cwd cannot shadow the package.
-        argv = self._argv or platform_compat.isolated_python_argv("-P", "-m", _CHILD_MODULE)
+        argv = self._argv or platform_compat.isolated_python_argv(
+            "-P", "-m", _CHILD_MODULE, *parent_identity_argv()
+        )
         proc = subprocess.Popen(  # noqa: S603 - fixed argv, this interpreter
             argv,
             stdin=subprocess.PIPE,
@@ -676,11 +680,10 @@ def facets_to_json(facets: Any) -> dict[str, Any] | None:
     return dataclasses.asdict(facets)
 
 
-def _watch_parent(parent: int) -> None:
-    while True:
+def _watch_parent(parent: int, started: str | None) -> None:
+    while not _parent_gone(parent, started):
         time.sleep(_PARENT_POLL_SECS)
-        if _parent_gone(parent):
-            os._exit(0)
+    os._exit(0)
 
 
 def main() -> int:
@@ -705,7 +708,10 @@ def main() -> int:
         except OSError:
             pass
     threading.Thread(
-        target=_watch_parent, args=(os.getppid(),), name="kc-cwc-parent-watch", daemon=True
+        target=_watch_parent,
+        args=_watched_parent(sys.argv),
+        name="kc-cwc-parent-watch",
+        daemon=True,
     ).start()
     return _serve(sys.stdin.buffer, out)
 

@@ -401,18 +401,18 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
             status=503,
         )
     agent_id = request.match_info["agent_id"]
-    from kiro_crew.dashboard import deny_override
+    from kiro_crew.dashboard import answering_mode, deny_override
     from kiro_crew.dashboard.handlers._shared import _run_of_key
     from kiro_crew.messaging import owner_grants
 
-    # Read before the handler awaits anything, as the spawn route reads it.
+    # The caller's authority, read before the handler awaits anything, as the spawn route
+    # reads it. The run it applies to is read once it is admitted, below.
     keeps_following = deny_override.steer_keeps_following(request, state)
-    steered = (getattr(state.subagents, "_agents", None) or {}).get(agent_id)
-    followup_follows = deny_override.asked_work_follows(
-        request,
-        state,
-        run_follows=getattr(steered, "_deny_follows_chat_mode", False) is True,
-    )
+    turn_asks = request.get("internal_auth") is True
+    from kiro_crew.shared_crew import turn_sender
+
+    # The teammates the run already rests on, and those who ask for this.
+    asking = deny_override.asking_senders(request, state)
     withheld = owner_grants.dispatch_withheld(
         state, request.headers.get("X-Session-Key", ""), run_of_key=_run_of_key
     )
@@ -462,13 +462,62 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
                 headers={"Retry-After": "5"},
             )
         owner_grants.withhold_run(run)
+    # Noted before the text may reach the run: what comes through a restart from that
+    # chat then asks (``deny_override.continuation_senders_known``). Only a live run takes
+    # text; a missing or finished one is refused below as it is, noting nobody.
+    target = state.subagents.get(agent_id)
+    if target is not None and not target.done:
+        not_noted = await deny_override.note_or_refusal(state, request, agent_id, arrived=asking)
+        if not_noted is not None:
+            return not_noted
+        if state.subagents.get(agent_id) is not target:
+            # The note is of the run read above: text for another one under this id would
+            # reach it unnoted.
+            return web.json_response(
+                {"error": "the run changed while the steer waited", "code": "run_changed"},
+                status=409,
+            )
+    # Bound to the live run noted above (``None``: nothing takes the text, refused below).
+    steered = (getattr(state.subagents, "_agents", None) or {}).get(agent_id)
+    if steered is not target:
+        steered = None
+    # A turn's ask follows as the turn does; the owner's keeps what the run has
+    # (``deny_override.asked_work_follows``).
+    followup_follows = keeps_following and (turn_asks or answering_mode.run_follows(steered))
     if mode == "follow_up":
-        with deny_override.spawn_mode(state, followup_follows):
+        # Only the asker's: the dispatch adds whoever the run rests on by then
+        # (``turn_sender.of_follow_ups``), so a steer refused meanwhile adds nobody.
+        with deny_override.spawn_mode(state, followup_follows, asking):
             ok, detail = await state.subagents.follow_up_run(agent_id, message)
     else:
-        if not keeps_following:
-            deny_override.stop_following_chat_mode(state, agent_id)
-        ok, detail = await state.subagents.steer_run(agent_id, message)
+        token = None
+        if steered is not None:
+            # Whoever asks directs the run from here on, as soon as the text may reach
+            # it: it follows the chat's mode only while each teammate is admitted, and
+            # not at all for an asker who does not keep it.
+            token = turn_sender.run_steered(steered, asking, stops_following=not keeps_following)
+        late = getattr(steered, "_late_approvals", None) if not keeps_following else None
+        try:
+            # A steer that does not keep authority ends every earlier yes to a call the
+            # run asked for, right before its text is handed over: a refusal before that
+            # leaves the run, and its yeses, as they were.
+            ok, detail = await (
+                state.subagents.steer_run(agent_id, message, before_delivery=late.note_redirected)
+                if late is not None
+                else state.subagents.steer_run(agent_id, message)
+            )
+        except BaseException:
+            if token is not None:
+                turn_sender.run_steer_settled(steered, token)  # may have reached it
+            raise
+        if token is not None and not ok and detail.startswith(turn_sender.RUN_STEER_NOT_DELIVERED):
+            # Refused before the run saw any of it: it changes nothing. A provider that
+            # raised or answered no may still have it, so that steer stands.
+            # shortcut: the chat's list keeps the teammate, so after a restart its
+            # continuations ask; upgrade only if that question proves common.
+            turn_sender.run_steer_refused(steered, token)
+        elif token is not None:
+            turn_sender.run_steer_settled(steered, token)
     if not ok:
         if detail == "not_found":
             native = _native_child_refusal(state, agent_id)
@@ -838,11 +887,12 @@ async def api_spawn_retry(request: web.Request) -> web.Response:
     completed) is never reopened. The replacement follows its chat's mode when the
     failed run did and the caller leaves it so (``deny_override.steer_keeps_following``).
     """
-    from kiro_crew.dashboard import deny_override
+    from kiro_crew.dashboard import answering_mode, deny_override
 
     state: DashboardState = request.app["state"]
     # Read before the handler awaits anything, as the spawn route reads it.
     keeps_following = deny_override.steer_keeps_following(request, state)
+    retry_asking = deny_override.asking_senders(request, state)
     if not state.subagents:
         return web.json_response({"error": "subagents not available"}, status=503)
     agent_id = request.match_info["agent_id"]
@@ -911,13 +961,27 @@ async def api_spawn_retry(request: web.Request) -> web.Response:
     from kiro_crew.shared_crew.admission_entry import admit_subagent
 
     try:
+        # The note before the admission: no await sits between admitting the child
+        # and handing it to ``_retry_failed_run``, so a cancel cannot leave it charged.
+        not_noted = await deny_override.note_or_refusal(
+            state, request, agent_id, arrived=retry_asking
+        )
+        if not_noted is not None:
+            return not_noted
         # Inside the claim-settling ``finally``: an admission that raises (an
         # unreadable task store) started nothing, so the claim is released.
         child_admission = await admit_subagent(request, state, old.parent_session_key or "")
         if child_admission.rejected:
             return child_admission.refusal_response()
-        follows = keeps_following and getattr(old, "_deny_follows_chat_mode", False) is True
-        with deny_override.spawn_mode(state, follows):
+        if not deny_override.teammate_still_acting(request):
+            # Access ended while the admission waited: the child it admitted never starts.
+            await child_admission.abandon()
+            return deny_override.teammate_access_ended()
+        follows = keeps_following and answering_mode.run_follows(old)
+        from kiro_crew.shared_crew.turn_sender import merge as merge_senders
+
+        retry_senders = merge_senders(getattr(old, "_spawn_senders", ()), retry_asking)
+        with deny_override.spawn_mode(state, follows, retry_senders):
             return await _retry_failed_run(state, agent_id, old, admission=child_admission)
     finally:
         # Releases a claim still pending: every path that started nothing. A

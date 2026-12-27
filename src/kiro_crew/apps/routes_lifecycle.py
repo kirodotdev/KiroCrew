@@ -53,6 +53,7 @@ from kiro_crew.sel import sel
 if TYPE_CHECKING:
     # Annotation-only, so the routes facade does not serve them.
     from collections.abc import Awaitable, Callable
+    from pathlib import Path
 
 logger = logging.getLogger("kiro_crew.apps.routes")
 
@@ -293,6 +294,18 @@ async def _app_may_run_after_install(name: str) -> bool:
     return not _awaits_consent(info) and bool(info and info.get("enabled"))
 
 
+async def _deregister_app_that_may_not_run(name: str) -> None:
+    """Take *name*'s resources down, the agent specs only when its record says so.
+
+    ``_app_may_run_after_install`` answers False for a record that cannot be read too,
+    and the next read can work again. The owner's edits in those files cannot come
+    back, so only a record that says the app is off or waits for consent drops them.
+    """
+    info = await _read_app_record(name)
+    says_no = info is not None and (_awaits_consent(info) or not info.get("enabled"))
+    await _deregister_app_off_loop(name, keep_agents=not says_no)
+
+
 async def _app_may_enable_after_install(name: str) -> bool:
     """Read whether a just-installed app may be enabled without the user.
 
@@ -309,11 +322,12 @@ async def _restore_app_after_failed_update(name: str) -> str | None:
     The update stopped the backend and scrubbed the resources before it touched
     any file, and the old tree is intact (``update_app`` restores it on a failed
     replacement), so the app is left usable rather than broken. What comes back
-    is what was there: resources and a backend for an app that may run, nothing
-    for a disabled one -- ``register_app`` never consults ``enabled``, so an
-    unconditional re-register would publish a disabled app's agents, skills,
-    MCP servers and crons, and nothing scrubs them again until the next
-    enable/disable. Live read: a failed update leaves the record unchanged.
+    is what was there: resources and a backend for an app that may run. A disabled
+    one gets nothing, and loses the agent specs the take-down kept --
+    ``register_app`` never consults ``enabled``, so an unconditional re-register
+    would publish a disabled app's agents, skills, MCP servers and crons, and
+    nothing scrubs them again until the next enable/disable. Live read: an update that failed after its record was written can
+    leave a new version there, turned off for a new ``sessionApproval``.
 
     Recovery failures are logged and never escape: the caller still owes the
     failed-update audit line and the 400 body, and the cause of the failed
@@ -323,6 +337,10 @@ async def _restore_app_after_failed_update(name: str) -> str | None:
     ``backend_refused`` field, or None.
     """
     if not await _app_may_run_after_install(name):
+        try:
+            await _deregister_app_that_may_not_run(name)
+        except Exception:
+            logger.warning("Deregister after failed update failed for app %s", name, exc_info=True)
         return None
     try:
         await _register_app_off_loop(name)
@@ -337,12 +355,22 @@ async def _prune_dropped_resources(name: str) -> None:
     An update's take-down keeps the agent specs (``deregister_app(keep_agents=True)``,
     app-kit-platform §3), so once the new files are in place the specs of the agents the
     new version dropped are removed here, off the loop.
+
+    A former built-in the package still ships resolves to the package's copy while its
+    record cannot be read. That copy's manifest says nothing about the installed app's
+    agents, so it prunes only when a record that reads leads to it too.
     """
+    from kiro_crew.apps.manager import app_dir
 
     def _prune() -> None:
         manifest, app_root = _registration_source(name)
-        if manifest is not None:
-            _prune_stale_app_resources(name, manifest, app_root)
+        if manifest is None:
+            return
+        if app_root != app_dir(name) and (
+            get_app(name) is None or _registration_source(name)[1] != app_root
+        ):
+            return
+        _prune_stale_app_resources(name, manifest, app_root)
 
     try:
         await asyncio.get_running_loop().run_in_executor(subprocess_executor(), _prune)
@@ -371,10 +399,11 @@ async def _reinstall_from_registry(
     restores the app (:func:`_restore_app_after_failed_update`), or removes the kept
     specs of one that may not run. An install that makes a gateway-managed app
     self-managed (``resources: "app"``) skips the take-down, so once the record says so
-    the backend is stopped and the app fully deregistered: it registers its own from
-    then on.
+    the backend is stopped and the app fully deregistered, after a cancel too: it
+    registers its own from then on, and a retry reads it as self-managed already.
 
-    ``after_failure`` is awaited once for a failed install, with whether the app was
+    ``after_failure`` is awaited once for a failed install that left the old version in
+    place (no ``version_landed`` in its result), with whether the app was
     taken down, before anything starts the old app again. The update route puts a
     switched trust grant back there, so the restored local code starts under the
     grant that covers it.
@@ -384,6 +413,10 @@ async def _reinstall_from_registry(
     down, and returns the retryable ``app_busy`` refusal: the automatic updater's
     second look, made at the moment its update would cut work off.
     """
+    # Function-local, so the routes facade serves neither name.
+    from kiro_crew.apps.manager import app_dir
+    from kiro_crew.apps.registry import _probe_settled
+
     taken_down = False
     busy = ""
 
@@ -392,10 +425,7 @@ async def _reinstall_from_registry(
 
     loop = asyncio.get_running_loop()
 
-    async def _is_self_managed() -> bool:
-        return (await _read_app_record(name) or {}).get("resources") == "app"
-
-    was_self_managed = await _is_self_managed()
+    was_self_managed = (await _read_app_record(name) or {}).get("resources") == "app"
 
     async def _take_down() -> None:
         nonlocal taken_down, busy
@@ -409,11 +439,32 @@ async def _reinstall_from_registry(
         await loop.run_in_executor(subprocess_executor(), stop_app_backend, name)
         await _deregister_app_off_loop(name, keep_agents=True)
 
-    result = await install_from_registry(
-        registry_name, log_lines=log_lines, before_replace=_take_down
-    )
-    if not result.get("ok") and after_failure is not None:
-        await after_failure(taken_down)
+    async def _finish_switch_to_self_managed() -> None:
+        def drop(_app_dir: Path) -> None:
+            if (get_app(name) or {}).get("resources") == "app":
+                stop_app_backend(name)
+                deregister_app(name)
+
+        if taken_down or was_self_managed:
+            return
+        _, cancelled = await _probe_settled(drop, app_dir(name), executor=subprocess_executor())
+        if cancelled:
+            raise asyncio.CancelledError()
+
+    try:
+        result = await install_from_registry(
+            registry_name, log_lines=log_lines, before_replace=_take_down
+        )
+        failed = not result.get("ok") and not result.get("version_landed")
+        if failed and after_failure is not None:
+            await after_failure(taken_down)
+    except asyncio.CancelledError:
+        try:
+            await _finish_switch_to_self_managed()
+        except Exception:
+            # The cancel is what the caller must see.
+            logger.warning("Could not finish handing app %s its registrations", name, exc_info=True)
+        raise
     if busy:
         return {
             "ok": False,
@@ -424,17 +475,10 @@ async def _reinstall_from_registry(
             "app": name,
         }
     if not taken_down:
-        if not was_self_managed and await _is_self_managed():
-            await loop.run_in_executor(subprocess_executor(), stop_app_backend, name)
-            await _deregister_app_off_loop(name)
+        await _finish_switch_to_self_managed()
         return result
     await _prune_dropped_resources(name)
     if result.get("ok"):
-        return result
-    if not await _app_may_run_after_install(name):
-        # A failure after the copy can leave the record disabled (a new
-        # ``sessionApproval``); the agent specs the take-down kept go with it.
-        await _deregister_app_off_loop(name)
         return result
     restore_refused = await _restore_app_after_failed_update(name)
     if restore_refused:
@@ -447,7 +491,7 @@ async def _suspend_app_for_session_approval_reconsent(
 ) -> RegistrationResult:
     """Stop the old app and remove its resources until the user re-enables it."""
     await asyncio.get_running_loop().run_in_executor(subprocess_executor(), stop_app_backend, name)
-    await _deregister_app_off_loop(name)
+    await _deregister_app_that_may_not_run(name)
     return RegistrationResult()
 
 
@@ -537,7 +581,7 @@ async def _run_on_enable_script(
         setup.get("onEnableTimeout"), app_name=name, field_name="onEnableTimeout"
     )
     script_output = await _run_lifecycle_script(
-        name, on_enable, timeout=timeout, action="on_enable"
+        name, on_enable, timeout=timeout, action="on_enable", writes_app=client_platform is None
     )
     cleaned, _ = redact_credentials(script_output.get("output", ""))
     failed = bool(script_output.get("failed", False))

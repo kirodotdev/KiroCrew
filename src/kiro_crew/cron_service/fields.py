@@ -1122,23 +1122,36 @@ def approval_wait_marker(job: CronJob, approver: Any) -> Any:
     (``_execute_with_timeout``), so the run is reported as timed out while that
     call waited for approval, not as a refused call. *approver* must raise a
     cancelled wait rather than answer ``False`` (``_interactive_approval``'s
-    ``on_host_decision``); a cancellation leaves the mark for the handler to read.
+    ``on_host_decision``); the deadline's cancellation leaves the mark for the handler
+    to read. A run can go on with a card open, so more than one can be, and can close one
+    itself: the mark is always a call whose card is open, the last asked for.
     """
+    from kiro_crew.cron_service.held_fires import before_deadline
+
+    waiting: dict[object, str] = {}
+
+    def _over(ask: object) -> None:
+        del waiting[ask]
+        job.awaiting_approval = next(reversed(waiting.values()), "")
 
     async def _approve(event: Any) -> bool:
         from kiro_crew.cron_history import keep_ends
         from kiro_crew.messaging.renderer import display_safe
 
         title = str(getattr(event, "title", "") or "") or "a tool call"
-        job.awaiting_approval = keep_ends(display_safe(title), _AWAITING_TITLE_CAP)
+        ask = object()
+        waiting[ask] = keep_ends(display_safe(title), _AWAITING_TITLE_CAP)
+        job.awaiting_approval = waiting[ask]
         try:
             approved = bool(await approver(event))
         except asyncio.CancelledError:
+            if before_deadline():
+                _over(ask)
             raise
         except Exception:
-            job.awaiting_approval = ""
+            _over(ask)
             raise
-        job.awaiting_approval = ""
+        _over(ask)
         return approved
 
     return _approve

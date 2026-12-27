@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import ErrorNotice from '../../components/ErrorNotice'
 import InfoTip from '../../components/InfoTip'
 import { SettingsToggle, SettingsSelect } from '../../components/settings'
 import { WATCHING_LOOP_SETTING_ID } from '../../components/commandPalette/settingsSearchCore'
@@ -46,6 +47,8 @@ export interface DecisionsPointPanelProps {
   name: string
   /** One line of what it decides. */
   what: string
+  /** The address is on this machine, so no key is sent to it. */
+  keyless: boolean
   /** Label, description and tip for the scope it needs, keyed by the keystone's spelling. */
   scopeLabel: string | undefined
   scopeDescription: ReactNode
@@ -107,6 +110,7 @@ export function DecisionsPointPanel({
   row,
   name,
   what,
+  keyless,
   scopeLabel,
   scopeDescription,
   scopeHint,
@@ -153,6 +157,14 @@ export function DecisionsPointPanel({
     jev: i18nT('pages.developer.featurePreviewsTab.decisions_judge_provider_jev_desc'),
     llm: i18nT('pages.developer.featurePreviewsTab.decisions_judge_provider_llm_desc'),
   }
+  /** Why the model last failed this point, and what to do about it. */
+  const FAILURE: Record<string, string> = {
+    key_refused: keyless
+      ? i18nT('pages.developer.featurePreviewsTab.decisions_custom_loopback_no_key')
+      : i18nT('pages.developer.featurePreviewsTab.decisions_failure_key_refused'),
+    quota_used: i18nT('pages.developer.featurePreviewsTab.decisions_failure_quota_used'),
+    no_key: i18nT('pages.developer.featurePreviewsTab.decisions_failure_no_key'),
+  }
   return (
     <>
       <div className="flex items-baseline justify-between gap-3 text-[13px]">
@@ -178,6 +190,9 @@ export function DecisionsPointPanel({
           {i18nT('pages.developer.featurePreviewsTab.decisions_point_refused')}
         </p>
       )}
+      {/* No hand-off: the card's history box may hold a typed draft, and asking the agent
+          unmounts it. The line itself says what puts the failure right. */}
+      <ErrorNotice variant="inline" testId="decisions-point-failure" message={FAILURE[row.status]} />
       {/* Which control the overview's "needs your OK" chip meant. The chip is on the
           row and the switch is one level down, so without this line a reader is left to
           guess that opening the row was the way to give it — and that guess is the

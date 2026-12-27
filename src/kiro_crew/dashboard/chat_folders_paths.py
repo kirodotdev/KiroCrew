@@ -56,7 +56,7 @@ def wsl_spelling_hint(raw: str) -> str:
     share = _WSL_SHARE.fullmatch(text)
     if share:
         distro = os.environ.get("WSL_DISTRO_NAME", "")
-        if distro and share.group(1).casefold() != distro.casefold():
+        if not distro or share.group(1).casefold() != distro.casefold():
             return ""
         linux = (share.group(2) or "\\").replace("\\", "/")
     else:

@@ -7,7 +7,8 @@ last_reply, intent?}``, read from what the gateway already holds and never from 
   none in it (a loop's wake, a scheduled run, another session's or an app's message
   began it);
 - ``last_reply``: the agent's newest text before it stopped or asked, without its
-  ``[OPTIONS: ...]`` line and its inline thinking, as the chat draws it;
+  ``[OPTIONS: ...]`` line, its inline thinking and its ``[STEERING ...]`` acks, as the
+  chat draws it;
 - ``intent``: the newest live intent of the chat's session summary (``{title,
   initial_intent, progress}``), only while ``session_summary.enabled`` is on and the
   stored summary is current. A summary is never generated for this.
@@ -187,6 +188,7 @@ def context_from_rows(
     from kiro_crew.dashboard.system_notices import is_speech_row
     from kiro_crew.history_schema import HUMAN_TURN_META_KEY
     from kiro_crew.messaging.alternation_echo import is_stored_echo_row
+    from kiro_crew.messaging.steer_ack import strip_steering_acks
 
     request = reply = ""
     replied = request_cut = reply_cut = False
@@ -216,7 +218,8 @@ def context_from_rows(
             replied = True
             if reply_ts is not None and str(row.get("ts") or "") != reply_ts:
                 continue
-            reply = _OPTIONS_RE.sub("", _strip_inline_thinking(content)).strip()
+            spoken = strip_steering_acks(_strip_inline_thinking(content))
+            reply = _OPTIONS_RE.sub("", spoken).strip()
             reply_cut = whole_max is not None and len(content) > whole_max
     out: dict[str, Any] = {}
     if request:

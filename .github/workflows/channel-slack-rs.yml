@@ -9,7 +9,7 @@ name: Slack channel server (Rust)
 # end-to-end checks (scripts/channel_slack/e2e_*.py) against the built binary,
 # so a control added to one server and not the other goes red here. Path-scoped:
 # a change to neither server, the kit the Python one runs on, the channel host,
-# the e2e scripts nor this file
+# the e2e scripts, the pinned Events schema nor this file
 # cannot change its result.
 
 on:
@@ -20,6 +20,7 @@ on:
       - "src/kirocrew_channel_kit/**"
       - "src/kiro_crew/channel_host/**"
       - "scripts/channel_slack/**"
+      - "test/fixtures/mcp_events_schema/**"
       - ".github/workflows/channel-slack-rs.yml"
   push:
     branches: [main]
@@ -29,6 +30,7 @@ on:
       - "src/kirocrew_channel_kit/**"
       - "src/kiro_crew/channel_host/**"
       - "scripts/channel_slack/**"
+      - "test/fixtures/mcp_events_schema/**"
       - ".github/workflows/channel-slack-rs.yml"
   workflow_dispatch: {}
 
@@ -111,3 +113,4 @@ jobs:
           export HOME="$(mktemp -d)"
           python scripts/channel_slack/e2e_fake_slack.py --out "$RUNNER_TEMP/e2e"
           python scripts/channel_slack/e2e_files.py --out "$RUNNER_TEMP/e2e-files"
+          python scripts/channel_slack/e2e_events.py --out "$RUNNER_TEMP/e2e-events"

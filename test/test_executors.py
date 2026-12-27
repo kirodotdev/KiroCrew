@@ -117,6 +117,30 @@ def test_result_check_pool_is_isolated_bounded_named_and_reset() -> None:
     assert ex.result_check_executor() is not result
 
 
+def test_crew_stream_pool_is_isolated_bounded_named_and_reset() -> None:
+    streams = ex.crew_stream_executor()
+    assert streams is ex.crew_stream_executor()
+    assert streams is not ex.maintenance_executor()
+    assert streams._max_workers == ex._MAX_CREW_STREAM_WORKERS == 4
+    assert streams._thread_name_prefix == "mc-crewstream"
+    assert streams._join_at_exit is False  # a write that hangs does not hold the exit
+    assert _ran_on(streams, lambda: 2 + 2) == 4
+    ex.shutdown_maintenance_executor()
+    assert ex.crew_stream_executor() is not streams
+
+
+def test_crew_revoke_pool_is_isolated_bounded_named_and_reset() -> None:
+    revokes = ex.crew_revoke_executor()
+    assert revokes is ex.crew_revoke_executor()
+    assert revokes is not ex.crew_stream_executor()
+    assert revokes._max_workers == ex._MAX_CREW_REVOKE_WORKERS == 4
+    assert revokes._thread_name_prefix == "mc-crewrevoke"
+    assert revokes._join_at_exit is False  # a write that hangs does not hold the exit
+    assert _ran_on(revokes, lambda: 2 + 2) == 4
+    ex.shutdown_maintenance_executor()
+    assert ex.crew_revoke_executor() is not revokes
+
+
 def test_memory_preparation_pool_is_one_named_worker_and_fresh_per_pass() -> None:
     # Fresh per pass: a stopped pass's worker can still hold its thread, and the
     # next gateway's pass must not queue behind it.

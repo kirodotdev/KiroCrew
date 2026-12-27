@@ -1354,11 +1354,11 @@ class TestClaudeReviewQualityDimensions:
         # The rule's own flag decides, never the reviewer's sense of severity.
         assert "WITHOUT `blocking: true` is judged by the Step 1 bar" in validate
 
-    def test_finding_budget_is_capped(self) -> None:
-        """Validation caps BLOCKING so a noisy round cannot bury the real one."""
-        assert "At most 5 BLOCKING per review" in _flat(_prompt("opus-validate.md"))
-        # Discovery is deliberately UNcapped -- capping the recall stage is the
-        # suppression the two-stage split exists to remove.
+    def test_neither_pass_caps_the_list(self) -> None:
+        """A capped list holds items back, and a later round does not look for them."""
+        validate = _flat(_prompt("opus-validate.md"))
+        assert "report EVERY item that is left" in validate
+        assert re.search(r"[Aa]t most \d+ BLOCKING", validate) is None
         assert "no cap on how many" in _flat(_prompt("opus-discovery.md"))
 
     def test_output_stays_terse_with_dimension_tag(self) -> None:

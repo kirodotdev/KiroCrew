@@ -42,6 +42,21 @@ vi.mock('../src/hooks/useSidePanelHealth', async (importOriginal) => ({
   useSidePanelHealth: () => {},
 }))
 
+// Whether a control is the owner's alone (hooks/sharedCrew/useOwnerOnlyAction) is
+// held until `/api/auth/me` answers. A test that mocks its own page's requests
+// leaves that one unanswered, and is about what the owner sees, so here an
+// unanswered viewer is the owner. The hook's own spec unmocks it.
+vi.mock('../src/hooks/sharedCrew/useOwnerOnlyAction', async (importOriginal) => {
+  const { useOwnerOnlyAction } = await importOriginal<typeof import('../src/hooks/sharedCrew/useOwnerOnlyAction')>()
+  const { useViewerIsNotOwner } = await import('../src/hooks/sharedCrew/useSharedCrew')
+  return {
+    useOwnerOnlyAction: (action: string, client?: import('@tanstack/react-query').QueryClient) => {
+      const held = useOwnerOnlyAction(action, client)
+      return useViewerIsNotOwner(client).notOwner && held
+    },
+  }
+})
+
 // lottie-web registers a module-scoped `setInterval(checkReady, 100)` purely by
 // being IMPORTED (`readyStateCheckInterval` in the prebuilt player bundles). That
 // interval belongs to no AnimationItem, so neither `anim.destroy()` nor RTL

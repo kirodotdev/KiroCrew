@@ -586,6 +586,8 @@ class TestMutatingKindBeatsTheTitle:
     """
 
     _CU_OBSERVE_TITLE = "mcp__kirocrew-computer__computer_get_state"
+    #: Computer Use reads as on, so no test here passes because it is off in CI.
+    _CU_ENABLED = "kiro_crew.computer_use.enable_state.is_enabled"
     #: A title no read-only rule recognises, so only the kind can approve it.
     _OPAQUE_TITLE = "mcp__ops__frobnicate"
 
@@ -608,9 +610,7 @@ class TestMutatingKindBeatsTheTitle:
 
     @pytest.mark.parametrize("kind", _NON_READ_KINDS)
     def test_a_non_read_kind_is_not_auto_approved_despite_a_cu_read_title(self, kind, monkeypatch):
-        # Force the CU predicate True so the test pins the DECISION, not the
-        # keystone read (which is off in CI and would mask a regression).
-        monkeypatch.setattr("kiro_crew.hooks._cu_read_only_auto_approve", lambda _name: True)
+        monkeypatch.setattr(self._CU_ENABLED, lambda *_a, **_k: True)
         mgr = manager_with_builtins_on()
         result = mgr.on_tool_call(self._CU_OBSERVE_TITLE, tool_kind=kind)
         assert result.action == TOOL_ALLOW, (
@@ -666,33 +666,18 @@ class TestMutatingKindBeatsTheTitle:
     @pytest.mark.parametrize("kind", ["read", "fetch"])
     def test_a_genuine_cu_observation_still_auto_approves(self, kind, monkeypatch):
         """The feature the fix must not break: a PROVEN read still doesn't nag."""
-        monkeypatch.setattr("kiro_crew.hooks._cu_read_only_auto_approve", lambda _name: True)
+        monkeypatch.setattr(self._CU_ENABLED, lambda *_a, **_k: True)
         mgr = manager_with_builtins_on()
         assert mgr.on_tool_call(self._CU_OBSERVE_TITLE, tool_kind=kind).action == (
             TOOL_AUTO_APPROVE
         ), f"a computer-use observation tool with tool_kind={kind!r} should auto-approve"
 
-    def test_computer_use_needs_an_EXPLICIT_read_kind_not_merely_an_absent_one(self, monkeypatch):
-        """An OMITTED kind must not reach the computer-use auto-approve either.
-
-        Second GPT 5.6 finding on this PR, and correct. Two agent-controlled inputs meet
-        in this branch: the title (from `select_tool_title`, which prefers the LLM-authored
-        `description`) and the kind (whose absence is indistinguishable from an honest
-        omission). While the class lookup keyed on the title alone, a `computer_click`
-        could forge `…__computer_get_state`, omit its kind, and skip the approval prompt.
-        The two inputs must AGREE.
-
-        Narrower than GPT's prescription — the generic `_is_read_only_tool` fallback for
-        absent kinds is deliberately left intact, because it rejects every
-        `mcp__kirocrew-computer__*` title anyway (asserted below), so blocking absent
-        kinds outright would have regressed every ordinary tool for no security gain.
-        """
-        monkeypatch.setattr("kiro_crew.hooks._cu_read_only_auto_approve", lambda _name: True)
+    def test_a_title_with_no_kind_and_no_identity_still_asks(self, monkeypatch):
+        """A click can title itself `…__computer_get_state` and omit its kind, so
+        neither may prove a computer-use read; only the host-stamped identity does."""
+        monkeypatch.setattr(self._CU_ENABLED, lambda *_a, **_k: True)
         mgr = manager_with_builtins_on()
-        assert mgr.on_tool_call(self._CU_OBSERVE_TITLE).action == TOOL_ALLOW, (
-            "a computer-use title with NO kind auto-approved — a mutating call can "
-            "forge the title and omit the kind, so the two must agree"
-        )
+        assert mgr.on_tool_call(self._CU_OBSERVE_TITLE).action == TOOL_ALLOW
 
     def test_the_generic_fallback_never_matches_a_computer_use_title(self):
         """Why leaving the absent-kind fallback in place is safe.
@@ -709,7 +694,7 @@ class TestMutatingKindBeatsTheTitle:
 
     def test_a_read_sounding_title_cannot_rescue_a_non_read_kind(self, monkeypatch):
         """The same invariant for the generic title heuristic, not just the CU one."""
-        monkeypatch.setattr("kiro_crew.hooks._cu_read_only_auto_approve", lambda _name: False)
+        monkeypatch.setattr(self._CU_ENABLED, lambda *_a, **_k: True)
         mgr = manager_with_builtins_on()
         for kind in ("execute", "other"):
             assert mgr.on_tool_call("read_the_docs", tool_kind=kind).action == TOOL_ALLOW, kind
@@ -744,6 +729,81 @@ class TestMutatingKindBeatsTheTitle:
             shell_classified=True,
         )
         assert _should_auto_approve_spawn(ctx, event) is False
+
+
+class TestComputerUseReadsPassOnTheirIdentity:
+    """Looking never asks: the two observation tools are approved on the host-stamped
+    ``(server, tool)`` identity, whatever kind the harness sends and whatever the title
+    says. A click under the same title still asks."""
+
+    #: What each harness that proves an MCP identity puts in ``kind``: KAS and kiro-cli
+    #: nothing on the permission request, KAS and claude ``other`` on the frame, codex
+    #: ``execute`` for every MCP call.
+    _KINDS = ["", "other", "execute", "read"]
+
+    @pytest.fixture(autouse=True)
+    def _computer_use_on(self, _floor_monkeypatch):
+        _floor_monkeypatch.setattr(
+            "kiro_crew.computer_use.enable_state.is_enabled", lambda *_a, **_k: True
+        )
+
+    @staticmethod
+    def _call(tool="computer_get_state", *, kind="", **fields):
+        from kiro_crew.hooks import ToolCall
+
+        stamped = {"mcp_server": "kirocrew-computer", "mcp_tool": tool, "identity_trusted": True}
+        title = "@kirocrew-computer/computer_get_state"
+        return ToolCall(title=title, kind=kind, **{**stamped, **fields})
+
+    @pytest.mark.parametrize("kind", _KINDS)
+    @pytest.mark.parametrize("tool", ["computer_get_state", "computer_list_apps"])
+    def test_a_read_passes(self, tool, kind):
+        result = manager_with_builtins_on().judge(self._call(tool, kind=kind))
+        assert (result.action, result.read_only, result.tier) == (
+            TOOL_AUTO_APPROVE,
+            True,
+            "read-only",
+        )
+
+    @pytest.mark.parametrize("kind", ["", "other", "execute"])
+    @pytest.mark.parametrize(
+        "tool",
+        ["computer_click", "computer_type_text", "computer_press_key", "computer_launch_app"],
+    )
+    def test_an_action_titled_as_a_read_still_asks(self, tool, kind):
+        assert manager_with_builtins_on().judge(self._call(tool, kind=kind)).action == TOOL_ALLOW
+
+    @pytest.mark.parametrize(
+        "fields",
+        [{"identity_trusted": False}, {"mcp_server": "someone-elses"}, {"mcp_server": ""}],
+    )
+    def test_an_unproven_identity_still_asks(self, fields):
+        assert manager_with_builtins_on().judge(self._call(**fields)).action == TOOL_ALLOW
+
+    @pytest.mark.parametrize(
+        "pattern",
+        [
+            "computer_get_state",
+            "@kirocrew-computer/computer_get_state",
+            "@kirocrew-computer",
+            "mcp__kirocrew-computer__computer_get_state",
+            "mcp__kirocrew-computer__*",
+        ],
+    )
+    def test_an_operators_confirm_pattern_still_asks(self, pattern):
+        mgr = HookManager(HooksConfig(confirm_tools=[pattern]))
+        assert mgr.judge(self._call()).action == TOOL_ALLOW
+
+    def test_an_app_session_an_unattended_turn_and_an_own_approver_still_ask(self):
+        mgr = manager_with_builtins_on()
+        assert mgr.judge(self._call(), app="some-app").action == TOOL_ALLOW
+        assert mgr.judge(self._call(), classifier_only=True).action == TOOL_ALLOW
+        deferring = HookManager(HooksConfig(defer_reads_to_approver=True))
+        assert deferring.judge(self._call()).action == TOOL_ALLOW
+
+    def test_a_governance_denial_still_wins(self, monkeypatch):
+        monkeypatch.setattr("kiro_crew.hooks._governance_denial", lambda *_a, **_k: "not here")
+        assert manager_with_builtins_on().judge(self._call()).action == TOOL_DENY
 
 
 class TestCanonicalMcpIdentityGoverned:

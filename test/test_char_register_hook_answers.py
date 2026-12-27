@@ -74,6 +74,18 @@ def test_an_unidentified_caller_registers_a_global_hook() -> None:
     assert entry["context_summary"] == "wait for review"
 
 
+def test_the_answer_sends_the_user_to_the_kind_of_token_this_url_takes() -> None:
+    """A connection's token, the first kind Settings offers, is refused at the callback URL."""
+    with patch.object(control.mcp_core, "_resolve_session_key_strict", return_value=""):
+        result = control.register_hook(
+            "register_hook", {"hook_id": "review:pr-1", "context_summary": "wait for review"}
+        )
+    assert "Settings > Webhooks > Advanced" in result
+    assert "403 token_has_a_target" in result
+    tool = next(t for t in control.schemas() if t["name"] == "register_hook")
+    assert "use webhook_connection" in tool["description"]
+
+
 @pytest.mark.parametrize("mode", ["incognito", "temporary"])
 def test_an_incognito_or_temporary_caller_is_refused(mode: str) -> None:
     key = f"dashboard:char-{mode}"

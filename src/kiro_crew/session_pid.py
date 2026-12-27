@@ -1566,6 +1566,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         end_session_leftovers,
         find_session_leftovers,
         get_session_rss_mb,
+        windows_child_trees,
     )
     from kiro_crew.session_pid_tracking import (  # noqa: F401
         _FILETIME_TICKS_PER_SECOND,

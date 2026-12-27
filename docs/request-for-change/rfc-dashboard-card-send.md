@@ -278,7 +278,12 @@ layer) answers 403 `card_turn_delegation_refused`, written to the SEL, when the 
 `X-Session-Key` names a session that runs a card turn. The routes it names are a table
 in `card_send.py` pinned by a test:
 
-- session control: create, fork, send, broadcast, continue, retry, revive;
+- session control: create, fork, send, broadcast, continue, retry, revive, run-queued,
+  set-note (its text joins the session's next turn), adopt, handoff. Listing and moving a
+  session's queue share one route, `POST /api/session-control/queue`, so its handler
+  checks the action instead: `list` passes, every other action is refused. A test holds
+  every session-control write route to one of these, or to its list of routes that hand
+  no work on;
 - workflows: run, run_intent, run of a saved definition, promote, rerun;
 - the task runner: every mutating route (plan, from-chat, start, execute, retry, task
   edits) except the two that only stop a run and the pause route;

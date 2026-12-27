@@ -10,6 +10,7 @@ import asyncio
 import functools
 import logging
 import time as _time
+from contextlib import closing
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, cast
 
@@ -55,6 +56,7 @@ from kiro_crew.hooks import (
     hook_gate_kwargs,
     permission_pre_tool_block,
 )
+from kiro_crew.late_approvals import LateApprovals
 from kiro_crew.llm_helpers import (
     provider_last_turn_usage,
     record_interaction_event,
@@ -121,6 +123,8 @@ if TYPE_CHECKING:
     from kiro_crew.taskq.adapters.runner import Admitted
 
 _MID_STREAM_COMPACT_PCT = 90.0
+# How long a step's open approval card is kept while the step goes on: a sub-agent's window.
+_CARD_SECS = 2 * 60 * 60.0
 
 
 class _ContextOverflow(Exception):
@@ -560,6 +564,23 @@ class _StepPrompt:
         return None
 
 
+def _late_approvals_of(run: Project) -> LateApprovals:
+    """The open approval cards of one step attempt of *run*, which goes on without them."""
+
+    counted = False
+
+    def _waiting(waits: bool) -> None:
+        # A count, as for a usage limit's reset: parallel steps share the run.
+        nonlocal counted
+        if waits != counted:
+            waiting = run.__dict__.get("_approval_waiting", 0)
+            run.__dict__["_approval_waiting"] = waiting + (1 if waits else -1)
+            counted = waits
+        run.last_task_time = _time.time()
+
+    return LateApprovals(waiting=_waiting, authority=lambda: "", window=lambda: _CARD_SECS)
+
+
 class _StepNarrator(tool_permission.Narrator):
     """The task runner's bookkeeping around an answer: its log lines and the
     watchdog's activity stamp on an approval that reached the agent."""
@@ -595,6 +616,7 @@ def _step_permission_policy(
     session_key: str,
     on_tool_approval: Callable | None,
     switched: str = "",
+    late: LateApprovals | None = None,
 ) -> tool_permission.Policy:
     """The task runner's permission ladder for one step attempt and its current agent.
 
@@ -660,6 +682,7 @@ def _step_permission_policy(
             ),
         ),
         narrator=_StepNarrator(run),
+        late=late,
     )
 
 
@@ -795,6 +818,7 @@ async def execute_task(
         # survives the loop, so reading it directly would attribute this
         # attempt's death to a runtime it never used.
         _turn_provider: object | None = None
+        _late = _late_approvals_of(run)
         # This attempt's MCP problem line as last read from a live report: at
         # the open, and again by each handler before its reset, which replaces
         # the provider's report with a blank one before the finally runs.
@@ -913,6 +937,7 @@ async def execute_task(
                 agent=agent,
                 session_key=session_key,
                 on_tool_approval=on_tool_approval,
+                late=_late,
             )
             _policy = _policy_for(spec=_spec, switched=own_switch)
 
@@ -930,75 +955,77 @@ async def execute_task(
             # model on this session (``acp.timed_out_continuation``), so the step
             # goes on with what it already did instead of re-running from the top.
             # Each prompt's opening alternation placeholder is dropped (``drop_echo``).
-            async for event in continue_timed_out_calls(
-                lambda prompt: drop_echo(client.stream(prompt)), full_prompt
-            ):
-                await _refuse_person_only(event)
-                result_text = refusal.fold(event, result_text)
-                if event.kind == EVENT_TEXT_CHUNK:
-                    _attempt_emitted = True
-                    result_text += event.text
-                    _chunk_count += 1
-                    if _chunk_count % 50 == 0:
-                        task.result = redact_credentials(
-                            redact_exfiltration_urls(result_prefix + result_text)[0]
-                        )[0]
-                    run.last_task_time = _time.time()
-                    run.tokens_used += max(1, len(event.text) // 4)
-                elif event.kind == EVENT_PERMISSION_REQUEST:
-                    settled = await tool_permission.settle(
-                        tool_permission.Ask(
-                            event, tool_permission.AcpWire(client), session_key, agent
-                        ),
-                        _policy,
-                    )
-                    if settled.outcome == "bailed":
-                        # Not a verdict on the call: the turn is abandoned and
-                        # re-run after compaction.
-                        raise _ContextOverflow(settled.meta["pct"])
-                    if settled.rung == HEADLESS_RUNG:
-                        unattended_refusals += 1
-                elif event.kind == EVENT_AGENT_SWITCHED:
-                    # The new agent's spec hooks gate what follows (unnamed: the session's).
-                    switched_agent = event.text or switched_agent
-                    if not event.runtime_global:  # a bound grant follows only this session's own
-                        own_switch = event.text or own_switch
-                    _spec = await turn_spec_hooks(client, event.text or "")
-                    _policy = _policy_for(spec=_spec, switched=own_switch)
-                    await refuse_stale_switch(client, event.text or "")
-                elif event.kind == CONTEXT_EVENT_COMPACTION:
-                    # The backend compacted the session on its own: the
-                    # session-start context is gone from its window, and the
-                    # finally arms the flag.
-                    if event.text == "completed":
-                        _turn_compacted = True
-                elif event.kind == EVENT_TOOL_CALL:
-                    _attempt_emitted = True
-                    # Fire PreToolUse hooks for auto-approved tools (informational only).
-                    # This frame precedes the call's permission request on every turn, so
-                    # it records the call, not a decision; the permission path logs the verdict.
-                    sel().log_tool_invocation(
-                        session_key=session_key,
-                        agent=agent or "kirocrew",
-                        source="taskrunner",
-                        tool_name=event.title,
-                        tool_kind=event.tool_kind,
-                        outcome="invoked",
-                        metadata={"task": task.index, "task_id": run.task_id},
-                    )
-                    # A gated turn runs them on the permission request instead.
-                    if not _spec.gated:
-                        await fire_tool_hooks(
-                            get_global_hook_store(),
-                            event.title,
-                            event.tool_input,
-                            parent_session_key=session_key or None,
-                            agent_role=(agent or "kirocrew"),
-                            raw_tool_params=getattr(event, "raw_tool_params", None),
+            with closing(_late):  # no later attempt uses an answer to this one's card
+                async for event in continue_timed_out_calls(
+                    lambda prompt: drop_echo(client.stream(prompt)), full_prompt, late=_late
+                ):
+                    await _refuse_person_only(event)
+                    result_text = refusal.fold(event, result_text)
+                    if event.kind == EVENT_TEXT_CHUNK:
+                        _attempt_emitted = True
+                        result_text += event.text
+                        _chunk_count += 1
+                        if _chunk_count % 50 == 0:
+                            task.result = redact_credentials(
+                                redact_exfiltration_urls(result_prefix + result_text)[0]
+                            )[0]
+                        run.last_task_time = _time.time()
+                        run.tokens_used += max(1, len(event.text) // 4)
+                    elif event.kind == EVENT_PERMISSION_REQUEST:
+                        settled = await tool_permission.settle(
+                            tool_permission.Ask(
+                                event, tool_permission.AcpWire(client), session_key, agent
+                            ),
+                            _policy,
                         )
-                elif event.kind == EVENT_COMPLETE:
-                    _complete_event = event
-                    break
+                        if settled.outcome == "bailed":
+                            # Not a verdict on the call: the turn is abandoned and
+                            # re-run after compaction.
+                            raise _ContextOverflow(settled.meta["pct"])
+                        if settled.rung == HEADLESS_RUNG:
+                            unattended_refusals += 1
+                    elif event.kind == EVENT_AGENT_SWITCHED:
+                        # The new agent's spec hooks gate what follows (unnamed: the session's).
+                        switched_agent = event.text or switched_agent
+                        # A bound grant follows only this session's own.
+                        if not event.runtime_global:
+                            own_switch = event.text or own_switch
+                        _spec = await turn_spec_hooks(client, event.text or "")
+                        _policy = _policy_for(spec=_spec, switched=own_switch)
+                        await refuse_stale_switch(client, event.text or "")
+                    elif event.kind == CONTEXT_EVENT_COMPACTION:
+                        # The backend compacted the session on its own: the
+                        # session-start context is gone from its window, and the
+                        # finally arms the flag.
+                        if event.text == "completed":
+                            _turn_compacted = True
+                    elif event.kind == EVENT_TOOL_CALL:
+                        _attempt_emitted = True
+                        # Fire PreToolUse hooks for auto-approved tools (informational only).
+                        # This frame precedes the call's permission request on every turn, so
+                        # it records the call, not a decision; the permission path logs the verdict.
+                        sel().log_tool_invocation(
+                            session_key=session_key,
+                            agent=agent or "kirocrew",
+                            source="taskrunner",
+                            tool_name=event.title,
+                            tool_kind=event.tool_kind,
+                            outcome="invoked",
+                            metadata={"task": task.index, "task_id": run.task_id},
+                        )
+                        # A gated turn runs them on the permission request instead.
+                        if not _spec.gated:
+                            await fire_tool_hooks(
+                                get_global_hook_store(),
+                                event.title,
+                                event.tool_input,
+                                parent_session_key=session_key or None,
+                                agent_role=(agent or "kirocrew"),
+                                raw_tool_params=getattr(event, "raw_tool_params", None),
+                            )
+                    elif event.kind == EVENT_COMPLETE:
+                        _complete_event = event
+                        break
 
             # kiro-cli's [STEERING steer-…] ack and a quoted directive marker line are
             # protocol, not the step's result.
@@ -1073,7 +1100,7 @@ async def execute_task(
                     agent=read_effective_agent(client) or agent or "",
                     context_used=_used,
                     context_window=_window,
-                    elapsed_ms=int((_time.monotonic() - _turn_t0) * 1000),
+                    elapsed_ms=int((_time.monotonic() - _turn_t0 - _late.waited) * 1000),
                     model_source=client,
                     trigger="workflow",
                 )
@@ -1566,7 +1593,7 @@ async def build_task_prompt(run: Project, task: Task, attempt: int, work_dir: Pa
     if run.branch_name:
         role += (
             f"Your changes are tracked on git branch `{run.branch_name}`.\n"
-            "A separate review agent will verify your work against the actual diff.\n"
+            "A fresh session of this run's agent will review your work against the actual diff.\n"
             "Check what already exists before creating files — prior tasks may have created them.\n"
         )
     if attempt > 1:

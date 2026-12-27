@@ -121,6 +121,26 @@ export function useViewerIsNotOwner(client?: QueryClient, enabled = true) {
   }
 }
 
+/** Whether the gateway admits this tab's viewer as a Shared Crew teammate now
+ *  (`/api/auth/me`'s `teammate_admitted`). False until the gateway says so, and on a
+ *  failed read; `failed` is a read that failed with no answer yet. */
+export function useViewerIsAdmittedTeammate(client?: QueryClient, enabled = true) {
+  const query = useQuery({
+    queryKey: [...sharedCrewKeys.viewer, 'teammate-admitted'],
+    queryFn: context => readQueryAfterRenewal(context, () => api.viewerTeammateAdmitted()),
+    staleTime: 60_000,
+    retry: false,
+    // `false` reads only the cached answer and sends no request.
+    enabled,
+  }, client)
+  return {
+    admitted: query.data === true,
+    // Held through a re-read that is still running, so a notice does not flicker off.
+    failed: query.data === undefined && (!!query.error || query.errorUpdateCount > 0),
+    retry: query.refetch,
+  }
+}
+
 /** A teammate's own principal for the account surfaces, read only once
  *  `useViewerIsNotOwner` says this tab is not the owner's, so the owner's view
  *  never reads it. `failed` is a read that failed with no answer yet, held

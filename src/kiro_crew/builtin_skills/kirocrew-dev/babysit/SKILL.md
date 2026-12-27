@@ -34,7 +34,8 @@ On Webex, use the finite legacy path even for a supported pull request.
 | Act on a schedule, multiple subjects, unsupported ticket or deployment | Finite `monitor_start` |
 | Fresh-session work needing no approval-bound tools | `cron_add` |
 | Post-merge cleanup after verified merge | Script cron, roughly every 5 minutes |
-| External system calls back | `register_hook` |
+| A script, job or program on this computer should wake this chat | `webhook_connection` |
+| External system calls back into a separate session | `register_hook` |
 
 Never use an agent cron or `HEARTBEAT.md` to fix and push review findings. Cron
 has no owning chat slot's trust and can time out at tool approval while still

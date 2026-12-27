@@ -19,6 +19,7 @@ import asyncio
 import logging
 from typing import Any
 
+from kiro_crew.decision_thresholds import REALTIME_LATENCY_MS
 from kiro_crew.decisions.types import Choice, Question
 
 logger = logging.getLogger(__name__)
@@ -32,11 +33,6 @@ ANSWER_ACT = "act"
 ANSWER_REPLY = "reply"
 ANSWER_NONE = "none"
 ANSWERS: tuple[str, ...] = (ANSWER_ACT, ANSWER_REPLY, ANSWER_NONE)
-
-#: The longest the check waits for its answer, in milliseconds, and so the most a
-#: provider's declared typical answer time (``latency_ms``) may be for the check to
-#: ask it at all.
-REALTIME_LATENCY_MS = 500
 
 #: The least probability a taken answer must carry. Act is set well above reply
 #: because a wrong act moves the person's apps, while a missed one costs a repeat

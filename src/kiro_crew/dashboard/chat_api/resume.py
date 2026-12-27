@@ -572,7 +572,7 @@ async def api_chat_slot_resume(request: web.Request) -> web.Response:
         total,
         recent,
         window_may_predate_rotation=False,
-        generation=slot._disk_older_generation,
+        generation=outcome.generation,
     )
     next_before, total = next_before + archived, total + archived
     from kiro_crew.dashboard.responsive_chat import written_queue_ids
@@ -1614,17 +1614,14 @@ async def _resume_slot_from_history_noted(
             relinked = True
         # A job's tab (its own ``cron:`` link) and a task's review tab (its own
         # ``taskrunner:`` link, line names no app) are never a channel's, whatever the line says.
-        from kiro_crew.dashboard.slot_persistence.restore_inputs import (
-            is_cron_link,
-            is_task_review_link,
-        )
+        from kiro_crew.dashboard.slot_persistence import restore_inputs as restore
 
         own_link = getattr(slot, "linked_session_key", "") or ""
         # An app's review tab keeps the mark. This reopen takes the slot's app from the
         # request, not from the line, so the mark is what keeps that chat off the chat list.
-        review_tab = is_task_review_link(own_link) and not post_read_meta.get("app")
-        unattended_tab = is_cron_link(own_link) or review_tab
-        if not unattended_tab and (fresh_link or post_read_meta.get("channel_origin")):
+        review_tab = restore.is_task_review_link(own_link) and not post_read_meta.get("app")
+        unattended_tab = restore.is_cron_link(own_link) or review_tab
+        if not unattended_tab and restore.marks_channel(post_read_meta, slot.key, fresh_link):
             slot.channel_origin = True
     except BaseException:
         state.end_slot_construction(slot.key)
@@ -1635,6 +1632,7 @@ async def _resume_slot_from_history_noted(
     # unsaved interruption row, and the wrapper's paging cursor has to account
     # for it or the next older page repeats a row.
     total = restored_rows.chained_older(slot) + len(slot.messages)
+    generation = slot._disk_older_generation
     if reserved:
         # Retract while the tail awaits, keep the construction mark: a lookup
         # finds nothing, the payload shows nothing, and a create on this key is
@@ -1996,4 +1994,4 @@ async def _resume_slot_from_history_noted(
         from kiro_crew.coder.retention import schedule_reopened
 
         schedule_reopened((history_key, effective_session_key(slot)))
-    return ResumeOutcome(slot=slot, total=total)
+    return ResumeOutcome(slot=slot, total=total, generation=generation)

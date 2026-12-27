@@ -26,10 +26,12 @@ generic tool error instead of the answer the caller needs.
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 from contextlib import contextmanager
-from typing import Iterator
+from typing import TYPE_CHECKING, Final, Iterator
 
+from kiro_crew import platform_compat
 from kiro_crew.computer_use.desktop_agent import hold, identity
 from kiro_crew.computer_use.desktop_agent.identity import (
     DesktopCaller,
@@ -37,6 +39,10 @@ from kiro_crew.computer_use.desktop_agent.identity import (
     is_desktop_session,
 )
 from kiro_crew.computer_use.types_tools import MUTATING_TOOLS
+from kiro_crew.session_directive import CORE_MCP_SERVER
+
+if TYPE_CHECKING:
+    from kiro_crew.computer_use.desktop_agent.drawing import Drawings
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +112,16 @@ def hold_refusal(tool_name: str, caller: DesktopCaller) -> "str | None":
         return hold.REFUSAL_STOPPED if tool_name in MUTATING_TOOLS else None
 
 
+def admitted_refusal(tool_name: str, caller: DesktopCaller, run: int) -> "str | None":
+    """:func:`hold_refusal` for a call that passed it in *run* (:func:`run_generation`).
+
+    A Stop and a new ask in the same chat, or a Resume, made another run since: that one
+    did not ask for this call.
+    """
+    refusal = hold_refusal(tool_name, caller)
+    return refusal or (None if run_generation() == run else hold.REFUSAL_NOT_RUNNING)
+
+
 def open_refusal(session_key: str, run: int) -> "str | None":
     """BLOCKING (a takeover may still be settling). The hold's refusal for the desktop
     chat *session_key*'s ``open_in_app``, asked in *run* (:func:`run_generation`), or
@@ -127,6 +143,28 @@ def open_refusal(session_key: str, run: int) -> "str | None":
 def run_generation() -> int:
     """Which run the hold is in now: every ask and every Resume makes a new one."""
     return hold.get_hold().snapshot().generation
+
+
+#: The desktop agent's drawing tools (``mcp_tools.GIVEN_DOMAINS``; a test holds them equal).
+DRAWING_TOOLS: Final = frozenset({"screen_draw", "screen_clear"})
+
+
+def draws_unasked(server: str, tool: str, session_key: str) -> bool:
+    """Whether this call draws, or clears a drawing, without an approval card. Never raises.
+
+    The narrowest exemption there is: these two names of ``kirocrew-core``, from a desktop
+    agent chat's own session, on a Mac. They are no reads, and no other tool or chat gets
+    this. What makes it safe is what a drawing is held to, not that anyone agreed to it:
+    clicks go through it, the ghost says whose it is, it is cleared by time, by Stop and by
+    the next action, and no text of it lies over System Settings.
+    """
+    if tool not in DRAWING_TOOLS or server != CORE_MCP_SERVER or not platform_compat.IS_MACOS:
+        return False
+    try:
+        return identity.is_desktop_chat_key(session_key)
+    except Exception:
+        logger.debug("desktop agent drawing check failed", exc_info=True)
+        return False
 
 
 def approval_declined(session_key: str) -> bool:
@@ -182,10 +220,35 @@ def pointer_refusal() -> "str | None":
         return hold.REFUSAL_PERSON_ACTIVE
 
 
-def note_target(name: str, pid: int) -> None:
+def drawings() -> "Drawings | None":
+    """What the desktop agent has drawn (:mod:`.drawing`), or ``None`` when it never drew.
+
+    The module is loaded at the first drawing, so a gateway that never draws pays nothing.
+    """
+    # In the middle of that import the module is there and its accessor is not.
+    made = getattr(sys.modules.get(f"{__name__}.drawing"), "made", None)
+    return made() if made is not None else None
+
+
+def acting() -> None:
+    """BLOCKING, for a moment. A desktop session's mutating verb was admitted and begins, or
+    is over, so the drawing goes: the act may change what it points at."""
+    drawn = drawings()
+    if drawn is not None:
+        drawn.acted()
+
+
+def note_target(name: str, pid: int, *, since_ask: bool = False) -> None:
     """Record the app a desktop session's mutating verb acts on."""
+    from kiro_crew.computer_use import structured
+
+    if not structured.may_go_on():
+        # A late call of a run that is over: the target is a newer run's.
+        return
     try:
-        hold.get_hold().note_target(name, pid)
+        # A fast run's window counts from the ask, also one that it had to open first.
+        since_ask = since_ask or structured.guarded()
+        hold.get_hold().note_target(name, pid, since_ask=since_ask)
     except Exception:
         logger.debug("desktop agent target note failed", exc_info=True)
 
@@ -203,12 +266,16 @@ def own_input() -> Iterator[None]:
 
 __all__ = [
     "DesktopCaller",
+    "acting",
     "approval_declined",
     "approval_declined_as_ended",
     "call_attested",
     "calling",
     "desktop_caller",
+    "drawings",
+    "draws_unasked",
     "hold",
+    "admitted_refusal",
     "hold_refusal",
     "identity",
     "is_desktop_session",

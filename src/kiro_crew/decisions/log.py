@@ -112,10 +112,12 @@ _sweep_lock = threading.Lock()
 _swept_on: date | None = None
 
 
-#: Most answers written to one row. A point asks a handful of questions; a
-#: mapping larger than this is a broken implementation, and the row exists to
-#: record that it happened, not to hold the whole of it.
-_MAX_ANSWERS = 8
+#: Most answers written to one row. The gate writes answers only when they match
+#: the questions one for one, so this is at least the most questions any point asks
+#: at once (``memory_recall.MAX_CANDIDATES``, 20, and
+#: ``compaction_keep.QUESTIONS_PER_REQUEST``, 25; a test holds it there) and a
+#: real row keeps every answer. It bounds a caller that hands ``build_row`` more.
+_MAX_ANSWERS = 25
 
 #: Longest rendered answer ``value``. A ``Choice`` value is one of the options the
 #: point declared, so this is not a truncation anyone should ever see -- it is the

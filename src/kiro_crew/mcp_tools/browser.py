@@ -42,7 +42,6 @@ import base64
 import json
 import logging
 import os
-import socket
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -53,11 +52,12 @@ from kiro_crew.browser_harness import budgets
 from kiro_crew.browser_harness import quick_ask as qa
 from kiro_crew.browser_harness import url_gate
 from kiro_crew.browser_harness.governance import DENIED_CODE, DENIED_TEXT
-from kiro_crew.browser_harness.op_classes import HARNESS_HELPER_OPS
+from kiro_crew.browser_harness.op_classes import CARD_OPS, HARNESS_HELPER_OPS
 from kiro_crew.browser_harness.op_classes import reads_only as _reads_only
 from kiro_crew.browser_harness.ops import SLOW_OPS, fit_outline
 from kiro_crew.chat_attachments import _encode_destination
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.loopback_http import nothing_sent
 from kiro_crew.mcp_caller import heartbeat_fields
 from kiro_crew.mcp_shared import DeferredTool
 from kiro_crew.mcp_tools.catalog.browser import (  # noqa: F401
@@ -268,7 +268,7 @@ def _post_command(
     """POST one op to the gateway, surfacing the HTTP status.
 
     Returns ``(status, body)`` -- ``status`` is ``None`` for a transport failure
-    (no gateway listening, a timeout). ``session_key`` goes in the BODY, where
+    (no gateway listening, a timeout; :func:`_send_json` tells the two apart). ``session_key`` goes in the BODY, where
     the gateway keys the live card and the input lock by it. ``session_header``
     is the ``dashboard:``-namespaced key for the ``X-Session-Key`` header, sent
     together with the per-session token (``_session_token_header``) only when
@@ -323,6 +323,12 @@ def _headers(session_header: str) -> dict[str, str]:
 
 
 def _send_json(req: urllib.request.Request, timeout_s: float) -> tuple[int | None, dict]:
+    """``(status, body)``; ``(None, {})`` when nothing reached a gateway.
+
+    Any other failure (a read timeout, a reset mid-reply) answers ``(None,
+    {"transport_error": True})``: the gateway may have taken the op and still be
+    running it, as ``mcp_core._post`` reports the same failure.
+    """
     try:
         # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- URL is the loopback gateway (_api_base()) + a fixed internal path; never agent-controlled  # noqa: E501
         with mcp_core._api_urlopen(req, timeout=timeout_s) as resp:
@@ -332,10 +338,47 @@ def _send_json(req: urllib.request.Request, timeout_s: float) -> tuple[int | Non
             return int(exc.code), json.loads(exc.read())
         except Exception:
             return int(exc.code), {}
-    except (urllib.error.URLError, TimeoutError, socket.timeout):
-        return None, {}
-    except Exception:
-        return None, {}
+    except Exception as exc:
+        return None, ({} if nothing_sent(exc) else {"transport_error": True})
+
+
+def _lost_reply(status: int | None, payload: Any) -> bool:
+    """The gateway may have taken the op, but its answer never arrived."""
+    return status is None and isinstance(payload, dict) and payload.get("transport_error") is True
+
+
+def _lost_reply_text(op: str, card_answered: bool = False) -> str:
+    """The tool's answer when the gateway may have taken the op but no answer came.
+
+    Neither "is Kiro Crew running?" nor a failure: the op may have run, and an
+    ``ask`` or a card op may have put a card in the chat that nothing waits on.
+    *card_answered* is a card op re-posted after its Allow, whose card is closed.
+    """
+    head = (
+        f"Error: no answer to the browser {op} arrived in time, so the outcome is unknown: "
+        f"this is not a refusal. The gateway may have received the {op}, and it may have "
+        "run, or may still run."
+    )
+    if op == "ask":
+        return (
+            f"{head} Its question may be on the user's card now, and nothing waits for the "
+            "answer. Take a snapshot first: it shows whether they filled the page. If the "
+            "snapshot is refused (ask_pending), the question is still open: tell the user in "
+            "chat what you need and end your turn. Do not ask it again: a new ask is refused "
+            "(busy) for the rest of this turn, even after the user has answered."
+        )
+    if op in CARD_OPS and not card_answered:
+        return (
+            f"{head} It may have run with no card, where the chat trusts browser steps. Check "
+            "whether it took effect before you repeat it, and repeat it only if it did not. "
+            "Its Allow card may also be in this chat, or may still appear. Repeat it with "
+            "exactly the same arguments: while that card is open, unanswered and still shows "
+            "the same details, the repeat waits on it instead of opening another. If the "
+            "repeat opens a new card instead (other arguments, or an upload whose files "
+            "changed), tell the user to answer the new card: Allow on the older one then runs "
+            "nothing."
+        )
+    return f"{head} Look before you repeat it: a snapshot shows what the page did."
 
 
 def _redacted(text: str) -> str:
@@ -584,6 +627,8 @@ def _settle(op: str, status: int | None, payload: Any) -> str | None:
             + note
             + said
         )
+    if _lost_reply(status, payload):
+        return _lost_reply_text(op)
     if status is None:
         return "Error: the gateway did not answer the browser op (is Kiro Crew running?)"
     code = payload.get("code") if isinstance(payload, dict) else None
@@ -1064,6 +1109,8 @@ class _CardWait(DeferredTool):
             self.timeout_s,
             approval=self.ask_id,
         )
+        if _lost_reply(status, payload):
+            return _lost_reply_text(self.op, card_answered=True)
         typed = _typed_answer(status, payload)
         if typed is not None:
             # The route refused the step: words typed in the card's answer box are not

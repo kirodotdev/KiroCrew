@@ -167,6 +167,8 @@ _MEMBERS: dict[str, tuple[str, object, str]] = {
     "list_pending_skills": ("function", False, "skills_review"),
     "list_skills": ("function", False, "skills"),
     "load_skill": ("function", False, "skills_body_reads"),
+    "load_selected_skill": ("function", False, "skills_body_reads"),
+    "load_visible_skill": ("function", False, "skills_body_reads"),
     "pending_candidate_is_staged": ("function", False, "skills"),
     "preview_pending_update": ("function", False, "skills_review"),
     "prune_pending": ("function", False, "skills"),

@@ -99,10 +99,12 @@ import { LINUX_CAPTION_CONTROLS_WIDTH, LINUX_CAPTION_RESERVE_PX, TRAFFIC_LIGHT_I
 import { isEmbeddedPane } from '../lib/embedded'
 import { PANE_ACTIVE_SLOT_TYPE, readPaneSlot, rememberPaneSlot } from '../lib/paneLastSlot'
 import ErrorNotice from './ErrorNotice'
+import { KeptPaneCard, armHold, forgetKept, holdKeptSrc, keptPaneView, releaseKept, settleRecoveryMint, useKeptOfflineState, useKeptPaneRecovery } from './KeptOfflinePane'
 import { errMessage } from '../utils/thunkError'
 import { reportInstanceFailure } from '../utils/instanceFailureReport'
 import { instancesPollInterval } from '../utils/instancesDisabled'
-import { canProbePanePort, panePortUrl, probePanePort, sshForwardCommand, type PanePortProbe } from '../utils/panePortProbe'
+import { AUTO_WARM_STAGGER_MS, MAX_REACTIVE_REMINTS, PANE_LOAD_TIMEOUT_MS, REFRESH_AT_ELAPSED_FRAC, REFRESH_MIN_INTERVAL_MS } from './instancesViewportTiming'
+import { canProbePanePort, panePortUnreachableMessage, panePortUrl, probePanePort, type PanePortProbe } from '../utils/panePortProbe'
 import { RELAY_PANE_SANDBOX, loopbackPaneUrl, relayPaneUrl } from '../utils/instancePaneRelayUrl'
 import type { ErrorReport } from '../utils/errorReport'
 import type { DragGap } from '../lib/dragGaps'
@@ -116,58 +118,6 @@ import { i18nT } from '../i18n/t'
 // What a pane's frame delegates; why each grant, at the pane's <iframe> below.
 // The framed crew pop-out (pages/CrewPopoutFrame.tsx) delegates the same.
 export const PANE_FRAME_ALLOW = ['microphone', 'fullscreen', 'clipboard-write', 'display-capture'].join('; ')
-
-// Refresh the embedded token once elapsed reaches this fraction of its TTL
-// (mirrors the gateway's default 80% threshold). Proactive refresh reloads the
-// out-of-view iframe with a fresh token well before the gateway's TTL cap.
-const REFRESH_AT_ELAPSED_FRAC = 0.8
-// Don't re-mint the same instance more than once per this window — bounds the
-// reactive (auth-expired) path so a persistently-rejecting remote can't spin
-// a reconnect/reload storm.
-const REFRESH_MIN_INTERVAL_MS = 10_000
-// If the ACTIVE pane's embedded SPA hasn't announced `mc-embedded-ready`
-// within this long of its iframe (re)loading, treat the load as failed and
-// surface the error panel (with the tab strip) instead of a silent black pane.
-// Iframes report no load errors to the parent, and the backend can say
-// "connected" while the browser-side load is dead (tunnel half-up, token
-// rejected, remote gateway mid-restart) — this watchdog is the only signal.
-// NOTE: this is deliberately LONGER than REFRESH_MIN_INTERVAL_MS, so the two
-// cannot be compared to decide whether the watchdog can fire. The countdown is
-// per LOAD, not per iframe src: the token is absent from the watchdog effect's
-// deps below precisely so that a re-mint arriving inside the window cannot
-// postpone it.
-const PANE_LOAD_TIMEOUT_MS = 15_000
-// What the panel says when this browser cannot reach the pane's port. Worded as
-// the likely cause next to the restart one, because a same-host forward whose
-// far end is down fails the probe the same way. The command forwards every
-// crew's pane port, so one paste fixes every pane.
-function panePortUnreachableMessage(port: number, forwardPorts: number[]): string {
-  return i18nT('components.instancesViewport.pane_port_unreachable', {
-    port,
-    command: sshForwardCommand([...forwardPorts, port]),
-  })
-}
-// Gap between successive auto-warm iframe mounts on first load (see the
-// auto-warm effect). Long enough for a tunnel's shell + entry bundle to land
-// before the next pane starts pulling its own; short enough that four panes
-// are all warm within the time the user spends reading the Local tab.
-const AUTO_WARM_STAGGER_MS = 1_500
-// How many reactive re-mints one pane may ask for before the parent stops
-// answering. The child posts `mc-auth-expired` on EVERY 403 it sees
-// (api/client.ts hands recovery to the hub before it latches its own banner),
-// so a pane whose session cannot be repaired by a fresh token asks forever —
-// one SSH mint per REFRESH_MIN_INTERVAL_MS, for as long as the window stays
-// open. Past this count the reactive path goes quiet and the pane is failed to
-// the error panel, so the user gets Retry (which re-mints on demand) instead of
-// an invisible mint storm.
-//
-// Only Retry resets the count. `mc-embedded-ready` deliberately does NOT:
-// EmbeddedHostBridge posts it from a mount effect, BEFORE the pane's first
-// authenticated request, so it proves the SPA mounted — not that the new token
-// worked. A pane whose shell mounts fine and whose API then 403s posts it on
-// every reload, so resetting there would clear the count once per re-mint and
-// leave the very loop this cap exists to bound running unbounded.
-const MAX_REACTIVE_REMINTS = 3
 
 const NO_RELAY_CREWS: RelayCrewEntry[] = []
 const NO_RELAY_TABS: RelayTab[] = []
@@ -377,6 +327,8 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   // Panes already granted their one automatic cache-evict-and-reload after a
   // `script-error` (see the relay listener). Cleared by Retry.
   const scriptErrorHealsRef = useRef<Set<string>>(new Set())
+  const kept = useKeptOfflineState() // panes kept on screen while their tunnel is down
+  const { setPaneOnline, refs: keptRefs, readsRef: readsOfflineRef } = kept
   // Live iframe elements by id, so the parent can postMessage the switcher model
   // into each embedded pane. Set/cleared by the iframe ref cb.
   const iframeRefs = useRef<Map<string, HTMLIFrameElement>>(new Map())
@@ -416,8 +368,10 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   const store = useAppStore()
   const refreshToken = useCallback(
     async (id: string) => {
-      if (!canRefreshNow(id)) return
+      // A recovery asked for by releaseKept is settled whichever way this goes.
+      if (!canRefreshNow(id)) { settleRecoveryMint(keptRefs, id, null); return }
       refreshingRef.current.add(id)
+      let committed: string | null = null
       const started = store.getState().instances.warm[id]
       // Evicted, disconnected or re-warmed while a request was in flight:
       // committing would remount the pane (and evict a different one) or
@@ -444,6 +398,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
             return
           }
           dispatch(setWarm({ id, conn }))
+          committed = conn.token
           paneLog('remint', { id, port: conn.port })
         } else {
           // A mint that returns nothing usable leaves the OLD warm entry standing,
@@ -454,11 +409,12 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
       } catch (err) {
         paneLog('remint-failed', { id, error: (err as Error)?.message || 'unknown' })
       } finally {
+        settleRecoveryMint(keptRefs, id, committed)
         refreshingRef.current.delete(id)
         lastRefreshRef.current.set(id, Date.now())
       }
     },
-    [dispatch, canRefreshNow, store],
+    [dispatch, canRefreshNow, store, keptRefs],
   )
   // The ready ack and the lease that keeps `ready` true only while the pane
   // answers. A lost lease only clears `ready`; the load watchdog then shows the
@@ -631,7 +587,9 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
     for (const [id, w] of Object.entries(store.getState().instances.warm)) m.set(w.port, id)
     return m
   }, [store])
-  useRecoverFailedPaneLoads(currentPortToId, refreshToken)
+  // A failed load's recovery mint has to navigate the pane, so it drops any hold.
+  const recoverMint = useCallback((id: string) => { releaseKept(keptRefs, id); return refreshToken(id) }, [keptRefs, refreshToken])
+  useRecoverFailedPaneLoads(currentPortToId, recoverMint)
 
   // Drop relayed drag gaps for panes that are no longer warm, so the map cannot
   // grow without bound and a re-warmed pane starts from its own fresh report.
@@ -732,6 +690,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         if (!canRefreshNow(id)) return
         reactiveMintsRef.current.set(id, spent + 1)
         paneLog('auth-expired', { id, spent: spent + 1 })
+        releaseKept(keptRefs, id) // this mint must reach the document: let it navigate
         void refreshToken(id)
       } else if (data.type === PANE_ACTIVE_SLOT_TYPE) {
         // The pane's chat changed. The SENDER is already trusted (its origin
@@ -951,6 +910,8 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
             else reload()
           }
         }
+      } else if (data.type === 'mc-pane-online') {
+        setPaneOnline(id, data.online === true)
       } else if (data.type === 'mc-embedded-ready') {
         // The pane just (re)mounted and asked for the current model — send it now
         // rather than waiting for the next input-driven broadcast. Also record
@@ -959,6 +920,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         // NOTE: deliberately does NOT clear reactiveMintsRef — this fires on
         // mount, before the pane's first authenticated request, so it is no
         // evidence the token works. See MAX_REACTIVE_REMINTS.
+        readsOfflineRef.current[id] = data.offlineReading === true
         // A lease-capable pane given up on after its auth budget ran out keeps
         // its panel and Retry: a mount announces nothing about auth. A pane
         // without the lease keeps one-shot readiness, as before the lease.
@@ -1031,7 +993,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [dispatch, refreshToken, canRefreshNow, currentPortToId, isRelayPaneId, replyOrigin, stopPaneCursorWatch, adoptChainedCrew, syncScrollTouch, paneLease])
+  }, [dispatch, refreshToken, canRefreshNow, currentPortToId, isRelayPaneId, replyOrigin, stopPaneCursorWatch, adoptChainedCrew, syncScrollTouch, setPaneOnline, readsOfflineRef, keptRefs, paneLease])
 
   // Proactive refresh: when an embedded token passes REFRESH_AT_ELAPSED_FRAC of
   // its TTL, re-mint and reload that iframe ahead of the cap. Skips the active
@@ -1246,6 +1208,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
           })
         } else {
           iframeRefs.current.delete(id)
+          forgetKept(keptRefs, id)
           // A detached frame's document is gone: the viewport or the pane was
           // unmounted (a setup screen that replaces the app, an /embed/ route,
           // Retry's remount). Its readiness described that document, so the
@@ -1258,7 +1221,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
       iframeRefCallbacks.current.set(id, cb)
     }
     return cb
-  }, [dispatch])
+  }, [dispatch, keptRefs]) // keptRefs is stable: one object for the viewport's life
 
   const retry = useCallback(
     (id: string) => {
@@ -1484,6 +1447,9 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
       const load = `${w.relayCapability ? '' : `${w.port}|${w.token}`}|${w.relayCapability || ''}|${reloadSeq[id] || 0}`
       const cached = srcCacheRef.current[id]
       if (cached?.load === load) return cached.src
+      // A kept pane's reconnect re-mint does not navigate the page it holds.
+      const held = holdKeptSrc(keptRefs, id, cached, load, w.port, reloadSeq[id] || 0, !!w.relayCapability)
+      if (held) { srcCacheRef.current[id] = held; return held.src }
       // Loopback path: use the parent dashboard's OWN hostname (not a hardcoded
       // 127.0.0.1) so the iframe is same-site with the parent and SameSite=Lax auth
       // cookies ride its subrequests. The scheme stays http: the gateway binds
@@ -1503,7 +1469,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
       srcCacheRef.current[id] = { load, src }
       return src
     },
-    [warm, reloadSeq, paneRelayAvailable],
+    [warm, reloadSeq, paneRelayAvailable, keptRefs],
   )
 
   // Build the switcher model relayed to the embedded pane `id`: the full tab
@@ -1638,7 +1604,12 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   // `showPanel`, so the card must not zero it. The card instead wins at render
   // time: its JSX branch fires on `showNonLoopbackCard`, and the two overlay
   // branches carry `&& !showNonLoopbackCard` so neither paints over it.
-  const showPanel = activeId !== null && (!warm[activeId] || !activeLive || activeTimedOut)
+  const { keep: keepOfflinePane, showCard: showKeptCard } = keptPaneView(kept, activeId, {
+    warm: activeId !== null && !!warm[activeId], live: activeLive, timedOut: activeTimedOut, ready: activeReady, src: activeId ? srcCacheRef.current[activeId]?.src : undefined,
+  })
+  const showPanel = activeId !== null && (!warm[activeId] || !activeLive || activeTimedOut) && !keepOfflinePane
+  // A background pane keeps its page across the hub's own reconnect as well.
+  for (const id of Object.keys(warm)) if (id !== activeId) keptPaneView(kept, id, { warm: true, live: instancesQuery.data?.instances.find(i => i.id === id)?.status?.state === 'connected', timedOut: !!timedOut[id] && !ready[id], ready: !!ready[id], src: srcCacheRef.current[id]?.src })
   // Loading overlay: the active pane is warm and the backend says connected,
   // but the embedded SPA hasn't announced readiness yet. Without this the
   // window between Retry succeeding (setWarm) and the remote SPA rendering its
@@ -1675,7 +1646,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
       // no-failure path is what clears its de-dup signature, and gating this call
       // on `showPanel` would make that branch unreachable — leaving the signature
       // standing after recovery so a later identical failure is suppressed.
-      status: showPanel ? inst?.status : undefined,
+      status: showPanel || keepOfflinePane ? inst?.status : undefined,
       stage: activeTimedOut ? 'pane_load' : 'connect',
       // The watchdog case has no backend error string at all — the tunnel claims
       // connected while the pane never loaded — so name that state explicitly
@@ -1686,12 +1657,13 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         ? (panePortUnreachable && port !== undefined
             ? panePortUnreachableMessage(port, forwardPorts)
             : i18nT('components.instancesViewport.pane_failed_to_load'))
-        : (showPanel ? activeConnectError : ''),
+        : (showPanel || keepOfflinePane ? activeConnectError : ''),
       unreachablePanePort: showPanel && panePortUnreachable && port !== undefined
         ? { host: probeHost, port }
         : undefined,
     }))
-  }, [showPanel, activeId, activeTimedOut, instancesQuery.data, portProbePending, panePortUnreachable, warm, probeHost, forwardPorts, activeConnectError])
+  }, [showPanel, keepOfflinePane, activeId, activeTimedOut, instancesQuery.data, portProbePending, panePortUnreachable, warm, probeHost, forwardPorts, activeConnectError])
+  useKeptPaneRecovery(kept, { iframes: iframeRefs, srcCache: srcCacheRef, instances: instancesQuery.data?.instances, warm, dispatch })
   if (embedded || (warmIds.length === 0 && !showPanel && !showNonLoopbackCard)) return null
 
   const nameFor = (id: string) =>
@@ -1867,6 +1839,10 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
       )}
       {activeHasRelayPane && activeId && warm[activeId]?.relayReconnectNeeded && (
         <Suspense fallback={null}><RelayReconnectBar key={activeId} onReconnect={() => reconnectRelayPane(activeId)} /></Suspense>
+      )}
+      {showKeptCard && activeId && (
+        <KeptPaneCard name={nameFor(activeId)} connecting={panelConnecting} error={panelError} report={panelReport}
+          onReconnect={() => { const disarm = armHold(keptRefs, activeId, srcCacheRef.current[activeId]?.src); connectMutation.mutate({ id: activeId, rebuild: false }, { onSettled: () => { setTimeout(disarm, 0) } }) }} onHandoff={() => dispatch(setActiveId(null))} />
       )}
       {showLoading && !showNonLoopbackCard && !activeRelayMintError && activeId && (
         <div className="absolute inset-0 flex flex-col bg-bg">

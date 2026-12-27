@@ -19,6 +19,9 @@ the KAS block, and :func:`write_governed_spec` runs it and writes the file.
 
 from __future__ import annotations
 
+import collections.abc
+import contextlib
+import threading
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -295,6 +298,38 @@ def _audit_inherited_permissions(
         agent_mod.logger.debug("SEL audit unavailable for withheld permissions", exc_info=True)
 
 
+#: Set while this thread holds :func:`spec_writer_locks`, so a nested governed write
+#: does not wait on the ``kirocrew.json`` writer lock it already holds.
+_SPEC_WRITER_LOCKS = threading.local()
+
+
+@contextlib.contextmanager
+def spec_writer_locks() -> collections.abc.Iterator[None]:
+    """Hold the agent-spec lock and ``kirocrew.json``'s writer lock, in that order.
+
+    The locks every governed spec write and the kept-spec re-filter
+    (``_refilter_kept_specs``) take, so neither lands between the other's read and
+    write. Reentrant within a thread: an installer that already holds them (the
+    worker's critical section) or holds the agent-spec lock alone (the conductor
+    installers) does not wait on itself.
+    """
+    from kiro_crew.apps.bridges import _mcp_lock  # noqa: PLC0415 - boot path
+
+    if getattr(_SPEC_WRITER_LOCKS, "held", False):
+        yield
+        return
+    agents_dir = agent_mod.kiro_agents_dir_path()
+    # The lock file lives there; a spec written elsewhere (the mate specs) can be the
+    # first write of a fresh install.
+    agents_dir.mkdir(parents=True, exist_ok=True)
+    with agent_mod.agents_spec_lock(agents_dir), _mcp_lock():
+        _SPEC_WRITER_LOCKS.held = True
+        try:
+            yield
+        finally:
+            _SPEC_WRITER_LOCKS.held = False
+
+
 def write_governed_spec(
     path: Path,
     config: dict[str, Any],
@@ -308,17 +343,21 @@ def write_governed_spec(
     The one way a generated agent spec reaches disk. Taking the write as well as the
     passes is what makes omitting a pass impossible: a writer that calls this cannot
     write a spec the tail has not governed, and a structural test pins that no writer
-    in ``agent_materialization`` reaches the write primitive any other way.
+    in ``agent_materialization`` reaches the write primitive any other way. The passes
+    and the write run under :func:`spec_writer_locks`.
 
     *before_write*, when given, is called with the governed config after the passes
     and before the write, so a writer that records the bytes it is about to land (an
     ownership digest) records exactly those bytes. An exception from it aborts the
     write.
     """
-    govern_spec(config, agent_filename=path.name, source=source, kas_policy=kas_policy)
-    if before_write is not None:
-        before_write(config)
-    agent_mod._atomic_json_write(path, config)
+    # The passes read the governance ceiling, so they run under the locks too: a
+    # re-filter cannot land between this write's ceiling read and its write.
+    with spec_writer_locks():
+        govern_spec(config, agent_filename=path.name, source=source, kas_policy=kas_policy)
+        if before_write is not None:
+            before_write(config)
+        agent_mod._atomic_json_write(path, config)
 
 
 def _seed_kas_permissions(config: dict[str, Any]) -> None:

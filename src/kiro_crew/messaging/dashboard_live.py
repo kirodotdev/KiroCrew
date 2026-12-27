@@ -218,6 +218,9 @@ class TeeRenderer(Renderer):
     async def on_turn_start(self) -> None:
         await self.primary.on_turn_start()
 
+    async def on_person_wait(self) -> None:
+        await self.primary.on_person_wait()
+
     def localize_notice(self, notice: str) -> str:
         return self.primary.localize_notice(notice)
 

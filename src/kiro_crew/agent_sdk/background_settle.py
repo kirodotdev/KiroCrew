@@ -359,7 +359,7 @@ async def stop_running(
         return [], []
     running = [t for t in bt.STORE.running(session_id) if only is None or t.id == only]
     # Marked only when a stop is sent, and never over a stop already in progress (a
-    # trust expiry, the job cap): this request owns only the marks it makes.
+    # trust expiry, the run-time limit): this request owns only the marks it makes.
     owned = {t.id for t in running if t.stop_reason is None} if timeout > 0 else set()
     for task in running:
         if reason is not None and task.id in owned:

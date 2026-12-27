@@ -60,6 +60,7 @@ from kiro_crew import platform_compat
 from kiro_crew._facade_bindings import own_methods
 from kiro_crew.config import live
 from kiro_crew.executors import run_in_embed_pool
+from kiro_crew.external_message_contract import is_out_of_memory
 from kiro_crew.frontmatter import SKILL_UPDATE, frontmatter_value
 from kiro_crew.history_consolidation_memory import _semantic_snapshot
 from kiro_crew.history_consolidation_selection import (
@@ -113,7 +114,7 @@ from kiro_crew.skills_dedupe import (
     VERDICT_NEW,
     VERDICT_UPDATE,
 )
-from kiro_crew.skills_drafting import skill_drafting
+from kiro_crew.skills_drafting import note_check, skill_drafting
 from kiro_crew.skills_script_validator import validate_skill_script
 from kiro_crew.vector_memory_constants import (
     _MAX_CONSOLIDATION_SEMANTIC_VALUE_CHARS,
@@ -1583,9 +1584,11 @@ _BOUND_FOR_IMPORTERS = (
     extracted_lesson_applies,
     frontmatter_value,
     hashlib,
+    is_out_of_memory,
     is_warm_task_brief_message,
     json,
     math,
+    note_check,
     os,
     platform_compat,
     re,
@@ -1701,6 +1704,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _head_exceeds_budget,
         _head_slice_ceiling_reached,
         _lesson_extraction_disabled,
+        _never_prompted,
         _prompt_rows,
         _slice_boundary,
         _slice_head_for_budget,

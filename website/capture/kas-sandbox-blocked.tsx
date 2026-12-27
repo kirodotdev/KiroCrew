@@ -9,11 +9,14 @@
  * Query string: ?theme=dark|light&lang=en&launch=appimage&remedy=userns_cap_zero
  */
 import { createRoot } from 'react-dom/client'
+import { Provider } from 'react-redux'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router-dom'
 
 import KiroPrerequisiteGate from '../src/components/KiroPrerequisiteGate'
 import { api } from '../src/api/client'
 import { initI18n } from '../src/i18n/all'
+import { store } from '../src/store'
 import '../src/index.css'
 
 const params = new URLSearchParams(location.search)
@@ -55,9 +58,13 @@ api.kasBundleStatus = () =>
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 
 createRoot(document.getElementById('root')!).render(
-  <QueryClientProvider client={queryClient}>
-    <KiroPrerequisiteGate>
-      <div>dashboard</div>
-    </KiroPrerequisiteGate>
-  </QueryClientProvider>,
+  <Provider store={store}>
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter>
+        <KiroPrerequisiteGate>
+          <div>dashboard</div>
+        </KiroPrerequisiteGate>
+      </MemoryRouter>
+    </QueryClientProvider>
+  </Provider>,
 )
