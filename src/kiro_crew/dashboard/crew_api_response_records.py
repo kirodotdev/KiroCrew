@@ -598,8 +598,8 @@ class ResponseStore:
     def _set_aside(self, path: Path) -> None:
         try:
             # The approval records' own move: a name nothing holds, so nothing is
-            # overwritten. Called off the event loop, with no lock held, so a retry
-            # on Windows blocks no one.
+            # overwritten. Called off the event loop. A route's read holds
+            # RETENTION_LOCK here, so a retry on Windows holds the streams up as long.
             target = set_aside(path, self.clock())
         except FileNotFoundError:
             # Another read moved it first, or its time was up and it was removed.

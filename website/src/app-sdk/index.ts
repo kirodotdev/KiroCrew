@@ -34,6 +34,7 @@ import { AppQueryClientProvider } from './appQueryClient'
 // barrel -- see the header of ./scopedApi for why.
 import { useCtx, AppScopedApiProvider, refuseSendBesideSend, type AppApi, type AppApiError, type AppInfo, type AppUpdate } from './scopedApi'
 import type { SlotPush } from './slotPush'
+import { requestChatDelete, type ChatDeleteOutcome } from './chatDelete'
 import { chatLaunchMemoryMode, chatLaunchOpensDraft, type ChatLaunchMemoryMode } from './chatLaunch'
 import { ComposerSpotCallerContext } from './composerSpots'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
@@ -473,14 +474,15 @@ export interface ChatLaunchOptions {
   sessionFolder?: false
 }
 
-export type { ChatLaunchMemoryMode }
+export type { ChatLaunchMemoryMode, ChatDeleteOutcome }
 
 /**
  * The person's chat an app creates or reopens with `createChat`, inside its
  * manifest's `permissions.chatLaunch`. The gateway refuses anything else.
  */
 export interface ChatCreateOptions {
-  /** `chatLaunch.keyPrefix` followed by 1-128 of `[A-Za-z0-9._-]`. The same key
+  /** `chatLaunch.keyPrefix` followed by 1-128 of `[A-Za-z0-9._-]`, or your app's own name
+   *  when the manifest declares `chatLaunch.ownKey` (App Kit seam level 120). The same key
    *  reopens the same chat; a key holding another app's or a core slot is refused. */
   slotKey: string
   /** One of `chatLaunch.agents`. */
@@ -519,8 +521,16 @@ export function useChatLauncher(): {
    * manifest's `permissions.chatLaunch`.
    */
   createChat: (opts: ChatCreateOptions) => Promise<string>
+  /**
+   * Ask the person to delete a chat your `permissions.chatLaunch` admits, with its whole
+   * history (App Kit seam level 121; feature-detect `requestDelete`). The dashboard shows
+   * the question and deletes only on the person's click. Resolves to `'deleted'` (or there
+   * was no such chat) or `'kept'` (the person said no, or was not asked: another question
+   * is open, or your page left the screen), and rejects with the gateway's refusal when the chat was not deleted.
+   */
+  requestDelete: (opts: { slotKey: string }) => Promise<ChatDeleteOutcome>
 } {
-  const { navigate, launchChat, isActive, info } = useCtx()
+  const { navigate, launchChat, isActive, isOnScreen, info } = useCtx()
   const spotCaller = useContext(ComposerSpotCallerContext)?.name
 
   const openChat = useCallback((opts: ChatLaunchOptions = {}) => {
@@ -558,7 +568,12 @@ export function useChatLauncher(): {
       : Promise.reject(new Error('[app-sdk] this host cannot create an app chat'))
   ), [launchChat])
 
-  return { openChat, createChat }
+  const requestDelete = useCallback(async (opts: { slotKey: string }) => {
+    refuseSendBesideSend(spotCaller, info.name)
+    return requestChatDelete(info.name, opts.slotKey, () => !isOnScreen || isOnScreen())
+  }, [isOnScreen, spotCaller, info.name])
+
+  return { openChat, createChat, requestDelete }
 }
 
 // ---------------------------------------------------------------------------

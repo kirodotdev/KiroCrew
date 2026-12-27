@@ -10,6 +10,9 @@ NAME PORT DIGEST READ`` as ``kchp-NAME.answer-PORT``, and each waits until it li
 read, to the one connection that sends a secret whose SHA-256 is ``DIGEST``. Only the digest
 is in the script; the secret, the read's arguments, the token and the answer cross the
 forward alone, and nothing is printed.
+
+:func:`receive_upstream` is the other direction: the job's receiver takes the gateway's one
+stream (a bundle, and an upstream's URL line) over the same kind of forward.
 """
 
 from __future__ import annotations
@@ -74,9 +77,17 @@ def _serve_job(j: Any, unit_name: str, name: str, port: str, digest: str, asked:
         raise j.JobError("invalid_argument", "port")
     j.prepare()
     if asked:
+        with j.answers_lock(name, time.monotonic() + j.GRACE_SECS, "handout"):
+            return _launched(j, unit_name, name, port, digest, asked)
+    return _launched(j, unit_name, name, port, digest, asked)
+
+
+def _launched(j: Any, unit_name: str, name: str, port: str, digest: str, asked: list) -> dict:
+    """Launch ``serve`` as *unit_name* and wait until it listens."""
+    if asked:
         # Another read of this pod still holds this port: never stop it, the gateway
         # draws another port. A token handout replaces the one before it.
-        systemd = j.backend() == "systemd"
+        systemd = j.runner_of(unit_name, name) == "systemd"
         info = j.unit_info_of(unit_name) if systemd else j.detached_info(unit_name, name)
         if j.job_alive(info):
             raise j.JobError("port_busy", port)
@@ -87,7 +98,7 @@ def _serve_job(j: Any, unit_name: str, name: str, port: str, digest: str, asked:
     marker = _marker(j, name, asked[0] if asked else "", port)
     j.write_json(marker, {"phase": "starting"})
     # A read's answer may take its own command's whole budget after the connection.
-    secs = j.HANDOUT_SECS + (j.ANSWER_WORK_SECS if asked else 0) + 30
+    secs = j.HANDOUT_SECS + (j.ANSWER_WORK_SECS if asked else j.TOKEN_MINT_SECS) + 30
     j.launch(unit_name, name, secs, ["serve", name, port, digest, *asked])
     for _ in range(60):
         phase = j.read_json(marker).get("phase", "")
@@ -131,6 +142,21 @@ def _secret_line(conn: socket.socket) -> tuple:
     return head.strip(), rest
 
 
+def _mint(j: Any, name: str) -> str:
+    """The pod's token, minted only now, for the caller that proved it, and never printed;
+    and only for this job's own pod, never another checkout's of that name."""
+    minted = j.own_run(
+        j.pod_bin(name), "token", name, "--ttl", j.TOKEN_TTL, timeout=j.TOKEN_MINT_SECS
+    )
+    if minted.returncode != 0:
+        raise j.JobError("token_failed", (minted.stderr or "")[-j.TAIL :], quoted=True)
+    out = minted.stdout
+    token = out.strip().splitlines()[-1] if out.strip() else ""
+    if not j.TOKEN_RE.match(token):
+        raise j.JobError("token_failed", "the pod printed no token")
+    return token
+
+
 def serve(j: Any, name: str, port: int, digest: str, *asked: str) -> dict:
     """Hand the pod's token, or the answer to *asked* (:func:`answer`), to the one
     connection that proves it holds the secret."""
@@ -169,15 +195,16 @@ def serve(j: Any, name: str, port: int, digest: str, *asked: str) -> dict:
                     conn.sendall(reply.encode("utf-8") + b"\n")
                     os.unlink(marker)
                     return {"handed": True}
-                # Minted only now, for the caller that proved it, and never printed; and
-                # only for this job's own pod, never another checkout's of that name.
-                minted = j.own_run(j.pod_bin(name), "token", name, "--ttl", j.TOKEN_TTL)
-                if minted.returncode != 0:
-                    raise j.JobError("token_failed", (minted.stderr or "")[-j.TAIL :], quoted=True)
-                out = minted.stdout
-                token = out.strip().splitlines()[-1] if out.strip() else ""
-                if not j.TOKEN_RE.match(token):
-                    raise j.JobError("token_failed", "the pod printed no token")
+                try:
+                    token = _mint(j, name)
+                except j.JobError as exc:
+                    # The proven caller is told the refusal at once, by its code alone.
+                    reply = json.dumps({"ok": False, "code": exc.code, "detail": ""})
+                    try:
+                        conn.sendall(reply.encode("utf-8") + b"\n")
+                    except OSError:
+                        pass  # the caller left; the marker still records the failure
+                    raise
                 conn.sendall(token.encode("ascii") + b"\n")
                 j.write_json(marker, {"phase": "handed"})
                 return {"handed": True}
@@ -189,4 +216,74 @@ def serve(j: Any, name: str, port: int, digest: str, *asked: str) -> dict:
         srv.close()
 
 
-__all__ = ["answer", "answer_of", "handout", "read_request", "serve"]
+def receive_upstream(j: Any, name: str, port: int, size: int, digest: str, ref: str) -> tuple:
+    """The job's ``receive``, and with *ref* (``j.REF_RE``) the stream starts with the upstream's
+    URL on a line of its own, whose SHA-256 *ref* names, before the bundle (none when *size*
+    is 0): ``(path or "", url)``. The URL is never in the script or the job's arguments."""
+    target = os.path.join(j.pod_dir(name), "in.bundle")
+    deadline = time.monotonic() + j.RECEIVE_SECS
+    srv = j.socket.socket(j.socket.AF_INET, j.socket.SOCK_STREAM)
+    try:
+        try:
+            srv.bind(("127.0.0.1", port))
+        except OSError as exc:
+            raise j.JobError("port_busy", "%d: %s" % (port, exc.strerror or exc)) from None
+        srv.listen(4)
+        j.write_state(name, phase="receiving")
+        while time.monotonic() < deadline:
+            srv.settimeout(max(0.1, deadline - time.monotonic()))
+            try:
+                conn, _ = srv.accept()
+            except j.socket.timeout:
+                break
+            with conn:
+                conn.settimeout(60)
+                url = _upstream_line(j, conn, ref) if ref else ""
+                if ref and not url:
+                    continue
+                if (ref and not size) or take(conn, target, size, digest):
+                    conn.sendall(b"ok\n")
+                    return (target if size else "", url)
+        raise j.JobError("no_bundle", "no bundle arrived within %d seconds" % j.RECEIVE_SECS)
+    finally:
+        srv.close()
+
+
+def _upstream_line(j: Any, conn: socket.socket, ref: str) -> str:
+    """The URL line a stream starts with when its SHA-256 is *ref*, else ``""``."""
+    got = b""
+    try:
+        while not got.endswith(b"\n") and len(got) <= 301:
+            chunk = conn.recv(1)
+            if not chunk:
+                return ""
+            got += chunk
+    except OSError:
+        return ""
+    url = got[:-1].decode("ascii", "replace")
+    proof = "sha256:" + hashlib.sha256(got[:-1]).hexdigest()
+    return url if hmac.compare_digest(proof, ref) and j.REPO_RE.match(url) else ""
+
+
+def take(conn: socket.socket, target: str, size: int, digest: str) -> bool:
+    hasher = hashlib.sha256()
+    got = 0
+    part = target + ".part"
+    try:
+        with open(part, "wb") as fh:
+            while got < size:
+                chunk = conn.recv(min(1 << 16, size - got))
+                if not chunk:
+                    return False
+                hasher.update(chunk)
+                fh.write(chunk)
+                got += len(chunk)
+    except OSError:
+        return False
+    if hasher.hexdigest() != digest:
+        return False
+    os.replace(part, target)  # rename-ok: runs on the Linux host, stdlib only
+    return True
+
+
+__all__ = ["answer", "answer_of", "handout", "read_request", "receive_upstream", "serve"]

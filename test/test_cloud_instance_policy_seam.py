@@ -311,7 +311,7 @@ class TestDeploy:
         # The first launcher policy already grants the attach it allows, so the
         # second policy leads, and no grant line sends the operator back to the first.
         assert str(exc.value).startswith(
-            "cloudformation deploy failed: this build attaches host policies"
+            "creating the stack failed: this build attaches host policies"
         )
         assert exc.value.missing_action is None
 

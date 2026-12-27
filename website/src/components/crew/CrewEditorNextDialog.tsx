@@ -46,6 +46,7 @@ import MemoryRetiredCard from '../../pages/overview/MemoryRetiredCard'
 import MemoryCarveCard from '../../pages/overview/MemoryCarveCard'
 import { api } from '../../api/client'
 import { pathBasename } from '../../utils/pathBasename'
+import { titleWords } from '../../utils/titleWords'
 import { ApiError, apiErrorCode } from '../../api/apiError'
 import { isDeadlineError } from '../../api/queryClient'
 import { parseErrorField, reportForError } from '../../utils/errorReport'
@@ -80,11 +81,7 @@ function parseSkillId(id: string): { owner: string | null; name: string; display
   const slash = id.lastIndexOf('/')
   const owner = slash >= 0 ? id.slice(0, slash) : null
   const name = slash >= 0 ? id.slice(slash + 1) : id
-  const display = name
-    .replace(/[-_]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/\b\w/g, c => c.toUpperCase())
+  const display = titleWords(name.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim())
   return { owner, name, display: display || name }
 }
 

@@ -123,14 +123,14 @@ def signed_event(
     )
 
 
-def _timing() -> dict[str, Any]:
-    """The window and the daily cap, from where today's resource wakes have them, and the
+def _timing(window_secs: Optional[float] = None) -> dict[str, Any]:
+    """The window (*window_secs* when given, else the default) and the daily cap, and the
     longest text the chat's reader shows."""
     from kiro_crew.channel_host.deliver import _TEXT_MAX
     from kiro_crew.dashboard import resource_wakes
 
     return {
-        "window_secs": resource_wakes.COALESCE_WINDOW_SECS,
+        "window_secs": resource_wakes.COALESCE_WINDOW_SECS if window_secs is None else window_secs,
         "wakes_per_day": resource_wakes.WAKES_PER_DAY,
         "wake_chars_max": _TEXT_MAX,
     }
@@ -142,6 +142,7 @@ def build_source(
     wakes: Callable[[], "ChatWakes | None"],
     *,
     events: LocalEvents,
+    window_secs: Optional[float] = None,
 ) -> ResourceSource:
     """The resource source for *service* on the opened *events*. Call ``start`` on it once."""
     from kiro_crew.dashboard.resource_wakes import ResourceWakeDispatcher
@@ -180,7 +181,7 @@ def build_source(
         build_event=signed_event,
         redact=redact_via_context,
         async_send=ChatInbox(wakes),
-        **_timing(),
+        **_timing(window_secs),
     )
 
 
@@ -230,18 +231,20 @@ async def through_events(
     orch: Any,
     direct: "Callable[[ResourceSubscriptionService], EventSink]",
     closers: list[Any],
+    window_secs: Optional[float] = None,
 ) -> Any:  # the sink factory the broker passes on, named as it names it
     """*direct*'s place as the holder service's sink factory: the resource source, or
     *direct* itself while the chat wakes are off or the store cannot open, so wakes keep
     coming straight into the chat. The store is opened here, off the loop, before the
     holders restore. Each source started goes on *closers*, which the caller closes."""
     from kiro_crew.config.paths import data_home
-    from kiro_crew.scheduling.chat_wakes import entry_error
+    from kiro_crew.scheduling.default_store import events_inbox
 
-    entry = orch._cfg.channel_servers.wakes
-    if not entry or entry_error(entry):
+    no_crons = getattr(orch, "_no_crons", False)
+    if events_inbox(orch._cfg.channel_servers.wakes, no_crons=no_crons) is None:
         logger.warning(
-            "events: event_service is on but channel_servers.wakes is not usable; "
+            "events: event_service is on but the chat inbox does not start here "
+            "(channel_servers.wakes names no usable inbox, or KIROCREW_SCHEDULES is off); "
             "resource wakes go straight into the chat"
         )
         return direct
@@ -261,6 +264,7 @@ async def through_events(
             lambda: orch.dashboard_state,
             lambda: getattr(orch, "_wakes", None),
             events=events,
+            window_secs=window_secs,
         )
         closers.append(source)
         state._resource_events = source

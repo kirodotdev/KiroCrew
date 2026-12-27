@@ -1788,6 +1788,9 @@ def test_a_looping_setting_falls_back_to_the_default_without_raising(hooks_home:
     _configure_hooks_dir(str(loop / "hooks"))
     assert agent.resolved_kiro_hooks_dir() == hooks_home / ".kiro" / "hooks"
     assert sandbox._configured_kiro_hooks_dirs() == []
+    # The seal's own path rules refuse the loop too, on every Python: 3.13+ resolve()
+    # returns a looping path instead of raising.
+    assert agent.kiro_hooks_dir_within_path_rules(loop / "hooks") is None
 
 
 @_POSIX_ONLY

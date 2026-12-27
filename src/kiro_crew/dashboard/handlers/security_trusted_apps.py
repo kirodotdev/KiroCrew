@@ -926,6 +926,10 @@ async def api_trusted_app_revoke(request: web.Request) -> web.Response:
                     },
                     status=409,
                 )
+            # Here too: with a record that cannot be read there was no teardown to do it.
+            from kiro_crew.apps.bridges import discard_agent_copies
+
+            await _run_off_loop(lambda: discard_agent_copies(name))
 
     if _bot_failed:
         # Trust was written successfully but some Bot chats could not be stopped.

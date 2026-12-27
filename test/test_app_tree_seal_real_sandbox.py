@@ -120,7 +120,9 @@ def _writes(crew: Path, targets: list[Path], **wrap: object) -> dict[str, str]:
 def test_an_agent_spawn_cannot_write_an_app_folder_but_can_write_its_data(crew: Path) -> None:
     _require_backend()
     a = _app(crew, "alpha")
-    sibling = crew / "scratch" / "x"
+    # Not ``scratch``: that is a sealed crew mask leaf, which Seatbelt denies by path
+    # even before it exists, so it is no control on macOS.
+    sibling = crew / "unmanaged" / "x"
     locked = [a / "x", a / "backend" / "server.py", a / "node_modules" / "p" / "i.js"]
     opened = a / "data" / "x"
     writes = _writes(crew, [*locked, opened, sibling])

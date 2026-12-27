@@ -21974,12 +21974,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### koekeishiya/yabai: the focus-without-raise event record
+### koekeishiya/yabai: the focus-without-raise and key-window event records
 
 - License: MIT
 - Homepage: https://github.com/koekeishiya/yabai
-- Followed in: `src/kiro_crew/computer_use/macos_skylight.py` (the event record
-  that gives one window of a process focus without raising it). Written anew in
+- Followed in: `src/kiro_crew/computer_use/macos_skylight.py` (the event records
+  that give one window of a process focus without raising it). Written anew in
   Python; no source is copied.
 
 ```

@@ -6743,7 +6743,12 @@ Because a promotion tombstones every row it folds, `promote` bounds its threshol
 before it runs (`dashboard/memory_request_bounds.py`, each change logged as a warning):
 a `min_count` below 2 runs as 2 and a `min_sim` at or below 0 runs at the 0.75
 default. Any other number, NaN included, is forwarded as sent. A non-numeric threshold
-is a 400.
+is a 400. Every "user prefers" cluster infers `pref.general` and every tool fact of a
+project one `project.<name>.tool`, so the clusters are written largest first, then by
+value, and a cluster whose key already holds another value (from this pass, an earlier
+one, the migration or a person) is skipped and keeps its episodes, warned once per store.
+A blank held value is still the store's to repair, and a write that lands between
+promotion's read of the key and its own write fails the revision check and is skipped too.
 `PUT /api/memory/semantic` clamps a numeric `confidence` to `0..1` (an integer too
 large for a float included), stores `true`/`false` as 1.0/0.0, and stores 1.0 for
 NaN or a non-number, as it does for a missing one. A `lesson.*` key whose rule or
@@ -8552,6 +8557,8 @@ introduce fragment-loading machinery solely to deduplicate prose.
 Frontmatter is parsed line-by-line (`_parse_frontmatter`): only a column-0 `key: value` line is a field. A value that is a bare block-scalar indicator (`>`, `|`, optionally chomped with `-`/`+`) is resolved from the indented lines that follow — folded (`>`) folds single breaks to spaces while preserving blank-line counts and more-indented line breaks, literal (`|`) preserves newlines — so a multi-line `description` still routes. Explicit indentation indicators (`>2`) are not supported. The other frontmatter readers stay reconciled with this resolution: the onboarding import gate treats a bare indicator as an activating `always` value (fail-closed), the auto-skill update path's `history._frontmatter_value` resolves block scalars the same way, so a live skill's block-scalar `description`/`triggers` survive the staged-candidate round-trip instead of collapsing to the indicator character, and the skill-provider preview endpoint (`dashboard/handlers/discover.py`) parses SKILL.md with the loader's own grammar, so the previewed name/description match what the installed skill will show.
 
 Supports nested directories (e.g. `skills/utils/tiny-url/SKILL.md`). The skill name is the relative path from the skills root (e.g. `utils/tiny-url`).
+
+The dashboard's skills list, skill budget view and Bot editor show a name with `-` and `_` as blanks and a capital at the start of each word, in any alphabet (`titleWords` in `website/src/utils/titleWords.ts`: `über-uns` reads "Über Uns"). This is display only: the stored name and the key stay as written. The list's filter also reads the name as shown.
 
 Cold discovery overlaps filesystem I/O through a bounded worker pool. Global
 directory probes are committed in sorted depth-first order, preserving the same
@@ -11775,7 +11782,7 @@ deny blocked:
 | `spec-builtin-grant` | grant | a built-in the KAS session's agent spec grants in `allowedTools` (or an unscoped `permissions` allow covers), which the projection kept at `ask` so it reaches this gate ([security](security.md)) |
 | `batch-guard-grant` | grant | an MCP tool the KAS agent spec auto-approves that KAS keeps at `ask` (a write the batch write guard holds, or a tool a PreToolUse hook holds) |
 | `desktop-drawing` | grant | `screen_draw` and `screen_clear` of `kirocrew-core` from the desktop agent's own chat on a Mac (`desktop_agent.draws_unasked`; [computer-use](computer-use.md)). No read, and no other tool or chat |
-| `read-only` | classify | the read-only classifier, except for an MCP call `confirm_tools` names (or any MCP call while the list is unknown) and a shell command that runs `git` at any command position (`readonly_bash.command_invokes_git`), which falls through to the surface's own approval; the only auto-approve under `classifier_only` |
+| `read-only` | classify | the read-only classifier, except for an MCP call `confirm_tools` names (or any MCP call while the list is unknown) and a shell command that runs `git` at any command position (`readonly_bash.command_invokes_git`), which falls through to the surface's own approval; the only auto-approve under `classifier_only`. It approves the two computer-use observation tools on their host-stamped identity ([security](security.md)) |
 
 `classifier_only` skips every grant row (each grant body steps aside, after resolving the owner app as before). `gate_tier_problems` checks the table when
 the module loads; an unsound table is not raised at import (that would fail every

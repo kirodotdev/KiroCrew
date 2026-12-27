@@ -107,6 +107,9 @@ OPEN = (
     ("POST", "/api/members/scout/channels/restart"),
     ("GET", "/api/slack/config"),
     ("GET", "/api/security/denied-commands"),
+    ("GET", "/api/mcp/sources"),
+    ("POST", "/api/mcp/discover/install"),
+    ("POST", "/api/connections/github/mint"),
     ("GET", "/api/artifacts/report"),
     ("DELETE", "/api/artifacts/report/comments/c1"),
     ("DELETE", "/api/artifact-folders/f1"),
@@ -233,6 +236,23 @@ def test_the_questions_of_a_chat_have_a_row_their_handler_holds(method: str, pat
     assert rule is not None and rule.action == "chat_questions.answer"
     assert rule.held_in == "kiro_crew.dashboard.crew_api_questions"
     assert rule.action in owner_only_actions()
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("POST", "/api/connections/github/access-token"),
+        ("DELETE", "/api/connections/github/access-token"),
+        ("POST", "/api/mcp/sources"),
+        ("PATCH", "/api/mcp/sources/custom-1"),
+        ("DELETE", "/api/mcp/sources/custom-1"),
+    ],
+)
+def test_the_routes_that_save_a_token_or_a_source_key_are_the_owners(
+    method: str, path: str
+) -> None:
+    rule = owner_rule_for(method, path)
+    assert rule is not None and rule.action == "saved_credentials.write"
 
 
 def test_a_method_nobody_registered_is_a_write() -> None:

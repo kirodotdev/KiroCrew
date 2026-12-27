@@ -6046,7 +6046,7 @@
       "sensitive": true,
       "tags": [],
       "label": "Wakes",
-      "help": "Where the wake-ups a chat schedules for itself wait until it takes them: {path, account} for a local file, or {url, token} for an inbox service. token is a secret://NAME reference to a Settings -> Secrets entry, never a value. Empty (the default) turns the schedule, list and cancel tools off. Takes effect after a restart.",
+      "help": "Where the wake-ups a chat schedules for itself wait until it takes them: {path, account} for a local file, or {url, token} for an inbox service. token is a secret://NAME reference to a Settings -> Secrets entry, never a value. Empty (the default) keeps them in a local file made at the first schedule. KIROCREW_SCHEDULES=0 turns the schedule, list and cancel tools off. Takes effect after a restart.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {},
@@ -6808,7 +6808,8 @@
         "resource_subscriptions": {
           "enabled": false,
           "event_service": false,
-          "max_pinned_backends": 16
+          "max_pinned_backends": 16,
+          "wake_window_secs": 60.0
         },
         "event_subscriptions": {
           "enabled": false
@@ -7315,7 +7316,8 @@
       "defaultValue": {
         "enabled": false,
         "event_service": false,
-        "max_pinned_backends": 16
+        "max_pinned_backends": 16,
+        "wake_window_secs": 60.0
       }
     },
     {
@@ -7361,6 +7363,21 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 16
+    },
+    {
+      "path": "mcp_gateway.resource_subscriptions.wake_window_secs",
+      "kind": "core",
+      "type": "number",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Wake Coalescing Window",
+      "help": "Seconds a subscription's updates are folded into one wake. 0 removes the coalescing delay; text past the per-wake size limit is still folded, with a dropped-text notice. At most 86400 (one day); a larger value is ignored. Read when the gateway starts, so a change takes effect after a restart. Default 60.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 60.0,
+      "requiresRestart": true
     },
     {
       "path": "mcp_gateway.event_subscriptions",
@@ -9406,7 +9423,7 @@
         "setup_guide_url": "",
         "forward_to_agent_callback": "",
         "trusted_bot_ids": [],
-        "trusted_bot_turn_limit": 5,
+        "trusted_bot_turn_limit": 200,
         "allowed_enterprise_ids": [],
         "reactions": {},
         "reactions_enabled": true,
@@ -9600,10 +9617,10 @@
         "slack"
       ],
       "label": "Trusted Bot Turn Limit",
-      "help": "Maximum consecutive turns a thread may run on trusted-bot messages before a human message is required (loop guard for mutually trusted gateways). A message from an allowed human resets the count. Minimum 1; values below 1 are treated as 1. On a Bot connected to Slack through a channel server, the same limit bounds the turns in a row a thread takes from bots heard only through * in allow_senders.",
+      "help": "Maximum consecutive turns a thread may run on trusted-bot messages before a human message is required (loop guard for mutually trusted gateways). A message from an allowed human resets the count. Minimum 1; values below 1 are treated as 1. On a Bot connected to Slack through a channel server, the same limit bounds the turns in a row a thread takes from bots heard only through * in allow_senders. The first bot post refused at the limit posts one line in the thread saying so, and on a channel server also sends a dashboard notification.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": 5
+      "defaultValue": 200
     },
     {
       "path": "slack.allowed_enterprise_ids",
@@ -12394,6 +12411,7 @@
         "recent_tint_count": 0,
         "warm_task_brief_away_minutes": 30,
         "smart_notification": false,
+        "smart_notification_remote_crews": true,
         "show_unread_dot": true,
         "expand_linked_items": false,
         "command_bar_enabled": true,
@@ -14366,6 +14384,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
+    },
+    {
+      "path": "dashboard.smart_notification_remote_crews",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Smart notification: remote crews",
+      "help": "While Smart notification is on, the bell also lists what waits on you on every connected remote crew, and you answer it there. Each crew needs its own Smart notification on. No restart.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
     },
     {
       "path": "dashboard.show_unread_dot",

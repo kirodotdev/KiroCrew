@@ -20,6 +20,7 @@ const { requiredUpdateChannelFor } = require("./runtime/update/policy-channel");
 const { makeUpdaterLogger } = require("./update-logger");
 const { createUpdateArm } = require("./runtime/update/update-arm");
 const { createGatewayArm } = require("./runtime/update/gateway-arm");
+const { sessionFetch } = require("./gateway-request");
 const overnight = require("./runtime/update/overnight");
 const installRetry = require("./runtime/update/install-retry");
 const { isRelaunching } = require("./relaunch-intent");
@@ -474,11 +475,8 @@ function createIpcRegistrar({
     } catch { return false; }
   };
   // The switch read sends a borrowed session cookie over Chromium's stack, as the window's own requests do.
-  const sessionFetch = electron.net && typeof electron.net.fetch === "function"
-    ? (url, init) => electron.net.fetch(url, init)
-    : null;
   const gatewayArm = createGatewayArm({
-    backendUrl, fetchGatewayAuth, cookieHeader, cookieFetchImpl: sessionFetch, log: makeUpdaterLogger(log),
+    backendUrl, fetchGatewayAuth, cookieHeader, cookieFetchImpl: sessionFetch(electron.net), log: makeUpdaterLogger(log),
   });
   // The switch is read from the main window's gateway while it is on this
   // computer, whether this app started it or not.

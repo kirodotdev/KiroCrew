@@ -15,6 +15,7 @@ import pytest
 
 from kiro_crew import platform_compat
 from kiro_crew.agent_sdk import background_tasks as bt
+from kiro_crew.dashboard import background_move_limits
 from kiro_crew.dashboard import background_tasks as dash_bt
 from kiro_crew.safety_override import safety_override
 from kiro_crew.testing.wait import async_wait_until
@@ -47,12 +48,15 @@ def _stops(monkeypatch) -> list[tuple[str, str]]:
     return stopped
 
 
-def _move_to_background(job: str, call: str, chat: str = "") -> None:
-    """KAS's order: the job's first update, then the card that names its call."""
+def _move_to_background(state: Any, stopped: list, job: str, call: str, chat: str = "") -> None:
+    """KAS's order: the job's first update, then the card that names its call. What
+    ``stops_at_once`` says of the call before is what happens to its job."""
+    stops = background_move_limits.stops_at_once(state)("s", call, 0)
     bt.STORE.upsert("s", bt.BACKEND_KAS, job, status=bt.STATUS_RUNNING)
     if chat:
         bt.STORE.bind("s", chat, None)
     bt.STORE.upsert("s", bt.BACKEND_KAS, job, tool_call_id=call)
+    assert stops is ((job, bt.STOP_TRUST_EXPIRED) in stopped)
 
 
 @pytest.mark.asyncio
@@ -67,7 +71,7 @@ async def test_a_timed_grant_that_ends_stops_its_job_and_marks_the_end(monkeypat
     dash_bt.install(state)
     try:
         dash_bt.note_timed_grant_call(SimpleNamespace(tool_call_id="c"), True)
-        _move_to_background("job", "c")
+        _move_to_background(state, stopped, "job", "c")
         assert [t.id for _sid, t in bt.STORE.under_timed_grant()] == ["job"]
         if end == "turned-off":
             grant.deactivate("dashboard")
@@ -94,7 +98,7 @@ def test_a_call_approved_before_many_others_still_stops_at_the_grant_end(monkeyp
         dash_bt.call_finished(f"c{n}")  # its result came back
     monkeypatch.setattr(dash_bt, "_timed_grant_active", lambda: False)
     dash_bt.on_timed_grant_expired(state)
-    _move_to_background("job", "first")
+    _move_to_background(state, stopped, "job", "first")
     assert stopped == [("job", bt.STOP_TRUST_EXPIRED)]
     for n in range(dash_bt._GRANT_CALLS_MAX + 5):  # calls whose result is never seen
         dash_bt.note_timed_grant_call(SimpleNamespace(tool_call_id=f"u{n}"), True, checked=True)
@@ -133,9 +137,29 @@ def test_a_job_an_ended_grant_approved_stops_though_another_grant_is_on(monkeypa
         timed[0] = False
         dash_bt.on_timed_grant_expired(state)  # A ends
         timed[0] = True  # B
-    _move_to_background("job", "c", chat)
+    _move_to_background(state, stopped, "job", "c", chat)
     assert stopped == [("job", bt.STOP_TRUST_EXPIRED)]
     assert bt.STORE.under_timed_grant() == []
+
+
+@pytest.mark.parametrize("resolved, stops", [("yolo", True), ("approved", False)])
+def test_a_card_an_ended_yolo_answered_is_known_before_its_end_is_handled(
+    monkeypatch, resolved, stops
+):
+    """The YOLO is over and its end not handled yet: the call has only its card."""
+    slot = _slot()
+    slot.messages = [
+        {"role": "permission", "cls": json.dumps({"request_id": "r", "resolved": resolved})}
+    ]
+    state = _State(slot)
+    stopped = _stops(monkeypatch)
+    monkeypatch.setattr(dash_bt, "_chat_yolo_left", lambda _key: 0)
+    monkeypatch.setattr(dash_bt, "_timed_grant_active", lambda: False)
+    monkeypatch.setattr(dash_bt, "_permanent_grant_active", lambda: False)
+    bt.STORE.add_global_listener(dash_bt._on_any_change(state))
+    dash_bt.note_card_call(SimpleNamespace(tool_call_id="c", request_id="r"), slot.key)
+    _move_to_background(state, stopped, "job", "c", "dashboard:chat-1")
+    assert bool(stopped) is stops
 
 
 def test_the_gateway_grant_end_leaves_what_a_chats_own_yolo_still_holds(monkeypatch):
@@ -151,11 +175,11 @@ def test_the_gateway_grant_end_leaves_what_a_chats_own_yolo_still_holds(monkeypa
     monkeypatch.setattr(dash_bt, "_permanent_grant_active", lambda: False)
     bt.STORE.add_global_listener(dash_bt._on_any_change(state))
     dash_bt.note_timed_grant_call(SimpleNamespace(tool_call_id="c1"), True, chat)
-    _move_to_background("job-1", "c1", chat)
+    _move_to_background(state, stopped, "job-1", "c1", chat)
     dash_bt.note_timed_grant_call(SimpleNamespace(tool_call_id="c2"), True, chat)
     timed[0] = False
     dash_bt.on_timed_grant_expired(state)  # the gateway's grant ends
-    _move_to_background("job-2", "c2", chat)
+    _move_to_background(state, stopped, "job-2", "c2", chat)
     assert stopped == []
     assert sorted(t.id for _sid, t in bt.STORE.under_timed_grant()) == ["job-1", "job-2"]
     left[chat] = 0
@@ -181,7 +205,7 @@ def test_what_only_the_gateway_grant_approved_stops_once_no_gateway_grant_holds_
     bt.STORE.add_global_listener(dash_bt._on_any_change(state))
     for call in ("c1", "c2"):
         dash_bt.note_timed_grant_call(SimpleNamespace(tool_call_id=call), True, "", checked=True)
-    _move_to_background("job-1", "c1", chat)
+    _move_to_background(state, stopped, "job-1", "c1", chat)
     timed[0] = False
     if end == "timed-grant-ends":
         dash_bt.on_timed_grant_expired(state)  # the gateway's grant ends
@@ -193,7 +217,7 @@ def test_what_only_the_gateway_grant_approved_stops_once_no_gateway_grant_holds_
         permanent[0] = False  # and is turned off
         dash_bt._on_chat_yolo_change(state)
     assert stopped == [("job-1", bt.STOP_TRUST_EXPIRED)]
-    _move_to_background("job-2", "c2", chat)
+    _move_to_background(state, stopped, "job-2", "c2", chat)
     assert stopped == [("job-1", bt.STOP_TRUST_EXPIRED), ("job-2", bt.STOP_TRUST_EXPIRED)]
 
 
@@ -217,15 +241,28 @@ def test_a_card_the_chats_own_yolo_answered_outlives_the_gateway_grant_end(monke
     ]
     for n in ("1", "2"):
         dash_bt.note_card_call(SimpleNamespace(tool_call_id="c" + n, request_id="r" + n), slot.key)
-    _move_to_background("job-1", "c1", chat)
+    _move_to_background(state, stopped, "job-1", "c1", chat)
     timed[0] = False
     dash_bt.on_timed_grant_expired(state)  # the gateway's grant ends
-    _move_to_background("job-2", "c2", chat)
+    _move_to_background(state, stopped, "job-2", "c2", chat)
     assert stopped == []
     assert sorted(t.id for _sid, t in bt.STORE.under_timed_grant()) == ["job-1", "job-2"]
     left[chat] = 0
     dash_bt._on_chat_yolo_change(state)  # the chat's own YOLO ends
     assert sorted(stopped) == [("job-1", bt.STOP_TRUST_EXPIRED), ("job-2", bt.STOP_TRUST_EXPIRED)]
+
+
+@pytest.mark.parametrize("ended_at, stops", [(20.0, True), (5.0, False)])
+def test_a_runs_call_moves_unless_a_grant_ended_during_the_run(monkeypatch, ended_at, stops):
+    """A cron run or a sub-agent has no card that says who approved its call."""
+    state = _State(_slot())
+    stopped = _stops(monkeypatch)
+    monkeypatch.setattr(dash_bt, "_run_started", lambda _state, _sid: 10.0)
+    monkeypatch.setattr(dash_bt, "_GRANT_ENDED_AT", [ended_at])
+    monkeypatch.setattr(dash_bt, "_timed_grant_active", lambda: False)
+    bt.STORE.add_global_listener(dash_bt._on_any_change(state))
+    _move_to_background(state, stopped, "job", "c")
+    assert bool(stopped) is stops
 
 
 @pytest.mark.parametrize("reaches", [True, False])

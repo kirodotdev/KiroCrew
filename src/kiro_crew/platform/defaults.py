@@ -518,7 +518,7 @@ class DefaultCapabilityManager:
 class DefaultExternalAccessPolicy:
     """Admits every external service — today's open-source behaviour.
 
-    The public build queries skills.sh and the official MCP registry and offers
+    The public build queries skills.sh and the built-in MCP sources and offers
     cloud deployment, so the default must stay permissive or an ordinary install
     would lose both browsers and the deploy page. A managed edition overrides this
     to allowlist its own registry and to withhold cloud deployment.
