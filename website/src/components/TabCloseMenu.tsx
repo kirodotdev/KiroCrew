@@ -30,12 +30,13 @@ export interface DirtyFile {
 /**
  * The confirmation a close batch needs, or `null` when it needs none. Three
  * things in a batch cannot be taken back: unsaved file edits, which are named
- * so the reader knows what is lost; a clean file tab whose on-disk copy is gone
- * or could not be read, whose buffer is then the only remaining copy; and
+ * so the reader knows what is lost; a file tab whose on-disk copy is gone or
+ * could not be read, whose buffer is then the only remaining copy; and
  * running shells, counted and named once the batch stops more than one, so the
  * reader sees which shells stop. A single shell is not asked about, matching
  * its × control. A disk preflight (see
- * `handleCloseTabs`) sorts the clean tabs it could not confirm into two lists:
+ * `handleCloseTabs`) sorts the file tabs it could not confirm, edited or not,
+ * into two lists:
  * `lastCopyFiles`, whose disk copy is gone (404), and `unreadFiles`, whose read
  * FAILED, so the batch keeps `MarkdownPanel`'s last-copy guard for both while
  * reporting the failure as the error it is rather than as a missing file.
