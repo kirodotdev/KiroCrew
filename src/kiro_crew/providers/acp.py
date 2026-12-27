@@ -1204,6 +1204,14 @@ class AcpProvider(LLMProvider):
         return isinstance(self._client, AcpSessionProvider) and self._client.session_head_held
 
     @property
+    def worker_builtin_tools(self) -> tuple[str, ...] | None:
+        from kiro_crew.mate_worker import MATE_WORKER_AGENT
+
+        if getattr(self._client, "_agent", None) != MATE_WORKER_AGENT:
+            return None
+        return getattr(self._client, "_claude_worker_builtin_tools", None)
+
+    @property
     def loads_project_memory(self) -> bool:
         # The direct client records what its envelope sent; a shared-runtime session
         # keeps that record on its harness state (a Claude session's, else none).

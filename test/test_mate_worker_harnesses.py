@@ -855,10 +855,10 @@ def test_a_confined_claude_side_turn_reads_its_parents_bot(pixel_worker, key):
 
 
 def test_a_claude_side_chat_reads_its_bots_built_in_limits_each_time(pixel_worker):
-    """The Side Chat binding reads the parent Bot's built-in limits through the
+    """Each side turn reads the parent Bot's built-in limits through the
     projection its session start reads: ``grep`` excluded after the Side Chat opened
     takes ``Grep`` out, and a limit that start would refuse refuses here too."""
-    from kiro_crew.providers.mirrors.claude_code import side_session_builtin_tools
+    from kiro_crew.agent_sdk.claude_worker_tools import side_session_builtin_tools
     from kiro_crew.session_capabilities import CapabilityStartupError
 
     key = "side:chat-9:cf7104c5701e"

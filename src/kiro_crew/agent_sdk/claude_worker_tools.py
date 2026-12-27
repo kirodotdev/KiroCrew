@@ -157,3 +157,29 @@ def claude_builtin_deny_rules(spec: object) -> tuple[str, ...]:
     return tuple(
         dict.fromkeys(n for n in names if n[:1].isupper() and n.isascii() and n.isidentifier())
     )
+
+
+def side_session_builtin_tools(
+    agent: str | None, session_key: str, work_dir: str | None
+) -> tuple[str, ...] | None:
+    """The built-ins a Bot worker's claude Side Chat on *session_key* would start with now.
+
+    Read from the projection that session's start reads (a confined side turn on
+    claude's mirror), so a limit the start would refuse refuses here the same way.
+    ``None`` for any agent but the worker, or a worker that excludes no built-in.
+    ``AcpProvider.worker_builtin_tools`` is what a live session did start with.
+    Blocking.
+    """
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+    from kiro_crew.providers.mirrors.claude_code import ClaudeCodeMirror
+
+    if agent != MATE_WORKER_AGENT:
+        return None
+    projection = ClaudeCodeMirror().session_projection(
+        agent,
+        permission_surface_owned=True,
+        work_dir=work_dir,
+        session_key=session_key,
+        side_read_only=True,
+    )
+    return projection.builtin_tools

@@ -247,6 +247,13 @@ class LLMProvider(ABC):
         return False
 
     @property
+    def worker_builtin_tools(self) -> tuple[str, ...] | None:
+        """The built-ins a Bot worker's live session started with, from that start's own
+        read of its Bot's limits; ``None`` where none narrows them (any other agent, or a
+        harness that keeps no such list)."""
+        return None
+
+    @property
     def loads_project_memory(self) -> bool:
         """Whether this live session's harness loads the project's own memory files.
 

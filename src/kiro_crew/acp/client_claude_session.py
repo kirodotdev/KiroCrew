@@ -89,6 +89,7 @@ from kiro_crew.agent_sdk.held_project_refusal import (
     ClaudeHeldProjectServersUnroutable,
     ClaudeHeldProjectSettingsUnroutable,
 )
+from kiro_crew.mcp_gateway.mate_overlays import MATE_WORKER_AGENT
 from kiro_crew.security import credential_rule_targets
 from kiro_crew.user_json import loads_user_json
 
@@ -676,7 +677,6 @@ def _less_crew_rules(
     counts them."""
     if not found:
         return found
-    from kiro_crew.mate_worker import MATE_WORKER_AGENT
 
     own = _own_claude_file_asks(client)
     worker = getattr(client, "_agent", None) == MATE_WORKER_AGENT
@@ -1525,10 +1525,10 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         # shell commands claude runs unprompted, so they are off, as in the
         # kiro-cli derived spec. A user's PreToolUse deny hook is off with them.
         # A side turn on a worker keeps the worker's narrowing: a read built-in
-        # its Bot excludes stays out here too.
-        options["tools"] = [
-            t for t in CLAUDE_READ_ONLY_BUILTINS if worker_tools is None or t in worker_tools
-        ]
+        # its Bot excludes stays out here too. A named agent's ``tools`` list does
+        # not narrow it: one naming MCP servers alone would leave no tool at all.
+        kept = worker_tools if self._agent == MATE_WORKER_AGENT else None
+        options["tools"] = [t for t in CLAUDE_READ_ONLY_BUILTINS if kept is None or t in kept]
         options["strictMcpConfig"] = True
         options["allowDangerouslySkipPermissions"] = False
         read_denies = getattr(self, "_claude_side_read_denies", ())

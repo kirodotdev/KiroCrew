@@ -661,6 +661,10 @@ async def test_side_turn_grants_read_only_tools_on_a_member_backend(
     assert "lookups work here, but changes don't" in stream_mock.await_args.args[1]
 
 
+_WITH_GREP = ("Read", "Grep", "Glob", "ToolSearch")
+_NO_GREP = ("Read", "Glob", "ToolSearch")
+
+
 def _side_turn_fixture(tmp_path, run_id: str):
     """A state whose parent slot has an open sidecar with one pending question,
     plus the list the fake ``get_or_create`` records each call's kwargs into."""
@@ -746,47 +750,56 @@ async def test_side_turn_on_claude_runs_read_only_on_a_confined_session(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "launched, now, rebuilt",
+    [
+        (_NO_GREP, _NO_GREP, False),
+        (_WITH_GREP, _WITH_GREP, False),
+        (None, None, False),
+        # A limit the Bot gained while the Side Chat was open.
+        (_WITH_GREP, _NO_GREP, True),
+        (None, _NO_GREP, True),
+        (_NO_GREP, None, True),
+    ],
+)
 async def test_a_claude_side_session_is_rebuilt_when_its_bots_tool_limits_change(
-    tmp_path, monkeypatch, _published_readonly_spec
+    tmp_path, monkeypatch, _published_readonly_spec, launched, now, rebuilt
 ):
-    """A claude Side Chat session takes its Bot's built-in limits at start. A limit
-    the Bot gains while the Side Chat is open (``grep`` excluded) changes the
-    binding, so the next turn destroys the session and starts one without ``Grep``;
-    unchanged limits keep it."""
+    """The next turn compares the Bot's built-ins with the ones the live session
+    started with. The first turn read ``now`` before the launch, so the third and
+    later rows are also the edit that lands between that read and the launch's own."""
     from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE
     from kiro_crew.dashboard.handlers import side as side_mod
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT
 
     _configure_backend(monkeypatch, ACP_BACKEND_CLAUDE)
     monkeypatch.setattr(side_mod, "claude_adapter_honours_session_options", lambda: True)
-    limits = {"now": ("Read", "Grep", "Glob", "ToolSearch")}
-    seen: list[tuple] = []
-
-    def _limits(agent, session_key, work_dir):
-        seen.append((agent, session_key))
-        return limits["now"]
-
-    monkeypatch.setattr(side_mod, "side_session_builtin_tools", _limits, raising=False)
-    state, parent, _events, created = _side_turn_fixture(tmp_path, "run-limits")
-    state.sessions.get_provider = MagicMock(return_value=MagicMock(name="retained provider"))
-    state.sessions.destroy = AsyncMock()
+    monkeypatch.setattr(side_mod, "side_session_builtin_tools", lambda *_args: now)
     monkeypatch.setattr(side_mod, "stream_and_collect", AsyncMock(return_value=_SIDE_ANSWER))
+    state, parent, _events, created = _side_turn_fixture(tmp_path, "run-limits")
+    parent.agent = MATE_WORKER_AGENT
+    bindings = MagicMock(kiro_agent=MATE_WORKER_AGENT, requested_resolved=True)
+    monkeypatch.setattr(side_mod, "resolve_agent_bindings", lambda *_args: bindings)
+    live: list[MagicMock] = []
 
-    async def _turn(run_id):
-        parent._side.last_run_id = run_id
-        parent._side.is_complete = False
-        await _run_side_turn(state, parent, run_id, _SIDE_QUESTION, is_first_turn=False)
+    async def _launch(key, **kwargs):
+        created.append(kwargs)
+        if not live:
+            live.append(MagicMock(worker_builtin_tools=launched))
+        return live[0], True, False
 
-    await _turn("run-limits")
-    first = parent._side.binding
-    assert seen and seen[0][1] == f"side:parent:{parent._side.gen}"
-    state.sessions.destroy.reset_mock()
-    await _turn("run-limits-2")
+    state.sessions.get_or_create = _launch
+    state.sessions.get_provider = lambda _key: live[0] if live else None
+    state.sessions.destroy = AsyncMock()
+
+    await _run_side_turn(state, parent, "run-limits", _SIDE_QUESTION, is_first_turn=True)
+    assert created[0]["agent"] == MATE_WORKER_AGENT
     state.sessions.destroy.assert_not_awaited()
 
-    limits["now"] = ("Read", "Glob", "ToolSearch")
-    await _turn("run-limits-3")
-    state.sessions.destroy.assert_awaited_once_with(f"side:parent:{parent._side.gen}")
-    assert parent._side.binding != first
+    parent._side.last_run_id = "run-limits-2"
+    parent._side.is_complete = False
+    await _run_side_turn(state, parent, "run-limits-2", _SIDE_QUESTION, is_first_turn=False)
+    assert state.sessions.destroy.await_count == int(rebuilt)
 
 
 @pytest.mark.asyncio

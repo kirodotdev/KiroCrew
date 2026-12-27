@@ -389,30 +389,3 @@ def _session_builtin_tools(
     if agent in _crew_written_agents() or is_crewmate_worker_session(session_key):
         return None
     return claude_agent_builtin_tools(spec.get("tools"))
-
-
-def side_session_builtin_tools(
-    agent: str | None, session_key: str, work_dir: str | None
-) -> tuple[str, ...] | None:
-    """The built-ins a Bot worker's claude Side Chat on *session_key* starts with.
-
-    Read from the projection that session's start reads (a confined side turn on
-    this mirror), so a limit the Bot gains while its Side Chat is open changes the
-    answer, and a limit the start would refuse refuses here the same way. ``None``
-    for any agent but the worker, or a worker that excludes no built-in. Blocking.
-    """
-    from kiro_crew.mate_worker import MATE_WORKER_AGENT
-
-    if agent != MATE_WORKER_AGENT:
-        return None
-    return (
-        ClaudeCodeMirror()
-        .session_projection(
-            agent,
-            permission_surface_owned=True,
-            work_dir=work_dir,
-            session_key=session_key,
-            side_read_only=True,
-        )
-        .builtin_tools
-    )
