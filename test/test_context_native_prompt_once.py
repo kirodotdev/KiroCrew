@@ -408,7 +408,7 @@ def test_a_resumed_turn_that_names_no_agent_keeps_the_agent_of_the_conversation(
     ("before", "after"), [("writer", "kirocrew"), ("kirocrew", "writer")], ids=["reset", "picked"]
 )
 def test_the_first_turn_that_names_another_agent_after_a_wake_sends_its_prompt(
-    tmp_path, monkeypatch, before, after
+    tmp_path, monkeypatch, before, after, frozen_prompt_clock
 ):
     """``!ta off`` or ``!ta writer``, then a wake: the wake resumes the thread, so the
     message a person types next finds it live."""

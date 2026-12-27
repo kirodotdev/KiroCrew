@@ -107,7 +107,9 @@ def _follow_up(builder: ContextBuilder) -> str:
     return msg
 
 
-def test_a_repeat_follow_up_rebuilds_no_config_from_the_turn_rail(data_home, tmp_path, monkeypatch):
+def test_a_repeat_follow_up_rebuilds_no_config_from_the_turn_rail(
+    data_home, tmp_path, monkeypatch, frozen_prompt_clock
+):
     _write_config(data_home, memory__inject_lessons_per_turn="enforce")
     builder = _builder(tmp_path)
     # The first load may write normalized fields back, which is a change to the file;

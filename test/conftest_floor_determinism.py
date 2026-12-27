@@ -1,4 +1,4 @@
-"""The Determinism contract's opt-in fixtures (``manual_clock``,
+"""The Determinism contract's opt-in fixtures (``manual_clock``, ``frozen_prompt_clock``,
 ``seeded_rng``, ``local_tz``) and the detectors behind the report-only floors: zone,
 shared-pool and package-graph snapshots, and the network and process-kill audit.
 
@@ -34,6 +34,22 @@ def manual_clock():
     from kiro_crew.testing.clock import ManualClock
 
     return ManualClock()
+
+
+@pytest.fixture
+def frozen_prompt_clock(manual_clock, monkeypatch):
+    """``manual_clock``, installed on the ``datetime`` that ``build_message`` reads.
+
+    Every built message carries a ``[CURRENT DATE]`` line at minute resolution, so
+    two builds compared whole differ when a minute ends between them. With this
+    fixture both builds read one instant; ``frozen_prompt_clock.advance(...)`` moves it.
+    ``test/test_prompt_clock_compare_ratchet.py`` asks for it on a test that compares
+    two built messages for equality.
+    """
+    from kiro_crew import context
+
+    manual_clock.install(monkeypatch, context, time=False, datetime=True)
+    return manual_clock
 
 
 @pytest.fixture
