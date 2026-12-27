@@ -255,6 +255,30 @@ async def test_a_pinned_host_with_no_record_is_refused(monkeypatch, host):
 
 
 @pytest.mark.asyncio
+async def test_a_source_install_is_told_its_way_back_to_the_clone(monkeypatch, host, tmp_path):
+    """install.sh builds the venv inside the clone, so the installer's launcher runs a
+    checkout: no record is kept, and the refusal names Make live on the clone (and Undo
+    only when Undo names the clone),
+    which work there, beside the service install that would only write it again."""
+    clone = tmp_path / "source-clone"
+    (clone / "src" / "kiro_crew").mkdir(parents=True)
+    (clone / ".git").mkdir()
+    kc = clone / ".venv" / "bin" / "kirocrew"
+    kc.parent.mkdir(parents=True)
+    kc.write_text("#!/bin/sh\n")
+    kc.chmod(0o755)
+    host["launcher"].write_text(render_live_program(str(kc)))
+    await _cutover(monkeypatch, host)
+    assert not host["record"].exists()
+    _launchctl(monkeypatch)
+    res = await restore_installed._restore_installed()
+    assert res["ok"] is False and res["code"] == "restore_no_installer_record"
+    assert "source install" in res["error"]
+    assert "Make live on the clone" in res["error"]
+    assert "Undo, when the checkout Undo names is the clone" in res["error"]
+
+
+@pytest.mark.asyncio
 async def test_a_pinned_pointer_over_the_installer_launcher_clears_only_the_pointer(
     monkeypatch, host
 ):
