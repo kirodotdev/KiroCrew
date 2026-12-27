@@ -15,9 +15,9 @@ remote ``kirocrew`` path or transport (``_TRANSPORT_FIELDS`` in
 ``dashboard/handlers_instances_gate.py``), and this process cannot reach the
 gateway's tunnel manager to do that, so those edits and removal stay in the panel.
 
-Writes share the registry's cross-process file lock with the gateway, so an add
-here and a dashboard edit in the same instant both land. Each add and update
-leaves a SEL ``remote_crew`` event. Human-readable output passes every stored
+This process is outside the gateway's registry lock, as the registry docstring
+says: a write here can still be lost to a dashboard write that lands in the same
+instant. Each add and update leaves a SEL ``remote_crew`` event. Human-readable output passes every stored
 value through ``safe_terminal_line``; ``--json`` output is the JSON document alone
 on stdout, and notices go to stderr.
 """
@@ -102,6 +102,23 @@ def _feature_enabled() -> bool:
         return bool(KiroCrewConfig.load().instances.enabled)
     except Exception:
         return True  # an unreadable config is reported by the commands that need it
+
+
+def _notice_if_disabled() -> None:
+    if not _feature_enabled():
+        # stderr, so `add --json` leaves stdout holding the JSON document alone.
+        print(f"   {DISABLED_NOTICE}", file=sys.stderr)
+
+
+def _mints_a_token(inst: Any) -> bool:
+    """Whether connecting mints a dashboard token, the one thing the TTL sets.
+
+    A Fargate task and a headless lane serve only a turn API, so the transport
+    never mints for them (``ssh_tunnel_manager_transport``).
+    """
+    from kiro_crew.instances.registry import is_headless_provisioner
+
+    return inst.connection_method != "fargate" and not is_headless_provisioner(inst.provisioner_id)
 
 
 def _row(inst: Any) -> dict[str, Any]:
@@ -216,9 +233,7 @@ def _add(args: argparse.Namespace) -> int:
     else:
         _say(f"Added remote crew {inst.id}: {_where(_row(inst))}")
         print("   Reload the dashboard to see it; it connects when you open it.")
-    if not _feature_enabled():
-        # stderr, so `add --json` leaves stdout holding the JSON document alone.
-        print(f"   {DISABLED_NOTICE}", file=sys.stderr)
+    _notice_if_disabled()
     return 0
 
 
@@ -236,6 +251,12 @@ def _update(args: argparse.Namespace) -> int:
     current = registry.get(args.id)
     if current is None:
         _fail(f"no remote crew {args.id!r} (see: kirocrew remote-crew list)")
+    if "ttl" in changes and not _mints_a_token(current):
+        _fail(
+            "--ttl applies to a crew with a dashboard; this crew serves only its "
+            "turn API, so no token uses a lifetime",
+            code=2,
+        )
     try:
         inst = registry.update(args.id, **changes)
     except InstancesError as exc:
@@ -243,6 +264,7 @@ def _update(args: argparse.Namespace) -> int:
         _fail(str(exc))
     _audit("allowed", f"update id={inst.id} fields={','.join(sorted(changes))}")
     _say(f"Updated remote crew {inst.id}: {_where(_row(inst))}")
+    _notice_if_disabled()
     return 0
 
 

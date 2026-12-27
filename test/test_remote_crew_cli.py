@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import multiprocessing
 from pathlib import Path
 
 import pytest
@@ -174,6 +173,26 @@ class TestUpdate:
         with pytest.raises(SystemExit):
             _parse("update", "cloud-box", flag, value)
 
+    def test_ttl_on_a_crew_without_a_dashboard_is_refused(self, registry, audits) -> None:
+        registry.add(
+            name="Task",
+            ssm_target=f"ecs:crews_{'0' * 32}_{'a' * 32}-1234567890",
+            connection_method="fargate",
+        )
+        assert _run("update", "task", "--ttl", "30m") == 2
+        assert registry.list()[0].ttl == "20h"
+        assert _run("update", "task", "--name", "Renamed") == 0
+        assert registry.list()[0].name == "Renamed"
+
+    def test_an_update_names_a_disabled_feature_on_stderr(
+        self, registry, audits, monkeypatch, capsys
+    ) -> None:
+        _add_ssm()
+        monkeypatch.setattr(cli, "_feature_enabled", lambda: False)
+        capsys.readouterr()
+        assert _run("update", "cloud-box", "--name", "Renamed") == 0
+        assert "instances.enabled true" in capsys.readouterr().err
+
     def test_an_unknown_id_and_an_empty_change_fail(self, registry, audits) -> None:
         assert _run("update", "nope", "--name", "x") == 1
         _add_ssm()
@@ -228,28 +247,3 @@ def test_the_command_is_in_the_top_level_help() -> None:
     from kiro_crew import cli_help
 
     assert "remote-crew" in cli_help.SUMMARIES
-
-
-def _add_in_child(path: str, name: str, start) -> None:
-    start.wait()
-    reg = InstancesRegistry(Path(path))
-    for n in range(10):
-        reg.add(name=f"{name}-{n}", ssh_host="box")
-
-
-def test_two_processes_adding_at_once_keep_every_crew(tmp_path: Path) -> None:
-    """The registry's file lock serialises a read-modify-write across processes."""
-    path = tmp_path / "instances.json"
-    ctx = multiprocessing.get_context("spawn")
-    start = ctx.Event()
-    children = [
-        ctx.Process(target=_add_in_child, args=(str(path), name, start)) for name in ("a", "b")
-    ]
-    for child in children:
-        child.start()
-    start.set()
-    for child in children:
-        child.join(60)
-        assert child.exitcode == 0
-    names = {inst.name for inst in InstancesRegistry(path).list()}
-    assert names == {f"{who}-{n}" for who in ("a", "b") for n in range(10)}
