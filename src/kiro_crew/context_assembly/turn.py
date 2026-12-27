@@ -1422,7 +1422,13 @@ def interactive_guidance(
                 session_key or "",
                 producer_is_user_facing=producer_is_user_facing,
             ):
-                _interactive_guidance.extend(PERSON_TURN_GUIDANCE)
+                from kiro_crew.slack.features import conductor_mode_offered
+
+                _interactive_guidance.extend(
+                    PERSON_TURN_GUIDANCE
+                    if conductor_mode_offered()
+                    else (SUGGEST_FOLLOWUP_GUIDANCE,)
+                )
     return _interactive_guidance
 
 

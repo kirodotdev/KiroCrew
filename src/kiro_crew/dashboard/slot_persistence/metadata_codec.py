@@ -1352,7 +1352,7 @@ FIELDS: tuple[Field, ...] = (
         _ALL,
         attr="crew_mode_offered",
         line=_flag(lambda s: s.crew_mode_offered),
-        merge=_always(lambda s: bool(s.crew_mode_offered)),
+        merge=_flag(lambda s: s.crew_mode_offered),
         read=_read_crew_mode_offered,
     ),
     Field(

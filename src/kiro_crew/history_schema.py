@@ -107,7 +107,6 @@ SLOT_OWNED_META_KEYS: frozenset[str] = frozenset(
         # would hand back a prompt whose turn already ran.
         "queued_prompts",
         "pinned",
-        "crew_mode_offered",
         # Slot-owned so ABSENCE retracts it: an unmute writes no key, and an
         # unowned key would be carried forward forever by
         # ``carry_unowned_metadata`` -- the session could never be un-muted.
@@ -204,9 +203,9 @@ ROWS_ONLY_OWNED_META_KEYS: frozenset[str] = frozenset({"_type", "created_at", "l
 # that way.
 #
 # What is left out is left out deliberately: ``auto_tagged``, ``human_seen``,
-# ``channel_origin`` and ``channel_folder_filed`` are MONOTONE once-flags about the
-# CONVERSATION, set and never cleared, so a shared transcript's two writers cannot
-# disagree about them in a way that outlives the pair.
+# ``channel_origin``, ``channel_folder_filed`` and ``crew_mode_offered`` are MONOTONE
+# once-flags about the CONVERSATION, set and never cleared on disk, so a shared
+# transcript's two writers cannot disagree about them in a way that outlives the pair.
 ROWS_ONLY_DEFERRED_META_KEYS: frozenset[str] = (
     SLOT_OWNED_META_KEYS - ROWS_ONLY_OWNED_META_KEYS
 ) | frozenset({"title_origin", "title_refresh_mark", "title_low_signal", "created_by", "origin"})

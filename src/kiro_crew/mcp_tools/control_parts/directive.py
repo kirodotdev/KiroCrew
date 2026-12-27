@@ -302,5 +302,6 @@ def suggest_crew_mode(name: str, args: dict[str, Any]) -> str:
         "it at most once, only on a turn a person sent in a dashboard chat, and "
         "the dashboard shows the card only where this chat can switch now, so do "
         f"not assume the person saw it. {_REFUSED_TURNS} (no card is shown). "
+        "Mention conductor mode in your reply text too if the switch matters. "
         "Only the person's press switches the chat; never switch it yourself.",
     )

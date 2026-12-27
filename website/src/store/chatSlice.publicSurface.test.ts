@@ -84,7 +84,7 @@ const INITIAL_STATE = {
   slotPaneBounded: {}, slotServerTotal: {}, slotServerTotalSeq: {}, thinkingOrphans: {},
   slotRun: {}, slotHydrated: {}, slotLoading: false, slotSide: {}, slotSideClosed: {}, slotSideRestored: {},
   slotHistory: [], slotsSnapshotSeen: false, slotListPartial: false, slotListHeldKeys: [], slotListHoldChannels: false, pendingQuestions: {}, questionRequestsInFlight: {}, questionsSettled: {}, restoredQuestionNotices: {}, followups: {},
-  folderSuggestions: {}, stopPressedAt: {}, runEpoch: {}, activeRunEpochAtEntry: 0,
+  crewModeSuggestions: {}, folderSuggestions: {}, stopPressedAt: {}, runEpoch: {}, activeRunEpochAtEntry: 0,
   endedTurn: {}, pendingTurnSlot: null,
   closeRefused: null,
 }

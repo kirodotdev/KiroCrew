@@ -528,7 +528,6 @@ def test_the_full_save_clears_by_absence_and_the_merge_by_a_falsy_value(tmp_path
         "folder_id": "",
         "tags": [],
         "pinned": False,
-        "crew_mode_offered": False,
         "mode": "",
         "artifact": "",
         "reasoning_effort": "",
@@ -550,7 +549,7 @@ def test_the_full_save_clears_by_absence_and_the_merge_by_a_falsy_value(tmp_path
     assert not set(cleared) & set(line)
     # Identity and once-flags are never written as cleared values by either form.
     identity = ("agent", "app", "origin", "created_by", "nest_parent", "auto_tagged", "human_seen")
-    for key in (*identity, "executor"):
+    for key in (*identity, "crew_mode_offered", "executor"):
         assert key not in merge and key not in line, key
     # The two forms differ on the default workspace.
     assert merge["workspace"] == "default" and "workspace" not in line

@@ -460,7 +460,8 @@ turns after it, so each paragraph says itself that its card is for a turn a
 person sent. When a conversation's first turn is an automated one, the rules go
 out without the two paragraphs, and the first turn a person sends carries them
 alone, with no marker, right before the request header. That is intended: the
-rest of the block is held, and the paragraphs explain themselves.
+rest of the block is held, and the paragraphs explain themselves. A build that does
+not offer conductor mode (LTS) carries only the suggest_followup paragraph.
 
 | What happens | Why the next prompt carries the block again |
 |---|---|

@@ -32,7 +32,8 @@ STARTS_NOTHING = frozenset("""
     session_ledger_record skill_search skill_discover skill_fetch kiro_cli_logs wait
     mcp_server_wait route_crew select_crew autonudge_stop ask_question nothing_to_do
     monitor_inspect monitor_stop set_project reset_conversation chat_tag chat_rename
-    section_marker suggest_followup send_message send_notification dismiss_notification
+    section_marker suggest_followup suggest_crew_mode send_message send_notification
+    dismiss_notification
     delete_message update_message read_slack_profile read_slack_history file_send artifact_save
     artifact_get artifact_update artifact_revert artifact_list artifact_versions artifact_delete
     artifact_get_comments artifact_post_comment artifact_reply_comment artifact_mark_review

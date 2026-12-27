@@ -17,9 +17,17 @@ from kiro_crew.dashboard.session_directive_apply_slot import (
     CREW_MODE_NOT_DELIVERED,
     CREW_MODE_NOT_SAVED,
     CREW_MODE_SENT,
+    CREW_MODE_UNAVAILABLE,
 )
 
 KEY = "dashboard:crew-offer"
+
+
+@pytest.fixture(autouse=True)
+def _conductor_mode_offered(monkeypatch):
+    from kiro_crew.slack import features
+
+    monkeypatch.setattr(features, "conductor_mode_offered", lambda: True)
 
 
 @pytest.fixture(autouse=True)
@@ -47,7 +55,10 @@ class _Recorder:
         self.events.append(("save", slot.crew_mode_offered))
         self.kwargs.append(kwargs)
         await asyncio.sleep(0)
-        return self.saves.pop(0) if self.saves else True
+        saved = self.saves.pop(0) if self.saves else True
+        if saved is True:
+            kwargs["after_commit_under_lock"]()
+        return bool(saved)
 
     async def deliver(self, kind, payload):
         self.events.append(("deliver", (kind, payload["slot"])))
@@ -78,6 +89,7 @@ class TestTool:
     def test_the_reply_does_not_promise_the_card(self):
         human = session_directive.strip_marker(mcp_core._call_tool_inner("suggest_crew_mode", {}))
         assert "do not assume the person saw it" in human
+        assert "Mention conductor mode in your reply text too" in human
         assert "never switch it yourself" in human
 
 
@@ -90,6 +102,132 @@ class TestApplier:
         assert result == CREW_MODE_SENT
         assert slot.crew_mode_offered is True
         assert recorder.events == [("save", True), ("deliver", ("crew_mode_suggestion", KEY))]
+        assert "force" not in recorder.kwargs[0]
+        assert recorder.kwargs[0]["expected_history_key"] == KEY
+
+    @pytest.mark.asyncio
+    async def test_a_save_that_committed_nothing_sends_nothing(self, monkeypatch):
+        recorder = _Recorder(saves=["skipped"])
+        slot = _slot()
+        assert await _apply(_wire(monkeypatch, recorder), slot) == CREW_MODE_NOT_SAVED
+        assert slot.crew_mode_offered is False
+        assert recorder.events == [("save", True)]
+
+    @pytest.mark.asyncio
+    async def test_a_save_that_raised_after_its_commit_keeps_the_offer(self, monkeypatch):
+        recorder = _Recorder()
+        state = _wire(monkeypatch, recorder)
+
+        async def commits_then_raises(state, slot, **kwargs):
+            recorder.events.append(("save", slot.crew_mode_offered))
+            kwargs["after_commit_under_lock"]()
+            raise OSError("post-commit step failed")
+
+        monkeypatch.setattr(chat_persistence, "save_slot_off_loop", commits_then_raises)
+        slot = _slot()
+        assert await _apply(state, slot) == CREW_MODE_SENT
+        assert slot.crew_mode_offered is True
+        assert recorder.events == [("save", True), ("deliver", ("crew_mode_suggestion", KEY))]
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_save_that_never_committed_gives_the_offer_back(self, monkeypatch):
+        recorder = _Recorder()
+        state = _wire(monkeypatch, recorder)
+
+        async def cancelled(state, slot, **kwargs):
+            recorder.events.append(("save", slot.crew_mode_offered))
+            raise asyncio.CancelledError
+
+        monkeypatch.setattr(chat_persistence, "save_slot_off_loop", cancelled)
+        slot = _slot()
+        with pytest.raises(asyncio.CancelledError):
+            await _apply(state, slot)
+        assert slot.crew_mode_offered is False
+        assert recorder.events == [("save", True)]
+
+    @pytest.mark.asyncio
+    async def test_a_cancel_after_the_commit_keeps_the_offer_spent(self, monkeypatch):
+        recorder = _Recorder()
+        state = _wire(monkeypatch, recorder)
+
+        async def commits_then_cancelled(state, slot, **kwargs):
+            kwargs["after_commit_under_lock"]()
+            raise asyncio.CancelledError
+
+        monkeypatch.setattr(chat_persistence, "save_slot_off_loop", commits_then_cancelled)
+        slot = _slot()
+        with pytest.raises(asyncio.CancelledError):
+            await _apply(state, slot)
+        assert slot.crew_mode_offered is True
+        assert recorder.events == []
+
+    @pytest.mark.asyncio
+    async def test_a_commit_that_lands_after_a_cancel_marks_the_offer_spent(self, monkeypatch):
+        recorder = _Recorder()
+        state = _wire(monkeypatch, recorder)
+        late: list = []
+
+        async def cancelled(state, slot, **kwargs):
+            late.append(kwargs["after_commit_under_lock"])
+            raise asyncio.CancelledError
+
+        monkeypatch.setattr(chat_persistence, "save_slot_off_loop", cancelled)
+        slot = _slot()
+        with pytest.raises(asyncio.CancelledError):
+            await _apply(state, slot)
+        assert slot.crew_mode_offered is False
+        late[0]()
+        assert slot.crew_mode_offered is True
+
+    @pytest.mark.asyncio
+    async def test_another_live_tab_of_the_chat_already_offered_it(self, monkeypatch):
+        recorder = _Recorder()
+        state = _wire(monkeypatch, recorder)
+        slot = _slot()
+        state._slots = {"other": _slot(crew_mode_offered=True), KEY: slot}
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.chat_utils.slot_history_key", lambda s: "dashboard:shared"
+        )
+        assert await _apply(state, slot) == CREW_MODE_ALREADY_OFFERED
+        assert recorder.events == []
+
+    @pytest.mark.asyncio
+    async def test_an_offer_in_another_chat_does_not_count(self, monkeypatch):
+        recorder = _Recorder()
+        state = _wire(monkeypatch, recorder)
+        slot = _slot()
+        other = _slot(key="dashboard:other-chat", crew_mode_offered=True)
+        state._slots = {"other": other, KEY: slot}
+        monkeypatch.setattr("kiro_crew.dashboard.chat_utils.slot_history_key", lambda s: s.key)
+        assert await _apply(state, slot) == CREW_MODE_SENT
+        assert slot.crew_mode_offered is True
+
+    @pytest.mark.asyncio
+    async def test_a_save_that_refused_after_its_commit_keeps_the_offer(self, monkeypatch):
+        recorder = _Recorder()
+        state = _wire(monkeypatch, recorder)
+
+        async def commits_then_refuses(state, slot, **kwargs):
+            recorder.events.append(("save", slot.crew_mode_offered))
+            kwargs["after_commit_under_lock"]()
+            return False
+
+        monkeypatch.setattr(chat_persistence, "save_slot_off_loop", commits_then_refuses)
+        slot = _slot()
+        assert await _apply(state, slot) == CREW_MODE_SENT
+        assert slot.crew_mode_offered is True
+        assert recorder.events == [("save", True), ("deliver", ("crew_mode_suggestion", KEY))]
+
+    @pytest.mark.asyncio
+    async def test_a_build_without_conductor_mode_sends_nothing(self, monkeypatch):
+        from kiro_crew.slack import features
+
+        monkeypatch.setattr(features, "conductor_mode_offered", lambda: False)
+        recorder = _Recorder()
+        slot = _slot()
+        assert await _apply(_wire(monkeypatch, recorder), slot) == CREW_MODE_UNAVAILABLE
+        assert slot.crew_mode_offered is False
+        assert recorder.events == []
 
     @pytest.mark.asyncio
     async def test_a_second_call_is_already_offered(self, monkeypatch):
@@ -148,41 +286,12 @@ class TestApplier:
         assert recorder.events == []
 
     @pytest.mark.asyncio
-    async def test_no_client_gives_the_offer_back_on_disk(self, monkeypatch):
+    async def test_no_client_spends_the_offer_and_says_so(self, monkeypatch):
         recorder = _Recorder(clients=0)
         slot = _slot()
-        assert await _apply(_wire(monkeypatch, recorder), slot) == CREW_MODE_NOT_DELIVERED
-        assert slot.crew_mode_offered is False
-        assert recorder.events == [
-            ("save", True),
-            ("deliver", ("crew_mode_suggestion", KEY)),
-            ("save", False),
-        ]
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("failure", ["refused", "raised"])
-    async def test_a_failed_restore_keeps_the_offer_spent(self, monkeypatch, failure):
-        recorder = _Recorder(clients=0, saves=[True, False] if failure == "refused" else [])
-        state = _wire(monkeypatch, recorder)
-        if failure == "raised":
-
-            async def second_raises(state, slot, **kwargs):
-                recorder.events.append(("save", slot.crew_mode_offered))
-                recorder.kwargs.append(kwargs)
-                if len(recorder.kwargs) == 2:
-                    raise OSError("disk full")
-                return True
-
-            monkeypatch.setattr(chat_persistence, "save_slot_off_loop", second_raises)
-        slot = _slot()
-        assert await _apply(state, slot) == CREW_MODE_NOT_DELIVERED
+        assert await _apply(_wire(monkeypatch, recorder), slot) == CREW_MODE_DELIVERY_FAILED
         assert slot.crew_mode_offered is True
-        assert recorder.events == [
-            ("save", True),
-            ("deliver", ("crew_mode_suggestion", KEY)),
-            ("save", False),
-        ]
-        assert recorder.kwargs[1] == {"force": True, "best_effort": False}
+        assert recorder.events == [("save", True), ("deliver", ("crew_mode_suggestion", KEY))]
 
     @pytest.mark.asyncio
     async def test_a_delivery_that_raises_spends_the_offer(self, monkeypatch):
@@ -206,16 +315,24 @@ class TestApplier:
             ("offered", CREW_MODE_ALREADY_OFFERED, "success"),
             ("on", CREW_MODE_ALREADY_ON, "success"),
             ("not_saved", CREW_MODE_NOT_SAVED, "error"),
-            ("not_delivered", CREW_MODE_NOT_DELIVERED, "success"),
+            ("no_dashboard", CREW_MODE_NOT_DELIVERED, "error"),
+            ("no_client", CREW_MODE_DELIVERY_FAILED, "error"),
             ("delivery_failed", CREW_MODE_DELIVERY_FAILED, "error"),
+            ("unavailable", CREW_MODE_UNAVAILABLE, "error"),
         ],
     )
     async def test_every_answer_writes_one_audit_row(self, monkeypatch, case, answer, outcome):
         recorder = _Recorder(
-            clients=0 if case == "not_delivered" else 1,
+            clients=0 if case == "no_client" else 1,
             saves=[False] if case == "not_saved" else [],
         )
         state = _wire(monkeypatch, recorder)
+        if case == "no_dashboard":
+            state = SimpleNamespace()
+        if case == "unavailable":
+            from kiro_crew.slack import features
+
+            monkeypatch.setattr(features, "conductor_mode_offered", lambda: False)
         if case == "delivery_failed":
 
             async def boom(kind, payload):
@@ -261,6 +378,29 @@ def test_the_guidance_line_follows_who_sent_the_turn(person: bool) -> None:
     assert any("suggest_crew_mode" in p for p in paragraphs) is person
 
 
+def test_a_build_without_conductor_mode_lists_neither_the_tool_nor_its_line(monkeypatch) -> None:
+    from kiro_crew.slack import features
+
+    def _offered() -> tuple[bool, bool, bool]:
+        paragraphs = turn.interactive_guidance(
+            interactive=True,
+            session_key=KEY,
+            agent=None,
+            minimal_context=True,
+            producer_is_user_facing=True,
+        )
+        names = {tool["name"] for tool in mcp_core._list_tools()}
+        return (
+            any("suggest_crew_mode" in p for p in paragraphs),
+            turn.SUGGEST_FOLLOWUP_GUIDANCE in paragraphs,
+            "suggest_crew_mode" in names,
+        )
+
+    assert _offered() == (True, True, True)
+    monkeypatch.setattr(features, "conductor_mode_offered", lambda: False)
+    assert _offered() == (False, True, False)
+
+
 class TestOnDisk:
     @staticmethod
     def _offered_on_disk(state, slot, root) -> object:
@@ -270,17 +410,22 @@ class TestOnDisk:
         assert root.resolve() in path.resolve().parents
         return json.loads(path.read_text(encoding="utf-8").splitlines()[0]).get("crew_mode_offered")
 
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("clients", [1, 0], ids=["sent", "no-client"])
-    async def test_the_real_save_keeps_the_offer_only_if_a_client_received_it(
-        self, tmp_path, monkeypatch, clients
-    ):
+    @staticmethod
+    def _state_and_slot(tmp_path, monkeypatch):
         from chat_test_helpers import _make_state
 
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
         slot = state.get_or_create_slot("crew-offer")
         slot.append("user", "hello", "", "2026-01-02T03:04:05", broadcast=False)
+        return state, slot
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("clients", [1, 0], ids=["sent", "no-client"])
+    async def test_the_real_save_spends_the_offer_before_the_card(
+        self, tmp_path, monkeypatch, clients
+    ):
+        state, slot = self._state_and_slot(tmp_path, monkeypatch)
         seen: list[object] = []
 
         async def deliver(kind, payload):
@@ -291,13 +436,32 @@ class TestOnDisk:
         answer = await _apply(state, slot, session_key=f"dashboard:{slot.key}")
 
         assert seen == [True]
-        if clients:
-            assert answer == CREW_MODE_SENT
-            assert self._offered_on_disk(state, slot, tmp_path) is True
-            assert await _apply(state, slot, session_key=f"dashboard:{slot.key}") == (
-                CREW_MODE_ALREADY_OFFERED
-            )
-            assert seen == [True]
-        else:
-            assert answer == CREW_MODE_NOT_DELIVERED
-            assert self._offered_on_disk(state, slot, tmp_path) is None
+        assert answer == (CREW_MODE_SENT if clients else CREW_MODE_DELIVERY_FAILED)
+        assert self._offered_on_disk(state, slot, tmp_path) is True
+        assert await _apply(state, slot, session_key=f"dashboard:{slot.key}") == (
+            CREW_MODE_ALREADY_OFFERED
+        )
+        assert seen == [True]
+
+    @pytest.mark.asyncio
+    async def test_a_tab_that_never_read_the_offer_does_not_erase_it(self, tmp_path, monkeypatch):
+        state, slot = self._state_and_slot(tmp_path, monkeypatch)
+
+        async def deliver(kind, payload):
+            return 1
+
+        monkeypatch.setattr(state, "deliver_ws_owners", deliver, raising=False)
+        assert await _apply(state, slot, session_key=f"dashboard:{slot.key}") == CREW_MODE_SENT
+        slot.crew_mode_offered = False
+        slot.append("user", "next", "", "2026-01-02T03:05:05", broadcast=False)
+        assert await chat_persistence.save_slot_off_loop(state, slot, best_effort=False)
+        assert self._offered_on_disk(state, slot, tmp_path) is True
+
+    def test_a_tab_minted_from_the_line_takes_the_offer(self, tmp_path, monkeypatch):
+        from kiro_crew.dashboard.tab_marks import CHANNEL_MARK_READERS, seed_tab_marks
+
+        state, slot = self._state_and_slot(tmp_path, monkeypatch)
+        for readers in ({}, {"readers": CHANNEL_MARK_READERS}):
+            slot.crew_mode_offered = False
+            seed_tab_marks(state, slot, {"crew_mode_offered": True}, **readers)
+            assert slot.crew_mode_offered is True

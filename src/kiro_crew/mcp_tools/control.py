@@ -990,6 +990,7 @@ if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still 
         RESET_CONVERSATION_SCHEMA,
         SECTION_MARKER_SCHEMA,
         SET_PROJECT_SCHEMA,
+        SUGGEST_CREW_MODE_SCHEMA,
         SUGGEST_FOLLOWUP_SCHEMA,
         WEBHOOK_CONNECTION_SCHEMA,
         validate_judge_spec,

@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import threading
 import time
 import unicodedata
 import uuid
@@ -1041,6 +1042,7 @@ async def _suggest_followup(state: Any, slot: Any, args: dict[str, Any]) -> str:
     return "Follow-up card shown below the composer."
 
 
+CREW_MODE_UNAVAILABLE = "Error: this build does not offer conductor mode, so no card was sent."
 CREW_MODE_ALREADY_ON = "This chat is already in conductor mode, so no card was sent."
 CREW_MODE_ALREADY_OFFERED = "Conductor mode was already offered in this chat, so no card was sent."
 CREW_MODE_NOT_SAVED = (
@@ -1048,8 +1050,8 @@ CREW_MODE_NOT_SAVED = (
     "Mention conductor mode in your reply text instead."
 )
 CREW_MODE_NOT_DELIVERED = (
-    "No dashboard client received the conductor mode card. "
-    "Mention conductor mode in your reply text instead."
+    "Error: no dashboard is connected to receive the conductor mode card, so no "
+    "card was sent. Mention conductor mode in your reply text instead."
 )
 CREW_MODE_DELIVERY_FAILED = (
     "Error: the conductor mode card could not be delivered, and this chat's one "
@@ -1064,21 +1066,50 @@ CREW_MODE_SENT = (
 async def _suggest_crew_mode(state: Any, slot: Any) -> str:
     from kiro_crew.crew_mode import slot_is_crew_mode_root
     from kiro_crew.dashboard.chat_persistence import save_slot_off_loop
+    from kiro_crew.dashboard.chat_utils import slot_history_key
+    from kiro_crew.slack.features import conductor_mode_offered
 
+    if not conductor_mode_offered():
+        return CREW_MODE_UNAVAILABLE
     if slot_is_crew_mode_root(slot):
         return CREW_MODE_ALREADY_ON
-    if slot.crew_mode_offered:
+    history_key = slot_history_key(slot)
+    if slot.crew_mode_offered or any(
+        other.crew_mode_offered
+        for other in list(getattr(state, "_slots", {}).values())
+        if other is not slot and slot_history_key(other) == history_key
+    ):
         return CREW_MODE_ALREADY_OFFERED
     deliver = getattr(state, "deliver_ws_owners", None)
     if deliver is None:
         return CREW_MODE_NOT_DELIVERED
     slot.crew_mode_offered = True
+    slot._dirty = True
+    committed = False
+    claim_lock = threading.Lock()
+
+    def _committed() -> None:
+        nonlocal committed
+        with claim_lock:
+            committed = True
+            slot.crew_mode_offered = True
+
     try:
-        saved = await save_slot_off_loop(state, slot, force=True, best_effort=False)
+        await save_slot_off_loop(
+            state,
+            slot,
+            best_effort=False,
+            expected_history_key=history_key,
+            after_commit_under_lock=_committed,
+        )
+    except asyncio.CancelledError:
+        with claim_lock:
+            if not committed:
+                slot.crew_mode_offered = False
+        raise
     except Exception:
         logger.warning("saving the conductor mode offer failed", exc_info=True)
-        saved = False
-    if not saved:
+    if not committed:
         slot.crew_mode_offered = False
         return CREW_MODE_NOT_SAVED
     try:
@@ -1086,17 +1117,7 @@ async def _suggest_crew_mode(state: Any, slot: Any) -> str:
     except Exception:
         logger.warning("delivering the conductor mode card failed", exc_info=True)
         return CREW_MODE_DELIVERY_FAILED
-    if clients == 0:
-        slot.crew_mode_offered = False
-        try:
-            restored = await save_slot_off_loop(state, slot, force=True, best_effort=False)
-        except Exception:
-            logger.warning("restoring the conductor mode offer failed", exc_info=True)
-            restored = False
-        if not restored:
-            slot.crew_mode_offered = True
-        return CREW_MODE_NOT_DELIVERED
-    return CREW_MODE_SENT
+    return CREW_MODE_SENT if clients else CREW_MODE_DELIVERY_FAILED
 
 
 QUIET_END_REFUSED_USER_TURN = (
