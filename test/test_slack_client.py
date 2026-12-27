@@ -3,14 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import ssl
+import traceback
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import aiohttp
 import pytest
+from aiohttp.client_reqrep import ConnectionKey
+from multidict import CIMultiDict, CIMultiDictProxy
+from yarl import URL
 
 from conftest import MockSlackClient
-from kiro_crew.messaging.attachments import IngestLimits
+from kiro_crew.http_proxy import ProxyUnavailable
+from kiro_crew.messaging.attachments import Attachment, IngestLimits, ingest_attachments
 from kiro_crew.slack import client as slack_client
 from kiro_crew.slack.client import RealSlackClient
 
@@ -41,9 +49,11 @@ class _RecordingResponse:
         self.headers = {"Location": location} if location else {}
         self.content_type = content_type
 
-    def raise_for_status(self) -> None:
+    def raise_for_status(self) -> None:  # as aiohttp's own: the error's text holds the URL
         if self.status >= 400:
-            raise AssertionError(f"unexpected raise_for_status at {self.status}")
+            url = URL(self.url)
+            info = aiohttp.RequestInfo(url, "GET", CIMultiDictProxy(CIMultiDict()), url)
+            raise aiohttp.ClientResponseError(info, (), status=self.status, message="Not Found")
 
     async def __aenter__(self) -> "_RecordingResponse":
         return self
@@ -79,13 +89,46 @@ class _RecordingSession:
     def get(self, url: str, **kwargs: Any) -> _RecordingResponse:
         self.get_kwargs = kwargs
         self.calls.append((url, dict(kwargs.get("headers") or {})))
-        return self._responses[min(len(self.calls), len(self._responses)) - 1]
+        response = self._responses[min(len(self.calls), len(self._responses)) - 1]
+        response.url = url
+        return response
 
     async def __aenter__(self) -> "_RecordingSession":
         return self
 
     async def __aexit__(self, *exc: object) -> None:
         return None
+
+
+class _FailedRequest:
+    """A ``get`` that fails before any response: entering it raises *error*."""
+
+    def __init__(self, error: BaseException) -> None:
+        self._error = error
+
+    async def __aenter__(self) -> None:
+        raise self._error
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
+
+_FILE_URL = "https://files.slack.com/files-pri/T0AAAA-F0BBBB/payroll-2026.pdf?t=xoxe-0123456789"
+_URL_PARTS = ("files-pri", "payroll-2026", "xoxe-0123456789", "proxyuser", "proxypass")
+#: A connection key as aiohttp builds it for a proxied fetch: it holds the proxy's credentials.
+_PROXY_URL = URL("http://proxyuser:proxypass@proxy.example:8080")
+_PROXIED_KEY = ConnectionKey("files.slack.com", 443, True, True, _PROXY_URL, None, None)
+_REFUSED = aiohttp.ClientConnectorError(
+    _PROXIED_KEY, ConnectionRefusedError(111, "Connection refused")
+)
+_BAD_PROXY = ProxyUnavailable("socks5://proxyuser:proxypass@proxy.example:1080")
+_BAD_CERT = aiohttp.ClientConnectorCertificateError(_PROXIED_KEY, ssl.SSLCertVerificationError(1))
+_OS_TIMEOUT = TimeoutError(110, "Connection timed out")  # the operating system's: it has an errno
+
+
+def _printed(exc: BaseException) -> str:
+    """What a ``logger.exception`` of *exc* writes: its text and every chained cause."""
+    return "".join(traceback.format_exception(exc))
 
 
 class TestMockSlackClient:
@@ -284,6 +327,86 @@ class TestFileDownloadGuards:
                 "https://files.slack.com/x.png", str(tmp_path / "out")
             )
         assert not (tmp_path / "out").exists()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [400, 403, 404, 429, 500])
+    @pytest.mark.parametrize("hops", [0, 1], ids=["direct", "after-a-redirect"])
+    async def test_an_error_status_names_the_status_not_the_url(
+        self, status: int, hops: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        chain = [_RecordingResponse(302, b"", location=_FILE_URL + "&hop=1")] * hops
+        session = _RecordingSession(responses=[*chain, _RecordingResponse(status, b"no")])
+        monkeypatch.setattr(slack_client.aiohttp, "ClientSession", session)
+        with pytest.raises(ValueError) as caught:
+            await self._client().download_file(_FILE_URL, str(tmp_path / "out"))
+        assert str(caught.value) == f"Slack file download failed (status {status})"
+        assert not any(part in _printed(caught.value) for part in _URL_PARTS)
+        assert not (tmp_path / "out").exists()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "error",
+        [
+            aiohttp.ConnectionTimeoutError(f"Connection timeout to host {_FILE_URL}"),
+            aiohttp.InvalidURL(_FILE_URL),
+            asyncio.TimeoutError(_FILE_URL),
+            _REFUSED,
+            _BAD_PROXY,
+        ],
+        ids=["connect-timeout", "invalid-url", "timeout", "connect", "proxy"],
+    )
+    async def test_a_transport_error_names_its_class_only(
+        self, error: BaseException, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: Any
+    ) -> None:
+        """The reason reaches the chat: no URL, and no host, port or proxy route either."""
+        session = _RecordingSession(responses=[_FailedRequest(error)])
+        monkeypatch.setattr(slack_client.aiohttp, "ClientSession", session)
+        with caplog.at_level(logging.WARNING), pytest.raises(ValueError) as caught:
+            await self._client().download_file(_FILE_URL, str(tmp_path / "out"))
+        name = type(error).__name__
+        assert str(caught.value) == f"Slack file download transport error ({name})"
+        assert not any(part in _printed(caught.value) + caplog.text for part in _URL_PARTS)
+        # The log alone keeps a connect error's or an unusable proxy's host, port and cause.
+        assert (f"could not connect: {error}" in caplog.text) is (error in (_REFUSED, _BAD_PROXY))
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("error", [_BAD_CERT, _OS_TIMEOUT], ids=["certificate", "os-timeout"])
+    async def test_certificate_and_os_timeout_errors_pass_through(
+        self, error: BaseException, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        session = _RecordingSession(responses=[_FailedRequest(error)])
+        monkeypatch.setattr(slack_client.aiohttp, "ClientSession", session)
+        with pytest.raises(type(error)) as caught:
+            await self._client().download_file(_FILE_URL, str(tmp_path / "out"))
+        assert caught.value is error
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("outcome", "reason"),
+        [
+            (_RecordingResponse(404, b"no"), "failed (status 404)"),
+            (_FailedRequest(_REFUSED), "transport error (ClientConnectorError)"),
+        ],
+        ids=["status", "connect"],
+    )
+    async def test_a_failed_fetch_leaves_no_url_in_the_log_the_chat_or_the_audit(
+        self, outcome: Any, reason: str, monkeypatch: pytest.MonkeyPatch, caplog: Any
+    ) -> None:
+        monkeypatch.setattr(
+            slack_client.aiohttp, "ClientSession", _RecordingSession(responses=[outcome])
+        )
+        audits: list[tuple[Any, ...]] = []
+        monkeypatch.setattr("kiro_crew.messaging.attachments._audit", lambda *a: audits.append(a))
+        attachment = Attachment(name="a.pdf", mimetype="application/pdf", size=4, url=_FILE_URL)
+        with caplog.at_level(logging.DEBUG):
+            result = await ingest_attachments(
+                [attachment], download=self._client().download_file, source="slack"
+            )
+        reason = f"Slack file download {reason}"
+        assert result.rejections == [f"[Attachment a.pdf — {reason}]"]
+        assert audits == [("slack", "slack.attachment_download", "error", "a.pdf", reason)]
+        assert f"refused attachment a.pdf: {reason}" in caplog.text
+        assert not any(part in caplog.text for part in _URL_PARTS)
 
     @pytest.mark.asyncio
     async def test_an_allowed_url_downloads_with_the_token_and_a_timeout(
