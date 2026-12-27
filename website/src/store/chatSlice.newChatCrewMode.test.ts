@@ -67,6 +67,17 @@ describe('createSlot new chat conductor mode default', () => {
     expect(api.createChatSlot.mock.calls[0][13]).toBe(true)
   })
 
+  it('tells the server whether the chat may switch to the conductor', async () => {
+    await created({ crewModeDefault: true, defaultFolder: true })
+    expect(api.createChatSlot.mock.calls[0][18]).toBe('default')
+    api.createChatSlot.mockClear()
+    await created({ conductor: true, startModeDefault: true })
+    expect(api.createChatSlot.mock.calls[0][18]).toBe('requested')
+    api.createChatSlot.mockClear()
+    await created({ defaultFolder: true, startModeDefault: true })
+    expect(api.createChatSlot.mock.calls[0][18]).toBeUndefined()
+  })
+
   it('switches an opted-in New chat to the conductor and opens it switched', async () => {
     const slot = await created({ crewModeDefault: true, defaultFolder: true })
     expect(api.createChatSlot.mock.calls[0][1]).toBeUndefined()

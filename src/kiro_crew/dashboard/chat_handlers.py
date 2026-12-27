@@ -1070,6 +1070,7 @@ _DEFERRED_PLAIN_CREATE_KNOWN_KEYS = frozenset(
         # Only a request for the owner's start mode, applied in memory before the
         # slot's first frame (``chat_default_mode``).
         "start_mode_default",
+        "crew_mode",
     }
 )
 

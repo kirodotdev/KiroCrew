@@ -87,7 +87,7 @@ A line under the select explains the entry:
 - `agent.model_jev_route` is true and `agent.model` still defers;
 - the create names no model, and is not ephemeral or an app page's chat;
 - it is not a Bot's own chat, which has no picker to undo it;
-- no agent the chat runs pins a model of its own, checked with the existing tier-1 and tier-2 lookup behind `resolve_effective_model` (`_agent_tier_model` in `src/kiro_crew/config/loader.py`). The Crew Mode conductor counts, because the client switches a new chat onto it right after the create;
+- no agent the chat runs pins a model of its own, checked with the existing tier-1 and tier-2 lookup behind `resolve_effective_model` (`_agent_tier_model` in `src/kiro_crew/config/loader.py`). The Crew Mode conductor counts when the client switches the new chat onto it right after the create, which the create's `crew_mode` names;
 - `gate.is_enabled("model.route")` holds for the chat's session, read off the loop through `_jev_preview_on`.
 
 The arm is applied inside the create's slot-push suspension, before any save or broadcast describes the chat, and the slot is marked dirty so the periodic flush writes `model` into a first metadata line the agent selection may already have written. Anything else starts the chat exactly as today. From then on the chat is indistinguishable from one where the owner picked the entry: a manual pick clears the flag, and a restart keeps it routing through its `auto` model.
@@ -134,6 +134,6 @@ The flag is written only through the owner-only PATCH, and routing still spends 
 Answered in [#56069](https://github.com/kirodotdev/KiroCrew/pull/56069):
 
 1. The entry is a row in the Default Model select, as #31302 asks.
-2. Crew Mode keeps the prototype's refusal: when Start new chats in conductor mode is on, a model pinned by either the default agent or the conductor leaves the new chat on plain inherit.
+2. Crew Mode keeps the prototype's refusal: when the new chat starts in conductor mode (New chat with conductor mode, or a New chat while Start new chats in conductor mode is on), a model pinned by either the default agent or the conductor leaves the new chat on plain inherit.
 3. App page chats are not armed. Only a plain New chat is: the create's own `start_mode_default` (the gate `chat_default_mode.seed_new_chat` already uses), owner only, and not an app's, a cron's, a worker's, an ephemeral or a named create.
 4. The flag is cleared by every other `agent.model` save through the Settings PATCH (settings change cards write through it too) and by `kirocrew config set agent.model` on `config.json`. While `config.local.json` pins `agent.model`, no chat is armed.

@@ -103,7 +103,9 @@ def _default_template_stamp(cfg: KiroCrewConfig) -> str:
     return dispatch_kiro_agent(default_template(cfg))
 
 
-def _default_routes_new_chat(cfg: KiroCrewConfig, slot: Any, agent_kind: str) -> bool:
+def _default_routes_new_chat(
+    cfg: KiroCrewConfig, slot: Any, agent_kind: str, new_chat_mode: object = None
+) -> bool:
     """Whether a new owner chat starts on ``Auto (decision model)``. Blocking.
 
     True only where the chat picker's entry could arm the same chat: the Default
@@ -113,9 +115,11 @@ def _default_routes_new_chat(cfg: KiroCrewConfig, slot: Any, agent_kind: str) ->
     inherit), it is not a Bot's own chat (which has no picker to undo it),
     no agent it runs pins a model (a pin outranks the default, and a routed turn
     would move off it), and the gate would ask ``model.route`` for this session
-    now. The Crew Mode conductor counts as an agent it runs, since the client
-    switches a new chat onto it right after the create. Reads the keystone and
-    agent files, so it runs off the loop.
+    now. The Crew Mode conductor counts as an agent it runs when the client will
+    switch the new chat onto it right after the create: *new_chat_mode* is the
+    create's ``crew_mode``, ``"requested"`` for a create that asks for conductor
+    mode and ``"default"`` for one that follows ``dashboard.new_chat_crew_mode``.
+    Reads the keystone and agent files, so it runs off the loop.
     """
     from kiro_crew import crew_mode
     from kiro_crew.config.loader import overlay_pins, resolve_agent_tier_model
@@ -131,7 +135,9 @@ def _default_routes_new_chat(cfg: KiroCrewConfig, slot: Any, agent_kind: str) ->
     if slot.model or slot.mode == "member" or slot.memory_mode != "persistent":
         return False
     agents = [(slot.agent, agent_kind)]
-    if getattr(cfg.dashboard, "new_chat_crew_mode", False) is True:
+    if new_chat_mode == "requested" or (
+        new_chat_mode == "default" and getattr(cfg.dashboard, "new_chat_crew_mode", False) is True
+    ):
         agents.append((crew_mode.crew_mode_agent(cfg), "template"))
     backend = _slot_backend_allocation_kwargs(slot).get("backend_override")
     if any(
@@ -1328,7 +1334,9 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         if (
             arm_default_route
             and cfg is not None
-            and await asyncio.to_thread(_default_routes_new_chat, cfg, slot, slot.agent_kind)
+            and await asyncio.to_thread(
+                _default_routes_new_chat, cfg, slot, slot.agent_kind, body.get("crew_mode")
+            )
         ):
             slot.model = "auto"
             slot.jev_route = True

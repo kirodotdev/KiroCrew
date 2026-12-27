@@ -879,8 +879,10 @@ its own once the cache refreshes with a list that carries it.
   `slot.jev_route` set, exactly the state the picker leaves, when `agent.model`
   still defers and no `config.local.json` pins it, it keeps memory (an Incognito
   or Temporary chat stays on plain inherit), it is not a Bot's own chat, no
-  agent it runs (the Crew Mode conductor included) pins a model, and
-  `gate.is_enabled("model.route")` holds for its session
+  agent it runs pins a model, and `gate.is_enabled("model.route")` holds for its
+  session. The Crew Mode conductor counts as an agent it runs when the create's
+  `crew_mode` says the client switches the chat onto it: `requested` (**New chat
+  with conductor mode**), or `default` while `dashboard.new_chat_crew_mode` is on
   (`chat_api/slot_create._default_routes_new_chat`). Anything else starts it on
   plain inherit, so with consent off, no decision model, a governance denial or
   a session outside the sample nothing changes. The Background and Subagent role

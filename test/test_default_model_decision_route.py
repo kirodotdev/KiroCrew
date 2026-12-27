@@ -240,10 +240,22 @@ _OFF_CASES: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
     "default model pinned": ({}, {"model": "model-pinned"}),
     "default model pinned in the overlay": ({}, {"overlay_model": True}),
     "agent pins a model": ({}, {"pins": {"*": "model-pinned"}}),
-    "conductor pins a model": ({}, {"crew_mode": True, "pins": {"conductor": "model-pinned"}}),
+    "conductor pins a model": (
+        {},
+        {
+            "body": {"crew_mode": "default"},
+            "crew_mode": True,
+            "pins": {"conductor": "model-pinned"},
+        },
+    ),
     "retained conductor pins a model": (
         {},
-        {"crew_mode": True, "retained_conductor": "retained", "pins": {"retained": "model-pinned"}},
+        {
+            "body": {"crew_mode": "default"},
+            "crew_mode": True,
+            "retained_conductor": "retained",
+            "pins": {"retained": "model-pinned"},
+        },
     ),
 }
 
@@ -261,6 +273,34 @@ async def test_every_refusal_starts_the_new_chat_as_it_does_today(
     assert slot.jev_route is False
     assert slot.model == ""
     assert decisions_hooks._jev_route_armed(slot) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "setting", "routed"),
+    [
+        ({"crew_mode": "requested"}, False, False),
+        ({"crew_mode": "default"}, True, False),
+        ({"crew_mode": "default"}, False, True),
+        ({}, True, True),
+    ],
+    ids=[
+        "conductor mode asked for while the setting is off",
+        "following the setting while it is on",
+        "following the setting while it is off",
+        "a plain chat while the setting is on",
+    ],
+)
+async def test_the_conductors_pin_counts_only_when_the_create_switches_to_it(
+    tmp_path, monkeypatch, keystone, body, setting, routed
+):
+    state = _make_state(tmp_path)
+    status, slot = await _create(
+        state, monkeypatch, body, crew_mode=setting, pins={"conductor": "model-pinned"}
+    )
+    assert status < 300
+    assert slot.jev_route is routed
+    assert slot.model == ("auto" if routed else "")
 
 
 @pytest.mark.asyncio
