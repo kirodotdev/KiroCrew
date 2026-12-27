@@ -148,7 +148,7 @@ def test_a_custom_tier_takes_the_type_and_its_architecture(fake_ec2):
 @pytest.mark.parametrize(
     ("name", "said"),
     [
-        ("m5.large", "is not offered in us-east-1"),
+        ("m5.large", "is not among the types Kiro Crew can launch in us-east-1"),
         ("t3.small", "Kiro Crew needs at least 16 GB memory, and t3.small has 2 GiB"),
         ("m7g.large", "Kiro Crew needs at least 16 GB memory, and m7g.large has 8 GiB"),
         ("g5.xlarge", "is not in a family Kiro Crew runs on"),

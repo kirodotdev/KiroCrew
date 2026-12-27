@@ -1037,11 +1037,12 @@ Examples:
     )
     _c_launch.add_argument(
         "--instance-type",
-        default="",
+        default=None,
         metavar="TYPE",
         help="Launch this EC2 instance type instead of a size tier (the dashboard's custom "
-        "instance type): families m, t, c or r, at least 16 GB memory, offered in the "
-        "Region. Its architecture picks the image. Not combinable with --size.",
+        "instance type): families m, t, c or r, current generation, not bare metal, at "
+        "least 16 GB memory, offered in the Region. Its architecture picks the image. "
+        "Not combinable with --size.",
     )
     _c_launch.add_argument(
         "--subnet",

@@ -99,7 +99,13 @@ class TestDispatch:
 
     @pytest.mark.parametrize(
         "extra",
-        [{"instance_type": "m8g.12xlarge", "size": "light"}, {"instance_type": "M8G;rm -rf"}],
+        [
+            {"instance_type": "m8g.12xlarge", "size": "light"},
+            {"instance_type": "M8G;rm -rf"},
+            # A blank value is a given value: it must not launch the default tier.
+            {"instance_type": ""},
+            {"instance_type": "   "},
+        ],
     )
     def test_launch_refuses_a_bad_instance_type_before_the_wizard(self, monkeypatch, extra):
         monkeypatch.setattr(cli_cloud, "_resolve", lambda _args: ("dev", "us-east-1"))

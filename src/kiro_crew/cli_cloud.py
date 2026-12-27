@@ -165,13 +165,17 @@ def _cloud_launch(args: argparse.Namespace) -> int:
         ui.fail(f"Kiro identity target rejected: {exc}")
         return 2
     ami_id = getattr(args, "ami", "") or ""
-    instance_type = (getattr(args, "instance_type", "") or "").strip()
-    if instance_type and (getattr(args, "size", "") or ""):
+    # None means the flag was left out. A given value, even an empty one, is
+    # checked: an empty name must not fall through to the default tier.
+    instance_type_arg: str | None = getattr(args, "instance_type", None)
+    instance_type = ""
+    size_key: str = getattr(args, "size", "") or ""
+    if instance_type_arg is not None and size_key:
         ui.fail("Invalid launch option: --instance-type and --size are alternatives; give one")
         return 2
-    if instance_type:
+    if instance_type_arg is not None:
         try:
-            instance_type = instance_types.validate_name(instance_type)
+            instance_type = instance_types.validate_name(instance_type_arg.strip())
         except ValueError as exc:
             ui.fail(f"Invalid launch option: {exc}")
             return 2
@@ -189,7 +193,7 @@ def _cloud_launch(args: argparse.Namespace) -> int:
     return wizard.launch(
         profile=profile,
         region=region,
-        size_key=getattr(args, "size", "") or "",
+        size_key=size_key,
         instance_type=instance_type,
         subnet_id=getattr(args, "subnet", "") or "",
         assume_yes=getattr(args, "yes", False),

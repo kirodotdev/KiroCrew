@@ -332,7 +332,11 @@ class TestCustomInstanceType:
         assert looked_up == [("m8g.12xlarge", "dev", "us-east-1")]
         assert [kw["tier"].instance_type for kw in deployed] == ["m8g.12xlarge"]
         assert len(asked) == 1
-        assert "Instance type: m8g.12xlarge  arm64 · 192 GB · 48 vCPU" in out
+        # The separators differ by terminal (`·` becomes `-` off a TTY), so the
+        # fields are checked on their own.
+        [shown] = [line for line in out.splitlines() if "Instance type: m8g.12xlarge" in line]
+        for field in ("arm64", "192 GB", "48 vCPU"):
+            assert field in shown
         assert "$0.00" not in out
 
     def test_a_type_the_region_does_not_offer_stops_before_anything(self, monkeypatch, capsys):
