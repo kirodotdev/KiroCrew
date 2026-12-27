@@ -15,9 +15,11 @@ remote ``kirocrew`` path or transport (``_TRANSPORT_FIELDS`` in
 ``dashboard/handlers_instances_gate.py``), and this process cannot reach the
 gateway's tunnel manager to do that, so those edits and removal stay in the panel.
 
-This process is outside the gateway's registry lock, as the registry docstring
-says: a write here can still be lost to a dashboard write that lands in the same
-instant. Each add and update leaves a SEL ``remote_crew`` event. Human-readable output passes every stored
+Writes take the registry's cross-process file lock (``instances.json.lock``),
+the one the gateway's own writes take, so an add here and a gateway write in the
+same instant both land. Reads are strict: a registry file that cannot be read is
+an error, never an empty list. Pasted values are trimmed, as the panel trims
+them. Each add and update leaves a SEL ``remote_crew`` event. Human-readable output passes every stored
 value through ``safe_terminal_line``; ``--json`` output is the JSON document alone
 on stdout, and notices go to stderr.
 """
@@ -184,7 +186,12 @@ def _fail(message: str, code: int = 1) -> NoReturn:
 
 
 def _list(as_json: bool) -> int:
-    rows = [_row(inst) for inst in _registry().list()]
+    from kiro_crew.instances.registry import InstancesError
+
+    try:
+        rows = [_row(inst) for inst in _registry().list_checked()]
+    except (InstancesError, OSError) as exc:
+        _fail(str(exc))
     if as_json:
         print(json.dumps(rows))
         return 0
@@ -206,25 +213,27 @@ def _add(args: argparse.Namespace) -> int:
         _fail("give exactly one of --ssh-host or --ssm-target", code=2)
     if ssh_host and any(v is not None for v in (args.aws_profile, args.aws_region, args.run_as)):
         _fail("--aws-profile, --aws-region and --run-as apply to an SSM crew only", code=2)
-    kwargs: dict[str, Any] = {"name": args.name}
+    kwargs: dict[str, Any] = {"name": args.name.strip()}
     if ssh_host:
         kwargs.update(connection_method="ssh", ssh_host=ssh_host)
     else:
         kwargs.update(
             connection_method="ssm",
             ssm_target=ssm_target,
-            aws_profile=args.aws_profile or "",
-            aws_region=args.aws_region or "",
+            aws_profile=(args.aws_profile or "").strip(),
+            aws_region=(args.aws_region or "").strip(),
         )
         if args.run_as is not None:
-            kwargs["ssm_run_as"] = args.run_as
-    for flag in ("remote_port", "ttl", "remote_bin"):
+            kwargs["ssm_run_as"] = args.run_as.strip()
+    if args.remote_port is not None:
+        kwargs["remote_port"] = args.remote_port
+    for flag in ("ttl", "remote_bin"):
         value = getattr(args, flag)
         if value is not None:
-            kwargs[flag] = value
+            kwargs[flag] = value.strip()
     try:
         inst = _registry().add(**kwargs)
-    except InstancesError as exc:
+    except (InstancesError, OSError) as exc:
         _audit("denied", f"add name={args.name}", error=str(exc))
         _fail(str(exc))
     _audit("allowed", f"add id={inst.id} method={inst.connection_method}")
@@ -241,14 +250,17 @@ def _update(args: argparse.Namespace) -> int:
     from kiro_crew.instances.registry import InstancesError
 
     changes = {
-        field: getattr(args, flag)
+        field: getattr(args, flag).strip()
         for flag, field in _UPDATABLE.items()
         if getattr(args, flag, None) is not None
     }
     if not changes:
         _fail("nothing to change: pass --name or --ttl", code=2)
     registry = _registry()
-    current = registry.get(args.id)
+    try:
+        current = next((i for i in registry.list_checked() if i.id == args.id), None)
+    except (InstancesError, OSError) as exc:
+        _fail(str(exc))
     if current is None:
         _fail(f"no remote crew {args.id!r} (see: kirocrew remote-crew list)")
     if "ttl" in changes and not _mints_a_token(current):
@@ -259,7 +271,7 @@ def _update(args: argparse.Namespace) -> int:
         )
     try:
         inst = registry.update(args.id, **changes)
-    except InstancesError as exc:
+    except (InstancesError, OSError) as exc:
         _audit("denied", f"update id={args.id}", error=str(exc))
         _fail(str(exc))
     _audit("allowed", f"update id={inst.id} fields={','.join(sorted(changes))}")

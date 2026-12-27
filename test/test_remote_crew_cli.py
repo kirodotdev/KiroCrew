@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import multiprocessing
+import os
+import threading
 from pathlib import Path
 
 import pytest
@@ -150,6 +153,22 @@ class TestAdd:
         assert "\x1b" not in out
         assert "Box\\x0afake  row" in out
 
+    def test_pasted_values_are_trimmed(self, registry, audits) -> None:
+        assert _add_ssm(ttl="8h ", run_as=" jsmith ") == 0
+        [inst] = registry.list()
+        assert (inst.ttl, inst.ssm_run_as) == ("8h", "jsmith")
+
+    def test_a_write_error_is_an_error_line_and_a_denied_audit(
+        self, registry, audits, monkeypatch, capsys
+    ) -> None:
+        def _fails(**_kwargs):
+            raise PermissionError("read-only folder")
+
+        monkeypatch.setattr(registry, "add", _fails)
+        assert _run("add", "--name", "Box", "--ssh-host", "box") == 1
+        assert "read-only folder" in capsys.readouterr().err
+        assert audits[-1][0] == "denied"
+
 
 class TestUpdate:
     def test_name_and_ttl_change_in_place(self, registry, audits) -> None:
@@ -193,6 +212,16 @@ class TestUpdate:
         assert _run("update", "cloud-box", "--name", "Renamed") == 0
         assert "instances.enabled true" in capsys.readouterr().err
 
+    def test_a_pasted_ttl_is_trimmed(self, registry, audits) -> None:
+        _add_ssm()
+        assert _run("update", "cloud-box", "--ttl", " 8h ") == 0
+        assert registry.list()[0].ttl == "8h"
+
+    def test_a_damaged_registry_is_not_an_unknown_id(self, registry, audits, capsys) -> None:
+        registry.path.write_text("{not json")
+        assert _run("update", "box", "--name", "x") == 1
+        assert "not valid JSON" in capsys.readouterr().err
+
     def test_an_unknown_id_and_an_empty_change_fail(self, registry, audits) -> None:
         assert _run("update", "nope", "--name", "x") == 1
         _add_ssm()
@@ -211,6 +240,13 @@ class TestList:
         assert "cloud-box  Cloud box  ssm i-0123456789abcdef0 p-Admin us-east-1 as jsmith" in (
             capsys.readouterr().out
         )
+
+    def test_a_damaged_registry_is_an_error_not_an_empty_list(self, registry, capsys) -> None:
+        registry.path.write_text("{not json")
+        assert _run("list", "--json") == 1
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "not valid JSON" in captured.err
 
     def test_a_fargate_row_shows_no_run_as_user(self, registry, capsys) -> None:
         registry.add(
@@ -247,3 +283,60 @@ def test_the_command_is_in_the_top_level_help() -> None:
     from kiro_crew import cli_help
 
     assert "remote-crew" in cli_help.SUMMARIES
+
+
+def _add_in_child(path: str, name: str, start) -> None:
+    if not start.wait(60):
+        raise SystemExit(3)
+    reg = InstancesRegistry(Path(path))
+    for n in range(10):
+        reg.add(name=f"{name}-{n}", ssh_host="box")
+
+
+def test_two_processes_adding_at_once_keep_every_crew(tmp_path: Path) -> None:
+    """The registry's file lock serialises a read-modify-write across processes."""
+    path = tmp_path / "instances.json"
+    ctx = multiprocessing.get_context("spawn")
+    start = ctx.Event()
+    children = [
+        ctx.Process(target=_add_in_child, args=(str(path), name, start)) for name in ("a", "b")
+    ]
+    try:
+        for child in children:
+            child.start()
+    finally:
+        # Set even when a spawn failed, so a started child never waits forever.
+        start.set()
+    for child in children:
+        child.join(60)
+        if child.is_alive():
+            child.kill()
+            child.join(5)
+        assert child.exitcode == 0
+    names = {inst.name for inst in InstancesRegistry(path).list()}
+    assert names == {f"{who}-{n}" for who in ("a", "b") for n in range(10)}
+
+
+def test_a_reader_does_not_wait_on_another_process_holding_the_file_lock(
+    tmp_path: Path,
+) -> None:
+    """A mutation waiting for the file lock holds no thread lock, so readers go on."""
+    from kiro_crew import platform_compat
+
+    reg = InstancesRegistry(tmp_path / "instances.json")
+    reg.add(name="Box", ssh_host="box")
+    fd = platform_compat.open_create_or_existing(tmp_path / "instances.json.lock", os.O_RDWR, 0o600)
+    done = threading.Event()
+    try:
+        with platform_compat.file_lock(fd, exclusive=True, required=True):
+            # Stands in for another process: flock counts this descriptor as a rival.
+            writer = threading.Thread(
+                target=lambda: (reg.add(name="Late", ssh_host="box"), done.set()), daemon=True
+            )
+            writer.start()
+            assert not done.wait(0.5)
+            assert [i.name for i in reg.list()] == ["Box"]
+        assert done.wait(10)
+    finally:
+        os.close(fd)
+    assert {i.name for i in reg.list()} == {"Box", "Late"}
