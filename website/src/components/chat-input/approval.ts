@@ -185,11 +185,13 @@ export function callPayload(isShell: boolean, shown: string, input: string): str
   }
 }
 
-export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, dispatch }: {
+export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, dispatch, noticeWaits = false }: {
   slotId: string | null
   slotApprovalChrome: boolean
   approvalMode?: string
   dispatch: AppDispatch
+  /** Nothing on screen can show the notice, so its eight seconds wait. */
+  noticeWaits?: boolean
 }) {
   const qc = useQueryClient()
   const paneOnline = usePaneOnline()
@@ -507,12 +509,14 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   const canShowInChat = approvalRowHidden && approvalRowLoaded
 
   // Auto-dismiss the failure notice. Bounded lifetime keeps a transient
-  // backend hiccup from leaving a permanent banner over the composer.
+  // backend hiccup from leaving a permanent banner over the composer. A receipt
+  // says back the person's own answer, so it waits for nobody.
+  const noticeHeld = noticeWaits && approvalNoticeKind !== 'granted' && approvalNoticeKind !== 'rejected'
   useEffect(() => {
-    if (!approvalNotice) return
+    if (!approvalNotice || noticeHeld) return
     const t = setTimeout(() => setApprovalNotice(null), 8000)
     return () => clearTimeout(t)
-  }, [approvalNotice])
+  }, [approvalNotice, noticeHeld])
   // A failed spawn decision from the composer banner reports through this
   // same error surface, so the tool and spawn paths share one notice.
   const showApprovalError = useCallback((message: string) => {

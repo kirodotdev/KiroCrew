@@ -173,3 +173,134 @@ class TestFirstTurnDebtSurvivesRestart:
         await mgr.close_all()
 
         assert _restart(mgr._session_map).get(KEY) == "sid-fresh"
+
+
+class TestAnsweredFirstTurnOnKas:
+    """A restart that cuts a fresh chat's first turn after KAS answered it keeps the session.
+
+    KAS keeps a prompt it has answered, so the marker goes at the first answer and the
+    resumed chat loads the session that holds the prompt and its tool calls.
+    """
+
+    def _manager(self, *, kas: bool = True):
+        from kiro_crew.session import SessionManager, _Session
+
+        mgr = SessionManager(KiroCrewConfig(), provider_factory=MagicMock())
+        provider = _acp_provider("sid-fresh", ACP_BACKEND_KAS)
+        provider.is_kas_backend = kas
+        mgr._sessions[KEY] = _Session(provider=provider)
+        mgr._session_map.set(KEY, "sid-fresh", provider=_kas_label())
+        assert mgr.mark_first_turn_history_owed(KEY) is True
+        return mgr
+
+    @pytest.mark.asyncio
+    async def test_an_answered_first_turn_resumes_its_sid_after_close_all(self, map_dir):
+        mgr = self._manager()
+
+        assert mgr.note_first_turn_history_held(KEY) is True
+        # The in-memory debt keeps its own settle rules for this process.
+        assert mgr.first_turn_history_owed_pending(KEY) is True
+        await mgr.close_all()
+
+        assert _restart(mgr._session_map).get(KEY) == "sid-fresh"
+
+    @pytest.mark.asyncio
+    async def test_a_provider_not_on_kas_keeps_the_marker(self, map_dir):
+        mgr = self._manager(kas=False)
+
+        assert mgr.note_first_turn_history_held(KEY) is False
+        await mgr.close_all()
+
+        assert _restart(mgr._session_map).get(KEY) is None
+
+    @pytest.mark.asyncio
+    async def test_a_live_sid_the_map_does_not_name_keeps_the_marker(self, map_dir):
+        mgr = self._manager()
+        mgr._sessions[KEY].provider.client._session_id = "sid-other"
+
+        assert mgr.note_first_turn_history_held(KEY) is False
+        assert _restart(mgr._session_map).get(KEY) is None
+
+    def test_nothing_to_drop_answers_false(self, map_dir):
+        mgr = self._manager()
+        assert mgr.consume_first_turn_history_owed(KEY) is True
+
+        assert mgr.note_first_turn_history_held(KEY) is False
+        assert mgr.note_first_turn_history_held("dashboard:missing") is False
+
+
+class TestFirstAnswerDropsTheMarker:
+    """The turn tells the manager at its first answer, once, and only when it carried the history."""
+
+    def _turn(self, *, assembled: bool):
+        from types import SimpleNamespace
+
+        sessions = MagicMock()
+        return SimpleNamespace(
+            _on_consumed=None,
+            _on_irreversibly_consumed=None,
+            _irreversible_consumption_reported=False,
+            _consumed_reported=True,
+            _first_turn_history_assembled=assembled,
+            slot=SimpleNamespace(key="chat-1-abc"),
+            session_key=KEY,
+            state=SimpleNamespace(sessions=sessions),
+        )
+
+    @pytest.mark.asyncio
+    async def test_the_first_answer_of_a_history_turn_tells_the_manager_once(self):
+        from kiro_crew.dashboard.chat_turn.turn_ledgers import _report_consumed
+
+        turn = self._turn(assembled=True)
+        await _report_consumed(turn, irreversible=True)
+        await _report_consumed(turn, irreversible=True)
+
+        turn.state.sessions.note_first_turn_history_held.assert_called_once_with(KEY)
+
+    @pytest.mark.asyncio
+    async def test_a_dropped_marker_reaches_disk_before_the_answer_is_shown(self):
+        from unittest.mock import AsyncMock
+
+        from kiro_crew.dashboard.chat_turn.turn_ledgers import _report_consumed
+
+        dropped = self._turn(assembled=True)
+        dropped.state.sessions.note_first_turn_history_held.return_value = True
+        dropped.state.sessions.aflush = AsyncMock()
+        await _report_consumed(dropped, irreversible=True)
+        kept = self._turn(assembled=True)
+        kept.state.sessions.note_first_turn_history_held.return_value = False
+        kept.state.sessions.aflush = AsyncMock()
+        await _report_consumed(kept, irreversible=True)
+
+        dropped.state.sessions.aflush.assert_awaited_once_with()
+        kept.state.sessions.aflush.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_failed_write_does_not_fail_the_answered_turn(self):
+        from unittest.mock import AsyncMock, MagicMock
+
+        from kiro_crew.dashboard.chat_turn.turn_ledgers import _report_consumed
+
+        turn = self._turn(assembled=True)
+        turn.state.sessions.note_first_turn_history_held.return_value = True
+        turn.state.sessions.aflush = AsyncMock(side_effect=OSError("disk full"))
+        turn._on_irreversibly_consumed = MagicMock(return_value=None)
+        turn._on_consumed = MagicMock()
+        turn._consumed_reported = False
+        await _report_consumed(turn, irreversible=True)
+
+        turn.state.sessions.aflush.assert_awaited_once_with()
+        turn._on_irreversibly_consumed.assert_called_once_with()
+        turn._on_consumed.assert_called_once_with(True)
+
+    @pytest.mark.asyncio
+    async def test_a_turn_that_carried_no_history_tells_nothing(self):
+        from kiro_crew.dashboard.chat_turn.turn_ledgers import _report_consumed
+
+        no_history = self._turn(assembled=False)
+        await _report_consumed(no_history, irreversible=True)
+        not_an_answer = self._turn(assembled=True)
+        await _report_consumed(not_an_answer, irreversible=False)
+
+        no_history.state.sessions.note_first_turn_history_held.assert_not_called()
+        not_an_answer.state.sessions.note_first_turn_history_held.assert_not_called()
