@@ -9,14 +9,17 @@ stores connection coordinates only: the hub mints the dashboard token when it
 connects. A running gateway reads the file on every request, so the row shows up
 on the next reload and connects when it is opened.
 
-``update`` changes only what does not rebuild a tunnel (the name, the SSM run-as
-user, the token TTL, the remote ``kirocrew`` path): the panel drops a live tunnel
-before it changes a host, port or transport, and this process cannot reach the
+``update`` changes only what no tunnel is built from: the name and the token
+TTL. The panel tears a live tunnel down before it changes a host, port, SSM user,
+remote ``kirocrew`` path or transport (``_TRANSPORT_FIELDS`` in
+``dashboard/handlers_instances_gate.py``), and this process cannot reach the
 gateway's tunnel manager to do that, so those edits and removal stay in the panel.
 
-This process is outside the gateway's registry lock, as the registry docstring
-says: a write here can still be lost to a dashboard write that lands in the same
-instant. Each add and update leaves a SEL ``remote_crew`` event.
+Writes share the registry's cross-process file lock with the gateway, so an add
+here and a dashboard edit in the same instant both land. Each add and update
+leaves a SEL ``remote_crew`` event. Human-readable output passes every stored
+value through ``safe_terminal_line``; ``--json`` output is the JSON document alone
+on stdout, and notices go to stderr.
 """
 
 from __future__ import annotations
@@ -29,7 +32,7 @@ from typing import Any, NoReturn
 _ACTIONS = (
     ("list", "List the remote crews this Crew can open"),
     ("add", "Add a remote crew reached over SSH or AWS SSM"),
-    ("update", "Rename a remote crew, or change its SSM user, token TTL or kirocrew path"),
+    ("update", "Rename a remote crew, or change its token TTL"),
 )
 
 #: Printed after a change when the Remote Crew feature is off in this Crew's config.
@@ -38,12 +41,11 @@ DISABLED_NOTICE = (
     "list yet. To turn it on: kirocrew config set instances.enabled true"
 )
 
-#: ``update`` flag -> registry field. Only fields a live tunnel is not built from.
+#: ``update`` flag -> registry field. Only fields a live tunnel is not built from:
+#: the gateway's ``_TRANSPORT_FIELDS`` tear a tunnel down, which needs its manager.
 _UPDATABLE = {
     "name": "name",
-    "run_as": "ssm_run_as",
     "ttl": "ttl",
-    "remote_bin": "remote_bin",
 }
 
 
@@ -68,11 +70,11 @@ def register_parser(sub: Any) -> None:
             action.add_argument("--aws-profile", help="AWS CLI profile name (SSM)")
             action.add_argument("--aws-region", help="AWS Region (SSM)")
             action.add_argument("--remote-port", type=int, help="Remote gateway port (5476)")
-        action.add_argument(
-            "--run-as", help="Remote POSIX user the gateway runs as (SSM; default ec2-user)"
-        )
+            action.add_argument(
+                "--run-as", help="Remote POSIX user the gateway runs as (SSM; default ec2-user)"
+            )
+            action.add_argument("--remote-bin", help="kirocrew path on the remote")
         action.add_argument("--ttl", help="Dashboard token lifetime, e.g. 20h")
-        action.add_argument("--remote-bin", help="kirocrew path on the remote")
         if name == "add":
             action.add_argument("--json", action="store_true", help="Print the new row as JSON")
 
@@ -118,8 +120,11 @@ def _row(inst: Any) -> dict[str, Any]:
             ssm_target=inst.ssm_target,
             aws_profile=inst.aws_profile,
             aws_region=inst.aws_region,
-            run_as=inst.ssm_run_as,
         )
+        # Only the SSM transport runs the gateway as this user; a Fargate task
+        # runs as its own image's user, so a stored value there is never used.
+        if inst.connection_method == "ssm":
+            row["run_as"] = inst.ssm_run_as
     if inst.remote_bin:
         row["remote_bin"] = inst.remote_bin
     if inst.via_instance_id:
@@ -133,7 +138,19 @@ def _where(row: dict[str, Any]) -> str:
     if row["connection_method"] == "ssh":
         return f"ssh {row['ssh_host']}"
     parts = [row["connection_method"], row["ssm_target"], row["aws_profile"], row["aws_region"]]
-    return " ".join(p for p in parts if p) + f" as {row['run_as']}"
+    where = " ".join(p for p in parts if p)
+    return f"{where} as {row['run_as']}" if row.get("run_as") else where
+
+
+def _say(text: str) -> None:
+    """Print one human-readable line holding stored values, made safe for a terminal.
+
+    A name or host from the registry may carry a newline or an escape sequence;
+    printed raw, one crew could draw extra rows or rewrite what the terminal shows.
+    """
+    from kiro_crew.terminal_safe import safe_terminal_line
+
+    print(safe_terminal_line(text))
 
 
 def _registry() -> Any:
@@ -159,7 +176,7 @@ def _list(as_json: bool) -> int:
         return 0
     for row in rows:
         state = "  (off)" if row.get("disabled") else ""
-        print(f"{row['id']}  {row['name']}  {_where(row)}  port {row['remote_port']}{state}")
+        _say(f"{row['id']}  {row['name']}  {_where(row)}  port {row['remote_port']}{state}")
     return 0
 
 
@@ -197,10 +214,11 @@ def _add(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(_row(inst)))
     else:
-        print(f"Added remote crew {inst.id}: {_where(_row(inst))}")
+        _say(f"Added remote crew {inst.id}: {_where(_row(inst))}")
         print("   Reload the dashboard to see it; it connects when you open it.")
     if not _feature_enabled():
-        print(f"   {DISABLED_NOTICE}")
+        # stderr, so `add --json` leaves stdout holding the JSON document alone.
+        print(f"   {DISABLED_NOTICE}", file=sys.stderr)
     return 0
 
 
@@ -213,20 +231,18 @@ def _update(args: argparse.Namespace) -> int:
         if getattr(args, flag, None) is not None
     }
     if not changes:
-        _fail("nothing to change: pass --name, --run-as, --ttl or --remote-bin", code=2)
+        _fail("nothing to change: pass --name or --ttl", code=2)
     registry = _registry()
     current = registry.get(args.id)
     if current is None:
         _fail(f"no remote crew {args.id!r} (see: kirocrew remote-crew list)")
-    if "ssm_run_as" in changes and current.connection_method == "ssh":
-        _fail("--run-as applies to an SSM crew only; an SSH crew's user is in its host", code=2)
     try:
         inst = registry.update(args.id, **changes)
     except InstancesError as exc:
         _audit("denied", f"update id={args.id}", error=str(exc))
         _fail(str(exc))
     _audit("allowed", f"update id={inst.id} fields={','.join(sorted(changes))}")
-    print(f"Updated remote crew {inst.id}: {_where(_row(inst))}")
+    _say(f"Updated remote crew {inst.id}: {_where(_row(inst))}")
     return 0
 
 

@@ -26,22 +26,27 @@ Security notes (standard practices):
 
 The registry reads-then-writes the file on every mutation rather than caching an
 in-memory copy, and holds a lock keyed by the registry's path across that pair,
-so two registry objects in one gateway don't clobber each other's changes. An
-out-of-band ``kirocrew`` CLI edit is a separate process and so is outside that
-lock: it always reads a complete file, but a mutation it interleaves with the
-gateway's can still be lost.
+so two registry objects in one gateway don't clobber each other's changes. Each
+mutation also holds an advisory file lock on ``instances.json.lock`` beside the
+file, so a separate process -- a ``kirocrew remote-crew`` or ``kirocrew cloud``
+command, a second gateway over the same home -- serialises its read-modify-write
+with the gateway's instead of losing one of them.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
+import os
 import re
 import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Iterator
 
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 from kiro_crew.config.loader import _DEFAULT_PORT, config_dir
 from kiro_crew.instances.constants import (
@@ -611,6 +616,12 @@ def _lock_for(path: Path) -> threading.RLock:
         return lock
 
 
+#: Lock -> how deep its holder is in nested mutations. Read and written only while
+#: holding that lock, so the depth belongs to the one thread inside it. Keyed by
+#: ``id()``: the locks in ``_PATH_LOCKS`` are never evicted, so the id is stable.
+_FILE_LOCK_DEPTH: dict[int, int] = {}
+
+
 #: How many hops a chain may ride: A -> B -> C (hub, B, and C via B's forward).
 #:
 #: A safety cap, not a tuning knob: each level adds a forward, a token minted
@@ -703,10 +714,11 @@ class InstancesRegistry:
     A mutation refuses a file it cannot read (:class:`RegistryUnreadableError`)
     rather than starting from the empty document the readers fall back to.
 
-    That lock spans threads, not processes. A separate process writing the same
-    file serialises only on :func:`atomic_write`'s rename, which keeps the file
-    readable at all times but leaves a read-modify-write pair non-atomic across
-    processes.
+    That lock spans threads. Across processes each mutation also holds an
+    exclusive advisory lock on ``<file>.lock`` (:meth:`_mutation`), so a CLI
+    command and the gateway cannot interleave a read with a write either. Readers
+    take no file lock: :func:`atomic_write`'s rename already hands them a complete
+    file.
     """
 
     def __init__(self, path: Path | None = None) -> None:
@@ -720,6 +732,41 @@ class InstancesRegistry:
     @property
     def path(self) -> Path:
         return self._path
+
+    @contextlib.contextmanager
+    def _mutation(self) -> Iterator[None]:
+        """Hold the thread lock, then the cross-process file lock, for one mutation.
+
+        Blocking, like every mutation: the gateway runs them on worker threads.
+        Re-entrant within the holding thread, because ``flock`` would count a
+        second descriptor in this process as a rival and wait on itself.
+        ``file_lock`` fails closed when it cannot get the lock, so a stuck holder
+        surfaces as an error instead of a write that can be lost.
+        """
+        with self._lock:
+            key = id(self._lock)
+            depth = _FILE_LOCK_DEPTH.get(key, 0)
+            if depth:
+                _FILE_LOCK_DEPTH[key] = depth + 1
+                try:
+                    yield
+                finally:
+                    _FILE_LOCK_DEPTH[key] = depth
+                return
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            lock_path = self._path.with_name(self._path.name + ".lock")
+            fd = platform_compat.open_create_or_existing(
+                lock_path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600
+            )
+            try:
+                with platform_compat.file_lock(fd, exclusive=True, required=True):
+                    _FILE_LOCK_DEPTH[key] = 1
+                    try:
+                        yield
+                    finally:
+                        _FILE_LOCK_DEPTH[key] = 0
+            finally:
+                os.close(fd)
 
     # ── persistence ──────────────────────────────────────────────────────
 
@@ -918,7 +965,7 @@ class InstancesRegistry:
         reachable, and does not make the chain too deep is decided by the caller,
         which is the only layer that sees the whole chain.
         """
-        with self._lock:
+        with self._mutation():
             doc = self._read_for_update()
             existing_ids = {inst.id for inst in doc.instances}
 
@@ -1009,7 +1056,7 @@ class InstancesRegistry:
             validate_ttl(str(changes["ttl"]))
         if "name" in changes:
             validate_instance_name(str(changes["name"]))
-        with self._lock:
+        with self._mutation():
             doc = self._read_for_update()
             target = _find(doc, instance_id)
             if target is None:
@@ -1049,7 +1096,7 @@ class InstancesRegistry:
             raise InvalidInstanceError(f"invalid hop lease deadline {until!r}: expected an epoch")
         now = time.time()
         capped = min(float(until), now + HOP_LEASE_DEADLINE_CAP_SECS)
-        with self._lock:
+        with self._mutation():
             doc = self._read_for_update()
             kept = {p: u for p, u in doc.hop_leases.items() if u > now}
             # Only a NEW port can push the count up; re-leasing one already held just
@@ -1096,7 +1143,7 @@ class InstancesRegistry:
         Tears nothing down: callers that reach the tunnel manager disconnect the
         subtree FIRST, deepest first, matching this order.
         """
-        with self._lock:
+        with self._mutation():
             doc = self._read_for_update()
             if not any(i.id == instance_id for i in doc.instances):
                 return []
@@ -1119,7 +1166,7 @@ class InstancesRegistry:
 
     def remove(self, instance_id: str) -> bool:
         """Remove an instance. Returns ``True`` if it existed, ``False`` otherwise."""
-        with self._lock:
+        with self._mutation():
             doc = self._read_for_update()
             before = len(doc.instances)
             doc.instances = [i for i in doc.instances if i.id != instance_id]

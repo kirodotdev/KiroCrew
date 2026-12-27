@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import multiprocessing
 from pathlib import Path
 
 import pytest
@@ -121,30 +122,57 @@ class TestAdd:
             "ssh_host": "box",
         }
 
-    def test_a_disabled_feature_is_named_after_the_change(
+    def test_a_disabled_feature_is_named_on_stderr(
         self, registry, audits, monkeypatch, capsys
     ) -> None:
         monkeypatch.setattr(cli, "_feature_enabled", lambda: False)
         assert _add_ssm() == 0
-        assert "instances.enabled true" in capsys.readouterr().out
+        captured = capsys.readouterr()
+        assert "instances.enabled true" in captured.err
+        assert "instances.enabled true" not in captured.out
+
+    def test_json_stdout_parses_whole_when_the_feature_is_off(
+        self, registry, audits, monkeypatch, capsys
+    ) -> None:
+        monkeypatch.setattr(cli, "_feature_enabled", lambda: False)
+        assert _run("add", "--name", "Box", "--ssh-host", "box", "--json") == 0
+        assert json.loads(capsys.readouterr().out)["id"] == "box"
+
+    def test_a_name_with_controls_prints_as_one_safe_line(self, registry, audits, capsys) -> None:
+        registry.add(name="Box", ssh_host="box")
+        capsys.readouterr()
+        # Planted past the registry's name check, as a hand edit of the file could.
+        raw = json.loads(registry.path.read_text())
+        raw["instances"][0]["name"] = "Box\nfake  row\x1b[2J"
+        registry.path.write_text(json.dumps(raw))
+        assert _run("list") == 0
+        out = capsys.readouterr().out
+        assert out.count("\n") == 1
+        assert "\x1b" not in out
+        assert "Box\\x0afake  row" in out
 
 
 class TestUpdate:
-    def test_run_as_and_name_change_in_place(self, registry, audits) -> None:
+    def test_name_and_ttl_change_in_place(self, registry, audits) -> None:
         _add_ssm()
-        assert _run("update", "cloud-box", "--run-as", "jsmith", "--name", "Renamed") == 0
+        assert _run("update", "cloud-box", "--ttl", "8h", "--name", "Renamed") == 0
         [inst] = registry.list()
-        assert (inst.id, inst.name, inst.ssm_run_as) == ("cloud-box", "Renamed", "jsmith")
-        assert audits[-1] == ("allowed", "update id=cloud-box fields=name,ssm_run_as")
+        assert (inst.id, inst.name, inst.ttl) == ("cloud-box", "Renamed", "8h")
+        assert audits[-1] == ("allowed", "update id=cloud-box fields=name,ttl")
 
-    def test_tunnel_coordinates_are_not_offered(self) -> None:
+    @pytest.mark.parametrize(
+        "flag,value",
+        [
+            ("--ssm-target", "i-0fedcba9876543210"),
+            # A live tunnel is built from these, so changing them needs the
+            # gateway's teardown, which only the panel can ask for.
+            ("--run-as", "jsmith"),
+            ("--remote-bin", "/opt/kirocrew"),
+        ],
+    )
+    def test_tunnel_fields_are_not_offered(self, flag, value) -> None:
         with pytest.raises(SystemExit):
-            _parse("update", "cloud-box", "--ssm-target", "i-0fedcba9876543210")
-
-    def test_run_as_on_an_ssh_crew_is_refused(self, registry, audits) -> None:
-        _run("add", "--name", "Box", "--ssh-host", "box")
-        assert _run("update", "box", "--run-as", "x") == 2
-        assert registry.list()[0].ssm_run_as == "ec2-user"
+            _parse("update", "cloud-box", flag, value)
 
     def test_an_unknown_id_and_an_empty_change_fail(self, registry, audits) -> None:
         assert _run("update", "nope", "--name", "x") == 1
@@ -164,6 +192,19 @@ class TestList:
         assert "cloud-box  Cloud box  ssm i-0123456789abcdef0 p-Admin us-east-1 as jsmith" in (
             capsys.readouterr().out
         )
+
+    def test_a_fargate_row_shows_no_run_as_user(self, registry, capsys) -> None:
+        registry.add(
+            name="Task",
+            ssm_target=f"ecs:crews_{'0' * 32}_{'a' * 32}-1234567890",
+            connection_method="fargate",
+            ssm_run_as="jsmith",
+        )
+        assert _run("list") == 0
+        assert " as " not in capsys.readouterr().out
+        _run("list", "--json")
+        [row] = json.loads(capsys.readouterr().out)
+        assert "run_as" not in row
 
     def test_json_holds_coordinates_only(self, registry, capsys) -> None:
         _add_ssm()
@@ -187,3 +228,28 @@ def test_the_command_is_in_the_top_level_help() -> None:
     from kiro_crew import cli_help
 
     assert "remote-crew" in cli_help.SUMMARIES
+
+
+def _add_in_child(path: str, name: str, start) -> None:
+    start.wait()
+    reg = InstancesRegistry(Path(path))
+    for n in range(10):
+        reg.add(name=f"{name}-{n}", ssh_host="box")
+
+
+def test_two_processes_adding_at_once_keep_every_crew(tmp_path: Path) -> None:
+    """The registry's file lock serialises a read-modify-write across processes."""
+    path = tmp_path / "instances.json"
+    ctx = multiprocessing.get_context("spawn")
+    start = ctx.Event()
+    children = [
+        ctx.Process(target=_add_in_child, args=(str(path), name, start)) for name in ("a", "b")
+    ]
+    for child in children:
+        child.start()
+    start.set()
+    for child in children:
+        child.join(60)
+        assert child.exitcode == 0
+    names = {inst.name for inst in InstancesRegistry(path).list()}
+    assert names == {f"{who}-{n}" for who in ("a", "b") for n in range(10)}

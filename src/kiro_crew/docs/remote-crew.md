@@ -127,12 +127,13 @@ kirocrew remote-crew add --name "Build box" --ssm-target i-0123456789abcdef0 \
   --aws-profile my-profile --aws-region us-east-1 --run-as ec2-user
 kirocrew remote-crew add --name "Lab" --ssh-host me@lab.example.com
 kirocrew remote-crew list
-kirocrew remote-crew update build-box --run-as jsmith
+kirocrew remote-crew update build-box --name "Build box 2" --ttl 8h
 ```
 
 Reload the dashboard to see the row; it connects when you open it. `update`
-renames a crew or changes its SSM user, token TTL or remote `kirocrew` path; a
-change of host, port or transport, and removing a crew, stay in the panel.
+renames a crew or changes its token TTL. A change of host, port, transport, SSM
+user or remote `kirocrew` path, and removing a crew, stay in the panel, because
+the panel closes the live tunnel first.
 
 **From a link (desktop app).** A page that lists your machines can offer a
 `kirocrew://remote-crew/add?host=<ssh host>&user=<user>&port=<n>&name=<label>`

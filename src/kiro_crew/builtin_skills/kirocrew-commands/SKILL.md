@@ -315,6 +315,17 @@ Read `references/security-and-governance.md` for the governance policy commands.
 
 Read `references/cloud-network-desktop.md` for the `kirocrew cloud` commands.
 
+## Remote Crew
+
+The terminal side of **Settings → Remote Crew**. Host, port, transport, SSM user, remote path and removal stay in the panel, because changing them tears a live tunnel down.
+
+| Command | Description |
+|---------|-------------|
+| `kirocrew remote-crew` | List the remote crews this Crew can open (same as `list`) |
+| `kirocrew remote-crew list` | List the remote crews this Crew can open (`--json` prints JSON) |
+| `kirocrew remote-crew add` | Add a remote crew reached over SSH or AWS SSM (`--name N` with `--ssh-host H` or `--ssm-target T`; SSM takes `--aws-profile`, `--aws-region`, `--run-as`; also `--remote-port`, `--ttl`, `--remote-bin`, `--json`) |
+| `kirocrew remote-crew update` | Rename a remote crew, or change its token TTL (`<id> --name N`, `--ttl 20h`) |
+
 ## Tailnet (Tailscale)
 
 Read `references/cloud-network-desktop.md` for the tailnet commands.
