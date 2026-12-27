@@ -75,6 +75,13 @@ def _make_live_status_error(code: str) -> str:
             "stays its parent, make the service run the kirocrew program directly "
             "(or the wrapper `exec` it) and restart the service"
         ),
+        "pod": (
+            "this gateway is a pod, a throwaway test instance that is never made live, so "
+            "it cannot be restarted for you. Run `kirocrew pod restart` with its name on "
+            "the host, in a shell set up like the one that ran `kirocrew pod up`: the same "
+            "KIROCREW_POD_* settings, and the same KIROCREW_HOME, or none if it had none. "
+            "That is the host's data home, not this pod's"
+        ),
         "no_launchd": (
             "the gateway does not run as a launchd user agent, so it cannot be restarted for you"
         ),
