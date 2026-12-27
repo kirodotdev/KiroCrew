@@ -180,13 +180,13 @@ variables such as `NPM_CONFIG_REGISTRY` or `PIP_INDEX_URL` do not reach these st
 either. On Windows they still read your user config.
 
 To install from a private registry, put the setting in the tool's global config, which
-these steps still read. For npm, find that file with an empty user config, so a `prefix`
-in your own `~/.npmrc` cannot change the answer:
-`NPM_CONFIG_USERCONFIG=/dev/null npm config get globalconfig`, run with the npm Kiro
-Crew uses (nvm's first, then the one on your `PATH`). Then set the registry in that file.
-If the registry serves one scope, use `npm config set @company:registry
-https://npm.example.com/ --location=global`; use plain `registry` only for an endpoint
-that also serves public packages. npm may leave the global file readable by other local
+these steps still read. For npm, run each command below with an empty user config, so a
+`prefix` in your own `~/.npmrc` cannot send it to another file, and with the npm Kiro
+Crew uses (nvm's first, then the one on your `PATH`).
+`NPM_CONFIG_USERCONFIG=/dev/null npm config get globalconfig` prints the file. If the
+registry serves one scope, set it with `NPM_CONFIG_USERCONFIG=/dev/null npm config set
+@company:registry https://npm.example.com/ --location=global`; use plain `registry` only
+for an endpoint that also serves public packages. npm may leave the global file readable by other local
 accounts, so put an `//npm.example.com/:_authToken=...` line there only if you restrict
 that file yourself. For pip, put `index-url` in the global `pip.conf`:
 `/Library/Application Support/pip/pip.conf` on macOS, or `/etc/pip.conf` on Linux.
