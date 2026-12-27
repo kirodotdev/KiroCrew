@@ -289,6 +289,7 @@ from kiro_crew.dashboard.state_parts.slot_directory import (  # noqa: E402,F401 
     creator_slot_cap_refusal,
     live_slot_cap,
     max_slots_per_creator,
+    mint_scope,
     native_subagent_output_tail,
     request_slot_origin,
 )

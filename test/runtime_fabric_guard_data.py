@@ -1115,6 +1115,7 @@ OFF_ALL_ADDED: dict[str, frozenset[str]] = {
             "SLOT_PASS_SLICE_S",
             "broadcast",
             "live_slot_cap",
+            "mint_scope",
             "push_slots_reading_failure",
         }
     ),

@@ -789,7 +789,7 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             _rate = _service.check_session_create(admission_gate.actor_budget(request))
             if _rate is not None:
                 return _rate.refusal_response()
-        from kiro_crew.dashboard.state_parts.slot_directory import mint_scope
+        from kiro_crew.dashboard.state import mint_scope
         from kiro_crew.dashboard.transcript_binding import agent_holders, joined_agent_holder
 
         held = agent_holders(state)

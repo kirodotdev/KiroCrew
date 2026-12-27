@@ -504,7 +504,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             )
     if changed := _ss.changed_before_mint(request, state):
         return changed
-    from kiro_crew.dashboard.state_parts.slot_directory import mint_scope
+    from kiro_crew.dashboard.state import mint_scope
 
     try:
         with mint_scope():

@@ -601,10 +601,10 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.dashboard.state import count_restored_workers  # noqa: F401
     from kiro_crew.dashboard.state import creator_slot_cap_refusal  # noqa: F401
     from kiro_crew.dashboard.state import load_window_off_loop  # noqa: F401
+    from kiro_crew.dashboard.state import mint_scope  # noqa: F401
     from kiro_crew.dashboard.state import note_new_worker  # noqa: F401
     from kiro_crew.dashboard.state import read_worker_execution  # noqa: F401
     from kiro_crew.dashboard.state import worker_cap_refusal  # noqa: F401
-    from kiro_crew.dashboard.state_parts.slot_directory import mint_scope  # noqa: F401
     from kiro_crew.dashboard.stop_retry import allow_escalation  # noqa: F401
     from kiro_crew.edition_locks import runtime_fabric_on  # noqa: F401
     from kiro_crew.effort import EFFORT_LEVELS  # noqa: F401

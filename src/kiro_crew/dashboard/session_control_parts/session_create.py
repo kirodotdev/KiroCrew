@@ -89,10 +89,10 @@ from kiro_crew.dashboard.state import (
     bot_member,
     count_restored_workers,
     creator_slot_cap_refusal,
+    mint_scope,
     note_new_worker,
     worker_cap_refusal,
 )
-from kiro_crew.dashboard.state_parts.slot_directory import mint_scope
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.effort import EFFORT_LEVELS, is_valid_effort
 from kiro_crew.execution_context import (
