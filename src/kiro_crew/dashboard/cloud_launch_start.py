@@ -357,8 +357,8 @@ def destroy_crew(
     profile now names. An app's host passes its own; with none passed (the owner's
     delete) it is the id kept by the one launch job for *tag* in the asked place, and
     the answer then names that job's ``profile`` and ``region``. A crew with no such id
-    is deleted by name, and so is one whose name now resolves to a later stack in the
-    same account and Region (:func:`_rebuilt_since`).
+    is deleted by name. A crew whose name now resolves to a later stack in the same
+    account and Region (:func:`_rebuilt_since`) is deleted by that stack's id.
 
     A stack found already gone is cleaned up before this returns; else the cleanup
     waits off the caller's thread for the delete to confirm.
@@ -410,12 +410,13 @@ def destroy_crew(
             owned = found_jobs[0]
             if owned.stack_id:
                 profile, region = profile or owned.profile, region or owned.region
-                try:
-                    now = hc.ec2.find_stack(tag, profile, region)
-                except hc.AWSError:
-                    now = None  # the lookup by id below says what is wrong
+                # A lookup that fails ends the delete here: going on by the job's id would
+                # read a live rebuilt crew as already gone.
+                now = hc.ec2.find_stack(tag, profile, region)
                 if _rebuilt_since(owned.stack_id, now):
-                    owned = None  # the job is of an earlier crew: delete by name
+                    # The job is of an earlier crew. The stack just found is the one to
+                    # delete, by its own id.
+                    owned, stack_id = None, str(now["StackId"])
                 else:
                     stack_id = owned.stack_id
     by_id = hc.ec2.by_id(stack_id)

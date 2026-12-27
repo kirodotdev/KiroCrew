@@ -577,8 +577,22 @@ def test_the_owners_delete_reaches_a_crew_rebuilt_under_the_same_name(
     job = _owners_crew(state, cloud)
     rebuilt = _rebuild_by_hand(cloud, job)
     out = _owner_delete(state, job)
-    assert not out.get("already_absent") and cloud.deleted
-    assert cloud.stacks[rebuilt]["status"] != "CREATE_COMPLETE"
+    assert not out.get("already_absent") and cloud.deleted == [rebuilt]
+
+
+def test_the_owners_delete_sends_nothing_when_the_name_cannot_be_looked_up(
+    state, cloud, monkeypatch  # noqa: F811
+) -> None:
+    job = _owners_crew(state, cloud)
+    _rebuild_by_hand(cloud, job)
+
+    def throttled(*_args: Any, **_kwargs: Any) -> None:
+        raise aws.AWSError("Rate exceeded")
+
+    monkeypatch.setattr(ec2, "find_stack", throttled)
+    with pytest.raises(aws.AWSError):
+        _owner_delete(state, job)
+    assert cloud.deleted == [] and cloud.unregistered == []
 
 
 def test_the_owners_delete_of_its_live_stack_goes_by_id_and_drops_the_source(
