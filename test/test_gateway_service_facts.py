@@ -301,6 +301,39 @@ async def test_a_running_agent_the_cutover_would_not_bounce_answers_manual(
 
 
 @pytest.mark.asyncio
+async def test_a_pods_agent_is_not_told_to_repair_the_live_agent(monkeypatch, tmp_path) -> None:
+    """No live agent is installed: its missing plist says nothing about the pod."""
+    monkeypatch.setenv("KIROCREW_POD", "1")
+    monkeypatch.setattr(backends, "PLIST_PATH", tmp_path / "absent.plist")
+    _host(monkeypatch, "darwin", _Tools(AGENT))
+    answer = await facts_mod.facts()
+    assert answer == {
+        "manager": None,
+        "active": False,
+        "start_id": str(PID),
+        "reason": plan._make_live_status_error("pod"),
+        "manual_restart_command": None,
+    }
+    assert "is a pod" in answer["reason"] and "service install" not in answer["reason"]
+    # The pod CLI looks the name up in the plane its own shell's settings name, and writes
+    # that shell's data home into the pod's agent.
+    assert "same KIROCREW_POD_* settings, and the same KIROCREW_HOME" in answer["reason"]
+    assert "not this pod's" in answer["reason"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("in_pod", "by"), [(True, "systemd"), (True, None), (None, "systemd")])
+async def test_a_pod_never_offers_the_hosts_restart(monkeypatch, in_pod, by) -> None:
+    """Not while its own unit is fine, nor when the check fails (*by* is ``None``)."""
+    _host(monkeypatch, "linux", _Tools(RUNNING))
+    monkeypatch.setattr(service, "_in_pod", lambda: in_pod)
+    if by is None:
+        monkeypatch.setattr(service, "_live_user_unit_status", AsyncMock(side_effect=OSError))
+    answer = await facts_mod.facts()
+    assert (answer["manager"], answer["manual_restart_command"]) == (by, None)
+
+
+@pytest.mark.asyncio
 async def test_a_gateway_outside_the_launchd_agent_names_the_agent(monkeypatch) -> None:
     tools = _Tools({PRINT: (113, "", "Could not find service\n")})
     _host(monkeypatch, "darwin", tools)
@@ -386,10 +419,10 @@ async def test_a_windows_gateway_answers_manual_without_asking_any_manager(
         "active": False,
         "start_id": None,
         "reason": plan._make_live_status_error("no_systemd"),
-        "manual_restart_command": MANUAL,
+        "manual_restart_command": None,
     }
     assert tools.calls == []
-    _no_secret(answer, str(pod))
+    assert str(pod) not in str(answer["reason"])
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the real Windows wiring")

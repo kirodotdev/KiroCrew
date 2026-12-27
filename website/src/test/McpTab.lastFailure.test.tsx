@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
@@ -214,6 +214,51 @@ describe('McpTab: the last failure of a server', () => {
     await screen.findByTestId('mcp-last-failure', undefined, ROW_WAIT)
     expect(screen.getByTestId('mcp-last-failure-error')).toHaveTextContent('boom')
     expect(screen.queryByTestId('mcp-last-failure-hint')).toBeNull()
+  })
+
+  const failedBefore: Partial<McpServer> = {
+    error: '', probeFailures: 3, probeFailing: true, lastError: 'timeout', lastFailedAt: NOW_S - 120, lastErrorHint: '',
+  }
+
+  it.each([
+    ['a Test', { status: 'error', error: 'timeout' }],
+    ['a pass that skipped it', { status: 'outdated' }],
+    ['a gateway start', { status: 'unknown' }],
+    ['a skipped pass, when the failure carried a challenge', { status: 'outdated', authChallenge: true, lastError: 'HTTP 400' }],
+  ])('a quarantined server reads Error after %s', async (_after, overrides) => {
+    mockApi.mcpServers.mockResolvedValue([server({ ...failedBefore, ...overrides })])
+    renderTab()
+    await screen.findByText('vault-backed', { selector: 'code' }, ROW_WAIT)
+    const row = within(rowOf('vault-backed'))
+    const badge = row.getByText('Error')
+    expect(badge).toHaveClass('text-danger-text')
+    expect(within(badge.parentElement!).queryByRole('button', { name: 'More information' })).toBeNull()
+    expect(row.getByText('Quarantined')).toBeInTheDocument()
+    expect(screen.getByText('vault-backed', { selector: 'span' })).toHaveClass('text-danger-text')
+  })
+
+  it.each<[string, Partial<McpServer>]>([
+    ['that failed once', { probeFailures: 1, probeFailing: false }],
+    ['that answered since its last failure', { answeredSinceFailure: true }],
+    ['whose record has no error text', { lastError: '' }],
+  ])('a skipped server %s stays Outdated', async (_case, overrides) => {
+    mockApi.mcpServers.mockResolvedValue([server({ ...failedBefore, status: 'outdated', ...overrides })])
+    renderTab()
+    await screen.findByText('vault-backed', { selector: 'code' }, ROW_WAIT)
+    expect(within(rowOf('vault-backed')).getByText('Outdated')).toHaveClass('text-warn-text')
+    expect(screen.getByText('vault-backed', { selector: 'span' })).toHaveClass('text-warn-text')
+  })
+
+  it('sorts a skipped quarantined server with the errors', async () => {
+    onTestFinished(() => localStorage.removeItem('sort:mcp-overview'))
+    mockApi.mcpServers.mockResolvedValue([
+      server({ name: 'a-online' }),
+      server({ ...failedBefore, name: 'b-skipped', status: 'outdated' }),
+    ])
+    renderTab()
+    await screen.findByText('a-online', { selector: 'code' }, ROW_WAIT)
+    fireEvent.click(screen.getByRole('button', { name: /^Status/ }))
+    expect(rowOf('b-skipped').compareDocumentPosition(rowOf('a-online'))).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
   })
 
   it('shows nothing on a server with no failure on record', async () => {

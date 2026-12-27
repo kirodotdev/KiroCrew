@@ -81,7 +81,7 @@ function loadSeenChannels(): Set<string> {
  * detail panel; deleting the selected row clears it naturally because the host
  * derives `selected` from the items list by ts.
  */
-export default function NotificationFeed({ selectedTs, onSelect, variant = 'panel', header, footer, revealTs = null }: {
+export default function NotificationFeed({ selectedTs, onSelect, variant = 'panel', header, footer, revealTs = null, notes }: {
   selectedTs: string | null
   onSelect: (n: Notification) => void
   /** 'mac' renders rows as floating Notification Center-style cards. */
@@ -94,10 +94,13 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
    *  collapsed group_key stack hiding it, then scrolls it into view. Each
    *  distinct value is revealed once; selection/ack stay the host's job. */
   revealTs?: string | null
+  /** The notes to list, when the host draws the others itself; every shown note otherwise. */
+  notes?: readonly Notification[]
 }) {
   const dispatch = useAppDispatch()
   const reduceMotion = useReducedMotion()
-  const items = useShownNotes()
+  const shown = useShownNotes()
+  const items = notes ?? shown
   const [filter, setFilter] = useState('')
   // Silenced (muted-channel) rows are ghosts behind an explicit disclosure --
   // mute keeps history but should not clutter the default view. This is NOT a

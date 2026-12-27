@@ -368,6 +368,23 @@ def shared_session_marked(session_key: str) -> bool:
     return marked
 
 
+def shared_session_marked_in_memory(session_key: str) -> bool:
+    """:func:`shared_session_marked` for the event loop: never reads the record or waits.
+
+    True for every named session until the record was read (:func:`shared_session_marked`,
+    off the loop, reads it), and while another thread holds it, as that read does.
+    """
+    key = session_mark_key(session_key)
+    if not key:
+        return False
+    if not _marks_lock.acquire(blocking=False):
+        return True
+    try:
+        return _shared_sessions is None or key in _shared_sessions
+    finally:
+        _marks_lock.release()
+
+
 def any_session_marked() -> bool:
     """Whether any session is marked (every one is, while the record is unreadable)."""
     with _marks_lock:

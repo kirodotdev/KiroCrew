@@ -403,7 +403,13 @@ async def api_skills(request: web.Request) -> web.Response:
                         # Browsing is not the user asking for it, so no body here.
                         result.append(item)
                         continue
-                    body = skills.load_skill(row["key"], project_dir, max_bytes=remaining)
+                    body = skills.load_selected_skill(
+                        row["key"],
+                        row["path"],
+                        row["confine_root"],
+                        project_dir=project_dir,
+                        max_bytes=remaining,
+                    )
                     item["content"] = (
                         body
                         or "Body unavailable or over budget; retry skill_search with this exact skill key."

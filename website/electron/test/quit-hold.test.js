@@ -155,7 +155,6 @@ function teardownListener() {
     appWindowHost: null,
     desktopSharing: null,
     shutdownMochi: () => {},
-    shutdownCrewCompanion: () => {},
     windows: {
       diagnostics: { stopForQuit: () => {} },
       connectionWindows: { rememberOnQuit: (relaunching) => seen.remembered.push(relaunching) },

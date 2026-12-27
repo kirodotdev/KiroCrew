@@ -315,6 +315,18 @@ async def test_back_to_back_polls_with_a_free_browser_run_at_once(tab: _Tab) -> 
 
 
 @pytest.mark.asyncio
+async def test_a_click_makes_it_another_page_and_a_read_does_not(tab: _Tab) -> None:
+    """A late yes to an agent's click is for the page as it was (``LiveHub.page_mark``)."""
+    async with TestClient(TestServer(_app([KEY]))) as client:
+        hub = hub_mod.get_live_hub()
+        before = hub.page_mark(KEY)
+        await _get(client)
+        assert hub.page_mark(KEY) == before
+        await _post(client, "play")
+        assert hub.page_mark(KEY) != before
+
+
+@pytest.mark.asyncio
 async def test_a_cancelled_wait_lets_the_gate_go() -> None:
     lock = windows.window_lock(KEY)
     await lock.acquire()

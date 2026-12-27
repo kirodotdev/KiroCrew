@@ -45,7 +45,7 @@ from typing import Any, Callable
 
 from kiro_crew.computer_use import apps_macos, keymap, macos_ffi, macos_keyboard_layout, render
 from kiro_crew.computer_use.macos_keyboard_layout import LayoutTable
-from kiro_crew.computer_use.snapshot_macos import CHROMIUM_BROWSER_BUNDLE_IDS
+from kiro_crew.computer_use.snapshot_macos import BROWSER_BUNDLE_IDS
 from kiro_crew.computer_use.types import AX_ENABLED, AX_TITLE, AppRef
 
 logger = logging.getLogger(__name__)
@@ -78,16 +78,6 @@ MENU_TITLE_LIMIT = 60
 MENU_PATH_SEPARATOR = " > "
 UNTITLED_MENU = "(untitled)"
 
-#: Browsers whose Cmd chords keep the key route: the Chromium builds the snapshot
-#: already treats as browsers, plus Safari, Edge and Firefox.
-BROWSER_BUNDLE_IDS = CHROMIUM_BROWSER_BUNDLE_IDS | frozenset(
-    {
-        "com.apple.Safari",
-        "com.apple.SafariTechnologyPreview",
-        "com.microsoft.edgemac",
-        "org.mozilla.firefox",
-    }
-)
 #: Where an Electron app's bundle carries its framework.
 ELECTRON_FRAMEWORK = ("Contents", "Frameworks", "Electron Framework.framework")
 
@@ -216,7 +206,7 @@ def _modifiers(item: Any) -> "int | None":
 
 
 def _title(elem: Any) -> str:
-    return render._clip(macos_ffi.ax_str(elem, AX_TITLE), MENU_TITLE_LIMIT) or UNTITLED_MENU
+    return render.clip_alone(macos_ffi.ax_str(elem, AX_TITLE), MENU_TITLE_LIMIT) or UNTITLED_MENU
 
 
 def find_menu_item(

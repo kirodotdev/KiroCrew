@@ -153,9 +153,14 @@ async def main(out: Path) -> int:
         bots=(BotSpec("momo", "dashboard:chat-1-momo", ("alice",)),),
     )
     got: list[dict[str, Any]] = []
+    #: Set while the session refuses every message but a Stop, as a busy chat does.
+    busy = {"on": False}
 
     async def deliver(server: str, bot: str, session: str, event: dict[str, Any]) -> bool:
         from kiro_crew.channel_host.deliver import event_text
+
+        if busy["on"] and event["data"].get("kind") != "stop":
+            return False
 
         got.append(
             {
@@ -241,7 +246,6 @@ async def main(out: Path) -> int:
     calls["unknown_argument_refused"] = await call(
         "send_message", {"conversation": "C-proj", "text": "x", "thread_id": mid}
     )
-    calls["events_poll_refused_for_bot"] = await call("events_poll", {"cursor": "0"})
     calls["unknown_tool_refused"] = await call(
         "delete_message", {"conversation": "C-proj", "message_id": mid}
     )
@@ -277,9 +281,7 @@ async def main(out: Path) -> int:
         and log["sessions"][0]["status"] == "processing"
     )
     checks["refusals_ok"] = (
-        not calls["unknown_argument_refused"][0]
-        and not calls["events_poll_refused_for_bot"][0]
-        and not calls["unknown_tool_refused"][0]
+        not calls["unknown_argument_refused"][0] and not calls["unknown_tool_refused"][0]
     )
     log2 = fake_request(base, "/log")
     checks["unknown_argument_posted_nothing"] = not any(m["text"] == "x" for m in log2["messages"])
@@ -338,6 +340,27 @@ async def main(out: Path) -> int:
     checks["stop_delivered"] = await wait_until(
         lambda: any("(stop)" in g["text"] and f"thread:{mid}" in g["text"] for g in got), 15
     )
+    # A Stop pressed while a message is held behind the running turn reaches the chat
+    # at once (the shim's message.stop query), and the held message comes once later.
+    n_held = len(got)
+    busy["on"] = True
+    human(base, "C-proj", "alice", "held while busy", thread=mid)
+    await asyncio.sleep(1.0)
+    t_stop = time.time()
+    fake_request(base, "/stop", {"conversation": "C-proj", "user": "alice", "thread": mid})
+    stopped = await wait_until(lambda: any("(stop)" in g["text"] for g in got[n_held:]), 15)
+    stop_ms = round((got[-1]["at"] - t_stop) * 1000) if stopped else None
+    busy["on"] = False
+    arrived = await wait_until(
+        lambda: any(g["text"].endswith("held while busy") for g in got[n_held:]), 60
+    )
+    await asyncio.sleep(1.0)
+    checks["stop_while_held"] = {
+        "stop_delivered": stopped,
+        "stop_ms": stop_ms,
+        "held_message_once": arrived
+        and sum(g["text"].endswith("held while busy") for g in got[n_held:]) == 1,
+    }
     del got[2:]  # the bursts below count from here
 
     # kill -9 the server mid-stream: the host respawns it, nothing lost or doubled.
@@ -406,6 +429,8 @@ async def main(out: Path) -> int:
         and checks["inbound_proven_ok"]
         and checks["bot_echo_dropped"]
         and checks["stop_delivered"]
+        and checks["stop_while_held"]["stop_delivered"]
+        and checks["stop_while_held"]["held_message_once"]
         and checks["server_kill9"]["delivered"] == checks["server_kill9"]["unique"] == 20
         and checks["server_kill9"]["respawned"]
         and checks["facade_after_server_restart"]

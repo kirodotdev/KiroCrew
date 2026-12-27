@@ -9,6 +9,7 @@ import { openActivityToTab, openActivityPanel, truncateAfterIndex, appendMessage
 import { TOGGLE_SIDE_TERMINAL_EVENT } from '../../../lib/panelToggleShortcuts'
 import { useSafeAreaSideX } from '../../../lib/safeAreaSideX'
 import { usePanelTerminalsPending } from '../../../hooks/usePanelTabs'
+import { usePaneOnline } from '../../../lib/offlineReading'
 import type { SideTerminalAsk } from '../SidePanel'
 import { useSelectionQuoteAsk } from '../../../chat-core/composer/selectionActions'
 import { api, type PlanStepInput } from '../../../api/client'
@@ -113,6 +114,7 @@ export function useMessageActions({
   tabsCtl, sessionTitles, selectSessionTab, linkPreviewsOn, planTaskId, setSidebarPinned, sidebarAutoHidden, sidebarWidth, embedChatFrame, setRegenerating, announceSent,
 }: MessageActionsOptions) {
   const store = useAppStore()
+  const paneOnline = usePaneOnline()
   // Reads `messagesRef`, not `messages`: the array is new on every streamed
   // frame, and this callback feeds the transcript renderers memo, so a
   // `messages` dep re-rendered every mounted row on every frame.
@@ -120,6 +122,9 @@ export function useMessageActions({
   // open with Send enabled, and UserMessage keeps it (and its draft) only on false.
   const handleEditResend = useCallback((index: number, ts: string, newContent: string): boolean | void => {
     if (!activeSlot || slotRunning || activeSlotRemoteBound) return false
+    // An editor left open as the pane went offline keeps its draft: nothing is
+    // truncated or sent until the pane is back.
+    if (!paneOnline) return false
     const snapshot = [...messagesRef.current]
     // The edited row's own id, never a guess: a just-sent row has none yet.
     const mid = snapshot[index]?.ts === ts ? snapshot[index].meta?.mid : undefined
@@ -147,7 +152,7 @@ export function useMessageActions({
       // Name the server's reason, or the restored edit reads as a lost click.
       showRefusedPress('edit_resend', e)
     }, typeof mid === 'string' ? mid : undefined)
-  }, [activeSlot, slotRunning, activeSlotRemoteBound, messagesRef, store, dispatch, setRegenerating, showRefusedPress, announceSent])
+  }, [activeSlot, slotRunning, activeSlotRemoteBound, messagesRef, store, dispatch, setRegenerating, showRefusedPress, announceSent, paneOnline])
 
   // ⌘↑ / Ctrl+Up: open the LAST user message in the existing
   // Edit & resend editor. The chord itself is claimed by the composer

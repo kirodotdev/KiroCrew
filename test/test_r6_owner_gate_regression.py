@@ -63,6 +63,7 @@ _GATED_MODULES = frozenset(
         "kiro_crew.dashboard.handlers.hooks",
         "kiro_crew.dashboard.handlers.hooks_scripts",
         "kiro_crew.dashboard.handlers.hooks_webhooks",
+        "kiro_crew.dashboard.handlers.webhook_connections",
         "kiro_crew.dashboard.handlers.mcp_custom",
         "kiro_crew.dashboard.handlers.mcp",
         "kiro_crew.dashboard.handlers.security",
@@ -77,8 +78,8 @@ _GATED_MODULES = frozenset(
     | {mcp_handlers.__name__, *mcp_handlers._OWNERS}
 )
 
-#: The inbound agent webhook authenticates itself and must not acquire the gate.
-_SELF_AUTHED = ("POST", "/api/hooks/agent")
+#: The inbound webhook routes authenticate themselves and must not acquire the gate.
+_SELF_AUTHED = frozenset({("POST", "/api/hooks/agent"), ("POST", "/api/hooks/send")})
 
 #: aiohttp reports the wildcard proxy route with this method; it is covered
 #: directly through ``_guard`` instead, since driving it would open a peer socket.
@@ -93,6 +94,7 @@ _MUST_BE_WALKED = frozenset(
         ("PATCH", "/api/webhooks/tokens/{token_id}"),
         ("DELETE", "/api/webhooks/tokens/{token_id}"),
         ("POST", "/api/webhooks/tokens"),
+        ("POST", "/api/webhooks/tokens/{token_id}/rotate"),
         ("POST", "/api/mcp/custom"),
         ("PUT", "/api/mcp/custom/{name}"),
         ("POST", "/api/mcp/apply"),
@@ -290,7 +292,7 @@ async def test_every_mutating_route_in_the_five_modules_refuses_a_non_owner() ->
     status, so a 403 raised for some other reason cannot pass as the gate.
     """
     app = _build_app()
-    routes = _walk(app, _MUTATING) - {_SELF_AUTHED}
+    routes = _walk(app, _MUTATING) - _SELF_AUTHED
     assert _MUST_BE_WALKED <= routes, f"walk lost named routes: {sorted(_MUST_BE_WALKED - routes)}"
 
     async with TestClient(TestServer(app)) as client:
@@ -303,20 +305,20 @@ async def test_every_mutating_route_in_the_five_modules_refuses_a_non_owner() ->
 
 
 async def test_the_inbound_agent_webhook_does_not_acquire_the_gate() -> None:
-    """CONTROL: ``POST /api/hooks/agent`` keeps its own bearer check.
+    """CONTROL: ``/api/hooks/agent`` and ``/api/hooks/send`` keep their own bearer check.
 
     Its callers hold a webhook token and nothing else, so the owner body here
     would break every CI runner and review bot pointed at this gateway. The
-    assertion is on the refusal SHAPE: whatever this route answers an anonymous
+    assertion is on the refusal SHAPE: whatever a route answers an anonymous
     caller, it must not be the owner gate's.
     """
     app = _build_app()
-    method, path = _SELF_AUTHED
-    assert (method, path) in _walk(app, _MUTATING), "the self-authed route left the walk"
+    assert _SELF_AUTHED <= _walk(app, _MUTATING), "a self-authed route left the walk"
 
     async with TestClient(TestServer(app)) as client:
-        resp = await _drive(client, method, path, user=_NON_OWNER)
-        assert resp.status != 403 or await resp.json() != _REFUSAL
+        for method, path in sorted(_SELF_AUTHED):
+            resp = await _drive(client, method, path, user=_NON_OWNER)
+            assert resp.status != 403 or await resp.json() != _REFUSAL, path
 
 
 async def test_reads_in_the_same_modules_stay_open(gate_recorder) -> None:
@@ -408,14 +410,14 @@ async def test_every_mutating_route_reaches_the_gate_before_any_side_effect(
     ``_GATE_REACHED``.
     """
     app = _build_app()
-    mutating = _walk(app, _MUTATING) - {_SELF_AUTHED}
+    mutating = _walk(app, _MUTATING) - _SELF_AUTHED
     shared = {
         (r.method, r.resource.canonical)
         for r in app.router.routes()
         if getattr(r.handler, "__module__", "") in _SHARED_GATE_MODULES
         and r.resource is not None
         and r.method in _MUTATING
-    } - {_SELF_AUTHED}
+    } - _SELF_AUTHED
     assert shared, "the shared-gate walk found nothing, so it proves nothing"
 
     async with TestClient(TestServer(app)) as client:
@@ -458,7 +460,7 @@ async def test_an_app_token_never_passes_the_gate() -> None:
     manifest from silently inheriting the owner's authority.
     """
     app = _build_app()
-    routes = sorted(_walk(app, _MUTATING) - {_SELF_AUTHED})
+    routes = sorted(_walk(app, _MUTATING) - _SELF_AUTHED)
 
     async with TestClient(TestServer(app)) as client:
         admitted = []

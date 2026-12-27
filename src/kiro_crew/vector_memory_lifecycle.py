@@ -415,6 +415,12 @@ def init(self: VectorMemoryStore) -> None:
             self._episodic_scoring_refused = None
             self._semantic_scoring = None
             self._semantic_scoring_refused = None
+            # The lesson candidate index is current by the same token. Imported
+            # here: it loads the lesson runtime, which importing this module alone
+            # leaves out.
+            from kiro_crew.vector_memory_runtime import lesson_candidates
+
+            lesson_candidates.drop(self)
             # The row counts' token is per-connection too (see close()).
             self._connection_generation += 1
             self._count_cache = {}
@@ -766,6 +772,10 @@ def close(self: VectorMemoryStore) -> None:
             # must not survive a connection swap.
             self._semantic_scoring = None
             self._semantic_scoring_refused = None
+            # And for the lesson candidate index, which a later init() would find.
+            from kiro_crew.vector_memory_runtime import lesson_candidates
+
+            lesson_candidates.drop(self)
             # Same reason for the row counts: a reopened (or restored) file starts
             # its change counters again, so an old token could match it.
             self._connection_generation += 1

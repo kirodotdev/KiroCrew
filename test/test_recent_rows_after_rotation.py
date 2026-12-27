@@ -994,7 +994,8 @@ async def test_a_continue_whose_files_keep_changing_takes_every_limit(tmp_path, 
 
     def touches(row):
         path = log._path(_KEY)
-        os.utime(path, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns + 1_000_000_000))
+        # Two seconds, so the stamp also moves on a volume that stores two-second stamps.
+        os.utime(path, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns + 2_000_000_000))
         return real(row)
 
     monkeypatch.setattr(archived_prefix.prompt_above, "is_prompt_row", touches)
@@ -1873,7 +1874,7 @@ def test_a_late_write_does_not_replace_a_record_it_could_not_read(log, monkeypat
     record = history_archive_text._record_file(log._dir, log._path(_KEY).stem)
     before = record.read_bytes()
     unread = {"dashboard_chat-1__00000000-000000.jsonl": history_archive_text._NOT_READ}
-    monkeypatch.setattr(history_archive_text, "_load_record", lambda _path: ("", unread))
+    monkeypatch.setattr(history_archive_text, "_read_record", lambda _path: ("", unread, None))
 
     history_archive_text._save_record(record, "mid:m1", {})
 

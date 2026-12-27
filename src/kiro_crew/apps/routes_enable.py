@@ -13,7 +13,6 @@ as ``kiro_crew.apps.routes.<name>``, and a patch there reaches this module too
 from __future__ import annotations
 
 import asyncio
-import importlib
 import json
 import logging
 import os
@@ -26,7 +25,6 @@ from aiohttp import web
 from kiro_crew import platform_compat
 from kiro_crew.apps import permissions_waiting_note
 from kiro_crew.apps.backend import start_app_backend, stop_app_backend
-from kiro_crew.apps.builtins import BUILTIN_NAMES
 from kiro_crew.apps.dependencies import resolve_dependencies as _resolve_deps
 from kiro_crew.apps.event_bus import build_broadcast_fn
 from kiro_crew.apps.execution import app_execution_denied
@@ -697,27 +695,6 @@ async def handle_disable_app(request: web.Request) -> web.Response:
         _unregister_notification_channels(request, name)
         await _stop_crew_api_turns(request, name)
 
-        # Run builtin on_disable hook if available. `name` is the manifest name
-        # (hyphenated, e.g. `aws-control`) while `BUILTIN_NAMES` and the
-        # package dirs use underscores, so the membership test and the import both
-        # need the normalized form — without it this hook is unreachable for every
-        # multi-word builtin.
-        module_name = name.replace("-", "_")
-        from kiro_crew.apps.builtin_adoption import builtin_package_released
-
-        # An adopted app's hooks are its own; the wheel package's must not run. The
-        # check walks the shipped manifests, so it runs off the loop.
-        if module_name in BUILTIN_NAMES and not await asyncio.to_thread(
-            builtin_package_released, module_name
-        ):
-            try:
-                mod = importlib.import_module(f"kiro_crew.apps.builtins.{module_name}")
-                if hasattr(mod, "on_disable"):
-                    mod.on_disable(request.app)
-            except Exception as exc:
-                logger.warning("on_disable hook for %s failed: %s", name, exc)
-                warnings.append(_redact_warning(f"on_disable hook failed: {exc}"))
-
         # Sync config.json and stop live service for builtin apps
         origin = info.get("origin", "")
         if origin == "builtin" and name in _BUILTIN_SERVICE_APPS:
@@ -831,7 +808,11 @@ def _announce_app_state(request: web.Request, name: str, *, enabled: bool) -> No
     so a tab takes any ``seq`` from a gateway that restarted (a pid can repeat, and
     the clock can restart lower). Best effort: the change has committed.
     """
-    state = request.app.get("state")
+    _announce_app_state_to(request.app.get("state"), name, enabled=enabled)
+
+
+def _announce_app_state_to(state: Any, name: str, *, enabled: bool) -> None:
+    """:func:`_announce_app_state` for a caller that holds the gateway state."""
     broadcast = getattr(state, "broadcast_ws", None) if state is not None else None
     if broadcast is None:
         return

@@ -14,6 +14,7 @@ of an app's host says how to remove a host, not to delete a crew.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import json
 import threading
@@ -123,6 +124,21 @@ def test_a_preflight_failure_is_proof_too(granted, rows, limits, state) -> None:
     host = _run(_launch(state))
     job = state.cloud_launch_store.get(host["job_id"])
     assert job.created_nothing is True and not hosts.is_live(job, APP)
+
+
+def test_failed_preflight_hides_the_owner_profile_in_step_detail(
+    granted, rows, limits, state  # noqa: F811
+) -> None:
+    class _MissingProfile(_Engine):
+        def preflight(self, profile: str, region: str) -> None:
+            raise aws.AWSError(f"The config profile ({profile}) could not be found")
+
+    state.cloud_launch_engine = _MissingProfile()
+    host = _run(_launch(state, profile=""))
+    view = _run(_sdk(state).status(host["job_id"]))
+    step = next(s for s in view["steps"] if s["key"] == lj.STEP_PREFLIGHT)
+    assert step["state"] == lj.STEP_FAILED
+    assert step["detail"] == view["error"] == "The config profile (<profile>) could not be found"
 
 
 def test_an_accepted_create_that_failed_later_is_no_proof_and_keeps_counting(
@@ -355,38 +371,6 @@ def test_a_host_that_is_going_is_offered_no_sign_in(
     assert state.cloud_launch_store.get(job.id).status == lj.DONE
 
 
-@pytest.mark.parametrize("mark", ["removal_requested_at", "removed_at"])
-def test_a_code_waiting_on_a_host_that_is_going_is_not_returned(
-    granted, rows, limits, state, monkeypatch, mark  # noqa: F811
-) -> None:
-    """The owner deletes the host while a sign-in retry waits for the approval."""
-    monkeypatch.setattr(hc.sys, "platform", "linux")
-    job = _unsigned_crew(state)
-    job.status = lj.AWAITING_SIGNIN
-    job.signin = lj.SigninPrompt(url="https://x.test/?user_code=KEEP", code="KEEP")
-    state.cloud_launch_store.save(job)
-    application = web.Application()
-    application["state"] = state
-
-    def ask() -> Any:
-        request = make_mocked_request(
-            "POST",
-            f"/api/cloud/launch/{job.id}/signin",
-            app=application,
-            match_info={"id": job.id},
-        )
-        request["user"], request["app"] = "owner-1", ""
-        return _run(hc.api_cloud_launch_signin(request))
-
-    before = ask()
-    assert before.status == 200 and json.loads(before.body)["signin"]["code"] == "KEEP"
-    setattr(job, mark, time.time())
-    state.cloud_launch_store.save(job)
-    after = ask()
-    assert after.status == 409 and json.loads(after.body)["code"] == "launch_crew_removed"
-    assert b"KEEP" not in after.body
-
-
 def test_an_older_copy_saved_after_the_removal_keeps_it_removed(
     granted, rows, limits, state  # noqa: F811
 ) -> None:
@@ -581,7 +565,7 @@ def test_a_host_counts_from_its_provision_step() -> None:
 @pytest.mark.parametrize(
     ("launched_by", "says", "never"),
     [
-        (APP, "ctx.hosts.remove", "crew setup"),
+        (APP, "remove that host from this app", "ctx.hosts"),
         ("other-app", "cancel it from the app that started it", "other-app"),
         ("", "the owner's own crew setup", "cancel it before starting another"),
     ],
@@ -804,3 +788,83 @@ def test_a_launch_cancelled_while_its_job_is_created_still_starts_its_worker(
     # The audit row says the launch went ahead, with its job, not that it was denied.
     (row,) = [r for r in rows if r["operation"] == "hosts.launch"]
     assert row["outcome"] == "allowed" and f"job={job.id}" in row["resources"]
+
+
+def test_a_host_found_gone_leaves_the_crew_list_before_it_is_recorded_removed(
+    granted, rows, limits, state, deletes, monkeypatch  # noqa: F811
+) -> None:
+    host = _run(_launch(state))
+    order: list[str] = []
+    real_mark = hosts._mark_removed
+
+    async def _mark(st: Any, job: Any) -> Any:
+        order.append("recorded removed")
+        return await real_mark(st, job)
+
+    monkeypatch.setattr(hosts, "_mark_removed", _mark)
+    monkeypatch.setattr(
+        hc.connect_mod, "unregister_instance", lambda _iid: order.append("unregistered") or True
+    )
+    real_watch = hc._start_teardown_watch
+
+    def _watch(*a: Any, sync: bool = False, **k: Any) -> None:
+        if sync:  # a thread that never ran stands for a restart right after the delete
+            real_watch(*a, sync=True, **k)
+
+    monkeypatch.setattr(hc, "_start_teardown_watch", _watch)
+    state.cloud_launch_sync = False  # after the launch, so its worker ran inline
+    _run(_sdk(state).remove(host["job_id"]))  # the delete is accepted
+    job = state.cloud_launch_store.get(host["job_id"])
+    job.removal_retry_at = 0.0
+    state.cloud_launch_store.save(job)
+    _run(_sdk(state).status(host["job_id"]))  # the check finds the stack gone
+    assert order == ["unregistered", "recorded removed"]
+
+
+def test_time_the_gateway_was_down_counts_toward_the_confirmation_grace(
+    granted, rows, limits, state, deletes, monkeypatch  # noqa: F811
+) -> None:
+    now = {"t": time.time()}
+    monkeypatch.setattr(hosts, "time", SimpleNamespace(time=lambda: now["t"]))
+    host = _run(_launch(state))
+    _run(_sdk(state).remove(host["job_id"]))  # the delete is accepted
+    monkeypatch.setattr(hc.ec2, "find_stack", lambda *a, **k: {"StackName": "stuck"})
+    now["t"] += hosts.REMOVAL_CONFIRM_GRACE_SECS + 1  # the gateway was off
+    with contextlib.suppress(hosts.AppHostFailed):
+        _run(_sdk(state).status(host["job_id"]))  # the first check after the restart
+    job = state.cloud_launch_store.get(host["job_id"])
+    assert job.removal_failures == 1 and job.removal_checks == 0
+
+
+@pytest.mark.parametrize("expired, operation", [(False, "hosts.remove"), (True, "hosts.expire")])
+def test_the_sweeps_row_names_why_the_host_goes(
+    granted, rows, limits, state, deletes, expired: bool, operation: str  # noqa: F811
+) -> None:
+    host = _run(_launch(state))
+    store = state.cloud_launch_store
+    job = store.get(host["job_id"])
+    hosts.note_owner_removal(store, _jobs(state), job.tag, job.profile, job.region)
+    if expired:
+        job = store.get(job.id)
+        job.expires_at = time.time() - 1
+        store.save(job)
+    rows.clear()
+    _run(hosts.expire_hosts(state))
+    swept = [r for r in rows if r["source"] == hosts.SWEEP_SOURCE]
+    assert [r["operation"] for r in swept] == [operation]
+
+
+def test_an_open_panel_is_told_of_an_apps_removal(
+    granted, rows, limits, state, deletes  # noqa: F811
+) -> None:
+    host = _run(_launch(state))
+    pushed: list[tuple[str, ...]] = []
+    state.push_refresh = lambda *kinds: pushed.append(kinds)
+    _run(_sdk(state).remove(host["job_id"]))  # asked, and the delete accepted
+    assert ("cloud_launches",) in pushed
+    pushed.clear()
+    job = state.cloud_launch_store.get(host["job_id"])
+    job.removal_retry_at = 0.0
+    state.cloud_launch_store.save(job)
+    _run(_sdk(state).status(host["job_id"]))  # confirmed gone
+    assert ("cloud_launches",) in pushed

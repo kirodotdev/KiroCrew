@@ -189,7 +189,38 @@ the start-up sync, the Heartbeat and a Bot's removal stop on a busy or unreadabl
 before they count a job or touch a file, rather than deciding from a cache another
 process (the CLI) has changed since (`page_refresh.strict_jobs`); a store file that is gone
 while the service still holds jobs stops them too, since the next save would write those
-jobs back. Types that differ only in
+jobs back. The Refresh bar's press is such a step: its one deciding read is
+`strict_jobs`, inside `run_page_refresh`, which keeps the enabled jobs. The store
+decides its answer first, then what the scripts did; a press is spent (the next one
+inside 30 s answers 429 `refresh_too_soon`) only when a script started:
+
+| Store | Any script outcome |
+|---|---|
+| busy (a save holds the lock) | 503 `refresh_store_busy` |
+| unreadable (its last load failed), moved away (the file is gone while jobs are held), cached only (the old-location store is not moved yet) | 503 `refresh_state_unreadable` |
+
+| Store fine, and the scripts… | Answer |
+|---|---|
+| all, or some, started | 200 |
+| none: any refused by a gate (policy, changed bytes, a missing file, a retired job) | 409 `refresh_refused` with `reasons` |
+| none and none refused: one on and idle did not start (a restart holds new claims, or its check failed) | 503 `refresh_start_failed` |
+| none otherwise: each off, already running, or the Bot has none | 409 `refresh_not_started` |
+
+The rows are in order: the first that fits answers. `reasons` is each refusal's own
+text once (from `run_page_refresh(refusals=)`). A press where some started says nothing
+of one refused. Its scheduled run meets the same gate, which writes the reason on its
+Schedule row (`cron_exec` sets `last_error` to the gate's text) and records no failure
+on the page. The bar shows a changed or missing script from its file (`changed`,
+`missing`); a policy or retired refusal shows only on Schedule.
+After a start, a records read that fails answers 503 `refresh_state_unreadable` with
+`started` and what is left of the window (`wait_s`), and the press is spent.
+`test_a_press_answers_one_way_for_each_store_and_script_outcome` covers every cell.
+
+The bar never builds or waits for the `custom` fold: it reads only what is already
+folded (`cold=False`), in the state read and both press read-backs; the page's own read
+builds it. The bar's state read only shows, so it
+reads the cache (`refresh_jobs(strict=False)`) and a save in progress does not make it
+flicker. Types that differ only in
 case are refused, so a page never declares two sources a person cannot tell apart. A type the
 credential redactor would rewrite is refused too, since types are served to the page's
 readers and name its jobs. A page that names no Bot (a root session's own page, keyed `session:<digest>`) has no refresh scripts, so `sync` reconciles nothing for it. The sync is
@@ -283,9 +314,25 @@ script, which it reports at once (above). A real script error and a
 record the door refuses for its content count as failures, and an ordinary script cron keeps
 every failure.
 
-The jobs run on their schedule and on each Heartbeat (`run_page_refresh`; a Heartbeat
-whose model wake waits for a host sign-in still runs them,
-`goal_reminder.refresh_without_wake`). The owner turns a job on, and reads its source
+The jobs run on their schedule, on each Heartbeat (`run_page_refresh`; a Heartbeat whose
+model wake waits for a host sign-in still runs them, `goal_reminder.refresh_without_wake`), and when the
+person presses the Dashboard tab's **Refresh data** button (`POST
+/api/members/{slug}/dashboard/refresh`, the press the host owner's alone (a Shared Crew teammate, who reads the bar, is refused: `require_owner_dashboard_request(host_only=True)`), one press per 30 s per page;
+`GET` returns each script's latest `at`, `stale_after` and `failed_at`, the label of the
+field bound to its whole record (`latest.<type>` or its `.data`; one bound to a part, such
+as `latest.ci.data.failed` "Failed", names no source), and the seconds left before the next press). The state read marks an off job `off` and names each source's `job`, and the owner's
+bar links an off row straight to that job in Schedule (`/schedule?job=<id>`). Each notice
+has its own row below the ages and the button. Both steps are the owner's, so the bar shows a teammate (or a viewer not yet
+known to be the owner, `useViewerIsNotOwner`) the ages with no button, and an off job as
+waiting for the Crew's owner. When the page in force, its records or its jobs cannot be read, the read and the press answer 503
+`refresh_state_unreadable` and the bar shows its read-failed notice, never "no scripts" or "no data". A cron store that cannot be read fails the read only for a page that declares refresh scripts; a page with none has no bar. Records not built yet (`SlotFoldNotReady`: after a start, or a fold too large to keep) are no error: each source keeps its on/off state and the Refresh button, with no age (`aged` false, the row names the source alone) and never "no data yet"; while any source has no age the bar reads again every 5 s (`UNBUILT_POLL_MS`, a read of unbuilt records costs nothing), so the ages appear soon after the page's own read builds them. The countdown and the press answers do not depend on those records. A job is a source's only while it runs the page's current script for that type, so a retired one a failed sync left does not stand in for it. The state read reads the page in force once and matches jobs and builds sources from that one read. A press that starts nothing makes the same read before it answers, so a page, store or records that cannot be read answer 503 `refresh_state_unreadable`, not `refresh_not_started`; a press that does start answers with `recording` and `paused` as it found them. The countdown shows only while some source can run, and a script's error rides in the "Ask the agent" draft fenced as data (`buildErrorPrompt`), never in the request's own words; and a failed read's notice stays up through the bar's next poll (`useHeldReadError`). A source whose job was deleted in Schedule reads `missing`: it is stopped like a changed script, with one notice asking for the page to be applied again, and the button is not offered for it. A press that answers it after its scripts started (`started` in the body) spent its 30 s, so the bar holds the button and reads the state again rather than saying the press failed. A press on a paused Bot answers 409 `refresh_bot_paused` and spends nothing (its schedule skips every run, so nothing would start), and the read's `paused` holds the button with a line saying so; a press on a cron store that cannot be read answers 503 `refresh_state_unreadable`; a press that starts no job (each off or already running) answers 409 `refresh_not_started` and does not
+spend the 30 s. The bar shows a failing script, a failed read and a refused press as
+error notices. Each source has one repair line: a changed script's notice, else a failing
+one's (its raw error goes only into the agent prompt), and a source with a notice gets
+no turn-on link and no "owner turns it on" tail on its row. Every notice offers "Ask the agent" (`errors-use-error-notice`): staged in the Bot's
+own chat box, or a navigation through the Members page's leave guard.
+
+The owner turns a job on, and reads its source
 before that, on the Schedule page: the job row's source view checks the file against
 the digest its name holds and refuses to show bytes that do not match
 (`cron_script_source`). A run's outcome is Schedule's run row; a failed run also writes

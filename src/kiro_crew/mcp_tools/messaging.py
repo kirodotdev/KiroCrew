@@ -559,6 +559,10 @@ def read_slack_history(name: str, args: dict[str, Any]) -> str:
     if gov_chan:
         _audit("denied")
         return f"Error: {gov_chan}"
+    oldest = args.get("oldest")
+    if oldest and "." not in oldest:
+        # Whole Unix seconds, which the schema admits: the route takes Slack's ts form.
+        args = {**args, "oldest": f"{oldest}.000000"}
     resp = mcp_core._post("/api/slack-history", args, session_key=caller)
     if resp.get("error"):
         _audit("error")

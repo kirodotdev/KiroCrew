@@ -15,6 +15,7 @@ from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
     Any,
+    AsyncIterator,
     Awaitable,
     Callable,
     Dict,
@@ -24,6 +25,7 @@ from typing import (
     Protocol,
     Sequence,
     Tuple,
+    Union,
 )
 
 if TYPE_CHECKING:
@@ -222,6 +224,34 @@ class RemoteProvisioner:
     #: list. The built-in EC2 lane leaves it empty: nothing in a configuration file chooses
     #: what its credential reaches.
     confirm_before_launch: str = ""
+    #: What this lane's hosts offer ``ctx.hosts.pod``: ``()`` nothing, ``("run",)`` commands
+    #: only, ``("run", "forward")`` commands and loopback port forwards. Read from the
+    #: descriptor, so an app learns it without anything being called; the engine's optional
+    #: ``pod_transport`` method hands out the object (``platform/interfaces_pods.py``).
+    pod_transport: Tuple[str, ...] = ()
+    #: Whether a machine this lane creates is billed to the owner (their own cloud account).
+    #: A plain fact for an app's dialog; nothing in core acts on it. ``False`` for a lane that
+    #: does not say.
+    billed_to_owner: bool = False
+    #: A few words that name the lane where ``label`` does not fit (a rail, a chip), or ``""``
+    #: to use ``label``. Edition-owned copy, like ``label``.
+    short_label: str = ""
+    #: Whether this lane's hosts are attached by the owner rather than launched: such a
+    #: lane cannot be launched, and removing one of its hosts detaches it.
+    attaches: bool = False
+    #: What a machine of this lane is billed for, as plain words an app shows as it likes:
+    #: ``"instance"`` (by the hour), ``"run_command"`` and ``"session"`` (per call, as on a
+    #: hybrid-activated node). ``()`` when the lane does not say.
+    billing: Tuple[str, ...] = ()
+    #: The machine each size key launches, as ``(size_key, machine, vcpu, memory_gb)``.
+    #: When given, an app is offered only these keys, and of keys that launch the same
+    #: machine only the first the owner allows, with the shape beside each. ``()`` when the
+    #: lane does not say: the owner's sizes are offered as they are.
+    size_shapes: Tuple[Tuple[str, str, int, int], ...] = ()
+    #: Seconds a running pod's ``status`` answer may be reused on this lane's hosts (its
+    #: transport's ``status_cache_secs`` once the host's job ended), so an app can say how
+    #: long a pod's status may read stale. ``0`` for a lane that reads the host every time.
+    status_cache_secs: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -763,7 +793,11 @@ class SttStreamSession(Protocol):
     ``{"type": "partial"|"final", "text": str}`` or ``{"type": "error",
     "message": str, "code": str}``, where ``code`` is optional and core relays it
     only when it is one of ``stt_stream.RELAYED_SESSION_ERROR_CODES`` (any other
-    code, or none, reaches the client as ``stt_session_failed``); ``finish()``
+    code, or none, reaches the client as ``stt_session_failed``). A provider that
+    cannot go on for want of a sign-in names ``stt_provider_unavailable``: its
+    ``message`` is then the reason shown, with what to sign in to as an optional
+    ``account``. When ``start()`` answers a reason or ``feed()`` takes no more audio,
+    core asks ``check()`` for the two; ``finish()``
     ends the input so the trailing finals arrive;
     ``close()`` releases everything and is idempotent.
     """
@@ -862,6 +896,100 @@ class TtsProvider(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class Transcript:
+    """What the person said, in their words. A ``final`` one is settled."""
+
+    text: str
+    final: bool
+
+
+@dataclass(frozen=True)
+class UtteranceEnd:
+    """The person's turn ended. Only from a provider with ``ends_utterances``."""
+
+
+@dataclass(frozen=True)
+class Speech:
+    """Mono 16-bit audio for one ``say``. ``text``, on the first piece alone, is all the
+    words about to be heard: core plays the audio only when they are the sentence it sent."""
+
+    say_id: str
+    text: str
+    pcm16: bytes
+    sample_rate: int
+
+
+@dataclass(frozen=True)
+class SpeechEnd:
+    """One ``say`` is over: ``done``, or ``interrupted`` when the backend stopped it by itself."""
+
+    say_id: str
+    reason: str = "done"
+
+
+@dataclass(frozen=True)
+class Ended:
+    """The session is over. ``code`` is a short fixed word, ``message`` no transcript. Every
+    code but ``done`` is a failure: after ``end_audio()`` words may then be missing."""
+
+    code: str
+    message: str = ""
+
+
+DuplexEvent = Union[Transcript, UtteranceEnd, Speech, SpeechEnd, Ended]
+
+
+class DuplexSession(Protocol):
+    """One open voice session. Core sends the next ``say`` only once the last one ended.
+    ``close()`` keeps no audio and no text, and is safe to call twice."""
+
+    async def start(self) -> Optional[str]:
+        """``None``, or why the session cannot start."""
+
+    async def send_audio(self, pcm16_16k: bytes) -> bool:
+        """The microphone, 16 kHz mono. False once the session takes no more."""
+
+    async def say(self, say_id: str, text: str) -> None:
+        """Read one sentence, already redacted, as written."""
+
+    async def interrupt(self) -> None:
+        """Stop all speech asked for so far."""
+
+    async def end_audio(self) -> None:
+        """The microphone ended: settle what was heard as final transcripts, then end
+        ``events()``. Core waits a few seconds for that, and closes."""
+
+    def events(self) -> AsyncIterator[DuplexEvent]: ...
+
+    async def close(self) -> None: ...
+
+
+class DuplexProvider(Protocol):
+    """One edition-supplied backend that hears the person and speaks in one session.
+
+    WIRED: the desktop agent's voice socket (``dashboard.duplex_voice``), only after the
+    owner picked ``name`` in Settings. The agent stays the one that thinks: speech that is
+    no ``say``, or whose words are not the sentence core sent, is never played. Login,
+    transport and session limits stay behind this interface.
+
+    It may also have an optional ``learn_more_url``: an https address of at most 300
+    characters, a page on what it does with what it hears. Settings links to it before the
+    owner picks; boot refuses the registry for one that is anything else.
+    """
+
+    name: str
+    #: One plain sentence, at most 200 characters: where the sound goes and what is kept.
+    #: Settings shows it before the owner picks; without one, boot refuses the registry.
+    description: str
+    #: True: the backend ends a turn (``UtteranceEnd``). False: core's silence does.
+    ends_utterances: bool
+
+    async def check(self, stt_config: Any) -> ProviderStatus: ...
+
+    def open_session(self, stt_config: Any) -> DuplexSession: ...
+
+
 class SpeechProviderRegistry(Protocol):
     """The edition's extra speech providers and its default choice.
 
@@ -882,7 +1010,9 @@ class SpeechProviderRegistry(Protocol):
 
     The Default registers nothing and answers ``None`` for both defaults, so a
     standalone install has the same valid sets, defaults and messages as before
-    the seam existed. v1 addition (no ``CONTRACT_VERSION`` bump).
+    the seam existed. An edition may also have an optional ``duplex_providers()``, a
+    tuple of :class:`DuplexProvider`. Core reads it once, at boot, and keeps that tuple for the
+    life of the process (``speech_providers.duplex_providers``). v1 addition (no ``CONTRACT_VERSION`` bump).
     """
 
     def stt_providers(self) -> Tuple[SttProvider, ...]: ...
@@ -984,6 +1114,16 @@ class DecisionModelEntry:
     boot refuses any other, so no ``:`` and no ``/``. ``timeout_ms`` is at most
     ``decision_models.MAX_TIMEOUT_MS``, the longest a built-in model takes.
 
+    ``latency_ms`` and ``max_in_flight`` declare the entry's speed, the way a
+    built-in provider declares its own: the typical answer time in milliseconds (1
+    to the entry's ``timeout_ms``) and how many requests it takes at once without
+    queueing them (1 to ``decision_models.MAX_IN_FLIGHT``). A caller that adapts to
+    the provider reads them through ``gate.capabilities()`` and never the entry's
+    name: the browser and the desktop agent ask a provider whose ``latency_ms`` is
+    above their own 500 ms wait nothing that waits on it. An
+    entry that leaves them out is read as 1000 ms and one request, as every entry was
+    before these fields existed; only a value it does declare is checked at boot.
+
     ``provider(provider_config, model)`` builds the provider for one decision.
     *model* is always this entry's ``model``. Core then awaits ``ask(state,
     questions, call=DecisionCall(point, time_left_s))``, which returns every answer
@@ -1023,6 +1163,10 @@ class DecisionModelEntry:
     position: str = DECISION_MODEL_LAST
     #: The ``provider.timeout_ms`` written when the entry is picked.
     timeout_ms: int = 1000
+    #: Declared typical answer time in milliseconds, 1 to ``timeout_ms``.
+    latency_ms: "int | None" = None
+    #: Declared requests taken at once without queueing, 1 to 8.
+    max_in_flight: "int | None" = None
 
 
 class DecisionModelRegistry(Protocol):

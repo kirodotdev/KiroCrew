@@ -1378,6 +1378,135 @@ def test_a_rewrite_keeps_the_unservable_lines_the_file_preserves(monkeypatch, tm
     assert [note["title"] for note in _load_notifications()] == ["two"]
 
 
+#: A whole JSON row but for one byte that is not UTF-8, and a line cut inside a character.
+_NOT_UTF8 = [b'{"kind":"cron","title":"bad \xff row","ts":"2"}\r\n', b'{"title":"cut \xe2\n']
+
+
+def _write_damaged(path, valid: int) -> None:
+    rows = [json.dumps({"title": f"n{i}", "ts": f"t{i}"}).encode() + b"\n" for i in range(valid)]
+    path.write_bytes(b"".join(rows[:1] + _NOT_UTF8 + rows[1:]))
+
+
+def test_a_line_that_is_not_utf8_hides_no_other_note(monkeypatch, tmp_path, caplog):
+    path = tmp_path / "notifications.jsonl"
+    _write_damaged(path, 3)
+    state = _make_state(monkeypatch, tmp_path)
+    assert _titles(state) == ["n0", "n1", "n2"]
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "kiro_crew.dashboard.state" and str(path) in record.getMessage()
+    ]
+    assert warnings == [
+        f"{path}: skipped 2 line(s) that are not valid UTF-8, the first at line 2"
+    ], "one warning, naming the line and not its text"
+
+
+def test_the_load_redacts_only_the_rows_the_ring_keeps(monkeypatch, tmp_path):
+    """Redaction is nearly all the load costs, and the boot waits for the load. A row it
+    refuses gives its place to the next older one."""
+    from kiro_crew.dashboard import state as state_facade
+    from kiro_crew.dashboard.state import _MAX_PERSISTED_NOTIFICATIONS as cap
+
+    _write_damaged(tmp_path / "notifications.jsonl", cap * 3)
+    redact = state_facade._redact_note_value
+    redacted = set()
+
+    def recording(value):
+        if isinstance(value, str) and value.startswith("n"):
+            redacted.add(value)
+            if value == f"n{cap * 3 - 1}":
+                raise RecursionError
+        return redact(value)
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    monkeypatch.setattr("kiro_crew.dashboard.state._redact_note_value", recording)
+    assert _stored_titles() == [f"n{i}" for i in range(cap * 2 - 1, cap * 3 - 1)]
+    assert len(redacted) == cap + 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["start_dashboard", "start_api_server"])
+async def test_the_boot_loads_the_notifications_off_the_event_loop(monkeypatch, tmp_path, entry):
+    """A file a damaged line kept from being trimmed can be far past its cap."""
+    from kiro_crew.dashboard import server
+
+    class Built(Exception):
+        pass
+
+    rows = [{"title": "kept", "ts": "1"}]
+    loaded_on, built = [], []
+
+    def load():
+        loaded_on.append(threading.get_ident())
+        return rows
+
+    def build(**kwargs):
+        built.append(DashboardState(**kwargs))
+        raise Built
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    monkeypatch.setattr(server, "_load_notifications", load)
+    monkeypatch.setattr(server, "consume_managed_service_launch_environment", dict)
+    monkeypatch.setattr(server, "DashboardState", build)
+    with pytest.raises(Built):
+        await getattr(server, entry)(
+            sessions=MagicMock(count=0), crons=MagicMock(), lessons=MagicMock()
+        )
+    assert built[0]._notification_log is rows
+    assert len(loaded_on) == 1 and loaded_on[0] != threading.get_ident()
+
+
+def test_a_rewrite_keeps_a_line_that_is_not_utf8_byte_for_byte(monkeypatch, tmp_path):
+    """A keyed note is refused when its rewrite fails, so it shows the rewrite works."""
+    path = tmp_path / "notifications.jsonl"
+    _write_damaged(path, 2)
+    state = _make_state(monkeypatch, tmp_path)
+    for title in ("one", "two"):
+        state.notification_bus.push(_agent_payload(title, key="k"))
+    assert path.read_bytes().startswith(b"".join(_NOT_UTF8))
+    assert _stored_titles() == _titles(state) == ["n0", "n1", "two"]
+
+
+def test_a_rewrite_keeps_a_damaged_record_holding_a_line_separator_whole(monkeypatch, tmp_path):
+    """Only CR, LF and CRLF end a record: U+2028 is legal text inside a JSON string."""
+    from kiro_crew.dashboard.state_parts.notification_log import _unservable_cap
+
+    path = tmp_path / "notifications.jsonl"
+    window = '{"title":"a\u2028b '.encode() + b'\xff"}\n' + b"junk\n" * (_unservable_cap() - 1)
+    path.write_bytes(window + '{"title":"c\u2028d","ts":"t"}\n'.encode())
+    state = _make_state(monkeypatch, tmp_path)
+    state.notification_bus.push(_agent_payload("one", key="k"))
+    assert path.read_bytes().startswith(window)
+    assert _stored_titles() == ["c\u2028d", "one"]
+
+
+@pytest.mark.parametrize("torn", [b'{"title":"cut \xe2', b'{"title":"cut'])
+def test_a_note_appended_after_a_torn_last_line_is_not_lost_with_it(monkeypatch, tmp_path, torn):
+    path = tmp_path / "notifications.jsonl"
+    path.write_bytes(torn)
+    state = _make_state(monkeypatch, tmp_path)
+    for title in ("next", "after"):
+        state.notification_bus.push(_agent_payload(title))
+    lines = path.read_bytes().splitlines()
+    assert lines[0] == torn
+    assert len(lines) == 3
+    assert _stored_titles() == ["next", "after"]
+
+
+def test_the_trim_runs_past_a_line_that_is_not_utf8(monkeypatch, tmp_path):
+    from kiro_crew.dashboard.state import _MAX_PERSISTED_NOTIFICATIONS as cap
+
+    path = tmp_path / "notifications.jsonl"
+    _write_damaged(path, cap * 2)
+    state = _make_state(monkeypatch, tmp_path)
+    state.notification_bus.push(_agent_payload("last"))
+    lines = path.read_bytes().splitlines(keepends=True)
+    assert lines[:2] == _NOT_UTF8
+    assert len(lines) == cap + 2
+    assert _stored_titles()[-1] == "last"
+
+
 def test_the_stored_file_never_holds_two_notes_for_one_key(monkeypatch, tmp_path):
     """A reload after replacements serves exactly what memory held."""
     state = _make_state(monkeypatch, tmp_path)

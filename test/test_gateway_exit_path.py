@@ -37,6 +37,7 @@ from kiro_crew import session as session_mod
 from kiro_crew import skill_usage
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.slack import gateway as gw
+from kiro_crew.slack import sent_log
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 from kiro_crew.tracing import provider as tracing_provider
 
@@ -223,6 +224,26 @@ async def test_ctrl_c_still_force_exits_a_sigterm_shutdown(monkeypatch, seams) -
 
     assert orch._force_exit_claimed.is_set()
     _join_force_exit(seams)
+    seams.compat.hard_exit.assert_called_once_with(0)
+
+
+@pytest.mark.asyncio
+async def test_the_force_exit_runs_every_force_exit_stop(monkeypatch, seams) -> None:
+    """``os._exit`` skips the pre-exec stops: a child they end gets a blocking stop here."""
+    from kiro_crew import pre_exec_stops
+
+    monkeypatch.setattr(gw, "logger", MagicMock(name="logger"))
+    monkeypatch.setattr(pre_exec_stops, "_force_exit_stops", {})
+    ran: list[str] = []
+    pre_exec_stops.register_force_exit_stop("child", lambda: ran.append("child"))
+    pre_exec_stops.register_force_exit_stop("broken", lambda: 1 / 0)
+    handlers = _install(monkeypatch)
+
+    handlers[signal.SIGINT]()
+    handlers[signal.SIGINT]()
+
+    _join_force_exit(seams)
+    assert ran == ["child"]
     seams.compat.hard_exit.assert_called_once_with(0)
 
 
@@ -448,6 +469,7 @@ def test_the_deadline_never_cuts_a_drain_keeping_to_its_bound() -> None:
         + pre_exec_stops.QUEUED_WRITE_DRAIN_DEADLINE_SECS
         + tracing_provider.EXIT_FLUSH_SECS
         + eventlog_hooks.SHUTDOWN_DRAIN_SECONDS
+        + sent_log.SHUTDOWN_DRAIN_SECONDS
         + 2.0
     )
     assert gw._FORCE_EXIT_DEADLINE_SECS > bounds

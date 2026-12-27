@@ -489,6 +489,33 @@ def _grep_rg(root: str, query: str, deadline: float) -> tuple[list[dict], bool] 
     return out, bool(oversize)
 
 
+def _text_as_ripgrep_reads(raw: bytes) -> str | None:
+    """*raw* as ripgrep reads it with no ``--encoding``, or ``None`` when it is binary.
+
+    ripgrep detects a UTF-8 or UTF-16 byte-order mark, drops it and transcodes the
+    rest; every other file is read as UTF-8. Its NUL check runs on the transcoded
+    text, so UTF-16 text (a NUL beside every ASCII character in its bytes) is text.
+    A NUL anywhere in the file makes it binary here, as this engine judged on main.
+    """
+    # The marks ripgrep's default encoding detection reads, and the codec each names.
+    # A local, not module state: an owner of the files facade keeps none, and its
+    # functions run on the facade's globals, so the marks are written as bytes.
+    boms = (
+        (b"\xef\xbb\xbf", "utf-8"),
+        (b"\xff\xfe", "utf-16-le"),
+        (b"\xfe\xff", "utf-16-be"),
+    )
+    for bom, codec in boms:
+        if raw.startswith(bom):
+            text = raw[len(bom) :].decode(codec, errors="replace")
+            return None if "\x00" in text else text
+    # Screened on the bytes before any decode: a NUL byte is U+0000 in UTF-8, and a
+    # binary file is rejected without paying for a decode.
+    if b"\x00" in raw:
+        return None
+    return raw.decode("utf-8", errors="replace")
+
+
 def _grep_python(root: str, query: str, deadline: float) -> tuple[list[dict], bool]:
     """Text pass without ripgrep. Same answer shape, same one-hit-per-file rule.
 
@@ -505,10 +532,14 @@ def _grep_python(root: str, query: str, deadline: float) -> tuple[list[dict], bo
         dirs_visited += 1
         if dirs_visited > _GREP_MAX_DIRS_VISITED:
             return out, True
+        # `os.walk` does not enter a symlinked folder but does enter a Windows
+        # junction, which can lead out of the root the caller named.
         dirnames[:] = [
             d
             for d in dirnames
-            if d not in _WALK_SKIP_DIRS and not _grep_fenced(os.path.join(dirpath, d))
+            if d not in _WALK_SKIP_DIRS
+            and not _grep_fenced(os.path.join(dirpath, d))
+            and not platform_compat.is_link_or_junction(os.path.join(dirpath, d))
         ]
         for name in sorted(filenames):
             if len(out) >= _GREP_MAX_RESULTS:
@@ -533,14 +564,13 @@ def _grep_python(root: str, query: str, deadline: float) -> tuple[list[dict], bo
                 raw = safe_read_prefix(full, _GREP_MAX_FILE_BYTES + 1, canonical_gate=True)
             except (OSError, FileTooLargeError):
                 continue
-            # A NUL anywhere, not only in a header sniff: ripgrep considers the
-            # whole file binary at its first NUL, wherever that is.
-            if not raw or b"\x00" in raw:
-                continue  # refused, empty, or binary
-            if len(raw) > _GREP_MAX_FILE_BYTES:
-                continue  # over the ceiling: ripgrep's --max-filesize skips it too
+            if not raw or len(raw) > _GREP_MAX_FILE_BYTES:
+                continue  # refused, empty, or over ripgrep's --max-filesize
+            text = _text_as_ripgrep_reads(raw)
+            if text is None:
+                continue  # binary
             # By "\n" alone, as ripgrep counts: `splitlines` also breaks on \f, \v, a bare \r.
-            for number, line in enumerate(raw.decode("utf-8", errors="replace").split("\n"), 1):
+            for number, line in enumerate(text.split("\n"), 1):
                 if pattern.search(line):
                     out.append(_grep_hit(full, number, line, query=query))
                     break
@@ -665,10 +695,14 @@ def _grep_docs(root: str, query: str, deadline: float, taken: int) -> tuple[list
         dirs_visited += 1
         if dirs_visited > _GREP_MAX_DIRS_VISITED:
             return out, skipped, True
+        # `os.walk` does not enter a symlinked folder but does enter a Windows
+        # junction, which can lead out of the root the caller named.
         dirnames[:] = [
             d
             for d in dirnames
-            if d not in _WALK_SKIP_DIRS and not _grep_fenced(os.path.join(dirpath, d))
+            if d not in _WALK_SKIP_DIRS
+            and not _grep_fenced(os.path.join(dirpath, d))
+            and not platform_compat.is_link_or_junction(os.path.join(dirpath, d))
         ]
         for name in sorted(filenames):
             ext = os.path.splitext(name)[1].lower()

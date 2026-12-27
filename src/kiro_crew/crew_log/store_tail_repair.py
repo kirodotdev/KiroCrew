@@ -429,8 +429,10 @@ def _close_interrupted_tail(
     path: Path,
     *,
     child_gone: "Callable[[str], bool] | None" = None,
-) -> int:
+) -> int | None:
     """Append closers for an interrupted tail. Returns how many were written.
+
+    ``None`` means the repair refused to act on this file.
 
     Session logs only, and RESUME ONLY. A crash, a SIGKILL or a pod eviction
     leaves openers unbalanced, and every later reader then has to carry the same
@@ -490,7 +492,7 @@ def _close_interrupted_tail(
         opened, skipped = _open_tail(path, child_gone=child_gone)
         if skipped is not None:
             _refuse_content_repair(unit_id, skipped)
-            return 0
+            return None
         orphan = _orphan_chunk_offset(path)
         # A chunk group whose citing entry never landed. Dropped BEFORE the closers,
         # so the closers do not sit on top of lines nothing can reach, and before the
@@ -510,7 +512,7 @@ def _close_interrupted_tail(
             opened, skipped = _open_tail(path, child_gone=child_gone)
             if skipped is not None:
                 _refuse_content_repair(unit_id, skipped)
-                return 0
+                return None
         if opened is None:
             return 0
         needs_newline = tail.needs_newline

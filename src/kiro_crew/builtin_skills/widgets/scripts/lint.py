@@ -99,6 +99,8 @@ BROWSER_ARGS = (
     "--disable-gpu",
     "--no-first-run",
     "--no-default-browser-check",
+    "--password-store=basic",
+    "--use-mock-keychain",
     "--disable-extensions",
     "--disable-sync",
     "--disable-default-apps",

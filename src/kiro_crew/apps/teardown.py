@@ -49,7 +49,7 @@ from kiro_crew.apps.backend import (
     stop_app_backend,
     unstopped_backend_port,
 )
-from kiro_crew.apps.bridges import deregister_app
+from kiro_crew.apps.bridges import deregister_app, discard_agent_copies
 from kiro_crew.apps.hooks_integration import (
     is_cron_cleanup_removed_note,
     is_job_cleanup_removed_note,
@@ -578,6 +578,8 @@ async def teardown_app_runtime(
         except Exception as exc:  # noqa: BLE001
             logger.warning("deregistering app %r failed: %s", name, exc, exc_info=True)
             _fail(f"deregister failed: {exc}")
+    if withdrawing_trust:
+        await loop.run_in_executor(subprocess_executor(), discard_agent_copies, name)
 
     # Reconcile after the teardown so live Bot chats that were affected reload.
     if state is not None:
@@ -700,12 +702,15 @@ async def notify_app_disabled(app: str, *, state: Any = None) -> None:
 
     The app's worker auto-approve grants end FIRST, before its own hook runs, so a
     hook that fails or stalls cannot keep one alive (``worker_auto_approve``). The
-    goal loops on its slots stop next, for the same reason (``app_loops``).
+    goal loops on its slots stop next, for the same reason (``app_loops``), and so do
+    the owner's browser forwards to its hosts' pods (``host_pods_sdk``).
     """
     revoke_worker_auto_approve(app)
     from kiro_crew.apps.app_loops import stop_app_loops  # noqa: PLC0415
+    from kiro_crew.apps.host_pods_sdk import close_app_forwards  # noqa: PLC0415
 
     await stop_app_loops(app, state=state)
+    await close_app_forwards(app, state=state)
     hook = _APP_DISABLE_HOOKS.get(app)
     if hook is None:
         return

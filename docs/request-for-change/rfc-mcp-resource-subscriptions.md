@@ -113,7 +113,9 @@ Goals:
 Not a goal:
 
 - Carrying resource contents in the wake. The wake names the URI, and the session
-  reads what it needs with its own tools.
+  reads what it needs with its own tools. The one exception is a server that
+  opens the server-text channel itself (§4.9.2, "Server-written text"): its own
+  redacted text, at most 64,000 characters, reaches the wake.
 - MCP servers the gateway does not front. Without a pooled backend there is
   nothing for a holder to attach to.
 - Sessions without a dashboard slot, in the first version. `dashboard_slot_key`
@@ -282,7 +284,7 @@ decisions below are the same either way:
 | source | `mcp` |
 | kind | `resources/updated` |
 | key | `<server name> <uri>` |
-| data | nothing beyond the URI |
+| data | nothing beyond the URI, except a server that declares `capabilities.experimental["kirofiles.comment-delta"]`: its own redacted text from `params._meta["kirocrew/text"]`, at most 64,000 characters (§4.9.2) |
 
 The subscription is a webhook subscription on one built-in `mcp` source. It gets
 that RFC's consumer, coalescing, budget, pause and approval posture unchanged. Its
@@ -487,6 +489,54 @@ Instruction: <the instruction the session wrote>
   its section to `docs/system-specs/common/injected-messages.md`. The webhook
   RFC's PR 1 then finds both in place and reuses them.
 
+**Server-written text.** A server whose `initialize` result declares
+`capabilities.experimental["kirofiles.comment-delta"]` (an object) sends, in each
+`notifications/resources/updated`, the finished message for what is new since its
+previous update under `params._meta["kirocrew/text"]`. The holder reads that text
+only from such a server (`resource_holder.DELTA_TEXT_CAPABILITY`, read again on
+every `initialize`); from any other server it is ignored and nothing changes. For
+such a server:
+
+- Each text reaches the wake layer with its update (`ResourceEvent.text`). An
+  update held while its subscribe is answered (the holder's pending URI, or the
+  service's unsaved subscribe) keeps every text, in order, and each is replayed
+  as its own update; a bare update held beside them is replayed too. Each hold
+  keeps at most 20 texts and 64,000 characters per URI (`hold_text`); past
+  either the rest are dropped and the URI gets a "may have changed". Bare
+  updates never count as a loss.
+- The reconnect gap is still reported, as for any server. Suppressing it needs
+  the gateway to attribute a server's replay to the one subscriber it belongs
+  to, which it cannot do yet.
+- An update the gateway routes by URI keeps its `kirocrew/text` and
+  `kirofiles/delta` meta only on a server without caller identity and only for a
+  single stub (`backend_routing._routed_update`): otherwise text meant for one
+  caller cannot be attributed, so each target gets the URI-only update.
+- The wake is a `[Resource update]` frame instead of the envelope below: the
+  server label and subscription id, a line saying the text is the server's own
+  untrusted data with nothing to fetch, a `[Server text]` ... `[End of server
+  text]` block holding only the window's texts (redacted, every delimiter of the
+  frame and the envelope neutralized), then `Instruction: <the session's
+  instruction>` (`none` when it wrote none) and `[End of resource update]`. One
+  wake keeps at most 64,000 characters of text (`DELTA_MAX_CHARS`). A dropped
+  text, an update in the window without text, or any Crew-side loss the server
+  cannot replay (a liveness or budget pause, an unresolved slot, a delivery that
+  raised) adds one line asking the session to read the resource once.
+- It is delivered on the queued path like any resource wake: queued behind a
+  busy turn, or started as its own turn on an idle session. Its queue entry
+  carries `commands_off` (as every resource wake's now does), `outsideText`, so
+  its turn takes no chat mode, and `resourceDelta`. A URI-only update never
+  folds into a queued server-text wake, which says nothing needs fetching; a
+  text never folds into a queued wake; one that arrives while a wake is
+  delivered stays owed; each wake is charged against the daily budget. Steering
+  it into a running turn is left to the per-subscription steer path.
+- Only the server can open this channel, by declaring the capability. There is
+  no owner setting and no session setting for it, and a server that does not
+  declare it is unchanged. The limit is 64,000 characters of text per wake and
+  per held URI, and every text is redacted before it reaches the model.
+- Acceptance: the maintainer accepted this channel as it is, with no owner
+  setting, in a sign-off on the implementing pull request (#58432, comment
+  8073070185). That sign-off is the acceptance of this section.
+
 **What replaces it.** When the webhook RFC's PR 2 lands, the holder writes
 events into its buffer (§4.5) and its `session` consumer delivers them. The
 `resource` origin, the `resource_wake` queue kind, the in-memory coalescer and
@@ -602,9 +652,15 @@ holder shares the session's grant by presenting the same caller.
   `channel_id` as an inline caller, which `_caller_from_register` reads the way
   it reads a claim (§4.10). The holder carries no session token, so none reaches
   a third-party backend's grant caller (§4.4).
-- **The server controls only a URI.** An update carries a URI the server chose. It
-  reaches the model only redacted and inside the webhook RFC's framed excerpt,
-  never as an instruction. The subscription's instruction, which the session
+- **The server controls only a URI, unless it opens the server-text channel.** An
+  update carries a URI the server chose. It reaches the model only redacted and
+  inside the webhook RFC's framed excerpt, never as an instruction. A server
+  that declares `capabilities.experimental["kirofiles.comment-delta"]` also
+  controls its own text in `params._meta["kirocrew/text"]`; only the server can
+  open that channel, and no owner setting gates it. That text is redacted, kept
+  to 64,000 characters, and placed in a `[Server text]` block with every frame
+  and envelope delimiter neutralized; its turn runs with commands, `$` skill
+  expansions and chat mode off, and the text is marked as injected (§4.9.2). The subscription's instruction, which the session
   wrote, is the only part of a wake that instructs.
 - **A server cannot subscribe a session.** Subscriptions come only from the
   session's own tool call, and the existing routing drops an update for a URI no

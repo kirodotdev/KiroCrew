@@ -67,6 +67,35 @@ def register_pre_exec_stop(name: str, stop: PreExecStop) -> Callable[[], None]:
     return _unregister
 
 
+#: Blocking stops for the second signal's force exit, which runs no stop above.
+_force_exit_stops: dict[str, Callable[[], object]] = {}
+
+
+def register_force_exit_stop(name: str, stop: Callable[[], object]) -> Callable[[], None]:
+    """Run blocking *stop* in the second signal's force exit, until unregistered.
+
+    That exit runs on a thread of its own while the loop may be stuck, so *stop* must be
+    bounded, safe to run off the loop and safe to repeat. *name* and the returned
+    unregister callable work as in :func:`register_pre_exec_stop`.
+    """
+    _force_exit_stops[name] = stop
+
+    def _unregister() -> None:
+        if _force_exit_stops.get(name) is stop:
+            del _force_exit_stops[name]
+
+    return _unregister
+
+
+def run_force_exit_stops() -> None:
+    """Run every force-exit stop in turn; never raises."""
+    for name, stop in list(_force_exit_stops.items()):
+        try:
+            stop()
+        except Exception:  # noqa: BLE001 - the exit must still run
+            logger.debug("%s stop before the force exit failed", name, exc_info=True)
+
+
 #: What a run's log lines call the step it comes before, and what then goes on
 #: anyway: the in-place restart, or the gateway's hard exit.
 _OCCASIONS = {"restart": "restarting", "exit": "exiting"}
@@ -143,8 +172,9 @@ async def drain_queued_writes(*, occasion: str = "restart") -> None:
 
     Neither an exec nor ``os._exit`` runs ``atexit``, where these queues otherwise
     drain: the session's log, whose buffer holds the last thing each session did;
-    queued trace spans; and the member event log, whose tail is the newest
-    transitions. The two log drains run on the teardown pool and every drain has its
+    queued trace spans; the member event log, whose tail is the newest
+    transitions; and the record of the app's own Slack posts. The log drains run
+    on the teardown pool, the Slack post record's on the loop, and every drain has its
     own deadline, so neither a wedged disk nor a saturated default pool can hold the
     exec or exit, and repeating it is a no-op. Called after any pre-exec stops its
     caller runs, since a stop can still write, and before the SEL and ``gateway.log``
@@ -172,13 +202,21 @@ async def drain_queued_writes(*, occasion: str = "restart") -> None:
             logger.warning("the member event log did not fully drain before %s", occasion)
     except Exception:  # noqa: BLE001 - the exec or exit must still run
         logger.debug("the member event log drain failed during shutdown", exc_info=True)
+    try:
+        from kiro_crew.slack import sent_log
+
+        # On the loop, not the teardown pool: a pool its stops filled would queue
+        # this wait behind them, past the post record's own bound.
+        await sent_log.drain_for_shutdown_async()
+    except Exception:  # noqa: BLE001 - the exec or exit must still run
+        logger.debug("the Slack post record drain failed during shutdown", exc_info=True)
 
 
 def drain_queued_writes_blocking() -> None:
     """:func:`drain_queued_writes` for a thread that cannot await; never raises.
 
     The second-signal force exit drains on a thread of its own, where the loop may be
-    stuck: the same three queues in the same order, each bounded inside its own
+    stuck: the same queues in the same order, each bounded inside its own
     module, so a wedged disk delays the exit and never holds it. It reads none of the
     registered stops, so running off the loop is safe.
     """
@@ -202,3 +240,9 @@ def drain_queued_writes_blocking() -> None:
             logger.warning("the member event log did not fully drain before exiting")
     except Exception:  # noqa: BLE001 - the exit must still run
         logger.debug("the member event log drain failed during shutdown", exc_info=True)
+    try:
+        from kiro_crew.slack import sent_log
+
+        sent_log.drain_for_shutdown()
+    except Exception:  # noqa: BLE001 - the exit must still run
+        logger.debug("the Slack post record drain failed during shutdown", exc_info=True)

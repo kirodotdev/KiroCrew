@@ -42,6 +42,7 @@ from kiro_crew.portability_archive import (
     _chat_stem,
     _entry_is_link,
     _in_rebuildable_dir,
+    _is_damaged_segment,
     _is_excluded,
     _is_rotation_header,
     _keep_top_level_transcript,
@@ -657,8 +658,11 @@ def _chat_companions(mc_real: str, stem: str) -> Iterator[tuple[PurePath, int]]:
         lambda rel: len(rel.parts) == 3 and _rotation_segment_for_stem(rel.name, stem),
     ):
         try:
-            if _is_rotation_header(_read_first_line_fd(fd)):
+            first = _read_first_line_fd(fd)
+            if _is_rotation_header(first):
                 yield rel, fd
+            elif _is_damaged_segment(first):
+                logger.warning("Export: left behind %r, its header is damaged", rel.name)
         finally:
             os.close(fd)
 

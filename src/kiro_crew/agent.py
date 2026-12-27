@@ -148,6 +148,7 @@ from kiro_crew.agent_parts.spec_build import (
     is_managed_prompt,
 )
 from kiro_crew.agent_parts.spec_files import (
+    _HELD_SPEC_LOCKS,
     _SPEC_LOCK_REFUSALS,
     KIRO_AGENTS_DIR,
     _atomic_json_write,
@@ -450,6 +451,7 @@ if TYPE_CHECKING:  # served by ``__getattr__`` at runtime; named here for mypy
         hook_documents_suppressed_commands,
         hook_documents_to_object_form,
         is_unc_shape,
+        kiro_hooks_dir_within_path_rules,
         normalize_spec_hooks,
         unc_probe_allowed,
         unsent_kiro_hook_rows,
@@ -476,6 +478,7 @@ if TYPE_CHECKING:  # served by ``__getattr__`` at runtime; named here for mypy
         crew_owned_mcp_servers,
         drop_policy_markers,
         emission_eligible_mcp_servers,
+        is_crew_owned_launch,
         managed_mcp_spec_entry,
         managed_member_transport,
         policy_cache_only_env,
@@ -977,7 +980,7 @@ _aim_skill_paths = _all_skill_paths
 _DEFAULT_KIRO_HOOKS_DIR = Path.home() / ".kiro" / "hooks"
 
 
-def resolved_kiro_hooks_dir() -> Path:
+def resolved_kiro_hooks_dir(mc_cfg: dict | None = None) -> Path:
     """The user's ``~/.kiro/hooks`` directory, honouring ``agent.kiro_hooks_dir``.
 
     Reads ``~/.kiro/crew/config.json`` and resolves the configured directory
@@ -985,11 +988,14 @@ def resolved_kiro_hooks_dir() -> Path:
     (:func:`kiro_crew.agent_materialization.kiro_hooks.resolve_kiro_hooks_dir`),
     so the standalone ``*.json`` hook-file loader and the script autoimport read
     one directory under one rule. Falls back to ``~/.kiro/hooks`` on any failure.
+    *mc_cfg* is a ``config.json`` already read, for a caller that derives more from the
+    same snapshot.
     """
-    try:
-        mc_cfg = _load_json(_mc_config_path()) or {}
-    except Exception:  # noqa: BLE001 - a missing/unreadable config falls back
-        mc_cfg = {}
+    if mc_cfg is None:
+        try:
+            mc_cfg = _load_json(_mc_config_path()) or {}
+        except Exception:  # noqa: BLE001 - a missing/unreadable config falls back
+            mc_cfg = {}
     agent_cfg = mc_cfg.get("agent") if isinstance(mc_cfg, dict) else None
     # audit=False: this runs on every KAS turn, so a rejected override must not
     # warn and SEL-audit each time -- the install path (audit default True) reports
@@ -1053,6 +1059,7 @@ _EXPORTS_BY_OWNER: dict[str, tuple[str, ...]] = {
         "hook_document_unsent_reason",
         "hook_documents_to_object_form",
         "unsent_kiro_hook_rows",
+        "kiro_hooks_dir_within_path_rules",
         "_FILENAME_EVENT_SUFFIXES",
         "_HOOK_HEADER_SCAN_LINES",
         "_HOOK_HEADER_RE",
@@ -1080,6 +1087,7 @@ _EXPORTS_BY_OWNER: dict[str, tuple[str, ...]] = {
         "_mcp_server_emission_eligible",
         "emission_eligible_mcp_servers",
         "crew_owned_mcp_servers",
+        "is_crew_owned_launch",
         "_gated_off_servers",
         "managed_mcp_spec_entry",
         "with_managed_launch",
@@ -1475,8 +1483,9 @@ def _refresh_dynamic_fields(
     from kiro_crew.config.loader import DEFAULT_MODEL
 
     # Default-model tracking: when the model is managed (not an explicit user
-    # pick), re-sync it from the shipped defaults.json so a default bump reaches
-    # existing installs. Agents with no sidecar entry are left untouched.
+    # pick), re-sync it from the operator's agent.json, else the shipped
+    # defaults.json, so a default bump reaches existing installs. Agents with no
+    # sidecar entry are left untouched. A fork takes the shipped default alone.
     #
     # The assignment is unconditional for a managed spec, falling back to the
     # inherit sentinel when the template pins nothing, so a managed spec converges
@@ -1487,7 +1496,8 @@ def _refresh_dynamic_fields(
     #
     # The read is strict: the lenient default folds an unreadable sidecar into
     # ``None`` ("no opinion"), so a transient read error would decide the model.
-    # An unreadable sidecar HOLDS the spec's model until the next readable pass.
+    # An unreadable sidecar HOLDS the spec's model until the next readable pass, and
+    # so does an unreadable agent.json.
     try:
         managed = agent_state.get_model_managed(name, strict=True)
     except (OSError, ValueError):
@@ -1499,8 +1509,16 @@ def _refresh_dynamic_fields(
         )
         managed = None
     if managed:
-        shipped_model = (_load_json(_shipped_defaults()) or {}).get("model")
-        config["model"] = shipped_model or DEFAULT_MODEL
+        try:
+            overrides = {} if fork else _load_crew_config(_user_overrides_path())
+        except CrewConfigUnreadable:
+            logger.warning("Leaving the %s spec's model as it is", name, exc_info=True)
+        else:
+            # As a first build takes it: an "auto" written there outranks the shipped default.
+            own = overrides.get("model")
+            own = own.strip() if isinstance(own, str) else ""
+            shipped_model = (_load_json(_shipped_defaults()) or {}).get("model")
+            config["model"] = _model_migration.get(own, own) or shipped_model or DEFAULT_MODEL
 
     # The global agent.model, config.local.json merged over config.json, is the
     # user-facing authority. An explicit pick (not the "auto" sentinel) is

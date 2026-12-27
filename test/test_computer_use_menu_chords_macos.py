@@ -28,6 +28,7 @@ from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture i
     _req,
     _stage_window,
     fakes_fixture,
+    keys_fixture,
 )
 from test_computer_use_ffi import _H_ELEMENT, _Fakes
 
@@ -410,6 +411,7 @@ def _focus_writes(fakes: _Fakes) -> list:
     return [args for args in writes if args[1] == "AXFocused"]
 
 
+@pytest.mark.usefixtures("keys")
 class TestThroughTheDriver:
     def test_a_background_menu_shortcut_sends_nothing(self, fakes: _Fakes) -> None:
         _stage_textedit(fakes)

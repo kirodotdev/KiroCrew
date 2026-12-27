@@ -22,6 +22,7 @@ from kiro_crew import platform_compat
 from kiro_crew.chat_names import ClearedName
 from kiro_crew.credential_cut import MARK, cut_head
 from kiro_crew.dashboard.chat_utils import dashboard_slot_key
+from kiro_crew.dashboard.external_turns import child_report_mark
 from kiro_crew.dashboard.slot_ownership import app_holds_gateway_key
 from kiro_crew.dashboard.state import (
     MAX_LIVE_SLOTS,
@@ -313,6 +314,9 @@ def inject_workflow_result(
             # exactly one identity-carrying door — an unconditional explicit
             # frame here carries no ``meta.mid``, so the client renders the same
             # result twice whenever append's own broadcast also fires.
+            # A run a webhook's turn started reports what that turn asked for, so its
+            # result stays out of memory too.
+            unsaved = child_report_mark(snapshot)
             window_mid = row_mid(
                 append_and_surface(
                     state,
@@ -320,7 +324,7 @@ def inject_workflow_result(
                     "assistant",
                     msg,
                     "msg msg-a",
-                    meta={"kind": "workflow_result"},
+                    meta={"kind": "workflow_result", **unsaved},
                 )
             )
             # Persist so a follow-up chat turn has the result as context.
@@ -346,7 +350,12 @@ def inject_workflow_result(
                     # under the SAME per-session lock the slot save takes, so the
                     # write collapses to a no-op when the save already landed it.
                     append_if_absent_off_loop(
-                        state.conversation_log, session_key, "assistant", msg, mid=window_mid
+                        state.conversation_log,
+                        session_key,
+                        "assistant",
+                        msg,
+                        mid=window_mid,
+                        extra_meta=unsaved,
                     )
             except Exception:  # noqa: BLE001
                 pass

@@ -833,8 +833,9 @@ def terminate_popen_tree_pinned(proc: subprocess.Popen[Any], *, grace_secs: floa
     by pid right after its start id is re-read. A child already reaped is not inspected because
     its pid may now name an unrelated process. A descendant read that fails or
     raises stops the direct child alone, as a plain ``terminate()``/``kill()``
-    would. Raises what ``Popen.wait`` raises. POSIX only; a Windows caller uses
-    :func:`kill_popen_tree`.
+    would. Raises what ``Popen.wait`` raises, ``TimeoutExpired`` for a child that has
+    not ended :data:`REAP_TIMEOUT_SECS` after its ``kill()`` included. POSIX only; a
+    Windows caller uses :func:`kill_popen_tree`.
     """
     poll_secs = 0.05  # how often the grace re-reads the descendants' start ids
     try:
@@ -857,7 +858,9 @@ def terminate_popen_tree_pinned(proc: subprocess.Popen[Any], *, grace_secs: floa
         proc.wait(timeout=wait_secs)
     except subprocess.TimeoutExpired:
         proc.kill()
-        proc.wait()
+        for pid, start_id in descendants or ():  # their grace is over, and the wait may raise
+            _signal_pinned_pid(pid, start_id, SIGKILL)
+        proc.wait(timeout=REAP_TIMEOUT_SECS)
     if not descendants:
         return
     while time.monotonic() < deadline and any(

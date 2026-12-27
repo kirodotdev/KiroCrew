@@ -293,6 +293,7 @@ WAKE_ARMING_TOOLS: frozenset[str] = frozenset(
         "cron_resume",
         "cron_trigger",
         "register_hook",
+        "webhook_connection",
         "spawn_run",
         "spawn_continue",
         "workflow_run",
