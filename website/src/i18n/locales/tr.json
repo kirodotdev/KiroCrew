@@ -194,6 +194,12 @@
     "unsent": "{{error}}\n\nMesaj gönderilmedi. Yeniden denemek için kopyalayın:\n{{message}}"
   },
   "appSdk": {
+    "chatDelete": {
+      "asked_by": "{{app}} uygulaması bu sohbeti tüm geçmişiyle silmek istiyor. Bu işlem geri alınamaz.",
+      "confirm": "Sohbeti sil",
+      "running": "Bu sohbette hâlâ bir yanıt sürüyor. Sohbeti silmek yanıtı durdurur.",
+      "title": "“{{title}}” silinsin mi?"
+    },
     "browserSites": {
       "add_allow": "Siteye izin ver",
       "add_app_details": "Geliştiren: {{author}} · uygulama kimliği {{id}}",

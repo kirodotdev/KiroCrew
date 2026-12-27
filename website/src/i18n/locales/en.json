@@ -158,6 +158,12 @@
       "app_off": "This app is turned off, so it can't show the browser. Turn it on in Apps to see the page again.",
       "actions": "What the Bot did"
     },
+    "chatDelete": {
+      "asked_by": "The app {{app}} asks to delete this chat and its whole history. This cannot be undone.",
+      "confirm": "Delete chat",
+      "running": "This chat is still answering. Deleting it stops the answer.",
+      "title": "Delete “{{title}}”?"
+    },
     "browserSites": {
       "add_title": "Allow a new browsing site?",
       "add_asked_by": "{{app}} asks to add the site below to the pages its own agent may browse.",
