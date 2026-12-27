@@ -8879,8 +8879,11 @@ adopted record is never moved to a newer pin by itself. The providers are
 kept in `_builtin_providers`, so `release_app` hands a seam back to them after a
 disable, as it hands one back to a wheel copy's. A third-party record, a record
 installed from another source under the pinned name, a record whose execution grant
-lapsed and a tree without the hook register nothing, and a hook that raises is logged
-and skipped. The hook runs once per process and its providers answer for the life of
+lapsed and a tree without the hook register nothing, and a hook that raises or exits
+(`SystemExit`) is logged and skipped (as an `ImportError` naming the exception type alone, with no
+cause for an exit), its modules rolled back as `load_app_module`'s are (kept when
+it had already registered a provider, which imports from them at call time), so
+the later pin rows and the frozen worker slot modes still load. The hook runs once per process and its providers answer for the life of
 the process, whether or not the app is enabled, as a wheel copy's do. Pinned by
 `test_app_seams.py::TestAnAdoptedTreeWhoseWheelCopyIsGone`.
 `test_core_aws_control_decoupling.py` is the gate: no module
@@ -12261,7 +12264,11 @@ on this computer's gateway only from a crew (below). It opens each `openOnEnable
 window, registers each shortcut, and closes and releases everything for an app that is
 disabled, gone, or whose declaration changed. A cached link token is re-resolved
 once it is 240 s old, before the gateway's 300 s link window refuses it
-(`website/electron/link-token-age.js`); a borrowed session cookie is never aged out.
+(`website/electron/link-token-age.js`); a borrowed session cookie is never aged out, and a
+request that carries one goes over Electron's own network stack
+(`website/electron/gateway-request.js`): the gateway pins a session to the loopback address
+the window signed in from, and Node can resolve `localhost` to the other one. A sign-in the
+gateway refuses twice in one tick is named in the log once.
 A probe that is refused is still re-resolved once; one that cannot be answered leaves
 every window and shortcut as it is.
 Every probe makes the gateway rebuild every app's row, so while none of the shell's
@@ -12671,6 +12678,7 @@ Writers: `apps/desktop_manifest.py`, `apps/desktop_capabilities.py`, `apps/manif
 `website/electron/mochi/hostHandOff.js`,
 `website/electron/dashboard-session.js`, `website/electron/main.js`, `scripts/adoption_pin.py`,
 `website/electron/mochi/index.js`, `website/electron/mochi/instanceGate.js`,
+`website/electron/gateway-request.js`,
 `website/src/desktopWindow/desktopWindowTarget.ts`,
 `apps/routes_listing.py`,
 `website/src/desktopWindow/DesktopWindowRoot.tsx`, `website/src/components/AppHost.tsx`,
@@ -12685,6 +12693,7 @@ Tests: `test/test_app_manifest_desktop.py`, `test/test_app_desktop_capabilities.
 `website/electron/test/app-local-files.test.js`,
 `website/electron/test/app-window-gateways.test.js`,
 `website/electron/test/app-window-host.test.js`,
+`website/electron/test/gateway-request.test.js`,
 `website/electron/test/app-window-host-span.test.js`,
 `website/electron/test/app-window-host-prefs.test.js`,
 `website/electron/mochi/test/hostHandOff.test.js`,

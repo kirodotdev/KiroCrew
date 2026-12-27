@@ -422,7 +422,10 @@ def _open_streams() -> None:
     cannot be read. Blocks."""
     from kiro_crew.dashboard import crew_api_instance_events as instance_events
     from kiro_crew.dashboard import local_authorization
+    from kiro_crew.executors import warm_crew_executors
 
+    # First: a disk that hangs from here on must not keep the owner's revoke from a thread.
+    warm_crew_executors()
     try:
         grants = local_authorization.gateway_local_authorization().chat_list_grants()
     except Exception as exc:  # noqa: BLE001 - the owner's stream is still opened

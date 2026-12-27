@@ -194,6 +194,7 @@ function pointInRegions(regions, x, y) {
  *   cookieHeader?: (backendUrl: string, value: string) => string,
  *   portShared?: (backendUrl: string) => boolean,
  *   fetchImpl?: typeof fetch,
+ *   cookieFetchImpl?: typeof fetch | null,
  *   preloadPath: string,
  *   log?: (line: string) => void,
  *   platform?: string,
@@ -210,6 +211,7 @@ function pointInRegions(regions, x, y) {
  *   userActive?: () => boolean,
  *   overlayContentProtection?: boolean,
  * }} deps `userActive` is true while one of the shell's windows is focused.
+ *   `cookieFetchImpl` sends what carries a borrowed session cookie (gateway-request.js).
  */
 function createAppWindowHost(deps) {
   const { electron, preloadPath } = deps;
@@ -220,6 +222,7 @@ function createAppWindowHost(deps) {
   const now = deps.now || Date.now;
   const idleTicks = createIdleTicks(deps.userActive || (() => false));
   const fetchImpl = deps.fetchImpl || globalThis.fetch;
+  const fetchAs = (auth) => (auth.viaCookie && deps.cookieFetchImpl) || fetchImpl;
   const reservations = deps.reservations || shellShortcutReservations;
   const timers = deps.timers || {};
   const registerCaptureSurface = deps.registerCaptureSurface
@@ -345,7 +348,7 @@ function createAppWindowHost(deps) {
     const req = auth.value ? withAuth(path, auth) : null;
     if (!req) return null;
     try {
-      const res = await fetchImpl(req.url, {
+      const res = await fetchAs(auth)(req.url, {
         method,
         headers: req.headers,
         redirect: "manual",
@@ -368,9 +371,10 @@ function createAppWindowHost(deps) {
     if (!backendOrigin || targetOf(app).instanceId !== SELF_GATEWAY) return;
     const request = async () => {
       const auth = await authFor(false);
-      return auth.value ? withAuth(APP_VIEW_PATH, auth) : null;
+      const req = auth.value ? withAuth(APP_VIEW_PATH, auth) : null;
+      return req && { ...req, fetchImpl: fetchAs(auth) };
     };
-    reportShortcutOpen({ app, fetchImpl, request, timeoutMs: PROBE_TIMEOUT_MS });
+    reportShortcutOpen({ app, request, timeoutMs: PROBE_TIMEOUT_MS });
   }
 
   /** @returns {Promise<{state: "ok"|"unauthorized"|"unknown", body?: unknown}>} */
@@ -379,7 +383,7 @@ function createAppWindowHost(deps) {
     const req = withAuth(APP_LIST_PATH, auth);
     if (!req) return { state: "unknown" };
     try {
-      const res = await fetchImpl(req.url, {
+      const res = await fetchAs(auth)(req.url, {
         headers: req.headers,
         redirect: "manual",
         signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
@@ -1301,7 +1305,10 @@ function createAppWindowHost(deps) {
         auth = await authFor(true);
         if (!auth.value) return;
         result = await probe(auth);
-        if (result.state === "unauthorized") cachedAuth = { value: "", viaCookie: false };
+        if (result.state === "unauthorized") {
+          cachedAuth = { value: "", viaCookie: false };
+          logOnce("app-window-host: the gateway refused this app's sign-in (401 or 403); no app window opens until it accepts it");
+        }
       }
       // Re-checked after the awaits: a suspend that landed mid-probe wins.
       if (suspended || !started || result.state !== "ok") return;

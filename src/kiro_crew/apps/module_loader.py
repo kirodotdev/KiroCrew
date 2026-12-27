@@ -180,7 +180,7 @@ def _app_module_keys(app_name: str) -> list[str]:
     """Every sys.modules key owned by this app — the synthetic root included."""
     root = _app_namespace_root(app_name)
     prefix = f"{root}."
-    return [k for k in sys.modules if k == root or k.startswith(prefix)]
+    return [k for k in list(sys.modules) if k == root or k.startswith(prefix)]
 
 
 def _normalized_dir(path: str | os.PathLike[str]) -> str:
@@ -333,7 +333,7 @@ def _app_module_snapshot(app_name: str) -> dict[str, Any]:
     and leave the overwriting object in place on rollback, diverging from the
     module the first hook's registered handlers came from.
     """
-    return {k: sys.modules[k] for k in _app_module_keys(app_name)}
+    return {k: m for k in _app_module_keys(app_name) if (m := sys.modules.get(k)) is not None}
 
 
 def _rollback_app_modules(app_name: str, keep: dict[str, Any]) -> None:

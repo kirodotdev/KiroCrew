@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import secrets
 from collections.abc import Iterable, Mapping
-from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -45,7 +44,6 @@ from kiro_crew.apps.crew_api_grant import (
     unattended_tools,
 )
 from kiro_crew.dashboard import local_authorization as la
-from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK
 from kiro_crew.dashboard.local_authorization_audit import Change, write_audited
 from kiro_crew.sel import sel
 
@@ -152,8 +150,13 @@ def turn_on(
         live = _live_of(state, app)
         earned = earns_grant(terms.scopes)
         # A grant of an earlier install of this name is never this install's: a
-        # reinstall gets a new grant, whatever an uninstall could not revoke.
-        same = [(gid, g) for gid, g in live if same_install_digest(g.get("install"), terms.install)]
+        # reinstall gets a new grant, whatever an uninstall could not revoke. Nor is one
+        # the owner asked to revoke kept: this write revokes it.
+        same = [
+            (gid, g)
+            for gid, g in live
+            if same_install_digest(g.get("install"), terms.install) and not store.revoke_asked(gid)
+        ]
         keep = same[-1] if same and earned else None
         # Decided under the lock that also revokes, so a revoke cannot slip between.
         make = earned and create
@@ -209,10 +212,8 @@ def turn_off(store: la.LocalAuthorization, app: str, *, caller: str) -> str | No
     live = _live_of(store._read(), app)
     if not live or live[-1][1]["status"] == la.PAUSED:
         return live[-1][0] if live else None
-    # A pause revokes nothing, but its write may drop an expired grant whose stream goes.
     # On the event loop it waits for no lock.
-    tidy = not la.on_event_loop()
-    with store._revocations(announce=False, tidy=tidy), la._unwaited_on_loop(la._LOCK):
+    with store._revocations(announce=False), la._unwaited_on_loop(la._LOCK):
         now = store._clock()
         state = store._load()
         live = _live_of(state, app)
@@ -248,10 +249,8 @@ def narrow(store: la.LocalAuthorization, app: str, scopes: Iterable[str], *, cal
     # A change that drops nothing takes no lock of the record, so it waits for none.
     if not any(narrower(g) for _gid, g in _live_of(store._read(), app)):
         return
-    # On the event loop a lock held elsewhere refuses the change (``la.RecordBusy``). The
-    # streams' lock is then held around all of it, so no step inside waits for it.
-    streams = la._unwaited_on_loop(RETENTION_LOCK) if la.on_event_loop() else nullcontext()
-    with streams, store._revocations() as revoked, la._unwaited_on_loop(la._LOCK):
+    # On the event loop a lock held elsewhere refuses the change (``la.RecordBusy``).
+    with store._revocations() as revoked, la._unwaited_on_loop(la._LOCK):
         now = store._clock()
         state = store._load()
         live = _live_of(state, app)
@@ -356,7 +355,7 @@ def access_token(
     now = store._clock()
     with la._LOCK:
         live = _live_of(store._load(), app)
-    if not live:
+    if not live or store.revoke_asked(live[-1][0]):
         raise NoInstalledGrant(NO_GRANT)
     grant_id, grant = live[-1]
     if presented_install is not None and not same_install_digest(
