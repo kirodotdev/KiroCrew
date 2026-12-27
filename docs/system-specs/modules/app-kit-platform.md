@@ -15568,7 +15568,8 @@ launched; the transport is in `cloud/` ([cloud](cloud.md), "Pods on an app's hos
   that host's pod cookie, reaches no pod through it. Before the relay is made, one
   `GET /api/version` naming the tagged link goes through the forward
   (`host_pod_link_relay.admitted_name`): a pod of a commit that predates tagged links
-  answers `403 Host header not allowed`, and is opened at its untagged name instead.
+  answers `403 Host header not allowed`, and the open is refused (`LinkNameUnsupported`):
+  every host's pod on that port shares its untagged name, so `up` a newer commit, then open it.
   `pod_open` then
   takes the pod's token over a second,
   short forward from the host's handout (started with the SHA-256 of a one-time secret, so
