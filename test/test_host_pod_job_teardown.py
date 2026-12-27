@@ -89,7 +89,10 @@ def test_each_step_of_a_down_has_only_the_seconds_left(host) -> None:
 
 @pytest.mark.parametrize(
     ("answer", "refused"),
-    [("fatal: 'x' is not a working tree", False), ("fatal: cannot remove a locked working tree", True)],
+    [
+        ("fatal: 'x' is not a working tree", False),
+        ("fatal: cannot remove a locked working tree", True),
+    ],
 )
 def test_a_down_asks_git_to_drop_its_own_worktree_alone(host, answer, refused) -> None:
     """A clone that never held the tree is done; any other refusal keeps the name."""
