@@ -392,7 +392,7 @@ def _emit_session_urls(port: int, token: str) -> None:
                 print(f"{tailnet_url}/?token={token}")
                 if state.funnel is True:
                     # Warn only: refusing the link on Funnel is a product decision.
-                    print(f"⚠  {tailnet_serve.FUNNEL_DETAIL}", file=sys.stderr)
+                    print(f"⚠  {tailnet_serve.ServeState.FUNNEL_DETAIL}", file=sys.stderr)
             else:
                 print()
                 print(

@@ -338,6 +338,18 @@ def sanitize_profile(text: str) -> str:
     return cleaned
 
 
+def _home_dir() -> Path:
+    """Return the user's home directory.
+
+    A one-line indirection purely so tests can simulate an unresolvable home
+    without monkeypatching ``pathlib.Path.home`` itself. Patching that class
+    attribute mutates pathlib process-wide for the duration of the test, which
+    breaks unrelated code calling ``Path.home()`` and corrupted ``WindowsPath``
+    internals on the Windows CI shard.
+    """
+    return Path.home()
+
+
 def pyspy_candidates() -> tuple[Path, ...]:
     """Explicit install locations to probe before falling back to ``PATH``.
 

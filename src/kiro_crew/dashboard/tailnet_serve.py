@@ -174,6 +174,13 @@ class ServeState:
     other surface. No publish or withdraw guard reads it.
     """
 
+    # A class attribute, not a field: the sentence appended to ``detail`` on Funnel.
+    # Kept off the module namespace so the module's names stay as they were.
+    FUNNEL_DETAIL = (
+        "Tailscale Funnel is also on for this port, so the dashboard is reachable from "
+        "the public internet, not only from your tailnet."
+    )
+
     published: bool | None
     configured: bool | None
     detail: str
@@ -446,29 +453,6 @@ def _has_port_shaped_keys(node: Any) -> bool:
     return False
 
 
-#: Appended to the "ours" detail when the mount is also on Funnel.
-FUNNEL_DETAIL = (
-    "Tailscale Funnel is also on for this port, so the dashboard is reachable from the "
-    "public internet, not only from your tailnet."
-)
-
-
-def _funnel_on(doc: Any, https_port: int) -> bool | None:
-    """Whether the serve document's ``AllowFunnel`` map turns Funnel on for *https_port*.
-
-    Upstream keys that map by ``host:port`` with a boolean value. An absent map
-    is ``False`` (no Funnel is configured); a map of another shape is ``None``.
-    """
-    if not isinstance(doc, dict):
-        return None
-    allow = doc.get("AllowFunnel")
-    if allow is None:
-        return False
-    if not isinstance(allow, dict):
-        return None
-    return any(_key_port(str(k)) == https_port and v is True for k, v in allow.items())
-
-
 def _mount_subtrees(node: Any, mount: str) -> list[Any]:
     """Subtrees whose own dict key is *mount*, at any depth.
 
@@ -580,10 +564,19 @@ def serve_state(port: int, *, https_port: int = SERVE_HTTPS_PORT) -> ServeState:
             port_free=False,
         )
     if any(_find_proxy_target(m, needles) for m in mounts):
-        funnel = _funnel_on(doc, https_port)
+        # Whether ``AllowFunnel`` (keyed ``host:port``, boolean values) puts our
+        # port on Funnel: an absent map is ``False``, a map of another shape ``None``.
+        allow = doc.get("AllowFunnel") if isinstance(doc, dict) else []
+        funnel: bool | None
+        if allow is None:
+            funnel = False
+        elif not isinstance(allow, dict):
+            funnel = None
+        else:
+            funnel = any(_key_port(str(k)) == https_port and v is True for k, v in allow.items())
         detail = f"Serve is proxying {https_port}{SERVE_MOUNT} to the dashboard " f"on port {port}."
         if funnel is True:
-            detail += " " + FUNNEL_DETAIL
+            detail += " " + ServeState.FUNNEL_DETAIL
         return ServeState(True, True, detail, port_free=False, funnel=funnel)
     return ServeState(
         False,

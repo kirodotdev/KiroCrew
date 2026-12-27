@@ -1124,7 +1124,7 @@ class TestFunnelIsReported:
         state = self._state({f"{self._HOST}:443": True})
         assert (state.published, state.configured, state.port_free) == (True, True, False)
         assert state.funnel is True
-        assert state.detail.endswith(tailnet_serve.FUNNEL_DETAIL)
+        assert state.detail.endswith(ServeState.FUNNEL_DETAIL)
 
     def test_no_funnel_map_reads_as_tailnet_only(self) -> None:
         state = self._state(None)
@@ -1138,7 +1138,7 @@ class TestFunnelIsReported:
     def test_an_unreadable_funnel_map_is_unknown(self) -> None:
         state = self._state(["not", "a", "map"])
         assert (state.published, state.funnel) == (True, None)
-        assert tailnet_serve.FUNNEL_DETAIL not in state.detail
+        assert ServeState.FUNNEL_DETAIL not in state.detail
 
     def test_funnel_is_not_read_for_a_foreign_handler(self) -> None:
         state = self._state({f"{self._HOST}:443": True}, target="http://127.0.0.1:8080")

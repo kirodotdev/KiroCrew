@@ -271,11 +271,11 @@ class TestAFunnelMountIsWarnedAbout:
         return capsys.readouterr()
 
     def test_funnel_keeps_the_link_and_adds_one_warning(self, home, monkeypatch, capsys):
-        from kiro_crew.dashboard.tailnet_serve import FUNNEL_DETAIL
+        from kiro_crew.dashboard.tailnet_serve import ServeState
 
         out = self._run(home, monkeypatch, capsys, funnel=True)
         assert f"https://box.ts.net/?token={SESSION}" in out.out
-        assert out.err.count(FUNNEL_DETAIL) == 1
+        assert out.err.count(ServeState.FUNNEL_DETAIL) == 1
 
     @pytest.mark.parametrize("funnel", [False, None])
     def test_no_warning_without_funnel(self, home, monkeypatch, capsys, funnel):
