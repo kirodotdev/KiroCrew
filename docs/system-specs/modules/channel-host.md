@@ -927,9 +927,13 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   took any of them off the entry drops the answer), the channels policy and its
   conversation posture still permit it, the Bot's messaging and channel
   governance still allow it (`bot_permitted`), and no operator
-  `hooks.confirm_tools` pattern names the Bot's `reply_in_thread` under any name
-  its chat knows the server by (`read_only_turn.reply_confirmed`; nobody is there
-  to confirm a gateway post, so it is refused; no hooks config read refuses). The
+  `hooks.confirm_tools` pattern names the Bot's `reply_in_thread` under a name its
+  chat mounts this server's facade under: the spec its session reads, a linked
+  template's included, plus the grants the chat is given, never another
+  connection's name (`read_only_turn.reply_confirmed`; nobody is there to confirm
+  a gateway post, so it is refused; a spec that does not resolve, or no hooks
+  config read, refuses). It asks the tables once more right before the post picks
+  its server. The
   answer sees only the message and is not written
   to the Bot's chat. Another chat app's entry has no people record and keeps
   every listed sender's turn as before.

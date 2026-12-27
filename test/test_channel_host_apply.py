@@ -300,12 +300,16 @@ class TestApplyConfig:
             # No Bot chat to read the spec of, and no hooks config read: fails closed.
             assert await post("unknown") is False
         home = str(tmp_path)
-        own = {"mcpServers": {"support": host_facade("slack-momo", "momo", home)}}
-        other = {"slack": host_facade("slack-other", "momo", home)}
-        # The spec's own mount counts; another connection's alias does not.
-        assert read_only_turn.facade_aliases(own, other, "slack-momo", "momo") == {"support"}
+        own = {
+            "mcpServers": {
+                "support": host_facade("slack-momo", "momo", home),
+                "slack": host_facade("slack-other", "momo", home),
+            }
+        }
+        # The mount of this connection counts; another connection's alias does not.
+        assert read_only_turn.facade_aliases(own, "slack-momo", "momo") == {"support"}
         slot = SimpleNamespace(agent="momo", project=None, agent_kind="")
-        monkeypatch.setattr(read_only_turn, "_bot_spec", lambda slot: own)
+        monkeypatch.setattr(read_only_turn, "_mounted_spec", lambda slot, key: own)
         for patterns, confirmed in (
             ([], False),
             (["@support/reply_in_thread"], True),
@@ -317,17 +321,20 @@ class TestApplyConfig:
                 )
             )
             assert (
-                read_only_turn.reply_confirmed(state, slot, "", "slack-momo", "momo") is confirmed
+                read_only_turn.reply_confirmed(
+                    state, slot, "dashboard:chat-Momo", "slack-momo", "momo"
+                )
+                is confirmed
             )
 
-        def unreadable(slot: Any) -> dict[str, Any]:
-            raise OSError("spec unreadable")
+        def unreadable(slot: Any, key: str) -> dict[str, Any]:
+            raise LookupError("no spec resolves")
 
-        monkeypatch.setattr(read_only_turn, "_bot_spec", unreadable)
+        monkeypatch.setattr(read_only_turn, "_mounted_spec", unreadable)
         state = SimpleNamespace(
             context_builder=SimpleNamespace(hooks=HookManager(HooksConfig(confirm_tools=[])))
         )
-        assert read_only_turn.reply_confirmed(state, slot, "", "slack-momo", "momo") is True
+        assert read_only_turn.reply_confirmed(state, slot, "k", "slack-momo", "momo") is True
         assert h.replied == []
 
     @pytest.mark.asyncio
@@ -1076,3 +1083,41 @@ def _drop_keys(server: host.ServerProcess) -> Any:
         server.event_keys.pop(name, None)
 
     return remove
+
+
+def test_the_mounted_spec_is_the_session_s_read_with_the_chat_s_grants(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The confirm check reads the spec the Bot's session reads (a linked template
+    included) and the grants the chat is given, through the same two calls; a spec
+    that does not resolve refuses."""
+    from kiro_crew.acp import session_mcp
+    from kiro_crew.channel_host import bot_grant, read_only_turn
+    from kiro_crew.config import loader
+
+    reads: list[tuple[Any, ...]] = []
+    linked = {"tools": ["*"], "mcpServers": {"support": {"args": ["x"]}}}
+
+    def session_read(agent: str, work_dir: Any) -> tuple[Any, None]:
+        reads.append((agent, work_dir))
+        return (linked if agent == "momo-template" else None), None
+
+    monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: KiroCrewConfig()))
+    monkeypatch.setattr(
+        loader,
+        "resolve_agent_bindings",
+        lambda cfg, agent, project, **kw: SimpleNamespace(kiro_agent=agent),
+    )
+    monkeypatch.setattr(session_mcp, "_session_spec_and_snapshot_for", session_read)
+    monkeypatch.setattr(
+        bot_grant, "with_granted_servers", lambda spec, key: {**spec, "granted_to": key}
+    )
+    slot = SimpleNamespace(agent="momo-template", project="/p", agent_kind="")
+    mounted = read_only_turn._mounted_spec(slot, "dashboard:chat-Momo")
+    assert mounted["mcpServers"] == linked["mcpServers"]
+    assert mounted["granted_to"] == "dashboard:chat-Momo"
+    assert reads == [("momo-template", "/p")]
+    with pytest.raises(LookupError):
+        read_only_turn._mounted_spec(
+            SimpleNamespace(agent="gone", project=None, agent_kind=""), "k"
+        )

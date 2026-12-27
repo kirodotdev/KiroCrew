@@ -927,7 +927,6 @@ async def _start_channel_host(
 
             policy_member = member
             sender = str(data.get("user_id") or "")
-            crew_bot = spec.crew_bot
 
             async def post(reply: str) -> bool:
                 # Asked again at each post, the first and every retry: a binding that
@@ -953,7 +952,7 @@ async def _start_channel_host(
                 state = orch.dashboard_state
                 slot = None if state is None else await delivery._resolve_slot(state, session_key)
                 if await asyncio.to_thread(
-                    read_only_turn.reply_confirmed, state, slot, crew_bot, server, bot
+                    read_only_turn.reply_confirmed, state, slot, session_key, server, bot
                 ):
                     logger.info(
                         "channel host: %s/%s reply tool needs the owner's confirmation; "

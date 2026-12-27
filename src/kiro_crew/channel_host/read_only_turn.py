@@ -219,28 +219,26 @@ def _names_facade(entry: object, server: str, bot: str) -> bool:
     return "connect" in words and after("--server") == server and after("--bot") == bot
 
 
-def facade_aliases(
-    spec: dict[str, Any], granted: dict[str, Any], server: str, bot: str
-) -> set[str]:
-    """Every name a Bot's chat mounts *server*'s facade for *bot* under.
+def facade_aliases(spec: dict[str, Any], server: str, bot: str) -> set[str]:
+    """Every name the mounted *spec* of a Bot's chat gives *server*'s facade for *bot*.
 
-    *spec* is the Bot's own agent spec and *granted* its grants
-    (``bot_grant.granted_servers``). A spec server wins over a grant of the same
-    name (``bot_grant.with_granted_servers``), so that grant is not mounted there.
     A name another connection's facade holds is not this one's.
     """
     declared = spec.get("mcpServers")
     mounted: dict[str, Any] = declared if isinstance(declared, dict) else {}
-    effective = {**{a: e for a, e in granted.items() if a not in mounted}, **mounted}
-    return {alias for alias, entry in effective.items() if _names_facade(entry, server, bot)}
+    return {alias for alias, entry in mounted.items() if _names_facade(entry, server, bot)}
 
 
-def _bot_spec(slot: Any) -> dict[str, Any]:
-    """The agent spec the Bot chat *slot* runs, as on disk. Raises when unreadable."""
-    from pathlib import Path
+def _mounted_spec(slot: Any, session_key: str) -> dict[str, Any]:
+    """The MCP spec the Bot chat *slot* (session *session_key*) mounts. Blocking.
 
-    from kiro_crew.agent import session_agent_spec_path
-    from kiro_crew.agent_discovery_parts.spec_reads import read_agent_spec_strict
+    The spec its session reads (``session_mcp._session_spec_and_snapshot_for``: the
+    project's when trusted, the user level's, a linked template's), plus the grants
+    the chat is given (``bot_grant.with_granted_servers``, which declines one the
+    spec shadows or limits). Raises when the Bot or its spec does not resolve.
+    """
+    from kiro_crew.acp.session_mcp import _session_spec_and_snapshot_for
+    from kiro_crew.channel_host.bot_grant import with_granted_servers
     from kiro_crew.config.loader import KiroCrewConfig, resolve_agent_bindings
 
     cfg = KiroCrewConfig.load()
@@ -254,46 +252,36 @@ def _bot_spec(slot: Any) -> dict[str, Any]:
         )
     except StopIteration as exc:
         raise LookupError(f"Bot {slot.agent!r} does not resolve") from exc
-    name = bindings.kiro_agent
-    if not name:
-        return {}
-    dirs = [Path(slot.project) / ".kiro" / "agents"] if slot.project else []
-    for agents_dir in [*dirs, None]:
-        path = session_agent_spec_path(name, agents_dir=agents_dir)
-        if path is not None:
-            doc = read_agent_spec_strict(path, operation="channel_reply_confirm", source="channel")
-            if not isinstance(doc, dict):
-                raise ValueError(f"spec of {name!r} is not an object")
-            return doc
-    return {}
+    spec, _snapshot = _session_spec_and_snapshot_for(bindings.kiro_agent, slot.project or None)
+    if not isinstance(spec, dict):
+        raise LookupError(f"no spec resolves for {bindings.kiro_agent!r}")
+    return with_granted_servers(spec, session_key)
 
 
-def reply_confirmed(state: Any, slot: Any, crew_bot: str, server: str, bot: str) -> bool:
+def reply_confirmed(state: Any, slot: Any, session_key: str, server: str, bot: str) -> bool:
     """Whether an operator ``hooks.confirm_tools`` pattern names the Bot's reply tool.
 
     The answer is posted by the gateway, not by a tool call, so no PreToolUse gate
     sees it. The owner's confirm rule still holds: a pattern that would ask before
     the Bot's own ``reply_in_thread`` on this server refuses the post, as nobody is
     there to confirm it. It is asked under each name the Bot's chat mounts this
-    server's facade under (:func:`facade_aliases`: its spec's own and its grants),
-    and never another connection's. Fails closed: no Bot chat, a spec that cannot
-    be read, or no hooks config read (``_operator_confirms_call``) refuses.
+    server's facade under (:func:`facade_aliases` over :func:`_mounted_spec`), and
+    never another connection's. Fails closed: no Bot chat, a spec that does not
+    resolve, or no hooks config read (``_operator_confirms_call``) refuses.
     """
     from types import SimpleNamespace
 
-    from kiro_crew.channel_host.bot_grant import granted_servers
     from kiro_crew.dashboard.chat_turn.tool_approval import _operator_confirms_call
 
     if slot is None:
         return True
     try:
-        spec = _bot_spec(slot)
+        spec = _mounted_spec(slot, session_key)
     except Exception:  # noqa: BLE001 - an unread spec may hold the alias a rule names
         logger.warning("channel host: the Bot's spec could not be read; answer held", exc_info=True)
         return True
-    aliases = facade_aliases(spec, granted_servers(crew_bot) if crew_bot else {}, server, bot)
     # With no mount the tool's bare name is still asked.
-    for alias in sorted(aliases) or [""]:
+    for alias in sorted(facade_aliases(spec, server, bot)) or [""]:
         event = SimpleNamespace(
             mcp_server_name=alias, tool_name=REPLY_TOOL, title=REPLY_TOOL, is_shell=False
         )
