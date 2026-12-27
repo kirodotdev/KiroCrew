@@ -326,6 +326,32 @@ def _sync_mcp_to_agent(name: str, enabled: bool, *, remove: bool = False) -> boo
         return _sync_mcp_to_agent_unlocked(name, enabled, remove=remove)
 
 
+def _mount_only_stamped(name: str, spec: Any, *, mounted: Any) -> bool:
+    """Whether a change card's ``MOUNT_ONLY_KEY`` stamp covers *name*.
+
+    Read from the Kiro global's entry (*spec*), the Kiro Crew store's entry and the
+    agent spec's mounted entry (*mounted*). A stamped server holds no whole-server
+    grant: the rebuild strips one (``mcp_sources.sync_shared_server_refs``), and so
+    does an enable.
+    """
+    from kiro_crew.mcp_provenance import mount_only_entry_names
+
+    crew_entry = _get_kirocrew_entry(name)
+    return bool(mount_only_entry_names({name: spec}, {name: crew_entry}, {name: mounted}))
+
+
+def _strip_whole_server_grant(cfg: dict, alias: str) -> bool:
+    """Drop the bare ``@alias`` from ``allowedTools``, keeping per-tool grants."""
+    granted = cfg.get("allowedTools")
+    if not isinstance(granted, list):
+        return False
+    kept = without_mcp_refs(granted, (alias,), per_tool=False)
+    if len(kept) == len(granted):
+        return False
+    granted[:] = kept
+    return True
+
+
 def _page_withholds_grant(name: str, spec: Any, *, mounted: Any) -> bool:
     """Whether enabling *name* mounts it without the whole-server grant, as the rebuild does.
 
@@ -340,11 +366,10 @@ def _page_withholds_grant(name: str, spec: Any, *, mounted: Any) -> bool:
     whole-server grant.
     """
     from kiro_crew.mcp_cleanup import mcp_entry_installs_server
-    from kiro_crew.mcp_provenance import mount_only_entry_names
 
-    crew_entry = _get_kirocrew_entry(name)
-    if mount_only_entry_names({name: spec}, {name: crew_entry}, {name: mounted}):
+    if _mount_only_stamped(name, spec, mounted=mounted):
         return True
+    crew_entry = _get_kirocrew_entry(name)
     return (
         isinstance(spec, dict)
         and not mcp_entry_installs_server(spec)
@@ -385,7 +410,8 @@ def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = Fals
             spec: Any = _config_entry_for(gdata.get("mcpServers", {}), name)
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             spec = None
-        placeholder = _page_withholds_grant(name, spec, mounted=mcp_servers.get(alias))
+        stamped = _mount_only_stamped(name, spec, mounted=mcp_servers.get(alias))
+        placeholder = stamped or _page_withholds_grant(name, spec, mounted=mcp_servers.get(alias))
         if alias not in mcp_servers:
             if not mcp_entry_installs_server(spec):  # a placeholder is nothing to copy
                 return False
@@ -440,6 +466,9 @@ def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = Fals
             if tool_ref not in lst:
                 lst.append(tool_ref)
                 changed = True
+        # A stamped server holds no whole-server grant, so an older one goes.
+        if stamped and _strip_whole_server_grant(cfg, alias):
+            changed = True
         if not ungoverned:
             stale = cfg.get("allowedTools")
             if isinstance(stale, list):
@@ -588,7 +617,10 @@ def _sync_mcp_to_agent_batch_unlocked(names: list[str], enabled: bool) -> None:
         for name in names:
             alias = mcp_server_alias(name)
             spec: Any = _config_entry_for(gdata.get("mcpServers", {}), name)
-            placeholder = _page_withholds_grant(name, spec, mounted=mcp_servers.get(alias))
+            stamped = _mount_only_stamped(name, spec, mounted=mcp_servers.get(alias))
+            placeholder = stamped or _page_withholds_grant(
+                name, spec, mounted=mcp_servers.get(alias)
+            )
             if alias not in mcp_servers:
                 if not mcp_entry_installs_server(spec):
                     continue
@@ -631,6 +663,8 @@ def _sync_mcp_to_agent_batch_unlocked(names: list[str], enabled: bool) -> None:
                 if tool_ref not in lst:
                     lst.append(tool_ref)
                     changed = True
+            if stamped and _strip_whole_server_grant(cfg, alias):  # see the single path
+                changed = True
             if not ungoverned:
                 stale = cfg.get("allowedTools")
                 if isinstance(stale, list):

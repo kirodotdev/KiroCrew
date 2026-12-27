@@ -191,3 +191,30 @@ def test_enabling_a_merged_row_keeps_the_mounted_entrys_mount_only_stamp(
     cfg = _load(placeholder_env)
     assert "@ns-notes" in cfg["tools"]
     assert "@ns-notes" not in cfg["allowedTools"]
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
+def test_enabling_a_stamped_mount_drops_an_older_whole_server_grant(
+    placeholder_env, tmp_path, monkeypatch, batch
+):
+    """An earlier ``@alias`` grant on a stamped mount goes, as on rebuild; a per-tool one stays."""
+    from kiro_crew.mcp_provenance import MOUNT_ONLY_KEY
+
+    launch = {"command": "ns-notes-mcp"}
+    store = tmp_path / "crew" / "mcp.json"
+    store.parent.mkdir()
+    store.write_text(json.dumps({"mcpServers": {"ns-notes": launch}}))
+    monkeypatch.setattr(mcp_mod, "_KIROCREW_MCP_JSON", store)
+    cfg = _load(placeholder_env)
+    cfg["mcpServers"]["ns-notes"] = {**launch, MOUNT_ONLY_KEY: True}
+    cfg["tools"].append("@ns-notes")
+    cfg["allowedTools"] += ["@ns-notes", "@ns-notes/read_note"]
+    placeholder_env.write_text(json.dumps(cfg))
+
+    if batch:
+        mcp_mod._sync_mcp_to_agent_batch(["ns-notes"], enabled=True)
+    else:
+        mcp_mod._sync_mcp_to_agent("ns-notes", enabled=True)
+    cfg = _load(placeholder_env)
+    assert "@ns-notes" in cfg["tools"]
+    assert cfg["allowedTools"] == ["@ns-notes/read_note"]
