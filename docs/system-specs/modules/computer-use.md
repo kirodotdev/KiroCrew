@@ -9136,6 +9136,11 @@ session nobody used). On kiro-cli with Tool Search on a saved session is not res
 (`resume_takes_tool_search_replay`). A request that a fast run finishes ("Fast runs" below)
 claims no session: one started ahead stays idle for the next request, or ends as above.
 
+**Its tools are loaded from the first turn.** On KAS a desktop chat's process keeps the
+`computer_*` tools and the five tools only this chat is given out of Tool Search's deferral
+(`DESKTOP_CHAT_TOOLS`, [mcp](../../architecture/mcp.md)), so no model turn goes to loading
+them. kiro-cli exempts whole servers only, so there they stay behind its loader.
+
 **Which calls are the desktop agent's** (`desktop_agent/identity.py`). A session is
 a desktop session when it is the run's session, when its dashboard slot (named
 `dashboard:<slot>` or bare) has origin `desktop_agent`, or when a sub-agent lineage of
