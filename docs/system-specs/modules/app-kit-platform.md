@@ -2250,7 +2250,7 @@ exclusion: `dashboard/token_auth_paths.py::register_app_window_paths`.
 
 The dashboard service worker also declines every `/app-windows/` request. These are standalone top-level documents, not SPA routes, so a failed app-window navigation must never fall back to the cached dashboard shell. In Electron that fallback can put the full dashboard inside a frameless, non-focusable, full-display overlay with no close controls.
 
-Full-display window hosts additionally fail closed on their own network result. Mochi and Crew Companion hide an overlay whose main-frame navigation completes with a 4xx/5xx response or fails at the transport; Crew Companion also keeps its hidden notification owner inert on either failure. The shared latch classifies completed responses, transport failures, sub-frames, and superseded navigations; each host retains its own visibility, credential, retry, and ownership policy. The corresponding reconcile loop alone may reload failed windows after a gateway probe accepts the current credential. A failed page never performs its reveal or ownership handshake, and retries stay bounded by the reconcile cadence. Writers: `website/public/sw.js`, `website/electron/app-window-error-latch.js`, `website/electron/mochi/petOverlays.js`, `website/electron/crew-companion/petOverlay.js`; executable contracts: `website/src/test/serviceWorkerSkipRules.test.ts`, `website/electron/test/app-window-error-latch.test.js`, `website/electron/mochi/test/petOverlays.test.js`, `website/electron/crew-companion/test/petOverlay.test.js`.
+Full-display window hosts additionally fail closed on their own network result. Mochi and the window host (§35) hide an overlay whose main-frame navigation completes with a 4xx/5xx response or fails at the transport. The shared latch classifies completed responses, transport failures, sub-frames, and superseded navigations; each host retains its own visibility, credential, retry, and ownership policy. The corresponding reconcile loop alone may reload failed windows after a gateway probe accepts the current credential. A failed page never performs its reveal or ownership handshake, and retries stay bounded by the reconcile cadence. Writers: `website/public/sw.js`, `website/electron/app-window-error-latch.js`, `website/electron/mochi/petOverlays.js`, `website/electron/app-window-host.js`; executable contracts: `website/src/test/serviceWorkerSkipRules.test.ts`, `website/electron/test/app-window-error-latch.test.js`, `website/electron/mochi/test/petOverlays.test.js`.
 
 ## 7. Enabled-app resources are reconciled at startup
 
@@ -2765,11 +2765,9 @@ ship main-process code; those stay renderer+backend. See
 The exception is closing, not open. An app that needs a desktop window or a global
 shortcut declares it in its manifest `desktop` block and the shell's generic window
 host serves it (§35); no new app code enters the main process.
-`website/electron/mochi/` remains until Mochi moves onto that seam, and
-`website/electron/crew-companion/` until no supported shell lacks a host that accepts
-the `desktop` block Crew Companion's repository declares (§35). Both outlive their apps'
-wheel copies, and `website/electron/test/app-window-host-independence.test.js` holds
-them to rows that only shrink.
+`website/electron/mochi/` remains until Mochi moves onto that seam. It outlives its app's
+wheel copy, and `website/electron/test/app-window-host-independence.test.js` holds it to
+rows that only shrink.
 
 Relatedly, Mochi's vendored `ChatPanel`/`panelBridge` are a **deliberately owned
 fork**, not a convergence-pending copy of the dashboard's `ChatEmbed` — an
@@ -12361,8 +12359,7 @@ them (the next tick reopens what is declared `openOnEnable` while the app is ser
 when the box's centre is on the left half of the work area, else to its left, the card's
 top level with the box's, clamped 8 px inside the work area, 12 px from the box, with the
 gutter outside it and the panel no bigger than that work area
-(`website/electron/app-window-placement.js`, the one copy of that maths:
-the built-in companion's `crew-companion/panelPlacement.js` re-exports it). Such a panel is on every
+(`website/electron/app-window-placement.js`). Such a panel is on every
 workspace, a panel already open is moved there and brought forward, and the panel hears
 `onPlaced({side})`. A transparent panel has no native shadow.
 On macOS an overlay and a panel are non-activating panels (`type: "panel"`), and that
@@ -12532,34 +12529,15 @@ one spanning every display, panels, a background page, global shortcuts) in its 
 `desktopRequest.ts`), with the grants, so the operator sees what will run on the desktop
 before saying yes.
 
-**What still runs in the shell.** Mochi and Crew Companion keep their main-process
-windows until each moves onto this seam (§9). Mochi's pet goes on every Space as the
-host's overlay does: a non-activating panel on macOS, the process type unchanged. Its
-chat panel and crop window keep the process type the same way (mochi.md).
-Crew Companion's built-in avatar and panel are plain windows, and a plain window of a
-regular app does not show over another app's full-screen Space, so on macOS they keep
-Electron's change to an accessory when they go on every Space and put the Dock tile
-back after it. Every shell behaviour Crew Companion's
-`website/electron/crew-companion/` gives its avatar (one avatar across displays with
-drag hand-off, the hidden notification owner it relays through, the panel beside the
-avatar, the gallery, opening a session, opening an https link, turning itself off) has
-a generic counterpart above, so its own repository's copy needs no main-process code;
-the built-in keeps its windows until that copy is adopted, so nothing changes for a
-user before then. Once the gateway's row for the name is no longer
-`origin: "builtin"` (an adopted copy is a registry record), the built-in's reconcile
-reads it as `released` and closes its windows whatever the row's enabled flag says, so
-the copy's own windows never run beside a second avatar and a second notification
-owner; a row with no `origin` (a gateway older than the field) is the built-in's, as
-before. Before the host starts, the built-in's own `initCrewCompanion` copies the display
-the built-in avatar last lived on (its userData `crew-companion-pet-position.json`) into the host's
-`app-window-displays.json` under `crew-companion/pet`, the avatar window the app's
-repository declares, and records the value copied (`crew-companion-display-handoff.json`);
-it copies again at a later start only while the host's entry still holds that recorded
-value, so a move of the built-in avatar before adoption reaches the host and a display
-the host chose itself after adoption is never overwritten
-(`crew-companion/displayHandOff.js`). A multi-display user finds the avatar where it
-was. Both live in the built-in's own shell directory and leave with it. Its dashboard-routing check lives in `dashboard-session.js`,
-which the built-in and the kirocrew:// deep link share. At every start, before the host is created, its `initMochi` copies the crew the pet
+**What still runs in the shell.** Mochi keeps its main-process windows until it moves onto
+this seam (§9). Its pet goes on every Space as the host's overlay does: a non-activating
+panel on macOS, the process type unchanged. Its chat panel and crop window keep the
+process type the same way (mochi.md). Crew Companion has no shell code: every behaviour its
+windows need (one avatar across displays with drag hand-off, the hidden notification
+owner it relays through, the panel beside the avatar, the gallery, opening a session,
+opening an https link, turning itself off) is a generic one above, and its repository's
+copy declares them. The dashboard-routing check of an app window lives in
+`dashboard-session.js`, which Mochi, the host and the kirocrew:// deep link share. At every start, before the host is created, Mochi's `initMochi` copies the crew the pet
 shows and the user's rebinds from its `mochi-machine.json` into the host's gateway
 choice and bindings for `mochi` (the ids its repository declares: `toggle-window`,
 `hide-all`, `screen-capture`; a chord at the built-in's default is no binding, and a
@@ -12619,22 +12597,17 @@ restart, enabled or not, keeping `data/` (reminders, settings, stats, imported a
 and their colours), the approved grants and `enabled`; the rail keeps `/crew-companion`
 and the `Ghost` glyph. The repository declares the same `permissions` as the deleted
 copy and no `credentialMasks` or `desktopCapabilities`, so E9 holds nothing back; its
-four windows are the ones the built-in's shell code draws (the avatar on every display,
-the background notification owner, the panel and the gallery). A newer gateway can meet
-an older shell: the desktop app's bundled gateway is never newer than the app, but one
-installed separately, run as a service or reached over a tunnel updates on its own. Over
-an adopted record, a shell without the window host (0.12 and earlier) draws the built-in
-windows from the pages the wheel still ships at `/app-windows/crew-companion/`, over the
-adopted routes, which are the deleted copy's table. A 0.13.0-rc.1 shell's host refuses
-`displays`, `background` and `gutter`, so it drops the declaration whole and hosts
-nothing, and its built-in draws as before. From 0.13.0-rc.2 on, the built-in stands down
-on the record's non-`builtin` `origin`, and with this rule on its `desktop` block too,
-and the host draws the copy's windows. No shell draws both, and none draws anything while
-the app is off. The wheel's window pages, the window modules and catalog keys they read,
-and the built-in's shell code (`website/electron/crew-companion/`) are what the older
-shells draw, so they stay until no supported shell lacks a host that accepts the block;
-the dashboard page left with the copy. A fix to the app lands in that repository; a
-change to the window pages that needs one names its `App repo:` line.
+four windows (the avatar on every display, the background notification owner, the panel
+and the gallery) are drawn by the window host. The supported desktop floor is 0.13.0, the
+first stable shell whose host accepts the declaration. A newer gateway can meet an older
+shell: the desktop app's bundled gateway is never newer than the app, but one installed
+separately, run as a service or reached over a tunnel updates on its own. Over an adopted
+record, a shell without the window host (0.12 and earlier) or with one that refuses
+`displays`, `background` and `gutter` (0.13.0-rc.1) draws built-in windows from the pages
+`/app-windows/crew-companion/`, which nothing newer reads. The other way round, this shell
+over a gateway of 0.13 or older, whose record is still the built-in's and declares no
+windows, shows none; so does a record whose move to the repository has not finished,
+which has no backend either. A fix to the app lands in that repository.
 
 **Mochi is adopted onto its own repository, with no `desktop` block.** The wheel pins
 Mochi (`apps/adoption-pins.json`, § 33) at `KiroCrewCaptain/kirocrew-app-mochi` with
@@ -12677,7 +12650,6 @@ Writers: `apps/desktop_manifest.py`, `apps/desktop_capabilities.py`, `apps/manif
 `website/electron/mochi/hostHandOff.js`,
 `website/electron/dashboard-session.js`, `website/electron/main.js`, `scripts/adoption_pin.py`,
 `website/electron/mochi/index.js`, `website/electron/mochi/instanceGate.js`,
-`website/electron/crew-companion/index.js`,
 `website/src/desktopWindow/desktopWindowTarget.ts`,
 `website/src/desktopWindow/DesktopWindowRoot.tsx`, `website/src/components/AppHost.tsx`,
 `website/src/components/appstore/TrustAppDesktopBox.tsx`,
@@ -12699,7 +12671,6 @@ Tests: `test/test_app_manifest_desktop.py`, `test/test_app_desktop_capabilities.
 `website/electron/test/app-window-host-independence.test.js`,
 `website/electron/mochi/test/instanceGate.test.js`,
 `website/electron/mochi/test/instanceSwitchRules.test.js`,
-`website/electron/crew-companion/test/hostStandDown.test.js`,
 `website/src/desktopWindow/desktopWindow.test.tsx`,
 `website/src/test/AppHostCoverage.test.tsx`.
 
