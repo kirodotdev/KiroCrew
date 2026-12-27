@@ -136,6 +136,8 @@ def test_full_history_jobs_moved_off_a_tight_budget_stay_blobless() -> None:
         ("security-scope-review.yml", "validate"),
         ("security-scope-review.yml", "adjudicate"),
         ("security-scope-review.yml", "publish"),
+        ("denial-differential.yml", "denial-differential"),
+        ("adoption-pin-verify.yml", "verify"),
         ("fork-security-scope-review.yml", "generate"),
         ("fork-security-scope-review.yml", "validate"),
         ("fork-security-scope-review.yml", "adjudicate"),

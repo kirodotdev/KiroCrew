@@ -128,6 +128,15 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
 
     # A stop the desktop app sent before its relaunch is a planned restart.
     restarting = getattr(self.dashboard_state, "_shutdown_is_restart", False) is True
+    if self.dashboard_state:
+        # A background job dies with the gateway's engines: its chat says so, saved below,
+        # and the next start lists it. Read here too, while an idle chat still reads as
+        # one: the steps below can fail a turn in flight. Before the chats' record, which
+        # leaves out the cut turns this one saved (``saved_cut_wakes``).
+        from kiro_crew.dashboard import interrupted_job_turns
+
+        self._shutdown_step = "saving background jobs"
+        await interrupted_job_turns.record_stop(self.dashboard_state, restart=restarting)
     self._shutdown_step = "recording running chats"
     await restart_resume.record_running_slots(self.dashboard_state, stop=not restarting)
     self._memory_repair_stop.set()
@@ -193,24 +202,6 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
         hb = getattr(self.dashboard_state, "_loop_heartbeat", None)
         if hb is not None:
             hb.cancel()
-
-    # A background job dies with the gateway's engines: its chat says so, saved below.
-    if self.dashboard_state:
-        from kiro_crew.agent_sdk.background_tasks import STORE as background_tasks
-        from kiro_crew.dashboard.background_tasks import gateway_stopping, save_interrupted
-
-        gateway_stopping(self.dashboard_state)
-        # Read on the loop, written off it: the next start's job list still shows them.
-        # Not before this start has read the last stop's file: that would erase it.
-        # shortcut: jobs interrupted in that short window are not saved; merge them
-        # into the old file if a stop that early ever matters.
-        if not getattr(self.dashboard_state, "_interrupted_restore_pending", False):
-            interrupted = background_tasks.interrupted_snapshot()
-            self._shutdown_step = "saving background jobs"
-            with contextlib.suppress(Exception):
-                await asyncio.wait_for(
-                    asyncio.to_thread(save_interrupted, interrupted), timeout=2.0
-                )
 
     # Save all active chat slots to history before shutdown
     if self.dashboard_state:
@@ -432,6 +423,18 @@ async def _stop_services_and_sessions(
     from kiro_crew.channel_host.auto_boot import stop_auto_events
 
     await stop_auto_events(self)
+    if getattr(self, "_inbox_tasks", None):
+        from kiro_crew.channel_host.inbox_worker import stop_inboxes
+
+        await stop_inboxes(self)
+    if wakes := getattr(self, "_wakes", None):
+        await wakes.stop()
+    # A no-op while it is off.
+    import sys
+
+    webhook_inbox = sys.modules.get("kiro_crew.dashboard.webhook_inbox")
+    if webhook_inbox is not None:
+        await webhook_inbox.stop_webhook_inbox()
 
     # Stop the pooled MCP gateway broker + its backends. gatewayd is
     # spawned with start_new_session (and no PR_SET_PDEATHSIG), so it and its
@@ -468,7 +471,20 @@ async def _stop_services_and_sessions(
         # Close WS connections first so handlers exit promptly
         if self.dashboard_state:
             await self.dashboard_state.close_all_ws()
-        cleanup_tasks.append(self._dashboard_runner.cleanup())
+        dashboard_runner = self._dashboard_runner
+        app_stop = getattr(self.dashboard_state, "_app_shutdown_before_close", None)
+
+        async def _close_dashboard_after_app_stop() -> None:
+            # Backends stop first, while the audit route still answers: a routed backend's
+            # SIGTERM drain posts its queued rows there. A stop that does not finish in the
+            # bound (7 s of the 10 s graceful budget) keeps running, shielded, and the
+            # listener closes; the cleanup hook waits for that same stop.
+            if app_stop is not None:
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(asyncio.shield(app_stop()), timeout=7.0)
+            await dashboard_runner.cleanup()
+
+        cleanup_tasks.append(_close_dashboard_after_app_stop())
     if self._socket_client:
         cleanup_tasks.append(asyncio.wait_for(self._socket_client.close(), timeout=1.0))
     if getattr(self, "_slack_relay_door", None) is not None:
@@ -648,8 +664,11 @@ def _install_shutdown_signal_handlers(self: GatewayOrchestrator) -> None:
         # session's log, trace spans, the member event log -- would die with the
         # process: drained as the graceful exit drains them, each bounded so a
         # wedged disk delays this exit, never holds it. Never raises.
-        from kiro_crew.pre_exec_stops import drain_queued_writes_blocking
+        from kiro_crew.pre_exec_stops import drain_queued_writes_blocking, run_force_exit_stops
 
+        # The children the pre-exec stops would end (a pod's browser forward) outlive
+        # an os._exit too: each owner's blocking stop ends them.
+        run_force_exit_stops()
         drain_queued_writes_blocking()
         # Again, for whatever the gateway audited while the sweep and those
         # drains ran (the graceful teardown is still going on the
@@ -936,7 +955,11 @@ async def _shutdown_and_exit(
     elapsed = loop.time() - started
     # Only the bound's own expiry is a timeout: a TimeoutError a step raised
     # before it (a lock or pool wait giving up) is an error like any other.
-    if graceful_bound.expired():
+    if graceful_bound.expired() and deadline_step == "stopping the MCP broker":
+        # Every other step is done. The broker's own bound is longer than this
+        # one, and its stop is shielded, so it goes on beside the steps below.
+        logger.info("MCP broker still stopping after %.1fs; the exit goes on beside it", elapsed)
+    elif graceful_bound.expired():
         logger.warning(
             "Graceful shutdown timed out after %.1fs in step %r — force exiting",
             elapsed,
@@ -954,6 +977,12 @@ async def _shutdown_and_exit(
         )
     await _sign_in_drain
     await _env_stop
+    try:
+        from kiro_crew.dashboard.mate_thread_wakes import drain_pending_writes
+
+        await drain_pending_writes(self.dashboard_state)
+    except Exception:  # noqa: BLE001 - shutdown continues after the bounded drain
+        logger.warning("Pending worker reports could not be drained", exc_info=True)
     # The app backends this gateway spawned. The dashboard's cleanup hook stops
     # them, but the web server runs that hook only after its in-flight requests
     # drain, so a graceful shutdown that ran out of time may never have reached
@@ -1058,6 +1087,10 @@ async def _shutdown_and_exit(
     marking = getattr(self, "_ctrl_c_marking", None)
     if marking is not None:
         await asyncio.to_thread(marking.join, _CTRL_C_MARK_WAIT_SECS)
+    if self.dashboard_state:
+        from kiro_crew.dashboard import kept_wake_marks  # loaded with the dashboard
+
+        await kept_wake_marks.save_at_exit(self.dashboard_state)
     await self._park_if_force_exit_claimed()
     os._exit(exit_code)
 
@@ -1095,7 +1128,8 @@ _MARKER_WRITE_WAIT_SECS = 5.0
 # that thread's own bounds -- two SEL flushes (``_HARD_EXIT_FLUSH_TIMEOUT_SECS``,
 # 3 s each), the session log's drain (about 7 s), the trace span flush
 # (``EXIT_FLUSH_SECS``, 5 s), the member event-log drain (``SHUTDOWN_DRAIN_SECONDS``,
-# 5 s) and the gateway.log drain (2 s) -- with room for the orphan sweep, which has
+# 5 s), the Slack post record's drain (``sent_log.SHUTDOWN_DRAIN_SECONDS``, 2 s) and
+# the gateway.log drain (2 s) -- with room for the orphan sweep, which has
 # no bound of its own, so it only ever cuts a step that has overrun.
 _FORCE_EXIT_DEADLINE_SECS = 30.0
 #: How long the first Ctrl+C waits for its user-stop mark before the stop starts.

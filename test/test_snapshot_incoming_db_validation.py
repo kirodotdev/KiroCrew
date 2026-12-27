@@ -8,13 +8,19 @@ bearing rather than tidy.
 
 from __future__ import annotations
 
+import os
+import re
+import sys
 import tarfile
 from pathlib import Path
 
 import pytest
 from test_snapshot import unpinnable_argv
 
+from kiro_crew import memory, memory_stores, platform_compat
 from kiro_crew import snapshot as snap
+from kiro_crew import snapshot_restore
+from kiro_crew.snapshot_components import CORE_FILES, PRODUCT_TREE_DATABASES
 
 
 def _make_bundle(tmp_path: Path, memory_db: bytes, *, name: str = "memory.db") -> Path:
@@ -107,7 +113,7 @@ class TestAnUnsoundIncomingDatabaseIsRefusedBeforeMutation:
         assert (home / "memory.db").is_file()
 
     def test_a_database_that_opens_but_fails_integrity_is_refused(self, home, tmp_path, capsys):
-        """The distinct branch: page-level damage behind an intact header.
+        """The distinct branch: damaged content behind an intact header.
 
         SQLite opens this file happily, so nothing short of `PRAGMA integrity_check`
         catches it. Asserting only "refused somehow" would pass on the unopenable path
@@ -125,11 +131,10 @@ class TestAnUnsoundIncomingDatabaseIsRefusedBeforeMutation:
         conn.commit()
         conn.close()
         raw = bytearray(big.read_bytes())
-        assert len(raw) > 8192, "need several pages for page-level damage"
-        # Leave page 1 (header + schema) intact and zero page 2, which is measured to
-        # open cleanly and fail integrity_check with a btreeInitPage error.
-        for off in range(4096, 8192):
-            raw[off] = 0x00
+        # Change one byte of the last index entry, so a row and its index entry differ.
+        # Every SQLite reports that as a row of `integrity_check`; a zeroed page is a
+        # row on some versions and an error on others (3.37 to 3.45 measured).
+        raw[raw.rindex(b"x" * 200)] = ord("y")
         candidate = tmp_path / "candidate.db"
         candidate.write_bytes(bytes(raw))
         c = snap.sqlite3.connect(str(candidate))
@@ -314,5 +319,276 @@ class TestEveryDeclaredDatabaseIsCovered:
 
         src = inspect.getsource(snap.restore_main)
         pre = src.index("_refuse_corrupt_source_databases(")
-        assert pre < src.index("_do_replace(snap, mc, components")
+        assert pre < re.search(r"_do_replace\(\s*snap,\s*mc,\s*components", src).start()
         assert pre < src.index("_do_merge(snap, mc, components")
+
+
+class _PlatformAs:
+    """`platform_compat` as `snapshot_restore` sees it with the Windows flag set to *windows*."""
+
+    def __init__(self, windows: bool) -> None:
+        self.IS_WINDOWS = windows
+
+    def __getattr__(self, name):
+        return getattr(platform_compat, name)
+
+
+def _staged(tmp_path: Path, member: str, data: bytes) -> Path:
+    payload = tmp_path / "staged"
+    (payload / member).parent.mkdir(parents=True)
+    (payload / member).write_bytes(data)
+    return payload
+
+
+def _opened_by_the_check(monkeypatch) -> list[str]:
+    """Every file name the check hands to SQLite from here on."""
+    opened: list[str] = []
+    real = snap.sqlite3.connect
+
+    def connect(path, *args, **kwargs):
+        opened.append(Path(path).name)
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(snap.sqlite3, "connect", connect)
+    return opened
+
+
+def _asked_of_the_home(monkeypatch, home: Path) -> list[str]:
+    """Every path under *home* that is looked up from here on, relative to it."""
+    asked: list[str] = []
+
+    def watch(name: str) -> None:
+        real = getattr(os, name)
+
+        def call(path, *args, **kwargs):
+            if not isinstance(path, int) and home in Path(os.fsdecode(path)).parents:
+                asked.append(Path(os.fsdecode(path)).relative_to(home).as_posix())
+            return real(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, name, call)
+
+    def exists(path, *args, real=Path.exists, **kwargs):
+        mark, found = len(asked), real(path, *args, **kwargs)
+        if home in path.parents and len(asked) == mark:  # it asked without `os.stat`
+            asked.append(path.relative_to(home).as_posix())
+        return found
+
+    watch("stat")
+    watch("lstat")
+    monkeypatch.setattr(Path, "exists", exists)
+    return asked
+
+
+_UNSOUND = [b"this is not a database at all", b""]
+_CASE_VARIANTS = [
+    ("memory", "workspace/knowledge/KNOWLEDGE.DB"),
+    ("memory", "workspace/knowledge/Knowledge.Db"),
+    ("memory", "workspace/knowledge/KNOWLEDGE.db"),
+    ("workspace", "workspace/Knowledge/knowledge.db"),
+    ("memory", "memory_stores/alpha/MEMORY.DB"),
+    ("memory", "memory_stores/alpha/Memory_Index.Db"),
+    ("memory", "memory_stores/Alpha/MEMORY.DB"),
+    ("memory", "memory_stores/Alpha/memory.db"),
+]
+#: Names that are no product database, Windows or not. The Kelvin sign lowers to `k`
+#: in Python, and NTFS keeps it apart from `K`.
+_OTHER_NAMES = [
+    "workspace/knowledge/FOO.DB",
+    "workspace/knowledge/Notes.Sqlite3",
+    "workspace/knowledge/sub/KNOWLEDGE.DB",
+    "workspace/knowledge/KNOWLEDGE.DB-wal",
+    "workspace/knowledge/\u212aNOWLEDGE.DB",
+    "memory_stores/alpha/sub/MEMORY.DB",
+    "memory_stores/alpha/OTHER.DB",
+    # Folders the store rule refuses for another reason than their case.
+    "memory_stores/DEFAULT/MEMORY.DB",
+    "memory_stores/Al pha/MEMORY.DB",
+    "memory_stores/\u212aelvin/MEMORY.DB",
+    f"memory_stores/A{'b' * 80}/MEMORY.DB",
+]
+
+
+class TestOnWindowsAProductDatabaseInAnotherCaseIsChecked:
+    """NTFS opens `KNOWLEDGE.DB` as `knowledge.db`, so it is checked as `knowledge.db` is.
+
+    The flag is set on the module under test only: these pin the check, not NTFS.
+    """
+
+    @pytest.fixture
+    def on_windows(self, monkeypatch):
+        monkeypatch.setattr(snapshot_restore, "platform_compat", _PlatformAs(True))
+
+    @pytest.mark.parametrize(("component", "member"), _CASE_VARIANTS)
+    @pytest.mark.parametrize("data", _UNSOUND)
+    def test_an_unsound_one_is_refused(self, on_windows, tmp_path, component, member, data):
+        payload = _staged(tmp_path, member, data)
+
+        with pytest.raises(snap.SourceComponentUnsound) as refusal:
+            snap._refuse_corrupt_source_databases(payload, [component], mc_for_merge=None)
+
+        assert str(refusal.value).startswith(f"{member} in this snapshot")
+
+    @pytest.mark.parametrize(("component", "member"), _CASE_VARIANTS)
+    def test_a_sound_one_is_accepted_and_left_as_it_was(
+        self, on_windows, tmp_path, component, member
+    ):
+        data = _real_db(tmp_path / "sound.db")
+        payload = _staged(tmp_path, member, data)
+
+        snap._refuse_corrupt_source_databases(payload, [component], mc_for_merge=None)
+
+        assert (payload / member).read_bytes() == data
+
+    @pytest.mark.parametrize("member", _OTHER_NAMES)
+    @pytest.mark.parametrize("data", _UNSOUND)
+    def test_any_other_name_is_not_opened_and_costs_the_home_nothing(
+        self, on_windows, home, tmp_path, monkeypatch, member, data
+    ):
+        """`FOO.DB` stays the operator's, and asking loads no store layout module."""
+        payload = _staged(tmp_path, member, data)
+        opened = _opened_by_the_check(monkeypatch)
+        asked = _asked_of_the_home(monkeypatch, home)
+        monkeypatch.delitem(sys.modules, "kiro_crew.memory")
+
+        for components in (["memory"], None):
+            snap._refuse_corrupt_source_databases(payload, components, mc_for_merge=None)
+            snap._refuse_corrupt_source_databases(payload, components, mc_for_merge=home)
+
+        assert opened == [] and asked == [] and "kiro_crew.memory" not in sys.modules
+        assert (payload / member).read_bytes() == data
+
+    @pytest.mark.parametrize(
+        ("member", "components", "asked_for"),
+        [
+            ("workspace/knowledge/knowledge.db", ["memory"], ["knowledge.db"]),
+            ("workspace/knowledge/KNOWLEDGE.DB", ["memory"], ["KNOWLEDGE.DB", "knowledge.db"]),
+            # Every component: the memory tree and the workspace tree both walk it.
+            ("workspace/knowledge/KNOWLEDGE.DB", None, ["KNOWLEDGE.DB", "knowledge.db"] * 2),
+            ("memory_stores/alpha/memory.db", ["memory"], ["alpha"]),
+            ("memory_stores/alpha/MEMORY.DB", ["memory"], ["alpha"]),
+            ("memory_stores/alpha/MEMORY.DB", None, ["alpha"]),
+            ("memory_stores/alpha/Memory_Index.db", None, ["alpha"]),
+            # A store's folder in another case: asked once, by the name merge installs.
+            ("memory_stores/Alpha/MEMORY.DB", ["memory"], ["Alpha"]),
+            ("memory_stores/Alpha/memory.db", None, ["Alpha"]),
+        ],
+    )
+    def test_a_merge_asks_the_home_once_more_only_for_the_lower_case_name(
+        self, on_windows, home, tmp_path, monkeypatch, member, components, asked_for
+    ):
+        """A store is asked about once, as for its lower-case name: it is installed whole."""
+        payload = _staged(tmp_path, member, _real_db(tmp_path / "sound.db"))
+        asked = _asked_of_the_home(monkeypatch, home)
+
+        snap._refuse_corrupt_source_databases(payload, components, mc_for_merge=home)
+
+        assert [Path(path).name for path in asked] == asked_for
+
+    @pytest.mark.parametrize(
+        ("live", "member"),
+        [
+            ("workspace/knowledge/knowledge.db", "workspace/knowledge/KNOWLEDGE.DB"),
+            ("workspace/knowledge/KNOWLEDGE.DB", "workspace/knowledge/KNOWLEDGE.DB"),
+            ("memory_stores/alpha/notes.txt", "memory_stores/alpha/MEMORY.DB"),
+            ("memory_stores/Alpha/notes.txt", "memory_stores/Alpha/MEMORY.DB"),
+        ],
+    )
+    @pytest.mark.parametrize("data", _UNSOUND)
+    def test_a_merge_that_keeps_what_is_live_does_not_open_it(
+        self, on_windows, home, tmp_path, monkeypatch, live, member, data
+    ):
+        """Merge installs a tree file only where none is there, in either spelling."""
+        (home / live).parent.mkdir(parents=True)
+        (home / live).write_bytes(_real_db(tmp_path / "live.db"))
+        payload = _staged(tmp_path, member, data)
+        opened = _opened_by_the_check(monkeypatch)
+
+        snap._refuse_corrupt_source_databases(payload, ["memory"], mc_for_merge=home)
+
+        assert opened == []
+
+    @pytest.mark.parametrize(
+        "member", ["memory_stores/alpha/MEMORY.DB", "workspace/knowledge/KNOWLEDGE.DB"]
+    )
+    def test_a_merge_that_installs_it_refuses_an_unsound_one(
+        self, on_windows, home, tmp_path, member
+    ):
+        payload = _staged(tmp_path, member, _UNSOUND[0])
+
+        with pytest.raises(snap.SourceComponentUnsound):
+            snap._refuse_corrupt_source_databases(payload, ["memory"], mc_for_merge=home)
+
+    def test_a_store_kept_under_its_lower_case_folder_is_not_opened(
+        self, on_windows, home, tmp_path, monkeypatch
+    ):
+        """Shown only where names match without case, as on NTFS: the folder is the live one."""
+        (home / "memory_stores" / "alpha").mkdir(parents=True)
+        if not (home / "memory_stores" / "Alpha").exists():
+            pytest.skip("this temp folder keeps names that differ only in case apart")
+        payload = _staged(tmp_path, "memory_stores/Alpha/MEMORY.DB", _UNSOUND[0])
+        opened = _opened_by_the_check(monkeypatch)
+
+        snap._refuse_corrupt_source_databases(payload, ["memory"], mc_for_merge=home)
+
+        assert opened == []
+
+    def test_the_restore_is_refused_and_the_live_database_stays(
+        self, on_windows, home, tmp_path, capsys
+    ):
+        (home / "memory.db").write_bytes(_real_db(tmp_path / "live.db"))
+        live = home / "workspace" / "knowledge" / "knowledge.db"
+        live.parent.mkdir(parents=True)
+        live.write_bytes(_real_db(tmp_path / "live-knowledge.db"))
+        before = live.read_bytes()
+        payload = tmp_path / "kirocrew-snapshot-20260101T000000Z"
+        (payload / "workspace" / "knowledge").mkdir(parents=True)
+        (payload / "memory.db").write_bytes(_real_db(tmp_path / "sound.db"))
+        (payload / "workspace" / "knowledge" / "KNOWLEDGE.DB").write_bytes(_UNSOUND[0])
+        (payload / "MANIFEST.json").write_text(
+            '{"version": 3, "components": {"memory": "unresolved"}}', encoding="utf-8"
+        )
+        bundle = tmp_path / "variant.tar.gz"
+        with tarfile.open(bundle, "w:gz") as tf:
+            tf.add(str(payload), arcname=payload.name)
+        argv = [str(bundle), "--mode", "replace", "--force", "--components", "memory"]
+
+        rc = snap.restore_main([*argv, *unpinnable_argv()])
+
+        out = capsys.readouterr().out
+        assert rc == 1, out
+        assert "workspace/knowledge/KNOWLEDGE.DB in this snapshot: integrity check failed" in out
+        assert live.read_bytes() == before
+        assert not list(home.glob("pre-restore-*"))
+
+
+class TestOffWindowsADifferentCaseIsADifferentFile:
+    @pytest.mark.parametrize(
+        ("component", "member"), [v for v in _CASE_VARIANTS if not v[1].endswith(".db")]
+    )
+    @pytest.mark.parametrize("data", _UNSOUND)
+    def test_an_upper_case_suffix_is_not_opened(
+        self, tmp_path, monkeypatch, component, member, data
+    ):
+        monkeypatch.setattr(snapshot_restore, "platform_compat", _PlatformAs(False))
+        payload = _staged(tmp_path, member, data)
+        opened = _opened_by_the_check(monkeypatch)
+
+        snap._refuse_corrupt_source_databases(payload, [component], mc_for_merge=None)
+
+        assert opened == []
+
+    def test_every_listed_product_database_path_is_lower_case(self):
+        """The check lowers a path to find the product database Windows opens it as."""
+        assert all(path == path.lower() for path in PRODUCT_TREE_DATABASES)
+
+    def test_a_store_keeps_only_the_root_memory_files(self):
+        """A new store file must join these, or Windows passes over it in another case."""
+        names = {
+            value
+            for module in (memory, memory_stores)
+            for value in vars(module).values()
+            if isinstance(value, str) and value
+        }
+        kept = {n for n in names if snap.is_product_tree_database(f"memory_stores/x/{n}")}
+
+        assert kept and kept <= set(CORE_FILES["memory"])

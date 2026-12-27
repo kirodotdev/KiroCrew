@@ -73,7 +73,15 @@ oauth_config:
       - commands
       - files:read
       - files:write
-      - groups:history
+      # A code channel can be private, and every message there is a turn.  #@code_channels
+      - groups:history  #@code_channels
+      # Optional: uncomment, with message.groups below, to let the bot read the  #@!code_channels
+      # private channels it is in. Without it the bot answers an @mention there,  #@!code_channels
+      # but hears no thread reply that lacks one and cannot read earlier messages  #@!code_channels
+      # or a tracked private channel. A workspace admin may have to approve it.  #@!code_channels
+      # An app that already has both loses them when this manifest replaces its  #@!code_channels
+      # own, unless you uncomment both lines first.  #@!code_channels
+      # - groups:history  #@!code_channels
       - groups:read
       - groups:write.invites  #@code_channels
       - im:history
@@ -87,36 +95,37 @@ oauth_config:
       - users:read.email
       # Optional: uncomment for custom workspace emojis in Secretary emoji picker
       # - emoji:read
-    # Slack MCP: with it on, the user scopes are exactly the read-only set the  #@slack_mcp
-    # Slack MCP server needs, for each person's own Slack sign-in. They replace  #@slack_mcp
-    # the older list (search:read is dropped). The gateway uses no user token.  #@slack_mcp
-    user:
+    # Slack MCP: the user scopes are exactly the read-only set the Slack MCP  #@slack_mcp
+    # server needs, for each person's own Slack sign-in. The gateway uses no  #@slack_mcp
+    # user token, so without this switch the app asks for no user scope.  #@slack_mcp
+    user:  #@slack_mcp
       - canvases:read  #@slack_mcp
-      - channels:history
-      - channels:read
+      - channels:history  #@slack_mcp
+      - channels:read  #@slack_mcp
       - files:read  #@slack_mcp
-      - groups:history
-      - groups:read
-      - im:history
-      - im:read
+      - groups:history  #@slack_mcp
+      - groups:read  #@slack_mcp
+      - im:history  #@slack_mcp
+      - im:read  #@slack_mcp
       - lists:read  #@slack_mcp
-      - mpim:history
-      - mpim:read
-      - search:read  #@!slack_mcp
+      - mpim:history  #@slack_mcp
+      - mpim:read  #@slack_mcp
       - search:read.files  #@slack_mcp
       - search:read.im  #@slack_mcp
       - search:read.mpim  #@slack_mcp
       - search:read.private  #@slack_mcp
       - search:read.public  #@slack_mcp
       - search:read.users  #@slack_mcp
-      - users:read
+      - users:read  #@slack_mcp
 
 settings:
   event_subscriptions:
     bot_events:
       - message.im
       - message.channels
-      - message.groups
+      - message.groups  #@code_channels
+      # Optional: uncomment together with groups:history above; an app that has both keeps them only then.  #@!code_channels
+      # - message.groups  #@!code_channels
       - app_mention
       - app_home_opened
       # Slack's native Stop button on an agent session (shown only while it is  #@agent_sessions|code_channels
@@ -130,8 +139,6 @@ settings:
       - group_archive  #@code_channels
       - group_rename  #@code_channels
       - group_unarchive  #@code_channels
-      - file_change
-      - member_joined_channel
   interactivity:
     is_enabled: true
   # Slack MCP: this app also serves Slack's MCP server (https://mcp.slack.com/mcp).  #@slack_mcp

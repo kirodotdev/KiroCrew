@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import re
 from typing import TYPE_CHECKING, Any, Callable, Coroutine
 
@@ -729,7 +728,12 @@ _RESTART_SESSION_CLOSE_SECS = 5.0
 async def _handle_restart(
     orch: GatewayOrchestrator, caller_id: str, args: str, respond: Callable
 ) -> None:
-    """Restart the gateway process (owner-only, requires systemd supervisor)."""
+    """Restart the gateway process (owner-only).
+
+    A gateway the generated service definition launched tears down and exits, and its
+    service manager starts it again. Any other one re-execs itself in place, as the
+    dashboard's Restart button does (:mod:`kiro_crew.slack.restart_in_place`).
+    """
     if not is_owner(caller_id):
         sel().log_tool_invocation(
             session_key="",
@@ -741,19 +745,38 @@ async def _handle_restart(
         await respond("⛔ Only the owner can restart the gateway.")
         return
 
-    if not os.environ.get("INVOCATION_ID"):
+    # Only the marker consumed at launch proves a service manager will start this
+    # process again: INVOCATION_ID and KIROCREW_POD pass to every descendant, so a
+    # gateway started from a shell under some unit or pod carries them too.
+    from kiro_crew.config.loader import launched_as_managed_service
+
+    relaunched = launched_as_managed_service()
+    state = orch.dashboard_state
+    if not relaunched and state is None:
         sel().log_tool_invocation(
             session_key="",
             source="slack",
             tool_name="/kirocrew restart",
             outcome="denied",
-            resources=f"user={caller_id},reason=no_supervisor",
+            resources=f"user={caller_id},reason=not_ready",
         )
-        await respond(
-            "⛔ Restart requires a process supervisor (systemd). "
-            "Running in bare mode — restart manually."
-        )
+        await respond("⛔ The gateway is still starting. Try again in a moment.")
         return
+    if relaunched:
+        # The in-place restart below asks this itself; the exit asks it here.
+        from kiro_crew.dashboard.handlers.updates_apply import _resolve_restart_target
+
+        unusable = (await _resolve_restart_target(policy_only=True))[2]
+        if unusable is not None:
+            sel().log_tool_invocation(
+                session_key="",
+                source="slack",
+                tool_name="/kirocrew restart",
+                outcome="denied",
+                resources=f"user={caller_id},reason={unusable[0]}",
+            )
+            await respond(f"⛔ {unusable[1]}")
+            return
 
     # The successor reaps every app backend, and the exit can land between a cutover's
     # writes: refused while a removal lease is live or a cutover is in flight, and
@@ -783,6 +806,20 @@ async def _handle_restart(
             await respond("♻️ Restarting gateway…")
         except Exception:
             logger.debug("Restart notification failed", exc_info=True)
+        if not relaunched and state is not None:
+            from kiro_crew.slack import restart_in_place
+
+            refused = await restart_in_place.start(state, respond)
+            if refused is not None:
+                sel().log_tool_invocation(
+                    session_key="",
+                    source="slack",
+                    tool_name="/kirocrew restart",
+                    outcome="denied",
+                    resources=f"user={caller_id},reason={refused[0]}",
+                )
+                await respond(f"⛔ {refused[1]}")
+            return
         # The exit below skips the gateway shutdown's app-update drain. An
         # unattended app update between stopping its app and putting it back gets
         # the same wait shutdown gives it, and the loop starts no other. One still
@@ -803,6 +840,11 @@ async def _handle_restart(
                 except Exception:
                     logger.debug("Restart refusal notification failed", exc_info=True)
                 return
+        # The exit skips the gateway's _shutdown, which records these: done here, before
+        # the save below, which keeps the notice rows it writes.
+        from kiro_crew.dashboard import interrupted_job_turns
+
+        await interrupted_job_turns.record_stop(orch.dashboard_state, restart=True)
         try:
             if orch.dashboard_state and hasattr(orch.dashboard_state, "push_update_progress"):
                 # circular import: dashboard.chat imports events via orchestrator
@@ -859,6 +901,12 @@ async def _handle_restart(
         from kiro_crew.dashboard.chat_persistence import wait_for_unwinding_turns
 
         await wait_for_unwinding_turns(orch.dashboard_state)
+        # The exit below skips the shutdown tail that drains worker-report
+        # persistence, so drain it here, after cut turns recorded their reports.
+        if orch.dashboard_state is not None:
+            from kiro_crew.dashboard.mate_thread_wakes import drain_pending_writes
+
+            await drain_pending_writes(orch.dashboard_state)
         # close_all() leaves a sub-agent run on its parent's shared runtime running:
         # its tenancy refuses the kill. Stopped the way the gateway's shutdown stops
         # it; one under an open chat is left for the next start to resume.
@@ -891,6 +939,15 @@ async def _handle_restart(
             )
         except Exception:
             logger.debug("Skill-usage flush before restart failed", exc_info=True)
+        # Refused app token exchanges still being counted live only in memory, and
+        # os._exit() below skips the cleanup hook that writes their summaries. Written
+        # here, into the SEL queue the flush below drains, and nothing is counted after.
+        try:
+            from kiro_crew.dashboard import app_token_denials
+
+            app_token_denials.close()
+        except Exception:
+            logger.debug("App token refusal summaries before restart failed", exc_info=True)
         # Flush the SEL audit queue: logging is async (background writer thread +
         # atexit flush) and os._exit() runs neither atexit handlers nor finalizers,
         # so the approved-restart audit event above would be lost. The shared
@@ -918,9 +975,14 @@ async def _handle_restart(
         # killed) rather than leaving it writing a tree after the exit.
         from kiro_crew import platform_compat
 
+        if orch.dashboard_state:
+            from kiro_crew.dashboard import kept_wake_marks  # loaded with the dashboard
+
+            await kept_wake_marks.save_at_exit(orch.dashboard_state)
         platform_compat.hard_exit(1)
     finally:
-        # Reached only when the restart raised instead of exiting.
+        # Reached when the restart raised or was refused, or once the in-place restart
+        # has a task, which holds restart_pending itself.
         restart_pending.release(claim)
 
 

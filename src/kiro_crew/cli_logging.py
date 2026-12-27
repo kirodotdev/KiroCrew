@@ -26,6 +26,7 @@ import time
 from logging.handlers import QueueHandler, QueueListener, RotatingFileHandler
 from pathlib import Path
 
+from kiro_crew import console_streams
 from kiro_crew.cli_log_files import (
     BOOT_LOG_GENERATIONS,
     BOOT_LOG_GENERATIONS_MAX_BYTES,
@@ -37,6 +38,7 @@ from kiro_crew.cli_log_files import (
 )
 from kiro_crew.config import KiroCrewConfig, config_dir
 from kiro_crew.config.migration import GATEWAY_LOG_ONLY
+from kiro_crew.config.resolution import NOT_UTF8_AT, NOT_UTF8_NOTICE
 from kiro_crew.log_redaction import install_log_redaction
 
 
@@ -518,7 +520,7 @@ def _stop_log_queue_listener(timeout: float | None = None) -> None:
 
     The ``gateway.log`` tail drains first; the console echo gets only what is
     left of ``timeout``, so a terminal that stopped reading never costs the
-    file the records a post-mortem needs most.
+    file the records a post-mortem needs most. Queued ``print()`` text comes last.
     """
     started = time.monotonic()
     try:
@@ -526,8 +528,10 @@ def _stop_log_queue_listener(timeout: float | None = None) -> None:
     finally:
         if timeout is None:
             _stop_console_queue_listener()
+            console_streams.drain_console(_CONSOLE_DRAIN_TIMEOUT)
         else:
             _stop_console_queue_listener(max(0.0, timeout - (time.monotonic() - started)))
+            console_streams.drain_console(max(0.0, timeout - (time.monotonic() - started)))
 
 
 def _stop_file_log_listener(timeout: float | None) -> None:
@@ -599,7 +603,7 @@ def _flush_file_log_queue(timeout: float) -> bool:
 
 
 async def flush_log_queue_before_exec(timeout: float = 2.0) -> None:
-    """Write the queued ``gateway.log`` tail before an in-place exec; never raises.
+    """Write the queued log tail and ``print()`` text before an in-place exec; never raises.
 
     The exec runs no ``atexit`` handler, so the records still queued would die with
     the image. :func:`drain_log_queue_before_hard_exit` would stop the listener, and an
@@ -608,11 +612,14 @@ async def flush_log_queue_before_exec(timeout: float = 2.0) -> None:
     """
     from kiro_crew.executors import subprocess_executor
 
+    def _flush() -> None:
+        end = time.monotonic() + timeout
+        _flush_file_log_queue(timeout)
+        console_streams.drain_console(max(0.0, end - time.monotonic()))
+
     try:
         await asyncio.wait_for(
-            asyncio.get_running_loop().run_in_executor(
-                subprocess_executor(), _flush_file_log_queue, timeout
-            ),
+            asyncio.get_running_loop().run_in_executor(subprocess_executor(), _flush),
             timeout=timeout + 1.0,
         )
     except Exception:
@@ -657,6 +664,17 @@ def _not_a_terminal_notice(record: logging.LogRecord) -> bool:
     carries it, and ``-v`` still echoes it.
     """
     return not getattr(record, GATEWAY_LOG_ONLY, False)
+
+
+_CONSOLE_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+
+
+class _GatewayConsoleFormatter(logging.Formatter):
+    """The tracebacks of a config file that is not UTF-8 stay in ``gateway.log``."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        text = super().format(record)  # the console queue has put a traceback in the message
+        return text.partition("\nTraceback (")[0] if NOT_UTF8_AT in text else text
 
 
 def _chat_console_filter(record: logging.LogRecord) -> bool:
@@ -784,7 +802,7 @@ def _setup_cli_logging(command: str | None, verbose: int) -> None:
     else:
         logging.basicConfig(
             level=logging.WARNING,  # third-party libs stay quiet
-            format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+            format=_CONSOLE_FORMAT,
             datefmt="%H:%M:%S",
         )
         if command == "gateway" and _fd_is_regular_file(2):
@@ -795,11 +813,15 @@ def _setup_cli_logging(command: str | None, verbose: int) -> None:
             for handler in logging.getLogger().handlers:
                 if type(handler) is logging.StreamHandler:
                     handler.setLevel(logging.WARNING)
-        if command != "gateway" and verbose == 0:
+        if verbose == 0:
             # Before the config load below, which is where the notice is said.
             for handler in logging.getLogger().handlers:
                 if type(handler) is logging.StreamHandler:
-                    handler.addFilter(_not_a_terminal_notice)
+                    if command == "gateway":
+                        handler.addFilter(lambda r: not getattr(r, NOT_UTF8_NOTICE, False))
+                        handler.setFormatter(_GatewayConsoleFormatter(_CONSOLE_FORMAT, "%H:%M:%S"))
+                    else:
+                        handler.addFilter(_not_a_terminal_notice)
     # Kiro Crew loggers: --verbose CLI flag takes precedence, otherwise
     # fall back to the persistent log_level from config.
     if verbose == 0:

@@ -1,8 +1,9 @@
 import type { ChatMessage } from '../../types'
 
-import { fmtList } from '../../i18n/format'
+import { fmtList, fmtNumber } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { isRetryNotice } from '../../lib/retryNotice'
+import { isResumePress, opensTurn } from './RecoveryCard'
 import type { NoticeTone } from './NoticeCard'
 
 /**
@@ -13,7 +14,8 @@ import type { NoticeTone } from './NoticeCard'
  * cancelled recovery replay, the end-of-turn checks, the queue and agent-switch
  * notices, a Bot chat that keeps its agent after the Bot was set to another, the
  * permission mode a harness's session moved to, a harness's background task that
- * ended, and Claude Code retrying a failed request).
+ * ended, Claude Code retrying a failed request, and where a harness can write on
+ * Windows).
  *
  * Each such row carries a structured wire token in `meta.notice`
  * (`TRANSIENT_NOTICE_*` in `src/kiro_crew/dashboard/chat_utils.py` and
@@ -79,6 +81,7 @@ const NOTICE_FAMILIES = {
   image_history_restarting: { role: 'error', card: 'error' },
   conversation_rejected_restarting: { role: 'error', card: 'error' },
   compaction_retrying: { role: 'error', card: 'error' },
+  compaction_failed_turn_ended: { role: 'error', card: 'error' },
   session_reset_continuing: { role: 'error', card: 'error' },
   auto_continue_cancelled_superseded: { role: 'notice', card: 'notice', tone: 'info' },
   auto_continue_cancelled_rebound: { role: 'notice', card: 'notice', tone: 'info' },
@@ -124,6 +127,7 @@ const NOTICE_FAMILIES = {
   harness_task_failed: { role: 'notice', card: 'notice', tone: 'warn' },
   harness_task_stopped: { role: 'notice', card: 'notice', tone: 'info' },
   harness_api_retry: { role: 'notice', card: 'notice', tone: 'warn' },
+  harness_write_limit: { role: 'notice', card: 'notice', tone: 'warn' },
   first_event_wait: { role: 'notice', card: 'notice', tone: 'info' },
   workflow_no_reply: { role: 'notice', card: 'notice', tone: 'info' },
   crew_name_undispatchable: { role: 'error', card: 'error' },
@@ -154,6 +158,14 @@ const NOTICE_FAMILIES = {
   credentials_refused: { role: 'error', card: 'error' },
   credentials_reload_failed: { role: 'error', card: 'error' },
   resource_wake_budget_paused: { role: 'notice', card: 'notice', tone: 'info' },
+  terminal_output_not_queued_full: { role: 'notice', card: 'notice', tone: 'warn' },
+  terminal_output_not_queued_secret: { role: 'notice', card: 'notice', tone: 'warn' },
+  terminal_output_not_read: { role: 'notice', card: 'notice', tone: 'warn' },
+  terminal_output_waiting: { role: 'notice', card: 'notice', tone: 'info' },
+  webhook_message_waiting: { role: 'notice', card: 'notice', tone: 'warn' },
+  queue_removal_unsaved: { role: 'notice', card: 'notice', tone: 'warn' },
+  program_wake_failed: { role: 'error', card: 'error' },
+  background_job_memory_stopped: { role: 'notice', card: 'notice', tone: 'warn' },
 } as const satisfies Record<string, Family>
 
 export type GatewayNoticeToken = keyof typeof NOTICE_FAMILIES
@@ -195,6 +207,7 @@ const COPY_KEY = {
   image_history_restarting: 'pages.chat.gatewayNotice.image_history_restarting',
   conversation_rejected_restarting: 'pages.chat.gatewayNotice.conversation_rejected_restarting',
   compaction_retrying: 'pages.chat.gatewayNotice.compaction_retrying',
+  compaction_failed_turn_ended: 'pages.chat.gatewayNotice.compaction_failed_turn_ended',
   session_reset_continuing: 'pages.chat.gatewayNotice.session_reset_continuing',
   auto_continue_cancelled_superseded: 'pages.chat.gatewayNotice.auto_continue_cancelled_superseded',
   auto_continue_cancelled_rebound: 'pages.chat.gatewayNotice.auto_continue_cancelled_rebound',
@@ -240,6 +253,7 @@ const COPY_KEY = {
   harness_task_failed: 'pages.chat.gatewayNotice.harness_task_failed',
   harness_task_stopped: 'pages.chat.gatewayNotice.harness_task_stopped',
   harness_api_retry: 'pages.chat.gatewayNotice.harness_api_retry',
+  harness_write_limit: 'pages.chat.gatewayNotice.harness_write_limit',
   first_event_wait: 'pages.chat.gatewayNotice.first_event_wait',
   workflow_no_reply: 'pages.chat.gatewayNotice.workflow_no_reply',
   crew_name_undispatchable: 'pages.chat.gatewayNotice.crew_name_undispatchable',
@@ -270,6 +284,14 @@ const COPY_KEY = {
   credentials_refused: 'pages.chat.gatewayNotice.credentials_refused',
   credentials_reload_failed: 'pages.chat.gatewayNotice.credentials_reload_failed',
   resource_wake_budget_paused: 'pages.chat.gatewayNotice.resource_wake_budget_paused',
+  terminal_output_not_queued_full: 'pages.chat.gatewayNotice.terminal_output_not_queued_full',
+  terminal_output_not_queued_secret: 'pages.chat.gatewayNotice.terminal_output_not_queued_secret',
+  terminal_output_not_read: 'pages.chat.gatewayNotice.terminal_output_not_read',
+  terminal_output_waiting: 'pages.chat.gatewayNotice.terminal_output_waiting',
+  webhook_message_waiting: 'pages.chat.gatewayNotice.webhook_message_waiting',
+  queue_removal_unsaved: 'pages.chat.gatewayNotice.queue_removal_unsaved',
+  program_wake_failed: 'pages.chat.gatewayNotice.program_wake_failed',
+  background_job_memory_stopped: 'pages.chat.gatewayNotice.background_job_memory_stopped',
 } as const satisfies Record<GatewayNoticeToken, string>
 
 /** Copy for a row whose args carry a recovery ordinal (`n` of `max`). */
@@ -309,6 +331,23 @@ const SETTLED_KEY = {
   },
 } as const satisfies Partial<Record<GatewayNoticeToken, { answered: string; failed: string }>>
 const BACKEND_HICCUP_RESUME_KEY = 'pages.chat.errorCard.retry_backend_hiccup'
+
+/**
+ * Past-tense copy for a red row that asks the person to resume or retry a cut
+ * turn, once the next turn is a Continue that has answered (`resumedAfter`): the
+ * turn resumed, so the ask is done and the row only records what happened.
+ */
+const RECOVERED_KEY = {
+  connection_lost_give_up: INTERRUPTED_KEY,
+  transient_give_up: INTERRUPTED_KEY,
+  transient_throttle_give_up: 'pages.chat.transientNotice.throttle_restored',
+  turn_interrupted_restart: 'pages.chat.gatewayNotice.turn_interrupted_restart_recovered',
+  turn_interrupted_close: 'pages.chat.gatewayNotice.turn_interrupted_close_recovered',
+  session_busy_give_up: 'pages.chat.gatewayNotice.session_busy_recovered',
+  turn_stalled_give_up: 'pages.chat.gatewayNotice.turn_stalled_recovered',
+  tool_stalled_give_up: 'pages.chat.gatewayNotice.tool_stalled_recovered',
+  tools_not_ready: 'pages.chat.gatewayNotice.tools_not_ready_recovered',
+} as const satisfies Partial<Record<GatewayNoticeToken, string>>
 
 /**
  * The turn-limit and never-started cards are COMPOSED by the gateway
@@ -380,6 +419,9 @@ function composedCardVars(token: GatewayNoticeToken, args: Args, vars: Record<st
     // is a fragment the source-string gate rejects.
     if (typeof args.limit_scope === 'string') out.hint = ` ${i18nT(TURN_LIMIT_HINT_KEY[scope])}`
     return out
+  }
+  if (token === 'background_job_memory_stopped' && typeof args.mb === 'number') {
+    return { ...vars, mb: fmtNumber(args.mb) }
   }
   if (token === 'background_turn_abandoned' && typeof args.waited_minutes === 'number') {
     return { ...vars, waited: i18nT(BACKGROUND_TURN_WAITED_KEY, { count: args.waited_minutes }) }
@@ -515,6 +557,10 @@ const LEGACY: readonly Legacy[] = [
     token: 'conversation_rejected_restarting',
   },
   { re: /^⟳ Compaction failed — retrying…$/u, token: 'compaction_retrying' },
+  {
+    re: /^Send a message to continue\. Compaction failed and ended this turn\.$/u,
+    token: 'compaction_failed_turn_ended',
+  },
   { re: /^⟳ Session reset — processing next message with conversation history$/u, token: 'session_reset_continuing' },
   { re: /^ℹ\uFE0F? Auto-continue cancelled — your message takes over\.$/u, token: 'auto_continue_cancelled_superseded' },
   {
@@ -690,6 +736,34 @@ const LEGACY: readonly Legacy[] = [
   {
     re: /^Resource subscription (?<subscription>\S+) on (?<server>.+?) reached its (?<limit>\d+) wakes for (?<day>\S+) \(UTC\) and is paused until the next UTC day\. Updates meanwhile are folded into one wake after the pause\.$/u,
     token: 'resource_wake_budget_paused',
+  },
+  {
+    re: /^Paste the command's output into your message if the agent needs it\.$/u,
+    token: 'terminal_output_not_queued_full',
+  },
+  {
+    re: /^Paste the output yourself if the agent needs it\. It looked like a password or key\.$/u,
+    token: 'terminal_output_not_queued_secret',
+  },
+  {
+    re: /^The agent can't see this command's output\. Paste it into your message if the agent needs it\.$/u,
+    token: 'terminal_output_not_read',
+  },
+  {
+    re: /^The agent gets this command's output with your next message\.$/u,
+    token: 'terminal_output_waiting',
+  },
+  {
+    re: /^A webhook message is waiting because the webhook settings can't be read\. It runs when they can be read again\.$/u,
+    token: 'webhook_message_waiting',
+  },
+  {
+    re: /^A queued message was removed, but this is not saved yet\. If it runs after a restart, stop it\.$/u,
+    token: 'queue_removal_unsaved',
+  },
+  {
+    re: /^This bot failed your program's request \(ref: (?<ref>[^)]*)\) and won't retry\. Check what it already did, then have your program send it again\.$/u,
+    token: 'program_wake_failed',
   },
 ]
 
@@ -957,6 +1031,11 @@ export function isPendingTransientNotice(m: ChatMessage): boolean {
   return shape !== null && NOTICE_FAMILIES[shape.token].card === 'pending'
 }
 
+/** True for the row that says an owner's program wake failed and is not run again. */
+export function isProgramWakeFailed(m: ChatMessage): boolean {
+  return m.role === 'error' && shapeOf(m)?.token === 'program_wake_failed'
+}
+
 export type GatewayNotice =
   | {
       /**
@@ -1014,6 +1093,39 @@ function outcomeAfter(messages: readonly ChatMessage[], index: number): Outcome 
 }
 
 /**
+ * The newest attempt of the run this row leads: a Resume press and the same
+ * notice again fold into one card drawn on the first row (`errorRuns.ts`), so
+ * the card is judged by what followed its last attempt.
+ */
+function newestAttempt(m: ChatMessage, messages: readonly ChatMessage[], index: number): number {
+  const key = errorNoticeRunKey(m)
+  if (key === null) return index
+  let newest = index
+  for (let j = index + 1; j < messages.length; j++) {
+    if (isResumePress(messages[j])) continue
+    if (errorNoticeRunKey(messages[j]) !== key) break
+    newest = j
+  }
+  return newest
+}
+
+/**
+ * Whether the next turn after this row (after its run's newest attempt) is a
+ * Continue (`[Continue — requested by the user]`, which Resume and the resume
+ * after a restart both send) and the model has answered it. Any other turn
+ * first, an answer with no Continue above it included (a job's end, a
+ * check-in), or another failure, decides no.
+ */
+function resumedAfter(m: ChatMessage, messages: readonly ChatMessage[], index: number): boolean {
+  for (let j = newestAttempt(m, messages, index) + 1; j < messages.length; j++) {
+    const row = messages[j]
+    if (isResumePress(row)) return outcomeAfter(messages, j) === 'answered'
+    if (row.role === 'assistant' || row.role === 'streaming' || row.role === 'error' || opensTurn(row)) return false
+  }
+  return false
+}
+
+/**
  * True for a KAS signed-out row: the one whose fix is Kiro Crew's own sign-in.
  * Not the launcher form, whose fix is kiro-cli's login (no token is stamped).
  */
@@ -1047,7 +1159,10 @@ export function errorNoticeRunKey(m: ChatMessage): string | null {
  * it CLOSES the window: the card settles to a muted, past-tense "Connection
  * interrupted", and an answer to a later, unrelated turn never flips it to
  * "restored". A new user turn stops the scan without settling either way (see
- * `outcomeAfter`). Every other family never settles.
+ * `outcomeAfter`). A red row that asks for a resume or a retry
+ * (`RECOVERED_KEY`) settles to its muted past-tense line, with no ask, once a
+ * Continue below it has answered (`resumedAfter`). Every other family never
+ * settles.
  */
 export function resolveGatewayNotice(
   m: ChatMessage,
@@ -1060,6 +1175,10 @@ export function resolveGatewayNotice(
   const family: Family = NOTICE_FAMILIES[shape.token]
   if (family.card === 'notice') return { card: 'notice', text: copyOf(shape), tone: family.tone ?? 'info' }
   if (family.card === 'error') {
+    const recovered = shape.token in RECOVERED_KEY ? RECOVERED_KEY[shape.token as keyof typeof RECOVERED_KEY] : undefined
+    if (recovered && resumedAfter(m, messages, index)) {
+      return { card: 'notice', text: i18nT(recovered), tone: 'info' }
+    }
     // Worded by token alone: a wording's own Resume copy is for `resumeProseFor`.
     const resumeText = resumeTextOf({ token: shape.token, args: shape.args })
     return { card: 'error', text: copyOf(shape), ...(resumeText ? { resumeText } : {}) }

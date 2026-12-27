@@ -729,11 +729,31 @@ def _mark_mcp_broker_ready(
             # The service's events become session wakes. Same task, so the
             # dispatcher exists only with the switch on and stops with the broker.
             dispatchers: list[ResourceWakeDispatcher] = []
+            window_secs = max(0.0, float(cfg_gw.resource_subscriptions.wake_window_secs))
+            wakes_per_day = max(0, int(cfg_gw.resource_subscriptions.wakes_per_day))
 
             def _wake_sink(service: ResourceSubscriptionService) -> EventSink:
-                dispatcher = ResourceWakeDispatcher(service, lambda: self.dashboard_state)
+                service.wakes_per_day = wakes_per_day
+                dispatcher = ResourceWakeDispatcher(
+                    service,
+                    lambda: self.dashboard_state,
+                    window_secs=window_secs,
+                    wakes_per_day=wakes_per_day,
+                )
                 dispatchers.append(dispatcher)
                 return dispatcher.handle
+
+            if cfg_gw.resource_subscriptions.event_service:
+                from kiro_crew.dashboard.resource_event_sink import through_events
+
+                # Wakes go to the chat's durable inbox through the Event service.
+                _wake_sink = await through_events(
+                    self,
+                    _wake_sink,
+                    dispatchers,
+                    window_secs=window_secs,
+                    wakes_per_day=wakes_per_day,
+                )
 
             async def _session_is_closed(session_key: str) -> bool:
                 from kiro_crew.dashboard.session_owners import session_closure_recorded
@@ -769,6 +789,12 @@ def _mark_mcp_broker_ready(
         self._mcp_resource_subscription_task = subscription_task
         self._background_tasks.add(subscription_task)
         subscription_task.add_done_callback(self._background_tasks.discard)
+    # Read leniently: a section built by hand (an older caller, a test double) has none.
+    if getattr(getattr(cfg_gw, "event_subscriptions", None), "enabled", False) is True:
+        from kiro_crew.dashboard.mcp_event_holding import hold_mcp_events
+
+        # Held as long as the broker: its holders run on this daemon.
+        hold_mcp_events(self, manager, stubs)
     # App installs and enables write agent specs after this rewrite; this is
     # how they reach the overlay without a restart. The hook lives exactly as
     # long as the broker: ``_stop_mcp_broker`` clears it.
@@ -974,6 +1000,13 @@ async def _stop_mcp_broker(self: GatewayOrchestrator) -> None:
     from kiro_crew.mcp_gateway.overlay_refresh import set_overlay_refresher
 
     set_overlay_refresher(None)
+    event_task = getattr(self, "_mcp_event_subscription_task", None)
+    self._mcp_event_subscription_task = None
+    if event_task is not None and not event_task.done():
+        # Its holders close in the task's own finally, before the daemon goes.
+        event_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await event_task
     subscription_task = getattr(self, "_mcp_resource_subscription_task", None)
     self._mcp_resource_subscription_task = None
     if subscription_task is not None:
@@ -1058,7 +1091,8 @@ async def _apply_mcp_gateway_enabled(self: GatewayOrchestrator, enabled: bool) -
     Reloads config so it acts on the value the handler just wrote.
     Returns ``{enabled, running, ping_ok, restart_required}``.
     ``restart_required`` is true while a marked server (``stub_servers``) is
-    not in the set the broker serves. That server is served from the next
+    not in the set the broker serves, or an adopted daemon does not report its
+    target. That server is served from the next
     gateway start, so sharing that is not live for it is waiting for that
     restart, not failing.
 
@@ -1077,6 +1111,10 @@ async def _apply_mcp_gateway_enabled(self: GatewayOrchestrator, enabled: bool) -
     waiting, and the broker cycle that carried it would also cancel the
     in-flight tool calls of every session attached to the old daemon.
     """
+    from kiro_crew.mcp_gateway.launch_approval import target_stem
+    from kiro_crew.mcp_gateway.live_manager import adopted_target_stems
+    from kiro_crew.mcp_utils import mcp_server_alias
+
     # The same lock as the app-install overlay refresh: a refresh that read the
     # old broker's inputs must not publish over the overlays this restart writes.
     lock = getattr(self, "_mcp_overlay_refresh_lock", None)
@@ -1107,9 +1145,17 @@ async def _apply_mcp_gateway_enabled(self: GatewayOrchestrator, enabled: bool) -
         # would report the start this call just made as failed.
         mgr = self._mcp_gateway_manager
         running = ping_ok = False
-        if mgr is not None:
-            running = bool(mgr.is_running)
-            ping_ok = bool(running and await mgr.ping())
+        if mgr is not None and mgr.is_running:
+            running = True
+            ping_ok = bool(await mgr.ping())
+        elif mgr is not None:
+            served = await adopted_target_stems(mgr)
+            running = ping_ok = served is not None
+            if served is not None:
+                # An adopted daemon keeps the targets it was started with.
+                marked = {target_stem(n) for s in configured for n in (s, mcp_server_alias(s))}
+                if (marked & mgr._required_target_stems()) - served:
+                    restart_required = True
     if self.dashboard_state is not None:
         self.dashboard_state._mcp_gateway_manager = mgr
         # Shared servers with no broker up (a start that failed, retried or not):

@@ -106,6 +106,7 @@ async def announce(state: Any, *, personal: bool = False) -> bool:
                     title=TITLE,
                     body=text,
                     key=KEY,
+                    waits_on_person=True,  # said once: held, it would never be seen
                 )
             )
             # Read before any await: a later note replaces the state-wide future.

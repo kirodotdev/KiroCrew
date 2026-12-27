@@ -23,6 +23,7 @@ from kiro_crew.acp import client_copilot as _client_copilot
 from kiro_crew.acp import client_elicitation as _client_elicitation
 from kiro_crew.acp import client_lifecycle as _client_lifecycle
 from kiro_crew.acp import client_mcp_array as _client_mcp_array
+from kiro_crew.acp import client_mimocode_session as _client_mimocode_session
 from kiro_crew.acp import client_model_selection as _client_model_selection
 from kiro_crew.acp import client_native_children as _client_native_children
 from kiro_crew.acp import client_new_conversation_base as _client_new_conversation_base
@@ -50,6 +51,7 @@ from kiro_crew.acp.engine_fallback import EngineFallbackTracker
 from kiro_crew.acp.liveness import LivenessOracle
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.mcp_startable import PrunedServer
+from kiro_crew.acp.mimocode_repeated_result import RepeatedResults
 from kiro_crew.acp.prompt_blocks import SentImageLedger, StagedImages
 from kiro_crew.acp.raw_sdk_tasks import RawSdkState
 from kiro_crew.acp.runtime_models import DEFAULT_MODEL
@@ -79,7 +81,7 @@ from kiro_crew.acp.types import (
     model_registry_namespace,
 )
 from kiro_crew.agent import DerivedSpecSnapshot
-from kiro_crew.agent_sdk.capabilities import capabilities_for
+from kiro_crew.agent_sdk.capabilities import SubagentRun, capabilities_for
 from kiro_crew.config.paths import KEYLESS_WORK_DIR_NAME, config_dir
 from kiro_crew.mcp_gateway.claim import mint_stub_session_token
 
@@ -88,6 +90,8 @@ if TYPE_CHECKING:
     from kiro_crew.acp.harness.pi_steer import PiSteerChannel
     from kiro_crew.acp.session_mcp import ToolsAllowlist
     from kiro_crew.acp.skill_projection import NativeSkillProjection
+    from kiro_crew.computer_use.live_source import WireTurns
+    from kiro_crew.mcp_server_policy import StartedServers
 
 #: The client's own logger: this code logged under that name before the split.
 logger = logging.getLogger("kiro_crew.acp.client")
@@ -147,6 +151,9 @@ class AcpClient:
     _agent_turn_held: list[JsonRpcMessage] | None = None
     # Set when that reader has put the held frames back; stream_unsolicited waits on it.
     _agent_turn_hold_end: asyncio.Event | None = None
+    # Numbers the turns the agent starts, for the Computer Use live view
+    # (see _install_idle_reader).
+    _live_wire: WireTurns | None = None
     # _install_idle_reader has bound its steps on this client.
     _idle_reader_installed: bool = False
     # Held by stream_unsolicited while it reads; a prompt waits on it (see
@@ -218,6 +225,7 @@ class AcpClient:
         shared_scratch: Path | None = None,
         side_read_only: bool = False,
         include_memory: bool = True,
+        subagent_run: SubagentRun = "",
     ):
         if work_dir:
             self._work_dir = Path(work_dir)
@@ -240,12 +248,13 @@ class AcpClient:
         self._sandbox_mode = sandbox_mode
         self.memory_mode = "persistent"
         self._acp_backend = acp_backend
-        # The permission mode the caller asked for, the Side Chat read-only flag and
-        # the memory flag: carried for the backend client classes that read them
-        # (``client_claude``). None = nothing asked for a mode.
+        # The permission mode the caller asked for, the Side Chat read-only flag, the
+        # memory flag and the kind of sub-agent run: carried for the backend client
+        # classes that read them (``client_claude``). None = nothing asked for a mode.
         self._permission_mode = permission_mode
         self._side_read_only = side_read_only
         self._include_memory = include_memory
+        self._subagent_run = subagent_run
         # The session tree's work directory when this client is a DEDICATED
         # subagent process spawned on a parent's behalf: re-validated at spawn
         # (``agent_scratch.shared_scratch_window``) and mounted as a second
@@ -263,6 +272,9 @@ class AcpClient:
         # (harness-parity H13). None = not resolved yet; cleared on reset so the
         # next spawn re-reads the spec. See _session_mcp_servers.
         self._session_mcp_cache: list[dict[str, Any]] | None = None
+        # Whether the first turn still has to ask which of those servers Crew's relay
+        # stood in for (``mcp_relay_note.record_stand_ins``).
+        self._relay_notes_due = False
         # The broker stubs that array was built with, none in a session marked
         # per chat (``acp/session_shared_stubs.py``).
         self._placed_stubs: list[dict[str, Any]] = []
@@ -339,6 +351,10 @@ class AcpClient:
         # their per-tool rule in force (``SessionProjection.unhonoured_servers``). No
         # member mount may re-add one, whatever the backend's PerToolDeny says.
         self._session_mcp_unhonoured: frozenset[str] = frozenset()
+        # What the ``mcp_servers`` scope judges this session's tool calls on
+        # (``mcp_server_policy.note_session_servers``). This is its one reference, so it is
+        # gone with the array. None on a host that is given none.
+        self._started_servers: StartedServers | None = None
         # ``(server, reason code)`` for each spec server the array leaves out, recorded
         # on the MCP report by ``_begin_session_report``. Cleared on reset with the array.
         self._mcp_withheld: tuple[tuple[str, str], ...] = ()
@@ -416,6 +432,8 @@ class AcpClient:
         # Google Antigravity only: allowed toolCallIds it reported ``failed`` while
         # the call may still be running; each vouches for one later ``completed``.
         self._pi_gate_flushed_ids: set[str] = set()
+        # MiMo Code only: the finished calls it may report again.
+        self._mimocode_repeats = RepeatedResults()
         self._session_key = session_key
         # Set by ``runtime_ownership.acquire_session_lease`` once the gateway
         # registers this client's session: the one tenant of its own process,
@@ -620,6 +638,9 @@ class AcpClient:
         # Callers that bill or label a turn by the pin read this to learn the
         # pin never ran.
         self.model_pin_refused: str = ""
+        # The pin a launch that takes its model as an argument left off the command
+        # line, as another harness's model, or ``""``. Set by each Strands launch.
+        self.model_pin_scoped_out: str = ""
         # The bare model a ``<model>[<effort>]`` pin landed as when its effort
         # half was refused, or ``""``. Set by ``_push_model_via_effort_split``.
         self.model_pin_partial: str = ""
@@ -768,6 +789,8 @@ class AcpClient:
         self._steer_turn: _ConcurrentSteerTurn | None = None
         self._orphan_steers: set[int] = set()
         self._orphan_steers_process: Any = None
+        # From the write of a prompt until its answer is read; an error is no answer.
+        self.prompt_unanswered = False
         self._turn_permission_denied = False
         # Serializes whole read turns on this client's single stdout StreamReader.
         # An asyncio StreamReader permits exactly ONE waiting reader; the shared
@@ -1062,6 +1085,12 @@ class AcpClient:
         """Whether this session's harness loads the project's own memory files: not
         known here, so False (the claude client overrides it)."""
         return False
+
+    @property
+    def user_memory_loaded(self) -> frozenset[str]:
+        """The user's own memory files this session's harness loaded: not known here,
+        so none (the claude client overrides it)."""
+        return frozenset()
 
     @property
     def local_memory_held(self) -> bool | None:
@@ -1530,7 +1559,7 @@ class AcpClient:
     new_conversation = _client_new_conversation_base.new_conversation
     # Run an ``AcpClient`` prompt turn and dispatch the frames it reads: ``kiro_crew.acp.client_turn``.
     _process_message = _client_turn._process_message
-    _defer_mimocode_shell_permission = _client_turn._defer_mimocode_shell_permission
+    _defer_mimocode_shell_permission = _client_mimocode_session._defer_mimocode_shell_permission
     _prompt_loop = _client_turn._prompt_loop
     _consult_liveness_model_wait = _client_turn._consult_liveness_model_wait
     send_message = _client_turn.send_message
@@ -1568,6 +1597,7 @@ class AcpClient:
     cancel_session = _client_turn_control.cancel_session
     _audit_cancelled_approvals = _client_turn_control._audit_cancelled_approvals
     steer = _client_turn_control.steer
+    forget_refused_steer = _client_turn_control.forget_refused_steer
     _steering_request_ready = _client_turn_control._steering_request_ready
     _steering_waiters = _client_turn_control._steering_waiters
     _steering_request_texts = _client_turn_control._steering_request_texts
@@ -1588,6 +1618,7 @@ class AcpClient:
     _close_steer_turn = _client_turn_control._close_steer_turn
     _add_orphan_steers = _client_turn_control._add_orphan_steers
     _settle_concurrent_steers = _client_turn_control._settle_concurrent_steers
+    _cancel_unanswered_steers = _client_turn_control._cancel_unanswered_steers
     _read_steer_answers = _client_turn_control._read_steer_answers
     _write_steer_cancel = _client_turn_control._write_steer_cancel
     _settle_orphan_steers = _client_turn_control._settle_orphan_steers
@@ -1614,12 +1645,12 @@ class AcpClient:
     # has not answered: the answer to a steer sent then would not be read until
     # the approval is, past the steer's own wait.
     _parked_on_permission: bool = False
-    # (turn request id, ``<user_message>``-wrapped text) for each steer accepted
-    # into the running turn and not yet released by its terminal.
-    _steers_accepted: list[tuple[int, str]]
-    # (turn request id, text) for each steer that arrived while a tool call of
-    # the running turn was open, oldest first, until it is sent.
-    _steers_held: list[tuple[int, str]]
+    # ``<user_message>``-wrapped text of each steer accepted into the running turn
+    # and not yet reported consumed or released by its terminal.
+    _steers_accepted: list[str]
+    # (turn request id, text, origin) for each steer that arrived while a tool call
+    # of the running turn was open, oldest first, until it is sent.
+    _steers_held: list[tuple[int, str, str]]
     # Monotonic stamp of when ``_steers_held`` last went from empty to holding one
     # steer; read only for the seconds the steer log lines report.
     _steers_held_since: float = 0.0
@@ -1636,31 +1667,34 @@ class AcpClient:
 
         A write in flight, a stalled write (``ambiguous_delivery``), an
         unanswered request, or ``injected`` after the turn ended may run
-        without being reported consumed. The dashboard's teardown reads this
-        so it requeues such a steer as possibly delivered. Reset when the next
-        turn starts.
+        without being reported consumed, and so may a queued steer that nothing
+        shows ran no tool (``claude_queued_steer._note_disposition``). The
+        dashboard's teardown reads this so it requeues such a steer as possibly
+        delivered. Reset when the next turn starts.
         """
         return frozenset(getattr(self, "_held_steers_unanswered", ()))
 
     # The text of each held steer of the running or last turn that the adapter
-    # never took: dropped from the buffer unwritten, or written and refused,
-    # until the next turn starts.
+    # never took: dropped from the buffer unwritten, written and refused, or
+    # ended with no receipt and no tool run, until the next turn starts.
     _held_steers_unsent: set[str]
 
     @property
     def held_steers_unsent(self) -> frozenset[str]:
-        """Held steer texts that never reached the turn.
+        """Held steer texts that ran nothing in the turn.
 
         A steer held behind an open tool call answers True without being
         written. This names each such text still buffered, dropped from the
-        buffer unwritten when its turn stopped, or written and refused, so a
-        caller that marked it delivered queues it instead. A write in flight
-        is not here (see :attr:`held_steers_possibly_delivered`). Reset when
-        the next turn starts.
+        buffer unwritten when its turn stopped, written and refused, or shown to
+        have ended unread with no tool run (``claude_queued_steer``), so a caller
+        that marked it delivered queues it instead. A write in flight is not here
+        (see :attr:`held_steers_possibly_delivered`). Reset when the next turn starts.
         """
         unresolved = getattr(self, "_held_steers_unanswered", ())
         buffered = {
-            text for _, text in getattr(self, "_steers_held", None) or () if text not in unresolved
+            text
+            for _, text, _ in getattr(self, "_steers_held", None) or ()
+            if text not in unresolved
         }
         return frozenset(buffered | getattr(self, "_held_steers_unsent", set()))
 

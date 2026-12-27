@@ -13,10 +13,11 @@ must not choose:
   SDK opens is stamped with the app's name (``slot._app``), which the chat runner
   hands the tool gate, so ``POLICY ∩ PROFILE`` resolves with this app's profile.
   Every method that acts on a slot first checks that the slot carries THIS app's
-  name and key prefix and raises :class:`ChatSlotRefused` otherwise, so an app
-  cannot drive, stop or archive a person's chat, a core session, or another app's
-  slot that happens to share a key. An unscoped slot under the app's key (a chat a
-  person opened with that name) is someone else's and is refused too. A former
+  name and key prefix and raises :class:`ChatSlotRefused` otherwise (``start_now``
+  answers the route's ``slot_not_found`` body instead), so an app cannot drive, stop,
+  start early or archive a person's chat, a core session, or another app's slot that
+  happens to share a key. An unscoped slot under the app's key (a chat a person opened
+  with that name) is someone else's and is refused too. A former
   built-in whose pin row froze a legacy prefix may spell a key under it too, and
   that key reaches only a slot already stamped with its name.
 * **Admission.** A turn runs through the gateway's own chat runner, bounded by the
@@ -61,6 +62,7 @@ from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable
 
 from kiro_crew.apps.agent_turn_sdk import _KEY_ID_RE
 from kiro_crew.apps.scrub_sdk import ScrubSDK
+from kiro_crew.chat_names import audited, makes_no_chat, usable
 from kiro_crew.execution_context import MEMORY_MODES
 
 if TYPE_CHECKING:
@@ -178,8 +180,10 @@ def _with_usable_send_id(meta: dict[str, Any] | None) -> dict[str, Any] | None:
 
     ``chat_delivery.normalize_send_id``, read when called: the shape (the id
     alphabet, at most ``SEND_ID_MAX_LEN``) and a credential scan that finds nothing.
-    A refused id is removed, never rewritten, as every dashboard send treats it.
+    A refused id is removed, never rewritten, as every dashboard send treats it. An id
+    of the Crew API's own form is removed too (``crew_api_chat_stream``).
     """
+    meta = _host("kiro_crew.dashboard.crew_api_chat_stream", "without_message_ids")(meta) or None
     if not isinstance(meta, dict) or "sendId" not in meta:
         return meta
     normalize = _host("kiro_crew.dashboard.chat_delivery", "normalize_send_id")
@@ -498,6 +502,8 @@ class ChatSlotSDK:
             if value is not None and not isinstance(value, str):
                 raise ValueError(f"{name} must be a string")
         birth_memory_mode = _birth_memory_mode(memory_mode)
+        if not (key := await usable(state, key, self._app, own=True) or ""):
+            raise ValueError(audited("chat_slot_create", self._app))
         existing = state.get_slot(key)
         birth_project = ""
         birth_workspace = ""
@@ -528,6 +534,8 @@ class ChatSlotSDK:
             self._require_own(existing)
             await _load_window(existing)
             return existing, False
+        if makes_no_chat(key):  # its chat closed meanwhile
+            raise ValueError(audited("chat_slot_create", self._app))
         # An empty model leaves the choice to the chat runner, as the route does, and
         # an empty agent or workspace leaves the slot's own default.
         chosen: dict[str, Any] = {
@@ -1046,6 +1054,25 @@ class ChatSlotSDK:
             await _await_cancelled(task, "stopping a turn")
         return True
 
+    async def start_now(self, state: Any, slot: Any) -> dict[str, Any]:
+        """Start the turn queued for admission on this app's *slot* now (seam level 116).
+
+        Shared Crew's Start now (``chat_slot_start_now``): the turn leaves the fair queue
+        and takes a slot over the limit that held it, within the host-wide cap, of which
+        all apps together hold at most one. Answers the route's JSON body: 200's
+        ``started`` body, also for a turn already admitted, or ``{"error", "code"}`` with
+        ``not_queued``, ``start_now_limit``, ``memory_floor`` or ``runtime_error``. A slot
+        that is not this app's live slot answers ``code: slot_not_found``, as the route
+        does for one an app may not act on.
+        """
+        try:
+            own: Any = self._require_live(state, slot)
+        except ChatSlotRefused:
+            own = None
+        run = _host("kiro_crew.apps.chat_slot_start_now", "start_now_for_app")
+        result: dict[str, Any] = await run(self._app, own)
+        return result
+
     async def archive(self, state: Any, slot: Any) -> bool:
         """Remove this app's *slot*, ending its turn, and save its transcript as closed.
 
@@ -1104,10 +1131,17 @@ class ChatSlotSDK:
             return False
         return True
 
+    @staticmethod
+    def _app_rows(rows: Any) -> list[Any]:
+        # A call's own fields are for the machine owner alone.
+        clean = _host("kiro_crew.dashboard.crew_tool_data", "rows_without_tool_data")
+        return list(clean(rows))
+
     async def transcript(self, state: Any, key: str) -> list[Any]:
         """The rows of this app's slot *key*: the live slot's, else the saved ones.
 
-        Raw rows, as the slot holds them: redact before serving them anywhere. A
+        Raw rows, as the slot holds them less what only the owner reads
+        (``dashboard/crew_tool_data.META_KEY``): redact before serving them anywhere. A
         live slot under *key* that is not this app's yields ``[]``, and so does a
         saved transcript that does not record this app as its owner. Every disk
         read runs off the event loop.
@@ -1119,16 +1153,23 @@ class ChatSlotSDK:
                 return []
             await _load_window(live)
             if getattr(live, "messages", None):
-                return list(live.messages)
+                return self._app_rows(live.messages)
         log = getattr(state, "conversation_log", None)
         if log is None:
             return []
         history_key = _host("kiro_crew.dashboard.chat_utils", "_history_key_for")(key)
 
         def _read() -> list[Any]:
+            # Asked unlocked first, so a key this app has no claim on makes no lock file.
             if self._saved_owner(state, key) != self._app:
                 return []
-            return list(log.read_messages(history_key) or [])
+            # Asked again under the hold the read runs in: a delete and recreate
+            # between them would hand over another owner's rows.
+            with log._locked(history_key):
+                if self._saved_owner(state, key) != self._app:
+                    return []
+                # The rows a size rotation moved to the archive come first, as on screen.
+                return self._app_rows(log._read_messages_with_rotated_head(history_key) or [])
 
         return await asyncio.to_thread(_read)
 

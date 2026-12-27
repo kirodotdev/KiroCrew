@@ -186,6 +186,7 @@ async def _arm_packaged_app(request: web.Request) -> web.Response:
             "An agent requested an app update",
             f"{requested_by} asked to update Kiro Crew to {label}. Approve it in Settings › About.",
             url="/settings/about",
+            waits_on_person=True,
         )
     await _audit_update_event(
         request,
@@ -943,6 +944,7 @@ async def _start_approved_apply(
                     "update",
                     f"Kiro Crew {version}: re-attach the sandbox profile",
                     wheel_apply.userns_reattach_after_apply(version),
+                    waits_on_person=True,
                 )
             if not await asyncio.to_thread(wheel_apply.restart_reaches, version):
                 # A restart would exec the running version again; say so instead.

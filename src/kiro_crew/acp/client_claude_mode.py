@@ -522,7 +522,7 @@ def _note_claude_mode_report(
         reported == CC_PERMISSION_MODE_AUTO
         and (
             bool(getattr(self, "_claude_auto_withdrawn", False))
-            or self._claude_session_excludes_local()
+            or self._session_excludes_local_settings()
         )
     )
     if not getattr(self, "_claude_mode_settling", False) and (
@@ -540,7 +540,8 @@ def _claude_settled_report_needs_a_stop(client: ClaudeAcpClient, reported: str) 
     ``acceptEdits`` and ``bypassPermissions`` approve calls on their own and were never
     requested. ``auto`` was requested, so it may be held unless Crew withdrew it
     (``_claude_auto_withdrawn``), the session left a foreign ``settings.local.json``
-    out (:meth:`_claude_session_excludes_local`: that path cannot keep ``auto``, and its
+    out that is not another Crew session's seed
+    (:meth:`_session_excludes_local_settings`: that path cannot keep ``auto``, and its
     unasked calls get no SEL row), or the ``approval_modes`` ceiling does not permit
     ``trust`` (:func:`_claude_auto_permitted`, which also answers no while a ceiling
     that narrows the scope is still being installed). An asking mode needs no stop.
@@ -554,7 +555,7 @@ def _claude_settled_report_needs_a_stop(client: ClaudeAcpClient, reported: str) 
     if reported == CC_PERMISSION_MODE_AUTO:
         return (
             bool(getattr(client, "_claude_auto_withdrawn", False))
-            or client._claude_session_excludes_local()
+            or client._session_excludes_local_settings()
             or not _claude_auto_permitted()
         )
     return False
@@ -850,8 +851,8 @@ async def _apply_claude_requested_mode(self: ClaudeAcpClient, resp: dict) -> Non
 
     Acts only when this session requested :data:`CC_PERMISSION_MODE_AUTO`, is
     neither a Side Chat session nor a zero-tool spec (both must stay narrow),
-    did not leave a foreign ``settings.local.json`` out
-    (:meth:`_claude_session_excludes_local`), has a permission surface Crew
+    did not leave a foreign ``settings.local.json`` out, other than another Crew
+    session's seed (:meth:`_session_excludes_local_settings`), has a permission surface Crew
     governs, is permitted by the enterprise ``approval_modes`` ceiling, and lists
     ``auto`` among ``modes.availableModes``. A session already confirmed in ``auto``
     needs no write. Any other mode is retained: an asking or narrower mode such as
@@ -862,7 +863,7 @@ async def _apply_claude_requested_mode(self: ClaudeAcpClient, resp: dict) -> Non
     that starts or resumes in ``bypassPermissions`` to ``default`` first, so that
     ``auto`` can then be applied; the pin does not move ``acceptEdits``. A missing mode
     report is kept with a warning because Crew cannot safely replace an unconfirmed
-    mode. An excluded
+    mode. Any other excluded
     session cannot keep ``auto`` (:meth:`_exclude_foreign_local_settings`), so
     it keeps the mode the pin left it in (``default`` from an approving start,
     as its ``claude_mode_pinned_notice`` tells the chat), and
@@ -936,9 +937,10 @@ async def _apply_claude_requested_mode(self: ClaudeAcpClient, resp: dict) -> Non
     """
     if not _claude_requested_auto_has_callable_surface(self):
         return
-    # The exclusion path runs a requested ``auto`` pinned to ``default`` and says
-    # so in the chat; moving it back would make that notice false.
-    if self._claude_session_excludes_local():
+    # Beside a file that is not another Crew session's seed, the exclusion path runs a
+    # requested ``auto`` pinned to ``default`` and says so in the chat; moving it back
+    # would make that notice false.
+    if self._session_excludes_local_settings():
         return
     confirmed = getattr(self, "_claude_confirmed_mode", None)
     if confirmed == CC_PERMISSION_MODE_AUTO:

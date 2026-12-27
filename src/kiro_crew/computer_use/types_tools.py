@@ -1,16 +1,25 @@
 """The computer-use tool names, and the vocabulary and bounds of a call's arguments.
 
 ``types`` re-exports every name defined here and stays the import path callers use.
-This module imports nothing, so it loads the same way on every platform.
+This module imports nothing of the package when it runs, and of the standard library
+only ``dataclasses``, for :class:`WindowRef`, and ``typing``, so it loads the same way on
+every platform. Only the type checker reads ``types.AppRef``, the identity a window
+reference can carry.
 
 It holds the MCP tool names and their read and mutate classes, the click methods and
 which of them move the real pointer, the Windows named actions, the mouse buttons, the
 screen-coordinate and click-count bounds, the drag path shapes and step bounds, the
-tree-walk budgets and argument length caps the tool schemas validate, and the scroll
-directions and page bounds.
+tree-walk budgets and argument length caps the tool schemas validate, the scroll
+directions and page bounds, and the window reference a window listing returns.
 """
 
 from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from kiro_crew.computer_use.types import AppRef
 
 # ── MCP tool names (server ``kirocrew-computer``) ──
 # All prefixed ``computer_`` so a browser tool can never collide with one of
@@ -36,27 +45,27 @@ TOOL_END_TURN = "computer_end_turn"
 # ``computer_list_windows`` only reads but is not here either: see
 # ``MUTATING_TOOLS``.
 READ_ONLY_TOOLS: frozenset[str] = frozenset({TOOL_LIST_APPS, TOOL_GET_STATE})
-# The tools meant to be approved per call rather than auto-approved as reads:
-# every tool that synthesizes input into another application's window, plus the
-# two below, which synthesize none. The set records that intent; it decides no
-# approval itself (see the last paragraph).
+# The tools the desktop agent's hold refuses in a paused, stopped or other-chat
+# run (``desktop_agent.hold``): every tool that synthesizes input into another
+# application's window, plus the two below, which synthesize none. The approval
+# gate does not read this set. It reads the class table
+# (``governance._CU_ACTION_CLASSES``) through ``_cu_read_only_auto_approve``,
+# which passes a host-trusted ``kirocrew-computer`` call of a tool classed
+# ``observe`` while Computer Use is on.
 #
 # ``computer_launch_app`` is here because starting a process is the largest change
 # to the world outside Kiro Crew the tool set can make. Leaving it out would have
 # put the one verb that creates a process on the same footing as reading a tree.
 #
 # ``computer_list_windows`` only reads and changes nothing outside Kiro Crew. It is
-# here because its listing is meant to be approved per call like the input tools,
-# so it is not a read-only tool in this sense. It is still no desktop action: the
-# dispatcher's desktop agent step (``tools._dispatch``, step 1c) leaves it out, so
-# the hold answers it as a read and never takes its app as the run's target.
-#
-# Neither set nor the governance class table (which classes every tool here
-# ``mutate``, ``computer_launch_app`` through its default for an action with no
-# row) decides an approval: on the interactive path the gate's
-# ``_tier_read_only`` auto-approves a call whose ACP kind is ``read`` or ``fetch``
-# whatever the tool before it reads the class table, and auto-approves no
-# ``kirocrew-computer`` call with any other kind.
+# here so that the hold refuses it as it refuses the input tools. It has no row in
+# the class table, so its class is the default, ``mutate``, and
+# ``_cu_read_only_auto_approve`` does not pass it: a listing call gets no
+# auto-approval where ``computer_list_apps`` and ``computer_get_state`` get one
+# from that helper. The gate's kind check comes before the helper and auto-approves
+# a call of ACP kind ``read`` or ``fetch`` whichever tool it names, the listing
+# included. It acts on no app, so the dispatcher never takes the listed app as the
+# run's target (``tools._dispatch``).
 MUTATING_TOOLS: frozenset[str] = frozenset(
     {
         TOOL_LAUNCH_APP,
@@ -96,8 +105,10 @@ CLICK_METHOD_APP_POST = "app_post"
 # The PRIVATE SkyLight path: clicks a window that is BEHIND other windows, without
 # raising it and without moving the pointer. The one method whose implementation
 # touches undocumented ABI, quarantined in ``macos_skylight``. Like ``global`` it
-# must be NAMED — ``auto`` never resolves onto it, because a private-API path should
-# never be reached by a model that did not ask for it.
+# must be NAMED — ``auto`` never resolves onto it, because a click has a public path to
+# fall back on. The keyboard verbs have no method to name and none that does not damage
+# text, so they borrow a window through the same module unasked
+# (``macos_skylight.key_window``).
 CLICK_METHOD_SKY_CLICK = "sky_click"
 CLICK_METHOD_GLOBAL = "global"
 CLICK_METHODS: tuple[str, ...] = (
@@ -234,3 +245,28 @@ SCROLL_DIRECTIONS: tuple[str, ...] = (SCROLL_UP, SCROLL_DOWN, SCROLL_LEFT, SCROL
 DEFAULT_SCROLL_PAGES = 1.0
 MIN_SCROLL_PAGES = 0.1
 MAX_SCROLL_PAGES = 20.0
+
+
+# ── Window listing ──
+@dataclass(frozen=True)
+class WindowRef:
+    """One on-screen window of an application, for ``computer_list_windows``.
+
+    ``window_id`` is an opaque handle: the CoreGraphics window number on macOS, the
+    top-level HWND on Windows, and the X11 window id on Linux. It is only meaningful
+    together with the app it was listed for, because the numbers are recycled.
+
+    ``bounds`` is the screen rect in the package's top-left convention, or ``None``
+    when the window server did not report one. A small rect is worth showing: a
+    66x20 helper window is told apart from the document window by its size.
+
+    ``app`` is the window's own identity where the driver reads one per window: on
+    Linux each window carries its own ``WM_CLASS``, so one process can show windows of
+    different apps. ``None`` means the identity of the app it was listed for. The
+    target policy judges each window by it (``tools._permitted_windows``).
+    """
+
+    window_id: int
+    title: str = ""
+    bounds: "tuple[float, float, float, float] | None" = None
+    app: "AppRef | None" = None

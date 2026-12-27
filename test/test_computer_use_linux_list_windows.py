@@ -1,7 +1,9 @@
-"""``LinuxBackend.list_windows``: every window of the resolved app's process.
+"""``LinuxBackend.list_windows``: every window of the resolved app's process on the
+user's screen on route ``x``, and the refusal on a Wayland desktop.
 
 Each test drives the real :class:`LinuxBackend` through the fakes of
-``test_computer_use_linux_driver.py`` (its :class:`Desk`).
+``test_computer_use_linux_driver.py`` (its :class:`Desk`), or of
+``test_computer_use_linux_wayland.py`` for route ``wa``.
 """
 
 from __future__ import annotations
@@ -14,11 +16,11 @@ from test_computer_use_linux_driver import CALC, CALC_CLASS, Desk, add_fixture, 
 from kiro_crew.computer_use import launch_linux
 from kiro_crew.computer_use import linux_driver as ld
 from kiro_crew.computer_use import linux_session as ls
-from kiro_crew.computer_use import linux_wayland
 from kiro_crew.computer_use.linux_driver import LinuxBackend
 from kiro_crew.computer_use.types import PLATFORM_LINUX, REFUSAL_UNSUPPORTED, AppRef
 
 ABOUT = 0x00600010
+PREFS = 0x00600020
 
 
 @pytest.fixture(autouse=True)
@@ -44,6 +46,95 @@ def test_list_windows_lists_every_window_of_the_process_topmost_first(desk: Desk
     ]
     assert result.windows[1].bounds == (100.0, 50.0, 400.0, 300.0)
     desk.assert_x_closed()
+
+
+def test_on_route_x_a_minimized_window_and_an_unmapped_one_are_not_listed(desk: Desk) -> None:
+    """A window manager's list holds every window it manages, a minimized one
+    (``_NET_WM_STATE_HIDDEN``) and an unmapped one included. A window is left out when it
+    is not viewable, when it is marked ``_NET_WM_STATE_HIDDEN``, when its
+    ``_NET_WM_DESKTOP`` names a workspace other than the root window's
+    ``_NET_CURRENT_DESKTOP``, or when its bounds lie wholly outside the root window. This
+    test holds the first two, as ``x11_capture`` reads them; the two tests after it hold
+    the others."""
+    from kiro_crew.computer_use import x11_wire as xw
+
+    d = desk.display
+    d.add_window(ABOUT, net_wm_name="About", wm_class=CALC_CLASS)
+    d.set_property(ABOUT, "_NET_WM_STATE", "ATOM", 32, [d.atom("_NET_WM_STATE_HIDDEN")])
+    d.add_window(PREFS, net_wm_name="Preferences", wm_class=CALC_CLASS, map_state=xw.MAP_UNMAPPED)
+    d.set_property(d.root, "_NET_CLIENT_LIST_STACKING", "WINDOW", 32, [CALC, ABOUT, PREFS])
+    result = desk.backend.list_windows(desk.app)
+    assert result.ok, result.text
+    assert [w.window_id for w in result.windows] == [CALC]
+
+
+def _on_workspace(desk: Desk, current: "list[int] | None", own: "dict[int, object]") -> None:
+    """Stage the root's ``_NET_CURRENT_DESKTOP`` (``None``: absent) and each window's
+    ``_NET_WM_DESKTOP``: a list of CARDINALs, or a ``(type, format, value)`` triple."""
+    d = desk.display
+    if current is not None:
+        d.set_property(d.root, "_NET_CURRENT_DESKTOP", "CARDINAL", 32, current)
+    for xid, value in own.items():
+        if isinstance(value, tuple):
+            d.set_property(xid, "_NET_WM_DESKTOP", *value)
+        else:
+            d.set_property(xid, "_NET_WM_DESKTOP", "CARDINAL", 32, value)
+
+
+@pytest.mark.parametrize(
+    ("current", "value", "listed"),
+    [
+        ([0], [1], False),
+        ([0], [0xFFFFFFFF], True),
+        ([0], None, True),
+        (None, [1], True),
+        ([0], [1, 1], True),
+        ([0], ("STRING", 8, b"1"), True),
+        ([0, 0], [1], True),
+    ],
+    ids=[
+        "another-workspace",
+        "every-workspace",
+        "no-net-wm-desktop",
+        "no-current-desktop",
+        "two-cardinals",
+        "not-a-cardinal",
+        "current-not-one-cardinal",
+    ],
+)
+def test_on_route_x_a_window_on_another_workspace_is_not_listed(
+    desk: Desk, current: "list[int] | None", value: object, listed: bool
+) -> None:
+    """A window whose ``_NET_WM_DESKTOP`` names a workspace other than the root's
+    ``_NET_CURRENT_DESKTOP`` is left out. One with no ``_NET_WM_DESKTOP``, with the value
+    for every workspace, or with a value that is not one CARDINAL is kept, and so is every
+    window when the root has no ``_NET_CURRENT_DESKTOP``, or one that is not one CARDINAL."""
+    d = desk.display
+    d.add_window(ABOUT, net_wm_name="About", wm_class=CALC_CLASS)
+    _on_workspace(desk, current, {} if value is None else {ABOUT: value})
+    result = desk.backend.list_windows(desk.app)
+    assert result.ok, result.text
+    assert [w.window_id for w in result.windows] == ([ABOUT, CALC] if listed else [CALC])
+
+
+@pytest.mark.parametrize(
+    ("x", "y", "listed"),
+    [(1600, 0, False), (-100, 0, False), (0, 1000, False), (0, -100, False), (1599, 999, True)],
+    ids=["right-of-it", "left-of-it", "below-it", "above-it", "one-pixel-inside"],
+)
+def test_on_route_x_a_window_wholly_outside_the_root_window_is_not_listed(
+    desk: Desk, x: int, y: int, listed: bool
+) -> None:
+    """A window manager with viewports keeps a window of another viewport mapped at bounds
+    wholly outside the root window, so such a window is left out; one that reaches into
+    the root window by one pixel is kept."""
+    d = desk.display
+    root = d.windows[d.root]
+    assert (root.width, root.height) == (1600, 1000)
+    d.add_window(ABOUT, net_wm_name="About", wm_class=CALC_CLASS, x=x, y=y, width=100, height=100)
+    result = desk.backend.list_windows(desk.app)
+    assert result.ok, result.text
+    assert [w.window_id for w in result.windows] == ([ABOUT, CALC] if listed else [CALC])
 
 
 def test_each_window_is_judged_by_its_own_class(desk: Desk) -> None:
@@ -72,51 +163,59 @@ def test_list_windows_on_a_refused_session_is_the_refusal() -> None:
     )
 
 
-def test_on_route_wa_every_showing_frame_of_the_process_is_listed_without_a_rect(
+def test_on_route_wa_the_listing_is_refused_and_nothing_is_read(
     tmp_path: Path, request: pytest.FixtureRequest
 ) -> None:
-    """With no X server the windows are the AT-SPI frames ``list_apps`` reads, so the
-    listing reads them too: both browser frames, no editor frame, and no rect, which
-    only the X route reports."""
-    from test_computer_use_linux_wayland import (
-        BROWSER_PID,
-        PAGE,
-        TAB,
-        browser_app,
-        make_wl,
-        shown,
-    )
+    """With no X server nothing tells the driver which frames are on the user's screen,
+    so the listing is refused before any connection, and no AT-SPI call is made."""
+    from test_computer_use_linux_wayland import EDITOR_PID, make_wl
 
-    browser = browser_app((TAB, "Mozilla Firefox", shown()), (PAGE, "Downloads", shown()))
-    wl = make_wl(tmp_path, request, extra=(browser,))
-    result = wl.backend.list_windows(wl.app(BROWSER_PID))
+    wl = make_wl(tmp_path, request)
+    wl.bus.calls.clear()
+    result = wl.backend.list_windows(AppRef(name="editor", pid=EDITOR_PID))
+    assert (result.ok, result.text, result.windows) == (False, ld._ERR_LIST_WINDOWS_WAYLAND, ())
+    assert "computer_list_apps" in result.text and "computer_get_state" in result.text
+    assert (wl.bus.calls, wl.x_opens) == ([], [])
+
+
+def test_on_route_x_a_window_whose_title_could_not_be_read_is_not_listed(desk: Desk) -> None:
+    """A name that gives no text is unknown, not untitled, and the target policy judges a
+    listed window by its title, so the window is left out; one with no name is listed."""
+    desk.display.add_window(ABOUT, wm_class=CALC_CLASS)
+    desk.display.set_property(ABOUT, "_NET_WM_NAME", "UTF8_STRING", 8, b"\0Payroll")
+    desk.display.add_window(ABOUT + 2, wm_class=CALC_CLASS)
+    result = desk.backend.list_windows(desk.app)
     assert result.ok, result.text
-    assert [w.title for w in result.windows] == ["Mozilla Firefox", "Downloads"]
-    assert all(w.window_id > 0 and w.bounds is None for w in result.windows)
-    # Every frame was read, so the listing carries no note.
-    assert result.text == ""
+    assert [(w.window_id, w.title) for w in result.windows] == [
+        (ABOUT + 2, ""),
+        (CALC, "Calculator"),
+    ]
 
 
-def test_on_route_wa_a_process_not_read_in_full_says_windows_may_be_missing(
-    tmp_path: Path, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "net",
+    [
+        ("UTF8_STRING", 8, b"\0Payroll"),
+        ("STRING", 8, b"Payroll"),
+        ("UTF8_STRING", 16, b"P\0a\0y\0r\0"),
+        ("UTF8_STRING", 32, b"Payr"),
+    ],
+    ids=["nul-first", "type-string", "format-16", "format-32"],
+)
+def test_on_route_x_a_net_wm_name_that_gives_no_text_is_not_listed_by_its_wm_name(
+    desk: Desk, net: tuple[str, int, bytes]
 ) -> None:
-    """The frame listing keeps fewer of the process's frames than it shows, so the
-    reply says some windows may be missing, as ``list_apps`` says of a cut listing,
-    instead of a short list reading as every window the app has."""
-    from test_computer_use_linux_wayland import (
-        BROWSER_PID,
-        PAGE,
-        TAB,
-        browser_app,
-        make_wl,
-        shown,
-    )
-
-    browser = browser_app((TAB, "Mozilla Firefox", shown()), (PAGE, "Downloads", shown()))
-    wl = make_wl(tmp_path, request, extra=(browser,))
-    app = wl.app(BROWSER_PID)
-    monkeypatch.setattr(linux_wayland, "MAX_FRAMES_PER_APP", 1)
-    result = wl.backend.list_windows(app)
+    """``WM_NAME`` reads "Safe" in full, but the policy would judge "Safe" and never the
+    word ``_NET_WM_NAME`` holds, so the window is left out; with ``WM_NAME`` alone it is
+    listed as "Safe"."""
+    desk.display.add_window(ABOUT, wm_class=CALC_CLASS)
+    desk.display.set_property(ABOUT, "_NET_WM_NAME", *net)
+    desk.display.set_property(ABOUT, "WM_NAME", "STRING", 8, b"Safe")
+    desk.display.add_window(ABOUT + 2, wm_class=CALC_CLASS)
+    desk.display.set_property(ABOUT + 2, "WM_NAME", "STRING", 8, b"Safe")
+    result = desk.backend.list_windows(desk.app)
     assert result.ok, result.text
-    assert len(result.windows) == 1
-    assert result.text == ld._NOTE_WINDOWS_CUT.format(count=1)
+    assert [(w.window_id, w.title) for w in result.windows] == [
+        (ABOUT + 2, "Safe"),
+        (CALC, "Calculator"),
+    ]

@@ -8,41 +8,48 @@ pause in reach. The run is the one desktop chat the ask started it for
 desktop chat it is, or is a sub-agent of; see :mod:`.identity`) is that chat. Every
 other desktop session (an earlier desktop chat, its sub-agents, a caller whose root
 cannot be named) is refused with :data:`REFUSAL_NOT_RUNNING` in every state, as a
-request that has ended. Reads always answer.
+request that has ended. A tool outside ``MUTATING_TOOLS`` always answers.
+``computer_list_windows`` only reads, but it is in that set, so it is held like the
+verbs.
 
-* ``running``: an ask started a run (:meth:`Hold.start_run`). Nothing is refused, and
-  the takeover poll runs. Only the ask route starts one.
-* ``idle``: no run: before the first ask, once the run's turn ended, or after a Resume
+* ``running``: the person's ask started a run (:meth:`Hold.start_run`). Nothing is refused,
+  and the takeover poll runs. Nothing but an ask starts one.
+* ``idle``: no run: before the first ask, once the run's work ended, or after a Resume
   that came after it. Every mutating verb is refused with :data:`REFUSAL_NOT_RUNNING`:
-  a sub-agent still working after its parent's turn ended, and a turn on the desktop
-  chat that did not start from the panel (the chat page, a channel, an injected
-  event), would act with no Stop on screen and no takeover pause.
-* ``paused``: the person paused it, or took the target app back (reason
+  it would act with no Stop on screen and no takeover pause.
+* ``paused``: the person paused it, or took an app it drove back (reason
   ``takeover``). Every mutating verb is refused with :data:`REFUSAL_PAUSED` until
   Resume.
 * ``stopped``: the person stopped it, or Computer Use was turned off. Every mutating
   verb is refused with :data:`REFUSAL_STOPPED` until the next ask.
 
-When the run's chat turn ends (:meth:`Hold.turn_ended`) a running run goes back to
-``idle`` with reason ``done``; a paused or stopped one keeps its state. Every stop
+A run lasts as long as its work. When its chat turn ends while sub-agents it started,
+or the turn that reports their results, still have work (:meth:`Hold.turn_left_helpers`)
+it keeps its state, and an ask on the same chat joins it. When nothing is left
+(:meth:`Hold.turn_ended`) a running run goes back to ``idle`` with reason ``done``; a
+paused or stopped one keeps its state. When nobody could tell, a running or paused one goes
+to ``idle`` with reason ``activity_unreadable``. A Stop is over once all it had to end has
+ended (:meth:`Hold.stop_done`), and until then ``helpers`` stays set.
+Who still works is the dashboard's to read (``dashboard.desktop_run_end``). Every stop
 counts (``RunState.stops``), so an ask that started before a stop landed does not set
-the run going over it (``start_run(stops_seen=...)``).
+the run going over it (``start_run(seen=...)``).
 
 **The takeover poll.** While the latch is ``running``, a daemon thread reads
 ``CGEventSourceSecondsSinceLastEventType`` on the HID system state every
 :data:`POLL_INTERVAL_SECS`, once per type in :data:`TAKEOVER_EVENT_TYPES` (key down,
 the three mouse-button downs, scroll wheel). It never reads the any-event type, and
-mouse moves never pause. Input newer than the run's start, its last Resume, the
-moment its current target was named (:attr:`RunState.target_named_at`; a new target
-re-arms from its own naming) and every input already decided is first noticed at a
-poll, and decided once
+mouse moves never pause. Every app the run has driven is watched, not only the latest
+(:attr:`RunState.driven`). Input newer than the run's start, its last Resume, the
+moment the first of those apps was named and every input already decided is first
+noticed at a poll, and decided once
 :data:`PANEL_INPUT_SETTLE_SECS` have passed since then. It is the panel's when a panel
 mark (:meth:`Hold.note_panel_input`) arrived after it, or at most
 ``PANEL_INPUT_SETTLE_SECS`` before it: it is passed over and nothing pauses. Otherwise,
-while the target app (the app of the last mutating verb) is frontmost, it pauses the
-run with reason ``takeover``; the pause is sticky. Input decided while another app is
-frontmost is passed over too. A frontmost answer of ``None`` counts as
-frontmost, and a read that fails counts as input made now. Before any mutating verb
+while an app the run drove, and named before that input, is frontmost, it pauses the
+whole run with reason ``takeover``, naming the app known to be in front before one nobody
+can tell about; the pause is sticky. Input decided while another app
+is frontmost is passed over too. A frontmost answer of ``None`` counts as
+frontmost unless the app has quit, and a read that fails counts as input made now. Before any mutating verb
 has named a target, nothing pauses. The thread stops when the latch leaves
 ``running``, so nothing polls while idle.
 
@@ -99,6 +106,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Callable, Iterator
 
+from kiro_crew import platform_compat
 from kiro_crew.computer_use import hid_witness
 from kiro_crew.computer_use.types_tools import MUTATING_TOOLS
 
@@ -115,12 +123,15 @@ REASON_PERSON = "person"
 REASON_TAKEOVER = "takeover"
 REASON_COMPUTER_USE_OFF = "computer_use_off"
 REASON_DONE = "done"
+#: The turn is over and whether its sub-agents still work could not be read.
+REASON_UNREADABLE = "activity_unreadable"
 RUN_REASONS: tuple[str, ...] = (
     REASON_NONE,
     REASON_PERSON,
     REASON_TAKEOVER,
     REASON_COMPUTER_USE_OFF,
     REASON_DONE,
+    REASON_UNREADABLE,
 )
 
 REFUSAL_STOPPED = "Stopped by the person."
@@ -198,6 +209,16 @@ SettleWait = Callable[[float], None]
 
 
 @dataclass(frozen=True)
+class Driven:
+    """An app the run acted on, and when (the hold's clock) it first named it. Input from
+    before that was not made on the run's app, so it never pauses the run."""
+
+    app: str
+    pid: int
+    named_at: float
+
+
+@dataclass(frozen=True)
 class RunState:
     """One immutable reading of the latch."""
 
@@ -207,23 +228,34 @@ class RunState:
     target_pid: int = 0
     #: The session the run was started for.
     session_key: str = ""
-    #: Whether the run's chat turn is still open: set by an ask, cleared at turn end.
+    #: Whether the run's work is still open: set by an ask, cleared when its turn ended and
+    #: nothing it started still works.
     turn_open: bool = False
+    #: Sub-agents of the run, or their report, still work past a turn of its chat. On a run
+    #: the person stopped: that Stop is still ending them, so no ask is taken.
+    helpers: bool = False
+    #: The run ends with its chat's turn, whatever still works.
+    ends_with_turn: bool = False
+    #: The run's own number: an ask that joins keeps it, every other ask takes the next.
+    #: What outlives a call (the watch, a Stop's work) moves only the run it names.
+    run_id: int = 0
     started_at: float = 0.0
     resumed_at: float = 0.0
-    #: When the current target was named (the hold's clock). Input from before it
-    #: was not made on that target, so it never pauses the run.
-    target_named_at: float = 0.0
+    #: Every app the run has driven, oldest first; the target is one of them.
+    driven: tuple[Driven, ...] = ()
     #: Bumped by every ask and every Resume, so a poll that read an older run cannot
     #: pause a newer one.
     generation: int = 0
-    #: Bumped by every stop (the person's, or Computer Use turned off), so an ask
-    #: can tell a stop landed while it was being answered.
+    #: Bumped by every stop (the person's, or Computer Use turned off), also with no run, so an
+    #: ask can tell that one landed before its words' turn started the run.
     stops: int = 0
+    #: The same for every pause, the person's or a takeover.
+    pauses: int = 0
 
-    def as_payload(self) -> dict[str, str]:
-        """The ``run`` object of the routes' ``State``."""
-        return {"state": self.state, "reason": self.reason, "target_app": self.target_app}
+    def as_payload(self) -> dict[str, str | bool | int]:
+        """The ``run`` object of the routes' ``State``; ``helpers`` is there while it is so."""
+        run = {"state": self.state, "reason": self.reason, "target_app": self.target_app}
+        return {**run, "stops": self.stops, **({"helpers": True} if self.helpers else {})}
 
 
 def _belongs(run: RunState, root_key: "str | None") -> bool:
@@ -232,8 +264,9 @@ def _belongs(run: RunState, root_key: "str | None") -> bool:
 
 
 def _takeover_floor(run: RunState) -> float:
-    """Input at or before this time cannot be the person taking the run's target back."""
-    return max(run.started_at, run.resumed_at, run.target_named_at)
+    """Input at or before this time cannot be the person taking an app of the run back."""
+    first = min((app.named_at for app in run.driven), default=0.0)
+    return max(run.started_at, run.resumed_at, first)
 
 
 def _read_idle(event_type: int) -> float:
@@ -245,7 +278,10 @@ def _read_idle(event_type: int) -> float:
 def _probe_frontmost(pid: int) -> "bool | None":
     from kiro_crew.computer_use import apps_macos
 
-    return apps_macos.is_frontmost(pid)
+    answer = apps_macos.is_frontmost(pid)
+    if answer is None and pid > 0 and not platform_compat.pid_exists(pid):
+        return False  # an app that quit is in front of nothing
+    return answer
 
 
 class _OwnPosts:
@@ -315,15 +351,20 @@ class Hold:
         *root_key* is the caller's desktop root (:func:`.identity.desktop_root`):
         ``None`` or ``""`` when it has none that can be named.
 
-        Reads always answer. A mutating verb answers only while the run is
+        A tool outside ``MUTATING_TOOLS`` always answers (``computer_list_windows`` is
+        in it, though it only reads). A tool in it answers only while the run is
         ``running`` and *root_key* is the session it was started for; any other root
-        is refused as a request that has ended, whatever the state. For the run's own
-        root it first decides any input still settling, waiting at most
-        :data:`PANEL_INPUT_SETTLE_SECS`, so a takeover pauses the run before the verb
-        is answered. Never raises.
+        is refused as a request that has ended, whatever the state. Never raises.
         """
-        if tool_name not in MUTATING_TOOLS:
-            return None
+        return self.run_refusal(root_key) if tool_name in MUTATING_TOOLS else None
+
+    def run_refusal(self, root_key: "str | None") -> "str | None":
+        """The latch's refusal for an act of *root_key*'s run, or ``None``.
+
+        For the run's own root it first decides any input still settling, waiting at
+        most :data:`PANEL_INPUT_SETTLE_SECS`, so a takeover pauses the run before the
+        act is answered. Never raises.
+        """
         if not _belongs(self._state, root_key):
             return REFUSAL_NOT_RUNNING
         self._settle_takeover()
@@ -339,6 +380,15 @@ class Hold:
         if state != RUN_RUNNING:
             return REFUSAL_NOT_RUNNING
         return None
+
+    def input_readable(self) -> bool:
+        """Whether the person's input can be read, so that taking an app back would pause a
+        run. Never raises."""
+        try:
+            idle = [float(self._idle_reader(event_type)) for event_type in TAKEOVER_EVENT_TYPES]
+        except Exception:
+            return False
+        return all(0 <= seconds < float("inf") for seconds in idle)
 
     def pointer_refusal(self) -> "str | None":
         """:data:`REFUSAL_PERSON_ACTIVE` while the person's input is under a second old.
@@ -364,25 +414,50 @@ class Hold:
         """Call *listener* with the new :class:`RunState` after every change."""
         self._listener = listener
 
-    def start_run(self, session_key: str, *, stops_seen: "int | None" = None) -> RunState:
+    def start_run(
+        self,
+        session_key: str,
+        *,
+        seen: "tuple[int, int] | None" = None,
+        ends_with_turn: bool = False,
+    ) -> RunState:
         """An ask: the run is ``running`` for *session_key*, and the poll starts.
 
-        *stops_seen*: :attr:`RunState.stops` when the ask arrived. A stop since then
-        wins: nothing changes, and the latch is answered as it is.
+        On the chat whose run still works, the ask joins that run: its sub-agents stay
+        known, the apps it has driven stay watched, and one the person had paused goes on.
+
+        *seen*: :attr:`RunState.stops` and :attr:`RunState.pauses` when the ask arrived. One
+        since then wins: nothing changes, and the latch is answered as it is. So does a run
+        whose sub-agents still work for another chat, or that a Stop is still ending.
+        *ends_with_turn*: the panel that asked shows no Stop past the chat's turn.
         """
         now = self._now()
         with self._lock:
             before = self._state
-            if stops_seen is not None and before.stops != stops_seen:
+            if seen is not None and (before.stops, before.pauses) != seen:
                 return before
+            if before.helpers and (
+                before.state == RUN_STOPPED or not _belongs(before, session_key)
+            ):
+                return before
+            joins = (
+                before.turn_open
+                and before.state in (RUN_RUNNING, RUN_PAUSED)
+                and _belongs(before, session_key)
+            )
             self._state = RunState(
                 state=RUN_RUNNING,
                 session_key=str(session_key or ""),
                 turn_open=True,
+                driven=before.driven if joins else (),
+                helpers=before.helpers and joins,
+                run_id=before.run_id + (0 if joins else 1),
                 started_at=now,
                 resumed_at=now,
                 generation=before.generation + 1,
                 stops=before.stops,
+                pauses=before.pauses,
+                ends_with_turn=ends_with_turn,
             )
             after = self._state
             self._prune_own_locked(now)
@@ -391,22 +466,31 @@ class Hold:
             self._start_poller_locked()
         return self._changed(before, after)
 
-    def stop(self, reason: str = REASON_PERSON) -> RunState:
-        """Stop the run: every mutating verb is refused until the next ask."""
+    def stop(self, reason: str = REASON_PERSON, *, ending: bool = False) -> RunState:
+        """Stop the run: every mutating verb is refused until the next ask. *ending*: the
+        caller ends the run's work and says when it is done (:meth:`stop_done`)."""
         with self._lock:
             before = self._state
-            self._state = replace(before, state=RUN_STOPPED, reason=reason, stops=before.stops + 1)
+            self._state = replace(
+                before,
+                state=RUN_STOPPED,
+                reason=reason,
+                helpers=ending,
+                stops=before.stops + 1,
+            )
             after = self._state
             self._clear_pending_locked()
             self._stop_poller_locked()
         return self._changed(before, after)
 
     def pause(self, reason: str = REASON_PERSON) -> RunState:
-        """Pause a running run. Any other state is left as it is."""
+        """Pause a running run. Any other state is left as it is, and an ask whose run has
+        not started does not start one."""
         with self._lock:
             before = self._state
+            self._state = replace(before, pauses=before.pauses + 1)
             if before.state == RUN_RUNNING:
-                self._state = replace(before, state=RUN_PAUSED, reason=reason)
+                self._state = replace(self._state, state=RUN_PAUSED, reason=reason)
                 self._clear_pending_locked()
                 self._stop_poller_locked()
             after = self._state
@@ -434,30 +518,61 @@ class Hold:
             after = self._state
         return self._changed(before, after)
 
-    def turn_ended(self, session_key: str) -> RunState:
-        """The run's chat turn ended: a running run is done; paused or stopped stay."""
+    def stop_done(self, run_id: int) -> RunState:
+        """What the person's Stop of run *run_id* had to end has ended: asks are taken again."""
+        with self._lock:
+            before = self._state
+            if before.state == RUN_STOPPED and before.run_id == run_id:
+                self._state = replace(before, turn_open=False, helpers=False)
+            after = self._state
+        return self._changed(before, after)
+
+    def turn_left_helpers(self, run_id: int) -> RunState:
+        """A turn of run *run_id*'s chat ended and its helpers still work: the run stays as
+        it is."""
+        with self._lock:
+            before = self._state
+            if before.run_id == run_id and before.state in (RUN_RUNNING, RUN_PAUSED):
+                self._state = replace(before, helpers=True)
+            after = self._state
+        return self._changed(before, after)
+
+    def turn_ended(
+        self, session_key: str, *, reason: str = REASON_DONE, run_id: "int | None" = None
+    ) -> RunState:
+        """The run's work ended: a running run is over for *reason*, and a paused one too when
+        nobody could tell; else paused or stopped stay. *run_id*: only that run."""
         with self._lock:
             before = self._state
             if not before.session_key or session_key != before.session_key:
                 return before
-            if before.state == RUN_RUNNING:
-                self._state = replace(before, state=RUN_IDLE, reason=REASON_DONE, turn_open=False)
+            if run_id is not None and run_id != before.run_id:
+                return before
+            if before.state == RUN_STOPPED and before.helpers:
+                return before  # the Stop that is ending it says when
+            over = replace(before, turn_open=False, helpers=False)
+            if before.state == RUN_RUNNING or (
+                before.state == RUN_PAUSED and reason == REASON_UNREADABLE
+            ):
+                over = replace(over, state=RUN_IDLE, reason=reason)
                 self._clear_pending_locked()
                 self._stop_poller_locked()
-            else:
-                self._state = replace(before, turn_open=False)
+            self._state = over
             after = self._state
         return self._changed(before, after)
 
     def computer_use_off(self) -> RunState:
-        """Computer Use was turned off: a running or paused run is stopped."""
+        """Computer Use was turned off: a running or paused run is stopped. It counts as a
+        stop with no run too, for an ask whose run has not started."""
         with self._lock:
             before = self._state
+            self._state = replace(before, stops=before.stops + 1)
             if before.state in (RUN_RUNNING, RUN_PAUSED):
                 self._state = replace(
                     before,
                     state=RUN_STOPPED,
                     reason=REASON_COMPUTER_USE_OFF,
+                    helpers=False,
                     stops=before.stops + 1,
                 )
                 self._clear_pending_locked()
@@ -465,23 +580,23 @@ class Hold:
             after = self._state
         return self._changed(before, after)
 
-    def note_target(self, name: str, pid: int) -> RunState:
+    def note_target(self, name: str, pid: int, *, since_ask: bool = False) -> RunState:
         """Record the app a desktop session's mutating verb is about to act on.
 
-        A target that differs from the one before is named now: only input newer
-        than that can take it back. Naming the same target again changes nothing,
-        so input still settling on it is decided as before.
+        An app the run had not driven yet is named now: only input newer than that can
+        take it back. Naming one again changes nothing, so input still settling on it is
+        decided as before. *since_ask*: for a run whose first window takes a moment to
+        read; input since the ask counts for its first target.
         """
         now = self._now()
         target = (str(name or ""), int(pid or 0))
         with self._lock:
             before = self._state
-            named_at = before.target_named_at
-            if target != (before.target_app, before.target_pid):
-                named_at = now
-            self._state = replace(
-                before, target_app=target[0], target_pid=target[1], target_named_at=named_at
-            )
+            driven = before.driven
+            if any(target) and target not in ((app.app, app.pid) for app in driven):
+                first = since_ask and not (before.target_app or before.target_pid)
+                driven += (Driven(*target, before.started_at if first else now),)
+            self._state = replace(before, target_app=target[0], target_pid=target[1], driven=driven)
             after = self._state
         return self._changed(before, after)
 
@@ -619,7 +734,7 @@ class Hold:
         *force* decides input that is still settling: the caller already waited for it.
         """
         seen = self._state
-        if seen.state != RUN_RUNNING or not (seen.target_app or seen.target_pid):
+        if seen.state != RUN_RUNNING or not seen.driven:
             return False
         now = self._clock()
         newest = self._newest_person_input(TAKEOVER_EVENT_TYPES, now)
@@ -640,8 +755,17 @@ class Hold:
         if mark is not None and mark >= newest - PANEL_INPUT_SETTLE_SECS:
             # The panel's own click or key down.
             return self._pass_over(seen, newest)
-        if self._target_frontmost(seen.target_pid) is False:
-            # Made in another app: not the target taken back.
+        # The app known to be in front; else the first one nobody can tell about. A probe can
+        # take long, so the first yes is the last one asked.
+        taken = None
+        for app in (app for app in seen.driven if app.named_at < newest):
+            front = self._app_frontmost(app.pid)
+            if front or (front is None and taken is None):
+                taken = app
+            if front:
+                break
+        if taken is None:
+            # Made in another app: none of the run's taken back.
             return self._pass_over(seen, newest)
         with self._lock:
             before = self._state
@@ -649,7 +773,15 @@ class Hold:
                 _takeover_floor(before), self._decided_until
             ):
                 return False
-            self._state = replace(before, state=RUN_PAUSED, reason=REASON_TAKEOVER)
+            # The app taken back is the one the pause names.
+            self._state = replace(
+                before,
+                state=RUN_PAUSED,
+                reason=REASON_TAKEOVER,
+                pauses=before.pauses + 1,
+                target_app=taken.app,
+                target_pid=taken.pid,
+            )
             after = self._state
             self._clear_pending_locked()
             self._stop_poller_locked()
@@ -701,7 +833,7 @@ class Hold:
             if self._pending_since is not None:
                 self._decided.wait(timeout)
 
-    def _target_frontmost(self, pid: int) -> "bool | None":
+    def _app_frontmost(self, pid: int) -> "bool | None":
         if pid <= 0:
             return None
         try:
@@ -803,6 +935,7 @@ __all__ = [
     "REASON_NONE",
     "REASON_PERSON",
     "REASON_TAKEOVER",
+    "REASON_UNREADABLE",
     "REFUSAL_CODE_NOT_RUNNING",
     "REFUSAL_NOT_RUNNING",
     "REFUSAL_PAUSED",
@@ -816,6 +949,7 @@ __all__ = [
     "RUN_STATES",
     "RUN_STOPPED",
     "TAKEOVER_EVENT_TYPES",
+    "Driven",
     "Hold",
     "RunState",
     "get_hold",

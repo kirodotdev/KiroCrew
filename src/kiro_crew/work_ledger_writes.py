@@ -838,6 +838,7 @@ def apply_worker_report(
     wake_at: Any = None,
     discussion: Any = None,
     deliverables: Any = None,
+    worker_session_key: str | None = None,
 ) -> dict[str, Any]:
     """Write the fields the WORKER owns: ``status``, ``reason``, ``wake_at``,
     ``summary``, ``artifacts``, ``pr``, ``discussion``, ``deliverables`` and
@@ -857,7 +858,8 @@ def apply_worker_report(
 
     *slot_key* and *item_id* are the conductor's key and the bound item, resolved
     by the caller from the worker's own binding (:func:`read_binding`), never taken
-    from the worker.
+    from the worker. With *worker_session_key* (the caller's key), an item that names
+    another worker, a peer crew's session or nobody is refused, nothing written.
 
     ``status: progress`` twice in a row collapses in the event log — see
     :func:`_coalesce_progress` — but the item's own fields always hold the newest
@@ -890,6 +892,14 @@ def apply_worker_report(
         if item is None:
             raise WorkLedgerError(
                 f"unknown item {checked_id!r}", code=CODE_UNKNOWN_ITEM, field="item_id"
+            )
+        if worker_session_key is not None and (
+            item.worker_instance_id or item.worker_session_key != worker_session_key
+        ):
+            raise WorkLedgerError(
+                f"item {checked_id!r} is not bound to that worker",
+                code=CODE_INVALID_VALUE,
+                field="worker_session_key",
             )
         if item.is_terminal:
             raise WorkLedgerError(f"item {checked_id!r} is {item.state}", code=CODE_ITEM_CLOSED)
@@ -978,15 +988,26 @@ def apply_person_steer(
         return {"item": item, "event": event}
 
 
-def read_work_brief(slot_key: str, item_id: str) -> dict[str, Any] | None:
+def read_work_brief(
+    slot_key: str, item_id: str, *, worker_session_key: str | None = None
+) -> dict[str, Any] | None:
     """What ONE worker may see about its own item, and nothing more.
 
     Not the conductor's goal, its other items or a sibling's state. The
-    ``work_brief`` tool is this function behind the binding resolver.
+    ``work_brief`` tool is this function behind the binding resolver. An item that
+    does not name *worker_session_key* is refused as :func:`apply_worker_report` does.
     """
     item = read_work_item(slot_key, item_id)
     if item is None:
         return None
+    if worker_session_key is not None and (
+        item.worker_instance_id or item.worker_session_key != worker_session_key
+    ):
+        raise WorkLedgerError(
+            f"item {item_id!r} is not bound to that worker",
+            code=CODE_INVALID_VALUE,
+            field="worker_session_key",
+        )
     return {
         "item_id": item.item_id,
         "title": item.title,

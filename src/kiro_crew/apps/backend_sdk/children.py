@@ -722,7 +722,7 @@ async def _launch(
         read_end, write_end = os.pipe()
         try:
             proc = await sandbox.create_subprocess_limited(
-                supervised_tree.supervisor_interpreter(),
+                *supervised_tree.supervisor_interpreter_prefix(),
                 "-I",
                 "-S",
                 "-c",

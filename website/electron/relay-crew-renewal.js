@@ -33,9 +33,9 @@ const UNAUTHORIZED_WINDOW_MS = 30_000;
 const REFUSED_STATUSES = Object.freeze([401, 403]);
 
 /**
- * Refusals that stop renewal with no automatic retry: none of them changes
- * until the person acts (the grant, the account, the sign-in, the settings or
- * the Crew coming back online). Only UNREACHABLE, SERVICE_ERROR and
+ * Refusals that stop renewal with no retry here: none of them changes until
+ * the person acts (the grant, the account, the sign-in or the settings), except
+ * CREW_OFFLINE, which relay-crew-open.js retries. Only UNREACHABLE, SERVICE_ERROR and
  * BAD_ANSWER back off and retry, and THROTTLED retries once first.
  */
 const STOP_REFUSALS = Object.freeze([

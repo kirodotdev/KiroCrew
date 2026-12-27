@@ -32,11 +32,17 @@ def _real_argv(captured_argv):
     the argv after ``--``, with argv[0] reduced to its basename (``git.EXE`` on Windows).
     """
     argv = list(captured_argv)
-    if "--" in argv:
+    # Only a shim prologue is stripped: a bare git argv (Windows has no shim) keeps
+    # its own ``--``, which the clone puts before the URL.
+    if argv and _base(argv[0]) != "git" and "--" in argv:
         argv = argv[argv.index("--") + 1 :]
     if argv:
-        argv[0] = os.path.basename(argv[0]).lower().removesuffix(".exe")
+        argv[0] = _base(argv[0])
     return argv
+
+
+def _base(program: str) -> str:
+    return os.path.basename(program).lower().removesuffix(".exe")
 
 
 def _git_subcommand_index(argv: list[str]) -> int:

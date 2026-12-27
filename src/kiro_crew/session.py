@@ -175,6 +175,7 @@ from kiro_crew.session_parts.claims import (  # noqa: F401
 from kiro_crew.session_parts.policy import (  # noqa: F401
     _AGENT_MODEL_CACHE_TTL,
     _BG_BLIND_RECYCLE_PROMPTS,
+    _BG_NEW_CONVERSATION_PROMPTS,
     _BG_RECYCLE_PCT,
     _CIRCUIT_BREAKER_THRESHOLD,
     _CLOSE_ALL_CONCURRENCY,
@@ -659,6 +660,7 @@ class SessionManager:
     touch = _claims.touch
     enqueue = _claims.enqueue
     has_queued = _claims.has_queued
+    turn_awaited = _claims.turn_awaited
     dequeue = _claims.dequeue
     cancel_queued = _claims.cancel_queued
     is_cancelled = _claims.is_cancelled
@@ -704,6 +706,7 @@ class SessionManager:
     _remove_pooled_providers_by_pid = _runtimes._remove_pooled_providers_by_pid
     _in_flight_pids = _runtimes._in_flight_pids
     _companion_runtime_pids = _runtimes._companion_runtime_pids
+    _companion_runtimes = _runtimes._companion_runtimes
     _POOL_HEALTH_INTERVAL = _runtimes._POOL_HEALTH_INTERVAL
     _pool_health_loop = _runtimes._pool_health_loop
     _sweep_warm_pool_once = _runtimes._sweep_warm_pool_once
@@ -719,6 +722,7 @@ class SessionManager:
     check_context_usage = _turn_context.check_context_usage
     effective_autocompact_pct = _turn_context.effective_autocompact_pct
     compaction_due_after_turn = _turn_context.compaction_due_after_turn
+    reaches_method_ladder = _turn_context.reaches_method_ladder
     agent_autocompact_default = _turn_context.agent_autocompact_default
     set_autocompact_pct = _turn_context.set_autocompact_pct
     compact_if_needed = _turn_context.compact_if_needed
@@ -728,6 +732,7 @@ class SessionManager:
     set_compacting_callback = _turn_context.set_compacting_callback
     is_compacting = _turn_context.is_compacting
     compaction_waits_for_turn = _turn_context.compaction_waits_for_turn
+    set_compaction_seed_probe = _turn_context.set_compaction_seed_probe
     mark_needs_reinjection = _turn_context.mark_needs_reinjection
     consume_needs_reinjection = _turn_context.consume_needs_reinjection
     note_reinjection_landed = _turn_context.note_reinjection_landed
@@ -742,8 +747,10 @@ class SessionManager:
     note_provider_switch_replay_delivered = _turn_context.note_provider_switch_replay_delivered
     consume_provider_switch_replay = _turn_context.consume_provider_switch_replay
     first_turn_history_owed_pending = _turn_context.first_turn_history_owed_pending
+    rotation_replay_owed = _turn_context.rotation_replay_owed
     unlanded_marker_pending = _turn_context.unlanded_marker_pending
     consume_first_turn_history_owed = _turn_context.consume_first_turn_history_owed
+    note_first_turn_history_held = _turn_context.note_first_turn_history_held
     note_session_head = _turn_context.note_session_head
     consume_replay_suppression = _turn_context.consume_replay_suppression
     _consume_persisted_replay_suppression = _turn_context._consume_persisted_replay_suppression
@@ -1010,6 +1017,10 @@ class SessionManager:
         # The work item a session key is bound to now (blocking), wired by the dashboard
         # so a kernel kill is reported on the item bound when the guard saw the tree.
         self.memory_guard_binding: Callable[[str], str | None] | None = None
+        # Awaited by a guard pass at critical memory on a host where it can read no tool
+        # tree, wired by the dashboard: stops one background job and answers whether one is
+        # stopping (``dashboard.background_job_relief``). Args: (the memory reading in words).
+        self.memory_guard_job_relief: "Callable[[str], Awaitable[bool]] | None" = None
         from kiro_crew.session_memory_guard import MemoryGuardState
 
         self._memory_guard = MemoryGuardState()
@@ -1066,6 +1077,7 @@ class SessionManager:
                 acp_backend_kiro=ACP_BACKEND_KIRO,
                 bg_recycle_pct=_BG_RECYCLE_PCT,
                 bg_blind_recycle_prompts=_BG_BLIND_RECYCLE_PROMPTS,
+                bg_new_conversation_prompts=_BG_NEW_CONVERSATION_PROMPTS,
                 rss_max_mb=lambda: self._rss_max_mb,
                 tree_rss_mb=lambda pid: get_session_rss_mb(pid),
                 runtime_backends=lambda: _bg_runtime_backends(),

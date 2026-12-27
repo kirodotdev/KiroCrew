@@ -27,7 +27,8 @@ function generateErrorText(error: unknown): string {
   }
 }
 
-export function EmbeddingStatus() {
+/** `handOff` false keeps the failure notice from leaving the page (an open Add Source draft). */
+export function EmbeddingStatus({ handOff = true }: { handOff?: boolean } = {}) {
   const queryClient = useQueryClient()
   const generateMutation = useMutation({
     // Through the shared client: a refusal arrives as an `ApiError` carrying the
@@ -121,7 +122,8 @@ export function EmbeddingStatus() {
       </div>
       {/* Outside the status row on purpose: a refusal re-reads the status, which can
           swap the row to "unavailable", and the reason must stay visible through it.
-          The banner holds no draft input, so the agent hand-off loses nothing. */}
+          No hand-off while the Sources tab's Add Source form is open: navigating
+          to the chat would discard its unsaved drafts. */}
       <ErrorNotice
         className="mb-3"
         testId="knowledge-embedding-generate-error"
@@ -130,7 +132,7 @@ export function EmbeddingStatus() {
         // so the report rides on the error rather than being looked up by text.
         report={generateMutation.isError ? reportForError(generateMutation.error) : undefined}
         onDismiss={() => generateMutation.reset()}
-        askAgent
+        askAgent={handOff}
       />
     </>
   )

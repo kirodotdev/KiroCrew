@@ -22,6 +22,7 @@ from kiro_crew.computer_use.backend import run_guarded as _guarded
 from kiro_crew.computer_use.backend import run_launch
 from kiro_crew.computer_use.linux_driver_texts import (
     _ERR_LAUNCH_UNREAD,
+    _ERR_LIST_WINDOWS_WAYLAND,
     _NOTE_WINDOWS_CUT,
     _fail,
     _label,
@@ -175,48 +176,73 @@ def resolve_app(self: LinuxBackend, query: str) -> DriverResult:
 
 
 def list_windows(self: LinuxBackend, app: AppRef) -> DriverResult:
-    """Every listed window *app*'s process owns, each with its own identity.
+    """Every window *app*'s process owns on the user's screen, each with its own identity.
 
-    The same windows :func:`_apps` groups by pid before it picks one per process, read
-    on the same route, so the two lists agree on what an addressable window is. Only
-    the X route reports a rect and the stacking order (topmost first); a window read
-    as an AT-SPI frame (routes ``wa`` and ``wx``) is listed without a rect, in the
-    frame listing's order (the active frame, then titled ones). When that listing
-    could not read the process in full (``Listing.cut_pids``), the result's text is
-    :data:`_NOTE_WINDOWS_CUT`, so a short list never reads as every window it has.
+    Route ``x`` only: the same X windows :func:`_apps` groups by pid before it picks one
+    per process, topmost first, each with its rect. A window whose title could not be
+    read (``X11Window.title_read``) is left out, as the dispatcher judges each listed
+    window by its title. A window is left out when it is not viewable, when it is
+    marked ``_NET_WM_STATE_HIDDEN``, when its ``_NET_WM_DESKTOP`` names a workspace
+    other than the root window's ``_NET_CURRENT_DESKTOP``, or when its bounds lie
+    wholly outside the root window (:func:`_on_screen`,
+    ``x11_windows.on_other_desktops``). A window with no ``_NET_WM_DESKTOP``, or with
+    the value for every workspace, is kept.
+    Where a window manager shows a different workspace on each monitor,
+    ``_NET_CURRENT_DESKTOP`` names one of them, so a window whose ``_NET_WM_DESKTOP``
+    names another monitor's workspace is left out too. The workspace reads are this
+    call's alone: no other verb pays for them.
+
+    On a Wayland desktop (routes ``wa`` and ``wx``) nothing tells the driver which of an
+    app's frames are on the screen, so the call is refused with
+    :data:`_ERR_LIST_WINDOWS_WAYLAND` before any window is read: before any connection
+    when the environment shows the route, and on an Xwayland server that only its
+    answer shows before any window or AT-SPI call.
     """
-    from kiro_crew.computer_use import linux_session
+    from kiro_crew.computer_use import linux_session, x11_windows
+
+    on_wayland = _fail(_ERR_LIST_WINDOWS_WAYLAND)
 
     def run() -> DriverResult:
-        deadline = self._deadline()
-        if self._frames_lane():
-            listing = self._listed_frames(deadline)
-        else:
-            with self._session(deadline) as sess:
-                if sess.route == linux_session.ROUTE_X:
-                    return DriverResult(
-                        ok=True,
-                        windows=tuple(
-                            WindowRef(
-                                window_id=win.xid,
-                                title=win.title,
-                                bounds=_bounds(win),
-                                app=_app_ref(win),
-                            )
-                            for win in self._list(sess)
-                            if win.pid == app.pid
-                        ),
+        if self._env_route() in (linux_session.ROUTE_WA, linux_session.ROUTE_WX):
+            return on_wayland
+        with self._session(self._deadline()) as sess:
+            if sess.route != linux_session.ROUTE_X:
+                return on_wayland
+            root = sess.conn.screen
+            shown = [
+                win
+                for win in self._list(sess)
+                if win.pid == app.pid
+                and win.title_read
+                and _on_screen(win, root.width, root.height)
+            ]
+            elsewhere = x11_windows.on_other_desktops(sess.conn, [win.xid for win in shown])
+            return DriverResult(
+                ok=True,
+                windows=tuple(
+                    WindowRef(
+                        window_id=win.xid, title=win.title, bounds=_bounds(win), app=_app_ref(win)
                     )
-                listing = self._observed(sess, deadline)
-        windows = tuple(
-            WindowRef(window_id=listed.app.window_id, title=listed.app.window_title, app=listed.app)
-            for listed in listing.windows
-            if listed.app.pid == app.pid
-        )
-        note = _NOTE_WINDOWS_CUT.format(count=1) if app.pid in listing.cut_pids else ""
-        return DriverResult(ok=True, windows=windows, text=note)
+                    for win in shown
+                    if win.xid not in elsewhere
+                ),
+            )
 
     return _guarded("list_windows", _named("list_windows", run))
+
+
+def _on_screen(win: "X11Window", width: int, height: int) -> bool:
+    """Whether the X window is kept, by what :func:`list_windows` has read already.
+
+    A window is left out when it is not viewable, when it is marked
+    ``_NET_WM_STATE_HIDDEN``, or when its bounds lie wholly outside the root window of
+    *width* by *height*, as a window of another viewport's do; its ``_NET_WM_DESKTOP``
+    is read after this (``x11_windows.on_other_desktops``). A window of no size is kept.
+    ``x11_capture`` reads the viewable and hidden flags the same way before it captures
+    a window."""
+    x, y, w, h = win.bounds
+    outside = w > 0 and h > 0 and (x + w <= 0 or y + h <= 0 or x >= width or y >= height)
+    return win.viewable and not win.hidden and not outside
 
 
 def _find_launched(
@@ -230,7 +256,9 @@ def _find_launched(
     *listed* is each window with its owner's executable name and Flatpak id. The
     executable may carry either name: the one the entry calls it by
     (``who.key``), or, for a program started directly, the vetted file's own
-    name, which is what ``/proc`` reports when the entry's name is a link.
+    name, which is what ``/proc`` reports when the entry's name is a link. A script's
+    process reports its interpreter instead, so it is known by the script its command
+    line names (``who.script``), never by the interpreter alone.
 
     Never by WM_CLASS or title: any process can set those, so a decoy that
     copies them is not taken for the launched app, and ``refuse_launched``
@@ -243,7 +271,7 @@ def _find_launched(
     hits = [
         app
         for app, exe_name, flatpak_id in listed
-        if _runs_launched(self, keys, app.pid, exe_name, flatpak_id)
+        if _runs_launched(self, who, keys, app.pid, exe_name, flatpak_id)
     ]
     apps = _per_process(hits)
     if not apps:
@@ -252,21 +280,35 @@ def _find_launched(
 
 
 def _launch_keys(who: LaunchIdentity, target: str) -> frozenset[str]:
-    """The names a process running what a launch resolved to may report, folded."""
+    """The names a process running what a launch resolved to may report, folded.
+
+    None when the entry starts an interpreter: every app it runs reports its name.
+    """
     from kiro_crew.computer_use import launch_linux
 
+    if who.script is not None and who.script.interpreter_led:
+        return frozenset()
     keys = {k.strip().casefold() for k in (who.key, launch_linux.executed_name(target))}
     keys.discard("")
     return frozenset(keys)
 
 
 def _runs_launched(
-    backend: LinuxBackend, keys: frozenset[str], pid: int, exe_name: str, flatpak_id: str
+    backend: LinuxBackend,
+    who: LaunchIdentity,
+    keys: frozenset[str],
+    pid: int,
+    exe_name: str,
+    flatpak_id: str,
 ) -> bool:
     """Whether process *pid* runs what a launch resolved to, as :meth:`_find_launched` judges."""
-    return bool(keys & {exe_name.casefold(), flatpak_id.casefold()}) and backend._exe_trusted(
-        os.path.join(backend._proc_root, str(pid), "exe")
-    )
+    # Deferred: it loads x11_wire, which test_computer_use_linux_native_pins.py forbids here.
+    from kiro_crew.computer_use import launch_linux
+
+    return (
+        bool(keys & {exe_name.casefold(), flatpak_id.casefold()})
+        or launch_linux.runs_script(who.script, pid, proc_root=backend._proc_root)
+    ) and backend._exe_trusted(os.path.join(backend._proc_root, str(pid), "exe"))
 
 
 def _unread_launched(
@@ -283,6 +325,7 @@ def _unread_launched(
     return any(
         _runs_launched(
             backend,
+            who,
             keys,
             pid,
             launch_linux.exe_name(pid, proc_root=backend._proc_root),

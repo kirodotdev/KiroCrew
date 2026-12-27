@@ -13,7 +13,7 @@ import asyncio
 import json
 import logging
 import re
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, Mapping, NamedTuple
 from urllib.parse import unquote
 
 from aiohttp import web
@@ -107,15 +107,15 @@ _PROXY_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._~:@!$&'()*+,;=-]+$")
 
 # The peer surface the proxy will forward, as canonical segment prefixes — a
 # positive ALLOWLIST, one named prefix per row. The proxy carries the
-# remote-crew chat view and nothing else, so only the peer's `api/chat`
-# subtree and its `api/stream` event feed are reachable (each a prefix grant:
-# every route under it, including mutating ones — that breadth is the chat
-# feature's own wire surface).
-# Everything outside the named prefixes is refused — including the peer's own
-# `api/instances` control plane (no chaining a hub through a peer into a
-# third machine) and the peer's token-minting routes, whose JSON replies
-# would otherwise carry a minted peer credential back through the hub
-# in-band.
+# remote-crew chat view, so the peer's `api/chat` subtree and its `api/stream`
+# event feed are reachable (each a prefix grant: every route under it,
+# including mutating ones — that breadth is the chat feature's own wire
+# surface); the hub's view of a crew's rooms is `_PROXY_ALLOWED_ROUTES` below.
+# Everything outside the named prefixes and the exact room routes below is
+# refused — including the peer's own `api/instances` control plane (no
+# chaining a hub through a peer into a third machine) and the peer's
+# token-minting routes, whose JSON replies would otherwise carry a minted peer
+# credential back through the hub in-band.
 #
 # `api/stream` is the peer's own SSE broadcast endpoint (its `api_stream`
 # handler), the out-of-turn half of the chat view: the per-turn reply streams
@@ -141,15 +141,124 @@ _PROXY_ALLOWED_PREFIXES: tuple[tuple[str, ...], ...] = (
 )
 
 
-# Derived from the allowlist so the refusal (and its SEL audit line) stays
-# honest as rows are added.
-_PROXY_PATH_DENIED_REASON = "path is outside the proxied peer surface (%s)" % ", ".join(
-    _URL_PATH_SEP.join(prefix) for prefix in _PROXY_ALLOWED_PREFIXES
+# One segment of an exact route shape that stands for exactly one vetted
+# segment (a room id), never for several.
+_PROXY_ROUTE_ANY_SEGMENT = "*"
+
+
+# Names the crew's router registers as fixed siblings of the room id under
+# `api/channels`, so `_PROXY_ROUTE_ANY_SEGMENT` never stands for one:
+# `GET api/channels/presets` is the crew's team-preset list, not a room read.
+_PROXY_ROUTE_RESERVED_SEGMENTS: tuple[str, ...] = ("presets",)
+
+
+# The room post, whose body `api_instances_proxy` also vets: top-level posts only.
+_PROXY_ROOM_POST_ROUTE: tuple[str, tuple[str, ...]] = (
+    "POST",
+    ("api", "channels", _PROXY_ROUTE_ANY_SEGMENT, "messages"),
 )
 
 
-def _proxy_canonical_path(raw: str) -> tuple[str, str]:
-    """Canonicalize *raw* into a forwardable path, or return a denial reason.
+# The decision on a coordinator approval, whose target and body
+# `api_instances_proxy` also vets: the one call the bell showed, never a session.
+_PROXY_APPROVAL_ROUTES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("POST", ("api", "approvals", _PROXY_ROUTE_ANY_SEGMENT, "approve")),
+    ("POST", ("api", "approvals", _PROXY_ROUTE_ANY_SEGMENT, "reject_once")),
+)
+
+
+# The peer routes the proxy forwards for ONE method each, as exact
+# (method, shape) rows: the shape must match the whole canonical path, segment
+# for segment. This is the hub's list, read and post in a connected crew's rooms
+# (the "a hub lists, reads and posts in a connected crew's rooms" entry in
+# docs/decisions/):
+# nothing else under `api/channels` — closing a room, member changes, a room
+# approval and the WhatsApp and Weixin setup routes — stays on the crew's own
+# dashboard, which is why these are exact rows and never a prefix grant.
+#
+# The rest is the crew's Smart notification inbox, gathered in the hub's own
+# (`dashboard.smart_notification_remote_crews`): its read, and the routes that
+# read names as the answer to an item or that take one off the list. A native
+# tool approval and a chat's choice are answered under the `api/chat` prefix.
+# Listing, approving for a session or changing anything else of the crew's
+# approvals, questions, notifications and jobs stays on its own dashboard.
+_PROXY_ALLOWED_ROUTES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("GET", ("api", "channels")),
+    ("GET", ("api", "channels", _PROXY_ROUTE_ANY_SEGMENT)),
+    _PROXY_ROOM_POST_ROUTE,
+    ("GET", ("api", "notifications", "inbox")),
+    ("POST", ("api", "notifications", "inbox", "dismiss")),
+    ("POST", ("api", "notifications", "ack")),
+    ("DELETE", ("api", "notifications")),
+    ("POST", ("api", "ask-question", _PROXY_ROUTE_ANY_SEGMENT, "answer")),
+    *_PROXY_APPROVAL_ROUTES,
+    ("POST", ("api", "crons", _PROXY_ROUTE_ANY_SEGMENT, "ack")),
+)
+
+
+# Derived from both allowlists so the refusal (and its SEL audit line) stays
+# honest as rows are added.
+_PROXY_PATH_DENIED_REASON = "path is outside the proxied peer surface (%s)" % ", ".join(
+    [_URL_PATH_SEP.join(prefix) for prefix in _PROXY_ALLOWED_PREFIXES]
+    + [f"{method} {_URL_PATH_SEP.join(shape)}" for method, shape in _PROXY_ALLOWED_ROUTES]
+)
+
+
+def _proxy_route_matches(
+    row: tuple[str, tuple[str, ...]], method: str, segments: list[str]
+) -> bool:
+    """Whether the exact route *row* admits *method* on the vetted *segments*."""
+    row_method, shape = row
+    return (
+        row_method == method
+        and len(shape) == len(segments)
+        and all(
+            want == seg
+            or (want == _PROXY_ROUTE_ANY_SEGMENT and seg not in _PROXY_ROUTE_RESERVED_SEGMENTS)
+            for want, seg in zip(shape, segments)
+        )
+    )
+
+
+def _proxy_room_post_body(body: bytes) -> tuple[bytes, str]:
+    """The bytes a proxied room post forwards for *body*, or a refusal reason.
+
+    Returns ``(forwarded, "")`` on success and ``(b"", reason)`` on refusal.
+
+    The hub posts top-level messages only, so a body carrying the
+    ``thread_id`` that ``api_channel_post`` reads is refused, and so is one
+    that is not a JSON object, which cannot be read for it. What is forwarded
+    is the vetted object re-serialized, which the caller sends as
+    ``application/json``, never *body* under the client's ``Content-Type``:
+    ``json.loads`` detects only UTF-8/16/32 while the crew decodes with the
+    declared ``charset=``, so a UTF-7 body spelling ``+AHQ-hread_id`` would
+    reach the crew as a ``thread_id`` this check never saw.
+    """
+    try:
+        payload = json.loads(body)
+    except (ValueError, RecursionError):  # RecursionError: a body nested too deep
+        payload = None
+    if not isinstance(payload, dict):
+        return b"", "room post body is not a JSON object"
+    if payload.get("thread_id") is not None:
+        return b"", "a thread reply is outside the proxied room post"
+    return json.dumps(payload).encode(), ""
+
+
+def _proxy_approval_target_ok(params: Mapping[str, str]) -> bool:
+    """Whether a proxied approval decision names the one request its card showed.
+
+    By id alone the decision could meet a later request that reuses the id, so the
+    crew's targeted form is required (``api_approval_resolve``). Its ``slot`` is
+    empty for an approval no chat owns.
+    """
+    return (
+        params.get("origin") == "coordinator" and "slot" in params and bool(params.get("instance"))
+    )
+
+
+def _proxy_canonical_path(raw: str, method: str) -> tuple[str, str]:
+    """Canonicalize *raw* into a forwardable path for *method*, or return a denial reason.
 
     Returns ``(path, "")`` on success and ``("", reason)`` on refusal.
 
@@ -164,7 +273,8 @@ def _proxy_canonical_path(raw: str) -> tuple[str, str]:
     rebuild the outbound path from exactly the segments that were vetted. The
     proxy exists for the remote-crew chat surface, not as a general tunnel-HTTP
     escape hatch, so the vetted shape is narrow on purpose — only the prefixes
-    in `_PROXY_ALLOWED_PREFIXES` are forwarded. Allowing the needed surface
+    in `_PROXY_ALLOWED_PREFIXES` (any method) and the exact rows in
+    `_PROXY_ALLOWED_ROUTES` (their own method) are forwarded. Allowing the needed surface
     (rather than denying known-bad prefixes) is what keeps every peer route the
     feature never asked for — the `api/instances` control plane, the peer's
     token-minting routes, anything added to the peer later — unreachable by
@@ -197,6 +307,8 @@ def _proxy_canonical_path(raw: str) -> tuple[str, str]:
         # here (and refused by the constant's shape test).
         if len(prefix) >= 2 and tuple(segments[: len(prefix)]) == prefix:
             return _URL_PATH_SEP.join(segments), ""
+    if any(_proxy_route_matches(row, method.upper(), segments) for row in _PROXY_ALLOWED_ROUTES):
+        return _URL_PATH_SEP.join(segments), ""
     return "", _PROXY_PATH_DENIED_REASON
 
 
@@ -1166,7 +1278,7 @@ async def api_instances_proxy(request: web.Request) -> web.StreamResponse:
     # The forwarded path is the CANONICAL one this returns, never the raw
     # match_info: vetting one string and sending another is the gap that let a
     # double-encoded traversal through.
-    path, reason = _proxy_canonical_path(path)
+    path, reason = _proxy_canonical_path(path, request.method.upper())
     if reason:
         _audit("proxy", "denied", request_id=instance_id, error=reason)
         return web.json_response({"error": reason, "code": "proxy_path_denied"}, status=400)
@@ -1198,6 +1310,34 @@ async def api_instances_proxy(request: web.Request) -> web.StreamResponse:
                 )
             chunks.append(chunk)
         body = b"".join(chunks)
+    content_type = request.headers.get("Content-Type", "")
+    if _proxy_route_matches(
+        _PROXY_ROOM_POST_ROUTE, request.method.upper(), path.split(_URL_PATH_SEP)
+    ):
+        # The room post forwards exactly what was vetted, never the client's
+        # bytes under the client's charset.
+        body, reason = _proxy_room_post_body(body)
+        if reason:
+            _audit("proxy", "denied", request_id=instance_id, error=reason)
+            return web.json_response(
+                {"error": reason, "code": "proxy_thread_reply_denied"}, status=400
+            )
+        content_type = "application/json"
+    elif any(
+        _proxy_route_matches(row, request.method.upper(), path.split(_URL_PATH_SEP))
+        for row in _PROXY_APPROVAL_ROUTES
+    ):
+        if not _proxy_approval_target_ok(params):
+            _audit("proxy", "denied", request_id=instance_id, error="approval target missing")
+            return web.json_response(
+                {
+                    "error": "a proxied approval must name its request",
+                    "code": "proxy_approval_denied",
+                },
+                status=400,
+            )
+        # The client's body is never forwarded: it can ask for the whole session.
+        body, content_type = b"{}", "application/json"
 
     try:
         async with mgr.proxy_request(
@@ -1206,7 +1346,7 @@ async def api_instances_proxy(request: web.Request) -> web.StreamResponse:
             path,
             params=params,
             data=body or None,
-            content_type=request.headers.get("Content-Type", ""),
+            content_type=content_type,
         ) as upstream:
             # Content-type gate: JSON and SSE only. A compromised peer must
             # not serve HTML (or anything active) that would execute on the

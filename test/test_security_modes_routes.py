@@ -92,14 +92,16 @@ def route(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     async def _read(request):
         return request.body, None
 
-    monkeypatch.setattr(mode_scope, "_owner_only", lambda *_a: None)
+    monkeypatch.setattr(mode_scope, "_owner_only", lambda *_a, **_k: None)
     monkeypatch.setattr(chat_handlers, "read_bounded_json", _read)
     monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_OFF)
     monkeypatch.setattr(approval_mode_policy, "session_mode_permitted", lambda _m: True)
     seen = SimpleNamespace(defaults=[], applied=[])
 
-    async def _write_default(mode):
+    async def _write_default(mode, audit=None, **_kw):
         seen.defaults.append(mode)
+        if audit is not None:
+            audit()  # the press's record, made by the writer once the file is replaced
         return True
 
     async def _apply(state, mode, pressed=None, pressed_seen=None, *, plan=None, **_kw):
@@ -139,7 +141,9 @@ class TestAllChats:
         from kiro_crew.dashboard import yolo_migration
 
         cancelled: list[bool] = []
-        monkeypatch.setattr(yolo_migration, "cancel", lambda: cancelled.append(True) or True)
+        monkeypatch.setattr(
+            yolo_migration, "cancel", lambda *_a, **_k: cancelled.append(True) or True
+        )
         # Off needs no mode the policy permits: it widens nothing.
         monkeypatch.setattr(approval_mode_policy, "session_mode_permitted", lambda _m: False)
         a = _slot(SESSION)
@@ -164,7 +168,7 @@ class TestAllChats:
         from kiro_crew.dashboard import yolo_migration
 
         # A restart would turn All chats back on as Trust after this Off: nothing is written.
-        monkeypatch.setattr(yolo_migration, "cancel", lambda: False)
+        monkeypatch.setattr(yolo_migration, "cancel", lambda *_a, **_k: False)
         resp = await mode_scope.api_all_chats_mode(
             _Req(SimpleNamespace(_slots={}), {"mode": "off"})
         )
@@ -273,8 +277,10 @@ class TestARefusedDirectorySyncIsNotAFailedSave:
     async def test_the_all_chats_default_says_not_saved_and_goes_on(
         self, route: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        async def _landed_unsynced(mode):
+        async def _landed_unsynced(mode, audit=None, **_kw):
             route.defaults.append(mode)
+            if audit is not None:
+                audit()
             return False
 
         monkeypatch.setattr(mode_scope, "_write_default", _landed_unsynced)
@@ -566,6 +572,37 @@ class TestAChatsOwnYoloPick:
         assert chat_pick.finished == 1
 
     @pytest.mark.asyncio
+    async def test_the_owners_yolo_pick_clears_the_chats_job_wake_mark(
+        self, chat_pick: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _slot(SESSION, _wake_foreign_wrote=True, _others_wrote=True)
+        monkeypatch.setattr(mode_scope, "record_or_notify", AsyncMock())
+        resp = await mode_scope.chat_yolo_pick(
+            SimpleNamespace(_slots={a.key: a}), a, owner_set=True, audit_caller=str
+        )
+        assert resp.status == 200
+        assert a._wake_foreign_wrote is False and a._others_wrote is True
+
+    @pytest.mark.asyncio
+    async def test_a_foreign_write_while_the_yolo_pick_runs_keeps_the_mark(
+        self, chat_pick: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.dashboard.deny_override import mark_wake_foreign
+
+        a = _slot(SESSION, _wake_foreign_wrote=True)
+        monkeypatch.setattr(mode_scope, "record_or_notify", AsyncMock())
+
+        def _arm_then_a_third_chat_steers(*_a, **_k):
+            mark_wake_foreign(a)
+            return True
+
+        monkeypatch.setattr(chat_yolo, "arm", _arm_then_a_third_chat_steers)
+        resp = await mode_scope.chat_yolo_pick(
+            SimpleNamespace(_slots={a.key: a}), a, owner_set=True, audit_caller=str
+        )
+        assert resp.status == 200 and a._wake_foreign_wrote is True
+
+    @pytest.mark.asyncio
     async def test_a_yolo_a_newer_pick_ended_answers_no_waiting_card(
         self, chat_pick: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -745,7 +782,7 @@ class TestTheMigrationBanner:
     async def test_dismiss_closes_it_for_the_owner(self, monkeypatch: pytest.MonkeyPatch) -> None:
         dismissed: list[int] = []
         pushed: list[int] = []
-        monkeypatch.setattr(mode_scope, "_owner_only", lambda *_a: None)
+        monkeypatch.setattr(mode_scope, "_owner_only", lambda *_a, **_k: None)
         monkeypatch.setattr(yolo_migration, "dismiss", lambda: dismissed.append(1) or True)
         state = SimpleNamespace(push_slots_update=lambda: pushed.append(1))
         resp = await mode_scope.api_yolo_migration_notice_dismiss(_Req(state))
@@ -1213,7 +1250,7 @@ class TestTheOldYoloMove:
         yolo_migration._write(False, True)  # the move ran; the banner is owed
         monkeypatch.setattr(kept_grants, "remove_record", lambda *_a, **_k: False)
         monkeypatch.setattr(kept_grants, "commit_then_publish", lambda *_a, **_k: False)
-        monkeypatch.setattr(mode_scope, "_owner_only", lambda *_a: None)
+        monkeypatch.setattr(mode_scope, "_owner_only", lambda *_a, **_k: None)
         request = SimpleNamespace(app={"state": SimpleNamespace(push_slots_update=lambda: None)})
         resp = await mode_scope.api_yolo_migration_notice_dismiss(request)
         assert resp.status == 500 and _body(resp)["code"] == "dismiss_not_saved"
@@ -1415,7 +1452,7 @@ class TestTheOldYoloMove:
         disk_ok = True
         answer = await mode_scope._press_off(state, None)
         assert answer.status == 200
-        mode_scope._write_default.assert_awaited_once_with("off")
+        assert mode_scope._write_default.await_args.args == ("off",)
 
     @pytest.mark.asyncio
     async def test_an_off_after_boot_failed_to_drop_the_move_retries_the_drop(

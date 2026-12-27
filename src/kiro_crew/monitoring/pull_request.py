@@ -257,6 +257,29 @@ class PullRequestProbeResult(MonitorProbeResult):
     response: object | None
     canonical: dict[str, object]
     observation: MonitorObservation
+    #: When the provider says the pull request was merged or closed
+    #: (``provider_timestamp``), or "" while it is open or the provider gives none.
+    #: Kept out of ``canonical`` on purpose: the fingerprint, and so every running
+    #: monitor's comparison, stays what it was.
+    ended_at: str = ""
+
+
+#: A fraction longer than ``datetime.fromisoformat`` reads (Azure DevOps sends 7 digits).
+_LONG_FRACTION_RE = re.compile(r"(\.\d{6})\d+")
+
+
+def provider_timestamp(raw: object) -> str:
+    """A time a provider reported, in UTC ISO 8601 with its fraction kept
+    (``agent_sdk.background_tasks.iso_time``), or "".
+
+    "" for anything that is not an ISO 8601 time with a zone, so a malformed or
+    missing value reads as "the provider gave no time", never as a wrong one.
+    """
+    from kiro_crew.agent_sdk.background_tasks import iso_time
+
+    if not isinstance(raw, str):
+        return ""
+    return iso_time(_LONG_FRACTION_RE.sub(r"\1", raw.strip())) or ""
 
 
 def build_pull_request_probe_result(
@@ -265,6 +288,7 @@ def build_pull_request_probe_result(
     previous_observation: Mapping[str, object] | None = None,
     response: object | None = None,
     supplemental_provider_error: ProviderErrorKind | None = None,
+    ended_at: str = "",
 ) -> PullRequestProbeResult:
     """Build the shared canonical snapshot, fingerprint, and classification."""
     canonical = canonical_pull_request_facts(facts)
@@ -309,6 +333,7 @@ def build_pull_request_probe_result(
             head_changed=head_changed,
             conditions=conditions,
         ),
+        ended_at=ended_at if facts.state in ("merged", "closed") else "",
     )
 
 

@@ -50,7 +50,7 @@ import pytest
 from kiro_crew import platform_compat as pc
 from kiro_crew.mcp_gateway import stub, transport
 from kiro_crew.recovery.ladder import CLASS_CAPACITY, classify_infra_error
-from kiro_crew.testing.wait import finished
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, finished
 
 
 def _endpoint_dir() -> str | None:
@@ -368,7 +368,11 @@ async def test_an_old_daemon_gets_the_legacy_single_reply_protocol(short_sock_di
         reader, writer = await _open(sock)
         outcome, frame = await finished(
             stub._ensure_backend_admitted(
-                reader, writer, queue_aware=False, total_budget_secs=600.0, silence_secs=1.0
+                reader,
+                writer,
+                queue_aware=False,
+                total_budget_secs=600.0,
+                silence_secs=FALLBACK_TIMEOUT_SECS,
             ),
             "admitted",
         )
@@ -395,8 +399,15 @@ async def test_a_queued_frame_to_an_old_protocol_wait_is_the_verdict(short_sock_
     server, sock = await _serve(_scripted_daemon(script), short_sock_dir)
     try:
         reader, writer = await _open(sock)
-        outcome, frame = await stub._ensure_backend_admitted(
-            reader, writer, queue_aware=False, total_budget_secs=600.0, silence_secs=1.0
+        outcome, frame = await finished(
+            stub._ensure_backend_admitted(
+                reader,
+                writer,
+                queue_aware=False,
+                total_budget_secs=600.0,
+                silence_secs=FALLBACK_TIMEOUT_SECS,
+            ),
+            "admitted",
         )
         writer.close()
     finally:

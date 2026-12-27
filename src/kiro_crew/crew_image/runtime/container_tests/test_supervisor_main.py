@@ -2,8 +2,9 @@
 teardown order.
 
 The supervisor gates the environment, installs the bundle, restores the authority files,
-starts the backend, waits for readiness, starts the front, starts the backup sidecar, and
-drains front, backend then sidecar at teardown. The seams are stubbed; the point here is the
+starts the front and the backup sidecar, waits until both are non-dumpable, starts the
+backend, waits for readiness, sends the front and then the sidecar their go, and drains
+front, backend then sidecar at teardown. The seams are stubbed; the point here is the
 ordering guarantees, proven by the recorded call sequence.
 """
 
@@ -120,6 +121,8 @@ def wired(monkeypatch):
     monkeypatch.setattr(backend_mod, "start_backend", fake_start_backend)
     monkeypatch.setattr(backend_mod, "wait_until_ready", fake_wait_ready)
     monkeypatch.setattr(entry, "_start_front", fake_start_front)
+    monkeypatch.setattr(entry, "_wait_until_non_dumpable", lambda children: events.append("held"))
+    monkeypatch.setattr(entry, "_let_start", lambda child: events.append(f"go:{child.name}"))
     # Neutralise the environment gates for the ORDERING tests; each has its own
     # dedicated test below.
     monkeypatch.setattr(backend_mod, "build_backend_env", lambda settings: {})
@@ -130,18 +133,20 @@ def wired(monkeypatch):
     return events
 
 
-def test_backend_is_ready_before_the_front_starts(wired, tmp_path):
+def test_backend_is_ready_before_the_front_gets_its_go(wired, tmp_path):
     entry.run(make_settings(tmp_path), wait_for_shutdown=lambda children: "signal")
-    assert wired.index("wait_ready") < wired.index("start_front")
+    assert wired.index("wait_ready") < wired.index("go:front")
 
 
 def test_full_happy_path_order(wired, tmp_path):
     entry.run(make_settings(tmp_path), wait_for_shutdown=lambda children: "signal")
     startup = [e for e in wired if not e.startswith("term:")]
     assert startup == [
+        "start_front",
+        "held",
         "start_backend",
         "wait_ready",
-        "start_front",
+        "go:front",
     ]
 
 
@@ -151,9 +156,7 @@ def test_teardown_drains_front_then_backend(wired, tmp_path):
     assert teardown == ["term:front", "term:backend"]
 
 
-def test_readiness_failure_tears_down_backend_and_never_starts_the_front(
-    wired, tmp_path, monkeypatch
-):
+def test_readiness_failure_drains_both_and_never_lets_the_front_start(wired, tmp_path, monkeypatch):
     def not_ready(settings, timeout, *, process=None, poll_interval=0.25):
         wired.append("wait_ready")
         raise backend_mod.BackendReadyTimeout("nope")
@@ -162,9 +165,9 @@ def test_readiness_failure_tears_down_backend_and_never_starts_the_front(
     with pytest.raises(backend_mod.BackendReadyTimeout):
         entry.run(make_settings(tmp_path), wait_for_shutdown=lambda c: "signal")
 
-    assert "start_front" not in wired
-    # The backend we started is drained rather than orphaned.
-    assert "term:backend" in wired
+    assert "go:front" not in wired
+    # The children we started are drained rather than orphaned.
+    assert wired.count("term:front") == wired.count("term:backend") == 1
 
 
 def test_teardown_runs_even_if_supervise_raises(wired, tmp_path):
@@ -364,7 +367,7 @@ def test_run_drops_both_credential_shapes_from_its_own_environment(
     assert name not in os.environ, f"the supervisor kept {name} for the front to inherit"
 
 
-def test_run_makes_this_process_non_dumpable_before_spawning_the_backend(
+def test_run_makes_this_process_non_dumpable_before_spawning_any_child(
     wired, tmp_path, monkeypatch
 ):
     """Ordering matters: after the spawn the window is already open.
@@ -384,10 +387,16 @@ def test_run_makes_this_process_non_dumpable_before_spawning_the_backend(
         calls.append("start_backend")
         return real_start(settings, **kw)
 
+    def recording_front(settings):
+        calls.append("start_front")
+        return FakePG("front", calls)
+
     monkeypatch.setattr(backend_mod, "start_backend", recording_start)
+    monkeypatch.setattr(entry, "_start_front", recording_front)
 
     entry.run(make_settings(tmp_path), wait_for_shutdown=lambda c: "signal")
 
+    assert calls.index("non_dumpable") < calls.index("start_front"), calls
     assert calls.index("non_dumpable") < calls.index("start_backend"), calls
 
 

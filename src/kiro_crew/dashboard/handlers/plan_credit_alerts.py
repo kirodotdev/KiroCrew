@@ -1,8 +1,9 @@
 """Plan-credit alerts: one notice when the credits used cross a percentage the user set.
 
 A second notice (``telemetry.day_spike_factor``, 0 = off, :func:`decide_spike`) tells once
-per local day when today's credits run that many times the recent daily average. They are
-the machine's credits, so the told day sits at the top of the record as ``spike_day``.
+per day, in the configured ``timezone`` (else the machine's), when today's credits run
+that many times the recent daily average. They are the machine's credits, so the told
+day sits at the top of the record as ``spike_day``.
 
 ``telemetry.plan_alert_pcts`` lists the percentages of the plan's credits that matter
 (for example ``[50, 80, 100]``); the default is empty, which turns the feature off.
@@ -41,15 +42,14 @@ import json
 import logging
 import math
 import threading
-import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.paths import config_dir
-from kiro_crew.dashboard.handlers.usage import daily_credits
+from kiro_crew.dashboard.handlers.usage import daily_credits, usage_day, usage_zone
 from kiro_crew.notifications.bus import NotificationPayload
 
 logger = logging.getLogger("kiro_crew.dashboard.plan_credit_alerts")
@@ -199,8 +199,8 @@ def decide_spike(
 
 
 def _today() -> str:
-    """The local calendar day, keyed as :func:`daily_credits` keys its days."""
-    return time.strftime("%Y-%m-%d")
+    """Today's usage day, in the zone :func:`daily_credits` keys its days in."""
+    return usage_day(datetime.now(), usage_zone()).isoformat()
 
 
 def _evaluate_spike(factor: float) -> str | None:
@@ -321,6 +321,7 @@ async def notify_if_crossed(
                     title=title,
                     body=text,
                     group_key=GROUP_KEY,
+                    waits_on_person=True,
                 )
             )
     except Exception:  # noqa: BLE001 - an alert miss must not break the usage refresh

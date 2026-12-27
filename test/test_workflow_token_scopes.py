@@ -149,6 +149,15 @@ class TestTheDeferralCheckStillCoversItsReads:
         }
         assert [n.call for n in needs if not grants(granted, n)] == []
 
+    @pytest.mark.parametrize("job_name", ["validate-deferral", "validate-fixed-pin"])
+    def test_each_job_writes_to_pull_requests_only(self, job_name: str) -> None:
+        # The reply is a comment on a pull request; issues: write alone gets a 403 there.
+        workflow = load_workflow(WORKFLOWS / "disposition-deferral-check.yml")
+        granted = effective_permissions(workflow, workflow["jobs"][job_name])
+
+        assert granted is not None
+        assert {s for s, level in granted.items() if level == "write"} == {"pull-requests"}
+
 
 class TestTheReviewPublishersCoverTheirWrites:
     @pytest.mark.parametrize(

@@ -5,7 +5,9 @@ run on, beside the model it already pins. The value is spelled as
 ``agent.acp_backend`` is in ``config.json`` (``kiro``, ``kas``, ``claude``, ...);
 ``""`` pins nothing and the Crew bot inherits the loaded ``agent.member_acp_backend``:
 a stored (legacy) value, else ``agent.acp_backend``, else KAS when Crew bots cannot
-run on that harness (``config.loader_builders._read_backend_choice``). One more
+run on that harness; where a policy denies KAS, the harness a Bot pin lands on
+(:func:`bot_fallback_backend`), or the gate's own landing when no selectable harness
+carries a Bot (``config.loader_builders._read_backend_choice``). One more
 case runs a Crew bot on KAS on its own: it inherits a harness that cannot carry its
 worker spec (:func:`inherited_falls_back`).
 :func:`crewmate_harness_source` says which of those decided it.
@@ -1197,6 +1199,29 @@ def kiro_spelling_applies(backend: str | None) -> bool:
     return capabilities_for(backend).model_id_namespace == MODEL_NAMESPACE_ACP
 
 
+def agent_spec_backends(config: Any, agent: str) -> set[str]:
+    """The harnesses that run agent spec *agent*, for judging its ``model`` offline.
+
+    Each Bot that binds it, by declared or by file name, or whose chat runs it
+    (``member_template_id``) uses that Bot's own harness (:func:`crew_model_pin_backend`),
+    or the stored one when that harness cannot start now. ``agent.acp_backend`` counts for
+    the default template, and for a spec no Bot runs.
+    """
+    from kiro_crew.config.loader import default_template, dispatch_kiro_agent, member_template_id
+
+    backends: set[str] = set()
+    for crew, record in config.agents.items():
+        if agent not in (dispatch_kiro_agent(record.kiro_agent), member_template_id(record)):
+            continue
+        try:
+            backends.add(crew_model_pin_backend(config, crew))
+        except CrewmateHarnessUnavailable:
+            backends.add(record.acp_backend.strip())
+    if not backends or agent == dispatch_kiro_agent(default_template(config)):
+        backends.add(config.agent.acp_backend)
+    return backends
+
+
 def harness_for_query(value: str) -> str | None:
     """The runtime backend a ``?backend=`` value names, or ``None`` when not selectable.
 
@@ -1255,7 +1280,9 @@ class CrewmateHarnessSource:
     *harness* is the stored spelling of what runs (``""`` when a pin cannot start);
     *source* is one of the ``SOURCE_*`` values: the Crew bot's own pin, a stored
     ``agent.member_acp_backend`` (legacy), ``agent.acp_backend`` (Settings -> Agent
-    Harness), KAS because Crew bots cannot run on that Settings harness, or KAS
+    Harness), KAS because Crew bots cannot run on that Settings harness (where a
+    policy denies KAS, the harness a Bot pin lands on, or the gate's own landing when
+    no selectable harness carries a Bot), or KAS
     for one Crew bot whose worker spec that harness cannot carry;
     *settings_harness* is the stored spelling of ``agent.acp_backend``, which the
     fallback alarm names.

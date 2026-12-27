@@ -77,6 +77,7 @@ from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
 
 __all__ = [
     "CUSTOM_AGENT_JOB_TOOLS",
+    "DESKTOP_CHAT_TOOLS",
     "JOB_TOOLS",
     "KAS_ENGINE_LOADER_TOOLS",
     "TOOL_SEARCH_DEFAULT_MIN_PCT",
@@ -86,6 +87,7 @@ __all__ = [
     "clamp_min_pct",
     "clamp_min_tokens",
     "custom_agent_never_defer_ids",
+    "desktop_chat_tool_ids",
     "engine_loader_never_defer_ids",
     "loaderless_never_defer_ids",
     "job_tool_ids",
@@ -292,7 +294,9 @@ def kas_never_defer_ids(
 #: (``context_assembly/mcp_servers.py``), and a load in front of it would spend a model round
 #: trip on a wait whose point is to spend none.
 _MCP_LOADING = ("kirocrew-core::mcp_server_wait",)
-#: Fanning work out to sub-agents, and the status read every fan-out makes.
+#: Fanning work out to sub-agents, and the status read every fan-out makes. The blocking
+#: ``spawn_sub_agents`` is listed although few turns use it: behind the loader, small
+#: models asked to wait for their helpers started ``spawn_run`` and ended the turn.
 _SUB_AGENTS = (
     "kirocrew-core::spawn_run",
     "kirocrew-core::spawn_status",
@@ -323,6 +327,9 @@ _WORK_ITEM = ("kirocrew-work::work_brief", "kirocrew-work::work_report", *_MCP_L
 #: ``resource_status`` is the host check every dispatch wave opens with and
 #: ``session_status`` the read after a dispatch: deferred, each load costs a model
 #: step of its own, and the host check cannot share a conductor's first step.
+#: ``monitor_start`` is a quarter of the row and the gateway arms a goal's patrol itself,
+#: but behind the loader small models asked to check something every few minutes sent a
+#: worker to do it instead of arming their own loop.
 _DISPATCH = (
     "kirocrew-core::monitor_start",
     "kirocrew-core::resource_status",
@@ -382,9 +389,12 @@ def job_tool_ids(
     (``@server/tool``) and the row does not is dropped, so the list is never
     wider than the row. The answer depends on the agent and its spec alone, never
     on the session, so the tool definitions an agent's requests open with are the
-    same in every session of it. *custom* says Kiro Crew added its own servers to
-    the spec of a custom agent (``acp.default_crew_servers.crew_added_servers``);
-    such an agent has no row, and :data:`CUSTOM_AGENT_JOB_TOOLS` stands in for one.
+    same in every session of it but a sub-agent's, which leaves one out
+    (``kas_agents_session_hoist.SUBAGENT_DEAD_TOOLS``), and a desktop agent chat's,
+    which the handshake gives more (:func:`desktop_chat_tool_ids`). *custom* says Kiro Crew
+    added its own servers to the spec of a custom agent
+    (``acp.default_crew_servers.crew_added_servers``); such an agent has no row, and
+    :data:`CUSTOM_AGENT_JOB_TOOLS` stands in for one.
     """
     declared = CUSTOM_AGENT_JOB_TOOLS if custom else JOB_TOOLS.get(agent or "")
     if declared is None:
@@ -398,6 +408,36 @@ def job_tool_ids(
 #: them one by one without knowing they exist, and the wait every session's MCP
 #: block tells the turn to call for a server that is still starting.
 CUSTOM_AGENT_JOB_TOOLS: tuple[str, ...] = _SUB_AGENTS
+
+
+#: What a desktop agent chat (Ask Kiro Crew) keeps loaded beside its agent's row: every
+#: Computer Use tool, and the session and drawing tools only that chat is given. Nearly
+#: every request there reads a window first, and behind the loader that read waited for a
+#: model round trip of its own (:func:`desktop_chat_tool_ids`).
+DESKTOP_CHAT_TOOLS: tuple[str, ...] = (
+    "kirocrew-computer::computer_click",
+    "kirocrew-computer::computer_drag",
+    "kirocrew-computer::computer_end_turn",
+    "kirocrew-computer::computer_get_state",
+    "kirocrew-computer::computer_launch_app",
+    "kirocrew-computer::computer_list_apps",
+    "kirocrew-computer::computer_list_windows",
+    "kirocrew-computer::computer_perform_action",
+    "kirocrew-computer::computer_press_key",
+    "kirocrew-computer::computer_scroll",
+    "kirocrew-computer::computer_set_value",
+    "kirocrew-computer::computer_type_text",
+    "kirocrew-core::open_in_app",
+    "kirocrew-core::screen_clear",
+    "kirocrew-core::screen_draw",
+    "kirocrew-core::sessions_find",
+    "kirocrew-core::sessions_overview",
+)
+
+
+def desktop_chat_tool_ids(spec: dict[str, Any] | None) -> list[str]:
+    """The :data:`DESKTOP_CHAT_TOOLS` that *spec* mounts, as ``neverDefer`` ids."""
+    return _declared_ids(DESKTOP_CHAT_TOOLS, spec)
 
 
 def custom_agent_never_defer_ids(

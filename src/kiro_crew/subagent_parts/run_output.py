@@ -10,6 +10,7 @@ import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.credential_cut import cut_head
 from kiro_crew.llm_helpers import provider_last_turn_usage
 from kiro_crew.subagent_completion_meta import emit_elapsed as _finite_nonnegative_number
 
@@ -100,7 +101,7 @@ def _describe_exception(exc: BaseException) -> str:
         if nxt is None and not current.__suppress_context__:
             nxt = current.__context__
         current = nxt
-    return " <- caused by ".join(parts)[:MAX_ERROR_DETAIL_LEN]
+    return cut_head(" <- caused by ".join(parts), MAX_ERROR_DETAIL_LEN)
 
 
 _MAX_DONE_RESULT_LEN = 50_000  # cap subagent_done payload to avoid bloating WS frames

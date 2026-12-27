@@ -93,6 +93,22 @@ async def test_a_login_reading_already_cached_is_replaced_not_kept_stale(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_a_key_set_later_ends_the_logins_usage_limit_hold(monkeypatch):
+    # The sessions bill the key from here on, so the login's spent window holds nothing;
+    # a hold the key's own account starts later stays.
+    from kiro_crew import usage_limit_pause
+
+    sessions_mod._usage_cache = dict(_CACHED_A)
+    usage_limit_pause.note_hold(10**12)
+    monkeypatch.setenv("KIRO_API_KEY", "ksk_example")
+    await _refresh(_LOGIN_WHOAMI)
+    assert usage_limit_pause.hold_until() is None
+    usage_limit_pause.note_hold(10**12)
+    await _refresh(_LOGIN_WHOAMI)
+    assert usage_limit_pause.hold_until() == 10**12
+
+
+@pytest.mark.asyncio
 async def test_a_whoami_that_named_no_one_is_not_taken_for_a_login(monkeypatch):
     # A whoami that timed out, failed or printed no identity comes back as `{}`. That
     # proves no login is held, and the key may be the only credential, so the refresh

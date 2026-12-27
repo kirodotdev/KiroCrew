@@ -14,6 +14,9 @@ Two jobs, and the second is security-critical:
 It also owns :func:`is_frontmost`, the one question here the window list cannot
 answer: the active app is not always the owner of the front window.
 
+:class:`MacOSWindows` is ``MacOSBackend``'s window-listing verb, kept here beside
+:func:`list_windows`, the enumeration it runs.
+
 **Never a process-name search.** Not ``pgrep``, not ``ps``, not a name scan of
 any kind — the string does not appear in this module and a test asserts that.
 The reason is a reproduced failure, not a style preference: ``pgrep -n "Google
@@ -45,14 +48,17 @@ identity as a DENY, which is the correct posture for a target we cannot name.
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import os
 import plistlib
 import threading
 import time
 from dataclasses import dataclass, replace
+from typing import Callable, NamedTuple
 
-from kiro_crew.computer_use import enable_state, floors, macos_ffi
+from kiro_crew.computer_use import enable_state, floors, macos_ffi, other_space_macos, policy
+from kiro_crew.computer_use.backend import run_guarded
 
 # The real-pointer confinement verdict has its own module; this stays its import path.
 from kiro_crew.computer_use.point_guard_macos import (
@@ -64,9 +70,14 @@ from kiro_crew.computer_use.point_guard_macos import (
 )
 from kiro_crew.computer_use.types import (
     ERR_APP_NOT_FOUND,
+    ERR_APP_REFUSED,
+    ERR_APP_SILENT,
     TOOL_LIST_APPS,
     AppRef,
     ComputerUseError,
+    DriverResult,
+    LaunchIdentity,
+    PolicyConfig,
     WindowRef,
 )
 
@@ -79,6 +90,10 @@ logger = logging.getLogger(__name__)
 PLIST_BUNDLE_ID_KEY = "CFBundleIdentifier"
 PLIST_BUNDLE_NAME_KEYS: tuple[str, ...] = ("CFBundleName", "CFBundleDisplayName")
 BUNDLE_SUFFIX = ".app"
+# A program can live in a bundle that is not an application: the administrator sign-in
+# prompt is drawn by ``SecurityAgent.bundle/Contents/MacOS/SecurityAgent``, with no
+# ``.app`` above it. Its id is read for the deny paths only (:func:`_program_bundle_id`).
+PROGRAM_BUNDLE_SUFFIX = ".bundle"
 BUNDLE_INFO_RELPATH = os.path.join("Contents", "Info.plist")
 
 # Largest Info.plist we will parse. A bundle's Info.plist is a few KB; anything
@@ -100,6 +115,9 @@ AX_FRONTMOST = "AXFrontmost"
 #: A modal-panel window narrower or shorter than this, in points, is not a dialog a
 #: person could read: AppKit's helper surfaces on that layer are a few points across.
 MIN_MODAL_PANEL_EDGE = 40.0
+#: How long all apps on other Spaces together get to say which windows they hand out. A
+#: working one takes a few milliseconds.
+ASK_SECS = 1.0
 
 
 @dataclass(frozen=True)
@@ -135,8 +153,33 @@ _identity_cache: dict[int, tuple[float, AppIdentity]] = {}
 _identity_lock = threading.Lock()
 
 
+class Listing(NamedTuple):
+    """The open applications, by what computer use may do with them."""
+
+    apps: "tuple[AppRef, ...]"
+    #: On another Space, and it did not say in time which windows it has there.
+    silent: "tuple[AppRef, ...]"
+    #: On another Space only, each window with a refused title. Named to nobody, and kept so
+    #: that a request for one is not met by an app whose name contains its own.
+    refused: "tuple[AppRef, ...]"
+
+
 def list_apps() -> tuple[AppRef, ...]:
-    """Applications with at least one on-screen, layer-0 window.
+    """The applications of :func:`listing` that can be used."""
+    return listing().apps
+
+
+def listing() -> Listing:
+    """Applications with at least one layer-0 window on the screen or on another Space.
+
+    **An app is represented by its windows on the screen, and by one on another Space only
+    when it has none there** (``AppRef.other_space``), after every app that has. One with a
+    denied title there is left out by itself, and the app's other windows stay usable:
+    ``other_space_macos.has_keys`` keeps keys out of it. Of several there
+    the row is the one that accessibility hands out (:func:`_handed_out`), so that the list,
+    the setup check and :func:`resolve_app` mean the same window. Its title there counts too:
+    the window list has none without the Screen Recording grant, and it leaves out the middle
+    of a long one.
 
     One :class:`AppRef` per application (not per window), keyed by pid: an app
     with six windows is one entry.
@@ -174,8 +217,28 @@ def list_apps() -> tuple[AppRef, ...]:
     with the app in the background AppKit shows the dialog as an untitled layer-0
     window, which the titled-first order ranks behind the app's titled window.
     """
+    return _asked(_unasked())
+
+
+class _Unasked(NamedTuple):
+    """The apps as the window list has them, before any of them is asked for its windows."""
+
+    apps: "tuple[AppRef, ...]"
+    #: Those with no window but ones whose title is denied.
+    refused: "tuple[AppRef, ...]"
+    #: The windows on another Space that may be used.
+    elsewhere: "tuple[macos_ffi.WindowInfo, ...]"
+    cfg: PolicyConfig
+
+
+def _unasked() -> _Unasked:
     windows = on_screen_windows()
     indicators = sharing_indicator_ids(windows)
+    cfg = enable_state.load_policy_config()
+    everything = other_space_macos.windows()
+    elsewhere = tuple(w for w in everything if not policy.title_is_refused(w.title, cfg))
+    elsewhere_ids = {w.window_id for w in elsewhere}
+    windows += elsewhere
     with_normal = {w.pid for w in windows if w.layer == macos_ffi.CG_WINDOW_LAYER_NORMAL}
     modal_ids: set[int] = set()
     by_pid: dict[int, list[AppRef]] = {}
@@ -197,10 +260,15 @@ def list_apps() -> tuple[AppRef, ...]:
                 pid=info.pid,
                 window_id=info.window_id,
                 window_title=info.title,
+                other_space=info.window_id in elsewhere_ids,
             )
         )
-    bot_name = enable_state.dashboard_bot_name()
     apps: list[AppRef] = []
+    refused = [
+        AppRef(name=w.owner_name, pid=w.pid, bundle_id=resolve_identity(w.pid).bundle_id)
+        for w in everything
+        if w.owner_name and w.pid not in by_pid
+    ]
     for pid, refs in by_pid.items():
         # A modal panel first, then titled windows, each group still front to back,
         # and the sharing indicator after every other window. A window whose TITLE
@@ -216,12 +284,42 @@ def list_apps() -> tuple[AppRef, ...]:
             key=lambda ref: (
                 ref.window_id not in modal_ids,
                 ref.window_id in indicators,
+                ref.other_space,
                 not ref.window_title,
             ),
         )
-        chosen = floors.representative_window(ordered, bot_name=bot_name) or ordered[0]
-        apps.append(replace(chosen, bundle_id=resolve_identity(pid).bundle_id))
-    return tuple(apps)
+        chosen = floors.representative_window(ordered, bot_name=cfg.bot_name) or ordered[0]
+        identity = resolve_identity(pid)
+        app = replace(
+            chosen,
+            bundle_id=identity.bundle_id,
+            program_bundle_id=_program_bundle_id(identity.executable),
+        )
+        apps.append(app)
+    return _Unasked(tuple(apps), tuple(refused), elsewhere, cfg)
+
+
+def _asked(seen: _Unasked) -> Listing:
+    """:func:`listing` for the apps of *seen*: those on another Space are asked, all at once."""
+    apps, _, elsewhere, cfg = seen
+    silent: list[AppRef] = []
+    refused = list(seen.refused)
+    answers = _answers([a for a in apps if a.other_space and _may_be_asked(a, cfg)], elsewhere)
+    kept: list[AppRef] = []
+    for app in apps:
+        if app.pid in answers:
+            handed = answers[app.pid]
+            if handed is None:
+                silent.append(app)
+                continue
+            app = _handed_out(app, elsewhere, handed)
+            if policy.title_is_refused(app.window_title, cfg):
+                refused.append(app)
+                continue
+        kept.append(app)
+    # An app the person can see comes before one elsewhere that matches a request as well.
+    kept.sort(key=lambda app: app.other_space)
+    return Listing(tuple(kept), tuple(silent), tuple(refused))
 
 
 def _is_modal_panel(info: "macos_ffi.WindowInfo") -> bool:
@@ -259,21 +357,117 @@ def resolve_app(query: str) -> AppRef:
     needle = (query or "").strip().lower()
     if not needle:
         raise ComputerUseError(ERR_APP_NOT_FOUND.format(query=query, tool=TOOL_LIST_APPS))
-    apps = list_apps()
+    seen = _unasked()
 
-    for app in apps:
-        if app.bundle_id and app.bundle_id.lower() == needle:
-            return app
-    for app in apps:
-        if app.name and app.name.lower() == needle:
-            return app
-    for app in apps:
-        if app.bundle_id and needle in app.bundle_id.lower():
-            return app
-    for app in apps:
-        if app.name and needle in app.name.lower():
-            return app
+    # Ranked together: a request for one that cannot be used is not met by an app whose name
+    # only contains its own. No answer changes a name, so only the matches are asked, and
+    # none of them when one is on the screen: an app that hangs elsewhere delays nobody else.
+    pids = {app.pid for app in _matches((*seen.apps, *seen.refused), needle)}
+    apps = tuple(app for app in seen.apps if app.pid in pids)
+    here = next((app for app in apps if not app.other_space), None)
+    if here is not None:
+        return here
+    found = _asked(
+        seen._replace(apps=apps, refused=tuple(app for app in seen.refused if app.pid in pids))
+    )
+    if found.apps:
+        return found.apps[0]
+    if found.silent:
+        raise ComputerUseError(ERR_APP_SILENT.format(app=found.silent[0].name))
+    if found.refused:
+        raise ComputerUseError(ERR_APP_REFUSED.format(app=found.refused[0].name))
     raise ComputerUseError(ERR_APP_NOT_FOUND.format(query=query, tool=TOOL_LIST_APPS))
+
+
+def _matches(apps: "tuple[AppRef, ...]", needle: str) -> "list[AppRef]":
+    """Those of *apps* that :func:`resolve_app`'s closest tier finds for *needle*."""
+    tiers = (
+        [app for app in apps if app.bundle_id.lower() == needle],
+        [app for app in apps if app.name.lower() == needle],
+        [app for app in apps if needle in app.bundle_id.lower()],
+        [app for app in apps if needle in app.name.lower()],
+    )
+    return next((tier for tier in tiers if tier), [])
+
+
+def _may_be_asked(app: AppRef, cfg: PolicyConfig) -> bool:
+    """Does the target policy allow *app*, so that its process may be asked for its windows?
+
+    A name on the allow-list is enough here; the dispatcher verifies whose name it is.
+    """
+    return policy.check_app(app, cfg, verify_anchor=lambda _app: None) is None
+
+
+def _answers(
+    apps: "list[AppRef]", listed: "tuple[macos_ffi.WindowInfo, ...]"
+) -> "dict[int, tuple[tuple[int, str], ...] | None]":
+    """What accessibility hands out for each of *apps*, by pid; ``None`` for no answer in time.
+
+    All are asked at once and share :data:`ASK_SECS`, so apps that hang do not add up, and one
+    that hangs does not use up the time of the others. Each has a copy of the caller's context:
+    macOS shows its Accessibility question only for the first request of a process, and the
+    click that may cause it (``macos_ffi.ax_setup_click``) is known by the context.
+    """
+    found: "dict[int, tuple[tuple[int, str], ...] | None]" = {}
+
+    def ask(pid: int, window_ids: "tuple[int, ...]") -> None:
+        found[pid] = other_space_macos.handed_out(pid, window_ids)
+
+    asked = [
+        threading.Thread(
+            target=contextvars.copy_context().run,
+            args=(ask, app.pid, tuple(w.window_id for w in listed if w.pid == app.pid)),
+            name="computer-use-ask-windows",
+            daemon=True,
+        )
+        for app in apps
+    ]
+    for thread in asked:
+        thread.start()
+    ends = time.monotonic() + ASK_SECS
+    for thread in asked:
+        thread.join(max(0.0, ends - time.monotonic()))
+    return {app.pid: found.get(app.pid) for app in apps}
+
+
+def _handed_out(
+    app: AppRef,
+    listed: "tuple[macos_ffi.WindowInfo, ...]",
+    handed: "tuple[tuple[int, str], ...]",
+) -> AppRef:
+    """*app* with the window *handed* names and the title the app gives it now.
+
+    The title in the window list is used only when the app gives none, and not when it is
+    shortened there, since what that leaves out is not known.
+    """
+    if handed:
+        window_id, title = handed[-1]
+        titles = {w.window_id: w.title for w in listed if w.pid == app.pid}
+        app = replace(app, window_id=window_id, window_title=title or titles[window_id])
+        if title:
+            return app
+    return replace(app, window_title="") if other_space_macos.ELIDED in app.window_title else app
+
+
+def is_launched(who: LaunchIdentity, name: str, bundle_id: str) -> bool:
+    """Is the running app *name*, *bundle_id* the one that a launch resolved to *who*?
+
+    By the bundle id where both have one: the name of a bundle's folder can be translated,
+    or changed by its user, while the process keeps its own. By the name otherwise.
+    """
+    if who.key and bundle_id:
+        return who.key.casefold() == bundle_id.casefold()
+    wanted = who.display.strip().casefold()
+    return bool(wanted) and wanted in (name.casefold(), bundle_id.casefold())
+
+
+def runs_unusable(who: LaunchIdentity) -> bool:
+    """Does *who* run with a window on another Space? For a launch that found none to drive:
+    that tells an app whose windows may not be driven from one that has none."""
+    return any(
+        is_launched(who, w.owner_name, resolve_identity(w.pid).bundle_id)
+        for w in other_space_macos.windows()
+    )
 
 
 def _windows_of(pid: int) -> "list[macos_ffi.WindowInfo]":
@@ -301,11 +495,29 @@ def list_windows(app: AppRef) -> "tuple[WindowRef, ...]":
     legitimate dialog can be as small.
     Choosing among them is the caller's job, which is why this returns them all with
     their size rather than guessing which one is "real".
+    A window whose title could not be read (``WindowInfo.title_read``) is left out: the
+    target policy judges each listed window by its title, and "" there is unknown, not
+    untitled.
     """
     return tuple(
         WindowRef(window_id=info.window_id, title=info.title, bounds=info.bounds)
         for info in _windows_of(app.pid)
+        if info.title_read
     )
+
+
+class MacOSWindows:
+    """``MacOSBackend``'s window-listing verb, kept beside the enumeration it runs.
+
+    Listed before ``ComputerUseBackend`` in ``MacOSBackend``'s bases, so it overrides
+    that class's refusing default.
+    """
+
+    def list_windows(self, app: AppRef) -> DriverResult:
+        def run() -> DriverResult:
+            return DriverResult(ok=True, windows=list_windows(app))
+
+        return run_guarded("list_windows", run)
 
 
 def resolve_identity(pid: int) -> AppIdentity:
@@ -448,6 +660,20 @@ def bundle_identity_at(bundle: str) -> tuple[str, str]:
     return bundle_id, display
 
 
+def _program_bundle_id(executable: str) -> str:
+    """The id of the nearest ``*.bundle`` above *executable* when no ``*.app`` encloses it.
+
+    ``""`` for a program inside an application, and when that nearest bundle's
+    ``Info.plist`` gives no id: a bundle further out is not read in its place. Never
+    part of the application identity (:func:`resolve_identity`): :func:`list_apps` puts
+    it in ``AppRef.program_bundle_id``, which only a deny reads.
+    """
+    if not executable or _enclosing_bundle(executable):
+        return ""
+    bundle = _enclosing_bundle(executable, PROGRAM_BUNDLE_SUFFIX)
+    return bundle_identity_at(bundle)[0] if bundle else ""
+
+
 def bundle_of(pid: int) -> str:
     """The ``.app`` directory *pid* runs from, read now and never cached, or ``""``.
 
@@ -464,8 +690,8 @@ def bundle_of(pid: int) -> str:
     return _enclosing_bundle(executable) if executable else ""
 
 
-def _enclosing_bundle(executable: str) -> str:
-    """The nearest ancestor directory ending in ``.app``, or ``""``.
+def _enclosing_bundle(executable: str, suffix: str = BUNDLE_SUFFIX) -> str:
+    """The nearest ancestor directory ending in *suffix* (``.app``), or ``""``.
 
     Bounded by the path's own depth: the loop terminates when ``dirname`` stops
     changing, so a malformed or relative path cannot spin. ``proc_pidpath`` reports an
@@ -478,7 +704,7 @@ def _enclosing_bundle(executable: str) -> str:
         if parent == current:
             return ""
         current = parent
-        if current.endswith(BUNDLE_SUFFIX):
+        if current.endswith(suffix):
             return current
 
 
@@ -554,8 +780,8 @@ def _read_info_plist(path: str) -> dict:
 
 
 def window_bounds(window_id: int, pid: int) -> "tuple[float, float, float, float] | None":
-    """Screen rect of *window_id*, or ``None`` if it is gone, not owned by *pid*, or
-    not a layer-0 window.
+    """Screen rect of *window_id*, on the screen or on another Space, or ``None`` if it is
+    gone, not owned by *pid*, or not a layer-0 window.
 
     ``(left, top, width, height)`` in the package's top-left convention. Needed by
     ``sky_click``, which routes by a WINDOW-LOCAL point and therefore has to convert
@@ -584,7 +810,31 @@ def window_bounds(window_id: int, pid: int) -> "tuple[float, float, float, float
             return info.bounds
     except Exception:
         logger.debug("window_bounds lookup failed for %s", window_id, exc_info=True)
-    return None
+        return None
+    elsewhere = other_space_macos.find(window_id, pid)
+    return None if elsewhere is None else elsewhere.bounds
+
+
+#: What :func:`window_changed` answers for a window that is not as it was.
+WINDOW_MOVED = "moved"
+WINDOW_REFUSED = "refused"
+WINDOW_UNCONFIRMED = "unconfirmed"
+
+
+def window_changed(
+    window_id: int, pid: int, rect: "tuple[float, float, float, float] | None"
+) -> str:
+    """What keeps a gesture at a point off this window now, or ``""``.
+
+    The last look before every gesture that is aimed at one window (``app_post`` click and
+    drag, ``sky_click`` under its lock). The title comes first, since accessibility can wait
+    and the window can move meanwhile. After this the caller asks only whether its call may
+    still act (``served_call.check``).
+    """
+    may = other_space_macos.target_may_be_driven(window_id, pid)
+    if not may:
+        return WINDOW_UNCONFIRMED if may is None else WINDOW_REFUSED
+    return "" if window_bounds(window_id, pid) == rect else WINDOW_MOVED
 
 
 def is_modal_dialog(window_id: int, pid: int) -> bool:
@@ -602,6 +852,12 @@ def is_modal_dialog(window_id: int, pid: int) -> bool:
     except Exception:
         logger.debug("modal dialog lookup failed for %s", window_id, exc_info=True)
     return False
+
+
+#: Each pid whose window is borrowed, and how to ask whether it is really in front. Written
+#: by ``macos_skylight.key_window`` alone, and kept until the app itself says that it is not
+#: in front any more.
+borrowed_fronts: "dict[int, Callable[[], bool | None]]" = {}
 
 
 def is_frontmost(pid: int) -> "bool | None":
@@ -628,7 +884,16 @@ def is_frontmost(pid: int) -> "bool | None":
     ``None`` too while this process does not hold the Accessibility grant: the
     application element is then ``macos_ffi.AX_NOT_GRANTED``, which sends nothing and
     answers the read ``kAXErrorAPIDisabled``, as macOS would.
+
+    An app whose window this process has borrowed (``macos_skylight.key_window``) calls
+    itself frontmost while another one is, so the window server answers for it instead.
     """
+    window_server = borrowed_fronts.get(int(pid))
+    return reads_as_frontmost(pid) if window_server is None else window_server()
+
+
+def reads_as_frontmost(pid: int) -> "bool | None":
+    """What *pid* says of itself, a borrowed window's app included. See :func:`is_frontmost`."""
     try:
         with macos_ffi.ax_application(int(pid)) as app_elem:
             return macos_ffi.ax_bool_opt(app_elem, AX_FRONTMOST)
@@ -638,23 +903,34 @@ def is_frontmost(pid: int) -> "bool | None":
 
 
 __all__ = [
+    "ASK_SECS",
     "AppIdentity",
     "IDENTITY_CACHE_TTL_SECS",
+    "Listing",
     "MAX_INFO_PLIST_BYTES",
+    "MacOSWindows",
     "PointVerdict",
+    "WINDOW_MOVED",
+    "WINDOW_REFUSED",
+    "WINDOW_UNCONFIRMED",
     "bundle_identity_at",
     "bundle_of",
     "identity_for",
     "is_frontmost",
+    "is_launched",
     "is_modal_dialog",
     "list_apps",
     "list_windows",
+    "listing",
     "on_screen_windows",
     "point_verdict",
     "read_bundle_plist",
+    "reads_as_frontmost",
     "reset_identity_cache",
     "resolve_app",
     "resolve_identity",
+    "runs_unusable",
     "sharing_indicator_ids",
     "window_above_target",
+    "window_changed",
 ]

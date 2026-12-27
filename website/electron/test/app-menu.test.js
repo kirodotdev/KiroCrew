@@ -97,6 +97,40 @@ test("win/linux: File menu is first with Settings… and quit", () => {
   assert.strictEqual(quit.role, "quit");
 });
 
+// #52165: Electron's quit role binds CommandOrControl+Q everywhere except
+// Windows, where its role table leaves the accelerator undefined, so File > Exit
+// had no shortcut and Ctrl+Q did nothing. The item now carries the chord itself.
+test("win/linux: File > Exit binds Ctrl+Q and the titlebar menu shows it (#52165)", () => {
+  const { serializeMenuItems } = require("../windows-menu-model");
+  const { deps } = makeDeps({ isMac: false });
+  const fileMenu = buildMenuTemplate(deps).find((i) => i.id === "file-menu");
+  const quit = fileMenu.submenu.find((i) => i.role === "quit");
+  assert.strictEqual(quit.accelerator, "CommandOrControl+Q");
+  assert.notStrictEqual(quit.registerAccelerator, false, "a real binding, not a caption");
+  // The custom titlebar reads the built MenuItem; on Windows its role default is
+  // undefined, so the caption has to come from the item's own accelerator.
+  const items = fileMenu.submenu.map((i) => ({
+    type: i.type || "normal",
+    label: i.role === "quit" ? "Exit" : i.label,
+    role: i.role,
+    accelerator: i.accelerator ?? null,
+    registerAccelerator: i.registerAccelerator ?? true,
+    getDefaultRoleAccelerator: () => undefined,
+    enabled: true,
+    checked: false,
+    visible: true,
+  }));
+  const exit = serializeMenuItems({ id: "file-menu", submenu: { items } }, true)
+    .find((i) => i.label === "Exit");
+  assert.strictEqual(exit.accelerator, "CommandOrControl+Q");
+});
+
+test("mac: Quit keeps Electron's own Cmd+Q role default", () => {
+  const { deps } = makeDeps({ isMac: true });
+  const quit = buildMenuTemplate(deps)[0].submenu.find((i) => i.role === "quit");
+  assert.deepStrictEqual(quit, { role: "quit" });
+});
+
 // Regression pin for #9824: on Windows/Linux, Ctrl is the comma key for
 // Chinese/Japanese IMEs, so a REGISTERED Settings accelerator on Ctrl+, eats the
 // comma before the IME sees it and CJK users cannot type one at all. The bare

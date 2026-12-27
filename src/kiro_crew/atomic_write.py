@@ -254,8 +254,8 @@ _REPLACE_BUDGET_MAX_BACKOFF_SECONDS = 0.40
 #: up. The live holder and its hold time are unmeasured; a harness held a real
 #: transcript for 2.0 s and reproduced the fault, so this sits above that with
 #: margin while bounding how long the session lock is held when a reader never
-#: closes. The rewrite call sites pass it; every other ``replace_with_retry``
-#: caller leaves ``budget_s`` unset and keeps the count-based loop.
+#: closes. The rewrite call sites pass it; the AutoNudge store passes its own
+#: budget, and a caller that leaves ``budget_s`` unset keeps the count-based loop.
 TRANSCRIPT_REPLACE_BUDGET_SECONDS = 3.0
 
 
@@ -510,8 +510,9 @@ def replace_with_retry(src: Path | str, dst: Path | str, *, budget_s: float | No
     here, any budget of 1 or less simply degrades to a plain ``os.replace``.
 
     *budget_s* changes what "bounded" means WITHOUT changing anything else. Left
-    unset (the default, every caller but the transcript rewrites), the loop is
-    the count-based heuristic above: ``_REPLACE_MAX_ATTEMPTS - 1`` sleeps of
+    unset (the default, every caller but the transcript rewrites and the
+    AutoNudge store), the loop is the count-based heuristic above:
+    ``_REPLACE_MAX_ATTEMPTS - 1`` sleeps of
     ``_REPLACE_BACKOFF_SECONDS`` each, then the final attempt. Set, the sleep
     doubles from ``_REPLACE_BUDGET_MIN_BACKOFF_SECONDS`` up to
     ``_REPLACE_BUDGET_MAX_BACKOFF_SECONDS`` and the loop runs until

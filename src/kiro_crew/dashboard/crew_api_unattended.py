@@ -46,9 +46,11 @@ app credential reaches.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import inspect
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from concurrent.futures import Future
 from typing import Any, Final
 
 from kiro_crew.permission_floor import ApprovalWithdrawn
@@ -59,13 +61,17 @@ logger = logging.getLogger(__name__)
 REASON: Final = "turns_unattended"
 
 
-def listed_call(grant_id: str, event: Any) -> tuple[str, str] | None:
+def listed_call(grant_id: str, event: Any, *, own_bots: bool = False) -> tuple[str, str] | None:
     """``(app, tool)`` when grant *grant_id* may run *event*'s call unasked, else None.
+
+    *own_bots* asks for a turn the App runs on its own Bot, which the owner approves
+    apart from the App's own chats (``crew_api_grant.OWN_BOTS_ENTRY_PREFIX``).
 
     Blocking: reads the grant record and the App's approval. Fails closed."""
     from kiro_crew.apps.agent_turn_limits import call_names
     from kiro_crew.apps.crew_api_grant import (
         UNATTENDED_ENTITLEMENT,
+        own_bot_tools,
         settled_scopes,
         unattended_tools,
     )
@@ -88,14 +94,14 @@ def listed_call(grant_id: str, event: Any) -> tuple[str, str] | None:
             return None
         app = str(grant.get("app", ""))
         approved = settled_scopes(app)
+        if approved is None:
+            return None
+        tools = own_bot_tools(approved) if own_bots else unattended_tools(approved)
     except Exception as exc:  # noqa: BLE001 - an unreadable grant runs nothing unasked
         logger.warning(
             "could not read an installed grant's unattended list (%s)", type(exc).__name__
         )
         return None
-    if approved is None:
-        return None
-    tools = unattended_tools(approved)
     server, aliases = names
     if server:
         # One MCP tool, named whole: never the ``@server`` form, and never a server
@@ -116,18 +122,37 @@ def _preview_on() -> bool:
     return edition_locks.preview_on(PREVIEW_NAME)
 
 
-async def _withdrawn(row: Mapping[str, Any], meta: Mapping[str, Any]) -> None:
-    """The audit row of an approval taken back after its first row: left to the owner."""
+async def _write_row(write: Callable[[], None]) -> None:
+    """Run *write*, one audit row, off the loop and to its end whatever cancels the caller.
+
+    The cancel still reaches the caller. An executor future under a shield, not a task:
+    a stopping gateway cancels every task, and a cancelled ``to_thread`` drops a write
+    that still waits for a thread."""
+    run = contextvars.copy_context().run
+    await asyncio.shield(asyncio.get_running_loop().run_in_executor(None, run, write))
+
+
+async def _withdrawn(
+    row: Mapping[str, Any], meta: Mapping[str, Any], approval: Future[bool] | None = None
+) -> None:
+    """The audit row of an approval taken back after its first row: left to the owner.
+
+    *approval*, when that first row may still be on its way, says whether it was written:
+    this row then follows it, and is left out when there is none to follow. The wait ends:
+    the first write entered the same pool earlier, so it already has its thread."""
     from kiro_crew.sel import sel
 
-    try:
-        await asyncio.to_thread(
-            lambda: sel().log_tool_invocation(
+    def write() -> None:
+        if approval is not None and not approval.result():
+            return
+        try:
+            sel().log_tool_invocation(
                 **row, outcome="auto_approve_declined", metadata={**meta, "withdrawn": True}
             )
-        )
-    except Exception:  # noqa: BLE001 - the call still goes to the owner's card
-        logger.warning("an unattended approval withdrawn for an installed App was not recorded")
+        except Exception:  # noqa: BLE001 - the call still goes to the owner's card
+            logger.warning("an unattended approval withdrawn for an installed App was not recorded")
+
+    await _write_row(write)
 
 
 def _holds_unattended(grant_id: str) -> bool:
@@ -207,6 +232,116 @@ async def approve_unattended_call(
     ) or await approve_listed_call(turn, event, person_needed, waivers)
 
 
+async def audited_listed_call(
+    grant_id: str, event: Any, state: Any, row: Mapping[str, Any], *, own_bots: bool = False
+) -> tuple[str, int, dict[str, Any], dict[str, Any]] | None:
+    """The checks and audit every unattended approval of grant *grant_id* runs first.
+
+    ``(app, writes, row, meta)`` once *event*'s call may run unasked and its critical
+    audit row is written, where *writes* is the App's record write count to hold the
+    approval to (:func:`still_approvable`); ``None`` leaves the call to the owner. A
+    sub-agent call whose arguments did not reach the host, one an operator
+    ``hooks.confirm_tools`` pattern names (read from *state*'s hook config), and one only
+    a person may approve are left to the owner; then the call must be on the grant's
+    list under a policy that permits auto-approval. *row* is the audit row's own fields
+    (session, agent, source); the tool is filled in here. Everything is read again after
+    the row, and a change withdraws it with a second row. *own_bots* is
+    :func:`listed_call`'s. Shared by a Crew API turn of
+    the grant (:func:`approve_listed_call`) and an App's own Bot turn
+    (``apps.app_member_unattended``).
+    """
+    if getattr(event, "child_low_fidelity", False) is not False:
+        return None
+    # Deferred: the decider imports this module. The runner is the one import path of
+    # the decider's own functions.
+    from kiro_crew.dashboard import chat_runner
+
+    # Off the loop: after a degraded config load it reads the config files on every call.
+    if await asyncio.to_thread(chat_runner._operator_confirms_call, state, event):
+        return None
+    from kiro_crew import person_ask
+
+    # A call only a person may approve asks whatever the owner's own YOLO says: the
+    # decider reads soft-confirm only outside YOLO, and YOLO never reaches an App's turn.
+    if await person_ask.needs_person(event, soft_confirm=True):
+        return None
+    found = await asyncio.to_thread(listed_call, grant_id, event, own_bots=own_bots)
+    if found is None or not _policy_permits():
+        return None
+    app, tool = found
+    from kiro_crew.sel import sel
+
+    full = {
+        **row,
+        "tool_name": tool,
+        "tool_kind": str(getattr(event, "tool_kind", "") or ""),
+        "request_id": str(getattr(event, "request_id", "") or ""),
+    }
+    meta = {"reason": REASON, "unattended": True, "app": app, "grant": grant_id}
+    recorded: Future[bool] = Future()
+
+    def record() -> None:
+        try:
+            sel().log_tool_invocation(**full, outcome="auto_approved", metadata=meta, critical=True)
+        except BaseException:
+            recorded.set_result(False)
+            raise
+        recorded.set_result(True)
+
+    try:
+        # Audit-or-ask: nobody sees this approval, so its record comes first. A
+        # critical row is written and flushed now, so it is written off the loop.
+        await _write_row(record)
+    except Exception:  # noqa: BLE001 - an unrecorded approval is left to the owner
+        logger.warning("an unattended approval for an installed App could not be recorded")
+        return None
+    except BaseException:
+        # A cancel (the turn's deadline, a stop) ends this await, not the write: the row
+        # must not stand alone once it is written.
+        await _withdrawn(full, meta, recorded)
+        raise
+    # From the first audit row on, an error or a cancel must not leave that row standing
+    # alone as the record of an approval.
+    try:
+        # The audit was a thread hop: a pause, the App turned off, a tool taken back or a
+        # policy change may have landed during it. Read everything again.
+        from kiro_crew.apps.crew_api_grant import record_writer_active, record_writes
+
+        writes = record_writes(app)
+        again = await asyncio.to_thread(listed_call, grant_id, event, own_bots=own_bots)
+        stands = again == found and _policy_permits() and not record_writer_active(app)
+    except BaseException:
+        await _withdrawn(full, meta)
+        raise
+    if not stands:
+        # Outside the ``try``: a cancel during this row must not write it a second time.
+        await _withdrawn(full, meta)
+        return None
+    return app, writes, full, meta
+
+
+def still_approvable(store: Any, grant_id: str, app: str, writes: int) -> bool:
+    """Whether an approval :func:`audited_listed_call` cleared still stands. Memory only.
+
+    Read by the transport under its write lock: a pause or a revoke this process wrote
+    to the grant record, a write of the App's record (turned off, a tool taken back), the
+    preview and the approval-mode policy."""
+    from kiro_crew.apps.crew_api_grant import record_writer_active, record_writes
+
+    return (
+        _policy_permits()
+        and _preview_on()
+        and not store.stopped_in_memory(grant_id)
+        and not record_writer_active(app)
+        and record_writes(app) == writes
+    )
+
+
+async def withdrawn(row: Mapping[str, Any], meta: Mapping[str, Any]) -> None:
+    """Record that an approval :func:`audited_listed_call` cleared was taken back."""
+    await _withdrawn(row, meta)
+
+
 async def approve_listed_call(
     turn: Any, event: Any, person_needed: bool, waivers: Mapping[str, Any]
 ) -> str:
@@ -221,7 +356,7 @@ async def approve_listed_call(
 
     slot = turn.slot
     grant_id = grant_of(slot)
-    if not grant_id or person_needed or getattr(event, "child_low_fidelity", False) is not False:
+    if not grant_id or person_needed:
         return ""
     # A gate that judged this call with the owner's card behind it may have let a
     # governance check it could not run pass (``gate_fails_closed``).
@@ -231,87 +366,38 @@ async def approve_listed_call(
     # withdraw an approval there leaves the call to the owner.
     if "withdraw_if" not in inspect.signature(turn.client.approve_tool).parameters:
         return ""
-    # Deferred: the decider imports this module. The runner is the one import path of
-    # the decider's own functions.
-    from kiro_crew.dashboard import chat_runner
-
-    if chat_runner._operator_confirms_call(turn.state, event):
+    cleared = await audited_listed_call(
+        grant_id,
+        event,
+        turn.state,
+        {"session_key": turn.session_key, "agent": slot.agent or "kirocrew", "source": "crew_api"},
+    )
+    if cleared is None:
         return ""
-    from kiro_crew import person_ask
-
-    # A call only a person may approve asks whatever the owner's own YOLO says: the
-    # decider reads soft-confirm only outside YOLO, and YOLO never reaches an App's turn.
-    if await person_ask.needs_person(event, soft_confirm=True):
-        return ""
-    found = await asyncio.to_thread(listed_call, grant_id, event)
-    if found is None or not _policy_permits():
-        return ""
-    app, tool = found
+    app, writes, row, meta = cleared
+    from kiro_crew.dashboard import local_authorization as la
     from kiro_crew.sel import sel
 
-    row = {
-        "session_key": turn.session_key,
-        "agent": slot.agent or "kirocrew",
-        "source": "crew_api",
-        "tool_name": tool,
-        "tool_kind": str(getattr(event, "tool_kind", "") or ""),
-        "request_id": str(getattr(event, "request_id", "") or ""),
-    }
-    meta = {"reason": REASON, "unattended": True, "app": app, "grant": grant_id}
-    # From the first audit row until the transport has answered, an error or a cancel
-    # (the turn's deadline, a stop) must not leave that row standing alone as the record
-    # of an approval: every await in between is covered, and the second row is shielded.
+    # Until the transport has answered, an error or a cancel (the turn's deadline, a
+    # stop) must not leave the audit row standing alone.
     answered = False
     try:
-        try:
-            # Audit-or-ask: nobody sees this approval, so its record comes first. A
-            # critical row is written and flushed now, so it is written off the loop.
-            await asyncio.to_thread(
-                lambda: sel().log_tool_invocation(
-                    **row, outcome="auto_approved", metadata=meta, critical=True
-                )
-            )
-        except Exception:  # noqa: BLE001 - an unrecorded approval is left to the owner
-            logger.warning("an unattended approval for an installed App could not be recorded")
-            answered = True
-            return ""
-        # The audit was a thread hop: a pause, the App turned off, a tool taken back or a
-        # policy change may have landed during it. Read everything again, and once more
-        # under the transport's write lock what can be read there without a file.
-        from kiro_crew.apps.crew_api_grant import record_writer_active, record_writes
-        from kiro_crew.dashboard import local_authorization as la
-
-        writes = record_writes(app)
-        again = await asyncio.to_thread(listed_call, grant_id, event)
-        if again != found or not _policy_permits() or record_writer_active(app):
-            answered = True
-            await asyncio.shield(_withdrawn(row, meta))
-            return ""
         client = turn.client
         store = await asyncio.to_thread(la.gateway_local_authorization)
 
-        def withdrawn() -> bool:
-            # Only memory is read under the lock: a pause or a revoke this process wrote
-            # to the grant record, a write of the App's record (turned off, a tool taken
-            # back), the preview and the approval-mode policy.
-            return not (
-                _policy_permits()
-                and _preview_on()
-                and not store.stopped_in_memory(grant_id)
-                and not record_writer_active(app)
-                and record_writes(app) == writes
-            )
+        def withdrawn_now() -> bool:
+            return not still_approvable(store, grant_id, app, writes)
 
         try:
-            sent = await client.approve_tool(event.request_id, withdraw_if=withdrawn, **waivers)
+            sent = await client.approve_tool(event.request_id, withdraw_if=withdrawn_now, **waivers)
         except ApprovalWithdrawn:
             answered = True
-            await asyncio.shield(_withdrawn(row, meta))
+            await _withdrawn(row, meta)
             return ""
         answered = True
     except BaseException:
         if not answered:
-            await asyncio.shield(_withdrawn(row, meta))
+            await _withdrawn(row, meta)
         raise
     if sent is False:
         from kiro_crew import agent_sdk
@@ -319,7 +405,7 @@ async def approve_listed_call(
         outcome, extra = agent_sdk.batch_guard_refusal_outcome(
             agent_sdk.take_batch_guard_refusal(client, event.request_id)
         )
-        await asyncio.to_thread(
+        await _write_row(
             lambda: sel().log_tool_invocation(
                 **row, outcome=outcome, metadata={**meta, **(extra or {})}
             )
@@ -337,6 +423,9 @@ async def approve_listed_call(
 
 __all__ = [
     "APPROVED",
+    "audited_listed_call",
+    "still_approvable",
+    "withdrawn",
     "REASON",
     "REFUSED",
     "approve_listed_call",

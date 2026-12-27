@@ -58,6 +58,7 @@ from kiro_crew.acp.harness.copilot import (
 from kiro_crew.acp.harness_tool_names import start_event_tool_id
 from kiro_crew.acp.native_child_stamp import parent_tool_use
 from kiro_crew.acp.read_path_arg import read_path_arg
+from kiro_crew.acp.tool_call_facts import read_tool_call_facts
 from kiro_crew.acp.types import (
     CC_PERMISSION_MODE_AUTO,
     EVENT_TOOL_CALL,
@@ -323,7 +324,7 @@ async def _maybe_audit_unasked_tool_call(self: AcpClient, tool_result_event: "Ac
     prompt by ``_apply_claude_requested_mode``), or one that requested no mode while
     both Crew's confirmed mode for it (its start, until the Auto mode switch moves it)
     and its latest mode report (``_claude_reported_mode``) are ``auto``; never one on
-    the exclusion path (pinned to ``default``), and never an ``audit_source`` client
+    the exclusion path that is held to ``default``, and never an ``audit_source`` client
     (``_maybe_audit_tool_call`` already records each of its calls). The row names
     what approved the call (``_unasked_call_attribution``): Claude's classifier on
     ``AcpClient``, and on a claude session the mode it is
@@ -809,6 +810,7 @@ def _extract_tool_event(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent | None
             tool_input_redacted=input_redacted,
             tool_call_id=tool_call_id,
             raw_tool_params=raw_input if isinstance(raw_input, dict) else None,
+            tool_facts=read_tool_call_facts(update),
             is_shell=is_shell,
             # Trusted identity from the adapter-authored markers (NOT the
             # LLM-authored title). Earned only when an identity pair was
@@ -1008,7 +1010,8 @@ def _extract_tool_call_update(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent 
             # method, because a cut taken before redaction can split a
             # credential into fragments no pattern matches. This dump and the
             # ``Json`` one above leave an image's base64 out of the Output tab
-            # (``_without_image_data``), as the dispatch parser's do.
+            # and any other binary payload (``_without_image_data``), as the
+            # dispatch parser's do.
             if raw_output and "items" not in raw_output:
                 output_parts.append(_dumps_degraded(_without_image_data(raw_output), default=str))
 
@@ -1021,6 +1024,7 @@ def _extract_tool_call_update(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent 
             tool_call_id=tool_use_id,
             tool_final=tool_status == "completed",
             tool_status=tool_status,
+            tool_facts=read_tool_call_facts(update),
         )
 
     final_joined = "\n".join(output_parts)
@@ -1039,6 +1043,7 @@ def _extract_tool_call_update(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent 
         tool_output=final_output,
         tool_output_digest=tool_output_digest,
         tool_output_bytes=tool_output_bytes,
+        tool_facts=read_tool_call_facts(update).with_output(update, final_joined, _redacted, 8000),
         hook_tool_output=(
             _redacted[:SPEC_HOOK_OUTPUT_CHAR_CAP] if final_output != _redacted else ""
         ),
@@ -1193,6 +1198,7 @@ def _extract_tool_call_refinement(self: AcpClient, msg: JsonRpcMessage) -> AcpEv
         tool_input_redacted=input_redacted,
         tool_call_id=tool_use_id,
         raw_tool_params=raw_input if isinstance(raw_input, dict) else None,
+        tool_facts=read_tool_call_facts(update),
         is_shell=is_shell,
         diff_path=_diff_path,
         claude_mcp_tool_name=claude_mcp_stamp(update, backend=self.backend),

@@ -12,15 +12,16 @@ Zero native calls: ``windows_ffi`` is monkeypatched.
 from __future__ import annotations
 
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from computer_use_identity_helpers import FRAME_HOST, stage_program_files
-from computer_use_window_list_helpers import DASHBOARD_TITLES, route_through
 from mcp_computer_helpers import fake_backend_fixture  # noqa: F401
 from mcp_computer_helpers import home_fixture  # noqa: F401
 from mcp_computer_helpers import keystone_fixture  # noqa: F401
 from mcp_computer_helpers import _dispatch, _enable
+from test_computer_use_window_list_macos import DASHBOARD_TITLES, route_through
 
 from kiro_crew.computer_use import apps_windows, enable_state, windows_driver
 from kiro_crew.computer_use import windows_ffi as win_ffi
@@ -77,6 +78,40 @@ def test_windows_lists_the_windows_of_the_same_process_only(win_windows):
     listed = apps_windows.list_windows(notepad)
     assert [w.window_id for w in listed] == [0x10, 0x20]
     assert listed[0].bounds == (1.0, 2.0, 3.0, 4.0)
+
+
+def test_windows_lists_no_window_whose_title_was_cut_at_a_nul(win_windows):
+    """A title cut at a NUL would be judged as the text before it, so the listing
+    leaves the window out; ``list_apps`` keeps it with the title it reads."""
+    win_windows[1] = replace(win_windows[1], title="b.txt", title_read=False)
+    notepad = apps_windows.resolve_app("notepad")
+    assert [w.window_id for w in apps_windows.list_windows(notepad)] == [0x10]
+    apps = [(a.window_id, a.window_title) for a in apps_windows.list_apps() if a.pid == 42]
+    assert apps == [(0x10, "a.txt - Notepad"), (0x20, "b.txt")]
+
+
+def test_windows_leaves_out_the_handle_a_cut_title_was_published_under(win_windows):
+    """``list_apps`` publishes a window under its top-level handle (``root_hwnd``), which
+    can be another window's, so a title cut there leaves out that handle, not only the
+    window's own one."""
+    win_windows[1] = replace(
+        win_windows[1], hwnd=0x21, root_hwnd=0x20, title="b.txt", title_read=False
+    )
+    notepad = apps_windows.resolve_app("notepad")
+    assert [w.window_id for w in apps_windows.list_windows(notepad)] == [0x10]
+    apps = [(a.window_id, a.window_title) for a in apps_windows.list_apps() if a.pid == 42]
+    assert apps == [(0x10, "a.txt - Notepad"), (0x20, "b.txt")]
+
+
+def test_windows_lists_a_title_with_a_lone_surrogate_by_its_text(win_windows):
+    """A lone UTF-16 surrogate is one unit of the title, read in full: listed as is."""
+    win_windows[1] = replace(win_windows[1], title="b.txt \ud83d - Notepad")
+    notepad = apps_windows.resolve_app("notepad")
+    listed = apps_windows.list_windows(notepad)
+    assert [(w.window_id, w.title) for w in listed] == [
+        (0x10, "a.txt - Notepad"),
+        (0x20, "b.txt \ud83d - Notepad"),
+    ]
 
 
 def test_the_windows_driver_returns_the_app_windows(win_windows):

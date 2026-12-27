@@ -58,6 +58,7 @@ from kiro_crew.chat_attachments import (  # noqa: F401
     persist_inline_images,
     same_text_modulo_images,
 )
+from kiro_crew.chat_names import ClearedName  # noqa: F401 -- read by slot_builders
 from kiro_crew.config.loader import (  # noqa: F401
     AUTOCOMPACT_PCT_MAX,
     AUTOCOMPACT_PCT_MIN,
@@ -86,6 +87,11 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     slot_transcript_key,
     with_bounded_redaction_records,
 )
+from kiro_crew.dashboard.recent_candidates import (  # noqa: F401
+    recent_candidates,
+    recent_session_wanted,
+)
+from kiro_crew.dashboard.row_digests import row_digest
 from kiro_crew.dashboard.slot_buffers import (  # noqa: F401
     committed_filtered_note_ids,
     drop_committed_restored_notes,
@@ -675,15 +681,13 @@ def _build_message_line(
 ) -> tuple[dict | None, str]:
     """``(entry, line)`` for a slot save, from the entry cache keyed by the row's *digest*.
 
-    *digest* is the save's own raw-message digest (``transcript_merge.row_digests``),
+    *digest* is the save's own raw-message digest (``row_digests.row_digests``),
     so a hit costs no serialization of *m*. The value also holds the entry's
     written line, ``json.dumps(entry) + "\\n"`` (``""`` for a row that builds no
     entry), so a hit writes the bytes a rebuild would. Same guards as
     :func:`_build_message_entry`: one huge row is not cached, and a row whose
     digest changed during the build is not filed under the old one.
     """
-    from kiro_crew.dashboard.slot_persistence.transcript_merge import _row_digest
-
     generation = redaction_seams.generation()
     raw = bypassed_in(redaction_seams.TRANSCRIPT)
     key = f"{attachments}\x00{redaction_seams.published_off()}\x00{raw}\x00{digest.hex()}"
@@ -695,7 +699,7 @@ def _build_message_line(
     entry = _build_message_entry_uncached(m, attachments=attachments)
     line = "" if entry is None else json.dumps(entry) + "\n"
     stable = redaction_seams.generation() == generation
-    if stable and len(line) <= _ENTRY_MAX_CACHEABLE_BYTES and _row_digest(m) == digest:
+    if stable and len(line) <= _ENTRY_MAX_CACHEABLE_BYTES and row_digest(m) == digest:
         _entry_cache_store(key, (entry, len(line), line))
     return entry, line
 
@@ -706,6 +710,7 @@ def _build_history_prefix(
     conversation_log: ConversationLog | None = None,
     current_message: dict | None = None,
     model_window: int | None = None,
+    clip_newest: bool = False,
 ) -> str:
     """Legacy no-builder entry point; share the canonical merge and budget."""
     from kiro_crew.context import build_session_replay
@@ -716,6 +721,8 @@ def _build_history_prefix(
         pending_messages=list(slot.messages),
         current_message=current_message,
         model_window=model_window,
+        clip_newest=clip_newest,
+        legacy_prefix=True,
     )
     if not replay:
         return ""
@@ -814,6 +821,8 @@ _facade_compose(
 )
 
 
+from kiro_crew.dashboard import restored_rows as _restored_rows  # noqa: E402,F401
+from kiro_crew.dashboard import rotated_edit as _rotated_edit  # noqa: E402
 from kiro_crew.dashboard import slot_window_tail as _window_tail  # noqa: E402
 
 # ── Composed owners ─────────────────────────────────────────────────────────────
@@ -887,6 +896,7 @@ from kiro_crew.dashboard.slot_persistence.restore_inputs import (  # noqa: E402,
     _seed_session_tree,
     is_cron_link,
     is_task_review_link,
+    marks_channel,
 )
 from kiro_crew.dashboard.slot_persistence.takeover_ordering import (  # noqa: E402,F401
     _slot_closed_before,

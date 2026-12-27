@@ -280,6 +280,8 @@ _APP = AppRef(name="calculator", pid=3101, bundle_id="gnome-calculator", window_
 _REC = ElementRec(index=1, role="push button")
 #: The ``ComputerUseBackend`` members that answer with something other than a result.
 _NOT_VERBS = frozenset({"platform_id", "status", "probe_permissions", "close"})
+#: Verbs the seam gives a refusing default, which this driver overrides.
+_DEFAULTED_VERBS = frozenset({"list_windows"})
 #: Each verb, called with arguments its own checks accept, so it reaches its session or bus.
 _VERB_CALLS: dict[str, Callable[[LinuxBackend], DriverResult]] = {
     "list_apps": lambda b: b.list_apps(),
@@ -298,7 +300,9 @@ _VERB_CALLS: dict[str, Callable[[LinuxBackend], DriverResult]] = {
 
 
 def test_the_verb_table_names_every_verb_of_the_seam() -> None:
-    assert set(_VERB_CALLS) == set(ComputerUseBackend.__abstractmethods__) - _NOT_VERBS
+    abstract = set(ComputerUseBackend.__abstractmethods__) - _NOT_VERBS
+    assert set(_VERB_CALLS) == abstract | _DEFAULTED_VERBS
+    assert all(LinuxBackend.__dict__.get(verb) is not None for verb in _DEFAULTED_VERBS)
 
 
 @pytest.mark.parametrize("verb", sorted(_VERB_CALLS))

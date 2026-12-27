@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Iterator
 
 import pytest
@@ -351,12 +352,10 @@ def test_a_desktop_sessions_click_names_the_target_for_the_takeover_poll(fake, h
     assert (run.target_app, run.target_pid) == ("Fake Files", 4101)
 
 
-@pytest.mark.parametrize("move", ["stop", "pause", "turn_ended"])
-def test_a_desktop_sessions_window_listing_is_a_read_for_the_hold(fake, held, move: str) -> None:
-    """``computer_list_windows`` is in ``MUTATING_TOOLS`` only to be approved per call.
-    Listing another app neither names that app as the run's target, which would move
-    the takeover poll off the app the run drives, nor is refused while the run is
-    stopped, paused or over: it answers like the other reads."""
+def test_a_desktop_sessions_window_listing_leaves_the_takeover_poll_where_it_is(fake, held) -> None:
+    """Listing another app's windows acts on nothing, so it does not name that app as
+    the run's target: the takeover poll keeps to the apps the run has driven, and the
+    listed app is not one of them."""
     _get_state(DESK)
     held.start_run(DESK)
     tools.dispatch_tool(
@@ -365,14 +364,32 @@ def test_a_desktop_sessions_window_listing_is_a_read_for_the_hold(fake, held, mo
     text = tools.dispatch_tool("computer_list_windows", LOGIN, session_key=DESK, attested=True)
     assert "window_id 8802" in text, text
     run = held.snapshot()
+    assert [(app.app, app.pid) for app in run.driven] == [("Fake Files", 4101)]
     assert (run.target_app, run.target_pid) == ("Fake Files", 4101)
+
+
+@pytest.mark.parametrize(
+    "move, refusal",
+    [("stop", REFUSAL_STOPPED), ("pause", REFUSAL_PAUSED), ("turn_ended", REFUSAL_NOT_RUNNING)],
+)
+def test_a_held_run_refuses_the_desktop_sessions_window_listing_as_it_refuses_a_click(
+    fake, held, move: str, refusal: str
+) -> None:
+    """``computer_list_windows`` reads, but it is in ``MUTATING_TOOLS``, so the hold
+    refuses it in a stopped, paused or ended run as it refuses a click, before the
+    driver lists anything; another session still lists."""
+    _get_state(DESK)
+    held.start_run(DESK)
     if move == "turn_ended":
         held.turn_ended(DESK)
     else:
         getattr(held, move)()
     text = tools.dispatch_tool("computer_list_windows", LOGIN, session_key=DESK, attested=True)
-    assert "window_id 8802" in text, text
-    assert held.snapshot().target_app == "Fake Files"
+    assert refusal in text, text
+    assert _calls(fake, "list_windows") == []
+    assert "window_id 8802" in tools.dispatch_tool(
+        "computer_list_windows", LOGIN, session_key=OTHER, attested=True
+    )
 
 
 def test_the_person_moving_the_mouse_refuses_only_a_pointer_moving_click(
@@ -464,6 +481,47 @@ def test_a_desktop_launch_names_the_launched_app_for_the_takeover_poll(
     clock.now += PANEL_INPUT_SETTLE_SECS
     assert held.poll_once() is True
     assert held.snapshot().reason == REASON_TAKEOVER
+
+
+@pytest.mark.parametrize(
+    "tool, args, session, takes_down",
+    [
+        ("computer_launch_app", DRAW, DESK, True),
+        # It opens no window, so the call never names a target.
+        ("computer_launch_app", FILES, DESK, True),
+        ("computer_click", {**FILES, "element_index": 4}, DESK, True),
+        ("computer_get_state", FILES, DESK, False),
+        # Held like a verb, but it changes nothing on the screen.
+        ("computer_list_windows", FILES, DESK, False),
+        ("computer_launch_app", DRAW, OTHER, False),
+    ],
+)
+def test_the_runs_acting_calls_take_down_what_is_drawn_on_a_window(
+    fake, held, monkeypatch: pytest.MonkeyPatch, tool, args, session, takes_down
+) -> None:
+    from kiro_crew.computer_use import desktop_agent
+
+    _get_state(DESK)
+    held.start_run(DESK)
+    acted: list[int] = []
+    drawn = SimpleNamespace(acted=lambda: acted.append(len(_calls(fake, "launch_app"))))
+    monkeypatch.setattr(desktop_agent, "drawings", lambda: drawn)
+    tools.dispatch_tool(tool, args, session_key=session, attested=True)
+    # As the call begins, so before the app is touched, and again when it is over.
+    launched = len(_calls(fake, "launch_app"))
+    assert acted == ([0, launched] if takes_down else [])
+
+
+def test_a_refused_call_takes_nothing_down(fake, held, monkeypatch: pytest.MonkeyPatch) -> None:
+    from kiro_crew.computer_use import desktop_agent
+
+    held.start_run(DESK)
+    held.turn_ended(DESK)
+    acted: list[int] = []
+    drawn = SimpleNamespace(acted=lambda: acted.append(1), run_changed=lambda _run: None)
+    monkeypatch.setattr(desktop_agent, "drawings", lambda: drawn)
+    tools.dispatch_tool("computer_launch_app", DRAW, session_key=DESK, attested=True)
+    assert acted == [] and _calls(fake, "launch_app") == []
 
 
 def test_another_sessions_launch_names_no_target(fake, held) -> None:
@@ -799,3 +857,31 @@ async def test_the_enable_change_reads_the_keystone_off_the_event_loop(
     assert resp.status == 200
     assert held.snapshot().state == "stopped"
     assert on_loop and not any(on_loop)
+
+
+@pytest.mark.parametrize("key", [DESK, OTHER])
+@pytest.mark.parametrize("again", [False, True])
+def test_a_driver_about_to_act_learns_that_the_person_pressed_stop(
+    fake, held, monkeypatch: pytest.MonkeyPatch, key: str, again: bool
+) -> None:
+    """A driver reads and waits between step 1c and its first key. A new ask in the same
+    chat does not let the old call through."""
+    _get_state(key)
+    held.start_run(DESK)
+    asked: list["str | None"] = []
+    pressed = fake.press_key
+
+    def press_key(app, rec, spec, *, budget=None):
+        ask = tools.served_call.current().refusal
+        asked.append(ask())
+        held.stop()
+        if again:
+            held.start_run(DESK)
+        asked.append(ask())
+        return pressed(app, rec, spec, budget=budget)
+
+    monkeypatch.setattr(fake, "press_key", press_key)
+    args = {**FILES, "element_index": 4, "key": "return"}
+    tools.dispatch_tool("computer_press_key", args, session_key=key, attested=True)
+    refused = REFUSAL_NOT_RUNNING if again else REFUSAL_STOPPED
+    assert asked == [None, refused if key == DESK else None]

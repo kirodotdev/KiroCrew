@@ -15,13 +15,18 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import AsyncIterator, Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.acp.types import (
     EVENT_COMPLETE,
+    EVENT_TEXT_CHUNK,
+    EVENT_TOOL_RESULT,
+    STOP_REASON_CANCELLED,
     STOP_REASON_TOOL_STALL,
     STOP_RECOVERY_MAX_RETRIES,
+    AcpEvent,
     TurnUsage,
+    classify_stop_reason,
     merge_request_ids,
 )
 from kiro_crew.timed_out_call import (
@@ -29,6 +34,9 @@ from kiro_crew.timed_out_call import (
     evidence_int,
     is_silence_timeout,
 )
+
+if TYPE_CHECKING:
+    from kiro_crew.late_approvals import LateApprovals
 
 
 def timed_out_continuation(event: Any) -> str:
@@ -67,6 +75,10 @@ def _add_usage(left: TurnUsage | None, right: object) -> TurnUsage | None:
     return TurnUsage(**summed, request_ids=request_ids)
 
 
+def _ended_well(event: Any) -> bool:
+    return classify_stop_reason(str(getattr(event, "stop_reason", "") or "")).is_success
+
+
 def _with_usage(event: Any, usage: TurnUsage) -> Any:
     """*event* carrying *usage*; *event* unchanged when it cannot carry one."""
     if dataclasses.is_dataclass(event) and not isinstance(event, type):
@@ -82,6 +94,7 @@ async def continue_timed_out_calls(
     message: str,
     *,
     budget: int = STOP_RECOVERY_MAX_RETRIES,
+    late: LateApprovals | None = None,
 ) -> AsyncIterator[Any]:
     """Yield one turn's events, sending the timed-out continuation inside the turn.
 
@@ -94,25 +107,50 @@ async def continue_timed_out_calls(
     follow, so the consumer sees one turn the model finished after the timeout,
     and the completion it ends on carries the usage of every prompt the turn sent.
     Any other completion, and one past the budget, is yielded as it came.
+
+    *late*, when given, holds the open approval cards of the turn: a prompt that ended well
+    with one open is followed, in the same way, by what its answer is
+    (``LateApprovals.next_prompt``), after a blank line in the turn's text. The blank line
+    comes before the wait, so a consumer that holds the end of a line back shows it first.
     """
     prompt = message
     used = 0
     carried: TurnUsage | None = None
     while True:
         follow_up = ""
+        held: Any = None
         async for event in open_stream(prompt):
-            if follow_up:
+            if follow_up or held is not None:
                 continue
-            if getattr(event, "kind", "") == EVENT_COMPLETE:
+            kind = getattr(event, "kind", "")
+            if late is not None:
+                late.prompt_runs = kind != EVENT_COMPLETE
+                if kind == EVENT_TOOL_RESULT:
+                    late.finished(event.tool_call_id or "")
+            if kind == EVENT_COMPLETE:
                 if used < budget:
                     follow_up = timed_out_continuation(event)
                 if follow_up:
                     carried = _add_usage(carried, getattr(event, "usage", None))
                     continue
+                if late is not None and late.waits() and _ended_well(event):
+                    held = event
+                    continue
                 total = _add_usage(carried, getattr(event, "usage", None))
                 if carried is not None and total is not None:
                     event = _with_usage(event, total)
             yield event
+        if held is not None and late is not None:
+            yield AcpEvent(kind=EVENT_TEXT_CHUNK, text="\n\n")
+            told = await late.next_prompt()
+            total = _add_usage(carried, getattr(held, "usage", None))
+            if told is None:
+                if late.stopped:
+                    held = dataclasses.replace(held, stop_reason=STOP_REASON_CANCELLED)
+                yield held if total is None else _with_usage(held, total)
+                return
+            carried, prompt = total, told
+            continue
         if not follow_up:
             return
         used += 1

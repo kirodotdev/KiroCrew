@@ -23,6 +23,7 @@ from kiro_crew.config.fields import (
     field_default,
 )
 from kiro_crew.config.sections_computer_use import ComputerUseConfig  # noqa: F401
+from kiro_crew.config.sections_mcp_events import McpEventSubscriptionsConfig
 from kiro_crew.instances.constants import CONNECT_TIMEOUT_CEILING_SECS as _CONNECT_TIMEOUT_CEILING
 from kiro_crew.instances.constants import DEFAULT_MAX_RECOVERY_ATTEMPTS as _DEFAULT_MAX_RECOVERY
 from kiro_crew.instances.constants import DEFAULT_PROBE_FAILURE_THRESHOLD as _DEFAULT_PROBE_FAILS
@@ -482,6 +483,19 @@ class McpResourceSubscriptionsConfig:
             restart=True,
         ),
     )
+    event_service: bool = field(
+        default=False,
+        metadata=_meta(
+            "Durable Resource Wakes",
+            "Send resource wakes through the Event service into the chat's own "
+            "durable inbox instead of straight into the chat, so a wake that is "
+            "owed or waiting survives a gateway restart. Needs Resource "
+            "Subscriptions on and the chat wake inbox (channel_servers.wakes) set. "
+            "A wake keeps today's rights. Takes effect after a restart. "
+            "Default False -- opt-in.",
+            restart=True,
+        ),
+    )
     max_pinned_backends: int = field(
         default=16,
         metadata=_meta(
@@ -492,6 +506,28 @@ class McpResourceSubscriptionsConfig:
             "hold no subscription. Counts backends, not sessions: sessions with "
             "one server configuration share one backend. A subscribe that would "
             "pin one more is refused with a reason. Default 16.",
+        ),
+    )
+    wake_window_secs: float = field(
+        default=60.0,
+        metadata=_meta(
+            "Wake Coalescing Window",
+            "Seconds a subscription's updates are folded into one wake. 0 removes "
+            "the coalescing delay; text past the per-wake size limit is still "
+            "folded, with a dropped-text notice. At most 86400 (one day); a larger "
+            "value is ignored. Read when the gateway starts, so a change takes "
+            "effect after a restart. Default 60.",
+            restart=True,
+        ),
+    )
+    wakes_per_day: int = field(
+        default=48,
+        metadata=_meta(
+            "Wakes Per Day",
+            "How many wakes one subscription may deliver per UTC day before it "
+            "pauses until the next day. 0 means no daily limit. Read when the "
+            "gateway starts, so a change takes effect after a restart. Default 48.",
+            restart=True,
         ),
     )
 
@@ -601,7 +637,9 @@ class McpGatewayConfig:
             "Max concurrent pooled MCP backends before the pool refuses a new one. "
             "The broker raises it to the number of stub_servers when that is higher, "
             "so every stubbed server can hold one backend; a lower value does not cap "
-            "the pool below that. Must be >= the number of distinct (agent x server) backends that can be "
+            "the pool below that. When nothing is idle, only each server's newest "
+            "build counts: older builds still serving chats do not take its slot. "
+            "Must be >= the number of distinct (agent x server) backends that can be "
             "live at once: each agent keeps its own backend per server, so N concurrent "
             "agents with ~S servers each need N*S slots. Bounded by design: idle "
             "backends drain after idle_timeout_secs, so steady-state RAM tracks real "
@@ -864,7 +902,9 @@ class McpGatewayConfig:
             "run instead of again after each idle drain. Applies only to a server "
             "that is stubbed (stub_servers) and shared (enabled); a server not "
             "named here keeps the idle drain, except an enabled app's server, which "
-            "every chat mounts and is kept without being named. The max_backends cap and a "
+            "every chat mounts and is kept without being named. After the server is "
+            "upgraded, only the build a chat reached last is kept; its older builds "
+            "drain after idle_timeout_secs. The max_backends cap and a "
             "credential-file change can still restart it. Empty by default.",
             restart=True,
         ),
@@ -896,6 +936,13 @@ class McpGatewayConfig:
         metadata=_meta(
             "Resource Subscriptions",
             "MCP resource subscriptions a session keeps after its kiro-cli exits.",
+        ),
+    )
+    event_subscriptions: McpEventSubscriptionsConfig = field(
+        default_factory=McpEventSubscriptionsConfig,
+        metadata=_meta(
+            "Event Subscriptions",
+            "MCP event subscriptions a session keeps after its harness exits.",
         ),
     )
 

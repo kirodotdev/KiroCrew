@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+from concurrent.futures import Future
 from pathlib import Path
 
 import pytest
@@ -89,6 +90,23 @@ def test_prints_again_when_the_stamp_cannot_be_written(
     monkeypatch.setattr("kiro_crew.atomic_write.atomic_write", _refuse)
     assert _run()[0] is True
     assert _run()[0] is True
+
+
+@pytest.mark.parametrize("error", [None, OSError("dropped")])
+def test_a_queued_line_is_stamped_only_once_it_is_written(
+    home: Path, error: OSError | None
+) -> None:
+    stamp = home / notice.NOTICE_STAMP_FILE
+
+    class _Queued(io.StringIO):
+        def written(self) -> Future[None]:
+            assert notice.NOTICE_TEXT in self.getvalue() and not stamp.exists()
+            done: Future[None] = Future()
+            done.set_exception(error)
+            return done
+
+    assert notice.maybe_print_notice(stream=_Queued()) is (error is None)
+    assert stamp.exists() is (error is None)
 
 
 def test_an_unreadable_config_prints_nothing_and_never_raises(

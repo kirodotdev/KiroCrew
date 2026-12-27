@@ -787,7 +787,7 @@ class TestWindowListSurfacesACallbackFailure:
     @staticmethod
     def _reads(monkeypatch, *, title=lambda h: "A Window", exe=lambda pid: "app.exe") -> None:
         monkeypatch.setattr(ffi, "dpi_awareness_scope", _null_scope)
-        monkeypatch.setattr(ffi, "window_text", title)
+        monkeypatch.setattr(ffi, "window_text_read", lambda h: (title(h), True))
         monkeypatch.setattr(ffi, "window_root", lambda h: h)
         monkeypatch.setattr(ffi, "window_pid", lambda h: 42)
         monkeypatch.setattr(ffi, "window_class", lambda h: "Cls")

@@ -10,6 +10,7 @@ Supports both exact paths and path parameters (e.g. /tasks/{task_id}/comments).
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from dataclasses import dataclass
@@ -22,6 +23,18 @@ from kiro_crew.apps.context import AppContext
 from kiro_crew.apps.manifest import CORE_APP_ROUTE_SEGMENTS
 from kiro_crew.apps.module_loader import load_app_module, unload_app_modules
 from kiro_crew.sel import sel
+
+#: The code of the 502 that answers for an app route handler that raised.
+ROUTE_FAILED = "app_route_failed"
+
+
+class RouteFailed(web.Response):
+    """Core's own 502 for an app route handler that raised (:data:`ROUTE_FAILED`).
+
+    Its type, never its body, tells it from an app's own answer: an app may answer the
+    same code itself (``apps.owner_action_calls`` reads a raised ``perform`` handler as an
+    end nobody knows, and an app's own answer as the app's)."""
+
 
 logger = logging.getLogger(__name__)
 
@@ -301,6 +314,27 @@ class RouteRegistry:
             for r in self._routes.get(app_name, ())
         )
 
+    async def call_owner_action(self, app_name: str, path: str, request: Any) -> web.Response:
+        """Run *app_name*'s exact ``POST`` route at *path* for core's owner action call.
+
+        *request* is core's own call object (``apps.owner_action_calls.OwnerActionCall``),
+        never a network request. Only the app's own registered route answers, behind the
+        same exception boundary as :meth:`dispatch`.
+        """
+        path = path if path.startswith("/") else f"/{path}"
+        ctx = self._contexts.get(app_name)
+        route = next(
+            (
+                r
+                for r in self._routes.get(app_name, ())
+                if r.method == "POST" and r.path == path and not r.has_params
+            ),
+            None,
+        )
+        if route is None or ctx is None:
+            return web.json_response({"error": "not found", "code": "not_found"}, status=404)
+        return await self._call_handler(app_name, route, request, ctx)
+
     async def _call_handler(
         self,
         app_name: str,
@@ -331,14 +365,17 @@ class RouteRegistry:
                 exc,
             )
             logger.debug("App %s route %s traceback", app_name, route_name, exc_info=True)
-            return web.json_response(
-                {
-                    "error": "app route failed",
-                    "code": "app_route_failed",
-                    "app": app_name,
-                    "route": route_name,
-                },
+            return RouteFailed(
+                text=json.dumps(
+                    {
+                        "error": "app route failed",
+                        "code": ROUTE_FAILED,
+                        "app": app_name,
+                        "route": route_name,
+                    }
+                ),
                 status=502,
+                content_type="application/json",
             )
 
     async def dispatch(self, request: web.Request) -> web.Response:

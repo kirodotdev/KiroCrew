@@ -127,6 +127,9 @@ class TestSnapshotReflectsProfilePins:
         )
 
         class _Store:
+            def resolved(self):
+                return True
+
             def all_profiles(self):
                 return [prof]
 
@@ -151,6 +154,9 @@ class TestSnapshotReflectsProfilePins:
         )
 
         class _Store:
+            def resolved(self):
+                return True
+
             def all_profiles(self):
                 return [prof]
 

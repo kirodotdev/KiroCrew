@@ -249,7 +249,10 @@ class TestCoverage:
     def test_a_title_scoped_count_leaves_out_private_sessions(
         self, tmp_path: Path, monkeypatch
     ) -> None:
-        """A title count names a topic, so incognito and temporary titles are not counted."""
+        """A title count names a topic, so incognito and temporary titles are not counted.
+
+        That holds for a caller that hides those rows, which passes *visible_only*.
+        """
 
         def store(name: str, public: dict[str, int]) -> Path:
             base = tmp_path / name
@@ -272,12 +275,14 @@ class TestCoverage:
 
         def coverage(base: Path) -> tuple[int, int] | None:
             return search_coverage(
-                ConversationLog(base_dir=base).search_sessions("title:hidden deploy")
+                ConversationLog(base_dir=base).search_sessions(
+                    "title:hidden deploy", visible_only=True
+                )
             )
 
         assert coverage(store("private-only", {})) is None
-        # Two visible matches fit a window of two, so no note: reporting that a
-        # private match pushed one of them out would reveal the private match.
+        # Two visible matches fit a window of two, so no note: private matches
+        # take no window slot, so none of them can push a visible one out.
         assert coverage(store("two-public", {"public-old": 500, "public-new": 5000})) is None
         three = {"public-old": 500, "public-mid": 4000, "public-new": 5000}
         assert coverage(store("three-public", three)) == (2, 3)
@@ -287,6 +292,7 @@ class TestCoverage:
 
         A caller that hides those rows compares the note's total with a listing
         that leaves them out, so counting them would tell it how many there are.
+        Such a caller passes *visible_only*; the owner's own search counts them.
         """
         _three_sessions(tmp_path)
         for i, mode in enumerate(("incognito", "temporary")):
@@ -300,8 +306,9 @@ class TestCoverage:
             )
             os.utime(path, (500 + i, 500 + i))
         _configure_window(monkeypatch, 2)
-        rows = ConversationLog(base_dir=tmp_path).search_sessions("platypus")
-        assert search_coverage(rows) == (2, 3)
+        log = ConversationLog(base_dir=tmp_path)
+        assert search_coverage(log.search_sessions("platypus", visible_only=True)) == (2, 3)
+        assert search_coverage(log.search_sessions("platypus")) == (2, 5)
 
     def test_private_sessions_inside_the_window_do_not_change_the_counts(
         self, tmp_path: Path, monkeypatch
@@ -309,7 +316,8 @@ class TestCoverage:
         """The counts read the same whether or not private sessions fill the window.
 
         Otherwise the window's size minus *searched* would count the private
-        sessions among the newest ones.
+        sessions among the newest ones. That holds under *visible_only*, where the
+        private sessions take no window slot at all.
         """
 
         def store(name: str, *, private: bool) -> ConversationLog:
@@ -334,15 +342,16 @@ class TestCoverage:
 
         without, with_private = store("without", private=False), store("with", private=True)
         _configure_window(monkeypatch, 3)
-        assert search_coverage(without.search_sessions("platypus")) == (3, 7)
-        rows = with_private.search_sessions("platypus")
+        assert search_coverage(without.search_sessions("platypus", visible_only=True)) == (3, 7)
+        rows = with_private.search_sessions("platypus", visible_only=True)
         assert search_coverage(rows) == (3, 7)
-        assert "p4" not in _keys(rows), "the private sessions still take their window slots"
+        assert "p4" in _keys(rows), "the private sessions take no window slot"
         # The private "secret" titles are the newest title matches, yet the title
         # count reads as it does without them.
         _configure_window(monkeypatch, 1)
-        assert search_coverage(without.search_sessions("title:secret platypus")) == (1, 2)
-        assert search_coverage(with_private.search_sessions("title:secret platypus")) == (1, 2)
+        query = "title:secret platypus"
+        assert search_coverage(without.search_sessions(query, visible_only=True)) == (1, 2)
+        assert search_coverage(with_private.search_sessions(query, visible_only=True)) == (1, 2)
 
     def test_a_search_restricted_to_keys_reports_no_count(
         self, tmp_path: Path, monkeypatch
@@ -383,7 +392,7 @@ async def test_the_dashboard_search_reports_the_cut(tmp_path: Path, monkeypatch)
     _configure_window(monkeypatch, 2)
     async with TestClient(TestServer(_make_app(ConversationLog(base_dir=tmp_path)))) as client:
         body = await (await client.get("/api/sessions/search", params={"q": "platypus"})).json()
-        assert body["scan"] == {"searched": 2, "total": 3}
+        assert body["scan"] == {"start": 0, "searched": 2, "total": 3}
         _configure_window(monkeypatch, 3)
         body = await (await client.get("/api/sessions/search", params={"q": "platypus"})).json()
         assert "scan" not in body
@@ -398,7 +407,7 @@ async def test_the_incognito_excluding_search_reports_the_cut(tmp_path: Path, mo
         params = {"q": "platypus", "exclude_incognito": "1"}
         body = await (await client.get("/api/sessions/search", params=params)).json()
         assert sorted(row["key"] for row in body["sessions"]) == ["middle", "newest"]
-        assert body["scan"] == {"searched": 2, "total": 3}
+        assert body["scan"] == {"start": 0, "searched": 2, "total": 3}
 
 
 def test_the_candidate_cap_is_the_ceiling_except_for_a_bare_title_query(monkeypatch) -> None:
@@ -424,11 +433,15 @@ def test_search_chat_history_says_when_older_sessions_were_not_searched(
     out = mcp_core._call_tool_inner("search_chat_history", {"query": "platypus"})
     assert out == (
         "No matching conversations found. Searched the 2 most recent of 3 sessions; "
-        "older sessions were not searched."
+        "older sessions were not searched. To search older sessions (the next 1 session), "
+        "call again with window=1."
     )
     out = mcp_core._call_tool_inner("search_chat_history", {"query": "unrelated"})
     assert "dashboard_chat-2" in out
-    assert "_Searched the 2 most recent of 3 sessions; older sessions were not searched._" in out
+    assert (
+        "_Searched the 2 most recent of 3 sessions; older sessions were not searched. "
+        "To search older sessions (the next 1 session), call again with window=1._"
+    ) in out
 
     _configure_window(monkeypatch, 3)
     out = mcp_core._call_tool_inner("search_chat_history", {"query": "platypus"})

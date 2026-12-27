@@ -72,6 +72,12 @@ export interface DeniedCommandRule {
   /** The lowest stop the organization's policy lets the rule sit at while it is
    *  on ('normal' when the policy sets none); Off stays open. */
   scope_min?: DenyScopeStop
+  /** The highest stop the rule can sit at. Optional: an older gateway omits it,
+   *  and every stop is then open. */
+  scope_max?: DenyScopeStop
+  /** True for a rule held for a person (a disk or home wipe, a protected push, a
+   *  reverse shell): it asks on every call in every mode, so it is only on or off. */
+  scope_held?: boolean
   /** For each stop, the `scope` this row shows once "Set all rules" moved every
    *  rule there: a rule sharing a pattern shows the strictest of them. Optional:
    *  an older gateway omits it. */
@@ -101,6 +107,8 @@ export interface DeniedUserRule {
   scope?: DenyScopeStop
   scope_fixed?: boolean
   scope_min?: DenyScopeStop
+  scope_max?: DenyScopeStop
+  scope_held?: boolean
   scope_after?: Partial<Record<DenyScopeStop, DenyScopeStop>>
   scope_after_held?: Partial<Record<DenyScopeStop, boolean>>
 }
@@ -359,6 +367,9 @@ export interface PostureControl {
   items: PostureItem[]
   /** True when this control's detail could not be resolved; the rest still render. */
   unavailable: boolean
+  /** Why the security log is dropping events right now. Sent on `audit_surfaces`
+   *  only, and only while it is; a gateway that predates the field never sends it. */
+  recording_problem?: string
 }
 
 /** What the process sandbox does to a new session's process, as the gateway's
@@ -617,6 +628,29 @@ export interface ConfigPendingData {
   pending: ConfigPendingLeaf[]
 }
 
+/** Bots that something outside the dashboard took out of the settings. */
+export interface BotsMissingLoss {
+  /** When it was found; names this loss in both answers. */
+  at: string
+  before: number
+  now: number
+  /** When the earlier settings took effect; null when that version is gone. */
+  since: string | null
+  /** The version in effect now; echoed back on Put back. */
+  over: string
+  /** True when the settings changed again after the loss. */
+  changed_since: boolean
+  /** Whether a put back could be undone; false while an outside edit waits for review. */
+  can_undo: boolean
+}
+
+/** GET /api/security/bots-missing, and the answer to the writes there. */
+export interface BotsMissingData {
+  loss: BotsMissingLoss | null
+  /** Put back only: whether it can be undone. */
+  undo?: boolean
+}
+
 export function createSecurityEndpoints({ get, post, put, del, patch, j, jfetch: fetch, jConfigPending }: ClientTransport) {
   const posture = {
     // Counts are derived server-side from the controls they describe, so a null
@@ -850,6 +884,18 @@ export function createSecurityEndpoints({ get, post, put, del, patch, j, jfetch:
       post('/api/security/config-pending/' + encodeURIComponent(leaf) + '/apply', { signature }).then(j) as Promise<ConfigPendingData>,
     discardConfigPending: (leaf: string, signature: string) =>
       post('/api/security/config-pending/' + encodeURIComponent(leaf) + '/discard', { signature }).then(j) as Promise<ConfigPendingData>,
+
+    // Bots missing from the settings (Settings > Security). Owner only. The read's
+    // refusal is the same benign one as config-pending's. A 409 `settings_changed`
+    // means the settings moved since `over`, and nothing was put back.
+    botsMissing: () =>
+      get('/api/security/bots-missing').then(jConfigPending) as Promise<BotsMissingData>,
+    putBackBots: (at: string, over: string) =>
+      post('/api/security/bots-missing/put-back', { at, over }).then(j) as Promise<BotsMissingData>,
+    undoPutBackBots: (at: string) =>
+      post('/api/security/bots-missing/undo', { at }).then(j) as Promise<BotsMissingData>,
+    keepBotsMissing: (at: string) =>
+      post('/api/security/bots-missing/keep', { at }).then(j) as Promise<BotsMissingData>,
 
     // MCP message-body fields (Settings > Security > Message body fields). Owner
     // gated; the add takes only a field the gate itself refused for size.

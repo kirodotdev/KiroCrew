@@ -5,11 +5,14 @@ Each read reaches ``user32``, ``kernel32`` and ``psapi`` only through
 body on a Linux or macOS shard. These pin what each read returns when the API succeeds
 and for each failure it reports: an empty answer, never a raised error, and never a
 handle left open. :func:`window_list` builds a ``WINFUNCTYPE`` callback and is covered
-on Windows by ``test_computer_use_windows_ffi.py``.
+on Windows by ``test_computer_use_windows_ffi.py``; here only the title flag it carries,
+with the callback type replaced by the plain function, as
+``test_computer_use_windows_launch_parked.py`` does.
 """
 
 from __future__ import annotations
 
+import ctypes
 from contextlib import contextmanager
 
 import pytest
@@ -41,8 +44,9 @@ class TestWindowText:
             monkeypatch, user32=_Lib(GetWindowTextLengthW=lambda h: 5, GetWindowTextW=get_text)
         )
         assert ffi.window_text(0x1234) == "Notes"
-        # The buffer holds the title AND its terminator, or the last character is cut.
-        assert seen == {"handle": 0x1234, "size": 6}
+        # The buffer holds the title AND its terminator, or the last character is cut, and
+        # one slot more, which a title that grew between the two calls fills.
+        assert seen == {"handle": 0x1234, "size": 7}
 
     def test_an_untitled_window_is_empty_and_its_text_is_never_read(self, monkeypatch) -> None:
         def get_text(*args):
@@ -52,6 +56,127 @@ class TestWindowText:
             monkeypatch, user32=_Lib(GetWindowTextLengthW=lambda h: 0, GetWindowTextW=get_text)
         )
         assert ffi.window_text(7) == ""
+
+    @pytest.mark.parametrize("text, copied", [("", 0), ("\x00Payroll", 8)], ids=["fails", "nul"])
+    def test_a_title_that_cannot_be_read_is_empty(self, monkeypatch, text, copied) -> None:
+        """A copy that fails, or text that begins with a NUL, reads as "" like an
+        untitled window, so ``window_list`` drops the window and no listing shows it."""
+
+        def get_text(handle, buf, size):
+            for at, char in enumerate(text):
+                buf[at] = char
+            return copied
+
+        _install(
+            monkeypatch, user32=_Lib(GetWindowTextLengthW=lambda h: 8, GetWindowTextW=get_text)
+        )
+        assert ffi.window_text(7) == ""
+
+    @pytest.mark.parametrize(
+        "title, text, read",
+        [
+            ("Safe\x00Payroll", "Safe", False),
+            ("Safe\x00", "Safe", False),
+            ("Safe Payroll", "Safe Payroll", True),
+            ("\ud83dPayroll", "\ud83dPayroll", True),
+            ("\U0001f600 Payroll", "\U0001f600 Payroll", True),
+        ],
+        ids=["nul-in-the-middle", "nul-last", "whole", "lone-surrogate", "surrogate-pair"],
+    )
+    def test_a_title_cut_at_a_nul_is_not_read_in_full(self, monkeypatch, title, text, read) -> None:
+        """``buf.value`` stops at the first NUL, so a title shorter than the copy, in
+        UTF-16 units, is not read in full; ``window_text`` still returns that text. A
+        lone surrogate is one unit of the copy and a whole title, and a surrogate pair
+        two units of one character."""
+        raw = title.encode("utf-16-le", "surrogatepass")
+        units = [int.from_bytes(raw[at : at + 2], "little") for at in range(0, len(raw), 2)]
+        # The copy GetWindowTextW makes: UTF-16 units where wchar_t is 16 bits, as on
+        # Windows; one character per code point where it is 32 bits.
+        slots = [chr(u) for u in units] if ctypes.sizeof(ctypes.c_wchar) == 2 else list(title)
+
+        def get_text(handle, buf, size):
+            for at, char in enumerate(slots):
+                buf[at] = char
+            return len(units)
+
+        _install(
+            monkeypatch,
+            user32=_Lib(GetWindowTextLengthW=lambda h: len(units), GetWindowTextW=get_text),
+        )
+        assert ffi.window_text_read(7) == (text, read)
+        assert ffi.window_text(7) == text
+
+    @pytest.mark.parametrize(
+        "length, caption, text, read",
+        [
+            (4, "Safe!", "Safe", False),
+            (4, "Safe Payroll", "Safe", False),
+            (4, "Payroll", "Payr", False),
+            (12, "Safe", "Safe", True),
+            (12, "Safe Payroll", "Safe Payroll", True),
+        ],
+        ids=["grew-by-one-unit", "grew-by-many", "a-new-caption", "shrank", "unchanged"],
+    )
+    def test_a_title_that_grew_after_the_length_call_is_not_read_in_full(
+        self, monkeypatch, length, caption, text, read
+    ) -> None:
+        """The length call and the copy are two calls, and the title can change between
+        them. The copy fills at most the buffer less its terminator, as the API does, and
+        the buffer has one slot past ``length``: a copy longer than ``length`` is a title
+        that grew, so it is not read in full. The text is the first ``length`` units, so
+        ``window_text`` returns what it did with a buffer of ``length + 1``."""
+
+        def get_text(handle, buf, size):
+            copied = caption[: size - 1]
+            for at, char in enumerate(copied):
+                buf[at] = char
+            buf[len(copied)] = "\0"
+            return len(copied)
+
+        _install(
+            monkeypatch,
+            user32=_Lib(GetWindowTextLengthW=lambda h: length, GetWindowTextW=get_text),
+        )
+        assert ffi.window_text_read(7) == (text, read)
+        assert ffi.window_text(7) == text
+
+
+class TestWindowListCarriesTheTitleRead:
+    def test_a_window_whose_title_was_cut_is_listed_with_the_flag(self, monkeypatch) -> None:
+        """The enumeration keeps the window and its text, so every reader of the list
+        sees what it saw before; the flag is what the window listing reads."""
+
+        @contextmanager
+        def _scope():
+            yield
+
+        class _User32:
+            @staticmethod
+            def IsWindowVisible(h):
+                return True
+
+            @staticmethod
+            def EnumWindows(callback, param):
+                for handle in (11, 12):
+                    callback(handle, 0)
+                return 1
+
+        monkeypatch.setattr(ctypes, "WINFUNCTYPE", lambda *types: (lambda f: f), raising=False)
+        monkeypatch.setattr(ffi, "_libraries", lambda: {"user32": _User32()})
+        monkeypatch.setattr(ffi, "dpi_awareness_scope", _scope)
+        monkeypatch.setattr(ffi, "window_text_read", lambda h: ("Safe", h == 11))
+        monkeypatch.setattr(ffi, "window_is_on_screen", lambda h: True)
+        monkeypatch.setattr(ffi, "window_root", lambda h: h)
+        monkeypatch.setattr(ffi, "window_pid", lambda h: 42)
+        monkeypatch.setattr(ffi, "window_class", lambda h: "Cls")
+        monkeypatch.setattr(ffi, "window_bounds", lambda h: (0.0, 0.0, 10.0, 10.0))
+        monkeypatch.setattr(ffi, "_exe_name", lambda pid: "app.exe")
+        monkeypatch.setattr(ffi, "_image_path", lambda pid: "")
+        listed = ffi.window_list()
+        assert [(w.hwnd, w.title, w.title_read) for w in listed] == [
+            (11, "Safe", True),
+            (12, "Safe", False),
+        ]
 
 
 class TestWindowClass:
@@ -91,6 +216,44 @@ class TestWindowPidAndRoot:
     def test_a_window_with_no_ancestor_is_its_own_root(self, monkeypatch) -> None:
         _install(monkeypatch, user32=_Lib(GetAncestor=lambda handle, flags: 0))
         assert ffi.window_root(0x10) == 0x10
+
+
+class TestWindowMenuOwner:
+    @staticmethod
+    def _menu(monkeypatch, *, thread: int = 7, answered: int = 1, owner: int = 0x51) -> list[int]:
+        asked: list[int] = []
+
+        def gui_thread_info(tid, info_ref):
+            asked.append(tid)
+            info = info_ref._obj
+            assert info.cbSize == ctypes.sizeof(info), "Windows refuses an unset cbSize"
+            info.hwndMenuOwner = owner
+            return answered
+
+        _install(
+            monkeypatch,
+            user32=_Lib(
+                GetWindowThreadProcessId=lambda handle, pid_ref: thread,
+                GetGUIThreadInfo=gui_thread_info,
+                GetAncestor=lambda handle, flags: {0x51: 0x50}[handle.value],
+            ),
+        )
+        return asked
+
+    def test_the_root_of_the_threads_menu_owner_is_returned(self, monkeypatch) -> None:
+        asked = self._menu(monkeypatch)
+        assert ffi.window_menu_owner(0x60) == 0x50
+        assert asked == [7]
+
+    def test_a_dead_menu_never_asks_about_the_foreground_thread(self, monkeypatch) -> None:
+        asked = self._menu(monkeypatch, thread=0)
+        assert ffi.window_menu_owner(0x60) == 0
+        assert asked == []
+
+    @pytest.mark.parametrize("answer", [{"answered": 0}, {"owner": 0}], ids=["failed", "no-menu"])
+    def test_no_named_owner_is_zero(self, monkeypatch, answer: dict[str, int]) -> None:
+        self._menu(monkeypatch, **answer)
+        assert ffi.window_menu_owner(0x60) == 0
 
 
 class TestWindowBounds:

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew import mcp_apps_render
 from kiro_crew.config.loader import KiroCrewConfig
@@ -588,6 +588,18 @@ def is_task_review_link(link: str) -> bool:
     channel's conversation.
     """
     return link.startswith("taskrunner:")
+
+
+def marks_channel(meta: dict[str, Any], slot_key: str, link: str) -> bool:
+    """Whether the saved line *meta* of chat *slot_key*, with its *link*, is a channel's.
+
+    The caller rules out a job's or a task's own link first. A link to the chat itself
+    is not a channel's: a workflow's result tab saves into the chat that started the
+    run, and leaves that link on the chat's line.
+    """
+    from kiro_crew.dashboard import chat_persistence as cp
+
+    return bool(meta.get("channel_origin") or (link and link != cp.session_key_for(slot_key)))
 
 
 def _recent_session_slot_name(key: str) -> str | None:

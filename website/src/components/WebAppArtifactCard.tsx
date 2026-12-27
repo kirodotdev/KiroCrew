@@ -220,13 +220,15 @@ function LiveSiteFrame({ url, slug }: { url: string; slug: string }) {
  * token-gated base URL when the app's local copy is servable, null otherwise.
  * Shared react-query key with the gallery thumb so detail + gallery mint one
  * token per slug per TTL window. */
-export function useAppPreview(slug: string, enabled: boolean) {
-  const { data } = useQuery<{ available: boolean; base?: string; remote_framable?: boolean }>({
-    queryKey: ['webapp-preview', slug],
+export function useAppPreview(slug: string, enabled: boolean, publicUrl = '') {
+  const { data } = useQuery<{ available: boolean; base?: string; remote_framable?: boolean; remote_url?: string }>({
+    // The URL is in the key: a new deployment URL asks the gateway again instead
+    // of waiting out a verdict about the old one.
+    queryKey: ['webapp-preview', slug, publicUrl.trim()],
     queryFn: async () => {
       const r = await fetch(`/api/artifacts/${encodeURIComponent(slug)}/app-preview`)
       if (!r.ok) return { available: false }
-      return (await r.json()) as { available: boolean; base?: string; remote_framable?: boolean }
+      return (await r.json()) as { available: boolean; base?: string; remote_framable?: boolean; remote_url?: string }
     },
     staleTime: 5 * 60_000,
     // The backend token expires after 15 minutes and staleTime alone never
@@ -238,12 +240,14 @@ export function useAppPreview(slug: string, enabled: boolean) {
   })
   return {
     base: data?.available && data.base ? data.base : null,
-    // Only trust a remote CloudFront iframe when the gateway probed the
-    // deployed site's headers and confirmed browsers will frame it —
+    // Only trust a remote CloudFront iframe when the gateway confirmed this
+    // install deployed the host and probed that browsers will frame it —
     // pre-existing base stacks still send X-Frame-Options: SAMEORIGIN, which
     // renders as a silent blank. Anything short of an explicit "yes" (probe
-    // failure, legacy response, still loading) falls to the hero.
-    remoteFramable: data?.remote_framable === true,
+    // failure, legacy response, still loading) falls to the hero. The URL is
+    // the one the gateway vetted; callers frame it only while it still equals
+    // the artifact's public_url, so a URL rewritten after the answer is not.
+    remoteUrl: data?.remote_framable === true && data.remote_url ? data.remote_url : null,
   }
 }
 
@@ -405,7 +409,7 @@ export default function WebAppArtifactCard({
   // Local-first preview: the app's local copy (like html/widget artifacts)
   // beats iframing the remote deployment — no dependency on remote frame
   // headers, CDN propagation, or the deployment even existing.
-  const { base: previewBase, remoteFramable } = useAppPreview(artifact.slug, !!meta)
+  const { base: previewBase, remoteUrl } = useAppPreview(artifact.slug, !!meta, meta?.deploy_target?.public_url || '')
   // The direct deploy. Its `needsAgent` flag is what turns the button below into
   // the chat hand-off — and only after the backend has said this app has no built
   // static root to publish, so the honest label appears instead of a "Deploy"
@@ -454,7 +458,9 @@ export default function WebAppArtifactCard({
   // Deploy affordance instead of the infra control card (artifact-first model —
   // the app artifact exists before any deploy).
   const notDeployed = !deploy_target.public_url && !isExpired && !isDeploying
-  const frameUrl = !isExpired && !isDeploying && remoteFramable ? framablePreviewUrl(deploy_target.public_url) : null
+  const frameUrl = !isExpired && !isDeploying && remoteUrl === (deploy_target.public_url || '').trim()
+    ? framablePreviewUrl(remoteUrl)
+    : null
   const costLabel = cost.model === 'ttl-window'
     ? i18nT('components.webAppArtifactCard.estimated_cost_over_ttl_window', { hours: cost.window_hours })
     : i18nT('components.webAppArtifactCard.estimated_monthly_cost')

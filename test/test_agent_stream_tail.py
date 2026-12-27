@@ -14,12 +14,14 @@ import os
 import threading
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 import security_helpers
 from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from dashboard_handlers_core_coverage_helpers import fake_sel_fixture  # noqa: F401
+from local_asyncio_helpers import asyncio_with_sleep
 
 from kiro_crew import session_workspace_tail
 from kiro_crew.dashboard.handlers import core as core_mod
@@ -263,3 +265,36 @@ async def test_the_file_is_read_off_the_event_loop(
         assert "output" in await resp.text()
 
     assert readers and all(ident != loop_thread for ident in readers)
+
+
+@pytest.mark.asyncio
+async def test_the_stream_stops_polling_once_the_client_is_gone(
+    monkeypatch: pytest.MonkeyPatch, fake_sel
+) -> None:
+    """A quiet sub-agent writes nothing that could fail, so the poll itself checks
+    the connection and ends instead of polling on for the full 20 minutes."""
+    reads: list[int] = []
+    monkeypatch.setattr(ResultTail, "read_new", lambda _self: reads.append(1) or "")
+
+    async def _no_wait(_secs: float) -> None:
+        return None
+
+    # The poll's one-second wait is skipped, so a handler that never checks the
+    # connection runs all its polls at once and fails the assert, not the timeout.
+    monkeypatch.setattr(core_mod, "asyncio", asyncio_with_sleep(_no_wait))
+    app = _stream_app(Path("unused"), monkeypatch)
+    app["state"] = SimpleNamespace(
+        subagents=SimpleNamespace(get=lambda _a: SimpleNamespace(done=False))
+    )
+    transport = mock.Mock()
+    # Open for the first poll, then closed: the client left during the quiet read.
+    transport.is_closing.side_effect = lambda: bool(reads)
+    request = make_mocked_request(
+        "GET",
+        "/api/sessions/s1/agents/a1/stream",
+        match_info={"id": "s1", "agent_id": "a1"},
+        app=app,
+        transport=transport,
+    )
+    await core_mod.api_session_agent_stream(request)
+    assert reads == [1]

@@ -10,11 +10,13 @@ and reprs name.
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 from kiro_crew._facade_bindings import own_methods
-from kiro_crew.acp import batch_guard, kas_wire
+from kiro_crew.acp import batch_guard, kas_steer_move, kas_wire
 from kiro_crew.acp import session_handle_agent_turns as _sh_agent_turns
 from kiro_crew.acp import session_handle_claude_children as _sh_claude_children
 from kiro_crew.acp import session_handle_compaction as _sh_compaction
@@ -45,6 +47,7 @@ from kiro_crew.acp.liveness import (
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.prompt_blocks import SentImageLedger
 from kiro_crew.acp.raw_sdk_tasks import RawSdkState
+from kiro_crew.acp.session_frame_queue import SessionFrameQueue
 from kiro_crew.acp.session_handle_lifecycle import _CANCEL_GRACE_SECS
 from kiro_crew.acp.session_handle_runtime_contract import AcpRuntimeProtocol
 from kiro_crew.acp.session_handle_watchdog import (
@@ -64,6 +67,7 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
     steering_advertised,
 )
+from kiro_crew.mcp_server_policy import StartedServers
 from kiro_crew.recovery.ladder import InfraError
 from kiro_crew.security import StreamRedactor
 
@@ -233,6 +237,7 @@ class AcpSessionHandle:
     _sync_effort_levels = _sh_models._sync_effort_levels
     # Steering a live turn: ``kiro_crew.acp.session_handle_steering``.
     steer = _sh_steering.steer
+    forget_refused_steer = _sh_steering.forget_refused_steer
     clear_pending_steers = _sh_steering.clear_pending_steers
     _steer_via_steering_request = _sh_steering._steer_via_steering_request
     _settle_abandoned_steering = _sh_steering._settle_abandoned_steering
@@ -383,8 +388,9 @@ class AcpSessionHandle:
         # terminal; reported consumed only if the turn ends cleanly
         # (``_release_proven_steers``).
         self._steers_proven: list[str] = []
-        # Wrapped text of this turn's codex steers whose ``steer()`` call has
-        # already returned True. Only these are released as consumed: the
+        # Wrapped text of this turn's codex and claude steers whose ``steer()`` call
+        # has already returned True and which are not reported consumed yet
+        # (``read_steers``). Only these are released as consumed: the
         # caller persists the steer's row synchronously on that return, so a
         # consumption report can never clear a pending entry whose row does
         # not exist yet. Matched by identity (``_release_proven_steers``).
@@ -426,6 +432,10 @@ class AcpSessionHandle:
         # only when the session actually holds the tools that block teaches.
         self.member_dispatch_mounted: bool = False
         self._queue = queue
+        if isinstance(queue, SessionFrameQueue):
+            queue.on_queued = partial(_sh_agent_turns.note_engine_turn, self)
+        elif isinstance(queue, _sh_agent_turns.AgentTurnQueue):
+            _sh_agent_turns.number_agent_turns(self, queue)
         self._runtime = runtime
         # Set by the provider that serves this handle on a SHARED chat runtime
         # (``AcpSessionProvider``); gates the ownerless agent-switch drop in the
@@ -494,6 +504,11 @@ class AcpSessionHandle:
         # Each of those servers' declared url: the sign-in probe asks only a
         # discovery row at that url (``_probe_mcp_sign_in``).
         self._mcp_network_urls: dict[str, str] = {}
+        # The servers whose entry names an OAuth client id, recorded beside them
+        # (``mcp_reattempt.mcp_pre_registered``): a chat message never takes one
+        # for a sign-in (``_take_asked_sign_ins``), since its tokens may be keyed
+        # by a client secret that the sign-in's hold cannot keep apart.
+        self._mcp_pre_registered: frozenset[str] = frozenset()
         # The calls this session's native sub-agents have open this turn, of any
         # kind (``_note_child_calls``), keyed by the child-scoped call and naming
         # the call's own id: while one is open, a sub-agent call is not judged by
@@ -618,6 +633,15 @@ class AcpSessionHandle:
         # it to tell "the turn the steer was aimed at" from a newer one of ours
         # (see ``_steer_via_steering_request``).
         self._prompt_starts = 0
+        # A person's steers the model has not read, each as (its turn by that count, the
+        # hash of its text as sent), and the loop that moves that turn's running commands
+        # (``kas_steer_move``).
+        self._steers_unread: deque[tuple[int, int]] = deque(maxlen=kas_steer_move.STEERS_KEPT)
+        self._steer_move_task: asyncio.Task[None] | None = None
+        # What that loop did: a move asked, or answered ``moved`` since its last tick, and
+        # the calls whose move failed.
+        self._steer_moving = False
+        self._steer_move_failed: set[str] = set()
         self._stale_eligible = False
         # Latched on this session's FIRST text chunk or tool_call and never
         # cleared: the registration-throttle death classification is refused
@@ -872,14 +896,27 @@ class AcpSessionHandle:
         # Waiting servers a call found disconnected, until their reset starts:
         # KAS still lists them ``connected``, which must not end the wait.
         self._mcp_reattempt_dropped: set[str] = set()
-        # Failed servers whose error is the SSE fallback's non-200 answer, each
-        # probed once for whether it wants a sign-in (``_probe_mcp_sign_in``), at most
-        # ``BUCKET_CAP`` names; those whose probe said so and that have not
-        # connected since; and those that connected or were disabled this session,
-        # whose probe answer is spent.
+        # Where each waiting server's re-attempt stands since it last connected:
+        # ``"connecting"`` (the host's own connect listed), ``"sent"`` (sent after a
+        # ``failed`` entry), ``"acting"`` (its connect listed) or ``"failed"`` (that
+        # connect timed out). ``"saved"`` and ``"saved-acting"`` are the same for the
+        # one try of a sign-in saved elsewhere (``_try_saved_sign_in``). Only names
+        # in ``_mcp_reattempt_waiting``.
+        self._mcp_reattempt_phase: dict[str, str] = {}
+        # Failed servers whose error is the SSE fallback's non-200 answer or a start
+        # timeout, each probed once for whether it wants a sign-in
+        # (``_probe_mcp_sign_in``), at most ``BUCKET_CAP`` names; those whose probe
+        # said so (a start timeout's once ``_take_asked_sign_ins`` took it) and
+        # that have not connected since; and those that connected or were
+        # disabled this session, which are not probed again.
         self._mcp_sign_in_probes: dict[str, asyncio.Task[bool]] = {}
         self._mcp_sign_in_probed: set[str] = set()
         self._mcp_sign_in_spent: set[str] = set()
+        # Probed servers ``_take_asked_sign_ins`` took, or with a saved sign-in this
+        # engine had not read, since they last connected or were disabled: their
+        # sign-in keeps the saved one apart from the vault, until it completes or
+        # its attempt ends (``_run_mcp_sign_in``).
+        self._mcp_sign_in_kept_apart: set[str] = set()
         # What THIS session's MCP servers reported — parity with
         # AcpClient._mcp_report. The runtime creates it together with this
         # session's queue and folds each frame that names the session into it
@@ -912,6 +949,10 @@ class AcpSessionHandle:
         # consumed spec matched no saved intent.
         self.confirmed_projection_template: str = ""
         self.capability_projection_gaps: tuple[str, ...] = ()
+        # What the ``mcp_servers`` scope judges this session's tool calls on, set once the
+        # host took the servers (``HarnessAdapter.note_mcp_servers``). This is its one
+        # reference. None on a host that follows its agent file.
+        self.started_servers: StartedServers | None = None
         # The capabilities the agent batch this session registered auto-approves
         # (see ``kas_agents.projected_auto_approved``); None when no batch was sent.
         self.kas_auto_approved: frozenset[str] | None = None
@@ -988,6 +1029,12 @@ class AcpSessionHandle:
         # part of their env or headers, by key name only
         # (``kas_agents.withheld_credentials_notice``); "" otherwise.
         self.kas_withheld_credentials_notice: str = ""
+        # Whether a line of it says a tool or a tool server's setting was refused or
+        # withheld (``SessionExtras.notice_names_refusal``).
+        self.kas_notice_names_refusal: bool = False
+        # The part of it saying the agent's own file refuses every shell command, for
+        # a sub-agent's new session (``SessionExtras.shell_refused_notice``).
+        self.shell_refused_notice: str = ""
         # The telemetry notice for this session (``kas_cli_settings.session_telemetry_notice``);
         # "" otherwise.
         self.kas_telemetry_notice: str = ""
@@ -1037,6 +1084,9 @@ class AcpSessionHandle:
         # the session stays on the backend default without raising, so this is
         # the only trace of it.
         self.model_pin_refused: str = ""
+        # The pin a sub-agent's start on a shared runtime scoped out as another
+        # harness's model and did not send, or ``""`` (``acp_model_selection``).
+        self.model_pin_scoped_out: str = ""
         # The bare model a pair pin landed as when its effort was refused
         # (mirrors AcpClient.model_pin_partial).
         self.model_pin_partial: str = ""
@@ -1246,6 +1296,9 @@ class AcpSessionHandle:
     # frame sets once it has put the frame back. Class defaults, so a host whose
     # queue is plain never sets them and every read finds the default.
     _agent_turn_start: JsonRpcMessage | None = None
+    # Numbers the turns the agent starts, for the Computer Use live view; None on a host
+    # that starts none, or that sends a start frame of its own (KAS). A ``WireTurns``.
+    _live_wire: Any = None
     _on_agent_turn: Callable[[], None] | None = None
     _agent_turn_reading: bool = False
     _agent_turn_hold_end: asyncio.Event | None = None

@@ -30,7 +30,7 @@ import os
 import socket
 import struct
 from dataclasses import dataclass
-from typing import Callable
+from typing import Callable, Sequence
 
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.computer_use import launch_linux
@@ -48,7 +48,10 @@ APP_WINDOW_TYPES = (
     "_NET_WM_WINDOW_TYPE_DIALOG",
     "_NET_WM_WINDOW_TYPE_UTILITY",
 )
-MAX_TITLE_CHARS = 512
+#: More than any ``text_limit`` shows, so a title is not cut through a credential.
+MAX_TITLE_CHARS = 25_000
+#: ``_NET_WM_DESKTOP``'s value for a window shown on every workspace (EWMH).
+ALL_DESKTOPS = 0xFFFFFFFF
 #: Parent hops from a client window to the root. Window managers nest a client
 #: two or three levels deep; a longer chain is a broken or hostile tree.
 MAX_TOPLEVEL_HOPS = 16
@@ -111,6 +114,13 @@ class X11Window:
     viewable: bool
     hidden: bool
     stack_index: int
+    # ``False`` when ``_NET_WM_NAME`` is there and gave no text, whatever ``WM_NAME``
+    # gives; when there is no ``_NET_WM_NAME``, or an empty one, and ``WM_NAME`` is there
+    # and gave no text; or when the title comes from a value that gave only part of it
+    # (see :func:`_title`). ``WM_NAME`` is not read when ``_NET_WM_NAME`` gives text.
+    # ``title`` is then what was read, which the target policy cannot judge as the
+    # window's title. "" there is unknown, not untitled.
+    title_read: bool = True
 
 
 class _Atoms:
@@ -178,18 +188,46 @@ def _window_list(conn: X11Connection, atoms: _Atoms, name: str) -> list[int]:
     return list(_values32(reply, xw.ATOM_WINDOW) or ())
 
 
-def _title(conn: X11Connection, atoms: _Atoms, xid: int) -> str:
+def _title(conn: X11Connection, atoms: _Atoms, xid: int) -> tuple[str, bool]:
+    """The window's title, and whether it was read in full.
+
+    Not read when ``_NET_WM_NAME`` is there and gives no text (a type or format this does
+    not decode, or a value that begins with a NUL), whatever ``WM_NAME`` gives; when there
+    is no ``_NET_WM_NAME``, or an empty one, and ``WM_NAME`` is there and gives no text; or
+    when the title comes from a value that gives only part of it (:func:`_whole`).
+    ``WM_NAME`` is not read when ``_NET_WM_NAME`` gives text. A window has no title,
+    which is read, when neither property gives text and each one it has is an empty value
+    this decodes (a ``_NET_WM_NAME`` of type ``UTF8_STRING`` in format 8, a ``WM_NAME`` in
+    format 8), and when it has neither property. An empty ``_NET_WM_NAME`` of another type
+    or format is not read, whatever ``WM_NAME`` gives; an empty ``WM_NAME`` in another
+    format is not read either, so that window is left out where there is no
+    ``_NET_WM_NAME`` text.
+    """
     utf8_string = atoms("UTF8_STRING")
     reply = _read(conn, xid, atoms("_NET_WM_NAME"), long_length=_TITLE_LONGS)
+    unread = reply is not None and reply.type != 0
     if reply is not None and utf8_string and reply.type == utf8_string and reply.format == 8:
         title = _text(reply.value, utf8=True)
         if title:
-            return title[:MAX_TITLE_CHARS]
+            return title[:MAX_TITLE_CHARS], _whole(reply, title)
+        unread = bool(reply.value)
     reply = _read(conn, xid, xw.ATOM_WM_NAME, long_length=_TITLE_LONGS)
     if reply is None or reply.format != 8:
-        return ""
+        return "", not (unread or (reply is not None and reply.type != 0))
     utf8 = bool(utf8_string) and reply.type == utf8_string
-    return _text(reply.value, utf8=utf8)[:MAX_TITLE_CHARS]
+    text = _text(reply.value, utf8=utf8)
+    if text:
+        return text[:MAX_TITLE_CHARS], _whole(reply, text) and not unread
+    return "", not (unread or reply.value)
+
+
+def _whole(reply: PropertyReply, text: str) -> bool:
+    """Whether *text*, the title decoded from *reply*, is all of the name.
+
+    Not when the value holds a NUL, where the text stops, wherever it is; nor when the
+    read or :data:`MAX_TITLE_CHARS` cut it. The title kept is the same either way.
+    """
+    return b"\0" not in reply.value and not reply.bytes_after and len(text) <= MAX_TITLE_CHARS
 
 
 def _wm_class(conn: X11Connection, xid: int) -> tuple[str, str] | None:
@@ -445,18 +483,69 @@ def owns_point(conn: X11Connection, win: X11Window, x: int, y: int) -> bool:
     return False
 
 
-def is_obscured(conn: X11Connection, win: X11Window) -> bool:
-    """Whether any toplevel above *win* overlaps its client area.
+def _sibling_above_overlaps(conn: X11Connection, parent: int, child: int, bounds: Rect) -> bool:
+    """Whether a viewable drawn child of *parent* stacked above *child* meets *bounds*.
 
-    The app's own windows count too. A dialog it opened over its main window
-    is not in the main window's accessibility tree, so that tree's secure
-    check says nothing about the dialog's pixels. A window that is not among
-    the viewable toplevels counts as obscured, so a caller that captures
-    pixels fails closed.
+    *bounds* is in root coordinates. A *child* that is not among *parent*'s
+    children counts as overlapped: the tree changed while it was read.
+    """
+    origin = conn.translate_coordinates(parent, conn.root, 0, 0)
+    for sibling in reversed(conn.query_tree(parent).children):
+        if sibling == child:
+            return False
+        attrs = conn.get_window_attributes(sibling)
+        if attrs.map_state != xw.MAP_VIEWABLE or attrs.klass != xw.CLASS_INPUT_OUTPUT:
+            continue
+        g = conn.get_geometry(sibling)
+        border = 2 * g.border_width
+        rect = (origin.x + g.x, origin.y + g.y, g.width + border, g.height + border)
+        if _intersects(rect, bounds):
+            return True
+    return True
+
+
+def _obscured_inside_frame(conn: X11Connection, win: X11Window) -> bool:
+    """Whether a window inside *win*'s own root child is drawn over its client area.
+
+    A window manager with a virtual root puts every app's frame inside one
+    child of the root, so the root's children say nothing about which app is
+    on top. This walks from *win* up to its root child, and at each level a
+    viewable drawn sibling stacked above the walked window that meets *win*'s
+    bounds covers it. A frame that holds only *win*'s own chain has no such
+    sibling. Any X error on the walk, or a walk that never reaches
+    ``win.frame``, counts as covered: a walk that did not finish cannot say no.
+    """
+    if win.xid == win.frame:
+        return False
+    try:
+        child = win.xid
+        for _ in range(MAX_TOPLEVEL_HOPS):
+            parent = conn.query_tree(child).parent
+            if not parent or parent == conn.root:
+                return True
+            if _sibling_above_overlaps(conn, parent, child, win.bounds):
+                return True
+            if parent == win.frame:
+                return False
+            child = parent
+    except X11RequestError:
+        return True
+    return True
+
+
+def is_obscured(conn: X11Connection, win: X11Window) -> bool:
+    """Whether any window stacked above *win* overlaps its client area.
+
+    Toplevels above *win*'s frame count, and so do windows above it inside
+    that frame (:func:`_obscured_inside_frame`). The app's own windows count
+    too. A dialog it opened over its main window is not in the main window's
+    accessibility tree, so that tree's secure check says nothing about the
+    dialog's pixels. A window that is not among the viewable toplevels counts
+    as obscured, so a caller that captures pixels fails closed.
     """
     for window, rect in stacking_toplevels(conn):
         if window == win.frame:
-            return False
+            return _obscured_inside_frame(conn, win)
         if _intersects(rect, win.bounds):
             return True
     return True
@@ -591,11 +680,12 @@ def _read_window(
     if not frame:
         return None
     instance, klass = wm_class or ("", "")
+    title, title_read = _title(conn, atoms, xid)
     return X11Window(
         xid=xid,
         frame=frame,
         pid=pid,
-        title=_title(conn, atoms, xid),
+        title=title,
         wm_instance=instance,
         wm_class=klass,
         comm=_proc_text(proc_root, pid, "comm"),
@@ -605,7 +695,42 @@ def _read_window(
         viewable=viewable,
         hidden=_hidden(conn, atoms, xid),
         stack_index=stack_index,
+        title_read=title_read,
     )
+
+
+def on_other_desktops(conn: X11Connection, xids: Sequence[int]) -> frozenset[int]:
+    """The windows of *xids* whose ``_NET_WM_DESKTOP`` names a workspace other than the
+    root window's ``_NET_CURRENT_DESKTOP``.
+
+    A window with no ``_NET_WM_DESKTOP``, with :data:`ALL_DESKTOPS`, or with a value that
+    is not one ``CARDINAL`` is not among them, and none is when the root's value is
+    absent or not one ``CARDINAL``. A window that vanishes or answers with a protocol
+    error while it is read is among them: it is not there to list. Two atom lookups
+    (never creating one) and one read of the root, then one read per window.
+    """
+    atoms = _Atoms(conn)
+    current = _one_cardinal(_read(conn, conn.root, atoms("_NET_CURRENT_DESKTOP"), long_length=1))
+    if current is None:
+        return frozenset()
+    prop = atoms("_NET_WM_DESKTOP")
+    out: set[int] = set()
+    for xid in xids:
+        try:
+            desktop = _one_cardinal(_read(conn, xid, prop, long_length=1))
+        except X11RequestError:
+            out.add(xid)
+            continue
+        if desktop is not None and desktop not in (ALL_DESKTOPS, current):
+            out.add(xid)
+    return frozenset(out)
+
+
+def _one_cardinal(reply: PropertyReply | None) -> int | None:
+    values = _values32(reply, xw.ATOM_CARDINAL)
+    if reply is None or values is None or len(values) != 1 or reply.bytes_after:
+        return None
+    return values[0]
 
 
 def list_windows(
@@ -656,6 +781,7 @@ def list_windows(
 
 
 __all__ = [
+    "ALL_DESKTOPS",
     "APP_WINDOW_TYPES",
     "MAX_SUBTREE_WINDOWS",
     "MAX_TITLE_CHARS",
@@ -668,6 +794,7 @@ __all__ = [
     "has_foreign_child",
     "is_obscured",
     "list_windows",
+    "on_other_desktops",
     "owns_point",
     "post_target",
     "prove_owner_channel",

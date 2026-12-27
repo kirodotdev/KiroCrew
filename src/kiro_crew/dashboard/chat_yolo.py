@@ -12,10 +12,12 @@ asks where it applies:
   (``yolo_max_seconds``, ``until_shutdown`` governance) as the gateway grant.
 
 A per-chat grant reaches the chat's own turns, its sub-agents' calls and its
-background turns (a loop, a nudge, a sub-agent completion): every turn that
-follows the chat's mode (``deny_override.turn_follows_chat_mode``). It never
-reaches a cron, app, channel-linked or teammate slot (``slot_is_owners``), and a
-turn a messaging channel opened or steered keeps asking.
+background turns (a loop, a nudge, a sub-agent completion, a cron delivery): every
+turn that follows the chat's mode (``deny_override.turn_follows_chat_mode``), in any
+person's chat (``deny_override.slot_takes_chat_mode``: a conductor's, a worker's, a
+Bot's and one mirrored to Slack included). It never reaches a cron's own session or an
+app's or channel-bound slot, and a turn a messaging channel opened or steered keeps
+asking.
 
 The state (per-chat available, and each live grant with its wall-clock expiry)
 is kept across every exit the user did not choose in the signed
@@ -159,12 +161,22 @@ def _writing() -> Iterator[None]:
             store.write_owner = None
 
 
-def _audit(operation: str, outcome: str, resources: str, *, critical: bool = False) -> None:
+_AUDIT_CALLER = "dashboard:chat_yolo"
+
+
+def _audit(
+    operation: str,
+    outcome: str,
+    resources: str,
+    *,
+    critical: bool = False,
+    caller: str = _AUDIT_CALLER,
+) -> None:
     from kiro_crew.safety_override import sel
 
     try:
         sel().log_api_access(
-            caller="dashboard:chat_yolo",
+            caller=caller,
             operation=operation,
             outcome=outcome,
             resources=resources,
@@ -412,8 +424,11 @@ def arm(
     pick: int = 0,
     current: Callable[[], bool] | None = None,
     saved: Saved | None = None,
+    caller: str = _AUDIT_CALLER,
 ) -> bool:
     """Turn on YOLO for *session* only. Returns whether it is on.
+
+    *caller* is who the arm is audited under: the chat's own label, or a teammate's.
 
     Refused unless per-chat YOLO is available and the policy permits ``yolo``.
     The arm is audited fail-closed before it commits: no grant without a trace.
@@ -437,6 +452,7 @@ def arm(
             "enabled",
             f"{slot}, scope:chat, ttl:{'until_shutdown' if until_shutdown else f'{ttl}s'}",
             critical=True,
+            caller=caller,
         )
     except Exception:
         logger.error("SEL audit failed; refusing per-chat YOLO", exc_info=True)
@@ -889,7 +905,7 @@ def _flush() -> bool:
                 break
         if outcome is False:
             logger.warning("Could not record per-chat YOLO; dropping the kept record")
-            kept_grants.remove_record(kept_grants.CHAT_YOLO_RECORD)
+            _remove_record_durably()  # an unlink alone could come back after a power loss
         with _store.lock:
             _store.saved = outcome is True
             if outcome is True:

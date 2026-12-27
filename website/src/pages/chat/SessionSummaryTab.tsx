@@ -478,11 +478,23 @@ export default function SessionSummaryTab({ slot }: { slot: string }) {
   }
 
   if (intents.length === 0) {
-    // Three states, because "no summary" has three different causes and only one
+    // Four states, because "no summary" has four different causes and only one
     // of them is actionable. `generate_state` is the server's verdict, absent on
     // a gateway that predates the POST route — treated as `unavailable`, which
     // degrades to the read-only behaviour this panel shipped with.
     const gen = data?.generate_state ?? 'unavailable'
+    if (gen === 'private') {
+      // The sentence stands alone: a "No summary yet" title or a "Check again"
+      // button would promise a summary that never comes.
+      return (
+        <Centered>
+          <ListTree className="lucide-inline" />
+          <div className="text-text max-w-[280px] text-center">
+            {i18nT('pages.chat.sessionSummary.empty_private')}
+          </div>
+        </Centered>
+      )
+    }
     return (
       <Centered>
         <ListTree className="lucide-inline" />

@@ -17,6 +17,7 @@ import asyncio
 import errno
 import json
 import re
+import shutil
 import sys
 import time
 from collections import deque
@@ -638,7 +639,7 @@ async def _noop_pump() -> None:
     return None
 
 
-def _fake_backend() -> Backend:
+def _fake_backend(**frame: Any) -> Backend:
     proc = MagicMock()
     proc.returncode = None
     proc.pid = 4242
@@ -647,7 +648,7 @@ def _fake_backend() -> Backend:
     stdin.drain = AsyncMock()
     now = time.monotonic()
     backend = Backend(
-        pool_key=PoolKey.from_register(_register_frame()),
+        pool_key=PoolKey.from_register(_register_frame(**frame)),
         process=proc,
         stdin=stdin,
         stdout=MagicMock(),
@@ -1248,7 +1249,7 @@ class TestAcquireBackendOrder:
         from kiro_crew.mcp_gateway.pool import BackendPool
 
         pool = BackendPool(max_backends=1)
-        occupant = _fake_backend()
+        occupant = _fake_backend(server_name="other")
         await pool.add(PoolKey.from_register(_register_frame(server_name="other")), occupant)
         await occupant.attach_stub("s-occupant")  # attached: not evictable
         spawned = AsyncMock()
@@ -1343,6 +1344,98 @@ class TestAcquireBackendOrder:
         await _settle()
         assert admission.gate.in_flight == 0
         assert admission.gate.snapshot()["outcomes"]["success"] == 1
+        await admission.close()
+
+    @pytest.mark.asyncio
+    async def test_one_command_with_two_declared_envs_is_two_launch_identities(
+        self, monkeypatch
+    ) -> None:
+        """The backend's env identity is the fingerprint of the declared env its spawn
+        applied, so one command run for two accounts gives the edition two launches."""
+        import dataclasses
+
+        from kiro_crew.mcp_gateway import launch_approval
+        from kiro_crew.mcp_gateway.pool import BackendPool
+
+        pool = BackendPool(max_backends=4)
+        admission = _admission(capacity=2, max_procs=4)
+        base = PoolKey.from_register(_register_frame())
+        key_a = dataclasses.replace(base, effective_env_hash="env-a")
+        key_b = dataclasses.replace(base, effective_env_hash="env-b")
+        envs = {"env-a": {"ACCOUNT": "a"}, "env-b": {"ACCOUNT": "b"}}
+        exited = asyncio.Event()
+
+        async def fake_spawn(**kwargs: Any) -> Backend:
+            backend = _fake_backend()
+            backend.process.wait = exited.wait
+            return backend
+
+        monkeypatch.setattr(gw, "spawn_backend", fake_spawn)
+        monkeypatch.setattr(gw, "_declared_env_to_forward", lambda k: envs[k.effective_env_hash])
+        monkeypatch.setattr(gw, "resolve_secret_uris", lambda env, home: (env, []))
+        got_a, _ = await gw._acquire_backend(
+            pool, key_a, _resolver, admission=admission, prewarm=True
+        )
+        got_b, _ = await gw._acquire_backend(
+            pool, key_b, _resolver, admission=admission, prewarm=True
+        )
+        assert got_a.launch_env_hash == launch_approval.env_fingerprint({"ACCOUNT": "a"})
+        assert got_b.launch_env_hash == launch_approval.env_fingerprint({"ACCOUNT": "b"})
+        assert got_a.launch_env_hash != got_b.launch_env_hash
+        # What the ``mcp_servers`` scope judges a call it serves on: the launch it got.
+        runs = (f"command:{shutil.which('demo-mcp-server') or 'demo-mcp-server'}",)
+        for got in (got_a, got_b):
+            assert got.governed_as is not None
+            assert got.governed_as.servers == {base.server_name: runs}
+        exited.set()
+        await _settle()
+        assert admission.budget.procs_in_use == 0
+        await admission.close()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "launch", [["npx", "-y", "@acme/tickets"], ["own-server", "--stdio"]], ids=["npx", "path"]
+    )
+    async def test_policy_judges_a_shared_process_by_the_launch_as_declared(
+        self, monkeypatch, tmp_path, launch
+    ) -> None:
+        """Not by the ``node`` start of a prefetched package, nor by a bare name whose
+        folder only the declared ``PATH`` holds."""
+        from kiro_crew.mcp_gateway.pool import BackendPool
+        from kiro_crew.mcp_server_policy import server_items
+
+        for name in ("own-server", "own-server.bat"):
+            (tmp_path / name).write_text("", encoding="utf-8")
+            (tmp_path / name).chmod(0o755)
+        declared = {"PATH": str(tmp_path)}
+        key = PoolKey.from_register(_register_frame())
+        target = "KIROCREW_MCP_TARGET_" + key.server_name.upper().replace("-", "_")
+        monkeypatch.setenv(target, " ".join(launch))
+        exited = asyncio.Event()
+
+        async def fake_spawn(**kwargs: Any) -> Backend:
+            backend = _fake_backend()
+            backend.process.wait = exited.wait
+            return backend
+
+        def prefetched(pool_key: PoolKey):
+            _command, _args, env, work_dir = _resolver(pool_key)
+            return "node", ["/store/entry.js"], env, work_dir
+
+        monkeypatch.setattr(gw, "spawn_backend", fake_spawn)
+        monkeypatch.setattr(gw, "_declared_env_to_forward", lambda k: declared)
+        monkeypatch.setattr(gw, "resolve_secret_uris", lambda env, home: (env, []))
+        admission = _admission(capacity=1, max_procs=2)
+        got, _ = await gw._acquire_backend(
+            BackendPool(max_backends=2), key, prefetched, admission=admission, prewarm=True
+        )
+        entry = {"command": launch[0], "args": launch[1:], "env": declared}
+        assert got.governed_as.servers == {key.server_name: server_items(entry)}
+        if launch[0] == "own-server":
+            judged = got.governed_as.servers[key.server_name][0]
+            assert tmp_path.as_posix() in judged
+        exited.set()
+        await _settle()
         await admission.close()
 
     @pytest.mark.asyncio

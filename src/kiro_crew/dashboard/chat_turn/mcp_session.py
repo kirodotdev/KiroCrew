@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
+from collections.abc import Collection
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.backends import (
@@ -21,6 +22,7 @@ from kiro_crew.dashboard.chat_utils import (
     _live_child_instance,
     _redact_meta_for_role,
 )
+from kiro_crew.dashboard.chat_utils_injected_rows import TOOLS_WITHHELD_NOTICE_KIND
 from kiro_crew.dashboard.mcp_banner_dedupe import (
     forget_mcp_banner,
     rejected_banner_is_repeat,
@@ -356,7 +358,12 @@ async def _notice_unresolved_control_plane(
         if isinstance(cause, str) and cause:
             return
     append_and_surface(
-        state, slot, "notice", _unresolved_control_plane_notice(missing), "msg msg-warn"
+        state,
+        slot,
+        "notice",
+        _unresolved_control_plane_notice(missing),
+        "msg msg-warn",
+        meta={"kind": TOOLS_WITHHELD_NOTICE_KIND},
     )
 
 
@@ -367,8 +374,10 @@ _LEFT_OUT_NOTICE_NAMES = 8
 MCP_SERVERS_LEFT_OUT_KIND = "mcp_servers_left_out"
 
 
-def _crew_left_out_notice(provider: Any) -> str:
-    """The session-start notice naming the servers Crew left out as unstartable, or ``""``.
+def _crew_left_out_notice(provider: Any, told: Collection[str] = ()) -> str:
+    """The notice naming the servers Crew left out as unstartable, or ``""``.
+
+    A name in *told* is left out.
 
     Read off the session's MCP report (``crew_left_out``, filled by
     ``record_pruned`` from the array prune and the spec writer's command-not-found
@@ -388,7 +397,7 @@ def _crew_left_out_notice(provider: Any) -> str:
         return ""
     failed = set(payload.get("failed") or ())
     failures = payload.get("failures") or {}
-    names = [n for n in left_out if isinstance(n, str) and n in failed]
+    names = [n for n in left_out if isinstance(n, str) and n in failed and n not in told]
     if not names:
         return ""
     shown = [
@@ -411,14 +420,18 @@ def _crew_left_out_notice(provider: Any) -> str:
     )
 
 
-def _notice_crew_left_out_mcp(state: "DashboardState", slot: "_ChatSlot", provider: Any) -> None:
+def _notice_crew_left_out_mcp(
+    state: "DashboardState", slot: "_ChatSlot", provider: Any, told: Collection[str] = ()
+) -> None:
     """One notice row on a new session that Crew started without some of its MCP servers.
 
     A server whose command was not found never reaches the harness: the spec
-    writer drops it, or the array prune leaves it out. Apart from this row only
-    the session report and the Connections page say so. Best-effort.
+    writer drops it, or the array prune leaves it out. One that did not come up may be
+    replaced by an empty one (``acp.mcp_relay_note``), which a chat may learn only as
+    its first turn answers, so *told* names the servers an earlier row has. Apart from
+    this row only the session report and the Connections page say so. Best-effort.
     """
-    notice = _crew_left_out_notice(provider)
+    notice = _crew_left_out_notice(provider, told)
     if notice:
         append_and_surface(
             state, slot, "notice", notice, "msg msg-warn", meta={"kind": MCP_SERVERS_LEFT_OUT_KIND}
@@ -710,6 +723,10 @@ def _record_session_mcp_event(
     _publish_session_mcp_report(state, slot, provider)
 
 
+def _left_out_names(provider: Any) -> set[str]:
+    return set(getattr(_session_mcp_report(provider), "crew_left_out", ()))
+
+
 def _watch_session_mcp_report(state: "DashboardState", slot: "_ChatSlot", provider: Any) -> None:
     """Republish this slot's MCP report each time the session's servers move it.
 
@@ -717,7 +734,9 @@ def _watch_session_mcp_report(state: "DashboardState", slot: "_ChatSlot", provid
     those moves (a server that simply connects) yield no turn event. Called at
     turn admission, after the report was published once: the hook belongs to the
     session's current report, so each turn sets it on the report it will read.
+    A server Crew learns it left out after that gets its row here.
     """
+    told = _left_out_names(provider)
 
     def republish() -> None:
         # Only while the slot still shows THIS session's report: a reset clears
@@ -725,6 +744,10 @@ def _watch_session_mcp_report(state: "DashboardState", slot: "_ChatSlot", provid
         session_id = str(getattr(provider, "session_id", "") or "")
         if session_id and slot._mcp_report_session_id == session_id:
             _publish_session_mcp_report(state, slot, provider)
+            left_out = _left_out_names(provider)
+            if left_out - told:
+                _notice_crew_left_out_mcp(state, slot, provider, frozenset(told))
+                told.update(left_out)
 
     provider.set_mcp_report_changed_hook(republish)
 

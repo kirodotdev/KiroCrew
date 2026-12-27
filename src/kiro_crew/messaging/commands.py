@@ -67,6 +67,7 @@ from kiro_crew.cron import (
     never_fires,
 )
 from kiro_crew.cron_inflight import running_note, running_since_by_job
+from kiro_crew.cron_service.model import held_for_usage_limit
 from kiro_crew.cron_service.removed_runs import end_removed_runs
 from kiro_crew.messaging.empty_turn_copy import (
     EMPTY_TURN_NOTICE,
@@ -1138,6 +1139,8 @@ def _cron_list(cron_service: "CronService | Any", running: dict[str, float]) -> 
         last = ""
         if job.last_status == "ok":
             last = " ✓"
+        elif held_for_usage_limit(job.last_status, getattr(job, "last_error_kind", "")):
+            last = " ⏳"
         elif job.last_status == "error":
             last = " ❌"
         started = running.get(job.id)
@@ -1253,8 +1256,12 @@ async def cron_command_reply(
         return f"✅ Removed cron job `{job_id}`" if removed else f"❌ Job `{job_id}` not found"
     if action in ("pause", "resume"):
         enabled = action == "resume"
+        from kiro_crew.cron import CronTurnOnRefused
+
         try:
             changed = await cron_service.enable_job_async(job_id, enabled=enabled)
+        except CronTurnOnRefused as exc:
+            return f"❌ {exc}"
         except CronStoreBusy:
             return _CRON_BUSY
         except CronStoreUnreadable as exc:

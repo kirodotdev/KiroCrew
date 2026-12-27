@@ -1,6 +1,6 @@
 """What ``kirocrew-computer`` tells the model, pinned three ways.
 
-**The eleven tools, as ``tools/list`` advertises them, against a checked-in copy.**
+**The twelve tools, as ``tools/list`` advertises them, against a checked-in copy.**
 ``test/fixtures/computer_use_tools_list.json`` holds two halves, and they change on
 different terms.
 
@@ -63,7 +63,7 @@ ADVERTISING_PLATFORMS = (PLATFORM_MACOS, PLATFORM_LINUX, PLATFORM_WINDOWS)
 
 
 def advertised_on(platform: str) -> list[dict[str, Any]]:
-    """The eleven tool definitions as the shim advertises them on *platform*.
+    """The twelve tool definitions as the shim advertises them on *platform*.
 
     The definitions read the platform once, for the app examples in their text, so
     every platform's list can be read on any host.

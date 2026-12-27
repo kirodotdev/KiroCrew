@@ -13,7 +13,7 @@ Manager fields written: none.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 if TYPE_CHECKING:
     from kiro_crew.subagent import (
@@ -211,6 +211,7 @@ async def continue_conversation_async(
     approval_mode: str | None = None,
     silent: bool = False,
     _settings_from: str = "",
+    _live_place: "list[str] | None" = None,
 ) -> SubagentInfo | None:
     original, refusal = self._claim_continuation(conv_id, task, parent_session_key)
     if refusal is not None:
@@ -232,6 +233,7 @@ async def continue_conversation_async(
             approval_mode=approval_mode,
             silent=silent,
             _settings_from=_settings_from,
+            _live_place=_live_place,
         )
         raised = False
     finally:
@@ -286,8 +288,13 @@ def _inherited_memory_store(self: SubagentManager, conv_id: str) -> str:
     return self._continuation._inherited_memory_store_impl(conv_id)
 
 
-async def steer_run(self: SubagentManager, agent_id: str, message: str) -> tuple[bool, str]:
-    return await self._continuation.steer_run_impl(agent_id, message)
+async def steer_run(
+    self: SubagentManager,
+    agent_id: str,
+    message: str,
+    before_delivery: Callable[[], None] | None = None,
+) -> tuple[bool, str]:
+    return await self._continuation.steer_run_impl(agent_id, message, before_delivery)
 
 
 async def follow_up_run(self: SubagentManager, agent_id: str, message: str) -> tuple[bool, str]:

@@ -363,8 +363,8 @@ ACP_BACKENDS_MATE_WORKER_PROMPT_IN_CONTEXT = frozenset(
 # rather than as a drifted one.
 #
 # The per-tool rule binds here: this harness's declared ``registry.PerToolDeny`` is
-# ``WHOLE_SERVER``, so narrowing a dashboard tool withholds the whole mount and the
-# thread runs as plain chat.
+# ``RELAY``, so the mount starts through Crew's relay, which hides a switched-off
+# dashboard tool (``acp.mcp_relay_launch``).
 #
 # pi is a member, on the same two facts held for THIS harness:
 #
@@ -406,9 +406,8 @@ ACP_BACKENDS_MATE_WORKER_PROMPT_IN_CONTEXT = frozenset(
 # deepseek's array is built by its mirror (``providers/mirrors/deepseek.py``),
 # which places the spec's servers and the pooled broker stubs, and the member
 # mounts are appended to it as on every client-composed mirrored backend. No
-# per-tool deny path is verified for dsh, so the mirror withholds a narrowed
-# server whole (``PerToolDeny.WHOLE_SERVER``): a narrowed dashboard tool withholds
-# the whole mount and the thread runs as plain chat. ``disabled`` binds as it does
+# per-tool deny path is verified for dsh, so Crew's relay hides a switched-off
+# dashboard tool on the mount (``PerToolDeny.RELAY``). ``disabled`` binds as it does
 # on every backend. And an element whose command cannot start fails the WHOLE
 # session here (``mcp-stdio-rollback-live.jsonl``), so an entry that does not
 # resolve is never placed (``member_dispatch_session_server`` answers ``None``).
@@ -561,7 +560,9 @@ def crewmate_inherited_backend(main_backend: str) -> tuple[str, bool]:
     workers run on the same backend, the worker kit (``ACP_BACKENDS_MATE_WORKER_KIT``,
     which ``mate_worker.worker_kit_backend_refusal`` enforces). A backend outside any
     of them cannot carry one, so the Crew bot runs on KAS instead, with the second
-    value ``True`` so the caller logs and shows why (harness-parity H3). The
+    value ``True`` so the caller logs and shows why (harness-parity H3); where a
+    policy denies KAS, ``config.loader_builders._read_backend_choice`` decides where
+    it lands instead. The
     worker-kit check is what keeps an inherited deepseek from refusing
     every worker the Crew bot opens. Kiro CLI reads as KAS, as a
     stored ``member_acp_backend`` of ``kiro`` does: KAS is the Kiro backend that

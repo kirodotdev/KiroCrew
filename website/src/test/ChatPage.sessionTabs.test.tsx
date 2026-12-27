@@ -110,9 +110,11 @@ const SLOTS = [
   { key: 'chat-3', title: 'Third', messages: 1, running: false, mode: '', created: '', last_ts: '' },
 ]
 
-async function renderChatPage(props: { embedded?: boolean; embedMode?: 'chat' | 'sessions'; connected?: boolean; lastOwnTabOpen?: { slot: string; requestId: string } } = {}) {
+type PageProps = { embedded?: boolean; embedMode?: 'chat' | 'sessions'; connected?: boolean; lastOwnTabOpen?: { slot: string; requestId: string } }
+
+function buildStore(props: PageProps = {}) {
   apiMocks.chatSlots = vi.fn().mockResolvedValue(SLOTS)
-  const store = createTestStore({
+  return createTestStore({
     dashboard: {
       status: { platform: 'linux' }, connected: props.connected ?? true,
       slots: SLOTS,
@@ -132,6 +134,9 @@ async function renderChatPage(props: { embedded?: boolean; embedMode?: 'chat' | 
       ...(props.lastOwnTabOpen ? { lastOwnTabOpen: props.lastOwnTabOpen } : {}),
     } as never,
   })
+}
+
+async function mountChatPage(store: ReturnType<typeof createTestStore>, props: PageProps = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   let rendered!: ReturnType<typeof render>
   // Async act: the ChatPage and ThemeProvider boot queries resolve on microtasks
@@ -151,7 +156,12 @@ async function renderChatPage(props: { embedded?: boolean; embedMode?: 'chat' | 
     </QueryClientProvider>,
   )
   })
-  return { store, ...rendered }
+  return rendered
+}
+
+async function renderChatPage(props: PageProps = {}) {
+  const store = buildStore(props)
+  return { store, ...(await mountChatPage(store, props)) }
 }
 
 describe('ChatPage – session tab strip', () => {
@@ -384,6 +394,51 @@ describe('ChatPage – "Open Sessions in Their Own Tab"', () => {
     const { store } = await renderChatPage()
     newChat(store, 'chat-new', 'create-1')
     expect(tabOrder()).toEqual(['chat-new', 'chat-2'])
+  })
+
+  // ⌘N on another page (Settings, an app page) settles the create there, then
+  // goes to /chat: the chat page mounts on the new session and never sees the
+  // session the create opened over.
+  it('on, a new chat from another page opens beside the session it opened over', async () => {
+    chatConfigState.value = { sidebarClickOpensTab: true }
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2']))
+    const store = buildStore()
+    newChat(store, 'chat-new', 'create-1')
+    await mountChatPage(store)
+    expect(tabOrder()).toEqual(['chat-1', 'chat-new', 'chat-2'])
+  })
+
+  it('on, the first new chat from another page brings up the strip', async () => {
+    chatConfigState.value = { sidebarClickOpensTab: true }
+    const store = buildStore()
+    newChat(store, 'chat-new', 'create-1')
+    await mountChatPage(store)
+    expect(tabOrder()).toEqual(['chat-1', 'chat-new'])
+  })
+
+  it('on, coming back to the chat page does not bring back a tab the user closed', async () => {
+    // The store keeps the create's record until the next create, so the next
+    // visit must know the create already opened its tab.
+    chatConfigState.value = { sidebarClickOpensTab: true }
+    const store = buildStore()
+    const first = await mountChatPage(store)
+    newChat(store, 'chat-new', 'create-1')
+    expect(tabOrder()).toEqual(['chat-1', 'chat-new'])
+    act(() => { screen.getByLabelText(/^Close tab First/).click() })
+    expect(screen.queryByTestId('session-tab-strip')).toBeNull()
+    first.unmount()
+    await mountChatPage(store)
+    expect(screen.queryByTestId('session-tab-strip')).toBeNull()
+  })
+
+  it('turned on later, a new chat the chat page showed while it was off gets no tab on the next visit', async () => {
+    const store = buildStore()
+    const first = await mountChatPage(store)
+    newChat(store, 'chat-new', 'create-1')
+    first.unmount()
+    chatConfigState.value = { sidebarClickOpensTab: true }
+    await mountChatPage(store)
+    expect(screen.queryByTestId('session-tab-strip')).toBeNull()
   })
 
   // The Command Bar's session rows ask for their own tab (`opensTab`); the

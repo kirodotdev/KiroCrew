@@ -32,6 +32,7 @@ _HEX = frozenset(DIGITS + "abcdef")
 _PERMALINK_KINDS = frozenset({"commit", "blob", "tree"})
 _PERMALINK_READ = 512
 _ALNUM_SET = frozenset(ALNUM)
+_LOWER_DIGITS = frozenset(LOWER + DIGITS)
 # Query and fragment parameter separators (RFC 3986 and form encoding).
 _PARAM_STOPS = "?#&"
 _HEXDIGITS = frozenset(DIGITS + "abcdefABCDEF")
@@ -164,8 +165,13 @@ def detect_object_names(
 
 def _decoded_key(raw: str) -> str:
     """``raw`` percent-decoded (and ``+`` read as a space), with ASCII letters lowered."""
+    return ascii_lower(_decoded(raw))
+
+
+def _decoded(raw: str) -> str:
+    """``raw`` percent-decoded (and ``+`` read as a space), its case as written."""
     if "%" not in raw and "+" not in raw:
-        return ascii_lower(raw)
+        return raw
     out = bytearray()
     i = 0
     while i < len(raw):
@@ -180,7 +186,21 @@ def _decoded_key(raw: str) -> str:
         # surrogates, and a key is only compared, never written.
         out += b" " if ch == "+" else ch.encode("utf-8", "surrogatepass")
         i += 1
-    return ascii_lower(out.decode("utf-8", "replace"))
+    return out.decode("utf-8", "replace")
+
+
+def _snake_key(name: str) -> str:
+    """*name* with its words joined by ``_`` and ASCII letters lowered: ``-`` reads as
+    ``_``, and a word starts at an ASCII capital after an ASCII lower-case letter or digit,
+    so ``accessToken``, ``AccessToken`` and ``access-token`` are ``access_token``. Nothing
+    else is dropped or moved: a name that only holds a key (``xaccess_token``, ``pass_wd``,
+    ``_token``) is not that key, and a one-word key (``token``, ``sig``) gains no spelling.
+    """
+    words = "".join(
+        "_" + ch if i and "A" <= ch <= "Z" and name[i - 1] in _LOWER_DIGITS else ch
+        for i, ch in enumerate(name)
+    )
+    return ascii_lower(words).replace("-", "_")
 
 
 def _key_plan(rows: tuple[UrlParamRow, ...]) -> tuple[dict[str, UrlParamRow], int]:
@@ -200,7 +220,8 @@ def _secret_param_hits(
 
     The text is split on ``?``, ``#`` and ``&`` into parameters and each parameter at
     its first ``=``; a separator written ``&amp;`` (as a renderer decodes it in a link
-    destination) is one ``&``. The key is percent-decoded and compared case-insensitively. The
+    destination) is one ``&``. The key is percent-decoded and compared case-insensitively,
+    as written and then as :func:`_snake_key` spells it (``accessToken``, ``access-token``). The
     value ends before a byte of :data:`_VALUE_STOPS`; only a non-empty one is a hit, and
     a template (``${x}``) or a placeholder (:func:`_is_tag`) is none. The key and the
     separators stay.
@@ -212,7 +233,12 @@ def _secret_param_hits(
         eq = text.find("=", pos, stop)
         key = pos + 4 if text[pos - 1] == "&" and text.startswith("amp;", pos) else pos
         if eq != -1 and eq + 1 < stop and 0 < eq - key <= raw_max:
-            row = keys.get(_decoded_key(text[key:eq]))
+            raw = text[key:eq]
+            row = keys.get(_decoded_key(raw))
+            if row is None and (raw != ascii_lower(raw) or "-" in raw or "%" in raw):
+                # Not a key as written: its camel-case or dashed spelling may be one. Only
+                # a capital or a dash, plain or percent-encoded, makes that spelling differ.
+                row = keys.get(_snake_key(_decoded(raw)))
             value_end = first_of(text, eq + 1, _VALUE_STOPS, stop)
             if (
                 row is not None

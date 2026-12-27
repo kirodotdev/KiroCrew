@@ -60,6 +60,7 @@ _MEMBERS: dict[str, tuple[str, bool, str]] = {
     "_session_cap_figure": ("function", False, "agent_spec"),
     "_session_computer_use_gate": ("function", False, "agent_spec"),
     "_session_reading": ("function", False, "agent_spec"),
+    "_session_unlisted_skills": ("function", False, "agent_spec"),
     "_substitute_bot_name": ("function", False, "agent_spec"),
     "_dedup_triggered_bodies": ("function", False, "delivery_records"),
     "_forget_shown_lessons": ("function", False, "delivery_records"),

@@ -2,7 +2,7 @@
 // Regenerate with `npm run gen:ui`; the plans themselves are in guidePlans.gen.ts.
 
 /** The `build_digest` of the packaged index this bundle was built with (see `guideBuildDigest`). */
-export const GUIDE_BUILD_DIGEST = "sha256:c11651d6bdbf2f98f8fdbbe18612b91786b6490d887d8848b5b3a8a16509f2ec"
+export const GUIDE_BUILD_DIGEST = "sha256:4602c19bffafa7ed8abaa7d4d0a294466d4f264a6673495cc5231acc1f08dcd8"
 
 /** Curated location ids: the only ids a live observation may name. */
 export const GUIDE_OBSERVABLE_IDS: readonly string[] = [
@@ -112,6 +112,8 @@ export const GUIDE_OBSERVABLE_IDS: readonly string[] = [
   "memory.test-recall",
   "notifications.clear-all",
   "notifications.detail.mark-unread",
+  "notifications.inbox.clear-all",
+  "notifications.inbox.list",
   "notifications.mark-all-read",
   "notifications.mute-channel",
   "notifications.page-clear-all",
@@ -339,6 +341,7 @@ export const GUIDE_CAUTION_LOCATIONS: readonly string[] = [
   "backup.import-file",
   "composer.automation.stop-monitor",
   "notifications.clear-all",
+  "notifications.inbox.clear-all",
   "notifications.page-clear-all",
   "schedule.cancel-run",
   "schedule.delete",

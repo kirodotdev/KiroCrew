@@ -7,13 +7,16 @@ collapse and hide the app's other windows from the model. This tool lists them.
 The cases pinned below:
 
 * an auxiliary window in front of the main one: both are listed, front to back;
-* the target policy refuses a denied app before listing, and hides a denied window;
+* the target policy refuses a denied app before listing, and hides a denied window,
+  judged by the window's own identity where the driver reads one;
 * the reply goes through the observation ceiling and the redaction pass;
 * every listing ends with a static note that windows can be left out, each field is
   redacted before it is clipped, and a driver failure is an error, not an empty
   listing;
-* the class table carries ``mutate`` for the tool, and a call with no read-only ACP
-  kind is not auto-approved, which the ACP kind decides whatever the class.
+* the class table gives the tool ``mutate``, its default, so the read-only auto-approve
+  helper does not pass it. A call with no read-only ACP kind reaches the prompt;
+* a driver that does not list windows refuses through the base class, and the tool
+  is offered only where the driver lists windows.
 
 Zero native calls: every case runs on the shipped fake backend. Each platform's own
 enumeration is pinned in that platform's test file.
@@ -41,23 +44,17 @@ from kiro_crew.computer_use import (
     windows_driver,
 )
 from kiro_crew.computer_use.backend import ComputerUseBackend
-from kiro_crew.computer_use.driver_runtime.backend import CuaBackend
+from kiro_crew.computer_use.render import UNLISTED_WINDOWS_NOTE
 from kiro_crew.computer_use.types import (
     ALL_TOOLS,
-    DRIVER_AUTO,
-    DRIVER_CHOICES,
-    DRIVER_UPSTREAM,
     ERROR_PREFIX,
     MUTATING_TOOLS,
+    OBS_WINDOW_TITLES,
     PLATFORM_LINUX,
     PLATFORM_MACOS,
     PLATFORM_WINDOWS,
     READ_ONLY_TOOLS,
-    TOOL_CLICK,
-    TOOL_GET_STATE,
-    TOOL_LIST_APPS,
     TOOL_LIST_WINDOWS,
-    UNLISTED_WINDOWS_NOTE,
     AppRef,
     DriverResult,
     WindowRef,
@@ -66,10 +63,11 @@ from kiro_crew.hooks import TOOL_ALLOW, TOOL_AUTO_APPROVE, HookManager, _cu_read
 from kiro_crew.platform.governance_parts.tool_calls import (
     CU_CLASS_MUTATE,
     CU_CLASS_OBSERVE,
+    CU_MCP_SERVER,
     computer_use_action_classes,
 )
 from kiro_crew.testing.fake_computer_use import FAKE_FILES_APP, FakeComputerUseBackend
-from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.testing.synthetic_credentials import B64, github_classic, synth
 
 # A tiny helper window listed BEFORE the real document window.
 _HELPER_ID = 9101
@@ -112,7 +110,9 @@ def test_list_windows_of_a_denied_app_is_refused(keystone: Path, fake_backend):
 def test_list_windows_hides_a_window_whose_title_the_operator_denies(keystone: Path, fake_backend):
     """``extra_denied_apps`` matches window titles, so a sibling whose title it denies
     stays out of the listing exactly as ``computer_list_apps`` keeps it out, even
-    though the resolved (default) window passes the policy."""
+    though the resolved (default) window passes the policy. No listed window carries
+    an identity of its own, so each is judged by the app's identity and its own title:
+    the allowed one is listed beside the left-out one."""
     _enable(keystone, extra_denied_apps=[FAKE_FILES_APP.window_title])
     _stage_two_windows(fake_backend)
     out = _dispatch(TOOL_LIST_WINDOWS, app=FAKE_FILES_APP.name)
@@ -120,22 +120,6 @@ def test_list_windows_hides_a_window_whose_title_the_operator_denies(keystone: P
     assert f"window_id {_HELPER_ID}" in out
     assert f"window_id {_MAIN_ID}" not in out
     assert FAKE_FILES_APP.window_title not in out
-
-
-def test_list_windows_judges_each_window_by_its_own_identity(keystone: Path, fake_backend):
-    """A window whose own app name the operator blocks stays out even when it shares the
-    resolved window's pid, and a window of another allowed name is still listed."""
-    _enable(keystone, extra_denied_apps=["blocked.app"])
-    mk = lambda wid, name, title: replace(  # noqa: E731
-        FAKE_FILES_APP, window_id=wid, name=name, bundle_id=f"{name}.app", window_title=title
-    )
-    fake_backend.extra_windows = {
-        FAKE_FILES_APP.key: (mk(9104, "blocked", "Inbox"), mk(9105, "other", "Docs"))
-    }
-    out = _dispatch(TOOL_LIST_WINDOWS, app=FAKE_FILES_APP.name)
-    assert not out.startswith(ERROR_PREFIX), out
-    assert "window_id 9105" in out
-    assert "window_id 9104" not in out and "Inbox" not in out
 
 
 def test_list_windows_hides_a_kiro_crew_window_of_the_app(keystone: Path, fake_backend):
@@ -246,26 +230,6 @@ def test_list_windows_of_an_app_whose_windows_closed_after_resolving_shows_none(
     assert any(name == "list_windows" for name, _ in fake_backend.calls)
 
 
-def test_a_listing_the_driver_could_not_read_in_full_says_so(
-    keystone: Path, fake_backend, monkeypatch: pytest.MonkeyPatch
-):
-    """The driver's note that some windows went unread reaches the reply, after the
-    listing, so a short listing never reads as every window the app has."""
-    _enable(keystone)
-    note = "Some windows may be missing: 1 app(s) could not be read in full."
-    listed = fake_backend.list_windows
-
-    def cut(app: AppRef) -> DriverResult:
-        return replace(listed(app), text=note)
-
-    monkeypatch.setattr(fake_backend, "list_windows", cut)
-    out = _dispatch(TOOL_LIST_WINDOWS, app=FAKE_FILES_APP.name)
-    assert not out.startswith(ERROR_PREFIX), out
-    assert f"window_id {_MAIN_ID}" in out
-    assert out.endswith(note), out
-    assert out.index(UNLISTED_WINDOWS_NOTE) < out.index(note)
-
-
 def test_a_credential_in_a_window_title_is_redacted_in_the_listing(keystone: Path, fake_backend):
     """Window titles are user content; the listing ends with the redaction pass."""
     _enable(keystone)
@@ -301,6 +265,27 @@ def test_a_credential_the_field_clip_would_cut_is_still_redacted(field: str):
     assert token[:4] not in out, out
 
 
+def test_list_windows_declares_the_window_titles_channel_to_the_gate(
+    keystone: Path, fake_backend, monkeypatch: pytest.MonkeyPatch
+):
+    """Window titles are the user data the listing discloses, so the dispatcher names
+    that channel to ``gate.require_computer_use``, as it does for the app list."""
+    _enable(keystone)
+    seen: list[dict] = []
+    real = gate.require_computer_use
+
+    def recording(action: str, **kwargs):
+        seen.append({"action": action, **kwargs})
+        return real(action, **kwargs)
+
+    monkeypatch.setattr(gate, "require_computer_use", recording)
+    out = _dispatch(TOOL_LIST_WINDOWS, app=FAKE_FILES_APP.name)
+    assert not out.startswith(ERROR_PREFIX), out
+    assert [call["observations"] for call in seen if call["action"] == TOOL_LIST_WINDOWS] == [
+        (OBS_WINDOW_TITLES,)
+    ]
+
+
 def test_list_windows_goes_through_the_observation_ceiling(
     keystone: Path, fake_backend, monkeypatch: pytest.MonkeyPatch
 ):
@@ -330,49 +315,50 @@ def test_list_windows_goes_through_the_observation_ceiling(
 
 
 def test_list_windows_is_not_an_observation():
-    """The class table records the listing as ``mutate``, not ``observe``, and the
-    tool-set partition puts it with the tools meant to be approved per call. The row
-    documents that intent; the gate's decision for this tool rests on the ACP kind
-    (see the gate test below)."""
+    """The class table gives the listing ``mutate``, its default for a tool with no row,
+    not ``observe``, and the tool-set partition puts it in ``MUTATING_TOOLS`` with the
+    input tools."""
     assert computer_use_action_classes(TOOL_LIST_WINDOWS) == (CU_CLASS_MUTATE,)
     assert CU_CLASS_OBSERVE not in computer_use_action_classes(TOOL_LIST_WINDOWS)
     assert TOOL_LIST_WINDOWS in MUTATING_TOOLS
     assert TOOL_LIST_WINDOWS not in READ_ONLY_TOOLS
 
 
-@pytest.mark.parametrize(
-    ("tool", "auto_approved"),
-    [
-        (TOOL_LIST_APPS, True),
-        (TOOL_GET_STATE, True),
-        (TOOL_LIST_WINDOWS, False),
-        (TOOL_CLICK, False),
-    ],
-)
-def test_read_only_auto_approve_helper_passes_only_the_observation_tools(
-    monkeypatch: pytest.MonkeyPatch, tool: str, auto_approved: bool
+@pytest.mark.parametrize("trusted", [True, False], ids=["host-trusted", "untrusted"])
+def test_the_read_only_auto_approve_helper_does_not_pass_the_listing(
+    monkeypatch: pytest.MonkeyPatch, trusted: bool
 ):
-    """With Computer Use enabled, ``_cu_read_only_auto_approve`` reads the class table:
-    it passes the two ``observe`` tools and refuses ``computer_list_windows``, the same
-    answer it gives a click. This pins the helper's reading of the table, not a gate
-    decision: the gate calls the helper only for kind ``read`` or ``fetch``, which its
-    kind allow-list has already auto-approved for every tool."""
+    """With Computer Use enabled, ``_cu_read_only_auto_approve`` passes a
+    ``kirocrew-computer`` identity only when it is host-trusted and names a tool the
+    class table calls ``observe``. The listing's class is ``mutate``, the table's
+    default, so it is not passed under either identity."""
     from kiro_crew.computer_use import enable_state
 
     monkeypatch.setattr(enable_state, "is_enabled", lambda: True)
-    assert _cu_read_only_auto_approve(f"mcp__kirocrew-computer__{tool}") is auto_approved
+    passed = _cu_read_only_auto_approve(
+        TOOL_LIST_WINDOWS, CU_MCP_SERVER, mcp_identity_trusted=trusted
+    )
+    assert passed is False
 
 
+@pytest.mark.parametrize("trusted", [True, False], ids=["host-trusted", "untrusted"])
 @pytest.mark.parametrize("kind", ["", "other"])
-def test_the_gate_prompts_for_list_windows_without_a_read_only_kind(kind: str):
+def test_the_gate_prompts_for_list_windows_without_a_read_only_kind(
+    monkeypatch: pytest.MonkeyPatch, kind: str, trusted: bool
+):
     """At the PreToolUse gate a listing call with no ACP kind, or kind ``other``, is
-    not auto-approved: it reaches the approval prompt.
+    not auto-approved: it reaches the approval prompt. That holds with Computer Use
+    enabled, under the host-trusted ``kirocrew-computer`` identity and under an
+    untrusted one."""
+    from kiro_crew.computer_use import enable_state
 
-    This does not pin the ``mutate`` row. No ``kirocrew-computer`` call without a
-    ``read`` or ``fetch`` kind is auto-approved, ``computer_list_apps`` included, and
-    the test passes with the row set to ``observe``."""
+    monkeypatch.setattr(enable_state, "is_enabled", lambda: True)
     listing = HookManager().on_tool_call(
-        f"mcp__kirocrew-computer__{TOOL_LIST_WINDOWS}", tool_kind=kind
+        f"mcp__kirocrew-computer__{TOOL_LIST_WINDOWS}",
+        tool_kind=kind,
+        mcp_server_name=CU_MCP_SERVER,
+        mcp_tool_name=TOOL_LIST_WINDOWS,
+        mcp_identity_trusted=trusted,
     )
     assert listing.action == TOOL_ALLOW
     assert listing.action != TOOL_AUTO_APPROVE
@@ -388,14 +374,203 @@ def test_a_window_title_over_the_field_limit_is_clipped_in_the_listing():
     assert "…" in out
 
 
-@pytest.mark.parametrize("tool", [TOOL_LIST_WINDOWS, TOOL_CLICK])
-def test_a_read_kind_auto_approves_a_listing_as_it_does_a_click(tool: str):
-    """The ACP kind decides at the gate, not the class: a frame that says kind ``read``
-    is auto-approved by the kind allow-list in ``_tier_read_only`` before the class
-    table is read, for the listing and for a click alike. kiro-cli stamps no kind on an
-    MCP frame, so there every Computer Use call reaches the prompt."""
-    decision = HookManager().on_tool_call(f"mcp__kirocrew-computer__{tool}", tool_kind="read")
-    assert decision.action == TOOL_AUTO_APPROVE
+def test_an_app_label_over_the_field_limit_is_clipped_in_the_listing():
+    """The app label in the listing's header is clipped to 200 characters, as a title is."""
+    name = "Reports " + "y" * 250
+    out = render.render_windows(replace(FAKE_FILES_APP, name=name, bundle_id=""), ())
+    assert name not in out
+    assert name[:200] + "…" in out
+
+
+def _long_listing(count: int = 200) -> "tuple[WindowRef, ...]":
+    """*count* windows whose listing is far over one reply: long titles, every seventh
+    untitled, every third with no rect."""
+    return tuple(
+        WindowRef(
+            window_id=5000 + i,
+            title="" if i % 7 == 3 else f"Report {i} " + "word " * 38,
+            bounds=None if i % 3 == 1 else (10.0 + i, 20.0, 640.0, 480.0),
+        )
+        for i in range(count)
+    )
+
+
+def _listed_ids(out: str) -> list[int]:
+    return [int(line.split()[2]) for line in out.splitlines() if line.startswith("- window_id ")]
+
+
+def test_a_long_window_listing_fits_the_reply_and_counts_the_rest():
+    """A listing over ``render.TREE_RESPONSE_BUDGET`` keeps the leading windows that fit
+    and says how many are not listed, as a long app list does. The header still counts
+    every window, and the closing note still ends the listing."""
+    windows = _long_listing()
+    out = render.render_windows(FAKE_FILES_APP, windows)
+    assert render.reply_length(out) <= render.TREE_RESPONSE_BUDGET
+    assert render.reply_length(out) > render.TREE_RESPONSE_BUDGET - 1_000
+    listed = _listed_ids(out)
+    assert 0 < len(listed) < len(windows)
+    assert render.WINDOWS_CUT_NOTE.format(count=len(windows) - len(listed)) in out
+    assert out.startswith(f"{len(windows)} on-screen window(s)")
+    assert out.endswith("\n" + UNLISTED_WINDOWS_NOTE)
+    # An untitled window and one with no rect are among those kept.
+    lines = out.splitlines()
+    assert "- window_id 5003 (untitled) @ x=13,y=20 640x480" in lines
+    assert next(line for line in lines if line.startswith("- window_id 5001 ")).endswith('"')
+
+
+def test_a_long_window_listing_keeps_the_first_windows_in_the_drivers_order():
+    """The windows kept are the leading ones, front to back as the driver gave them:
+    none is skipped and none is reordered."""
+    windows = _long_listing()
+    listed = _listed_ids(render.render_windows(FAKE_FILES_APP, windows))
+    assert listed == [win.window_id for win in windows][: len(listed)]
+
+
+def test_a_long_window_listing_reaches_the_model_whole(keystone: Path, fake_backend):
+    """Through the dispatcher the reply is under ``render.REPLY_LIMIT``, the size past
+    which the engine shows the model only the two ends of a reply."""
+    _enable(keystone)
+    fake_backend.extra_windows = {
+        FAKE_FILES_APP.key: tuple(
+            replace(FAKE_FILES_APP, window_id=win.window_id, window_title=win.title or "Untitled")
+            for win in _long_listing()
+        )
+    }
+    out = _dispatch(TOOL_LIST_WINDOWS, app=FAKE_FILES_APP.name)
+    assert not out.startswith(ERROR_PREFIX), out
+    assert render.reply_length(out) <= render.REPLY_LIMIT
+    assert "not listed for length" in out
+
+
+def test_a_long_listing_of_wide_titles_fits_by_the_length_the_engine_counts():
+    """A character outside the BMP is two UTF-16 units, and the engine counts units: a
+    listing of such titles fits by ``render.reply_length``, not by its count of
+    characters, and the note counts the rest."""
+    windows = tuple(WindowRef(window_id=6000 + i, title="\U0001f600" * 200) for i in range(150))
+    out = render.render_windows(FAKE_FILES_APP, windows)
+    assert render.reply_length(out) <= render.TREE_RESPONSE_BUDGET
+    listed = _listed_ids(out)
+    assert 0 < len(listed) < len(windows)
+    assert render.WINDOWS_CUT_NOTE.format(count=len(windows) - len(listed)) in out
+
+
+def test_a_value_after_a_line_separator_in_a_title_is_withheld():
+    """A title holds ``Authorization: Bearer``, a line separator and a value. Flattened
+    to one line the value stands beside the header's name, and the pass over the whole
+    listing withholds it."""
+    value = synth(40, B64, 91)
+    title = "Authorization: Bearer" + "\u2028" + value
+    out = render.render_windows(FAKE_FILES_APP, (WindowRef(window_id=5, title=title),))
+    assert _listed_ids(out) == [5]
+    assert value not in out
+
+
+def test_the_listing_note_says_a_window_off_the_screen_is_not_listed():
+    """The closing note names a window that is not on the user's screen now, in the
+    words the app list marks such an app with, so an empty listing of an app that list
+    shows does not read as an app with no window."""
+    assert render.OTHER_SPACE_MARK.strip(" ()") in UNLISTED_WINDOWS_NOTE
+    assert render.render_windows(FAKE_FILES_APP, ()).endswith("\n" + UNLISTED_WINDOWS_NOTE)
+
+
+def test_a_short_window_listing_is_not_cut():
+    """A listing inside the budget lists every window and carries no count of a rest."""
+    windows = _long_listing(count=40)
+    out = render.render_windows(FAKE_FILES_APP, windows)
+    assert _listed_ids(out) == [win.window_id for win in windows]
+    assert "not listed for length" not in out
+
+
+def test_a_budget_no_window_line_fits_leaves_the_header_the_count_and_the_note(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """With no room for a single window line the listing is its header, the count of
+    all its windows and the closing note. A real line is far under the budget (a label
+    and a title of 200 characters each at most), so the budget is lowered here."""
+    monkeypatch.setattr(render, "TREE_RESPONSE_BUDGET", 150)
+    windows = (WindowRef(window_id=5, title="Quarterly report " * 9),)
+    out = render.render_windows(FAKE_FILES_APP, windows)
+    assert _listed_ids(out) == []
+    assert out.splitlines() == [
+        out.splitlines()[0],
+        render.WINDOWS_CUT_NOTE.format(count=1),
+        UNLISTED_WINDOWS_NOTE,
+    ]
+    assert out.startswith("1 on-screen window(s)")
+
+
+_DASHES, _KIND = "-" * 5, "RSA PRIVATE" + " KEY"
+_KEY_BEGIN, _KEY_END = f"{_DASHES}BEGIN {_KIND}{_DASHES}", f"{_DASHES}END {_KIND}{_DASHES}"
+_KEY_BODY = [synth(64, B64, seed) for seed in range(6)]
+_PROSE = "The river path is open again. "
+
+
+def _key_parts() -> set[str]:
+    return {line[i : i + 10] for line in _KEY_BODY for i in range(0, len(line) - 9, 5)}
+
+
+@pytest.mark.parametrize("opens_in", ["a-title", "the-app-label"])
+def test_a_key_over_the_texts_of_a_window_listing_is_taken_out(opens_in: str):
+    """A private key whose lines are spread over the listing's texts, one line a text,
+    shows none of its body: the label and the titles are read together, as the texts of
+    an app list are, and no body line alone looks like a credential. Every window is
+    still listed, an untitled one among them."""
+    opening = _PROSE * 9 + _KEY_BEGIN
+    titles = [*_KEY_BODY[:3], "", *_KEY_BODY[3:], _KEY_END, "After"]
+    app = FAKE_FILES_APP
+    if opens_in == "the-app-label":
+        app = replace(FAKE_FILES_APP, bundle_id=opening)
+    else:
+        titles = [opening, *titles]
+    windows = tuple(WindowRef(window_id=70 + i, title=title) for i, title in enumerate(titles))
+    out = render.render_windows(app, windows)
+    assert sorted(part for part in _key_parts() if part in out) == []
+    assert _listed_ids(out) == [win.window_id for win in windows]
+    assert f"- window_id {70 + titles.index('')} (untitled)" in out
+    assert '"After"' in out
+
+
+def test_each_listing_line_carries_the_window_rect():
+    """The rect tells a 66x20 helper from the document window, so each line shows it."""
+    win = WindowRef(window_id=5, title="Doc", bounds=(152.0, 73.0, 656.0, 422.0))
+    out = render.render_windows(FAKE_FILES_APP, (win,))
+    assert '- window_id 5 "Doc" @ x=152,y=73 656x422' in out
+
+
+def test_list_windows_judges_each_window_by_its_own_identity(
+    keystone: Path, fake_backend, monkeypatch: pytest.MonkeyPatch
+):
+    """Where the driver reads an identity per window, as the Linux driver does, a window
+    whose own app name the operator blocks stays out even when it shares the resolved
+    window's pid, and a window of another allowed name is still listed."""
+    _enable(keystone, extra_denied_apps=["blocked.app"])
+    mk = lambda wid, name, title: replace(  # noqa: E731
+        FAKE_FILES_APP, window_id=wid, name=name, bundle_id=f"{name}.app", window_title=title
+    )
+    own = {9104: mk(9104, "blocked", "Inbox"), 9105: mk(9105, "other", "Docs")}
+    fake_backend.extra_windows = {FAKE_FILES_APP.key: tuple(own.values())}
+    listed = fake_backend.list_windows
+
+    def with_identity(app: AppRef) -> DriverResult:
+        result = listed(app)
+        windows = tuple(replace(w, app=own.get(w.window_id)) for w in result.windows)
+        return replace(result, windows=windows)
+
+    monkeypatch.setattr(fake_backend, "list_windows", with_identity)
+    out = _dispatch(TOOL_LIST_WINDOWS, app=FAKE_FILES_APP.name)
+    assert not out.startswith(ERROR_PREFIX), out
+    assert "window_id 9105" in out
+    assert "window_id 9104" not in out and "Inbox" not in out
+
+
+def test_a_driver_that_does_not_list_windows_refuses_through_the_base_class():
+    """``ComputerUseBackend.list_windows`` is not abstract: a driver that has no
+    enumeration yet inherits a refusal that names the tool and the platform, and the
+    dispatcher returns it as an error rather than an empty listing."""
+    result = ComputerUseBackend.list_windows(FakeComputerUseBackend(), FAKE_FILES_APP)
+    assert result.ok is False
+    assert result.text == backend.LIST_WINDOWS_UNSUPPORTED.format(platform="fake")
+    assert "computer_list_windows" in result.text
 
 
 # ── Where the tool is listed ──
@@ -404,8 +579,8 @@ def test_a_read_kind_auto_approves_a_listing_as_it_does_a_click(tool: str):
 def test_tools_list_leaves_out_list_windows_where_the_driver_cannot_list_windows(
     keystone: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    """Every call would cost an approval and then refuse, so the model is not offered
-    the tool; the other tools stay listed."""
+    """Every call would refuse, after an approval where the gate asks for one, so the
+    model is not offered the tool; the other tools stay listed."""
     _enable(keystone)
     monkeypatch.setattr(mcp_computer, "driver_lists_windows", lambda: False)
     names = [tool["name"] for tool in mcp_computer._list_tools()]
@@ -414,36 +589,28 @@ def test_tools_list_leaves_out_list_windows_where_the_driver_cannot_list_windows
     assert TOOL_LIST_WINDOWS in [tool["name"] for tool in mcp_computer._list_tools()]
 
 
-def test_driver_lists_windows_reads_this_platform_and_the_driver_choice(
-    monkeypatch: pytest.MonkeyPatch,
-):
+def test_driver_lists_windows_reads_this_platform(monkeypatch: pytest.MonkeyPatch):
     here = backend.platform_id_for_current_os()
-    monkeypatch.setattr(backend, "WINDOW_LISTING_DRIVERS", frozenset({(here, DRIVER_AUTO)}))
-    assert backend.driver_lists_windows(DRIVER_AUTO) is True
-    assert backend.driver_lists_windows(DRIVER_UPSTREAM) is False
-    monkeypatch.setattr(backend, "_driver_choice", lambda: None)
-    assert backend.driver_lists_windows() is True, "an unreadable choice reads as auto"
+    monkeypatch.setattr(backend, "WINDOW_LISTING_PLATFORMS", frozenset({here}))
+    assert backend.driver_lists_windows() is True
+    monkeypatch.setattr(backend, "WINDOW_LISTING_PLATFORMS", frozenset())
+    assert backend.driver_lists_windows() is False
 
 
-def _built_driver(platform_id: str, choice: str) -> type:
-    """The class ``select_default_backend`` builds for *platform_id* and *choice*."""
-    if choice == DRIVER_UPSTREAM:
-        return backend.UnsupportedBackend if platform_id == PLATFORM_MACOS else CuaBackend
-    return {
-        PLATFORM_MACOS: macos_driver.MacOSBackend,
-        PLATFORM_WINDOWS: windows_driver.WindowsBackend,
-        PLATFORM_LINUX: linux_driver.LinuxBackend,
-    }[platform_id]
+#: The class ``select_default_backend`` builds on each platform.
+_BUILT_DRIVER = {
+    PLATFORM_MACOS: macos_driver.MacOSBackend,
+    PLATFORM_WINDOWS: windows_driver.WindowsBackend,
+    PLATFORM_LINUX: linux_driver.LinuxBackend,
+}
 
 
-def test_the_window_listing_drivers_are_the_ones_that_override_list_windows():
-    """The table the tool list reads names exactly the drivers that list windows, so
-    a driver that gains ``list_windows`` is listed and one without it is not."""
+def test_the_window_listing_platforms_are_the_ones_whose_driver_overrides_list_windows():
+    """The table the tool list reads names exactly the platforms whose driver lists
+    windows, so a driver that gains ``list_windows`` is listed and one without it is not."""
     overriding = {
-        (platform_id, choice)
-        for platform_id in (PLATFORM_MACOS, PLATFORM_WINDOWS, PLATFORM_LINUX)
-        for choice in DRIVER_CHOICES
-        if (cls := _built_driver(platform_id, choice)) is not backend.UnsupportedBackend
-        and cls.list_windows is not ComputerUseBackend.list_windows
+        platform_id
+        for platform_id, cls in _BUILT_DRIVER.items()
+        if cls.list_windows is not ComputerUseBackend.list_windows
     }
-    assert backend.WINDOW_LISTING_DRIVERS == overriding
+    assert backend.WINDOW_LISTING_PLATFORMS == overriding

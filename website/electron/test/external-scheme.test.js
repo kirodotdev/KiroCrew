@@ -405,6 +405,43 @@ describe("createWindowOpenHandler", () => {
       assert.equal(asked.length, 2, "without remember, the next link asks again");
     });
 
+    it("tells the page when the OS has no editor to hand the confirmed link to", async () => {
+      const failed = [];
+      const popout = { id: 3 };
+      const { handler } = harness({
+        confirmOpen: async () => ({ open: true }),
+        openExternal: () => Promise.reject(new Error("no handler")),
+        onOpenFailed: (url, source) => failed.push([url, source]),
+      });
+      handler({ url: LINK }, popout);
+      await settle();
+      assert.deepEqual(failed, [[LINK, popout]]);
+    });
+
+    it("tells the page about a refused remembered editor link, and stays silent on a cancel", async () => {
+      const failed = [];
+      const remembered = new Set();
+      let answer = { open: true, remember: true };
+      const { handler } = harness({
+        confirmOpen: async () => answer,
+        rememberedEditorTargets: remembered,
+        openExternal: () => Promise.reject(new Error("no handler")),
+        onOpenFailed: (url) => failed.push(url),
+      });
+      handler({ url: LINK });
+      await settle();
+      handler({ url: "vscode://file/Users/me/b.ts:2" });
+      await settle();
+      assert.equal(failed.length, 2, "the first confirmed link and the remembered one both report");
+
+      failed.length = 0;
+      remembered.clear();
+      answer = { open: false };
+      handler({ url: LINK });
+      await settle();
+      assert.deepEqual(failed, [], "a cancelled prompt opens nothing and says nothing");
+    });
+
     it("skips the prompt for the same editor and host after 'Don't ask again'", async () => {
       const asked = [];
       const remembered = new Set();
