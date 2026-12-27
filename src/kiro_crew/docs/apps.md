@@ -167,6 +167,25 @@ credential files, or whose data Kiro Crew hides itself (Meetings, AWS Control), 
 sealed this way. None of this is enforced on Windows, with `agent.sandbox` `off`, or for a
 macOS spawn delegated to kiro-cli's own sandbox.
 
+### Private package registries
+
+The steps that write an app's folder (a Node backend's `npm install` at start, the
+app's lifecycle scripts, and a pip install of a local-path requirement) do not read your
+user-level tool config: `~/.npmrc`, your user `pip.conf` (`~/.config/pip/pip.conf` or
+`~/.pip/pip.conf`), packages in your Python user site, or your global git config. An
+agent's sandboxed shell can write those files, and these steps run with write access to
+the app folder, so reading them would let the shell plant code there. Environment
+variables such as `NPM_CONFIG_REGISTRY` or `PIP_INDEX_URL` do not reach these steps
+either. On Windows they still read your user config.
+
+To install from a private registry, put the setting in the tool's global config, which
+these steps still read. For npm, `npm config get globalconfig` prints that file for the
+npm Kiro Crew uses (nvm's first, then the one on your `PATH`), and
+`npm config set registry https://npm.example.com/ --location=global` writes to it; an
+`//npm.example.com/:_authToken=...` line there works too. For pip, put `index-url` in
+the global `pip.conf`: `/Library/Application Support/pip/pip.conf` on macOS, or
+`/etc/pip.conf` on Linux. `python3 -m pip config debug` lists every file pip reads.
+
 The full boundary, including what revocation cannot reach, is in
 [the app platform trust model](https://github.com/kirodotdev/KiroCrew/blob/main/docs/architecture/app-platform-trust-model.md)
 — a contributor document in the repository, and the source of truth for this section.
