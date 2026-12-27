@@ -1728,11 +1728,20 @@ class TestRoutes:
         for bad in ("0", "x", "-1", "1" * 19, "%C2%B2"):
             r = await client.get(f"{path}?before={bad}")
             assert (r.status, (await r.json())["error"]["code"]) == (400, "invalid_request")
+        # A smaller page on request; without one, the whole page as before.
+        assert (await client.get(f"{path}?limit=50&before=7")).status == 200
+        assert (await client.get(f"{path}?limit=200")).status == 200
+        for bad in ("0", "201", "x", "-1", "1000", "%C2%B2"):
+            r = await client.get(f"{path}?limit={bad}")
+            assert r.status == 400, bad
+            assert (await r.json())["error"]["code"] == "invalid_request"
         reads = [a for t, a in client.chat.calls if t == "list_messages"]
         # Each read is for the owner, so its rows say which ones the owner has not read.
         assert reads == [
             {"conversation": "launch", "limit": 200, "person": "owner"},
             {"conversation": "launch", "limit": 200, "person": "owner", "before": 7},
+            {"conversation": "launch", "limit": 50, "person": "owner", "before": 7},
+            {"conversation": "launch", "limit": 200, "person": "owner"},
         ]
 
     @pytest.mark.asyncio

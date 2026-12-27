@@ -7129,6 +7129,14 @@ paths:
         schema:
           type: string
           pattern: ^[0-9]{1,18}$
+      - name: limit
+        in: query
+        required: false
+        description: Rows in the page, from 1 to 200. Without it, 200.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
       responses:
         '200':
           description: Up to 200 messages and membership changes, oldest first

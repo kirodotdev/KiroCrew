@@ -11083,6 +11083,17 @@
               "pattern": "^[0-9]{1,18}$",
               "type": "string"
             }
+          },
+          {
+            "description": "Rows in the page, from 1 to 200. Without it, 200.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
           }
         ],
         "responses": {

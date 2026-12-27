@@ -4341,6 +4341,10 @@ export type ListBotMessagingMessagesData = {
          * The id of the oldest row already shown; the page of up to 200 rows above it. Without it, the latest page. A full page means older rows may be left.
          */
         before?: string;
+        /**
+         * Rows in the page, from 1 to 200. Without it, 200.
+         */
+        limit?: number;
     };
     url: '/v1/crew/bot-messaging/conversations/{conversation_id}/messages';
 };

@@ -320,18 +320,20 @@ async def _conversations(request: web.Request) -> web.Response:
     )
 
 
-#: Rows one read of a channel's timeline returns; a full page means older ones may
-#: be left, read with ``?before=`` the oldest row's id.
+#: Most rows one read of a channel's timeline returns, and the page a read without
+#: ``?limit=`` gets; a full page means older ones may be left, read with ``?before=``
+#: the oldest row's id.
 TIMELINE_PAGE = 200
 
 
 async def _messages(request: web.Request) -> web.Response:
     channel = request.match_info["conversation_id"]
+    limit = request.query.get("limit")
     # person: each message row says whether the owner has read it, from the same
     # read as the rows (the channel list's count is an earlier read).
     args: dict[str, Any] = {
         "conversation": channel,
-        "limit": TIMELINE_PAGE,
+        "limit": TIMELINE_PAGE if limit is None else _query_limit(limit),
         "person": _person(request),
     }
     before = request.query.get("before")
@@ -345,6 +347,17 @@ def _query_id(value: str, name: str) -> int:
     """*value* as a message id: ASCII digits, at most 18 (an SQLite integer), above 0."""
     if not (value.isascii() and value.isdigit()) or len(value) > 18 or int(value) < 1:
         raise _Refused(400, "invalid_request", f"{name} must be a message id")
+    return int(value)
+
+
+def _query_limit(value: str) -> int:
+    """*value* as a page size: ASCII digits, 1 to ``TIMELINE_PAGE``."""
+    if (
+        not (value.isascii() and value.isdigit())
+        or len(value) > 3
+        or not 1 <= int(value) <= TIMELINE_PAGE
+    ):
+        raise _Refused(400, "invalid_request", f"limit must be a number from 1 to {TIMELINE_PAGE}")
     return int(value)
 
 

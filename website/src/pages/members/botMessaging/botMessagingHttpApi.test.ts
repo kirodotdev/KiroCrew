@@ -33,17 +33,28 @@ afterEach(() => {
 
 describe('createHttpBotMessagingApi', () => {
   it('reads from the owner routes, with each id encoded', async () => {
+    // The timeline reads need a list to cut.
+    transport.j.mockImplementation(() => [])
     const api = createHttpBotMessagingApi()
     await api.listUsers()
     await api.listConversations()
-    await api.listMessages('a b')
+    await api.listMessages('a b', undefined, 50)
+    await api.listMessages('a b', 7, 20)
     await api.getStatus()
     expect(transport.get.mock.calls.map(c => c[0])).toEqual([
       `${BASE}/users`,
       `${BASE}/conversations`,
-      `${BASE}/conversations/a%20b/messages`,
+      `${BASE}/conversations/a%20b/messages?limit=50`,
+      `${BASE}/conversations/a%20b/messages?limit=20&before=7`,
       `${BASE}/status`,
     ])
+  })
+
+  it('keeps only the newest rows asked for when an older gateway sends its whole page', async () => {
+    const page = Array.from({ length: 200 }, (_, k) => ({ id: k + 1 }))
+    transport.j.mockImplementation(() => page)
+    const rows = await createHttpBotMessagingApi().listMessages('team', undefined, 50)
+    expect(rows.map(r => r.id)).toEqual(page.slice(150).map(r => r.id))
   })
 
   it('writes each change to its route with its body', async () => {

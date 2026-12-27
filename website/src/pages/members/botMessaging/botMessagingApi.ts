@@ -89,8 +89,8 @@ export interface NewChannel { name: string; members: string[]; private: boolean 
 export interface BotMessagingApi {
   listUsers(): Promise<BotMessagingUsers>
   listConversations(): Promise<Conversation[]>
-  /** The latest page, or with *before* the page above that row (`TIMELINE_PAGE` rows at most). */
-  listMessages(conversationId: string, before?: number): Promise<Msg[]>
+  /** The latest *limit* rows, or with *before* the *limit* rows above that row. */
+  listMessages(conversationId: string, before: number | undefined, limit: number): Promise<Msg[]>
   postMessage(conversationId: string, text: string): Promise<Msg>
   /** Read up to message *through*, the newest one the reader has on screen. */
   markRead(conversationId: string, through: number): Promise<void>
@@ -108,8 +108,9 @@ export interface BotMessagingApi {
   subscribe(onChange: () => void): () => void
 }
 
-/** Rows one timeline read returns (`crew_api_bot_messaging.TIMELINE_PAGE`): a full
- *  page means older rows may be left. */
-export const TIMELINE_PAGE = 200
+/** Rows one timeline read asks for (`?limit=`; the route's most is 200): a full
+ *  page means older rows may be left. A page is what opening a channel loads and
+ *  each scroll to the top adds, so it stays a few screens, not the whole history. */
+export const TIMELINE_PAGE = 50
 
 export const botMessagingApi: BotMessagingApi = createHttpBotMessagingApi()

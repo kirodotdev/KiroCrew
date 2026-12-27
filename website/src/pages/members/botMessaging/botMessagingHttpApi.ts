@@ -37,7 +37,11 @@ export function createHttpBotMessagingApi(): BotMessagingApi {
   return {
     listUsers: () => read<BotMessagingUsers>(t.get(`${BASE}/users`)),
     listConversations: () => read<Conversation[]>(t.get(`${BASE}/conversations`)),
-    listMessages: (id, before) => read<Msg[]>(t.get(`${conv(id)}/messages${before ? `?before=${encodeURIComponent(String(before))}` : ''}`)),
+    // A gateway older than `?limit=` sends its whole 200-row page: only the newest
+    // *limit* rows are kept, so a page longer than asked never reads as history's end
+    // and the rows left out come with the next page above.
+    listMessages: async (id, before, limit) =>
+      (await read<Msg[]>(t.get(`${conv(id)}/messages?limit=${limit}${before ? `&before=${encodeURIComponent(String(before))}` : ''}`))).slice(-limit),
     postMessage: (id, text) => read<Msg>(t.post(`${conv(id)}/messages`, { text })),
     markRead: (id, through) => done(t.post(`${conv(id)}/read?through=${encodeURIComponent(String(through))}`)),
     addReaction: (id, messageId, name) => done(t.put(`${msg(id, messageId)}/reactions/${encodeURIComponent(name)}`, {})),

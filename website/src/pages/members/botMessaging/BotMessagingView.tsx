@@ -7,6 +7,7 @@ import { useComposerSendMode } from '../../../hooks/useComposerSendMode'
 import { useComposerSpellcheck } from '../../../hooks/useComposerSpellcheck'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useEarlierHistoryWalk, type EarlierWalkSource } from '../../../chat-core/transcript/useEarlierHistoryWalk'
 import { AtSign, Hash, Info, Lock, Plus, SmilePlus, X } from 'lucide-react'
 
 import { Btn, Checkbox, Input, PanelSectionHeader, SendBtn } from '../../../components/ui'
@@ -144,8 +145,9 @@ function splitForRow<T>(items: T[]): [T[], T[]] {
   return items.length <= 2 ? [items, []] : [items.slice(0, 1), items.slice(1)]
 }
 
-function ReactionMenu({ label, trigger, items, onPick }: {
+function ReactionMenu({ label, trigger, items, onPick, disabled = false }: {
   label: string
+  disabled?: boolean
   trigger: ReactNode
   items: { emoji: string; text: string }[]
   onPick: (emoji: string) => void
@@ -153,7 +155,7 @@ function ReactionMenu({ label, trigger, items, onPick }: {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Btn aria-label={label} title={label} className="border-transparent px-1.5 py-0 text-[12px]" data-testid="bot-messaging-reaction-more">
+        <Btn aria-label={label} title={label} disabled={disabled} className="border-transparent px-1.5 py-0 text-[12px]" data-testid="bot-messaging-reaction-more">
           {trigger}
         </Btn>
       </DropdownMenuTrigger>
@@ -168,13 +170,19 @@ function ReactionMenu({ label, trigger, items, onPick }: {
   )
 }
 
-function MessageRow({ m, channelId, run }: { m: Msg; channelId: string; run: (p: Promise<unknown>) => void }) {
+function MessageRow({ m, channelId, run, onReacted }: { m: Msg; channelId: string; run: (p: Promise<unknown>) => void; onReacted?: (messageId: number, name: string, who: string, added: boolean) => void }) {
   const { t } = useTranslation()
   const { me, name, isBot } = useBotMessagingUsers()
   const actions = useBotMessagingActions()
   if (m.system) return <div className="py-1.5 text-center text-[12px] text-muted" data-testid="bot-messaging-system">{systemLine(m, channelId, name, t)}</div>
   const reacts = Object.entries(m.reacts).filter(([, users]) => users.length > 0)
-  const toggle = (emoji: string) => run(actions.toggleReaction(channelId, m.id, emoji, !!m.reacts[emoji]?.includes(me)))
+  // Until the people read says who the reader is, a pick cannot tell an add from a
+  // take-back, nor which name to show it under: the chips wait, and a pick does nothing.
+  const toggle = (emoji: string) => {
+    if (!me) return
+    const mine = !!m.reacts[emoji]?.includes(me)
+    run(actions.toggleReaction(channelId, m.id, emoji, mine).then(() => onReacted?.(m.id, emoji, me, !mine)))
+  }
   const [shownReacts, moreReacts] = splitForRow(reacts)
   return (
     <div className="group relative flex gap-2.5 rounded-lg px-2 py-2 hover:bg-bg-hover/50" data-testid="bot-messaging-message">
@@ -196,6 +204,7 @@ function MessageRow({ m, channelId, run }: { m: Msg; channelId: string; run: (p:
                 aria-label={`${reactionName(emoji, t)}, ${users.length}`}
                 title={users.map(name).join(', ')}
                 onClick={() => toggle(emoji)}
+                disabled={!me}
                 className={`rounded-full px-2 py-0 text-[12px] ${users.includes(me) ? 'border-accent bg-accent-subtle' : ''}`}
                 data-testid="bot-messaging-reaction"
               >
@@ -208,6 +217,7 @@ function MessageRow({ m, channelId, run }: { m: Msg; channelId: string; run: (p:
                 trigger={t('pages.botMessaging.reactions_more', { n: moreReacts.length })}
                 items={moreReacts.map(([emoji, users]) => ({ emoji, text: `${reactionName(emoji, t)} · ${users.length} · ${users.map(name).join(', ')}` }))}
                 onPick={toggle}
+                disabled={!me}
               />
             )}
           </div>
@@ -221,6 +231,7 @@ function MessageRow({ m, channelId, run }: { m: Msg; channelId: string; run: (p:
           trigger={<><SmilePlus className="lucide-inline" aria-hidden="true" /><span>{t('pages.botMessaging.add_reaction')}</span></>}
           items={QUICK_REACTIONS.map(emoji => ({ emoji, text: t('pages.botMessaging.react_quick', { emoji: reactionName(emoji, t) }) }))}
           onPick={toggle}
+          disabled={!me}
         />
       </div>
     </div>
@@ -555,6 +566,7 @@ export function InfoPanel({ channelId, className = '', onClose }: { channelId: s
 
 /** The messages and composer of one channel or DM. */
 const NO_SHOWN: ReadonlySet<number> = new Set()
+const NO_INDICES: readonly number[] = []
 
 export function Conversation({ channelId, bot, onToggleInfo, infoOpen, covered, headerLead, home }: {
   channelId: string
@@ -634,10 +646,14 @@ export function Conversation({ channelId, bot, onToggleInfo, infoOpen, covered, 
     <ConversationBody
       c={c}
       msgs={msgs}
+      onReacted={paging.reacted}
       bot={bot}
-      older={paging.hasOlder && (
-        <div className="mb-2 flex flex-col items-center gap-1">
-          <Btn onClick={() => void paging.loadOlder()} disabled={paging.loading} data-testid="bot-messaging-show-older">
+      earlier={{ hasMore: paging.hasOlder, loading: paging.loading, failed: paging.failed, onLoad: () => void paging.loadOlder() }}
+      older={loadByHand => paging.hasOlder && (
+        // The transcript's earlier bar (`EARLIER_BAR_SELECTOR`): the older-history
+        // walk pages only while it is on screen, and a press on it is not a climb.
+        <div className="mb-2 flex flex-col items-center gap-1" data-testid="load-earlier-messages">
+          <Btn onClick={loadByHand} disabled={paging.loading} data-testid="bot-messaging-show-older">
             {t(unreadHidden ? 'pages.botMessaging.show_older_unread' : 'pages.botMessaging.show_older')}
           </Btn>
           <ErrorNotice variant="inline" askAgent={!draftHeld} message={paging.failed ? t('pages.botMessaging.read_failed') : null} testId="bot-messaging-older-error" />
@@ -664,14 +680,17 @@ export interface HomeParts {
   belowRows?: (msgs: readonly Msg[]) => ReactNode
 }
 
-function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, covered, headerLead, notice, noticeShown = false, onReached, older, home }: {
+function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, covered, headerLead, notice, noticeShown = false, onReached, earlier, onReacted, older, home }: {
   c: Channel
+  onReacted?: (messageId: number, name: string, who: string, added: boolean) => void
   home?: HomeParts
   covered?: boolean
   msgs: Msg[]
   bot: string
   /** Above the first row: the control that loads the page above it. */
-  older?: ReactNode
+  /** The earlier bar, given the load its press makes (the walk's own, so a press
+   *  ends any walk a gesture started). */
+  older?: (loadByHand: () => void) => ReactNode
   onToggleInfo?: () => void
   infoOpen?: boolean
   headerLead?: ReactNode
@@ -680,6 +699,9 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, covered, heade
   noticeShown?: boolean
   /** Told the ids of the message rows the scroll pane shows now. */
   onReached?: (ids: number[]) => void
+  /** The pages above: the transcript's older-history walk (`useEarlierHistoryWalk`)
+   *  loads them as the reader climbs to the top. A failed page waits for the bar. */
+  earlier?: EarlierWalkSource
 }) {
   const { t } = useTranslation()
   const title = useTitle(c, bot)
@@ -759,6 +781,49 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, covered, heade
     observer.observe(rows)
     return () => observer.disconnect()
   }, [home])
+  // When a page lands above, the rows in view stay where they were: the first row
+  // in view is found again and put back at the same offset, so a reply that lands
+  // below in the same render moves nothing.
+  const oldest = msgs.length ? msgs[0].id : 0
+  const prevOldest = useRef({ ch: c.id, id: oldest })
+  const anchor = useRef<{ id: string; offset: number } | null>(null)
+  // Read while the pane still holds the rows before this render: the row a
+  // commit that adds rows above has to keep in place.
+  if (pane.current && c.id === prevOldest.current.ch && oldest !== prevOldest.current.id) {
+    const el = pane.current
+    const top = el.getBoundingClientRect().top
+    // Every row drawn, join and leave lines too (`data-row-id`; `data-msg-id` is
+    // the messages alone, for read marks): a page of only those still has a place.
+    const first = [...el.querySelectorAll<HTMLElement>('[data-row-id]')].find(row => row.getBoundingClientRect().bottom > top)
+    anchor.current = first?.dataset.rowId ? { id: first.dataset.rowId, offset: first.getBoundingClientRect().top - top } : null
+  }
+  useLayoutEffect(() => {
+    const el = pane.current
+    const before = prevOldest.current
+    const held = anchor.current
+    prevOldest.current = { ch: c.id, id: oldest }
+    anchor.current = null
+    // Another channel opens where it opens: the old one's place is not carried over.
+    if (!el || !held || before.ch !== c.id || !before.id || !oldest || oldest >= before.id) return
+    const row = el.querySelector<HTMLElement>(`[data-row-id="${held.id}"]`)
+    if (!row) return
+    el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - held.offset
+  }, [c.id, oldest])
+  // The pages above load as the reader climbs to the top, by the walk every
+  // transcript host uses: real input only, near the top with the earlier bar in
+  // view, a bounded run of pages per gesture, and a short pane filled once.
+  const { loadEarlierByHand } = useEarlierHistoryWalk({
+    scrollerRef: pane,
+    sessionId: c.id,
+    earlier,
+    // Read off the pane now: a channel opens at its top with no scroll event yet,
+    // and a wheel against that edge fires none.
+    getFollow: () => { const el = pane.current; return !!el && el.scrollTop + el.clientHeight >= el.scrollHeight - 8 },
+    // Not virtualized: every row is mounted and has its real height.
+    getMountedIndices: () => NO_INDICES,
+    farmIsMeasured: () => true,
+    itemCount: msgs.length,
+  })
   const onPaneScroll = () => {
     const el = pane.current
     if (el) following.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 8
@@ -815,20 +880,20 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, covered, heade
           </div>
         )}
         <div ref={pane} onScroll={onPaneScroll} className="relative min-h-0 flex-1 overflow-y-auto px-3 py-3" style={home ? { paddingTop: insetNotices ? 12 : home.topInset + 12 } : undefined} aria-live="polite" data-testid="bot-messaging-messages">
-          {older}
+          {older?.(loadEarlierByHand)}
           {home ? (
             // The chat's reading measure, as the Bot chat's transcript keeps it.
             <div ref={rowsRef} className="mx-auto w-full px-4" style={{ maxWidth: 'var(--mc-content-width, 900px)' }} data-testid="bot-home-rows">
               {homeMsgs.map((m, i) => (
-                <div key={m.id} data-msg-id={m.id}>
+                <div key={m.id} data-msg-id={m.id} data-row-id={m.id}>
                   <HomeRow msgs={homeMsgs} rows={chatRows} index={i} bot={bot} team={team} names={c.names} />
                 </div>
               ))}
               {home.belowRows?.(homeMsgs)}
             </div>
           ) : msgs.map(m => (
-            <div key={m.id} data-msg-id={m.system ? undefined : m.id}>
-              <MessageRow m={m} channelId={c.id} run={action.run} />
+            <div key={m.id} data-msg-id={m.system ? undefined : m.id} data-row-id={m.id}>
+              <MessageRow m={m} channelId={c.id} run={action.run} onReacted={onReacted} />
             </div>
           ))}
         </div>
