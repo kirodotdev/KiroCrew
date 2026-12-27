@@ -24,11 +24,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 from collections.abc import Mapping
 from contextlib import contextmanager
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Iterator
 
+from kiro_crew import platform_compat
 from kiro_crew.cron_service.auto_vouch import (
     baseline_missing,
     ensure_baseline,
@@ -61,6 +63,7 @@ from kiro_crew.cron_service.zone_default_migration import (
     DEFERRED_STORE_VERSION,
     store_extra_for_save,
 )
+from kiro_crew.platform_compat_files import _SHARING_VIOLATION_WINERRORS
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -360,7 +363,9 @@ def _sync(self: CronService) -> None:
         self._load_failed = False
         return
     try:
-        raw = self._path.read_bytes()
+        raw = _read_store_bytes(self._path)
+    except CronStoreBusy:
+        raise
     except OSError:
         # Latch, as _load's failure paths do, so _save() will not overwrite a
         # store that went unreadable after a good load (EIO, EACCES). _jobs is
@@ -393,6 +398,52 @@ def _sync(self: CronService) -> None:
                     bound.call_soon_threadsafe(push, "crons")
                 except RuntimeError:
                     pass  # the loop closed between the check and the hand-off
+
+
+def _read_store_bytes(path: Path) -> bytes:
+    """Read the store, waiting while another Windows program holds it open (GH-58955).
+
+    On Windows a backup, sync or scan program that holds ``crons.json`` without read
+    sharing makes the read raise ``PermissionError`` while the store is healthy. The
+    read is retried while :func:`platform_compat.file_held_open_elsewhere` sees that
+    hold, for up to the store lock's timeout again, with the lock held, and a hold that
+    outlasts it raises :class:`CronStoreBusy`, so the caller answers busy rather than
+    unreadable. Any other refusal, a POSIX one, or one on a running event loop raises
+    as before. A hold that ended before the probe gets one more read at once, as
+    :func:`_enter_lock_file` does; a refusal of that read is probed again, so a new
+    hold keeps waiting under the same deadline and a second refusal with no hold seen
+    raises.
+    """
+    from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
+    from kiro_crew.atomic_write import on_event_loop
+
+    deadline = seams.time.monotonic() + _FILE_LOCK_TIMEOUT_SECS
+    rereading = False
+    while True:
+        try:
+            return path.read_bytes()
+        except PermissionError as exc:
+            if not platform_compat.IS_WINDOWS or on_event_loop():
+                raise
+            # The probe, not exc.winerror: the C runtime's open reports a sharing
+            # violation as plain EACCES and drops the winerror (platform-compat spec).
+            if not platform_compat.file_held_open_elsewhere(path):
+                if rereading:
+                    raise
+                rereading = True
+                continue
+            rereading = False
+            if seams.time.monotonic() >= deadline:
+                logger.warning(
+                    "Cron store %s is still held open by another program after %gs",
+                    path,
+                    _FILE_LOCK_TIMEOUT_SECS,
+                )
+                raise CronStoreBusy(
+                    "cron store held open by another program for over "
+                    f"{_FILE_LOCK_TIMEOUT_SECS:g}s"
+                ) from exc
+        seams.time.sleep(_FILE_LOCK_POLL_SECS)
 
 
 def _keep_unzoned_jobs_on_utc(
@@ -583,7 +634,9 @@ def _save(self: CronService, jobs: list[CronJob] | None = None) -> None:
     store that still holds records. Raising, not returning, keeps the caller
     from reporting success for a write that never happened. The three
     BACKGROUND writers catch it and degrade. A missing or honestly empty store
-    is not a failure, so a fresh install still writes.
+    is not a failure, so a fresh install still writes. RAISES :exc:`CronStoreBusy`
+    when, on Windows, the rename onto the store is refused while another program
+    holds it open.
 
     WRITE-PATH AUDIT — every ``_save()`` call site and every structural
     ``self._jobs`` mutation. INVARIANT: every writer holds :meth:`_file_lock`
@@ -644,7 +697,23 @@ def _save(self: CronService, jobs: list[CronJob] | None = None) -> None:
     from kiro_crew.atomic_write import fsync_dir
 
     record_before = vouch_digest(self._dir) if unchecked else b""
-    if not publish_store(self._dir, self._path, document, unchecked=unchecked):
+    try:
+        published = publish_store(self._dir, self._path, document, unchecked=unchecked)
+    except PermissionError as exc:
+        # A Windows program holding the store open refuses the rename onto it past
+        # atomic_write's short retry: contention, which callers retry, as a held lock is.
+        # A sharing violation says so itself; a plain access denial needs the probe.
+        if (
+            platform_compat.IS_WINDOWS
+            and exc.filename2 == os.fspath(self._path)
+            and (
+                getattr(exc, "winerror", None) in _SHARING_VIOLATION_WINERRORS
+                or platform_compat.file_held_open_elsewhere(self._path)
+            )
+        ):
+            raise CronStoreBusy("cron store held open by another program") from exc
+        raise
+    if not published:
         # The record could not be checked, so this save signed none of its grants: they
         # wait, with the list it saves, for a load that checks the record (auto_vouch).
         hold_unchecked(self._dir, [*written, *self._jobs])
