@@ -10,7 +10,9 @@ from __future__ import annotations
 import re
 
 _THEME_OVERLAY_MAX_ZINDEX = 9999
-_CSS_ESCAPE_RE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})\s?|(.))", re.DOTALL)
+# Only CSS whitespace (space, tab, LF, CR, FF) ends a hex escape; Python `\s`
+# also takes \v, \x1c-\x1f and other Unicode spaces. Mirrors `themeCss.ts`.
+_CSS_ESCAPE_RE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})[ \t\n\r\f]?|(.))", re.DOTALL)
 
 
 def _decode_css_escapes(s: str) -> str:
@@ -477,7 +479,11 @@ def _overrides_layout_violation(selectors: list[str], decls: list[tuple[str, str
             # here. Negative literals (`z-index:-1`, both official packs) stay fine.
             return "overrides.css sets z-index through var() or a function; use a number"
         m = re.fullmatch(r"[+-]?[0-9]+", z)
-        if m and int(z) > _THEME_OVERLAY_MAX_ZINDEX:
+        if not m:
+            # Not one integer (`99999 9`, from `99999/**/9`): read it as unsafe
+            # rather than guess how a later reader joins the parts.
+            return "overrides.css sets z-index to something other than a whole number"
+        if int(z) > _THEME_OVERLAY_MAX_ZINDEX:
             return f"overrides.css sets z-index above {_THEME_OVERLAY_MAX_ZINDEX}"
     for prop in ("display", "pointer-events", "position"):
         if any("(" in v for v in d.get(prop, ())):

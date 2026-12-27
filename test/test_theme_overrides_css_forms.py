@@ -100,6 +100,9 @@ HOSTILE = {
     # An escape outside a string that decodes to a quote or brace is text to the
     # browser but a string or rule boundary to the block scanners; an escaped
     # `url` name is a url token whose bad-url swallows input up to `)`.
+    # A comment inside a z-index value splits it; it is not one integer.
+    "zindex-split-by-comment": ".topbar{z-index:99999/**/9}",
+    "zindex-sign-split-by-comment": ".topbar{z-index:+/**/99999}",
     # An unclosed comment runs to the end of the sheet in the browser, so the
     # value before it applies; these checks read `99999/*` as text.
     "zindex-before-unclosed-comment": ".topbar{z-index:99999/*}",
@@ -269,3 +272,13 @@ def test_nested_refusal_names_the_rule_line() -> None:
         ".a{color:red}\n.topbar{\n  color:red;\n  & ~ .sidebar{display:none}\n}\n"
     )
     assert err is not None and "line 4" in err, err
+
+
+def test_only_css_whitespace_ends_a_hex_escape() -> None:
+    # The CSS tokenizer ends a hex escape at one space, tab, LF, CR or FF only;
+    # the runtime decoder uses the same set.
+    from kiro_crew.dashboard.theme_css_layout import _decode_css_escapes
+
+    assert _decode_css_escapes("\\75 rl") == "url"
+    assert _decode_css_escapes("\\75\x0brl") == "u\x0brl"
+    assert _decode_css_escapes("\\75\u3000rl") == "u\u3000rl"

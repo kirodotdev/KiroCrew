@@ -327,3 +327,25 @@ describe('scopeOverridesCss unclosed comment', () => {
     expect(r.kept).toBe(1)
   })
 })
+
+// A comment is a token break to the browser. The scoper stripped it to nothing
+// and joined the parts (`99999/**/9` -> `999999`); it now leaves one space, as
+// the install check does.
+describe('scopeOverridesCss comment inside a value or name', () => {
+  it.each([
+    ['.topbar{z-index:99999/**/9}', 'z-index:999999'],
+    ['.topbar{z-index:+/**/99999}', 'z-index:+99999'],
+    ['.topbar{dis/**/play:none}', 'display:none'],
+    ['.topbar{display:no/**/ne}', 'display:none'],
+    ['.topbar{po/**/sition:fixed;inset:0}', 'position:fixed'],
+  ])('does not join the parts of %s', (css, joined) => {
+    const r = scopeOverridesCss(css)
+    expect(r.css.replace(/\s+/g, ' ')).not.toContain(joined)
+  })
+
+  it('keeps a/**/*b as text, not an unclosed comment', () => {
+    const r = scopeOverridesCss('.topbar{--x:a//**/*b;color:red}')
+    expect(r.dropped).toBe(0)
+    expect(r.css).toContain('color:red')
+  })
+})

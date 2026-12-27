@@ -528,6 +528,7 @@ function _groupAllowed(group: string): boolean {
 // declarations, not just selectors.
 const _DECL_DENY_RE =
   /@import|expression\s*\(|javascript:|-moz-binding|url\s*\(\s*['"]?\s*(?:https?:)?\/\//i
+const _DECL_DENY_ALL_RE = new RegExp(_DECL_DENY_RE.source, 'gi')
 
 // Mirror of the backend `_css_external_image_set`: image-set() takes a bare
 // STRING as an image URL, with no url( in front. Its argument is walked with
@@ -787,7 +788,9 @@ function _hasTopLevelBrace(s: string): boolean {
 // decoded text too, so an escaped forbidden token can't hide from the scoper.
 // Mirrors backend `_decode_css_escapes` / `_css_denylist_normalize`. Not a full
 // CSS parse (that is #316) — just the minimal decode the known evasions exploit.
-const _CSS_ESCAPE_RE = /\\(?:([0-9a-fA-F]{1,6})\s?|([\s\S]))/g
+// Only CSS whitespace (space, tab, LF, CR, FF) ends a hex escape, as in the
+// backend `_CSS_ESCAPE_RE`; JS `\s` also takes other Unicode spaces.
+const _CSS_ESCAPE_RE = /\\(?:([0-9a-fA-F]{1,6})[ \t\n\r\f]?|([\s\S]))/g
 function _decodeCssEscapes(s: string): string {
   return s.replace(_CSS_ESCAPE_RE, (_m, hex: string | undefined, ch: string | undefined) => {
     if (hex !== undefined) {
@@ -928,7 +931,22 @@ export function scopeOverridesCss(css: string): {
   // (`theme_validate.py`): a CRLF or lone CR is one newline, so a backslash
   // before it is one escaped newline in every scan below (`_badToken`,
   // `_skipQuoted`, the unquoted `url()` escape), not a backslash-CR then a bare LF.
-  const src = _stripComments(css.replace(/\r\n?/g, '\n'), '')
+  // A comment is a token break to the browser, so it becomes one space, as in
+  // the install check (`_css_strip_comments`): `z-index:99999/**/9` stays two
+  // tokens instead of joining into `999999`.
+  const text = css.replace(/\r\n?/g, '\n')
+  const src = _stripComments(text, ' ')
+  // The denylist also reads the sheet with comments removed outright (string-aware
+  // and plain), as the install check's `_css_denylist_normalize` does, so
+  // `ur/**/l(` stays refused. A denied token that exists only in that reading has
+  // no rule of its own to drop, so the whole sheet goes, as install refuses it;
+  // a plainly written one is still dropped with its rule below.
+  const denyHits = (t: string) => _decodeCssEscapes(t).match(_DECL_DENY_ALL_RE)?.length ?? 0
+  const spaced = denyHits(src)
+  const joined = [_stripComments(text, ''), text.replace(/\/\*[\s\S]*?\*\//g, '')]
+  if (joined.some((t) => denyHits(t) > spaced)) {
+    return { css: '', kept: 0, dropped: 1, droppedRules: ['overrides.css (a denied token written across a comment)'] }
+  }
   if (_badToken(src)) {
     // Fail closed: the install check refuses such a sheet; one that reached the
     // store another way applies nothing rather than something misread.
