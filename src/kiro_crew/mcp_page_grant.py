@@ -7,20 +7,24 @@ the row means: a row that maps to no one mount gets none.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
-from kiro_crew.mcp_cleanup import mcp_entry_is_registry_governed, mcp_entry_names_launch
+from kiro_crew.mcp_cleanup import _LAUNCH_KEYS, mcp_entry_names_launch
 from kiro_crew.mcp_utils import mcp_server_alias, without_mcp_refs
 
 
-def _launch_of(entry: Any) -> tuple | None:
-    """What starts *entry*'s server: its catalog pointer, or command, args and url."""
-    if mcp_entry_is_registry_governed(entry):
-        return ("registry",)
+def _launch_of(entry: Any) -> str | None:
+    """What starts *entry*'s server, as one comparable string of every launch field
+    (command, args, env, url, headers, transport and OAuth client).
+
+    None when *entry* names no launch. A catalog pointer is resolved by its own key,
+    so a pointer under another name is never the same server.
+    """
     if not mcp_entry_names_launch(entry):
         return None
-    args = entry.get("args")
-    return (entry.get("command"), tuple(args) if isinstance(args, list) else args, entry.get("url"))
+    launch = {key: entry[key] for key in _LAUNCH_KEYS if key in entry}
+    return json.dumps(launch, sort_keys=True, default=repr)
 
 
 def mount_is_rows_server(name: str, mounted: Any, *row_entries: Any) -> bool:
@@ -29,7 +33,9 @@ def mount_is_rows_server(name: str, mounted: Any, *row_entries: Any) -> bool:
     A row named by its own alias is that entry. A row whose name the alias rewrites
     (``ns/notes`` to ``ns-notes``) may share the alias with another server, which the
     rebuild then gives a suffixed alias, so the entry is this row's only when it
-    starts what one of *row_entries* (the row's own entries) starts.
+    starts exactly what one of *row_entries* (the row's own entries) starts. A launch
+    the rebuild rewrote (a resolved command, say) does not match, so that row is
+    mounted without a grant and its tools ask.
     """
     if name == mcp_server_alias(name):
         return True

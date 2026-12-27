@@ -346,10 +346,10 @@ def _page_withholds_grant(name: str, spec: Any, *, mounted: Any) -> tuple[bool, 
     from kiro_crew.mcp_provenance import mount_only_entry_names
 
     crew_entry = _get_kirocrew_entry(name)
-    if mounted is not None and not mount_is_rows_server(name, mounted, spec, crew_entry):
-        return True, False
     if mount_only_entry_names({name: spec}, {name: crew_entry}, {name: mounted}):
         return True, True
+    if mounted is not None and not mount_is_rows_server(name, mounted, spec, crew_entry):
+        return True, False
     placeholder = (
         isinstance(spec, dict)
         and not mcp_entry_installs_server(spec)

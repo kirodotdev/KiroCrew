@@ -243,3 +243,63 @@ def test_enabling_a_row_whose_alias_holds_another_server_grants_nothing(tmp_path
     cfg = _load(agent_cfg)
     assert cfg["mcpServers"]["ns-notes"] == other
     assert "@ns-notes" not in cfg["allowedTools"]
+
+
+def _rewritten_row_env(tmp_path: Path, row: dict, mount: dict, allowed: list) -> tuple[Path, Path]:
+    agent_cfg = tmp_path / "kirocrew.json"
+    mcp_json = tmp_path / "mcp.json"
+    agent_cfg.write_text(
+        json.dumps(
+            {"mcpServers": {"ns-notes": mount}, "tools": ["@ns-notes"], "allowedTools": allowed}
+        )
+    )
+    mcp_json.write_text(json.dumps({"mcpServers": {"ns/notes": row}}))
+    return agent_cfg, mcp_json
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
+@pytest.mark.parametrize(
+    ("row", "mount"),
+    [
+        (
+            {"url": "https://mcp.example.test", "headers": {"X-Account": "a"}},
+            {"url": "https://mcp.example.test", "headers": {"X-Account": "b"}},
+        ),
+        ({"command": "npx", "args": [{"k": "v"}]}, {"command": "npx", "args": ["other"]}),
+    ],
+    ids=["other-headers", "object-arg"],
+)
+def test_a_row_matches_its_mount_only_on_the_whole_launch(tmp_path, batch, row, mount):
+    """Another account's headers, or an argument that is an object, never match."""
+    agent_cfg, mcp_json = _rewritten_row_env(tmp_path, row, mount, [])
+    with (
+        patch("kiro_crew.dashboard.handlers.mcp._GLOBAL_MCP_JSON", mcp_json),
+        patch(
+            "kiro_crew.dashboard.handlers.agents._installed_agent_config", return_value=agent_cfg
+        ),
+    ):
+        if batch:
+            mcp_mod._sync_mcp_to_agent_batch(["ns/notes"], enabled=True)
+        else:
+            mcp_mod._sync_mcp_to_agent("ns/notes", enabled=True)
+    assert "@ns-notes" not in _load(agent_cfg)["allowedTools"]
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
+def test_a_stamped_mount_drops_its_grant_whatever_launch_the_rebuild_wrote(tmp_path, batch):
+    """The stamp is read before the launch compare, so a resolved command still loses it."""
+    from kiro_crew.mcp_provenance import MOUNT_ONLY_KEY
+
+    mount = {"command": "/usr/bin/npx", MOUNT_ONLY_KEY: True}
+    agent_cfg, mcp_json = _rewritten_row_env(tmp_path, {"command": "npx"}, mount, ["@ns-notes"])
+    with (
+        patch("kiro_crew.dashboard.handlers.mcp._GLOBAL_MCP_JSON", mcp_json),
+        patch(
+            "kiro_crew.dashboard.handlers.agents._installed_agent_config", return_value=agent_cfg
+        ),
+    ):
+        if batch:
+            mcp_mod._sync_mcp_to_agent_batch(["ns/notes"], enabled=True)
+        else:
+            mcp_mod._sync_mcp_to_agent("ns/notes", enabled=True)
+    assert _load(agent_cfg)["allowedTools"] == []
