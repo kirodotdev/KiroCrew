@@ -117,8 +117,7 @@ def _post_once(
         try:
             resp = ctx.client.post(path, keyed, session_key=ctx.caller_key, timeout=timeout)
         except DashboardError as refused:
-            # Nothing-sent is the safest resend: no byte left this process.
-            lost = bool(refused.body.get("transport_error") or refused.body.get("nothing_sent"))
+            lost = bool(refused.body.get("transport_error"))
             if attempt > 0 and not lost and not _replays_first_outcome(refused, request_id):
                 # A refused resend says nothing about the first post, whose reply was
                 # lost: it may have done the work. Keep it an unknown outcome.
