@@ -12,9 +12,10 @@ of this data home carries such a record (:func:`gateways_without_lock`).
 The record is bound to the process by the same start identity the pid sidecar
 carries (``run_marker.pid_start_token``), so a record a crashed gateway left
 behind never vouches for a later process on the same pid. A live pid whose
-sidecar has no start identity counts as a gateway without the lock unless it
-wrote a token-less record itself, because a gateway from before the ``.start``
-sidecar looks exactly like that. Until a booting gateway writes its record, a
+sidecar has no start identity always counts as a gateway without the lock: a
+pid alone cannot name the process that wrote a record, and a gateway from before
+the ``.start`` sidecar looks exactly like that. On a host that cannot read start
+identities the CLI therefore never writes while a gateway runs; the panel can. Until a booting gateway writes its record, a
 CLI write is refused, which is the safe side. The record lives in the
 owner-only ``run/`` directory beside the pid sidecar it is read against.
 """
@@ -54,9 +55,12 @@ def write_record(port: int) -> None:
     and never raised.
     """
     pid = os.getpid()
-    # "" on a host that cannot read its own start identity; the pid sidecar then
-    # carries none either, and the reader matches the two the same way.
     token = run_marker.pid_start_token(pid)
+    if not token:
+        # A pid alone vouches for nothing, so the reader refuses this gateway
+        # whatever is written; writing a token-less record would only mislead.
+        logger.info("No start identity for pid %s: not writing the registry-lock record", pid)
+        return
     try:
         atomic_write(record_path(port), _record_for(pid, token), mode=0o600)
     except Exception as exc:  # best-effort, like the pid record beside it
@@ -75,8 +79,9 @@ def gateways_without_lock() -> list[int]:
     """Pids of the live gateways of this data home that do not take the file lock.
 
     A gateway is live when its pid sidecar's start identity still matches the
-    process holding that pid. A sidecar with no start identity counts when its
-    pid exists, because it cannot be told from a gateway older than the lock.
+    process holding that pid. A sidecar with no start identity counts whenever
+    its pid exists, because a pid alone cannot be told from a gateway older than
+    the lock.
     """
     run_dir = config_dir() / run_marker.RUN_DIR_NAME
     try:
@@ -94,12 +99,9 @@ def gateways_without_lock() -> list[int]:
             continue
         pid, token = record
         if not token:
-            # No start identity: a gateway from before the ``.start`` sidecar, or
-            # one on a host that cannot read it. Only a gone pid is skipped; a
-            # live one counts unless it wrote its own token-less record.
-            if platform_compat.pid_exists(pid) and _read_record(int(port_text)) != _record_for(
-                pid, ""
-            ):
+            # No start identity: a pid alone cannot name the process that wrote
+            # any record, so a live one always counts. Only a gone pid is skipped.
+            if platform_compat.pid_exists(pid):
                 stale.append(pid)
             continue
         if run_marker.pid_start_token(pid) != token:

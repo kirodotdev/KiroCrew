@@ -402,9 +402,9 @@ class TestLockPeer:
         # A gateway from before the .start sidecar: a pid file and nothing else.
         (run_dir / "gateway-5476.pid").write_text(f"{os.getpid()}\n")
         assert registry_lock_peer.gateways_without_lock() == [os.getpid()]
-        # A gateway on a host with no start identity writes a token-less record.
+        # A record cannot vouch for a pid with no start identity.
         (run_dir / "gateway-5476.registry-lock").write_text(f"{os.getpid()} \n")
-        assert registry_lock_peer.gateways_without_lock() == []
+        assert registry_lock_peer.gateways_without_lock() == [os.getpid()]
 
     def test_a_gone_pid_with_no_start_identity_is_ignored(self, run_dir, monkeypatch) -> None:
         from kiro_crew.instances import registry_lock_peer
