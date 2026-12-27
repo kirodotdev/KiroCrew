@@ -17,6 +17,8 @@ read the dashboard takes it from, so nothing here is a second, less redacted vie
 - native tool permissions, ``[OPTIONS:]`` replies and chats that wait in ways only the
   chat can answer: the slot list rows ``GET /api/chat/slots`` serializes
   (``shared_slot_list``), to the same callers;
+- a conductor's or a Bot's recorded questions for the person (``work_ask_record``): the
+  ``person_asks`` those same rows carry, the Board's "needs you" (:func:`_ask_items`);
 - question cards: ``pending_question_cards``, the listing ``GET /api/ask-question/pending``
   serves, to the owner and every collaborator;
 - waiting notes: the stored notes ``GET /api/notifications`` returns, without the
@@ -229,12 +231,89 @@ def _decided_in_its_chat(info: Mapping[str, Any], slot: str) -> bool:
     )
 
 
+def _standing_asks(
+    row: Mapping[str, Any], rows: Mapping[str, Mapping[str, Any]]
+) -> list[Mapping[str, Any]]:
+    """The questions *row*'s work ledger holds for the person now.
+
+    Without one whose worker runs again (it moved on) or has a tool approval open (that
+    approval is the item), and none for a Crew Mode worker whose conductor is open: its
+    questions are that conductor's to pass on. The dashboard's ``standingAsks``; both read
+    ``test/fixtures/inbox_person_ask_cases.json``.
+    """
+    from kiro_crew import crew_mode
+
+    if str(row.get(crew_mode.WORKER_FIELD) or "") in rows:
+        return []
+    out = []
+    for ask in row.get("person_asks") or []:
+        worker = rows.get(str(ask.get("worker") or "")) or {}
+        if ask.get("what") and not worker.get("running") and not worker.get("pending_approval"):
+            out.append(ask)
+    return out
+
+
+def _same_ask(ask: Mapping[str, Any], offered: Iterable[str]) -> bool:
+    """Whether a reply's *offered* choices are *ask*'s own: a conductor ends the reply that
+    passes a question on with the same labels, and one wait is one item."""
+    labels = {str(option.get("label") or "") for option in ask.get("options") or []}
+    choices = set(offered)
+    return bool(labels and choices) and (labels <= choices or choices <= labels)
+
+
+def _ask_items(
+    key: str, asks: Iterable[Mapping[str, Any]], offered: Iterable[str] = (), options_ts: str = ""
+) -> list[dict[str, Any]]:
+    """One item per standing question of chat *key*'s work ledger.
+
+    A question the chat's newest reply passes on (*offered*, the choices of the reply
+    stamped *options_ts*) names that reply, so the note cut from it is this item's too.
+    """
+    offered = list(offered)
+    items: list[dict[str, Any]] = []
+    for ask in asks:
+        pick = str(ask.get("pick") or "")
+        question = {
+            "question": ask["what"],
+            "options": [
+                {
+                    "label": option["label"],
+                    **({"consequence": option["outcome"]} if option.get("outcome") else {}),
+                }
+                for option in ask.get("options") or []
+            ],
+            **({"recommended": pick} if pick else {}),
+            **({"recommended_reason": ask["pick_why"]} if pick and ask.get("pick_why") else {}),
+        }
+        items.append(
+            {
+                "id": f"ledger-ask:{key}:{ask.get('item_id')}:{ask.get('written_at')}",
+                "brief": {"why_you": ask["why"]} if ask.get("why") else {},
+                "kind": KIND_QUESTION,
+                "slot": key,
+                "ts": _epoch(ask.get("written_at")),
+                "title": _short(ask["what"]),
+                "summary": _short(ask.get("title")),
+                "payload": {
+                    "questions": [question],
+                    "work_item": {"item_id": ask.get("item_id"), "title": ask.get("title")},
+                },
+                **({"options_ts": options_ts} if _same_ask(ask, offered) else {}),
+                # The answer is a message to that chat, as a choice's is.
+                "answer": None,
+                "open": key,
+            }
+        )
+    return items
+
+
 def _slot_items(rows: Iterable[Mapping[str, Any]], asked: set[str]) -> list[dict[str, Any]]:
     """The items a slot list row says wait on the person.
 
-    A native tool permission, an ``[OPTIONS:]`` reply of an idle chat (the rule the
-    dashboard's ``offeredReplyOptions`` applies), and one "open the chat" item for a
-    wait only the chat can answer. A coordinator approval the row mirrors is listed
+    Its work ledger's questions (:func:`_ask_items`), a native tool permission, an
+    ``[OPTIONS:]`` reply of an idle chat (the rule the dashboard's
+    ``offeredReplyOptions`` applies), and one "open the chat" item for a wait only the
+    chat can answer. A coordinator approval the row mirrors is listed
     from its record instead. *asked* is the set of slots a question card already
     covers. A Crew Mode worker's reply is its conductor's to read while that chat is
     open, so its choices are not listed, as the dashboard's ``crewModeView`` leaves
@@ -245,7 +324,8 @@ def _slot_items(rows: Iterable[Mapping[str, Any]], asked: set[str]) -> list[dict
 
     items: list[dict[str, Any]] = []
     rows = list(rows)
-    open_keys = {str(row.get("key") or "") for row in rows}
+    by_key = {str(row.get("key") or ""): row for row in rows}
+    open_keys = by_key.keys()
     for row in rows:
         key = str(row.get("key") or "")
         if not key:
@@ -284,8 +364,12 @@ def _slot_items(rows: Iterable[Mapping[str, Any]], asked: set[str]) -> list[dict
             )
         elif isinstance(info, Mapping) and info.get("origin") == "coordinator":
             listed = True
+        asks = _standing_asks(row, by_key)
         offered = _offered(row) if not root or root not in open_keys else []
-        if offered and key not in asked:
+        items.extend(_ask_items(key, asks, offered, str(row.get("options_ts") or "")))
+        if offered and any(_same_ask(ask, offered) for ask in asks):
+            listed = True
+        elif offered and key not in asked:
             listed = True
             items.append(
                 {
@@ -497,7 +581,7 @@ _ContextKey = tuple[str, str | None, float | None]
 
 #: The ids of the items whose ``ts`` is their own time. Every other item is read off its
 #: chat's slot list row, so it is what that chat waits for now.
-_OWN_TIME_IDS = ("approval:", "question:", "note:")
+_OWN_TIME_IDS = ("approval:", "question:", "note:", "ledger-ask:")
 
 
 def _context_key(item: Mapping[str, Any]) -> _ContextKey:
@@ -565,7 +649,7 @@ async def _listed(
     notes = [n for n in list(state._notification_log) if hidden is None or not hidden(n)]
     # A note that mirrors a live choice listed above is that choice's: one wait is
     # one item, and answering the choice answers it (``inbox.same_wait``).
-    choices = [(item["slot"], item["options_ts"]) for item in items if item["kind"] == KIND_CHOICE]
+    choices = [(item["slot"], item["options_ts"]) for item in items if "options_ts" in item]
     # A chat with a queued message offers no choice, for that message may be the answer; its
     # note is no wait of its own meanwhile. It is read once the message is a row.
     choices += [

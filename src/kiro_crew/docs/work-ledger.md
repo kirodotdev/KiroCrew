@@ -64,7 +64,9 @@ The conductor writes its half with `work_ledger_record` (one action per call:
 ledger back with `work_ledger_read`. When it relays an item's question to the
 person, it records what the item needs, why, each option with what it leads to,
 and its pick with `work_ask_record`, a deferred tool it loads first; the
-person's welcome shows that record, and `decide` or `close` clears it. A
+person's welcome shows that record, and `decide` or `close` clears it. With
+Smart notification on, the bell lists it too, for a conductor and for a Bot, and
+an answer given there is sent to that chat. A
 person's hold ("wait for my next instruction") is not an answer: the conductor
 leaves the ask standing and the item open, records no `decide` and sends the
 worker nothing until the person gives that instruction. A patrol

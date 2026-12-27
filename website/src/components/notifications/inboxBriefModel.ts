@@ -50,7 +50,8 @@ export function serverIdsFor(item: InboxItem, slotByKey: ReadonlyMap<string, Cha
   if (a.approval && a.native) ids.push(`native:${a.slot}:${a.approval.id}:${a.approval.request_mid ?? ''}`)
   else if (a.approval) ids.push(`approval:${a.approval.id}:${a.approval.instance ?? ''}`)
   const q = a.question
-  if (q?.followUp) ids.push(`options:${a.slot}:${slotByKey.get(a.slot)?.options_ts ?? ''}`)
+  if (q?.ledger_ask) ids.push(q.ledger_ask.id)
+  else if (q?.followUp) ids.push(`options:${a.slot}:${slotByKey.get(a.slot)?.options_ts ?? ''}`)
   else if (q && (q.ask_id || q.card_id)) ids.push(`question:${q.slot}:${q.ask_id || q.card_id}`)
   const chat = ids.length ? [] : [`chat:${a.slot}`]
   return [...ids, ...item.noteTs.map(ts => `note:${ts}`), ...chat]
@@ -120,10 +121,10 @@ export function dismissIdsFor(item: InboxItem, slotByKey: ReadonlyMap<string, Ch
 /** The rows of the notification store *item* stands for, which leave with it. */
 export const dismissedNotes = (item: InboxItem): readonly string[] => item.kind === 'attention' ? item.noteTs : [item.note.ts]
 
-/** Whether a server id names what its chat waits for now. A note and a coordinator
- *  approval can outlive the turn they came from, so the gateway gives each the chat as it
- *  was then: that context is no other item's. */
-const isChatsOwnWait = (id: string) => !/^(note|approval):/.test(id)
+/** Whether a server id names what its chat waits for now. A note, a coordinator approval
+ *  and a work ledger's question can outlive the turn they came from, so the gateway gives
+ *  each the chat as it was then: that context is no other item's. */
+const isChatsOwnWait = (id: string) => !/^(note|approval|ledger-ask):/.test(id)
 
 /**
  * The server's brief and context for each client item, keyed by the client

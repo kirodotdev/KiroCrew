@@ -35,6 +35,23 @@ export interface ConductorModeRun {
   patrol_on: boolean
 }
 
+/** One question a conductor or a Bot recorded for the person on its work ledger
+ *  (`work_ask_record`; `person_asks` on its slot row, `crew_work.person_asks_of`). */
+export interface PersonAsk {
+  item_id: string
+  /** The item's worker slot; `''` for a remote or unbound worker. */
+  worker: string
+  /** The work item's title. */
+  title: string
+  what: string
+  why: string
+  options: { label: string; outcome: string }[]
+  /** The label it recommends, or empty. */
+  pick: string
+  pick_why: string
+  written_at: string
+}
+
 /** A conductor's work ledger in brief (`crew_work` on its slot row). */
 export interface CrewWorkFacts {
   open: number
@@ -491,6 +508,8 @@ export interface ChatSlot extends TurnIdentityFields {
    * stalled (`lib/crewWork.ts`). Absent before the gateway has folded the board
    * and from an older gateway, which leaves the row on its live-state reading. */
   crew_work?: CrewWorkFacts
+  /** What its work ledger asks the person now; absent when nothing. */
+  person_asks?: PersonAsk[]
   /** An unanswered question card the turn is parked on, so the row would
    * otherwise read "Thinking…" with nothing able to advance it. Narrower than
    * `waiting_for_input` (true of every finished turn, and therefore no signal)

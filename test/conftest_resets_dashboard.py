@@ -387,6 +387,19 @@ def _reset_crew_workers_cache():
 
 
 @per_test_guard
+def _forget_followed_crew_boards():
+    """Drop what ``dashboard.crew_work`` keeps of followed boards, their questions included.
+
+    Read from ``sys.modules``, so it never loads the module for a test.
+    """
+    mod = sys.modules.get("kiro_crew.dashboard.crew_work")
+    # ``getattr``: prove.py runs these tests against the base's module too.
+    for name in ("_asks", "_asks_only"):
+        if held := getattr(mod, name, None):
+            held.clear()
+
+
+@per_test_guard
 def _forget_app_event_declarations():
     """Start and end each test with no app in ``ws_event_scope._declared_cache``.
 

@@ -6,6 +6,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { api } from '../../../api/client'
 import { useAppDispatch, useAppSelector, useAppStore } from '../../../store'
 import { appendSlotMessage, clearQuestionCard, isAnsweredQuestionEnding, markQuestionSettled, resolveQuestionCard, selectComposerBusy, setQuestionRequestInFlight } from '../../../store/chatSlice'
+import { dismissInboxItems } from '../../../store/notificationsSlice'
 import { restoreToComposer } from '../../../utils/composerRestore'
 import { sessionDisplayTitle } from '../../../utils/sessionDisplayTitle'
 import { memberThreadTitle } from '../../../lib/memberThreadTitle'
@@ -274,11 +275,14 @@ export default function AttentionCard({ item, title, context, onDraftChange, dra
           // A follow-up choice is sent bare, as the composer chips send it: the
           // card's question text is ours, not the agent's, so prefixing it would
           // put words in the user's mouth.
-          const message = q.followUp ? Object.values(action.answers).join('\n')
+          const picked = Object.values(action.answers).join('\n')
+          // A recorded question's answer names its work item, as the conductor's panel drafts it.
+          const message = q.followUp ? picked
+            : q.ledger_ask ? t('components.crewMode.conductor_mode_reply_draft', { t: q.ledger_ask.title, id: q.ledger_ask.item_id, answer: picked })
             : Object.entries(action.answers).map(([question, answer]) => `${question}: ${answer}`).join('\n')
           // A follow-up choice is a chip send, so it takes the composer's busy
           // decision for its slot (steer, queue or auto per the busy-send mode).
-          const steer = q.followUp ? slotBusySteer(chatStore.getState(), item.slot, jevAutoConsented) : (q.native && busy ? true : undefined)
+          const steer = q.followUp || q.ledger_ask ? slotBusySteer(chatStore.getState(), item.slot, jevAutoConsented) : (q.native && busy ? true : undefined)
           // Spoken at the send, as the composer's own send is.
           announceSentIn(item.slot, message)
           // The bell names the wait its card shows: answered in another window first, the gateway
@@ -294,6 +298,9 @@ export default function AttentionCard({ item, title, context, onDraftChange, dra
           // Never resend after a confirmed acceptance, even if retiring the
           // visual card fails. The next inventory read reconciles server state.
           setDelivered(true)
+          // The ledger drops the question only once the conductor acts on the answer, so the
+          // bell takes it off now, on every device.
+          if (q.ledger_ask) await dispatch(dismissInboxItems([q.ledger_ask.id]))
           if (q.card_id) {
             try {
               await api.dismissQuestionCard(item.slot, q.card_id)

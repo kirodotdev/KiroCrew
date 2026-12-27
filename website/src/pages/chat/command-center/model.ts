@@ -57,10 +57,46 @@ export interface PendingQuestion {
   /** A follow-up's reply: the stamp of the `[OPTIONS:]` reply it offers
    *  (`options_ts`), so a later choice in the same chat is another question. */
   reply_ts?: string
+  /** A question the chat's work ledger holds for the person (`standingAsks`): its inbox id,
+   *  and the item an answer names. The answer is a message to that chat. */
+  ledger_ask?: { id: string; item_id: string; title: string }
+  /** When it was asked, in seconds. */
+  ts?: number
   questions: ({ question: string; header?: string; options: ({ label: string; description?: string } & QuestionOptionBrief)[]; multiSelect?: boolean; choicesOnly?: boolean } & QuestionRecommendation)[]
   /** The asker's decision brief (`ask_question`'s `background` / `why_you`). */
   brief?: QuestionCardBrief
 }
+/** The questions *slots*' work ledgers hold for the person now. Without one whose worker runs
+ *  again (it moved on) or has a tool approval open (that approval is the item), and none for
+ *  a Crew Mode worker whose conductor is open: those are the conductor's to pass on. The
+ *  gateway's `_standing_asks`; both read `test/fixtures/inbox_person_ask_cases.json`. */
+export function standingAsks(slots: readonly ChatSlot[]): PendingQuestion[] {
+  if (!slots.some(s => s.person_asks?.length)) return []
+  const byKey = new Map(slots.map(s => [s.key, s]))
+  return slots.flatMap(s => byKey.has(crewRootOf(s)) ? [] : (s.person_asks ?? []).flatMap(ask => {
+    const worker = byKey.get(ask.worker)
+    if (!ask.what || worker?.running || worker?.pending_approval) return []
+    return [{
+      slot: s.key,
+      ts: Date.parse(ask.written_at) / 1000,
+      ledger_ask: { id: `ledger-ask:${s.key}:${ask.item_id}:${ask.written_at}`, item_id: ask.item_id, title: ask.title },
+      questions: [{
+        question: ask.what,
+        options: ask.options.map(o => ({ label: o.label, ...(o.outcome ? { consequence: o.outcome } : {}) })),
+        ...(ask.pick ? { recommended: ask.pick } : {}), ...(ask.pick && ask.pick_why ? { recommended_reason: ask.pick_why } : {}),
+      }],
+      ...(ask.why ? { brief: { why_you: ask.why } } : {}),
+    }]
+  }))
+}
+
+/** Whether a reply's *offered* choices are *q*'s own: a conductor ends the reply that passes
+ *  a question on with the same labels, and one wait is one item. */
+export function sameAsk(q: PendingQuestion, offered: readonly string[]): boolean {
+  const labels = q.questions[0]?.options.map(o => o.label) ?? []
+  return labels.length > 0 && (labels.every(l => offered.includes(l)) || offered.every(o => labels.includes(o)))
+}
+
 /** A follow-up ask carries no agent wording; its heading is ours, translated at
  * render so a language switch reaches it without a data refresh. */
 export function questionText(question: PendingQuestion, index = 0): string {
@@ -209,10 +245,11 @@ const NO_MATE_THREADS: ReadonlySet<string> = new Set()
  *  sessions of their own, each with its own approval or question, so there is no
  *  Bot-thread roll-up to add: the bell's inbox answers each one where it is
  *  listed. Crew Mode workers are left to their conductor either way. The bell also
- *  keeps a Slack chat the session list leaves out while that chat offers a choice:
+ *  keeps a Slack chat the session list leaves out while it offers a choice or its
+ *  work ledger holds a question for the person:
  *  the gateway's route lists it and the sound rings for it. */
 export function fleetSources(slots: ChatSlot[], botSessions = false): Pick<CommandCenterSources, 'slots' | 'crewWaiting' | 'mateWaiting'> {
-  const rows = botSessions ? slots.map(s => s.slack_list_hidden && s.has_options ? { ...s, slack_list_hidden: false } : s) : slots
+  const rows = botSessions ? slots.map(s => s.slack_list_hidden && (s.has_options || s.person_asks?.length) ? { ...s, slack_list_hidden: false } : s) : slots
   return {
     slots: crewModeView(rows, false, botSessions ? NO_MATE_THREADS : undefined),
     crewWaiting: crewWaitingApprovals(slots),
@@ -338,7 +375,7 @@ export function buildCommandCenter(source: CommandCenterSources, now = Date.now(
   }
   for (const q of source.questions) {
     const slot = slotKey(q.slot)
-    if (keys.has(slot)) addAttention({ id: `question:${slot}:${q.ask_id || q.card_id || slot}`, slot, kind: 'question', question: q })
+    if (keys.has(slot)) addAttention({ id: q.ledger_ask?.id ?? `question:${slot}:${q.ask_id || q.card_id || slot}`, slot, kind: 'question', question: q })
   }
   // An idle session whose newest reply ends in `[OPTIONS: ...]` is waiting on
   // the user's choice just as a question card is; the sessions board already
@@ -352,7 +389,8 @@ export function buildCommandCenter(source: CommandCenterSources, now = Date.now(
     // it says the rest are answered in the session.
     const offered = offeredReplyOptions(s)
     const labels = replyOptions(s)
-    if (!offered.length || attention.some(a => a.slot === s.key && a.kind === 'question')) continue
+    if (!offered.length || attention.some(a => a.slot === s.key && a.kind === 'question'
+      && (!a.question?.ledger_ask || sameAsk(a.question, offered)))) continue
     addAttention({ id: `options:${s.key}:${s.options_ts || ''}:${offered.join('\u0000')}`, slot: s.key, kind: 'question',
       sessionOnlyOptions: offered.length - labels.length,
       question: { slot: s.key, followUp: true, reply_ts: s.options_ts || '', questions: [{ question: '', options: labels.map(label => ({ label })) }] } })
@@ -395,7 +433,7 @@ export function buildCommandCenter(source: CommandCenterSources, now = Date.now(
       addAttention({ id: `session-approval:${s.key}`, slot: s.key, kind: 'approval',
         approvalMode: effectiveApprovalMode(source.approvalMode || 'normal', s) })
     }
-    if (s.needs_input && !attention.some(a => a.slot === s.key)) {
+    if (s.needs_input && !attention.some(a => a.slot === s.key && !a.question?.ledger_ask)) {
       addAttention({ id: `session-input:${s.key}`, slot: s.key, kind: 'open_session' })
     }
   }
