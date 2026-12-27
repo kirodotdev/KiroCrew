@@ -750,6 +750,11 @@ async def rehydrate_slot_from_history_async(
     # returned and does not hold it now was retired meanwhile.
     if registered and state._slots.get(slot_name) is not published:
         return None
+    if registered:
+        from kiro_crew.dashboard import mate_thread_wakes
+
+        if mate_thread_wakes.has_pending_report(state, slot_name):
+            mate_thread_wakes.schedule_flush(state, slot_name)
     return published
 
 

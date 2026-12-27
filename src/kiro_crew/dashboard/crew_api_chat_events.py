@@ -67,6 +67,7 @@ from kiro_crew.dashboard.crew_api_event_records import (
     TURN_COMPLETED,
     TURN_STARTED,
 )
+from kiro_crew.dashboard.crew_api_stream_pool import stream_write
 
 logger = logging.getLogger(__name__)
 
@@ -162,7 +163,7 @@ async def _find(state: Any, chats: _Chats) -> None:
     """Find the streams, then those of them that owe the end of an early question."""
     from kiro_crew.dashboard import crew_api_chat_list_events as list_events
 
-    await asyncio.to_thread(_load, chats)
+    await stream_write(_load, chats)
     if state not in list_events._SERVED:
         return
     while chats.early:
@@ -611,11 +612,11 @@ async def _announce_raised(
         (rec for rec, _future in raised if str(rec.get("request_id", "")) == request_id), None
     )
     if record is None:
-        await asyncio.to_thread(gateway_chat_log().lost, asked.chat)
+        await stream_write(gateway_chat_log().lost, asked.chat)
         return
     asked.record = record
     data = {"turn": turn, "approval_id": record["id"]}
-    await asyncio.to_thread(
+    await stream_write(
         _write, asked.owner_id, asked.row, slot, asked.chat, APPROVAL_REQUESTED, data
     )
 
@@ -646,7 +647,7 @@ async def _decided_once_stored(slot: Any, index: Any, asked: _Asked) -> None:
         await index.store()
     except Exception as exc:  # noqa: BLE001
         logger.warning("Crew API chat approval end not stored: %s", type(exc).__name__)
-        await asyncio.to_thread(gateway_chat_log().lost, asked.chat)
+        await stream_write(gateway_chat_log().lost, asked.chat)
         return
     if record["state"] == "pending":
         # The gateway's stop cut it; the next process reads it as ended by the restart.
@@ -654,9 +655,7 @@ async def _decided_once_stored(slot: Any, index: Any, asked: _Asked) -> None:
     data = {"approval_id": record["id"], "state": record["state"]}
     if record.get("expired_reason") is not None:
         data["expired_reason"] = record["expired_reason"]
-    await asyncio.to_thread(
-        _write, asked.owner_id, asked.row, slot, asked.chat, APPROVAL_DECIDED, data
-    )
+    await stream_write(_write, asked.owner_id, asked.row, slot, asked.chat, APPROVAL_DECIDED, data)
 
 
 def unfinished_chats(state: Any = None) -> frozenset[str]:

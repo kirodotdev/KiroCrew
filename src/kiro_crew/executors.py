@@ -92,6 +92,7 @@ __all__ = [
     "local_auth_executor",
     "result_check_executor",
     "crew_stream_executor",
+    "submit_crew_stream",
     "crew_revoke_executor",
     "crew_revoke_pool_off_loop",
     "warm_crew_executors",
@@ -716,6 +717,35 @@ def crew_stream_executor() -> ThreadPoolExecutor:
     return _crew_stream_pool
 
 
+def submit_crew_stream(work: Callable[[], _T]) -> Future[_T]:
+    """Run *work* on the :func:`crew_stream_executor` pool; callable on the event loop.
+
+    The gateway's start builds the pool (:func:`warm_crew_executors`). One missing all the
+    same is built on a :func:`subprocess_executor` worker, because the constructor starts
+    threads; if it cannot be built, the future holds the error and *work* never runs."""
+    if (pool := _crew_stream_pool) is not None:
+        return pool.submit(work)
+    asked: Future[_T] = Future()
+
+    def run() -> None:
+        if asked.set_running_or_notify_cancel():
+            try:
+                asked.set_result(work())
+            except BaseException as exc:  # noqa: BLE001 - the future's, as in any pool
+                asked.set_exception(exc)
+
+    def build() -> None:
+        try:
+            crew_stream_executor().submit(run)
+        except (RuntimeError, MemoryError) as exc:
+            logger.warning("Crew API stream work dropped, no pool: %s", type(exc).__name__)
+            if asked.set_running_or_notify_cancel():
+                asked.set_exception(exc)
+
+    subprocess_executor().submit(build)
+    return asked
+
+
 def crew_revoke_executor() -> ThreadPoolExecutor:
     """Return the pool for the owner's revoke of a Crew API grant, creating it on first use.
 
@@ -751,8 +781,8 @@ def warm_crew_executors() -> None:
     for build in (crew_stream_executor, crew_revoke_executor):
         try:
             build()
-        except RuntimeError as exc:
-            logger.warning("Crew API pool not built at start: %s", exc)
+        except (RuntimeError, MemoryError) as exc:
+            logger.warning("Crew API pool not built at start: %s", str(exc) or type(exc).__name__)
 
 
 def system_metrics_executor() -> ThreadPoolExecutor:

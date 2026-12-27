@@ -121,7 +121,9 @@ SLOT_ROUTE_POLICIES: dict[tuple[str, str], tuple[SlotRoutePolicy, str]] = {
 #: query, or on every slot, so the checkpoint decides a dashboard session on them
 #: too: a chat send runs a turn, or a slash command, on the slot it names; the
 #: reply threads read a Bot chat's threads and run its crewmate's turn; the bulk
-#: writes reset, archive or import chats. App callers are judged by the handler.
+#: writes reset, archive or import chats; the session-edit reads list the files a
+#: chat edited and serve an edit's texts; the pin routes list, add or remove a
+#: chat's pinned messages. App callers are judged by the handler.
 PERSON_CHECKPOINT_ROUTES: frozenset[tuple[str, str]] = frozenset(
     {
         ("POST", "/api/chat"),
@@ -139,6 +141,16 @@ PERSON_CHECKPOINT_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/chat/slots/follow-default"),
         ("POST", "/api/chat/slots/follow-default"),
         ("POST", "/api/chat/slots/import"),
+        # The Files tab's session-edit reads, for the chat ``?slot=`` names: the
+        # paths it edited, and the before and after texts of one edit.
+        ("GET", "/api/project/session-files"),
+        ("GET", "/api/project/session-file-diff"),
+        # A chat's pins: the list carries each pinned message's preview, and the
+        # writes pin or unpin on the chat the body, the query or the pin id names.
+        ("GET", "/api/chat/pins"),
+        ("POST", "/api/chat/pins"),
+        ("DELETE", "/api/chat/pins/by-query"),
+        ("DELETE", "/api/chat/pins/{id}"),
     }
 )
 

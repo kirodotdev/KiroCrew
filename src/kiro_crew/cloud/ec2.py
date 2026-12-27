@@ -33,6 +33,7 @@ from kiro_crew.cloud import (
     release_dashboard,
     sizes,
 )
+from kiro_crew.cloud.ec2_failure import CREATE_REFUSED_ACTIONS, CREATE_REJECTED_CODES
 from kiro_crew.deploy import profiles as profiles_mod
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.validation import FieldSpec, ValidationError, validate_field
@@ -544,7 +545,8 @@ def discover_network(
     # even without MapPublicIpOnLaunch — but we still must not pick a subnet whose
     # only "egress" is an IGW when the launch can't get a public IP. Prefer, in
     # order: NAT (always works) > IGW (works via the associated public IP).
-    egress, dead = _subnet_egress_kinds(vpc_id, profile, region)  # egress: {subnet: "igw"|"nat"}
+    nat_ids: dict = {}
+    egress, dead = _subnet_egress_kinds(vpc_id, profile, region, nat_ids)  # {subnet: "igw"|"nat"}
 
     def _picked(subnet_id: str, kind: str) -> tuple[str, str, str]:
         if fallback and on_fallback is not None:
@@ -558,20 +560,37 @@ def discover_network(
         return vpc_id, subnet_id, kind
 
     nat = [s for s in candidates if egress.get(s["SubnetId"]) == "nat"]
+    cut = ec2_block_public_access.cut_off_nat_subnets(
+        {s["SubnetId"]: nat_ids.get(s["SubnetId"], "") for s in nat},
+        subnet_list,
+        profile,
+        region,
+        whole_vpc=True,
+    )
+    nat = [s for s in nat if s["SubnetId"] not in cut]
+    igw = [s for s in candidates if egress.get(s["SubnetId"]) == "igw"]
+    mode, blocked = ec2_block_public_access.blocked_subnets(igw)
+    open_igw = [s for s in igw if s["SubnetId"] not in blocked]
+    # Prefer one that also auto-assigns a public IP, but the template's
+    # conditional AssociatePublicIpAddress makes any IGW subnet workable.
+    open_igw.sort(key=lambda s: not s.get("MapPublicIpOnLaunch"))
+    # The default VPC's own default subnets come first: a NAT subnet someone added
+    # to that VPC (another team's private subnet, say) is not the owner's choice,
+    # and its NAT gateway or route can go away without a word to the owner.
+    own = [s for s in open_igw if s.get("DefaultForAz")]
+    if own and not fallback:
+        return _picked(own[0]["SubnetId"], "igw")
     if nat:
         return _picked(nat[0]["SubnetId"], "nat")
-    igw = [s for s in candidates if egress.get(s["SubnetId"]) == "igw"]
-    if igw:
-        mode, blocked = ec2_block_public_access.blocked_subnets(igw)
-        igw = [s for s in igw if s["SubnetId"] not in blocked]
-        if not igw:
-            raise ec2_block_public_access.refusal(
-                region, mode, f"the internet-gateway subnets of VPC {vpc_id} this launch can use"
-            )
-        # Prefer one that also auto-assigns a public IP, but the template's
-        # conditional AssociatePublicIpAddress makes any IGW subnet workable.
-        igw.sort(key=lambda s: not s.get("MapPublicIpOnLaunch"))
-        return _picked(igw[0]["SubnetId"], "igw")
+    if open_igw:
+        return _picked(open_igw[0]["SubnetId"], "igw")
+    if igw or cut:
+        raise ec2_block_public_access.refusal(
+            region,
+            mode or "block-bidirectional",
+            f"the {'NAT and ' if cut else ''}internet-gateway subnets of VPC {vpc_id} "
+            "this launch can use",
+        )
     blackholed = [
         f"{s['SubnetId']} -> {dead[s['SubnetId']]}" for s in candidates if s["SubnetId"] in dead
     ]
@@ -630,7 +649,8 @@ def resolve_explicit_subnet(
                 f"{', '.join(sorted(ok_azs))}, or a different size.",
                 action="ec2:DescribeInstanceTypeOfferings",
             )
-    egress, dead = _subnet_egress_kinds(vpc_id, profile, region)
+    nat_ids: dict = {}
+    egress, dead = _subnet_egress_kinds(vpc_id, profile, region, nat_ids)
     if subnet_id in dead:
         raise aws.AWSError(
             f"subnet {subnet_id}'s default route points to {dead[subnet_id]}, which is no "
@@ -654,10 +674,18 @@ def resolve_explicit_subnet(
         mode, blocked = ec2_block_public_access.blocked_subnets([subnet])
         if blocked:
             raise ec2_block_public_access.refusal(region, mode, f"subnet {subnet_id}")
+    elif ec2_block_public_access.cut_off_nat_subnets(
+        {subnet_id: nat_ids.get(subnet_id, "")}, [subnet], profile, region
+    ):
+        raise ec2_block_public_access.refusal(
+            region, "block-bidirectional", f"subnet {subnet_id}'s NAT gateway"
+        )
     return vpc_id, subnet_id, egress[subnet_id]
 
 
-def _subnet_egress_kinds(vpc_id: str, profile: str, region: str) -> tuple[dict, dict]:
+def _subnet_egress_kinds(
+    vpc_id: str, profile: str, region: str, nat_ids: Optional[dict] = None
+) -> tuple[dict, dict]:
     """Map subnet id -> egress kind (``"nat"`` or ``"igw"``) for subnets in ``vpc_id``.
 
     A subnet uses its explicitly-associated route table, else the VPC main route
@@ -669,6 +697,9 @@ def _subnet_egress_kinds(vpc_id: str, profile: str, region: str) -> tuple[dict, 
     The second map holds, for a subnet without egress whose 0.0.0.0/0 NAT or IGW
     route is not active (``blackhole``: its target was deleted, or its IGW
     detached), that target, so a refusal can name the dead route.
+
+    *nat_ids*, when given, is filled with each NAT subnet's route target (the NAT
+    gateway or network interface id) for the Block Public Access check.
     """
     rts = aws.checked_json(
         ["ec2", "describe-route-tables", "--filters", f"Name=vpc-id,Values={vpc_id}"],
@@ -680,6 +711,7 @@ def _subnet_egress_kinds(vpc_id: str, profile: str, region: str) -> tuple[dict, 
 
     def _egress_kind(rt: dict[str, Any]) -> tuple[Optional[str], str]:
         # NAT wins over IGW if both somehow present (private-subnet semantics).
+        # For a NAT route the second value is its target, not a dead route.
         kind = None
         dead = ""
         for route in rt.get("Routes", []):
@@ -691,7 +723,7 @@ def _subnet_egress_kinds(vpc_id: str, profile: str, region: str) -> tuple[dict, 
                 dead = nat or (igw if igw.startswith("igw-") else "")
                 continue
             if nat:
-                return "nat", ""
+                return "nat", nat
             if igw.startswith("igw-"):
                 kind = "igw"
         return kind, dead
@@ -704,19 +736,25 @@ def _subnet_egress_kinds(vpc_id: str, profile: str, region: str) -> tuple[dict, 
     # fallback, not silently treated as having the main table's egress (which
     # would let discover_network pick a dead subnet and hang to WaitCondition).
     main_dead = ""
+    main_nat = ""
     explicit_kind: dict = {}
     dead: dict = {}
     explicitly_bound: set = set()
     for rt in rt_list:
         kind, dead_target = _egress_kind(rt)
+        nat_target = dead_target if kind == "nat" else ""
+        if nat_target:
+            dead_target = ""
         for assoc in rt.get("Associations", []):
             if assoc.get("Main"):
-                main_kind, main_dead = kind, dead_target
+                main_kind, main_dead, main_nat = kind, dead_target, nat_target
             subnet_id = assoc.get("SubnetId")
             if subnet_id:
                 explicitly_bound.add(subnet_id)
                 if kind:
                     explicit_kind[subnet_id] = kind
+                    if nat_target and nat_ids is not None:
+                        nat_ids[subnet_id] = nat_target
                 elif dead_target:
                     dead[subnet_id] = dead_target
 
@@ -734,6 +772,8 @@ def _subnet_egress_kinds(vpc_id: str, profile: str, region: str) -> tuple[dict, 
             if sid and sid not in explicitly_bound:
                 if main_kind:
                     result[sid] = main_kind
+                    if main_nat and nat_ids is not None:
+                        nat_ids[sid] = main_nat
                 else:
                     dead[sid] = main_dead
     return result, dead
@@ -1061,9 +1101,9 @@ def deploy(
     show which network a launch with no default VPC picked before the stack exists.
     ``on_main_fallback`` gets one sentence when the public-repo clone keeps the
     template's ``main`` because no release tag was confirmed.
-    ``cancelled`` is asked before a capacity refusal is retried in another zone,
-    and again after the refused stack is deleted: once it answers True, no new
-    stack is created and the refusal is raised.
+    ``cancelled`` is asked right before the first create, before a capacity refusal
+    is retried in another zone and again after the refused stack is deleted: once it
+    answers True, no new stack is created (after a refusal, the refusal is raised).
     """
     try:
         if not dry_run:
@@ -1210,16 +1250,16 @@ def deploy(
     except Exception as exc:
         raise _created_nothing(exc)
 
-    def _cleanup_uploaded_source() -> None:
+    def _cleanup_uploaded_source(failure: BaseException) -> BaseException:
         # A failed launch must leave nothing behind in S3 either (the object is
         # otherwise only removed on destroy). Best-effort. NB: the shared boundary
         # is intentionally NOT removed here — it's account-wide, reused by every
         # launch, and immutable; teardown leaves it in place.
         if ship_source and source_key:
-            try:
-                source_mod.delete_source(tag, profile, region)
-            except Exception:  # pragma: no cover - best effort
-                logger.info("could not remove uploaded source after failed launch")
+            left = source_mod.discard_source(tag, profile, region)
+            if left:  # ``run_launch`` keeps it on the job for the dashboard
+                setattr(failure, "source_left", left)
+        return failure
 
     explicit_subnet = bool(subnet_id)
     # Any failure from here to a successful deploy orphans the uploaded source —
@@ -1238,8 +1278,7 @@ def deploy(
         # bootstrap fail deterministically minutes later, blaming the wrong layer.
         assert_download_hosts_resolvable(vpc_id, profile, region)
     except Exception as exc:
-        _cleanup_uploaded_source()
-        raise _created_nothing(exc)
+        raise _created_nothing(_cleanup_uploaded_source(exc))
     refused_zones: list[str] = []  # zones EC2 said have no capacity for the size
     first_attempt = True
     while True:
@@ -1271,6 +1310,9 @@ def deploy(
         if disable_rollback:
             argv = [*argv, "--disable-rollback"]
         created_id = ""
+        if first_attempt and cancelled is not None and cancelled():
+            stopped = aws.AWSError("the launch was cancelled before its stack was created")
+            raise _created_nothing(_cleanup_uploaded_source(stopped))
         if create_only:
             rc, out, err, created_id = _create_new_stack(
                 argv, tag, profile, region, proc_sink=proc_sink, on_stack_id=on_stack_id
@@ -1316,7 +1358,6 @@ def deploy(
         if picked is None:
             # Also when the create's answer was lost: without the source a stack that did
             # start fails and rolls back, instead of running with no record that names it.
-            _cleanup_uploaded_source()
             error = ec2_failure.deploy_error(
                 rc=rc,
                 err=err,
@@ -1326,6 +1367,7 @@ def deploy(
                 capacity_zones=refused_zones if zone is not None else [],
                 explicit_subnet=explicit_subnet,
             )
+            _cleanup_uploaded_source(error)
             raise _created_nothing(error) if refused_create else error
         vpc_id, subnet_id, egress_kind = picked
 
@@ -1390,39 +1432,6 @@ def _create_new_stack(
 
 
 # --- discovery / status -----------------------------------------------------
-
-
-#: The CloudFormation calls whose refusal, on the first deploy attempt, proves the
-#: launch created nothing: a denied create ends the call before any stack exists. A
-#: refused ``DescribeStacks`` is no proof here, since the CLI also reads the stack
-#: after the change set ran (a denied lookup before the deploy is caught at
-#: ``find_stack``), and neither is a refusal of a later call (``ExecuteChangeSet``,
-#: ``DescribeChangeSet``).
-CREATE_REFUSED_ACTIONS = frozenset(
-    {
-        "cloudformation:CreateChangeSet",
-        "cloudformation:CreateStack",
-    }
-)
-
-
-#: The answers of ``create-stack`` that prove it created nothing: the account's stack
-#: quota is full, the caller may not create, the sign-in ended, or the request is not
-#: valid. Throttling and AWS's own failures are left out: the CLI sends those again, and a
-#: send before the last may have been accepted with its answer lost.
-CREATE_REJECTED_CODES = frozenset(
-    {
-        "AccessDenied",
-        "AccessDeniedException",
-        "ExpiredToken",
-        "ExpiredTokenException",
-        "InsufficientCapabilitiesException",
-        "InvalidClientTokenId",
-        "LimitExceededException",
-        "UnrecognizedClientException",
-        "ValidationError",
-    }
-)
 
 
 class TagInUse(RuntimeError):
@@ -1490,13 +1499,7 @@ def find_stack(
             summary=summary,
             detail=err.strip() if summary else "",
         )
-    try:
-        stacks = json.loads(out or "{}").get("Stacks", [])
-    except json.JSONDecodeError:
-        return None
-    if not stacks:
-        return None
-    stack = stacks[0]
+    stack = ec2_failure.described_stack(out, stack_name(tag))
     if stack_id and stack.get("StackStatus") == "DELETE_COMPLETE":
         return None
     # A stack merely NAMED kirocrew-<tag> isn't necessarily ours — verify the

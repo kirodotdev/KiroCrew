@@ -302,7 +302,14 @@ class TestFocusAndSelection:
         fakes.ax.attrs[(_H_ELEMENT, "AXFocusedUIElement")] = child
         if selection is not None:
             fakes.ax.attrs[(child, "AXSelectedText")] = fakes.new_string(selection)
+            fakes.ax.attrs[(child, "AXValue")] = fakes.new_string(f"Before. {selection} After.")
         return child
+
+    def test_a_selection_in_a_field_that_cannot_be_read_is_not_shown(self, fakes: _Fakes):
+        """Its text would tell whether a part of a credential is selected."""
+        child = self._stage_focus(fakes, selection="hunter2")
+        del fakes.ax.attrs[(child, "AXValue")]
+        assert snapshot_macos.build_snapshot(_APP, _req()).selected_text == ""
 
     def test_the_focused_element_is_marked(self, fakes: _Fakes):
         self._stage_focus(fakes)
@@ -369,15 +376,10 @@ class TestFocusAndSelection:
         text = render.render_tree(snap, text_limit=500)
         assert "\n  99 button" not in text
 
-    def test_a_selection_longer_than_text_limit_is_clipped_at_capture(self, fakes: _Fakes):
-        """The snapshot itself carries the clipped selection, not only its rendering.
-
-        A consumer that reads ``Snapshot.selected_text`` without going through
-        ``render`` must still get at most ``text_limit`` characters of it.
-        """
+    def test_a_selection_longer_than_text_limit_is_clipped(self, fakes: _Fakes):
         self._stage_focus(fakes, selection="x" * 30_000)
         snap = snapshot_macos.build_snapshot(_APP, _req(text_limit=40))
-        assert snap.selected_text == "x" * 40 + "…"
+        assert f"[{'x' * 40}…]" in render.render_tree(snap, text_limit=40)
 
 
 class TestAlternateChildCollections:

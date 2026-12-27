@@ -84,7 +84,8 @@ def _receiver(tmp_path: Any, monkeypatch: Any, ref: str) -> tuple:
         made.append(socket.socket(*args))
         return made[-1]
 
-    spelled = {n: getattr(socket, n) for n in ("AF_INET", "SOCK_STREAM", "timeout")}
+    names = ("AF_INET", "SOCK_STREAM", "SOL_SOCKET", "SO_REUSEADDR", "timeout")
+    spelled = {n: getattr(socket, n) for n in names}
     monkeypatch.setattr(job_mod, "socket", SimpleNamespace(socket=make, **spelled))
     out: dict[str, Any] = {}
 

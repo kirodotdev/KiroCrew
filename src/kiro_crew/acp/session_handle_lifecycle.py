@@ -15,7 +15,7 @@ Instance fields written: ``_abandoned_steering``, ``_awaited_responses``,
 Instance fields read: ``_pending_elicitations``, ``_prompt_or_tool_seen``, ``_queue``,
 ``_runtime``, ``_session_id``, ``_steering_settled``, ``crew_background``,
 ``defer_record_delete``, ``delete_delay_secs``, ``keep_transcript``, ``memory_mode``,
-``start_pin_task``, ``stub_session_token``.
+``start_pin_task``, ``started_servers``, ``stub_session_token``.
 """
 
 from __future__ import annotations
@@ -46,6 +46,7 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.config.paths import kiro_sessions_dir
 from kiro_crew.dashboard.chat_utils_awaits import drained_to_thread
+from kiro_crew.mcp_server_policy import bind_session_servers
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 if TYPE_CHECKING:
@@ -255,6 +256,8 @@ def bind_session_key(self: AcpSessionHandle, session_key: str) -> None:
     if self._session_key and self._session_key != session_key:
         aws_state.forget_host(self._runtime)
     self._session_key = session_key
+    if self.started_servers is not None:
+        bind_session_servers(session_key, self.started_servers)
 
 
 # NOTE: resume is done via AcpRuntime.load_session() (issues session/load

@@ -1378,8 +1378,8 @@ export function useWebSocket() {
   /** Replace a socket that is OPEN but has stopped delivering.
    *
    *  The rule and its visible-time bookkeeping live in the shared
-   *  `SilenceWatchdog` (see `utils/socketSilenceWatchdog`), so this socket, the
-   *  mochi panel socket and the crew-companion socket cannot drift. Here we only
+   *  `SilenceWatchdog` (see `utils/socketSilenceWatchdog`), so this socket and
+   *  the mochi panel socket cannot drift. Here we only
    *  wire it to this hook's connection: `isOpen` reads the live socket's
    *  `readyState`, and `onDead` is `forceReconnect`, whose catch-up re-reads
    *  every frame family. The agent-armed `autonudge_state` is the visible case a

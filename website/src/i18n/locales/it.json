@@ -511,6 +511,12 @@
       "app_off": "Questa app è disattivata, quindi non può mostrare il browser. Attivala in App per rivedere la pagina.",
       "actions": "Cosa ha fatto il Bot"
     },
+    "chatDelete": {
+      "asked_by": "L'app {{app}} chiede di eliminare questa chat e tutta la sua cronologia. L'operazione non può essere annullata.",
+      "confirm": "Elimina chat",
+      "running": "In questa chat è ancora in corso una risposta. Eliminandola, la risposta si interrompe.",
+      "title": "Eliminare “{{title}}”?"
+    },
     "browserSites": {
       "add_title": "Permettere un nuovo sito?",
       "add_asked_by": "{{app}} chiede di aggiungere il sito qui sotto alle pagine su cui il suo agente può navigare.",
@@ -538,146 +544,6 @@
       "refused_page_lead": "{{productName}} ha rifiutato questa pagina all'avvio, perché in questa copia è configurata in modo errato. Riprovare non la ripristinerà — deve correggerlo chi ha assemblato questa copia.",
       "refused_page_title": "Impossibile caricare {{route}}",
       "retry": "Riprova"
-    },
-    "crewCompanion": {
-      "accessory": {
-        "coffee": "Caffè",
-        "noprop": "Nessun accessorio",
-        "partyhat": "Cappellino da festa",
-        "popper": "Sparacoriandoli",
-        "shades": "Occhiali da sole",
-        "sleepmask": "Mascherina per dormire"
-      },
-      "break": {
-        "breathe": {
-          "1": "Ti va qualche respiro lento?",
-          "2": "Un minuto di respirazione potrebbe aiutare.",
-          "3": "Vuoi respirare con me per un momento?",
-          "4": "Facciamo insieme qualche respiro lento.",
-          "5": "Una breve pausa di respirazione, se ti va."
-        },
-        "distance": {
-          "1": "Guarda qualcosa in lontananza per un momento.",
-          "2": "Concedi ai tuoi occhi una vista più ampia.",
-          "3": "Posa gli occhi sull'orizzonte per venti secondi.",
-          "4": "Dai un'occhiata fuori dalla finestra per un po'.",
-          "5": "Lascia che i tuoi occhi mettano a fuoco qualcosa di lontano."
-        },
-        "stretch": {
-          "1": "Ti va uno stretching?",
-          "2": "Ruota indietro le spalle per un attimo.",
-          "3": "Alzati e sgranchisciti.",
-          "4": "La tua schiena gradirebbe uno stretching.",
-          "5": "Un rapido stretching e poi si riprende."
-        },
-        "water": {
-          "1": "Pausa acqua?",
-          "2": "È il momento di un sorso d'acqua.",
-          "3": "Il tuo bicchiere avrebbe bisogno di un rabbocco.",
-          "4": "Un po' d'acqua ci starebbe bene.",
-          "5": "Controllo idratazione — vai a bere qualcosa?"
-        }
-      },
-      "breathe": {
-        "end": "Termina",
-        "exhale": "Espira",
-        "exhale_with_route": "Espira {route}",
-        "hold": "Trattieni",
-        "inhale": "Inspira",
-        "inhale_with_route": "Inspira {route}",
-        "ready": "Preparati",
-        "start": "Respira con me",
-        "through_mouth": "dalla bocca",
-        "through_nose": "dal naso"
-      },
-      "gallery": {
-        "noArt": "Quel compagno non aveva grafica utilizzabile",
-        "saveFailed": "Salvataggio non riuscito"
-      },
-      "menu": {
-        "change_avatar": "Cambia avatar",
-        "quit": "Disattiva companion"
-      },
-      "notif": {
-        "finishedTask": "Attività completata",
-        "jobs_finished": "{{count}} attività completate",
-        "open_session": "Apri sessione",
-        "stoppedNamed": "Interrotta: {{name}}",
-        "taskStopped": "Attività interrotta"
-      },
-      "panel": {
-        "add": {
-          "aria": "Aggiungi un promemoria con parole tue",
-          "placeholder": "Dimmi cosa ricordare…",
-          "submit": "Aggiungi promemoria"
-        },
-        "ask": {
-          "daily": "ogni giorno",
-          "in1h": "1 ora",
-          "tomorrow": "domani",
-          "when": "Quando? «{{text}}»"
-        },
-        "breakSummary": "Pause ogni ~{{mins}} min",
-        "breathe": {
-          "cta": "Respiriamo →",
-          "sub": "Ti guido per circa un minuto.",
-          "title": "Una piccola pausa per respirare?"
-        },
-        "close": "Chiudi",
-        "confirm": {
-          "daily": "ogni giorno alle {{time}}",
-          "error": "Impossibile salvarlo.",
-          "every": "ogni {{unit}}",
-          "ok": "Fatto — {{when}}."
-        },
-        "empty": {
-          "sub": "Ti ricorderò comunque le pause.",
-          "title": "Niente in programma"
-        },
-        "seeAll": "Vedi tutti →",
-        "sessionOff": "avvisi attività non attivi",
-        "sessionOn": "avvisi attività attivi",
-        "upNext": "PROSSIMI"
-      },
-      "state": {
-        "approval_pending": "In attesa di approvazione"
-      },
-      "time": {
-        "in_days": "tra {{n}} giorni",
-        "in_h": "tra {{h}} h",
-        "in_hm": "tra {{h}} h {{m}} min",
-        "in_min": "tra {{n}} min",
-        "now": "adesso",
-        "repeat_daily": "ogni giorno",
-        "repeat_days": "ogni {{n}} giorni",
-        "repeat_hours": "ogni {{n}} h",
-        "repeat_minutes": "ogni {{n}} min",
-        "tomorrow": "domani"
-      },
-      "view": {
-        "allTitle": "Tutti i promemoria",
-        "back": "Indietro",
-        "breaksHint": "Acqua, stretching, guarda lontano.",
-        "breaksLabel": "Promemoria per le pause",
-        "daily": "ogni giorno",
-        "emptyHint": "Scrivi sopra cosa vuoi ricordare.",
-        "every": "ogni {{unit}}",
-        "everyCustom": "Minuti personalizzati",
-        "everyHowOften": "Ogni quanto",
-        "everyMinShort": "min",
-        "failed": "Questa schermata non si è caricata.",
-        "loading": "Leggo…",
-        "notifyNote": "Gli errori e tutto ciò che ti aspetta ti avvisano sempre, comunque siano impostate queste opzioni.",
-        "remove": "Rimuovi promemoria",
-        "sessionHint": "Un breve avviso quando un’attività finisce.",
-        "sessionLabel": "Avvisami quando le sessioni sono finite",
-        "settingsTitle": "Impostazioni",
-        "skip": "Salta",
-        "loadFailed": "Impossibile leggere le impostazioni salvate. I valori mostrati potrebbero non essere aggiornati.",
-        "saveFailedBreaks": "Impossibile salvare Promemoria per le pause. L’interruttore è tornato alla posizione precedente.",
-        "saveFailedInterval": "Impossibile salvare l’intervallo delle pause. È tornato al valore precedente.",
-        "saveFailedSession": "Impossibile salvare «Avvisami quando le sessioni sono finite». L’interruttore è tornato alla posizione precedente."
-      }
     },
     "mochi": {
       "approval": {
@@ -4331,6 +4197,7 @@
       "set_these_in_the_server_config_before_enabling_i": "Impostali nella configurazione del server prima di attivarlo.",
       "source": "Origine",
       "v": "v",
+      "no_install_plan": "Questa voce non dice come eseguirlo, quindi non si può aggiungere da qui.",
       "waiting_for_the_install_plan_to_load": "In attesa del caricamento del piano di installazione",
       "detail_load_failed": "Impossibile caricare i dettagli di questo server.",
       "search_failed": "Impossibile cercare nel registro. Riprova.",
@@ -4444,6 +4311,8 @@
       "systemNote": {
         "bot_limits_held_title": "Un Bot ora chiede prima di alcune azioni",
         "bot_limits_held_body": "Alcuni limiti impostati per {{name}} non si sono potuti applicare così come sono. Per questo ti chiede prima di ogni azione che riguardano, e continuerà a farlo. Approva o rifiuta ogni azione quando te lo chiede.",
+        "bot_turn_limit_paused_title": "Messaggi dei bot fuori elenco in pausa in un thread",
+        "bot_turn_limit_paused_body": "{{name}} ha raggiunto il limite di messaggi consecutivi dei bot fuori elenco in un thread o canale ({{limit}}) e ora ignora i loro messaggi in quel punto. Se una persona menziona il bot in un messaggio nello stesso punto, il conteggio riparte.",
         "turn_limit_title": "Conversazione in pausa: limite di turni",
         "turn_limit_body": "Una conversazione {{surface}} ha raggiunto il limite di turni ed è in pausa. Reimpostala dalla dashboard per continuare.",
         "default_model_applied_title": "Modello predefinito applicato",
@@ -4762,6 +4631,10 @@
       "schedule_body_while_running": "Una pianificazione esegue un’attività a orari fissi e ti riferisce il risultato mentre Crew è in esecuzione. Esempio: un riepilogo delle tue pull request ogni giorno feriale alle 8:45.",
       "schedule_example_prompt": "Ogni giorno feriale alle 8:45 fammi un riepilogo delle mie pull request aperte",
       "set_up_in_chat": "Creane una nella chat",
+      "discover_title": "Prima volta qui? Che cosa sono le app",
+      "discover_body": "Le app aggiungono nuove cose che Crew può fare, come una ricerca approfondita o una coda di attività.",
+      "discover_example_prompt": "Installa Research Lab e fai una ricerca su un argomento",
+      "try_in_chat": "Provane una nella chat",
       "turn_off": "Disattiva le guide delle pagine",
       "close": "Chiudi questa guida",
       "save_failed": "Impossibile salvare la tua scelta. Chiudi di nuovo la guida della pagina alla prossima visita."
@@ -7381,7 +7254,7 @@
         "attach_notice": "Un pod lì gira come {{user}} e può leggere e modificare i file di quell'utente.",
         "attach_key_notice": "Un pod lì gira come {{user}}, può leggere e modificare i file di quell'utente e riceve la chiave API Kiro dei pod."
       },
-      "owner_action_pod_hint": "Un pod è una copia di {{productName}} che svolge il lavoro di questa app; {{user}} è l'account che usa su quella macchina.",
+      "owner_action_pod_hint": "{{user}} è l'account che il pod usa su quella macchina.",
       "owner_action_undo_attach": "Per annullare più tardi, chiedi all'app di scollegare questa macchina.",
       "owner_action_undo_key": "Per annullare più tardi, chiedi all'app di rimuovere la chiave dei pod salvata: viene allora cancellata da ogni macchina collegata, e un pod già in esecuzione continua ad accedere con essa finché non si riavvia.",
       "owner_action_key_hint": "Ogni nuovo pod conserva una copia di questa chiave sulla sua macchina e la usa per accedere a Kiro. Un pod è una copia di {{productName}} che svolge il lavoro di un'app.",
@@ -10783,6 +10656,10 @@
         "turn_interrupted_close": "Questo turno è stato interrotto alla chiusura della sua chat. Rivedi l'output parziale qui sopra, poi riprendi per continuare.",
         "turn_interrupted_restart_recovered": "Questo turno è stato interrotto al riavvio dell'app.",
         "turn_interrupted_close_recovered": "Questo turno è stato interrotto alla chiusura della sua chat.",
+        "session_busy_recovered": "La sessione era occupata.",
+        "turn_stalled_recovered": "Il turno si è bloccato.",
+        "tool_stalled_recovered": "Uno strumento è sembrato bloccato.",
+        "tools_not_ready_recovered": "L’agente non è riuscito ad avviarsi perché i suoi strumenti integrati non erano pronti in tempo.",
         "capability_tool_limits_unsupported": "{{setting}} non può applicare i limiti degli strumenti di questo Bot. Nelle impostazioni di questo Bot, scegli un altro harness dell’agente, poi invia di nuovo il messaggio.",
         "capability_tool_limits_unsupported_named": "{{setting}} non può applicare i limiti degli strumenti di questo Bot. Nelle impostazioni di questo Bot, scegli {{harnesses}}, poi invia di nuovo il messaggio.",
         "capability_tool_limits_unsupported_picked": "{{setting}} non può applicare i limiti degli strumenti di questo Bot. Scegli un altro harness dell’agente, poi avvia una nuova chat.",
@@ -10901,6 +10778,7 @@
         "terminal_output_not_queued_secret": "Incolla tu l'output se l'agente ne ha bisogno. Sembrava una password o una chiave.",
         "program_wake_failed": "Questo bot non è riuscito a completare la richiesta del tuo programma (ref: {{ref}}) e non riproverà. Controlla cosa ha già fatto, poi fai inviare di nuovo la richiesta dal tuo programma.",
         "background_job_memory_stopped": "La memoria è quasi esaurita, quindi {{productName}} sta interrompendo l'attività in background \"{{description}}\" in questa chat. Tra le attività in background che è stato possibile misurare e interrompere, era quella che usava più memoria ({{mb}} MB).",
+        "queue_removal_unsaved": "Un messaggio in coda è stato rimosso, ma la rimozione non è ancora salvata. Se viene eseguito dopo un riavvio, fermalo.",
         "webhook_message_waiting": "Un messaggio webhook è in attesa perché non è possibile leggere le impostazioni dei webhook. Verrà eseguito quando saranno di nuovo leggibili."
       },
       "turnBlock": {
@@ -21074,7 +20952,7 @@
       "bot_channels_senders": "Chi ascolta",
       "bot_channels_senders_hint": "ID membro o link al profilo di Slack, separati da virgole. Metti solo il tuo ID perché ascolti solo te. In Slack apri un profilo, fai clic su More e scegli Copy member ID o Copy link to profile.",
       "bot_channels_senders_trust_hint": "Con {{trust}}, un bot Slack che indichi qui può eseguire strumenti senza chiedertelo, come una persona che indichi. * permette a tutte le persone e a tutti i bot nei canali e nei messaggi diretti di gruppo indicati sotto di fare lo stesso, mai in un messaggio diretto a due.",
-      "bot_channels_senders_bot_limit_hint": "Con *, un bot che non hai indicato con il suo ID ha solo pochi turni di fila in un thread (5 per impostazione predefinita), poi aspetta che una persona scriva lì.",
+      "bot_channels_senders_bot_limit_hint": "Con *, un bot che non hai indicato con il suo ID ha un numero limitato di turni di fila in un thread (200 per impostazione predefinita), poi aspetta che una persona scriva lì.",
       "bot_channels_conversations": "In quali canali ascolta",
       "bot_channels_conversations_hint": "Vuoto significa tutti i canali in cui si trova l'app; i messaggi diretti individuali arrivano sempre. Invita prima l'app: scrivi /invite @ e il suo nome nel canale. Per copiare un ID canale, fai clic sul nome e scorri in About.",
       "bot_channels_relay_conversations_hint": "Indica almeno un ID canale: il Bot ascolta solo in quei canali, mai nei messaggi diretti.",
