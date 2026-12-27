@@ -258,14 +258,17 @@ async def _overflow_recovered(turn) -> bool:
     from kiro_crew.dashboard import gateway_notice as gn
 
     await _persist_partial_reply(turn, "error: context overflow")
+    if sid:
+        text = "⟳ This chat got too big to send. Removing its images, then continuing…"
+        token = gn.GATEWAY_NOTICE_CONTEXT_OVERFLOW_REMOVING_IMAGES
+    else:
+        text = "⟳ This chat got too big to send. Compacting it, then continuing…"
+        token = gn.GATEWAY_NOTICE_CONTEXT_OVERFLOW_COMPACTING
     turn.slot.append(
         "error",
-        "⟳ This chat got too big to send. Removing its images or compacting it, then continuing…",
+        text,
         "msg msg-err",
-        meta={
-            "kind": TRANSIENT_RETRY_KIND,
-            **gn.gateway_notice_meta(gn.GATEWAY_NOTICE_CONTEXT_OVERFLOW_SHRINKING),
-        },
+        meta={"kind": TRANSIENT_RETRY_KIND, **gn.gateway_notice_meta(token)},
     )
     if sid:
         turn.slot._overflow_images_stripped = True

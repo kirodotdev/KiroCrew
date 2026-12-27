@@ -461,9 +461,10 @@ class TestRunChatContextOverflow:
 
     @pytest.mark.asyncio
     async def test_images_are_taken_out_before_any_compaction(self, tmp_path, monkeypatch):
-        _, calls, client = await self._run(tmp_path, monkeypatch, images=True)
+        slot, calls, client = await self._run(tmp_path, monkeypatch, images=True)
 
         client.compact.assert_not_awaited()
+        assert any("Removing its images" in t for t in self._err_texts(slot))
         assert len(calls) == 2
         assert '"image"' not in self.transcript.read_text(encoding="utf-8")
 
@@ -484,7 +485,7 @@ class TestRunChatContextOverflow:
         assert len(calls) == 2
         # After a tool ran, the request is not sent again.
         assert ("was made smaller" in calls[1]) is tool_first
-        assert any("too big to send" in t for t in self._err_texts(slot))
+        assert any("Compacting it" in t for t in self._err_texts(slot))
         assert any("recovered" in t for t in self._assistant_texts(slot))
         # claude ends /compact inside that turn, so no status is waited for.
         client.wait_for_compaction.assert_awaited_once_with(timeout=0.0)

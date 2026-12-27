@@ -6,8 +6,9 @@
  * gateway writes), so no gateway or agent is involved.
  *
  * Scenes:
- *   going-on    [user, shrinking notice, assistant answer]
- *   cancelled   [user, shrinking notice, cancelled notice]
+ *   images      [user, removing-images notice, assistant answer]
+ *   compacting  [user, compacting notice, assistant answer]
+ *   cancelled   [user, removing-images notice, cancelled notice]
  *
  *   ?theme=dark|light  &width=<px>
  */
@@ -37,11 +38,10 @@ const msg = (role: string, content: string, over: Partial<ChatMessage> = {}): Ch
   ...over,
 })
 // Wire rows as acp_recovery._overflow_recovered and recovery_replays write them.
-const shrinking = () =>
-  msg('error', '⟳ This chat got too big to send. Removing its images or compacting it, then continuing…', {
-    cls: 'msg msg-err',
-    meta: { kind: 'transient_retry', notice: 'context_overflow_shrinking' },
-  } as Partial<ChatMessage>)
+const notice = (text: string, token: string) => () =>
+  msg('error', text, { cls: 'msg msg-err', meta: { kind: 'transient_retry', notice: token } } as Partial<ChatMessage>)
+const removingImages = notice('⟳ This chat got too big to send. Removing its images, then continuing…', 'context_overflow_removing_images')
+const compacting = notice('⟳ This chat got too big to send. Compacting it, then continuing…', 'context_overflow_compacting')
 const cancelled = () =>
   msg('notice', 'ℹ️ Making this chat smaller was cancelled. Nothing was run.', {
     meta: { notice: 'context_overflow_cancelled' },
@@ -49,8 +49,9 @@ const cancelled = () =>
 const ask = () => msg('user', 'Check the 40 screenshots in shots/ and tell me which ones look broken.')
 
 const SCENES: Array<{ id: string; messages: ChatMessage[] }> = [
-  { id: 'going-on', messages: [ask(), shrinking(), msg('assistant', 'Screenshots 12 and 31 look broken: the footer overlaps the list.')] },
-  { id: 'cancelled', messages: [ask(), shrinking(), cancelled()] },
+  { id: 'images', messages: [ask(), removingImages(), msg('assistant', 'Screenshots 12 and 31 look broken: the footer overlaps the list.')] },
+  { id: 'compacting', messages: [ask(), compacting(), msg('assistant', 'Screenshots 12 and 31 look broken: the footer overlaps the list.')] },
+  { id: 'cancelled', messages: [ask(), removingImages(), cancelled()] },
 ]
 
 const renderers = createTranscriptRenderers({

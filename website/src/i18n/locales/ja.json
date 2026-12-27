@@ -10368,7 +10368,8 @@
       },
       "gatewayNotice": {
         "context_overflow_cancelled": "このチャットの縮小はキャンセルされました。何も実行されていません。",
-        "context_overflow_shrinking": "⟳ このチャットは大きすぎて送信できません。画像を取り除くか圧縮してから続行します…",
+        "context_overflow_compacting": "⟳ このチャットは大きすぎて送信できません。圧縮してから続行します…",
+        "context_overflow_removing_images": "⟳ このチャットは大きすぎて送信できません。画像を取り除いてから続行します…",
         "terminal_output_not_read": "エージェントはこのコマンドの出力を見られません。エージェントに必要なら、メッセージに貼り付けてください。",
         "terminal_output_waiting": "エージェントは次のメッセージと一緒にこのコマンドの出力を受け取ります。",
         "turn_limit_minutes_other": "{{count}}分",
