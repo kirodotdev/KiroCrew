@@ -1003,22 +1003,31 @@ class DiscordClient:
             raise ValueError("refusing non-Discord attachment URL")
 
         session = await self._ensure_session()
-        async with session.get(
-            url,
-            proxy=self._proxy_for(url),
-            # A silent peer is cut at 30 s; 600 s in all fits a 50 MiB file at ~0.7 Mbit/s.
-            timeout=aiohttp.ClientTimeout(total=600, sock_connect=30, sock_read=30),
-            allow_redirects=False,
-        ) as resp:
-            if 300 <= resp.status < 400:
-                raise ValueError("refusing redirected Discord attachment URL")
-            resp.raise_for_status()
-            fh = await asyncio.to_thread(open, dest, "wb")
-            try:
-                async for chunk in resp.content.iter_chunked(65536):
-                    await asyncio.to_thread(fh.write, chunk)
-            finally:
-                await asyncio.to_thread(fh.close)
+        try:
+            async with session.get(
+                url,
+                proxy=self._proxy_for(url),
+                # A silent peer is cut at 30 s; 600 s in all fits a 50 MiB file at ~0.7 Mbit/s.
+                timeout=aiohttp.ClientTimeout(total=600, sock_connect=30, sock_read=30),
+                allow_redirects=False,
+            ) as resp:
+                if 300 <= resp.status < 400:
+                    raise ValueError("refusing redirected Discord attachment URL")
+                if resp.status >= 400:
+                    # Status only: aiohttp's ClientResponseError puts the whole
+                    # signed URL (its ``hm`` signature included) in its str().
+                    raise ValueError(f"Discord attachment download failed (status {resp.status})")
+                fh = await asyncio.to_thread(open, dest, "wb")
+                try:
+                    async for chunk in resp.content.iter_chunked(65536):
+                        await asyncio.to_thread(fh.write, chunk)
+                finally:
+                    await asyncio.to_thread(fh.close)
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            # Keep the signed URL out of a transport error as well.
+            raise ValueError(
+                f"Discord attachment download transport error ({type(exc).__name__})"
+            ) from None
 
     async def create_dm_channel(self, user_id: str) -> str:
         """Create (or fetch) the DM channel for a user id. Returns the channel

@@ -1303,6 +1303,11 @@ class TeamsClient:
                 return
             except _AttachmentUnauthorized as exc:
                 last = exc
+            except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                # Keep the pre-authorized URL out of a transport error as well.
+                raise ValueError(
+                    f"Teams attachment download transport error ({type(exc).__name__})"
+                ) from None
         raise ValueError(f"Teams refused the attachment fetch ({last})")
 
     async def _stream_attachment(
@@ -1349,7 +1354,10 @@ class TeamsClient:
                         # Only while it is still the token this request carried.
                         self._token_expiry = 0.0
                     raise _AttachmentUnauthorized(f"HTTP {resp.status}")
-                resp.raise_for_status()
+                if resp.status >= 400:
+                    # Status only: aiohttp's ClientResponseError puts the whole
+                    # pre-authorized URL (its ``tempauth`` included) in its str().
+                    raise ValueError(f"Teams attachment download failed (status {resp.status})")
                 written = 0
                 fh = await asyncio.to_thread(open, dest, "wb")
                 try:

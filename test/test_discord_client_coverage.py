@@ -11,10 +11,13 @@ import asyncio
 import json
 import logging
 import os
+import traceback
 from typing import Any
 
 import aiohttp
 import pytest
+from multidict import CIMultiDict, CIMultiDictProxy
+from yarl import URL
 
 from kiro_crew.discord import client as dc
 from kiro_crew.discord.client import (
@@ -39,6 +42,7 @@ from kiro_crew.discord.client import (
     DiscordInteraction,
     _resolve_proxy,
 )
+from kiro_crew.messaging.attachments import Attachment, ingest_attachments
 from kiro_crew.messaging.outbound_files import OutboundFile
 
 _PROXY_VARS = (
@@ -560,6 +564,27 @@ class TestIsThreadChannel:
 
 # ── Attachment download guards ─────────────────────────────────────────────
 
+_SIGNATURE = "SIGNATURE0123456789abcdef"
+_SIGNED_URL = f"https://cdn.discordapp.com/attachments/1/2/a.png?ex=6a01&is=6a00&hm={_SIGNATURE}&"
+
+
+def _url_error(url: str, status: int = 502) -> aiohttp.ClientResponseError:
+    """The error aiohttp raises for a response: its text holds the whole URL."""
+    info = aiohttp.RequestInfo(URL(url), "GET", CIMultiDictProxy(CIMultiDict()), URL(url))
+    return aiohttp.ClientResponseError(info, (), status=status, message="Not Found")
+
+
+class _ErrorStatus(FakeResponse):
+    """An error status whose ``raise_for_status`` answers the way aiohttp's does."""
+
+    def raise_for_status(self) -> None:
+        raise _url_error(_SIGNED_URL, self.status)
+
+
+def _printed(exc: BaseException) -> str:
+    """What a ``logger.exception`` of *exc* writes: its text and every chained cause."""
+    return "".join(traceback.format_exception(exc))
+
 
 class TestAttachmentDownloadGuards:
     @pytest.mark.asyncio
@@ -615,6 +640,76 @@ class TestAttachmentDownloadGuards:
         )
         assert dest.read_bytes() == b"abcd"
         assert os.path.realpath(str(dest)) == os.path.realpath(str(tmp_path / "ok.bin"))
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [400, 403, 404, 429, 500])
+    async def test_an_error_status_names_the_status_not_the_signed_url(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch, status: int
+    ) -> None:
+        client = _make_client()
+        dest = tmp_path / "a.png"
+
+        class _Session:
+            def get(self, *_args: Any, **_kwargs: Any) -> _AsyncCM:
+                return _AsyncCM(_ErrorStatus(status))
+
+        _bind_session(client, _Session(), monkeypatch)
+        with pytest.raises(ValueError) as caught:
+            await client.download_attachment(_SIGNED_URL, str(dest))
+        assert str(caught.value) == f"Discord attachment download failed (status {status})"
+        assert _SIGNATURE not in _printed(caught.value)
+        assert not dest.exists()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "error",
+        [
+            _url_error(_SIGNED_URL),
+            aiohttp.InvalidURL(_SIGNED_URL),
+            aiohttp.ClientConnectionError("Connection closed"),
+            asyncio.TimeoutError(),
+        ],
+        ids=["response-error", "invalid-url", "connection", "timeout"],
+    )
+    async def test_a_transport_error_names_its_class_not_the_signed_url(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch, error: BaseException
+    ) -> None:
+        client = _make_client()
+
+        class _Session:
+            def get(self, *_args: Any, **_kwargs: Any) -> _AsyncCM:
+                return _AsyncCM(None, enter_error=error)
+
+        _bind_session(client, _Session(), monkeypatch)
+        with pytest.raises(ValueError) as caught:
+            await client.download_attachment(_SIGNED_URL, str(tmp_path / "a.png"))
+        assert str(caught.value) == (
+            f"Discord attachment download transport error ({type(error).__name__})"
+        )
+        assert _SIGNATURE not in _printed(caught.value)
+
+    @pytest.mark.asyncio
+    async def test_a_failed_fetch_leaves_no_signed_url_in_the_log_or_the_chat(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        client = _make_client()
+
+        class _Session:
+            def get(self, *_args: Any, **_kwargs: Any) -> _AsyncCM:
+                return _AsyncCM(_ErrorStatus(404))
+
+        _bind_session(client, _Session(), monkeypatch)
+        with caplog.at_level(logging.DEBUG):
+            result = await ingest_attachments(
+                [Attachment(name="a.png", mimetype="image/png", size=4, url=_SIGNED_URL)],
+                download=client.download_attachment,
+                source="discord",
+            )
+        assert result.rejections == [
+            "[Attachment a.png — Discord attachment download failed (status 404)]"
+        ]
+        assert "refused attachment a.png" in caplog.text
+        assert _SIGNATURE not in caplog.text and "hm=" not in caplog.text
 
 
 # ── Gateway loop ───────────────────────────────────────────────────────────

@@ -18,15 +18,22 @@ The policy layer (envelope mapping, format allow-list, budgets) is in
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import logging
 import os
 import time
+import traceback
 from typing import Any
 
+import aiohttp
 import pytest
 from image_destination_helpers import md_image_dest
+from multidict import CIMultiDict, CIMultiDictProxy
 from redaction_structured_cases import github_classic
+from yarl import URL
 
+from kiro_crew.messaging.attachments import Attachment, ingest_attachments
 from kiro_crew.teams.attachments import TEAMS_FILE_DOWNLOAD_INFO
 from kiro_crew.teams.client import (
     TEAMS_MAX_DOWNLOAD_BYTES,
@@ -84,6 +91,42 @@ class _FakeResponse:
 
     async def __aexit__(self, *exc: Any) -> bool:
         return False
+
+
+_TEMPAUTH = "TEMPAUTH0123456789abcdef"
+_PREAUTHORIZED_URL = (
+    "https://contoso-my.sharepoint.com/personal/u/_layouts/15/download.aspx"
+    f"?UniqueId=abc&tempauth={_TEMPAUTH}&ApiVersion=2.0"
+)
+
+
+def _url_error(url: str, status: int = 502) -> aiohttp.ClientResponseError:
+    """The error aiohttp raises for a response: its text holds the whole URL."""
+    info = aiohttp.RequestInfo(URL(url), "GET", CIMultiDictProxy(CIMultiDict()), URL(url))
+    return aiohttp.ClientResponseError(info, (), status=status, message="Not Found")
+
+
+class _ErrorStatus(_FakeResponse):
+    """An error status whose ``raise_for_status`` answers the way aiohttp's does."""
+
+    def raise_for_status(self) -> None:
+        raise _url_error(_PREAUTHORIZED_URL, self.status)
+
+
+class _FailsToConnect(_FakeResponse):
+    """A request that fails before any response, as ``session.get`` does."""
+
+    def __init__(self, error: BaseException) -> None:
+        super().__init__()
+        self._error = error
+
+    async def __aenter__(self) -> "_FakeResponse":
+        raise self._error
+
+
+def _printed(exc: BaseException) -> str:
+    """What a ``logger.exception`` of *exc* writes: its text and every chained cause."""
+    return "".join(traceback.format_exception(exc))
 
 
 class _FakeSession:
@@ -188,6 +231,66 @@ class TestInboundDownloadAuth:
             {"Authorization": "Bearer app-token"},
             {},
         ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [400, 404, 429, 500])
+    async def test_an_error_status_names_the_status_not_the_preauthorized_url(
+        self, tmp_path, status
+    ) -> None:
+        client, _session = _client([_ErrorStatus(status=status)])
+        dest = tmp_path / "f.pdf"
+        with pytest.raises(ValueError) as caught:
+            await client.download_inbound_file(_PREAUTHORIZED_URL, str(dest))
+        assert str(caught.value) == f"Teams attachment download failed (status {status})"
+        assert _TEMPAUTH not in _printed(caught.value)
+        assert not dest.exists()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "error",
+        [
+            _url_error(_PREAUTHORIZED_URL),
+            aiohttp.InvalidURL(_PREAUTHORIZED_URL),
+            aiohttp.ClientConnectionError("Connection closed"),
+            asyncio.TimeoutError(),
+        ],
+        ids=["response-error", "invalid-url", "connection", "timeout"],
+    )
+    async def test_a_transport_error_names_its_class_not_the_preauthorized_url(
+        self, tmp_path, error
+    ) -> None:
+        client, _session = _client([_FailsToConnect(error)])
+        with pytest.raises(ValueError) as caught:
+            await client.download_inbound_file(_PREAUTHORIZED_URL, str(tmp_path / "f.pdf"))
+        assert str(caught.value) == (
+            f"Teams attachment download transport error ({type(error).__name__})"
+        )
+        assert _TEMPAUTH not in _printed(caught.value)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [401, 403])
+    async def test_a_refusal_still_reads_as_a_refusal(self, tmp_path, status) -> None:
+        client, _session = _client([_ErrorStatus(status=status)])
+        with pytest.raises(ValueError) as caught:
+            await client.download_inbound_file(_PREAUTHORIZED_URL, str(tmp_path / "f.pdf"))
+        assert str(caught.value) == f"Teams refused the attachment fetch (HTTP {status})"
+
+    @pytest.mark.asyncio
+    async def test_a_failed_fetch_leaves_no_preauthorized_url_in_the_log_or_the_chat(
+        self, caplog
+    ) -> None:
+        client, _session = _client([_ErrorStatus(status=404)])
+        with caplog.at_level(logging.DEBUG):
+            result = await ingest_attachments(
+                [Attachment(name="f.pdf", mimetype="application/pdf", size=4, url=_PREAUTHORIZED_URL)],
+                download=client.download_inbound_file,
+                source="teams",
+            )
+        assert result.rejections == [
+            "[Attachment f.pdf — Teams attachment download failed (status 404)]"
+        ]
+        assert "refused attachment f.pdf" in caplog.text
+        assert _TEMPAUTH not in caplog.text and "tempauth=" not in caplog.text
 
     @pytest.mark.asyncio
     async def test_a_401_with_the_token_retires_the_cached_token(self, tmp_path) -> None:
