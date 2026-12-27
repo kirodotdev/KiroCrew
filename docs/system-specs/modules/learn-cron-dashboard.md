@@ -8322,7 +8322,8 @@ stops a turn.
 ### Composer file uploads
 
 `POST /api/upload/file` accepts at most 20 files per request. Images and
-documents use the buffered path, whose per-file ceiling is
+documents use the buffered path, which holds one copy of the file in memory, as
+`POST /api/directory-upload` does. Its per-file ceiling is
 `dashboard.upload_max_mb` (default 100, loader-bounded to 1-512, read per
 request through `dashboard/upload_limits.py` so an edit applies to the next
 upload). Audio uses the same ceiling through the media streaming path, while
