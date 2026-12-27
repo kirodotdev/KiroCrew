@@ -195,10 +195,10 @@ def test_clear_port_and_lend_close_file_before_unlink(tmp_path, monkeypatch):
             return TrackingHandle(handle, key)
         return handle
 
-    def windows_like_unlink(path):
+    def windows_like_unlink(path, *args, **kwargs):
         if os.fspath(path) in open_paths:
             raise PermissionError(13, "file still open")
-        return real_unlink(path)
+        return real_unlink(path, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "open", tracking_open)
     monkeypatch.setattr(git_proxy.os, "unlink", windows_like_unlink)
