@@ -111,6 +111,20 @@ def _can_fire(command: str) -> bool:
         # A shell folds ``\`` + newline first, so ``r\`` + newline + ``m -rf ~`` runs rm.
         if "\\\n" in text and _CAN_FIRE_RE.search(_shell._fold_line_continuations(text)):
             return True
+    # a substitution in the program word, or one that prints nothing, splits no word
+    # (``r$(true)m -rf ~``), and an unset parameter expands to nothing (``r${x}m``)
+    if "$" in command or "`" in command:
+        try:
+            read_out = _commands.substitutions_read_out(command)
+        except Exception:  # incl. RecursionError: the floor's own read fails closed
+            return True
+        # a nested script's own spans too (``sh -c 'r"$(true)"m -rf ~'``), read quote-blind
+        views = (
+            read_out,
+            _PARAM_RE.sub("", read_out),
+            _commands._bare_word(command, quote_blind=True),
+        )
+        return any(_CAN_FIRE_RE.search(t) for t in views)
     return False
 
 
@@ -484,7 +498,7 @@ def _past_wrappers(words: "list[str]") -> "list[str]":
     no wrapper, or names no program after its launchers, comes back unchanged; one
     whose launcher runs nothing (``sudo -l``, ``command -v``) comes back empty.
     """
-    if not words or _shell._program_basename(words[0]) not in _wrappers():
+    if not words or _shell._program_basename(words[0]).lower() not in _wrappers():
         return words
     launched = _launched(words, _wrappers())
     return [] if launched is None else launched or words
@@ -513,7 +527,8 @@ def _launched(
     i = 0
     while i < len(words):
         word = words[i]
-        program = _shell._program_basename(word)
+        # any case, as ``RM`` (``SUDO rm``); an option word keeps its case (``-l``, not ``-L``)
+        program = _shell._program_basename(word).lower()
         keyword = word in _shell._KEEPS_COMMAND_POSITION and program not in wrappers
         if not word or ENV_ASSIGNMENT_RE.match(word) or keyword:  # ``env A=1 sudo …``
             i += 1
@@ -655,52 +670,70 @@ def _rm_wipe_targets(command: str) -> "set[str]":
                     raise
     for i, (segment, rm_reads) in enumerate([*segments, *escaped_segments]):
         try:
-            # ``sudo ${x}rm -rf ~`` runs ``rm`` too: the program word is cleared past each
-            # launcher, and one it exposes (``env ${x}env rm``) is walked; each pass shortens
-            words = _program_words(_shell._shell_tokens(segment))
-            while (launched := _program_words(_past_wrappers(words))) != words:
-                words = launched
-            name = _shell._program_basename(words[0]) if words else ""
-            if platform_compat.IS_WINDOWS:
-                kinds |= _windows_wipe_targets(name.lower(), words[1:])
+            tokens = _shell._shell_tokens(segment)
         except Exception:  # incl. RecursionError
             if i < len(segments):
                 raise
             continue  # an escaped text's segment only adds targets too
-        if not (rm_reads or (rm_reads is None and name.lower() in _RM_WORDS - {"rm"})):
-            continue
-        if name not in _RM_WORDS and name.lower() not in _RM_WORDS - {"rm"}:  # Windows: any case
-            continue
-        recursive = force = done = False
-        sure_force = False  # force from a word GNU rm itself reads as options
-        operands = []
-        for arg in words[1:]:
-            if done or not arg.startswith("-") or arg == "-":
-                operands.append(arg)
-            elif arg == "--":
-                done = True
-            elif arg.startswith("--"):
-                recursive = recursive or arg == "--recursive"
-                force = force or arg == "--force"
-                sure_force = sure_force or arg == "--force"
-            else:
-                recursive = recursive or "r" in arg or "R" in arg
-                if "f" in arg:
-                    force = True
-                    sure_force = sure_force or _GNU_RM_SHORT_RE.fullmatch(arg) is not None
-        if recursive and force:
-            # The f of a word GNU rm cannot take as options (``-WhatIf``, ``-filter``,
-            # ``-fo``) is no GNU force: GNU rm rejects the word before deleting anything,
-            # or reads it as a file name after the first operand. So a drive root, which
-            # only the Windows reading counts, needs a real force word (``-f``, ``-rf``,
-            # ``--force``); PowerShell's own reading of the same words is
-            # ``_windows_wipe_targets``. Every other target keeps the plain reading, where
-            # that f is force.
-            kinds |= {
-                kind
-                for arg in operands
-                if (kind := _target_kind(arg)) and (sure_force or not _is_drive_root(arg))
-            }
+        # bash expands a brace group before anything else: ``r{m,} -rf {~,}`` runs ``rm r -rf ~``
+        braced = _commands.brace_expanded(segment, _shell._shell_tokens) if "{" in segment else None
+        for argv in filter(None, (tokens, braced)):
+            kinds |= _argv_wipe_targets(argv, rm_reads, i < len(segments))
+    return kinds
+
+
+def _argv_wipe_targets(tokens: "list[str]", rm_reads: "bool | None", must_read: bool) -> "set[str]":
+    """The targets one segment's argv *tokens* wipes, for :func:`_rm_wipe_targets`; an error
+    is raised only when *must_read* (an escaped text's segment only adds targets)."""
+    kinds: set[str] = set()
+    try:
+        # ``sudo ${x}rm -rf ~`` runs ``rm`` too: the program word is cleared past each
+        # launcher, and one it exposes (``env ${x}env rm``) is walked; each pass shortens
+        words = _program_words(tokens)
+        while (launched := _program_words(_past_wrappers(words))) != words:
+            words = launched
+        name = _shell._program_basename(words[0]) if words else ""
+        if platform_compat.IS_WINDOWS:
+            kinds |= _windows_wipe_targets(name.lower(), words[1:])
+    except Exception:  # incl. RecursionError
+        if must_read:
+            raise
+        return kinds
+    if not (rm_reads or (rm_reads is None and name.lower() in _RM_WORDS - {"rm"})):
+        return kinds
+    # any case: a case-insensitive file system (macOS, Windows) runs ``RM`` as ``rm``
+    if name.lower() not in _RM_WORDS:
+        return kinds
+    recursive = force = done = False
+    sure_force = False  # force from a word GNU rm itself reads as options
+    operands = []
+    for arg in words[1:]:
+        if done or not arg.startswith("-") or arg == "-":
+            operands.append(arg)
+        elif arg == "--":
+            done = True
+        elif arg.startswith("--"):
+            recursive = recursive or arg == "--recursive"
+            force = force or arg == "--force"
+            sure_force = sure_force or arg == "--force"
+        else:
+            recursive = recursive or "r" in arg or "R" in arg
+            if "f" in arg:
+                force = True
+                sure_force = sure_force or _GNU_RM_SHORT_RE.fullmatch(arg) is not None
+    if recursive and force:
+        # The f of a word GNU rm cannot take as options (``-WhatIf``, ``-filter``,
+        # ``-fo``) is no GNU force: GNU rm rejects the word before deleting anything,
+        # or reads it as a file name after the first operand. So a drive root, which
+        # only the Windows reading counts, needs a real force word (``-f``, ``-rf``,
+        # ``--force``); PowerShell's own reading of the same words is
+        # ``_windows_wipe_targets``. Every other target keeps the plain reading, where
+        # that f is force.
+        kinds |= {
+            kind
+            for arg in operands
+            if (kind := _target_kind(arg)) and (sure_force or not _is_drive_root(arg))
+        }
     return kinds
 
 
@@ -1050,6 +1083,12 @@ def _rm_wipe_targets_nested(command: str) -> "set[str]":
             _without_bodies(source) if "<<" in source else source
         )
         kinds |= _rm_wipe_targets(folded) if folded != source else set()  # bash folds them
+        # a ``$(…)`` / backtick span whose output is known is that output (``$HOME$()``)
+        try:
+            read_out = _commands.substitutions_read_out(source)
+        except Exception:  # incl. RecursionError: this reading only adds targets
+            read_out = source
+        kinds |= _rm_wipe_targets(read_out) if read_out != source else set()
         for payload in _heredoc_payloads(source) if "<<" in source else ():
             if len(payload) < len(source) and payload not in seen:
                 seen.add(payload)

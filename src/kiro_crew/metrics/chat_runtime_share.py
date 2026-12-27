@@ -126,6 +126,7 @@ REFUSAL_REASONS: tuple[str, ...] = (
     "session_workspace",
     "memory_mode_not_shareable",
     "origin_not_dashboard",
+    "desktop_agent_chat",
     "member_session",
     "native_subagents",
     "auto_permission_mode",

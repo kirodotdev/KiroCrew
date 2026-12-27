@@ -206,7 +206,7 @@ describe('usePanelTabs', () => {
     const reset: unknown[][] = []
     // RESET, not remove: a mounted observer must drop its result and refetch.
     act(() => purgeDocumentBodiesForRedactionChange({ resetQueries: f => { reset.push(f.queryKey) } }))
-    expect(reset).toEqual([['file-read'], ['file-diff'], ['file-diff-summary'], ['file-diff-hunks'], ['file-diff-lines']])
+    expect(reset).toEqual([['file-read'], ['file-diff'], ['file-diff-summary'], ['file-diff-hunks'], ['file-diff-lines'], ['notifications', 'inbox']])
     expect(a.result.current.tabs.find(t => t.id === 'file:/clean.md')?.content).toBeUndefined()
   })
 

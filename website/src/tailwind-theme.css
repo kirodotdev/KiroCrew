@@ -321,8 +321,10 @@
  * env() there is spurious — Android WebView browsers report the cutout height
  * regardless of where the web view actually sits, which rendered as a dead band
  * above the header (the app only extends under the cutout when it IS the
- * window, i.e. an installed PWA). The other three edges are real even
- * in-browser (iOS landscape notch flanks, home indicator) and stay bare env().
+ * window, i.e. an installed PWA). BOTTOM goes through --safe-area-bottom
+ * (design-tokens.css): the real env() inset, zeroed only for the AEA Android
+ * WebView, which reports a false one (index.html marks it). Left and right are
+ * real even in-browser (iOS landscape notch flanks) and stay bare env().
  * The env() fallback inside var() covers a stylesheet-load race only.
  *
  * `offset` is env + n (keeps a surface's intended gap ABOVE the inset).
@@ -334,7 +336,7 @@
 @utility p-safe {
   padding-top: var(--safe-area-top, env(safe-area-inset-top));
   padding-right: env(safe-area-inset-right);
-  padding-bottom: env(safe-area-inset-bottom);
+  padding-bottom: var(--safe-area-bottom, env(safe-area-inset-bottom));
   padding-left: env(safe-area-inset-left);
 }
 /* `p-safe` with a minimum gutter on all four edges: max(inset, n) per edge.
@@ -347,8 +349,8 @@
   padding-top: max(var(--safe-area-top, env(safe-area-inset-top)), --value([*]));
   padding-right: max(env(safe-area-inset-right), --spacing(--value(number)));
   padding-right: max(env(safe-area-inset-right), --value([*]));
-  padding-bottom: max(env(safe-area-inset-bottom), --spacing(--value(number)));
-  padding-bottom: max(env(safe-area-inset-bottom), --value([*]));
+  padding-bottom: max(var(--safe-area-bottom, env(safe-area-inset-bottom)), --spacing(--value(number)));
+  padding-bottom: max(var(--safe-area-bottom, env(safe-area-inset-bottom)), --value([*]));
   padding-left: max(env(safe-area-inset-left), --spacing(--value(number)));
   padding-left: max(env(safe-area-inset-left), --value([*]));
 }
@@ -361,7 +363,7 @@
 @utility p-safe-shell {
   padding-top: var(--safe-area-top, env(safe-area-inset-top));
   padding-right: var(--safe-area-shell-right, env(safe-area-inset-right));
-  padding-bottom: env(safe-area-inset-bottom);
+  padding-bottom: var(--safe-area-bottom, env(safe-area-inset-bottom));
   padding-left: var(--safe-area-shell-left, env(safe-area-inset-left));
 }
 /* A bar pinned at the top of the screen: its own gutter plus the rail on that
@@ -390,7 +392,7 @@
 @utility pt-safe { padding-top: var(--safe-area-top, env(safe-area-inset-top)); }
 @utility top-safe { top: var(--safe-area-top, env(safe-area-inset-top)); }
 @utility right-safe { right: env(safe-area-inset-right); }
-@utility bottom-safe { bottom: env(safe-area-inset-bottom); }
+@utility bottom-safe { bottom: var(--safe-area-bottom, env(safe-area-inset-bottom)); }
 @utility left-safe { left: env(safe-area-inset-left); }
 
 @utility top-safe-offset-* {
@@ -402,8 +404,8 @@
   right: calc(env(safe-area-inset-right) + --value([*]));
 }
 @utility bottom-safe-offset-* {
-  bottom: calc(env(safe-area-inset-bottom) + --spacing(--value(number)));
-  bottom: calc(env(safe-area-inset-bottom) + --value([*]));
+  bottom: calc(var(--safe-area-bottom, env(safe-area-inset-bottom)) + --spacing(--value(number)));
+  bottom: calc(var(--safe-area-bottom, env(safe-area-inset-bottom)) + --value([*]));
 }
 @utility left-safe-offset-* {
   left: calc(env(safe-area-inset-left) + --spacing(--value(number)));
@@ -411,8 +413,8 @@
 }
 
 @utility bottom-safe-or-* {
-  bottom: max(env(safe-area-inset-bottom), --spacing(--value(number)));
-  bottom: max(env(safe-area-inset-bottom), --value([*]));
+  bottom: max(var(--safe-area-bottom, env(safe-area-inset-bottom)), --spacing(--value(number)));
+  bottom: max(var(--safe-area-bottom, env(safe-area-inset-bottom)), --value([*]));
 }
 @utility left-safe-or-* {
   left: max(env(safe-area-inset-left), --spacing(--value(number)));

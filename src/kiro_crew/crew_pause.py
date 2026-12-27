@@ -683,6 +683,13 @@ def resume_in_flight(slot_key: str) -> bool:
     return _loaded_from == _path() and any(slot_key in keys for keys in _resuming.values())
 
 
+def resume_running(root: str) -> bool:
+    """Whether a Resume all of *root* itself runs now. Its mark always leaves with the
+    route, where the hand-back :func:`resume_in_flight` also counts can outlast a failed one.
+    """
+    return root in _resuming_roots
+
+
 @contextmanager
 def resuming_root(root: str) -> Iterator[None]:
     """Mark *root*'s Resume all as running (:func:`resume_in_flight`). Memory only."""

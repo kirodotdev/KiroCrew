@@ -51,6 +51,7 @@ import re
 from collections.abc import Collection
 from typing import Any, Mapping
 
+from kiro_crew.acp.mcp_session_report import WITHHELD_TOOL_LIMIT
 from kiro_crew.acp.session_mcp import (
     CONTROL_PLANE_SERVERS,
     SessionMcpProjection,
@@ -298,6 +299,7 @@ def place_single_binary_array(
     session_key: str = "",
     channel_id: str = "",
     session_token: str = "",
+    tool_limited: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """The ``mcpServers`` array for a single-binary harness, both halves of it.
 
@@ -321,12 +323,17 @@ def place_single_binary_array(
     and only when its server is not withheld for an unhonoured restriction. It still
     passes the ``tools`` allowlist, which also refuses a server switched off whole. A
     spec-described work-ledger entry stays withheld and is never handed a credential.
+
+    *tool_limited* receives each *unhonoured* server the spec selects, which is the one
+    left out for it; a switch-off of a server the agent never picked withholds nothing.
     """
     withheld = withheld_servers(frozenset()) | unhonoured
+    limited = tool_limited if tool_limited is not None else set()
     kept: list[dict[str, Any]] = []
     for element in projection.servers:
         name = element.get("name")
         if name in unhonoured:
+            limited.add(str(name))
             logger.warning(
                 "%s session MCP: withholding server %r -- one of its tools is switched off "
                 "and this session cannot put that per-tool rule in force (see the earlier "
@@ -370,6 +377,8 @@ def place_single_binary_array(
                 label,
                 name,
             )
+            if name in unhonoured and projection.allowlist.grants(str(name)):
+                limited.add(str(name))
             continue
         if not projection.allowlist.grants(str(name)):
             logger.info(
@@ -382,6 +391,53 @@ def place_single_binary_array(
             continue
         out.append(without_stdio_tag(dict(stub)))
     return out
+
+
+def relayed_projection(
+    projection: SessionMcpProjection,
+    *,
+    label: str,
+    stub_elements: Collection[Mapping[str, Any]] = (),
+    session_key: str = "",
+    channel_id: str = "",
+    session_token: str = "",
+) -> SessionProjection:
+    """The whole session projection of a harness that takes no per-tool rule from Crew.
+
+    One owner for goose, DeepSeek, Copilot, Strands and Antigravity. The array is placed
+    as :func:`place_single_binary_array` places it. A server with a tool switched off
+    stays mounted, Crew's own control plane included, and the pair goes into
+    ``hidden_tools``: the client starts that server through Crew's relay, which keeps the
+    tool out of the harness's reach (:mod:`kiro_crew.acp.mcp_relay_launch`). Only a
+    server with a pattern the relay cannot match is withheld whole.
+    """
+    # circular import: the relay's launch module reads the backend sets through this
+    # package's importers.
+    from kiro_crew.acp.mcp_relay_launch import hideable_tools
+
+    hidden, unhonoured = hideable_tools(projection.disabled_tools)
+    tool_limited: set[str] = set()
+    out = place_single_binary_array(
+        projection,
+        label=label,
+        tool_limited=tool_limited,
+        unhonoured=unhonoured,
+        stub_elements=stub_elements,
+        session_key=session_key,
+        channel_id=channel_id,
+        session_token=session_token,
+    )
+    return SessionProjection(
+        params={"mcpServers": out},
+        disabled_servers=projection.disabled_servers,
+        restricted_servers=unhonoured,
+        unhonoured_servers=unhonoured,
+        hidden_tools=hidden,
+        zero_tools=projection.zero_tools,
+        derived_spec_snapshot=projection.derived_spec_snapshot,
+        agent_spec=projection.agent_spec,
+        withheld_servers=tuple((name, WITHHELD_TOOL_LIMIT) for name in sorted(tool_limited)),
+    )
 
 
 def opencode_projection(

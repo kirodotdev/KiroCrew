@@ -375,11 +375,22 @@ _RSS_SAMPLES_TO_SETTLE = 2
 _SETTLE_AFTER_SECS = 2 * _REAPER_INTERVAL
 
 
+# A task may ask its run for helpers of its own. The exception settles that case: against a
+# bare ban, a run read two orders that clash, followed this one and returned with nothing done.
 _SYSTEM_PREFIX = (
     "You are a focused sub-agent. Complete the following task concisely. "
-    "Do NOT create other agents. Report your result directly.\n"
+    "Do NOT create other agents unless the task tells you to. Report your result directly.\n"
     "IMPORTANT: Do NOT narrate your own process, failures, retries, or "
     "orchestration decisions. The user does not care how you got the answer. "
     "Do NOT include [OPTIONS: ...] tags. Do NOT use the AskUserQuestion tool. "
     "Only output meaningful, actionable results. Never output greetings or filler.\n\n"
+)
+
+# Opens the task of a run that continues an earlier run's conversation. The earlier task is in
+# the restored history, where a limit it put on its own reply ("do not name the file") reads as
+# still in force: without this note the run can refuse to report what the new task asks for. The
+# condition keeps it true for a run that a restart or a turn limit cut off before it replied.
+_NEXT_TASK_NOTE = (
+    "This is your next task in the same conversation. If the one before it is finished, its "
+    "limits on its reply were for that reply only, and what you learned in it carries over.\n"
 )

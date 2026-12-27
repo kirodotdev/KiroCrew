@@ -26,12 +26,12 @@ const getSetup = api.getComputerUseSetup as ReturnType<typeof vi.fn>
 const POLL_MS = 5000
 const POLL_MAX_MS = 180_000
 
-const MAC_NATIVE = setupDoc('ready', { platform: 'macos', session: { kind: 'aqua' }, driver: { kind: 'native', version: '' } })
+const MAC_NATIVE = setupDoc('ready', { platform: 'macos', session: { kind: 'aqua' }, driver: { kind: 'native' } })
 /** A Mac at the desktop check: the only place the card shows the grant rows and their Open shortcut. */
 const MAC_AT_CHECK = setupDoc('not_configured', {
   platform: 'macos',
   session: { kind: 'aqua' },
-  driver: { kind: 'native', version: '' },
+  driver: { kind: 'native' },
   steps: [{ id: 'verify', status: 'current' }, { id: 'ready', status: 'pending' }],
 })
 
@@ -173,16 +173,13 @@ describe('ComputerUsePanel grant poll', () => {
     expect(getConfig).toHaveBeenCalledTimes(afterClick)
   })
 
-  it.each([
-    ['frameworks that did not load', 'native'],
-    ['the open-source driver', 'upstream'],
-  ] as const)('never polls an unsupported Mac (%s)', async (_cause, driver) => {
+  it('never polls an unsupported Mac', async () => {
     // That view shows the reason and no grant row, and a Mac whose frameworks did
     // not load reads unknown on every probe, so a retry would change nothing.
     const reason = 'the computer-use driver is not available here'
     await mount(
       { ...config('macos', { accessibility: 'unknown', screen_recording: 'unknown' }), supported: false, reason },
-      setupDoc('unsupported', { platform: 'macos', session: { kind: 'aqua' }, driver: { kind: driver, version: '' } }),
+      setupDoc('unsupported', { platform: 'macos', session: { kind: 'aqua' } }),
     )
     expect(screen.getByText(reason)).toBeInTheDocument()
     expect(screen.queryByTestId('cu-status-accessibility')).toBeNull()

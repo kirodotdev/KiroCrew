@@ -147,6 +147,9 @@ class ServerSpec:
     #: Set by the host on the one server it runs for several entries that hold the
     #: same credentials (:mod:`kiro_crew.channel_host.grouping`).
     shared: bool = False
+    #: The server answers ``message.stop``, the Stop side query the shim asks while a
+    #: message is held: every Slack server; Bot messaging has no Stop button.
+    stops: bool = True
 
     @property
     def policy_member(self) -> str:

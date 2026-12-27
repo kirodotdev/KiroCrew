@@ -271,6 +271,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
     "kiro_crew.platform_compat_identity": tuple("""
         process_cwd get_ppid _ANCESTRY_MAX_DEPTH _PYTHON_INTERPRETER_NAME
         process_executable_path _is_python_interpreter_path is_exec_supervisor_of_this_process is_exec_supervisor_of _exec_supervisor_walk
+        _is_dynamic_loader_path _MUSL_LIBC_NAME
         _WINDOWS_IMAGE_PATH_CHARS _ERROR_INSUFFICIENT_BUFFER windows_process_image_path
         get_process_start_identity get_process_start_id process_namespaces_match
         process_mount_namespaces_match_without_user_namespaces _bracketed_namespace_identities
@@ -376,7 +377,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         proc_peak_rss_bytes _FD_DIRS count_open_fds _windows_handle_count proc_rss_bytes_for_pid
         _SUBTREE_MAX_PROCS
         proc_cpu_nanos_for_pid SubtreeSample _proc_pss_kb proc_subtree_sample
-        proc_handle_count_for_pid
+        proc_handle_count_for_pid _windows_memory_counters_of windows_held_bytes_for_pid
         proc_rss_tree_mb_for_pid proc_cpu_seconds _prev_win_sys_cpu _memory_status system_memory
         system_commit system_cpu_percent _MIB_BYTES _NATURAL_T _HOST_VM_INFO64 _VMStatistics64
         _EXTERNAL_PAGE_COUNT_ELEMENTS macos_vm_statistics _macos_available_mib

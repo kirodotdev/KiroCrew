@@ -658,12 +658,13 @@ the signed wheel by direct URL with `#sha256=`
 ([install guide](../guides/install.md#installing-a-published-wheel-with-pip)):
 
 ```bash
-# kirocrew-uv.toml: [[index]] url = ".../feed/stable/simple/", ignore-error-codes = [403]
+# kirocrew-uv.toml: [[index]] url = ".../feed/stable/simple/"
 uv tool install --config-file kirocrew-uv.toml kirocrew
 ```
 
-The CDN answers 403 for a package it does not host, which is why the index needs
-`ignore-error-codes`. Each link carries a `#sha256=` fragment that the installer
+The CDN answers 404 for a project the index does not host (a CloudFront Function
+on `feed/*`; S3 alone would answer 403), so uv moves on to PyPI for the
+dependencies. Each link carries a `#sha256=` fragment that the installer
 verifies, giving the same fail-closed integrity as the feed. Because CloudFront with OAC does not resolve directory
 indexes, the workflow uploads both `.../simple/kirocrew/index.html` and the
 literal trailing-slash key `.../simple/kirocrew/` that pip requests, using
@@ -1257,9 +1258,10 @@ Two Windows details do not generalise from the other platforms:
   it also has to contend with `Provider.findFile()` disambiguating entries by
   matching `process.arch` against the URL path.
 - **Windows updates are visible but non-interactive.** `quitAndInstall` passes
-  `isSilent=false` and `isForceRunAfter=false` (see "Updates install on the
-  user's quit" below), so the installer does not start the app again; the one
-  exception is a Restart now the user asked for. The assisted installer
+  `isSilent=false`. On a plain quit `autoRunAppAfterInstall` is false (see
+  "Updates install on the user's quit" below), so the installer does not start
+  the app again; on a quit that is a restart (Restart now, a scheduled overnight
+  restart) it is true, and the installer brings the app back. The assisted installer
   (`nsis.oneClick: false`) uses update-only hooks in `installer.nsh` to skip the
   Welcome, install-mode, and Finish decisions, leaving only the native
   extraction page and its real progress visible. At completion it exits
@@ -1389,11 +1391,15 @@ update installs when the user quits, and a Restart now action calls
 `updateAPI.relaunch()`. An armed stage installs even when the auto-download preference is off,
 because the user chose it. The install itself runs only from the `before-quit`
 handler, after the gateway has fully stopped, and that handler calls
-`quitAndInstall(false, false)`: the app is not relaunched by it. Squirrel.Mac
-brings the app back after its swap whatever that argument says; that is the
-platform's behavior. `updateAPI.relaunch()` (Restart now) is a plain quit and
-relaunch: with an armed stage the quit's install runs and then relaunches
-(`quitAndInstall(false, true)`), otherwise it is `app.relaunch()`. The maintainer's
+`quitAndInstall(false, false)`: the app is not relaunched by it. With
+`isSilent=false` electron-updater ignores the second argument and reads
+`autoRunAppAfterInstall` (default true), so the handler sets that property to the
+same value first. On macOS it stays true: Squirrel.Mac brings the app back after
+its swap anyway, and electron-updater hands Squirrel the update only when it is
+true. `updateAPI.relaunch()` (Restart now) is a plain quit and
+relaunch: with a stage, armed or automatic, the quit's install runs and then
+relaunches (`quitAndInstall(false, true)`); when the quit installs nothing it is
+`app.relaunch()`. The maintainer's
 rulings are
 the 2026-11-10 decision "updates never restart a running gateway".
 The managed lane follows the same rule with its own commands; see

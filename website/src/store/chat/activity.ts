@@ -8,6 +8,7 @@ import { permissionRowTarget, sameApprovalTarget } from '../../types/approvalTar
 import { SPAWN_LAUNCH_MARKER, TOOL_LOG_CAP } from '../../pages/chat/types'
 import { isAskAnsweredOutput } from '../../utils/askQuestionAnswers'
 import { toolReturned } from '../../utils/toolReturned'
+import { isToolCallRow } from '../../lib/toolRowContract'
 import { ASK_QUESTION_SERVER, isAskQuestionToolName, MAX_TOOL_RESULT_CHARS } from '../../utils/askQuestionTool'
 import { entryActivityOpen, persistActivityOpen, restoreSavedActivityOpen, type ChatState } from './state'
 import { clampToolOutput, isUnsafeKey, safeKey } from './wire'
@@ -23,6 +24,20 @@ function setClampedField(entry: ToolActivity, field: 'input' | 'output', payload
   entry[field] = text
   if (cut) entry[cutField] = cut
   else delete entry[cutField]
+}
+
+/** Write a call's output, and when it last changed: a repeat is not news. */
+function setToolOutput(entry: ToolActivity, payload: string): void {
+  const { output = '', output_cut } = entry
+  setClampedField(entry, 'output', payload)
+  if (entry.output !== output || entry.output_cut?.count !== output_cut?.count) entry.output_at = Date.now()
+}
+
+/** A call's newest row in a running turn, all there is of a call a reload restored: it has no log entry. */
+function callRow(state: ChatState, slot: string, tid: string): ChatMessage | undefined {
+  const active = slot === state.activeSlot
+  if (active ? !state.slotRunning : (state.slotRun?.[safeKey(slot)]?.state ?? 'idle') === 'idle') return undefined
+  return (active ? state.messages : state.slotMessages?.[safeKey(slot)])?.findLast(m => m.role === 'tool' && m.meta?.tool_call_id === tid && isToolCallRow(m.content))
 }
 
 /** Load a slot's cached activity-panel state (or the empty defaults) into the
@@ -180,21 +195,28 @@ function markEntryReturned(own: ToolActivity): void {
  *  later backend session reissued leaves the earlier row its own `done`. An
  *  entry made after the read started (`readStartedAt`, against the entry's
  *  `created_at`, which a refinement does not move) may be such a reissued call
- *  the page predates, so it is left to its own frames.
+ *  the page predates, so it is left to its own frames. A call still running
+ *  takes the output it printed while this tab did not watch its slot, unless a
+ *  frame newer than the read already landed.
  *  shortcut: the gateway broadcasts `tool_call` before it appends the row, so a
  *  read landing in that gap after an id was reissued can still settle the new
  *  call; closing it needs a per-occurrence id on the frame and the row. */
 export function settleToolLogFromRows(log: ToolActivity[] | undefined, rows: readonly ChatMessage[], readStartedAt: number): void {
   if (!log?.length) return
-  const doneById = new Map<string, boolean>()
+  const metaById = new Map<string, NonNullable<ChatMessage['meta']>>()
   for (const row of rows) {
     const tid = row.role === 'tool' ? row.meta?.tool_call_id : undefined
-    if (typeof tid === 'string' && tid) doneById.set(tid, row.meta?.done === true)
+    if (row.meta && typeof tid === 'string' && tid) metaById.set(tid, row.meta)
   }
-  for (const [tid, done] of doneById) {
-    if (!done) continue
+  for (const [tid, { done, output }] of metaById) {
+    if (done !== true && !(typeof output === 'string' && output)) continue
     const own = log.findLast(e => e.type === 'tool' && e.tool_call_id === tid)
-    if (own && own.output_partial !== false && (own.created_at ?? own.ts) <= readStartedAt) markEntryReturned(own)
+    if (!own || own.output_partial === false || (own.created_at ?? own.ts) > readStartedAt) continue
+    if (done === true) markEntryReturned(own)
+    else if (!toolReturned(own) && !own.turn_ended && !own.rejected && (own.output_at ?? 0) <= readStartedAt) {
+      setToolOutput(own, output as string)
+      own.output_partial = true
+    }
   }
 }
 
@@ -302,7 +324,10 @@ export const activityReducers = {
     // `input` is fed by the server's `input_preview`, which `_redact_tool_field`
     // caps at the same 1 MB as a result, so it takes the same clamp.
     const now = Date.now()
-    const entry: ToolActivity = { type: 'tool', text: action.payload.tool, purpose: action.payload.purpose, kind: action.payload.kind, ts: now, created_at: now, auto: action.payload.auto, tool_call_id: action.payload.tool_call_id, is_shell: action.payload.is_shell, tool_name: action.payload.tool_name, mcp_server: action.payload.mcp_server }
+    // A refinement with no entry is of a call a reload restored, which began at its row's time (ISO, or epoch ms).
+    const row = tcid && action.payload.is_update ? callRow(state, action.payload.slot, tcid) : undefined
+    const created_at = (row && !row.meta?.done && new Date(row.ts ?? '').getTime()) || now
+    const entry: ToolActivity = { type: 'tool', text: action.payload.tool, purpose: action.payload.purpose, kind: action.payload.kind, ts: now, created_at, auto: action.payload.auto, tool_call_id: action.payload.tool_call_id, is_shell: action.payload.is_shell, tool_name: action.payload.tool_name, mcp_server: action.payload.mcp_server }
     setClampedField(entry, 'input', action.payload.input_preview)
     log.push(entry)
     if (log.length > TOOL_LOG_CAP) log.splice(0, log.length - TOOL_LOG_CAP)
@@ -367,6 +392,11 @@ export const activityReducers = {
     const log = action.payload.slot !== state.activeSlot
       ? state.slotActivity[action.payload.slot]?.toolLog
       : state.toolLog
+    if (tid && !log?.some(e => e.type === 'tool' && e.tool_call_id === tid)) {
+      // A call a reload restored shows its row's output. Late progress never replaces a result, nor a bodiless return the output.
+      const row = callRow(state, action.payload.slot, tid)
+      if (row && action.payload.output && (action.payload.final !== false || !row.meta?.done)) row.meta = { ...row.meta, output: action.payload.output }
+    }
     if (!log) return
     // Prefer an exact tool_call_id match when a tid is supplied. Only if no
     // entry carries that id do we fall back to the most-recent id-less tool
@@ -385,7 +415,7 @@ export const activityReducers = {
       }
     }
     if (target >= 0) {
-      setClampedField(log[target], 'output', action.payload.output)
+      setToolOutput(log[target], action.payload.output)
       // `final: false` is a mid-stream frame: the call is still running, so
       // nothing that reads "has this call returned?" may count it. A frame
       // without the field (an older server) keeps the old reading: returned.

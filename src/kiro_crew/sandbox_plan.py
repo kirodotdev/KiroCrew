@@ -230,19 +230,27 @@ class PlanHost:
     #: app's ``app.json``.
     kiro_agents_targets: tuple[str, ...] = ()
     #: The project MCP files of :attr:`SandboxRequest.project_folder`, the files and
-    #: folders a hook link reaches outside the hooks folder and the policy files the
-    #: governance variables name, sealed read-only. Names in the person's own folders,
-    #: so unlike the other seals they never refuse a writable exception, window or
-    #: carve-out that holds the folder: the seal is applied after those and lands on
-    #: top of them.
+    #: folders a hook link reaches outside the hooks folder, the configured
+    #: ``agent.kiro_hooks_dir`` folder and the policy files the governance variables
+    #: name, sealed read-only. Names in the person's own folders, so unlike the other
+    #: seals they never refuse a writable exception, window or carve-out that holds
+    #: the folder: the seal is applied after those and lands on top of them.
     project_mcp_targets: tuple[str, ...] = ()
+    #: Namespace-only candidates for sealing a broken hook link's first absent name.
+    #: Each pair is ``(absent_name, holding_folder)``. The namespace plan decides the
+    #: folder after every mount is known. Empty on Seatbelt.
+    broken_hook_folders: tuple[tuple[str, str], ...] = ()
+    #: Namespace-only host mount points read when :attr:`broken_hook_folders` is nonempty.
+    #: ``None`` means the host mount table could not be read.
+    host_mount_points: tuple[str, ...] | None = ()
     #: The existing folders above :attr:`project_mcp_targets` and above the gateway
     #: checkouts' git control files (:attr:`git_control_readonly`), guarded against rename
     #: like :attr:`readonly_ancestor_guards` (namespace: those this uid could rename).
     #: Emitted only, never checked against an exception, window or carve-out, for the
     #: same reason as the targets: the person's project folder must stay writable.
     project_ancestor_guards: tuple[str, ...] = ()
-    #: The resolved Bot-move ledger (a moved Bot's held limits), sealed read-only.
+    #: The resolved Bot records that gate an approval (the Bot-move ledger and the
+    #: revoked-approvals record), sealed read-only.
     mate_ledger_targets: tuple[str, ...] = ()
     #: The running gateway's packaged install tree (both spellings), sealed read-only.
     #: Empty for an editable or from-source checkout.
@@ -281,6 +289,8 @@ class PlanHost:
     operator_readonly_probes: tuple[CarveoutProbe, ...] = ()
     #: The operator's ``agent.sandbox_readonly_exceptions``, probed the same way.
     operator_exception_probes: tuple[CarveoutProbe, ...] = ()
+    #: The installed apps' ``data/`` folders (canonical); see :attr:`ConfinementPlan.app_data_open`.
+    app_data_dirs: tuple[str, ...] = ()
     #: Namespace only: for each operator read-only entry, by its canonical spelling, the
     #: parents this uid could rename. The plan pins those of the entries it ACCEPTS, so
     #: an entry it refuses pins nothing.
@@ -498,6 +508,8 @@ class ConfinementPlan:
     operator_readonly: tuple[str, ...] = ()
     #: The operator's write exceptions, each inside one of :attr:`operator_readonly`.
     operator_writable: tuple[str, ...] = ()
+    #: The :attr:`operator_writable` app ``data/`` folders, whose sub-mounts stay as they were.
+    app_data_open: tuple[str, ...] = ()
     #: Seatbelt only: each operator read-only directory and its ancestors, denied as
     #: literal writes so a rename of a parent cannot move the tree out from under its
     #: path-based rule. On Linux a bind mount moves with its directory, and the parents
@@ -517,6 +529,10 @@ class ConfinementPlan:
     session_services_kept: bool = False
     #: :attr:`PlanHost.tmux_tmpdir`. Always empty on the Seatbelt plan.
     tmux_tmpdir: str = ""
+    #: Namespace-only outcomes for broken hook holding folders. Each entry is
+    #: ``(absent_name, holding_folder, open_reason)``; an empty reason means the folder
+    #: was sealed.
+    broken_hook_folders: tuple[tuple[str, str, str], ...] = ()
 
     @property
     def sensitive_dirs(self) -> tuple[str, ...]:
@@ -1021,6 +1037,43 @@ def path_ancestor_guards(paths: Iterable[str]) -> list[str]:
     return list(guards)
 
 
+def _outside_app_data(paths: Iterable[str], app_data_dirs: tuple[str, ...]) -> list[str]:
+    """*paths* less those strictly inside an app's ``data/``: only that app's own leaf sits
+    there (``app_tree_layer``), and both renderers apply it after the operator layer.
+    """
+    return [p for p in paths if not any(p != d and path_within(p, d) for d in app_data_dirs)]
+
+
+def accepted_readonly_probes(
+    readonly_probes: Iterable[CarveoutProbe], protected_roots: Iterable[str]
+) -> tuple[list[CarveoutProbe], list[Refusal]]:
+    """The read-only entries :func:`operator_readonly_layer` applies, and its refusals."""
+    accepted: list[CarveoutProbe] = []
+    refusals: list[Refusal] = []
+    roots = [os.path.normpath(root) for root in protected_roots]
+    for probe in readonly_probes:
+        if not probe.raw or not os.path.isabs(probe.lexical):
+            refusals.append(Refusal("operator", OPERATOR_READONLY_NOT_ABSOLUTE, (probe.raw,)))
+            continue
+        if not probe.is_dir:
+            refusals.append(Refusal("operator", OPERATOR_READONLY_NOT_A_DIRECTORY, (probe.raw,)))
+            continue
+        refusal: str | None = None
+        for spelling in dict.fromkeys((probe.lexical, probe.canonical)):
+            if spelling == os.sep:
+                refusal = "the whole filesystem cannot be made read-only; name a narrower directory"
+                break
+            held = next((root for root in roots if path_within(root, spelling)), None)
+            if held is not None:
+                refusal = f"it holds {held!r}, where the sandbox places its masks"
+                break
+        if refusal:
+            refusals.append(Refusal("operator", OPERATOR_READONLY_REFUSED, (probe.raw, refusal)))
+            continue
+        accepted.append(probe)
+    return accepted, refusals
+
+
 def operator_readonly_layer(
     readonly_probes: tuple[CarveoutProbe, ...],
     exception_probes: tuple[CarveoutProbe, ...],
@@ -1058,34 +1111,13 @@ def operator_readonly_layer(
     matches paths, so it keeps both spellings. Returns ``(readonly, writable,
     refusals)``.
     """
+    accepted, refusals = accepted_readonly_probes(readonly_probes, protected_roots)
     readonly: list[str] = []
     validated: list[str] = []
-    accepted: list[CarveoutProbe] = []
-    refusals: list[Refusal] = []
-    roots = [os.path.normpath(root) for root in protected_roots]
-    for probe in readonly_probes:
-        if not probe.raw or not os.path.isabs(probe.lexical):
-            refusals.append(Refusal("operator", OPERATOR_READONLY_NOT_ABSOLUTE, (probe.raw,)))
-            continue
-        if not probe.is_dir:
-            refusals.append(Refusal("operator", OPERATOR_READONLY_NOT_A_DIRECTORY, (probe.raw,)))
-            continue
+    for probe in accepted:
         spellings = list(dict.fromkeys((probe.lexical, probe.canonical)))
-        refusal: str | None = None
-        for spelling in spellings:
-            if spelling == os.sep:
-                refusal = "the whole filesystem cannot be made read-only; name a narrower directory"
-                break
-            held = next((root for root in roots if path_within(root, spelling)), None)
-            if held is not None:
-                refusal = f"it holds {held!r}, where the sandbox places its masks"
-                break
-        if refusal:
-            refusals.append(Refusal("operator", OPERATOR_READONLY_REFUSED, (probe.raw, refusal)))
-            continue
         readonly.extend([probe.canonical] if canonical_only else spellings)
         validated.extend(spellings)
-        accepted.append(probe)
     readonly = list(dict.fromkeys(readonly))
     guards = {os.path.normpath(path) for path in crew_subtree_guards}
     carveable = [path for path in dict.fromkeys(validated) if path not in guards]
@@ -1094,20 +1126,24 @@ def operator_readonly_layer(
     # agent can write the exception's own name, so it can swap the directory for a link
     # to a read-only sibling, and the next plan would then re-open that sibling. Only
     # the part BELOW the entry is judged, so an entry under a symlinked root (``/tmp``
-    # on macOS) still accepts the exceptions inside it.
+    # on macOS) still accepts the exceptions inside it. Pick the deepest entry holding
+    # it, through either spelling, so an entry named through a link still judges an
+    # exception named by its real path.
     linked: list[Refusal] = []
     for raw, probe in list(probes.items()):
-        holder = next(
+        holder, spelled = max(
             (
-                entry
+                (entry, spelling)
                 for entry in accepted
-                if path_within(probe.lexical, entry.lexical) and entry.lexical != probe.lexical
+                for spelling in dict.fromkeys((entry.lexical, entry.canonical))
+                if path_within(probe.lexical, spelling) and spelling != probe.lexical
             ),
-            None,
+            key=lambda pair: len(pair[1]),
+            default=(None, ""),
         )
         if holder is None:
             continue
-        below = os.path.relpath(probe.lexical, holder.lexical)
+        below = os.path.relpath(probe.lexical, spelled)
         if os.path.normpath(os.path.join(holder.canonical, below)) != probe.canonical:
             del probes[raw]
             linked.append(
@@ -1362,7 +1398,7 @@ def _namespace_plan(
     readonly.extend(path for path in host.relocated_crew_readonly if path not in kept)
     # Same relocation hole for the kiro agents tree (fork governance's specs).
     readonly.extend(path for path in host.kiro_agents_targets if path not in kept)
-    # The Bot-move ledger: the held limits the gateway's approval gates read.
+    # The Bot records the gateway's approval gates read: held limits, revoked approvals.
     readonly.extend(path for path in host.mate_ledger_targets if path not in kept)
     # The gateway's own packaged install tree: what it executes on its next start. Not
     # liftable by ``extra_visible_dirs`` (that list lifts masks, never seals), and the
@@ -1418,8 +1454,10 @@ def _namespace_plan(
     operator_readonly, operator_writable, operator_refusals = operator_readonly_layer(
         host.operator_readonly_probes,
         host.operator_exception_probes,
-        crew_subtree_guards=[path for path in kept + unhidden if path not in unguarded]
-        + exception_guards
+        crew_subtree_guards=_outside_app_data(
+            [path for path in kept + unhidden if path not in unguarded] + exception_guards,
+            host.app_data_dirs,
+        )
         + ([os.path.join(home, ".ssh")] if hide_ssh else []),
         crew_literal_guards=tier_files,
         protected_roots=stand_in_roots(host.uid),
@@ -1432,6 +1470,46 @@ def _namespace_plan(
     # Deduplicated: the restore loop opens each destination for WRITE after the first
     # pass made it read-only, so a repeated entry kills the spawn.
     expose = list(dict.fromkeys(expose))
+
+    def at_or_below(path: str, folder: str) -> bool:
+        path = fold(path)
+        try:
+            return os.path.commonpath((folder, path)) == folder
+        except ValueError:
+            return False
+
+    # A plain read-only self-bind over another read-only self-bind changes no access.
+    # Those seals and the launcher-created parent pins are not counted: the folder seal
+    # may hide them, but it hides no mount whose loss changes access.
+    sandbox_mounts = (
+        *(mask.path for mask in masks if not mask.cancelled),
+        *windows,
+        *writable,
+        *operator_readonly,
+        *operator_writable,
+        *store_files,
+        *(destination for destination, _name in expose),
+        *host.session_bus_sockets,
+    )
+    broken_hook_folders: list[tuple[str, str, str]] = []
+    for name, candidate in host.broken_hook_folders:
+        folder = fold(candidate)
+        if host.host_mount_points is None:
+            reason = "the host mount table could not be read"
+        elif any(at_or_below(point, folder) for point in host.host_mount_points):
+            reason = "a filesystem is mounted at or below it"
+        elif any(at_or_below(mount, folder) for mount in sandbox_mounts):
+            reason = "the sandbox places a mount at or below it"
+        elif any(at_or_below(folder, mount) for mount in (*windows, *writable, *operator_writable)):
+            # A write carve-out is bound after the seal without its submounts, so one
+            # at or above the folder would hide the seal. Every writable mount above
+            # the folder is counted alike.
+            reason = "a writable sandbox mount covers it"
+        else:
+            reason = ""
+            if folder not in kept and folder not in readonly:
+                readonly.append(folder)
+        broken_hook_folders.append((name, folder, reason))
     # A target nested under a directory the launcher masks EARLIER is legitimately
     # absent by the time it is pinned, because its parent's empty mask covers it; only a
     # name that moved is a race. Subtracted by string, never by asking the filesystem.
@@ -1522,10 +1600,12 @@ def _namespace_plan(
         config_file_display=host.config_file_display,
         operator_readonly=tuple(operator_readonly),
         operator_writable=tuple(operator_writable),
+        app_data_open=tuple(d for d in operator_writable if d in host.app_data_dirs),
         mask_parent_pins=host.mask_parent_pins,
         bus_sockets=tuple(dict.fromkeys(host.session_bus_sockets)),
         session_services_kept=host.session_services_kept,
         tmux_tmpdir=host.tmux_tmpdir,
+        broken_hook_folders=tuple(broken_hook_folders),
     )
 
 
@@ -1739,12 +1819,19 @@ def _seatbelt_plan(
     operator_readonly, operator_writable, operator_refusals = operator_readonly_layer(
         host.operator_readonly_probes,
         host.operator_exception_probes,
-        crew_subtree_guards=[t for t in masked_targets if t not in host.moved_store_dirs]
-        + exception_guards
+        crew_subtree_guards=_outside_app_data(
+            [t for t in masked_targets if t not in host.moved_store_dirs] + exception_guards,
+            host.app_data_dirs,
+        )
         + [path for path in caller_targets if path not in sealed_files]
         + runtime_parents
         + ([ssh_dir] if hide_ssh else []),
-        crew_literal_guards=operator_ancestor_guards + home_files,
+        # A mask's ancestor at or inside an app's ``data/`` is rendered after the layer too.
+        crew_literal_guards=[
+            g
+            for g in operator_ancestor_guards + home_files
+            if not any(path_within(g, d) for d in host.app_data_dirs)
+        ],
         protected_roots=[],
         canonical_only=False,
     )
@@ -1781,6 +1868,7 @@ def _seatbelt_plan(
         sealed_socket_patterns=host.sealed_socket_patterns,
         operator_readonly=tuple(operator_readonly),
         operator_writable=tuple(operator_writable),
+        app_data_open=tuple(d for d in operator_writable if d in host.app_data_dirs),
         operator_ancestor_guards=tuple(path_ancestor_guards(operator_readonly)),
     )
 
@@ -1895,6 +1983,8 @@ def namespace_payload(plan: ConfinementPlan) -> dict[str, Any]:
         payload["operator_readonly_dirs"] = list(plan.operator_readonly)
     if plan.operator_writable:
         payload["operator_writable_dirs"] = list(plan.operator_writable)
+    if plan.app_data_open:
+        payload["app_data_open"] = list(plan.app_data_open)
     # Only on a host with a session bus to hide, so a host without one renders the
     # launcher it rendered before, byte for byte.
     if plan.bus_sockets:

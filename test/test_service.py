@@ -1374,21 +1374,18 @@ class TestLinuxServiceWritesUtf8:
 
     def _capture_staged_bytes(self, call, contents: str) -> bytes:
         """Run ``call(contents)`` with the privileged step stubbed, and return
-        the raw bytes of the temp file it staged.
+        the raw bytes it hands ``install`` on standard input.
 
-        The bytes must be read from inside the stub: both writers unlink the
-        temp file in a ``finally``, so by the time the call returns there is
-        nothing left to inspect.
+        Both writers pipe the text (`install ... /dev/stdin <dest>`), so the
+        bytes are the ``input`` encoded with the ``encoding`` the call names.
         """
         import subprocess
-        from pathlib import Path
 
         staged: dict[str, bytes] = {}
 
         def _fake_run(argv, *a, **kw):
-            # The staged temp path is the second-to-last argv entry for both
-            # writers (`install -m MODE -o root -g root <tmp> <dest>`).
-            staged["raw"] = Path(argv[-2]).read_bytes()
+            assert argv[-2] == "/dev/stdin", argv
+            staged["raw"] = kw["input"].encode(kw["encoding"])
             return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
         with (

@@ -234,9 +234,10 @@ async def fail_refused_sign_ins() -> list[str]:
             for slug, entry in _mints.items()
             if _mint_is_adopted(entry)
         }
-    candidates: dict[str, str] = {}
+    candidates: dict[str, tuple[str, bool]] = {}
     for activation in {activation for _token, activation in adopted.values()}:
-        for provider in await _warm_facade()._warm_mint.failed_providers(activation):
+        failed = await _warm_facade()._warm_mint.failed_providers(activation)
+        for provider, declined in failed:
             token, row_activation = adopted.get(provider["slug"], ("", 0))
             # A grant still wins: the server can fail its own start after a good exchange,
             # and the row's watcher reports that grant on its next poll. kiro-cli's grant
@@ -245,15 +246,17 @@ async def fail_refused_sign_ins() -> list[str]:
             # adopts a warm row (``api_connections_mint``). A KAS-held sign-in here would
             # keep a refused row waiting out its TTL for a grant its watcher never sees.
             if row_activation == activation and not await grant_observed(provider["mcp_url"]):
-                candidates[provider["slug"]] = token
+                candidates[provider["slug"]] = (token, declined)
     refused: list[str] = []
     async with _mints_lock:
-        for slug, token in candidates.items():
+        for slug, (token, declined) in candidates.items():
             entry = _mints.get(slug)
             if entry is None or entry.get("token") != token or not _mint_is_adopted(entry):
                 continue
             entry["state"] = "failed"
             entry["reason"] = "mint_sign_in_rejected"
+            if declined:
+                entry["declined"] = True
             await _warm_facade()._dispose_mint(entry)
             refused.append(slug)
     if refused:

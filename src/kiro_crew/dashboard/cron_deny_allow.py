@@ -571,6 +571,14 @@ def refusal_offered(state: Any, job_id: str, ref: str) -> bool:
     return False
 
 
+def settle_refusal(state: Any, job_id: str, ref: str) -> None:
+    """Take the refusal notes *ref* answers for *job_id* off the bell: the person allowed it."""
+    from kiro_crew.dashboard.inbox_settle import settle_refused_rule
+
+    for key in waiver_keys(ref):
+        settle_refused_rule(state, _note_key(job_id, key))
+
+
 def notify_refused(
     state: Any,
     job: Any,
@@ -644,6 +652,9 @@ def notify_refused(
                 key=_note_key(job.id, key),
                 actions=actions,
                 meta={"deny_job": job.id},
+                # The rule refuses this job's every run until the person allows it or
+                # changes the job, and this is said once per job and rule.
+                waits_on_person=True,
                 i18n={
                     "id": "cron_deny_refused_offer" if offer else "cron_deny_refused",
                     "params": {

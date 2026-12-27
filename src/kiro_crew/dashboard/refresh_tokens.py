@@ -63,6 +63,20 @@ logger = logging.getLogger(__name__)
 # to start a fresh chain.
 MAX_REFRESH_TTL_SECS = 30 * 86400  # 30 days
 
+# How long a persisted refusal record (a revoked cookie nonce, a spent refresh jti, a revoked
+# chain, a chain's peer binding) is kept past the credential's own expiry. The expiry check
+# on the token already refuses it then, so the record only needs to outlive a forward step
+# of the wall clock: pruned at expiry, a clock set ahead drops it, the next write stores the
+# loss, and once the clock is corrected the credential is inside its lifetime again with
+# nothing left to refuse it.
+REVOCATION_RECORD_MARGIN_SECS = 30 * 86400
+
+
+def revocation_record_lapsed(exp: float, now: float) -> bool:
+    """Whether a refusal record for a credential expiring at *exp* may be pruned at *now*."""
+    return exp + REVOCATION_RECORD_MARGIN_SECS < now
+
+
 # Cookies are path-restricted so they are only sent on the refresh
 # endpoint, never on regular dashboard traffic.
 #
@@ -621,19 +635,19 @@ class RefreshStateManager:
             return replacement
 
     def evict_expired(self, now: float | None = None) -> None:
-        """Drop entries whose expiry has passed."""
+        """Drop records whose expiry is older than ``REVOCATION_RECORD_MARGIN_SECS``."""
         if now is None:
             now = time.time()
         steady_now = grace_clock_now()
         with self._lock:
             for jti, exp in list(self._consumed_jtis.items()):
-                if exp < now:
+                if revocation_record_lapsed(exp, now):
                     self._consumed_jtis.pop(jti, None)
             for chain_id, exp in list(self._revoked_chains.items()):
-                if exp < now:
+                if revocation_record_lapsed(exp, now):
                     self._revoked_chains.pop(chain_id, None)
             for chain_id, peer_entry in list(self._chain_peers.items()):
-                if peer_entry[1] < now:
+                if revocation_record_lapsed(peer_entry[1], now):
                     self._chain_peers.pop(chain_id, None)
             for chain_id, entry in list(self._grace_replacements.items()):
                 # Grace entries are short-lived: drop any older than 2x the

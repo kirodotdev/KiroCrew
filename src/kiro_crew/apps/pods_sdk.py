@@ -195,7 +195,11 @@ class PodApiAnswer(NamedTuple):
 
 
 class PodSignIn(NamedTuple):
-    """What :meth:`AppPodsSDK.mint_token` hands the owner: the token and the pod's URL."""
+    """What :meth:`AppPodsSDK.mint_token` hands the owner: the token and the pod's link.
+
+    *base_url* is the pod's own browser origin (``pod.link.browser_origin``),
+    never the dashboard's host, so the browser sends the pod no dashboard cookie.
+    """
 
     token: str
     base_url: str
@@ -245,6 +249,31 @@ def lifecycle_refusal(app_name: str) -> str:
     from kiro_crew.apps.pods_grant import PODS_LIFECYCLE
 
     return PODS_LIFECYCLE.refusal(app_name)
+
+
+async def host_owner_refusal(request: Any, operation: str) -> str:
+    """Why *request* is not the machine owner's own dashboard session, or ``""``.
+
+    The pod-token rule ``ctx.pods.mint_token`` and ``ctx.hosts.pod_open`` share:
+    :data:`NO_REQUEST` without a request, :data:`APP_TOKEN` for an app's token, and
+    :data:`NOT_OWNER` for anyone but the host owner. *operation* names the owner gate's
+    own denial row.
+    """
+    if request is None or not callable(getattr(request, "get", None)):
+        return NO_REQUEST
+    if request.get("app"):
+        return APP_TOKEN
+    from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+    from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
+
+    # The gate every owner-only route runs, which audits its own refusal. It admits a
+    # Shared Crew teammate too, so the host owner alone is asked next.
+    try:
+        refused = await require_owner_dashboard_request(request, operation)
+        owner = refused is None and is_host_owner_dashboard_request(request)
+    except Exception:  # noqa: BLE001 - a request whose owner cannot be read is no owner's
+        owner = False
+    return "" if owner else NOT_OWNER
 
 
 def _redacted(text: str) -> str:
@@ -652,7 +681,7 @@ class AppPodsSDK:
         pinned to *expected_checkout*, compared under the pod's lock in the hold the mint
         runs in, and the pod must answer the mint within :data:`HOLD_BUDGET_SECS` of the
         lock being taken. Return the token, for that one response only, with the pod's
-        base URL.
+        link (:class:`PodSignIn`).
         Raises :class:`AppPodRefused` with no token minted, or :class:`AppPodFailed`.
         """
         row = _Row(_OP_TOKEN, "name=<invalid>")
@@ -683,29 +712,15 @@ class AppPodsSDK:
 
     async def _require_host_owner(self, request: Any, row: _Row) -> None:
         """Refuse unless *request* is the machine owner's own dashboard session."""
-        if request is None or not callable(getattr(request, "get", None)):
-            raise _refuse(row, NO_REQUEST)
-        if request.get("app"):
-            raise _refuse(row, APP_TOKEN)
-        from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
-        from kiro_crew.dashboard.handlers.source_providers import (
-            is_host_owner_dashboard_request,
-        )
-
-        # The gate every owner-only route runs, which audits its own refusal. It admits a
-        # Shared Crew teammate too, so the host owner alone is asked next.
-        try:
-            refused = await require_owner_dashboard_request(request, f"{self._app_name}.pod_token")
-            owner = refused is None and is_host_owner_dashboard_request(request)
-        except Exception:  # noqa: BLE001 - a request whose owner cannot be read is no owner's
-            owner = False
-        if not owner:
-            raise _refuse(row, NOT_OWNER)
+        code = await host_owner_refusal(request, f"{self._app_name}.pod_token")
+        if code:
+            raise _refuse(row, code)
 
     def _mint(self, pod: str, expected: str, row: _Row) -> PodSignIn:
         from kiro_crew.pod import read_json
         from kiro_crew.pod import runtime as rt
         from kiro_crew.pod.config import PodConfig
+        from kiro_crew.pod.link import browser_origin
 
         deadline: float | None = None
         try:
@@ -717,8 +732,14 @@ class AppPodsSDK:
                 if refusal:
                     raise _refuse(row, refusal)
                 _pinned(read_json, cfg, pod, expected, row)
+                # The link the owner's browser opens, never the dashboard's host. Asked
+                # first, so a refused link mints nothing, and again after the mint, so
+                # the gateway generation that minted the token is the one that holds
+                # every family the link reaches.
+                port = rt.derive_port(cfg, pod)
+                browser_origin(cfg, pod, port)
                 token = rt.mint_token(cfg, pod, TOKEN_TTL, deadline=deadline)
-                base_url = read_json.url(pod, rt.derive_port(cfg, pod))["base_url"]
+                base_url = browser_origin(cfg, pod, port)
             row.outcome, row.error = "allowed", ""
             return PodSignIn(token, base_url)
         except AppPodRefused:
@@ -765,4 +786,5 @@ __all__ = [
     "PodSignIn",
     "grant_refusal",
     "lifecycle_refusal",
+    "host_owner_refusal",
 ]

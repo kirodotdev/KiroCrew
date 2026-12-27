@@ -882,6 +882,7 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
     # applies to the next read instead of to half of this one. Only a ``cron:`` line
     # carries one. Imported here like ``slot_detail_delta`` above.
     from kiro_crew.dashboard.display_floor import clip_to_floor, read_display_floor
+    from kiro_crew.dashboard.restored_rows import chained_older, read_noted
 
     floor_key = slot_history_key(slot)
     floor = (
@@ -896,21 +897,31 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
     # slice boundary (set at restore/resume, never drifts with new messages).
     if limit_raw is None and before_raw is None and not cursor_mode:
         mem_msgs = list(slot.messages)
-        if slot._disk_older_count > 0 and state.conversation_log:
+        # What a rotation moves, noted before the reads below: the older rows it took
+        # off the slot's count, and the file's generation.
+        older_state: tuple[int, int] | None = None
+
+        def rotation_state(of: "_ChatSlot") -> tuple[int, int]:
+            log = state.conversation_log
+            generation = log.rotation_generation(slot_history_key(of)) if log else 0
+            return of._disk_older_rotated_rows, generation
+
+        if chained_older(slot) > 0 and state.conversation_log:
             history_key = slot_history_key(slot)
             try:
+                older_state = await asyncio.to_thread(rotation_state, slot)
                 disk_msgs = await asyncio.to_thread(
                     state.conversation_log.read_messages_chained, history_key
                 )
             except Exception:
                 logger.warning("read_messages_chained failed for %s", history_key, exc_info=True)
                 disk_msgs = []
-            older = disk_msgs[: slot._disk_older_count] if disk_msgs else []
+            older = disk_msgs[: chained_older(slot)] if disk_msgs else []
             # Re-read the tail after the await: that suspension point lets a message
             # land mid-read, and the client replaces its list with this response.
             messages = older + list(slot.messages)
         elif state.conversation_log:
-            # _disk_older_count == 0: the window is supposed to be the whole
+            # No older rows: the window is supposed to be the whole
             # session. But disk can grow beyond the window (a concurrent writer,
             # a foreign append, or a persistence race). Detect and include any
             # rows the in-memory window is missing.
@@ -928,7 +939,7 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                 history_key = slot_history_key(slot)
                 try:
                     disk_msgs = await asyncio.to_thread(
-                        state.conversation_log.read_messages_chained, history_key
+                        read_noted, slot, state.conversation_log, history_key
                     )
                 except Exception:
                     logger.warning(
@@ -1034,7 +1045,9 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
         # head count would walk past it forever — those rows would simply be
         # unreachable, and a fork index computed against the true corpus
         # would name a different row than the one rendered. That shape is
-        # served from the true chained corpus below instead.
+        # served from the true chained corpus below instead, and so is a chat
+        # that rotated during the reads above: its rows, their count and the
+        # archive would each describe another state of the file.
         next_before = 0
         if state.conversation_log:
             try:
@@ -1060,6 +1073,9 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                             state.conversation_log.chain_mid_rotation,
                             slot_history_key(slot),
                         )
+                        if older_state is not None and not mid_rotation:
+                            now_state = await asyncio.to_thread(rotation_state, slot)
+                            mid_rotation = older_state != now_state
                     except Exception:
                         # A failed probe leaves `mid_rotation` False, which sends
                         # the request down the prefix-cursor path -- correct ONLY
@@ -1084,7 +1100,8 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                         messages = full_msgs
                         total = len(messages)
                     except Exception:
-                        # FAIL CLOSED. This branch runs only when
+                        # FAIL CLOSED. This branch runs when the chat rotated
+                        # during the read, so no cursor is known, or when
                         # `chain_mid_rotation` is true, and that predicate means
                         # a chain member AFTER the first has archive segments --
                         # so the archived block is SANDWICHED, not the corpus's
@@ -1120,8 +1137,16 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
         except Exception:
             logger.warning("rotated-archive read failed for %s", history_key, exc_info=True)
             return history_corpus_unreadable()
-        requires_full_reader = archived_prefix.reaches(archived, before, read_limit)
-        live_before = before - archived if before is not None and archived else before
+        # A page wholly in the archived rows reads only its own rows from the archive;
+        # the live chain is then read for its newest row only, to place the total.
+        in_archive = archived_prefix.in_archive(archived, before)
+        page_limit, page_prompt = (1, False) if in_archive else (read_limit, want_prompt_above)
+        requires_full_reader = not in_archive and archived_prefix.reaches(
+            archived, before, read_limit
+        )
+        live_before = (
+            None if in_archive else before - archived if before is not None and archived else before
+        )
 
         # A sidebar row whose window has not loaded holds no rows in memory, so
         # its page is read straight from disk and the window stays unloaded:
@@ -1137,7 +1162,7 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                 _window_tail.read_row_page,
                 state.conversation_log,
                 history_key,
-                limit=read_limit,
+                limit=page_limit,
                 before=live_before,
             )
             # A load that landed during the read may have appended rows the
@@ -1149,7 +1174,7 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
 
                 row_plan = (
                     (None, row_page[3], _prompt_above.PROMPT_ABOVE_SCAN_ROWS)
-                    if want_prompt_above and row_page[2]
+                    if page_prompt and row_page[2]
                     else None
                 )
                 bounded_page = (*row_page, row_plan)
@@ -1182,13 +1207,13 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                         state.conversation_log,
                         paged_slot,
                         history_key,
-                        limit=read_limit,
+                        limit=page_limit,
                         before=live_before,
                         snapshot=tail_snapshot,
                         # The count the PAGE witness holds, so the read is measured
                         # against the observation it is checked against.
                         durable_prefix_count=view.durable_older,
-                        prompt_above=want_prompt_above,
+                        prompt_above=page_prompt,
                         rotated=bool(archived),
                     )
                 except (
@@ -1271,11 +1296,34 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
             # ``None`` sends the request to the archive-including full reader.
             try:
                 bounded_page = await archived_prefix.settle(
-                    state.conversation_log, history_key, bounded_page, archived
+                    state.conversation_log,
+                    history_key,
+                    bounded_page,
+                    archived,
+                    total_only=in_archive,
                 )
             except Exception:
                 logger.warning("rotated-archive re-probe failed for %s", history_key, exc_info=True)
                 return history_corpus_unreadable()
+            if bounded_page is not None and in_archive and before is not None:
+                # The settled newest page places the total; the page itself is
+                # read by row offset from the archive. ``None`` (the archive
+                # moved, or an index disagrees with its record) is the full reader's.
+                try:
+                    bounded_page = await archived_prefix.archive_page(
+                        state.conversation_log,
+                        history_key,
+                        bounded_page,
+                        archived,
+                        before=before,
+                        limit=read_limit,
+                        with_prompt=want_prompt_above,
+                    )
+                except (OSError, ValueError, RecursionError):
+                    logger.debug("archive page read fell back for %s", history_key, exc_info=True)
+                    bounded_page = None
+            elif bounded_page is not None and archived and before is None:
+                await asyncio.to_thread(archived_prefix.warm, state.conversation_log, history_key)
 
         if bounded_page is not None:
             messages, total, has_more, next_before, prompt_plan = bounded_page

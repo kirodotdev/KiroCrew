@@ -75,13 +75,15 @@ class _MemoryWakeMixin(ManagerComponent):
         nested: bool,
         durable: bool,
         remote: bool = False,
+        detail: str = "",
     ) -> None:
         """Record that *agent_id* waits for memory, or refresh its record on a re-check.
 
         *start_gb* is what the floor charges this start for itself (0 for a
         nested start that shares its parent's runtime), *price_gb* what its row
         owes once admitted; the fit pass rebuilds the bar from them, without the
-        gateway floor for a *remote* session's child. The first begin arms the sampler.
+        gateway floor for a *remote* session's child. *detail* is the gate's
+        sentence for this deferral. The first begin arms the sampler.
         """
         waits = self._memory_state()
         current = waits.get(agent_id)
@@ -90,6 +92,7 @@ class _MemoryWakeMixin(ManagerComponent):
             current.price_gb = price_gb
             current.durable = durable
             current.remote = remote
+            current.detail = detail
             return
         waits[agent_id] = MemoryWait(
             lane=self.lane_for_session(parent_session_key),
@@ -100,6 +103,7 @@ class _MemoryWakeMixin(ManagerComponent):
             nested=nested,
             durable=durable,
             remote=remote,
+            detail=detail,
         )
         self._arm_memory_sampler()
 
@@ -121,6 +125,14 @@ class _MemoryWakeMixin(ManagerComponent):
         elif any(w.lane != ended.lane and not w.nested for w in waits.values()):
             self.wake_memory_waits("wait_ended")
         return ended
+
+    def memory_wait_detail_cleared(self, agent_id: str) -> None:
+        """Drop *agent_id*'s deferral sentence and keep its wait: the entry's
+        not-before stamp now paces something that is no gate deferral (a
+        dispatch retry), so its queued reads must not name one."""
+        wait = (getattr(self._manager, "_memory_waits", None) or {}).get(agent_id)
+        if wait is not None:
+            wait.detail = ""
 
     # ── the per-lane memory share ──
 

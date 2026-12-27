@@ -196,17 +196,22 @@ def _agent_includes_cross_session_context(
 ) -> bool:
     """Whether this session of *agent* gets the memory and lessons kept from other sessions.
 
-    ``False`` only for a custom agent whose effective spec sets
+    ``False`` for a conversation that others read (``is_shared_session_key``): a group on
+    a Bot would get the Bot's saved preferences and projects. Else ``False`` only for a
+    custom agent whose effective spec sets
     ``includeCrossSessionContext`` to anything but ``true``, or cannot be read
     (:func:`_agent_spec._read_include_cross_session_context`). *project* is where
     the session's agent template is looked up ahead of the global directories, and
     *session_key* finds the file a pinned session runs from. No agent and a
-    built-in agent always answer ``True``: its spec is generated, so it has no
+    built-in agent then answer ``True``: its spec is generated, so it has no
     author to opt out.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.agent_files import is_kirocrew_default_agent
+    from kiro_crew.messaging.dispatch import is_shared_session_key
 
+    if is_shared_session_key(session_key or ""):
+        return False
     if not agent or is_kirocrew_default_agent(agent):
         return True
     return _agent_spec._read_include_cross_session_context(
@@ -343,6 +348,7 @@ def skill_parts(
     lazy_skills: bool,
     provider_type: str | None = None,
     agent: str | None = None,
+    session_key: str | None = None,
 ) -> tuple[list[str], str]:
     """``(required skill bodies, bounded discovery block)`` for one injection.
 
@@ -355,7 +361,11 @@ def skill_parts(
     keeps the index: its catalog includes trees that harness does not load. So
     does an *agent* declared by the *project* checkout: KAS is not handed a
     checkout spec's ``resources`` (``kas_spec_projection.PROJECT_SPEC_HONOURED_KEYS``),
-    so it lists none of that mapping.
+    so it lists none of that mapping. A *session_key* session's whole-catalog index
+    leaves out the packaged skills its own contract names in an off-block, and those
+    that start agents when its spawn told it not to
+    (``ContextBuilder._session_unlisted_skills``); a caller without one gets every
+    row.
     """
     from kiro_crew.agent_sdk.capabilities import capabilities_for
     from kiro_crew.agent_sdk.kas_tool_names import backend_of_provider_label
@@ -375,8 +385,27 @@ def skill_parts(
         project_body_budget=caps.project_skill_bodies,
         discovery_only=native_index or (not lazy_skills and not globs),
         required_parts_out=required_skills,
+        unlisted=builder._session_unlisted_skills(session_key, agent) if session_key else (),
     )
     return required_skills, skills_ctx
+
+
+def default_session_unlisted() -> tuple[str, ...]:
+    """The skill keys a default-agent session starting now leaves out of its index.
+
+    The agent prompt that session reads, rendered on live readings the way a
+    session head renders it (``agent_spec.render_live_contract``) and read by the
+    same ``agent_spec.contract_unlisted``. An unreadable prompt keeps every row.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+
+    try:
+        prompt = _agent_spec._read_prompt_file(ctx._prompt_path())
+        contract = _agent_spec.render_live_contract("", prompt, "", "")
+    except Exception:
+        logger.debug("default contract unreadable; the index keeps every row", exc_info=True)
+        return ()
+    return _agent_spec.contract_unlisted(contract)
 
 
 def steering_resources_part(

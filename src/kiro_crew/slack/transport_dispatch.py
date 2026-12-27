@@ -1320,6 +1320,8 @@ async def handle_message_transport(
             script_hooks=hook_turn,
             hook_agent=str(_alloc.get("agent") or ""),
             is_new_session=is_new,
+            stopped=lambda: session_stop_generation(sessions, session_key) != _stop_gen_at_entry,
+            turn_awaited=lambda: sessions.turn_awaited(session_key),
         )
         # The thread's owner as of the moment the turn starts producing output.
         # A dashboard link landing during the run moves the conversation to a

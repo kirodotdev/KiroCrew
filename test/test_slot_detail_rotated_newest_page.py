@@ -19,6 +19,7 @@ import builtins
 import io
 import json
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -90,12 +91,21 @@ def _record(root: Path) -> Path:
 
 
 def _archive_opens(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Record every archive segment opened from here on."""
+    """Record every archive segment a read opens from here on.
+
+    A newest page starts a timer that indexes the newest segment for "load
+    earlier", off the read. On a loaded runner it fires before the assertion, or
+    during a later test, so what that thread opens is left out.
+    """
     opened: list[str] = []
     real_open = builtins.open
 
     def spy(file: Any, *args: Any, **kwargs: Any) -> Any:
-        if isinstance(file, (str, os.PathLike)) and Path(file).parent.name == "archive":
+        if (
+            isinstance(file, (str, os.PathLike))
+            and Path(file).parent.name == "archive"
+            and threading.current_thread().name != "archive-offsets"
+        ):
             opened.append(Path(file).name)
         return real_open(file, *args, **kwargs)
 

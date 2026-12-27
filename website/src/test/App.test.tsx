@@ -488,6 +488,66 @@ describe('App routing', () => {
         expect(await screen.findByText('Pick your look', {}, { timeout: 5000 })).toBeInTheDocument()
       })
 
+      it('/onboarding with a failed owner check offers the retry to a returning owner, and Try again plays the replay', async () => {
+        const api = await existingUser()
+        vi.mocked(api.viewerOwnerOk).mockRejectedValue(new Error('502'))
+        renderWithProviders(<App />, { route: '/onboarding' })
+
+        // Chain: the failed owner check -> the route holds the replay -> the notice, over /chat.
+        const notice = await screen.findByTestId('first-run-owner-check-error', {}, { timeout: 5000 })
+        expect(await screen.findByTestId('chat-page', {}, { timeout: 5000 })).toBeInTheDocument()
+        expect(screen.queryByText('Pick your look')).not.toBeInTheDocument()
+
+        vi.mocked(api.viewerOwnerOk).mockResolvedValue(true)
+        fireEvent.click(within(notice).getByRole('button', { name: 'Try again' }))
+        // Chain: the owner check -> the held replay -> the empty import scan -> its completion write -> the tour.
+        expect(await screen.findByText('Pick your look', {}, { timeout: 5000 })).toBeInTheDocument()
+        expect(screen.queryByTestId('first-run-owner-check-error')).not.toBeInTheDocument()
+      })
+
+      it('/onboarding held by a failed owner check is dropped once the owner leaves the chat', async () => {
+        const api = await existingUser()
+        vi.mocked(api.onboardingImportScan).mockClear()
+        vi.mocked(api.viewerOwnerOk).mockRejectedValue(new Error('502'))
+        renderWithProviders(<App />, { route: '/onboarding' })
+        // Chain: the failed owner check -> the route holds the replay -> the notice, over /chat.
+        await screen.findByTestId('first-run-owner-check-error', {}, { timeout: 5000 })
+        await screen.findByTestId('chat-page', {}, { timeout: 5000 })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Schedule' }))
+        await screen.findByTestId('schedule-page', {}, { timeout: 5000 })
+        expect(screen.queryByTestId('first-run-owner-check-error')).not.toBeInTheDocument()
+
+        vi.mocked(api.viewerOwnerOk).mockResolvedValue(true)
+        await act(async () => { await rendered.queryClient.refetchQueries({ queryKey: ['shared-crew', 'viewer', 'owner-ok'] }) })
+        await shellSettled()
+        await act(async () => {})
+        expect(api.onboardingImportScan).not.toHaveBeenCalled()
+        expect(screen.queryByText('Pick your look')).not.toBeInTheDocument()
+      })
+
+      it.each([
+        ['the boot read failed', true, 'first-run-boot-read-error'],
+        ['the boot read and the owner check both failed', false, 'first-run-owner-check-error'],
+      ])('/onboarding in a browser with no flags offers the retry when %s, and Try again plays the replay', async (_name, ownerAnswers, testId) => {
+        const api = await existingUser()
+        localStorage.clear()
+        vi.mocked(api.themeBoot).mockRejectedValueOnce(new Error('502'))
+        if (!ownerAnswers) vi.mocked(api.viewerOwnerOk).mockRejectedValueOnce(new Error('502'))
+        renderWithProviders(<App />, { route: '/onboarding' })
+
+        // Chain: the owner check settles -> the route holds the replay -> the notice.
+        const notice = await screen.findByTestId(testId, {}, { timeout: 5000 })
+        // The replay was asked for, so its failure is announced as blocking.
+        expect(within(notice).getByRole('alert')).toBeInTheDocument()
+        expect(screen.queryByText('Pick your look')).not.toBeInTheDocument()
+
+        fireEvent.click(within(notice).getByRole('button', { name: 'Try again' }))
+        // Chain: the failed reads again -> the held replay -> the empty import scan -> its completion write -> the tour.
+        expect(await screen.findByText('Pick your look', {}, { timeout: 5000 })).toBeInTheDocument()
+        expect(screen.queryByTestId(testId)).not.toBeInTheDocument()
+      })
+
       it('lets the on-hold notice be dismissed, so it never keeps the composer covered', async () => {
         const api = await freshFirstRun()
         vi.mocked(api.viewerOwnerOk).mockRejectedValue(new Error('502'))

@@ -490,9 +490,11 @@ describe("installDeepLinks", () => {
   function fakeApp({ registerResult = true, throws = false } = {}) {
     const app = new EventEmitter();
     app.registeredSchemes = [];
-    app.setAsDefaultProtocolClient = (scheme) => {
+    app.registerCalls = [];
+    app.setAsDefaultProtocolClient = (...args) => {
       if (throws) throw new Error("boom");
-      app.registeredSchemes.push(scheme);
+      app.registeredSchemes.push(args[0]);
+      app.registerCalls.push(args);
       return registerResult;
     };
     return app;
@@ -565,6 +567,41 @@ describe("installDeepLinks", () => {
     assert.equal(late.askLaunch(), false, "installed after ready, no link is a launch link");
   });
 
+  it("on Windows registers the binary with -- before the link, so link text after it is no switch", () => {
+    const app = fakeApp();
+    const handler = createDeepLinkHandler({ deliver: () => true });
+    const execPath = "C:\\Program Files\\KiroCrew\\KiroCrew.exe";
+    const { registered } = installDeepLinks({ app, handler, platform: "win32", defaultApp: false, execPath });
+    assert.equal(registered, true);
+    assert.deepEqual(app.registerCalls, [["kirocrew", execPath, ["--"]]]);
+  });
+
+  it("macOS and Linux keep the one-argument registration call", () => {
+    for (const platform of ["darwin", "linux"]) {
+      const app = fakeApp();
+      const handler = createDeepLinkHandler({ deliver: () => true });
+      installDeepLinks({ app, handler, platform, defaultApp: false, execPath: "/opt/KiroCrew/kirocrew" });
+      assert.deepEqual(app.registerCalls, [["kirocrew"]], platform);
+    }
+  });
+
+  it("a Windows dev run still registers nothing", () => {
+    const app = fakeApp();
+    const handler = createDeepLinkHandler({ deliver: () => true });
+    installDeepLinks({ app, handler, platform: "win32", defaultApp: true, execPath: "C:\\electron.exe" });
+    assert.deepEqual(app.registerCalls, []);
+  });
+
+  it("a link after the -- still opens: the launch and second-instance argv read the last kirocrew: entry", () => {
+    const { fn, calls } = fakeDeliver();
+    const h = createDeepLinkHandler({ deliver: fn });
+    h.navigateReady();
+    const exe = "C:\\Program Files\\KiroCrew\\KiroCrew.exe";
+    assert.equal(h.handleArgv([exe, "--", "kirocrew://chat?sid=abc"]), true);
+    assert.equal(h.handleArgv([exe, "--", "kirocrew://chat?sid=old", "kirocrew://chat?sid=cos-quick-chat"]), true);
+    assert.deepEqual(calls, ["/chat?sid=abc", "/chat?sid=cos-quick-chat"]);
+  });
+
   it("a dev run (process.defaultApp) skips registration, logs one line, and still routes open-url", () => {
     // Without a path argument Electron registers process.execPath, which in a
     // dev run is the bare electron binary.
@@ -609,7 +646,7 @@ describe("main.js wiring", () => {
     assert.equal(main.split("deepLinks.handleArgv(process.argv)").length - 1, 1, "read exactly once");
   });
 
-  it("delivers through the Crew Companion's origin check, with no predicate of its own", () => {
+  it("delivers through the app windows' origin check, with no predicate of its own", () => {
     const start = main.indexOf("function deliverDeepLink(");
     const end = main.indexOf("\n}\n", start);
     assert.ok(start >= 0 && end > start, "deliverDeepLink is defined");

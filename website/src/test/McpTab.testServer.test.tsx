@@ -90,8 +90,8 @@ describe('McpTab per-server Test button', () => {
     expect(await within(alphaRow).findByRole('button', { name: 'Test' }, ROW_WAIT)).toBeEnabled()
     expect(within(betaRow).getByRole('button', { name: 'Test' })).toBeEnabled()
     expect(within(betaRow).getByText('beta-cmd')).toBeTruthy()
-    expect(await within(alphaRow).findByText('timeout', {}, ROW_WAIT)).toBeTruthy()
-    expect(within(betaRow).queryByText('timeout')).toBeNull()
+    expect(await within(alphaRow.closest('tbody')!).findByText('timeout', {}, ROW_WAIT)).toBeTruthy()
+    expect(within(betaRow.closest('tbody')!).queryByText('timeout')).toBeNull()
   })
 
   it('says so on the row when the test request fails', async () => {
@@ -100,6 +100,6 @@ describe('McpTab per-server Test button', () => {
     const row = (await screen.findByText('alpha', { selector: 'code' }, ROW_WAIT)).closest('tr')!
     fireEvent.click(within(row).getByRole('button', { name: 'Test' }))
 
-    expect(await within(row).findByTestId('mcp-test-server-failed', {}, ROW_WAIT)).toHaveTextContent("Couldn't run the test. The status shown is from the last check.")
+    expect(await within(row.closest('tbody')!).findByTestId('mcp-test-server-failed', {}, ROW_WAIT)).toHaveTextContent("Couldn't run the test. The status shown is from the last check.")
   })
 })

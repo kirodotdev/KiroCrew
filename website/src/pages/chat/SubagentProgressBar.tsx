@@ -14,6 +14,7 @@ import type { SubagentActivity } from '../../types'
 import { i18nT } from '../../i18n/t'
 import { fmtElapsed } from '../../i18n/format'
 import { queuedWaitText } from './subagentQueuedReason'
+import { subagentName } from './turnLiveCards'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { useSecondClock } from '../../hooks/useSecondClock'
 import { sameSubagentsApartFrom } from '../../lib/subagentListEquality'
@@ -488,9 +489,7 @@ const SubagentProgressBar = memo(function SubagentProgressBar({ slot, embedded =
             // A caller-given label names the row ahead of the task text: an
             // orchestrator's task is a long prompt whose first 80 characters
             // rarely say which job it is.
-            const agentLabel = sanitizeLlmOutput(a.label || '')
-              || taskPreview
-              || sanitizeLlmOutput(a.agent)
+            const agentLabel = subagentName(a)
               || (a.id ? `agent #${a.id.slice(-6)}` : 'agent')
             const stoppable = !a.engine && (a.status === 'running' || a.status === 'tool')
             return (

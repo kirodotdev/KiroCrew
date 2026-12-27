@@ -11,8 +11,11 @@ import { i18nT } from '../i18n/t'
 import type { CronJob } from '../types'
 import { isCancelledByUser } from '../utils/cronCancelled'
 import { isPartlyBlocked } from '../utils/cronPartlyBlocked'
+import { isPausedOneShot } from '../utils/cronOneShot'
 import { runWaitingUntil } from '../utils/cronRunWait'
 import { isTimedOut } from '../utils/cronTimedOut'
+import { FailedRunReason } from './SchedulePageFailedRunReason'
+import { pausedOneShotNote } from './scheduleOneShot'
 
 /** A state pill: the shared Badge, one line (its own whitespace-nowrap); the
  *  Next Run column's width is set so the longest English pill fits, and a
@@ -47,6 +50,13 @@ function UsageLimitWait({ until, ranAt }: { until?: number | null; ranAt: number
     : <span className="block truncate text-[11px]"><Ago ts={ranAt} word={time => i18nT('pages.schedulePage.last_ran_at', { time })} /></span>
 }
 
+/** `pausedOneShotNote` read against the shared clock, so the line appears when
+ *  the job's time passes on a page left open. */
+export function PausedOneShotNote({ job }: { job: CronJob }) {
+  const note = useSecondClock(nowMs => pausedOneShotNote(job, nowMs / 1000), isPausedOneShot(job))
+  return note ? <span className="block whitespace-normal text-[11px] leading-tight text-muted" data-testid="cron-one-shot-note">{note}</span> : null
+}
+
 /** Why the next run sits later than the schedule says: a job with auto-pause
  *  off (or a raised limit) that keeps failing backs off, and `next_run_ts`
  *  already carries the shift. The gateway sends `failure_backoff_until` only
@@ -67,11 +77,11 @@ function useBackoffNote(j: CronJob): string {
 /** The When column's table cell around `JobWhen`. Its hover text is the next
  *  run's full date, and the backoff that moved it while that lasts. `children`
  *  follow the job's state in the cell. */
-export function JobWhenCell({ job: j, pillInRow, children }: { job: CronJob; pillInRow?: boolean; children?: ReactNode }) {
+export function JobWhenCell({ job: j, pillInRow, onOpenLog, children }: { job: CronJob; pillInRow?: boolean; onOpenLog?: () => void; children?: ReactNode }) {
   const next = j.next_run_ts ? fmtDateTimeNumeric(j.next_run_ts) : ''
   const note = useBackoffNote(j)
   const title = note ? `${next}\n${note}\n${i18nT('pages.schedulePage.backoff_ends_on_success')}` : next
-  return <TableCell title={title}><div className="text-muted"><JobWhen job={j} pillInRow={pillInRow} />{children}</div></TableCell>
+  return <TableCell title={title}><div className="text-muted"><JobWhen job={j} pillInRow={pillInRow} onOpenLog={onOpenLog} />{children}</div></TableCell>
 }
 
 /** The state that stands in for the next run (Waiting, Running, Paused, Paused
@@ -116,8 +126,10 @@ export function jobStatePill(j: CronJob): ReactNode {
  * ended: a run stopped at its time limit reads Timeout, not Failed. A
  * healthy job reads "in 3h / Last run 2h ago" in the muted colour; only a
  * state the user may act on takes a colour, and its reason is the hover text.
+ * A failed or timed-out run also shows, under its badge, the line of its error
+ * that names the failure and a button to its run log (`onOpenLog`).
  */
-export function JobWhen({ job: j, pillInRow = false }: { job: CronJob; pillInRow?: boolean }) {
+export function JobWhen({ job: j, pillInRow = false, onOpenLog }: { job: CronJob; pillInRow?: boolean; onOpenLog?: () => void }) {
   const waitingUntil = runWaitingUntil(j)
   const note = useBackoffNote(j)
   // On a phone the state pill is drawn on the job's own line under it
@@ -160,9 +172,12 @@ export function JobWhen({ job: j, pillInRow = false }: { job: CronJob; pillInRow
           // the reset the plain last-ran line until the next run.
           : j.usage_limit_held
             ? <UsageLimitWait until={j.usage_limit_held_until} ranAt={ranAt} />
-            : isTimedOut(j)
-              ? ended('err', i18nT('components.executionsView.timeout'), 'cron-timed-out-note')
-              : ended('err', i18nT('pages.schedulePage.last_run_failed'), 'cron-failed-note')
+            : <>
+              {isTimedOut(j)
+                ? ended('err', i18nT('components.executionsView.timeout'), 'cron-timed-out-note')
+                : ended('err', i18nT('pages.schedulePage.last_run_failed'), 'cron-failed-note')}
+              {onOpenLog && <FailedRunReason job={j} onOpenLog={onOpenLog} />}
+            </>
   }
 
   return (

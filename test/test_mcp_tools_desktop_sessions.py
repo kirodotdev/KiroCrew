@@ -35,6 +35,16 @@ def _given(**kw: Any) -> ToolPolicy:
     return ToolPolicy(frozenset(kw.pop("excluded", ())), "", desktop_tools=True, **kw)
 
 
+@pytest.fixture(params=[True, False], ids=["macos", "not-macos"])
+def given_here(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every tool a given policy lists, on a Mac and on any other computer: the drawing is a Mac's only."""
+    from kiro_crew import platform_compat
+    from kiro_crew.mcp_tools import GIVEN_DOMAINS, given_domains
+
+    monkeypatch.setattr(platform_compat, "IS_MACOS", request.param)
+    return [name for domain in given_domains() for name in GIVEN_DOMAINS[domain]]
+
+
 # ── who lists them ──
 
 
@@ -55,13 +65,13 @@ def test_an_app_cannot_take_one_of_their_names() -> None:
     assert set(NAMES) <= app_tools._core_tool_names()
 
 
-def test_a_given_policy_lists_all_three_on_the_core_server_only() -> None:
+def test_a_given_policy_lists_them_on_the_core_server_only(given_here: list[str]) -> None:
     listed = within_policy(CORE_MCP_SERVER, list(BASE), _given())
-    assert _names(listed) == ["list_sessions", *NAMES]
+    assert _names(listed) == ["list_sessions", *given_here]
     assert _names(within_policy("kirocrew-guide", list(BASE), _given())) == ["list_sessions"]
 
 
-def test_an_agents_own_include_list_and_exclude_narrow_them() -> None:
+def test_an_agents_own_include_list_and_exclude_narrow_them(given_here: list[str]) -> None:
     named = {"list_sessions", catalog.FIND_TOOL}
     narrowed = _given(included=types.MappingProxyType({CORE_MCP_SERVER: frozenset(named)}))
     assert set(_names(within_policy(CORE_MCP_SERVER, list(BASE), narrowed))) == named
@@ -74,7 +84,7 @@ def test_an_agents_own_include_list_and_exclude_narrow_them() -> None:
     pattern = _given(excluded={"@kirocrew-core/sessions_*"})
     assert _names(within_policy(CORE_MCP_SERVER, list(BASE), pattern)) == [
         "list_sessions",
-        catalog.OPEN_TOOL,
+        *(name for name in given_here if not name.startswith("sessions_")),
     ]
 
 
@@ -113,8 +123,9 @@ def _answer_for(origin: str) -> ToolPolicy:
     return read
 
 
-@pytest.mark.parametrize("origin, more", [("desktop_agent", NAMES), ("user", [])])
-def test_a_desktop_chat_keeps_the_session_tools_every_chat_has(origin, more) -> None:
+@pytest.mark.parametrize("origin, given", [("desktop_agent", True), ("user", False)])
+def test_a_desktop_chat_keeps_the_session_tools_every_chat_has(origin, given, given_here) -> None:
+    more = given_here if given else []
     policy = _answer_for(origin)
     assert _names(within_policy(CORE_MCP_SERVER, list(OLD_READS), policy)) == [*OLD_NAMES, *more]
     assert not any(policy.excludes(CORE_MCP_SERVER, n) for n in OLD_NAMES)

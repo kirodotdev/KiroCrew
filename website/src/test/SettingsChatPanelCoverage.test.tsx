@@ -427,6 +427,13 @@ describe('ChatPanel — Composer', () => {
     )
   })
 
+  it("turning Session summaries off refreshes the bell's inbox briefs, which carry a chat's summary intent", async () => {
+    const { qc } = wrap('sessions')
+    const invalidate = vi.spyOn(qc, 'invalidateQueries')
+    fireEvent.click(await settledSwitch('Session summaries'))
+    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['notifications', 'inbox'] }))
+  })
+
   it('persists Merge Queued Messages', async () => {
     wrap('composer')
     fireEvent.click(await settledSwitch('Merge Queued Messages'))

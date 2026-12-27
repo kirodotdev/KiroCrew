@@ -18,7 +18,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from kiro_crew.apps.bridges_agents import _deregister_agents, _register_agents
+from kiro_crew.apps.bridges_agent_copies import _copy_agents, discard_agent_copies
+from kiro_crew.apps.bridges_agents import (
+    _deregister_agents,
+    _owned_agents_dir,
+    _register_agents,
+)
 from kiro_crew.apps.bridges_crons import _deregister_crons, _register_crons
 from kiro_crew.apps.bridges_mcp import (
     _deregister_mcp_servers,
@@ -40,7 +45,14 @@ from kiro_crew.apps.bridges_sources import (
     _registration_source,
     _safe_link_name,
 )
-from kiro_crew.apps.manager import app_enabled_state, get_app, get_app_manifest
+from kiro_crew.apps.execution import UnreadDenial
+from kiro_crew.apps.manager import (
+    app_dir,
+    app_enabled_state,
+    builtin_owns_installed,
+    get_app,
+    get_app_manifest,
+)
 from kiro_crew.apps.manifest import (
     AppManifest,
     Containment,
@@ -85,7 +97,9 @@ class RegistrationResult:
         }
 
 
-def _prune_stale_app_resources(app_name: str, manifest: AppManifest, app_root: Path) -> None:
+def _prune_stale_app_resources(
+    app_name: str, manifest: AppManifest, app_root: Path, *, copy_edits: bool = False
+) -> None:
     """Remove app-owned agents/MCP servers a manifest UPGRADE dropped.
 
     ``register_app`` OVERWRITES the resources the CURRENT manifest declares, but
@@ -95,6 +109,8 @@ def _prune_stale_app_resources(app_name: str, manifest: AppManifest, app_root: P
     manifest, leaving still-declared ones in place (a SELECTIVE prune, not a
     deregister-then-readd that would transiently break a live app). Idempotent: a
     fresh install has nothing to prune.
+
+    ``copy_edits`` copies each agent spec before it goes, as in ``_deregister_agents``.
     """
     # Agents: the current link names the manifest still declares (same derivation
     # as _register_agents: the JSON's `name`, falling back to the file stem).
@@ -146,23 +162,51 @@ def _prune_stale_app_resources(app_name: str, manifest: AppManifest, app_root: P
         current_agent_names.add(str(agent_name))
     agents_dir = _kiro_agents_dir()
     if current_links is not None and agents_dir.is_dir():
-        prefix = _safe_link_name(app_name + "/")
-        for entry in agents_dir.iterdir():
-            if (
-                entry.name.startswith(prefix)
-                and entry.name.endswith(".json")
-                and entry.name not in current_links
-            ):
-                try:
-                    entry.unlink()
-                    logger.info("Pruned stale app agent %s (absent from manifest)", entry.name)
-                except OSError:
-                    pass
         # A dropped agent's launch copy (apps.agent_launch) carries its grants, and
         # kiro-cli would keep loading it as a mode, so it goes with the spec.
-        from kiro_crew.apps.agent_launch import remove_app_agent_launches
+        from kiro_crew.apps.agent_launch import (
+            app_agent_launch_copy_predicate,
+            remove_app_agent_launches,
+        )
 
-        remove_app_agent_launches(app_name, keep_agents=current_agent_names)
+        prefix = _safe_link_name(app_name + "/")
+        is_launch_copy = app_agent_launch_copy_predicate(app_name, keep_agents=current_agent_names)
+
+        def has_candidates() -> bool:
+            return any(
+                (
+                    entry.name.startswith(prefix)
+                    and entry.name.endswith(".json")
+                    and entry.name not in current_links
+                )
+                or is_launch_copy(entry)
+                for entry in agents_dir.iterdir()
+            )
+
+        try:
+            with _owned_agents_dir(agents_dir, has_candidates) as owned:
+                if owned:
+                    stale_specs = [
+                        entry
+                        for entry in agents_dir.iterdir()
+                        if entry.name.startswith(prefix)
+                        and entry.name.endswith(".json")
+                        and entry.name not in current_links
+                    ]
+                    if copy_edits:
+                        _copy_agents(app_name, stale_specs)
+                    for entry in stale_specs:
+                        try:
+                            entry.unlink()
+                            logger.info(
+                                "Pruned stale app agent %s (absent from manifest)",
+                                entry.name,
+                            )
+                        except OSError:
+                            pass
+                    remove_app_agent_launches(app_name, keep_agents=current_agent_names)
+        except OSError as exc:
+            logger.warning("Could not prune stale agents for %s: %s", app_name, exc)
 
     # MCP servers: keep only servers the current manifest still declares.
     current_servers = {f"{app_name}:{srv}" for srv in (manifest.mcpServers or {})}
@@ -177,8 +221,8 @@ def _prune_stale_app_resources(app_name: str, manifest: AppManifest, app_root: P
                 del servers[k]
             if stale:
                 _sync_app_tool_refs(data, app_name)
-                _write_mcp_json_unlocked(data)
-                logger.info("Pruned %d stale app MCP server(s) for %s", len(stale), app_name)
+                if _write_mcp_json_unlocked(data, removal=True):
+                    logger.info("Pruned %d stale app MCP server(s) for %s", len(stale), app_name)
 
 
 def register_app(
@@ -226,7 +270,7 @@ def register_app(
         # derivative links/config from a prior admitted run as well as skipping
         # every new side effect. Running cron jobs are removed by the scheduler
         # reconciliation boundary, which owns the CronService instance.
-        cleanup = deregister_app(app_name)
+        cleanup = deregister_app(app_name, denied=denied)
         result.errors.extend(cleanup.errors)
         result.errors.append(f"registration blocked by execution policy: {denied}")
         return result
@@ -328,8 +372,9 @@ def refresh_app_agents(app_name: str, io_failures: list[str] | None = None) -> l
     # same execution decision, or a revoked app's agents (and the MCP servers
     # merged into them) would be rewritten and become dispatchable again. On
     # denial, scrub any stale materialized agents and register nothing.
-    if _registration_denied(app_name, action="resource_register", app_root=app_root):
-        _deregister_agents(app_name)
+    denied = _registration_denied(app_name, action="resource_register", app_root=app_root)
+    if denied:
+        _remove_denied_agents(app_name, denied)
         return []
     return _register_agents(app_name, manifest, app_root, io_failures=io_failures)
 
@@ -379,7 +424,9 @@ def reconcile_enabled_app_resources(app_name: str) -> RegistrationResult:
     try:
         _man, _root = _registration_source(app_name)
         if _man is not None:
-            _prune_stale_app_resources(app_name, _man, _root)
+            _prune_stale_app_resources(
+                app_name, _man, _root, copy_edits=_packaged_copy_unconfirmed(app_name, _root)
+            )
     except Exception as exc:  # noqa: BLE001 — a prune failure must not block reconcile
         logger.warning("Could not prune stale resources for %s: %s", app_name, exc)
     result = register_app(app_name)
@@ -550,7 +597,34 @@ def discard_app_session_pointers(app_name: str) -> SessionPointerCleanup:
     return SessionPointerCleanup(dropped=cleared)
 
 
-def deregister_app(app_name: str, *, keep_agents: bool = False) -> RegistrationResult:
+def _remove_denied_agents(app_name: str, denied: str) -> int:
+    """Remove *app_name*'s agent specs after the refusal *denied*.
+
+    A refusal made by a failed read copies them first. Any other one is a clear no, so
+    copies made earlier go too.
+    """
+    if isinstance(denied, UnreadDenial):
+        return _deregister_agents(app_name, copy_edits=True)
+    removed = _deregister_agents(app_name)
+    discard_agent_copies(app_name)
+    return removed
+
+
+def _packaged_copy_unconfirmed(app_name: str, app_root: Path) -> bool:
+    """Whether *app_root* is the package's copy and no record says the built-in is installed.
+
+    A former built-in whose record cannot be read resolves there too. That copy's manifest
+    says nothing about the agents of the app the owner installed.
+    """
+    try:
+        return app_root != app_dir(app_name) and not builtin_owns_installed(app_name)
+    except Exception:  # noqa: BLE001 - this extra read only decides whether to copy
+        return True
+
+
+def deregister_app(
+    app_name: str, *, keep_agents: bool = False, denied: str | None = None
+) -> RegistrationResult:
     """Deregister all resources for an app.
 
     Removes symlinks and cron manifests.  Does not remove the app directory.
@@ -559,6 +633,8 @@ def deregister_app(app_name: str, *, keep_agents: bool = False) -> RegistrationR
     again: registration rewrites each in place, so one it cannot rewrite keeps its
     last good copy and the user's edits (app-kit-platform §3).
 
+    ``denied`` is the refusal that removes them, when one does (``_remove_denied_agents``).
+
     Does NOT touch session resume pointers — see
     :func:`discard_app_session_pointers` for why that belongs to uninstall alone.
     """
@@ -566,7 +642,7 @@ def deregister_app(app_name: str, *, keep_agents: bool = False) -> RegistrationR
 
     if not keep_agents:
         try:
-            n = _deregister_agents(app_name)
+            n = _remove_denied_agents(app_name, denied) if denied else _deregister_agents(app_name)
             result.agents = [f"removed {n} agent(s)"]
         except Exception as exc:
             result.errors.append(f"agent deregistration failed: {exc}")
