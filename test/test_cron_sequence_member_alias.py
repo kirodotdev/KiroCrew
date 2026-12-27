@@ -195,6 +195,7 @@ async def test_first_step_agent_mismatch_defers_the_whole_sequence(monkeypatch):
     cfg.agents["alpha"].kiro_agent = "alpha-mode"
 
     gw, callback = await _cron_callback(monkeypatch, cfg)
+    gw._cron_injecting = {"cron:seq-first-mismatch:beta": 1}
     gw.sessions._get_session_agent = MagicMock(
         side_effect=lambda key: (
             "retained-beta-mode" if key == "cron:seq-first-mismatch:beta" else ""
@@ -230,6 +231,7 @@ async def test_later_step_agent_mismatch_defers_before_first_dispatch(monkeypatc
     cfg.agents["alpha"].kiro_agent = "alpha-mode"
 
     gw, callback = await _cron_callback(monkeypatch, cfg)
+    gw._cron_injecting = {"cron:seq-later-mismatch:alpha": 1}
     gw.sessions._get_session_agent = MagicMock(
         side_effect=lambda key: (
             "retained-alpha-mode" if key == "cron:seq-later-mismatch:alpha" else ""

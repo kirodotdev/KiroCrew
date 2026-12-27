@@ -1051,16 +1051,15 @@ def job_session_approval_policy(approval_mode: str) -> str:
 def settle_job_session_policy(sessions: Any, key: str, approval_mode: str) -> None:
     """Give the run session *key* the stored policy the job's mode means now.
 
-    ``get_or_create`` writes a policy onto a retained session only when it is
-    non-empty, so a persistent job switched off Trust would keep the ``"auto"`` an
-    earlier fire stored, and children this run starts would inherit it. This
-    clears it for any job not on Trust (``set_approval_policy`` also stamps the
-    revocation a starting sub-agent reads); a Trust job's acquire already wrote it.
+    The run's claim names no policy, as it can land on a session the job's chat
+    started; this is the one write, made once that session is known to be the job's
+    own. A job not on Trust clears the ``"auto"`` an earlier fire stored, which
+    children this run starts would inherit (``set_approval_policy`` also stamps the
+    revocation a starting sub-agent reads).
     """
-    # Cleared unconditionally: the getter masks an "auto" the policy denies now,
+    # Written unconditionally: the getter masks an "auto" the policy denies now,
     # which a compare would miss and a later policy would show again.
-    if job_session_approval_policy(approval_mode) != job_modes.TRUST:
-        sessions.set_approval_policy(key, job_modes.NORMAL)
+    sessions.set_approval_policy(key, job_session_approval_policy(approval_mode))
 
 
 def reads_job_holds(job: Any) -> bool:

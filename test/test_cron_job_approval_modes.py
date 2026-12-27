@@ -251,12 +251,12 @@ def test_a_retained_session_loses_an_earlier_fires_trust(mode, seen):
     assert sessions.writes == [""]
 
 
-def test_a_trust_job_keeps_its_session_policy():
+def test_a_trust_job_gives_its_session_trust():
     from kiro_crew.cron_service.fields import settle_job_session_policy
 
-    sessions = _Sessions("auto")
+    sessions = _Sessions("")
     settle_job_session_policy(sessions, "cron:j1", "auto")
-    assert sessions.writes == []
+    assert sessions.writes == ["auto"]
 
 
 def _turn_kwargs(mode: str) -> dict:

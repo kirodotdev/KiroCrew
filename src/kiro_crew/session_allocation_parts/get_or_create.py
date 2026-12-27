@@ -1689,8 +1689,8 @@ async def _get_or_create_impl(
                 session.last_used = time.monotonic()
                 if approval_policy:
                     session.approval_policy = approval_policy
-                if session_agent and not preparation.revision:
-                    session.agent = session_agent
+                # ``session.agent`` stays: it names the agent the winner's process runs,
+                # which a cron claim reads to refuse a session of another agent.
                 won_race_session = session
                 duplicate_provider = provider
             else:
