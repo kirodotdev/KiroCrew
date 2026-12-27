@@ -26,7 +26,13 @@ def _json(response) -> dict:
 def crew(gateway, monkeypatch):  # noqa: F811
     """The routes over a synthetic service; ``applied`` counts the applies run."""
     applied: list[int] = []
-    counts = {"removals": 21, "deletions": 0, "batch": "shown", "source": "listing"}
+    counts = {
+        "removals": 21,
+        "unconfirmed": 4,
+        "deletions": 0,
+        "batch": "shown",
+        "source": "listing",
+    }
 
     async def audit(request, operation, outcome, resources):
         gateway.audits.append((operation, outcome, resources))
@@ -77,6 +83,7 @@ async def test_the_owner_reads_the_held_batch(crew):
     assert response.status == 200
     assert _json(response) == {
         "removals": 21,
+        "unconfirmed": 4,
         "deletions": 0,
         "batch": "shown",
         "source": "listing",
@@ -94,12 +101,13 @@ async def test_the_owner_applies_the_held_removals_and_it_is_audited(crew):
     assert _json(response) == {
         "applied": 21,
         "removals": 0,
+        "unconfirmed": 4,
         "deletions": 0,
         "batch": "",
         "source": "",
     }
     assert crew.applied == [21]
-    assert crew.audits == [(routes.OPERATION_APPLY, "success", "applied=21")]
+    assert crew.audits == [(routes.OPERATION_APPLY, "success", "applied=21 unconfirmed=4")]
 
 
 @pytest.mark.asyncio
@@ -123,6 +131,7 @@ async def test_an_apply_for_removals_the_owner_was_not_shown_deletes_nothing(
     if status == 409:
         # The count as it is now, so the owner sees what the next press deletes.
         assert _json(response)["removals"] == 21 and _json(response)["batch"] == "shown"
+        assert _json(response)["unconfirmed"] == 4
         assert crew.audits == [(routes.OPERATION_APPLY, "denied", "error=held_changed")]
 
 
