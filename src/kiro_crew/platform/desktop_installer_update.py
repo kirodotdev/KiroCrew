@@ -47,6 +47,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.kiro_cli_bundle import powershell_single_quoted
 
@@ -721,8 +722,10 @@ async def stage(
     ``kirocrew update``) each download to a part of their own and verify it before
     renaming it into place, so the staged name only ever receives verified files
     and no stager deletes it: a delete could land on the file the other stager
-    just put there. A rename that fails while the other's file is at the target
-    verifies that file.
+    just put there. A rename Windows refuses because the other stager holds the
+    staged file open to check it keeps the verified part: the staged file is used
+    when it verifies, and otherwise the rename is retried once this stager's own
+    check of it is over, so a bad leftover cannot cost a stager its download.
     """
     target = staged_path(release)
     await asyncio.to_thread(lambda: target.parent.mkdir(parents=True, exist_ok=True))
@@ -734,25 +737,42 @@ async def stage(
             pass
     # The part keeps the installer's own suffix: its signature is read under this name.
     part = target.with_name(f"{target.name}.{uuid.uuid4().hex}.part{target.suffix}")
-    replaced = True
     try:
         await download(release, part)
         await _verify(part, release, publishers, signature_reader)
-        try:
-            await asyncio.to_thread(os.replace, part, target)
-        except OSError as exc:
-            # Windows refuses to replace a target the other stager holds open.
-            if not await asyncio.to_thread(target.is_file):
-                raise DesktopUpdateError(
-                    ERR_DOWNLOAD, f"The installer could not be staged: {exc}"
-                ) from exc
-            replaced = False
+        await _place(part, target, release, publishers, signature_reader)
     finally:
         await asyncio.to_thread(_unlink_quietly, part)
     await asyncio.to_thread(_prune_staging, target)
-    if not replaced:
-        await _verify(target, release, publishers, signature_reader)
     return target
+
+
+async def _place(
+    part: Path,
+    target: Path,
+    release: FeedRelease,
+    publishers: tuple[str, ...],
+    signature_reader: Callable[[Path], dict[str, Any]],
+) -> None:
+    """Rename the verified *part* onto *target*, or settle for a verified target."""
+    try:
+        await asyncio.to_thread(replace_with_retry, part, target)
+        return
+    except OSError:
+        # Windows refuses the rename while another stager holds the target open to check it.
+        pass
+    if await asyncio.to_thread(target.is_file):
+        try:
+            await _verify(target, release, publishers, signature_reader)
+            return
+        except DesktopUpdateError:
+            pass
+    # Checking the target read the same file the sibling is hashing, so what is left
+    # of the sibling's hold is about its signature read.
+    try:
+        await asyncio.to_thread(replace_with_retry, part, target, budget_s=_SIGNATURE_TIMEOUT_SECS)
+    except OSError as exc:
+        raise DesktopUpdateError(ERR_DOWNLOAD, f"The installer could not be staged: {exc}") from exc
 
 
 async def _verify(
