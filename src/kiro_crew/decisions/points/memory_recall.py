@@ -391,8 +391,10 @@ async def keep_decision(
     not be checked against a domain.
 
     *deadline* is a ``time.monotonic()`` reading checked BEFORE the call, and the
-    time left before it is the call's ``max_wait_s``: a call started past it is
-    one whose answer the caller does not wait for.
+    time left before it (rounded down to whole seconds when a local model
+    answers and it is a second or more but under the provider timeout) is the
+    call's ``max_wait_s``: a call started past it is one whose answer the
+    caller does not wait for.
 
     *still_watched* is read on the line before ``core.decide`` because that call
     IS the egress of the owner's remembered notes. Earlier checks only save work;
@@ -430,7 +432,7 @@ async def keep_decision(
             build_questions(rows),
         ),
         len(plan),
-        max_wait_s=None if deadline is None else deadline - time.monotonic(),
+        max_wait_s=_budget.rounded_wait(None if deadline is None else deadline - time.monotonic()),
     )
     if rung:
         extra["prompt_trim"] = rung
@@ -443,7 +445,7 @@ async def keep_decision(
     if still_watched is not None and not still_watched():
         logger.debug("memory.recall: the surface went away before the call")
         return None
-    left = None if deadline is None else deadline - time.monotonic()
+    left = _budget.rounded_wait(None if deadline is None else deadline - time.monotonic())
     if left is not None and left <= 0:
         logger.debug("memory.recall: the call would start past the deadline")
         return None

@@ -44,6 +44,23 @@ def prompt_room(*, max_wait_s: float | None = None, config: Any | None = None) -
     return _prompt_fit.token_room(spec, provider, model, budget)
 
 
+def rounded_wait(left: float | None, *, config: Any | None = None) -> float | None:
+    if left is None or not math.isfinite(left) or left < 1:
+        return left
+    try:
+        cfg = config if config is not None else _gate._snapshot()
+        if cfg is None:
+            return left
+        timeout = _gate.timeout_secs(cfg, lane=_gate.LANE_ENDPOINT)
+        provider = getattr(_gate._decisions_config(cfg), "provider", None)
+        spec = _gate._select_spec(_gate.LANE_ENDPOINT, provider)
+        if spec is None or not spec.local or left >= timeout:
+            return left
+        return float(math.floor(left))
+    except Exception:
+        return left
+
+
 def prompt_size(state: dict | str, questions: list[Question]) -> int:
     """Estimated tokens of a request, in the unit :func:`prompt_room` and the skip use."""
     return _prompt_fit.prompt_tokens(next(_gate.scan_texts(state, questions)))

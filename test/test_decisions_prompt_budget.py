@@ -62,6 +62,87 @@ def _sent(spy):
     return args.args[1], args.args[2], args.kwargs
 
 
+def _lane(monkeypatch, spec=LOCAL, timeout_ms=5000):
+    cfg = types.SimpleNamespace(
+        decisions=types.SimpleNamespace(
+            provider=types.SimpleNamespace(
+                endpoint=PROVIDER.endpoint, model=MODEL, timeout_ms=timeout_ms
+            )  # flake-ok: a config stand-in the wait is rounded against, no wait rides on it
+        )
+    )
+    monkeypatch.setattr(gate, "_snapshot", lambda: cfg)
+    monkeypatch.setattr(gate, "_select_spec", lambda lane, provider: spec)
+    return cfg
+
+
+def _a_long_call_after_a_timed_out_probe(monkeypatch, first_wait, second_wait):
+    monkeypatch.setattr(prompt_fit, "_clock", lambda: 1000.0)
+    _measure(1.0)
+
+    def long():
+        return "word " * 8000
+
+    probe = prompt_fit.begin(LOCAL, PROVIDER, MODEL, long, first_wait)
+    assert probe.probe is True
+    prompt_fit.finish(probe)
+    prompt_fit.note_timeout(probe, first_wait, first_wait * 1000)
+    return prompt_fit.begin(LOCAL, PROVIDER, MODEL, long, second_wait)
+
+
+class TestTheRoundedWait:
+    @pytest.mark.parametrize(
+        "left, timeout_ms, rounded",
+        [
+            (None, 5000, None),
+            (float("inf"), 5000, float("inf")),
+            (0.5, 5000, 0.5),
+            (1.99, 5000, 1.0),
+            (4.37, 5000, 4.0),
+            (5.3, 5000, 5.3),
+            (5.3, 5500, 5.0),
+            (5.7, 5500, 5.7),
+        ],
+    )
+    def test_a_local_wait_under_the_timeout_rounds_down_to_whole_seconds(
+        self, monkeypatch, left, timeout_ms, rounded
+    ):
+        _lane(monkeypatch, timeout_ms=timeout_ms)
+        assert prompt_budget.rounded_wait(left) == rounded
+
+    def test_a_hosted_wait_is_not_rounded(self, monkeypatch):
+        _lane(monkeypatch, spec=HOSTED)
+        assert prompt_budget.rounded_wait(4.37) == 4.37
+
+    @pytest.mark.parametrize("broken", ["snapshot", "select", "spec"])
+    def test_a_wait_whose_lane_cannot_be_read_is_not_rounded(self, monkeypatch, broken):
+        _lane(monkeypatch, spec=object() if broken == "spec" else LOCAL)
+        if broken == "snapshot":
+            monkeypatch.setattr(gate, "_snapshot", lambda: None)
+        if broken == "select":
+
+            def select(lane, provider):
+                raise RuntimeError("no spec")
+
+            monkeypatch.setattr(gate, "_select_spec", select)
+        assert prompt_budget.rounded_wait(4.37) == 4.37
+
+    @pytest.mark.parametrize(
+        "lefts, budget",
+        [
+            pytest.param((5.3, 5.4), 5.0, id="under"),
+            pytest.param((5.7, 6.0), 5.5, id="past"),
+        ],
+    )
+    def test_waits_under_or_past_a_fractional_timeout_share_one_budget(
+        self, monkeypatch, lefts, budget
+    ):
+        cfg = _lane(monkeypatch, timeout_ms=5500)
+        timeout = gate.timeout_secs(cfg)
+        waits = [min(timeout, prompt_budget.rounded_wait(left)) for left in lefts]
+        assert _a_long_call_after_a_timed_out_probe(monkeypatch, *waits) is prompt_fit.SKIP
+        assert waits == [budget, budget]
+
+
 class TestTheRoom:
     def test_a_measured_local_model_s_room_is_its_share_of_the_budget_over_its_rate(self):
         _measure(10.0)
@@ -330,6 +411,30 @@ class TestSkillsSelect:
         assert asyncio.run(picked) is None
         spy.assert_not_awaited()
 
+    @pytest.mark.parametrize(
+        "timeout_ms, deadlines, budget",
+        [(5000, (104.37, 104.41), 4.0), (5500, (105.1, 105.4), 5.0)],
+    )
+    def test_picks_that_start_moments_apart_get_one_budget_and_one_probe(
+        self, monkeypatch, timeout_ms, deadlines, budget
+    ):
+        _lane(monkeypatch, timeout_ms=timeout_ms)
+        rooms = []
+        monkeypatch.setattr(
+            prompt_budget, "prompt_room", lambda **kwargs: rooms.append(kwargs["max_wait_s"])
+        )
+        monkeypatch.setattr(sel, "time", types.SimpleNamespace(monotonic=lambda: 100.0))
+        waits = []
+        for deadline in deadlines:
+            spy = _spy(monkeypatch, core)
+            picked = sel.select_skills(
+                "fix the scheduler", _skills(2), session_key="s", deadline=deadline
+            )  # flake-ok: the clock is faked at 100.0, no wait rides on it
+            asyncio.run(picked)
+            waits.append(_sent(spy)[2]["max_wait_s"])
+        assert _a_long_call_after_a_timed_out_probe(monkeypatch, *waits) is prompt_fit.SKIP
+        assert waits == rooms == [budget, budget]
+
 
 class TestModelRoute:
     def _route(self, text, history=None):
@@ -425,6 +530,29 @@ class TestMemoryRecall:
         )  # flake-ok: the clock is faked and steps 2.0 per read, no wait rides on it
         assert asyncio.run(kept) is None
         spy.assert_not_awaited()
+
+    @pytest.mark.parametrize(
+        "timeout_ms, deadlines, budget", [(5000, (104.6, 104.8), 4.0), (5500, (105.1, 105.4), 5.0)]
+    )
+    def test_recalls_that_start_moments_apart_get_one_budget_and_one_probe(
+        self, monkeypatch, timeout_ms, deadlines, budget
+    ):
+        _lane(monkeypatch, timeout_ms=timeout_ms)
+        rooms = []
+        monkeypatch.setattr(
+            prompt_budget, "prompt_room", lambda **kwargs: rooms.append(kwargs["max_wait_s"])
+        )
+        monkeypatch.setattr(mrecall, "time", types.SimpleNamespace(monotonic=lambda: 100.0))
+        waits = []
+        for deadline in deadlines:
+            spy = _spy(monkeypatch, mrecall.core)
+            kept = mrecall.keep_decision(
+                "what port", self._rows(1), deadline=deadline
+            )  # flake-ok: the clock is faked at 100.0, no wait rides on it
+            asyncio.run(kept)
+            waits.append(_sent(spy)[2]["max_wait_s"])
+        assert _a_long_call_after_a_timed_out_probe(monkeypatch, *waits) is prompt_fit.SKIP
+        assert waits == rooms == [budget, budget]
 
     def test_a_short_recall_is_untouched(self, room, monkeypatch):
         room(100000)

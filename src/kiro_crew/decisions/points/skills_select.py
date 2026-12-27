@@ -324,8 +324,10 @@ async def select_skills(
     (:func:`prompt_budget.fit_prompt`).
 
     *deadline* is a ``time.monotonic()`` reading the call must start inside, and
-    the time left before it is the call's ``max_wait_s``: a call started past the
-    deadline is one whose answer the caller has already stopped waiting for.
+    the time left before it (rounded down to whole seconds when a local model
+    answers and it is a second or more but under the provider timeout) is the
+    call's ``max_wait_s``: a call started past the deadline is one whose
+    answer the caller has already stopped waiting for.
 
     *trace* is filled with what the caller needs for the outcome row (the turn
     id, the menu size, the history cost, the probability), so the caller need not
@@ -350,7 +352,7 @@ async def select_skills(
             build_questions(rows[: plan[i][1]]),
         ),
         len(plan),
-        max_wait_s=None if deadline is None else deadline - time.monotonic(),
+        max_wait_s=_budget.rounded_wait(None if deadline is None else deadline - time.monotonic()),
     )
     kept_history, kept_rows, message_limit = plan[rung]
     rows = rows[:kept_rows]
@@ -399,7 +401,7 @@ async def _ask_one(
         message_at(text, message_limit, MAX_MESSAGE_CHARS), batch, history_rows
     )
     questions = build_questions(batch)
-    left = None if deadline is None else deadline - time.monotonic()
+    left = _budget.rounded_wait(None if deadline is None else deadline - time.monotonic())
     if left is not None and left <= 0:
         logger.debug("skills.select: the call would start past the deadline")
         return None, None
