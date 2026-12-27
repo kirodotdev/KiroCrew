@@ -427,7 +427,11 @@ class _State:
     async def _rewrite_notifications_async(self) -> None:
         pass
 
-    async def ack_notification(self, ts: str) -> bool:
+    async def ack_notification(self, ts: str, *, fields: dict | None = None) -> bool:
+        # As the coordinator once the write lands: the note is read, with *fields* set.
+        for note in self.notes:
+            if note["ts"] == ts:
+                note.update({**(fields or {}), "acked": True})
         self.acked.append(ts)
         return True
 
@@ -477,7 +481,7 @@ def test_a_copy_another_process_wrote_ends_the_failure(monkeypatch) -> None:
     assert config_history.failure() is not None
     os.utime(copy.path, (later, later))
     config_history.keep(copy.path.read_bytes())
-    assert config_history.failure() is None and config_history.writes_land()
+    assert config_history.failure() is None and config_history.writes_land(math.inf)
 
 
 def test_a_copy_on_a_remote_windows_volume_is_kept_from_the_event_loop(monkeypatch) -> None:
