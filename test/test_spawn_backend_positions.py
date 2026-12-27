@@ -9,6 +9,8 @@ import ast
 from pathlib import Path
 from typing import Any
 
+import source_corpus
+
 #: The primitives that decide a backend or obtain a session.
 _PRIMITIVES = frozenset(
     {
@@ -223,11 +225,12 @@ def _call_sites() -> set[tuple[str, str, str]]:
 
     root = Path(kiro_crew.__file__).parent
     sites: set[tuple[str, str, str]] = set()
-    for path in sorted(root.rglob("*.py")):
+    for path, _text, tree in source_corpus.parsed_candidates(
+        require_any=tuple(_PRIMITIVES), skip_syntax_errors=False
+    ):
         rel = path.relative_to(root).as_posix()
         if "/tests/" in f"/{rel}" or path.name.startswith("test_"):
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
         stack: list[str] = []
 
         class _Visit(ast.NodeVisitor):

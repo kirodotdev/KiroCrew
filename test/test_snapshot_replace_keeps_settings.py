@@ -13,6 +13,7 @@ import tarfile
 from pathlib import Path
 
 import pytest
+import source_corpus
 from snapshot_helpers import unpinnable_argv
 
 from kiro_crew import snapshot as snap
@@ -235,8 +236,12 @@ def test_every_production_caller_of_the_replace_helpers_passes_the_flag_explicit
     root = Path(snap.__file__).parent
     seen = 0
     missing = []
-    for path in sorted(root.rglob("*.py")):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+    for path, _text, tree in source_corpus.parsed_candidates(
+        require_any=_REPLACE_HELPERS, skip_syntax_errors=False
+    ):
+        if not path.is_relative_to(root):
+            continue
+        for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
             func = node.func

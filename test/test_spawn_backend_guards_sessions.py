@@ -14,6 +14,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import source_corpus
 from test_spawn_backend_guards import (  # noqa: F401 - fixtures are found by name
     _HOOKED,
     _OFF,
@@ -797,7 +798,13 @@ def test_only_the_resolver_reads_an_agents_guards_and_every_start_goes_through_i
     import kiro_crew
 
     root = Path(kiro_crew.__file__).parent
-    files = sorted(root.rglob("*.py"))
+    # A file naming neither can hold no reader reference and reach no resolver.
+    files = [
+        path
+        for path, _text in source_corpus.iter_candidate_sources(
+            require_any=("lost_guards", "start_guards")
+        )
+    ]
     assert files
     outside: list[tuple[str, str, str]] = []
     reached: set[tuple[str, str]] = set()

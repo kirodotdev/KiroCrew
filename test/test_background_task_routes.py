@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import source_corpus
 from aiohttp.test_utils import make_mocked_request
 
 from kiro_crew.agent_sdk import background_tasks as bt
@@ -586,8 +587,10 @@ def test_a_persons_stop_holds_live_in_one_helper_both_stops_call():
 
     src = Path(kiro_crew.__file__).parent
     holds: list[str] = []
-    for path in sorted(src.rglob("*.py")):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+    for path, _text, tree in source_corpus.parsed_candidates(
+        require_any=("mate_thread_wakes", "stop_report_hold"), skip_syntax_errors=False
+    ):
+        for node in ast.walk(tree):
             if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
                 continue
             owner = node.func.value
