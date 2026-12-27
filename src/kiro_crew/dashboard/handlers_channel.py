@@ -1045,6 +1045,17 @@ async def api_channel_clear_context(request: web.Request) -> web.Response:
                 resources=ch.id,
             )
             return web.json_response({"error": "agent_id required"}, status=400)
+        if not isinstance(agent_id, str):
+            sel().log_api_access(
+                caller="dashboard",
+                operation="channel.clear_context",
+                outcome="denied",
+                source="dashboard",
+                resources=ch.id,
+            )
+            return web.json_response(
+                {"error": "agent_id must be a string", "code": "invalid_field_type"}, status=400
+            )
     # The whole clear runs under the channel's log lock: the resets below AWAIT, so a post
     # cannot reach the inbox mid-clear and one already there refuses its member.
     async with ch._log_lock:

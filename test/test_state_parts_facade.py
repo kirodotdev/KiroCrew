@@ -182,8 +182,8 @@ _BASE_SLOT_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         "(self, role: 'str', content: 'str', cls: 'str' = '', ts: 'str' = '', *, "
         "broadcast: 'bool' = True, broadcast_user: 'bool' = False, meta: 'dict | None' = "
-        "None, mint_mid: 'bool' = True, note_participant: 'bool' = True) -> "
-        "'dict[str, Any]'",
+        "None, mint_mid: 'bool' = True, note_participant: 'bool' = True, "
+        "retires_questions: 'bool' = True) -> 'dict[str, Any]'",
     ),
     "append_pending_context": (
         "function",
@@ -618,6 +618,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_pending_consumers": ("value", "0"),
     "_pending_context": ("value", "[]"),
     "_inflight_merge_contexts": ("value", "[]"),
+    "_desktop_run": ("value", "()"),
     "_pending_discard_conversation_key": ("value", "None"),
     "_pending_discard_from_wake": ("value", "False"),
     "_pending_discard_drops_plan": ("value", "False"),
@@ -638,6 +639,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_participants": ("value", "[]"),
     "_participants_dropped": ("type", "builtins.dict"),
     "_poisoned_reset_used": ("value", "False"),
+    "_overflow_images_stripped": ("value", "False"),
     "_posttoken_retry_used": ("value", "False"),
     "_prefetch_ttl_task": ("value", "None"),
     "_prestream_exhausted_cycles": ("value", "0"),
@@ -670,6 +672,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_row_redacted_memo": ("value", "None"),
     "_row_summary_memo": ("value", "None"),
     "_saved_created_by": ("value", "''"),
+    "_sandboxed_opener": ("value", "''"),
     "_unconfirmed_creator": ("value", "''"),
     "_session_not_found_retry_used": ("value", "False"),
     "_session_notice_marks": ("value", "[]"),
@@ -766,6 +769,8 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_deny_waivers": ("value", "set()"),
     "_session_approvals": ("value", "set()"),
     "_turn_admission_reserved": ("value", "False"),
+    "_desktop_ask": ("value", "None"),
+    "_desktop_stopping": ("value", "False"),
     "_turn_channel_narrowed": ("value", "False"),
     "_turn_out_of_memory": ("value", "False"),
     "_turn_foreign_steered": ("value", "False"),

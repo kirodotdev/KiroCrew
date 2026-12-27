@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -42,7 +43,12 @@ from kiro_crew.dashboard import crew_api_scopes
 from kiro_crew.dashboard.crew_api_errors import contract_error
 from kiro_crew.dashboard.crew_api_response_records import STORE_KEY as RESPONSES_KEY
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import (
+    async_wait_until,
+    await_until,
+    default_timeout,
+    until_parked,
+)
 
 KEY = "retry-7f3a"
 THING = "/things/{thing_id}"
@@ -413,6 +419,130 @@ async def test_a_record_kept_first_is_replaced_removed_or_left(tmp_path, end) ->
         else:
             assert json.loads(last.body) == {"done": True}
     assert store.claims == {}
+
+
+class _Held:
+    """Holds the first call of a store method in its worker thread until released."""
+
+    def __init__(self, real: Any) -> None:
+        self.real, self.calls = real, 0
+        self.entered, self.release = threading.Event(), threading.Event()
+        self.left = threading.Event()
+
+    def __call__(self, *args: Any) -> Any:
+        self.calls += 1
+        if self.calls > 1:
+            return self.real(*args)
+        self.entered.set()
+        assert self.release.wait(default_timeout()), "the held call was never released"
+        try:
+            return self.real(*args)
+        finally:
+            self.left.set()
+
+
+async def _cancel_while_held(store: idem.IdempotencyStore, held: _Held, ask: Any) -> Any:
+    """Cancel a request during its held store call, retry it, then let the call go.
+
+    With the lock given back early the retry ends first and the held call lands on its
+    record. Kept, the retry waits for the lock, so the call is let go for it to go on.
+    """
+    first = asyncio.ensure_future(ask())
+    await async_wait_until(held.entered.is_set)
+    first.cancel()
+    # A second cancel, as a stop that lost patience sends, must not give the lock back.
+    await asyncio.sleep(0)
+    first.cancel()
+    second = asyncio.ensure_future(ask())
+    parked = asyncio.ensure_future(until_parked(store.lock))
+    await asyncio.wait({second, parked}, return_when=asyncio.FIRST_COMPLETED)
+    parked.cancel()
+    held.release.set()
+    await async_wait_until(held.left.is_set)
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    return await await_until(second, what="the retry")
+
+
+def _asker(directory: Path, *, keeps_first: bool) -> tuple[idem.IdempotencyStore, list[int], Any]:
+    """A store, the runs its work made, and a request with :data:`KEY` to it."""
+    store = idem.IdempotencyStore(directory=directory)
+    app = {idem.STORE_KEY: store}
+    runs: list[int] = []
+
+    async def ask() -> web.StreamResponse:
+        request = make_mocked_request("POST", "/x", headers={idem.HEADER: KEY}, app=app)
+        request["user"] = "U1"
+
+        async def work() -> web.StreamResponse:
+            if keeps_first:
+                await idem.keep_first(request)
+            runs.append(len(runs) + 1)
+            return web.json_response({"run": runs[-1]}, status=202)
+
+        return await idem.run_once(request, {}, work)
+
+    return store, runs, ask
+
+
+@pytest.mark.asyncio
+async def test_a_retry_after_a_cancelled_first_save_keeps_its_own_result(tmp_path) -> None:
+    store, runs, ask = _asker(tmp_path, keeps_first=True)
+    held = store.save = _Held(store.save)
+    second = await _cancel_while_held(store, held, ask)
+    third = await ask()
+    assert (second.status, json.loads(second.body)) == (202, {"run": 1})
+    assert (third.status, json.loads(third.body)) == (202, {"run": 1})
+    assert runs == [1]
+    assert store.claims == {}
+
+
+@pytest.mark.asyncio
+async def test_a_save_cancelled_before_the_work_leaves_the_key_free(tmp_path) -> None:
+    store, runs, ask = _asker(tmp_path, keeps_first=True)
+    held = store.save = _Held(store.save)
+    first = asyncio.ensure_future(ask())
+    await async_wait_until(held.entered.is_set)
+    first.cancel()
+    held.release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    await async_wait_until(held.left.is_set)
+    assert (runs, list(tmp_path.rglob("*.json")), store.claims) == ([], [], {})
+    assert store._counts == {idem._digest("user:U1"): 0}
+
+
+@pytest.mark.asyncio
+async def test_a_result_save_that_is_cancelled_still_stops_a_second_run(tmp_path) -> None:
+    store, runs, ask = _asker(tmp_path, keeps_first=False)
+    held = store.save = _Held(store.save)
+    second = await _cancel_while_held(store, held, ask)
+    assert json.loads(second.body) == {"run": 1}
+    assert runs == [1]
+    assert store.claims == {}
+
+
+def test_a_sweep_leaves_out_a_caller_whose_folder_cannot_be_read(tmp_path, monkeypatch) -> None:
+    clock = _Clock()
+    store = idem.IdempotencyStore(directory=tmp_path, clock=clock)
+    record = dict.fromkeys(idem._FIELDS) | {"created_at": clock.now, "kind": idem.BODY}
+    callers = [letter * 64 for letter in "abc"]
+    for caller in callers:
+        store.save(caller, "f" * 64, record)
+    clock.now += idem.TTL_SECS + 1
+    ages = store._ages
+
+    def unreadable(caller: str) -> Any:
+        if caller == callers[1]:
+            raise PermissionError
+        return ages(caller)
+
+    monkeypatch.setattr(store, "_ages", unreadable)
+
+    assert store.sweep() == 2
+
+    assert store._counts == {callers[0]: 0, callers[1]: 1, callers[2]: 0}
+    assert [path.parent.name for path in tmp_path.rglob("*.json")] == [callers[1]]
 
 
 @pytest.mark.asyncio

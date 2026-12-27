@@ -597,6 +597,10 @@ def _cloud_iam_policy(args: argparse.Namespace) -> int:
     a launch uses to check that the account holds them.
     """
     if getattr(args, "lane", "") == LIGHTSAIL_LANE:
+        if getattr(args, "host_policies", False):
+            # The Lightsail lane attaches no host policy: its documents are --part's.
+            ui.fail("--host-policies is the EC2 lane's: drop it, or drop --lane aws_lightsail.")
+            return 2
         return _lightsail_iam_document(args)
     if getattr(args, "part", "") in ("node-trust", "node-policy"):
         # A part names one of the Lightsail lane's documents: printing the EC2 policy in
@@ -674,7 +678,7 @@ def _lightsail_iam_document(args: argparse.Namespace) -> int:
     print(json.dumps(iam_lightsail.launcher_policy_document(), indent=2))
     print(
         f"A Lightsail host's agent also needs the role {iam_lightsail.NODE_ROLE_NAME}: "
-        "create it once with the trust policy from "
+        "create it once, at the root path (no --path), with the trust policy from "
         "`kirocrew cloud iam-policy --lane aws_lightsail --part node-trust` and the inline "
         f"policy {iam_lightsail.NODE_POLICY_NAME} from "
         "`kirocrew cloud iam-policy --lane aws_lightsail --part node-policy`, and attach "

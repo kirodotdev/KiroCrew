@@ -51,7 +51,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -75,7 +75,7 @@ from kiro_crew.agent_sdk.mcp_problems import MCP_STATUS_CAP
 from kiro_crew.agent_sdk.mcp_refs import parse_tools_refs
 from kiro_crew.agent_sdk.tool_search import TOOL_SEARCH_LOADER_TOOL
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS, mcp_entry_is_muted
-from kiro_crew.mcp_provenance import is_withheld_mute
+from kiro_crew.mcp_provenance import is_missing_mute, is_withheld_mute
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 logger = logging.getLogger(__name__)
@@ -130,6 +130,8 @@ NOT_MOUNTED_REASON = "check the server's command, then start a new session"
 WITHHELD_REGISTRY = "registry"
 WITHHELD_SWITCHED_OFF = "switched_off"
 WITHHELD_FEATURE_OFF = "feature_off"
+#: The organization's policy refuses the server (``mcp_server_policy``).
+WITHHELD_POLICY = "policy"
 WITHHELD_INSECURE_URL = "insecure_url"
 WITHHELD_STUB_WITHDRAWN = "stub_withdrawn"
 #: The spec entry declares neither a ``command`` nor a ``url``.
@@ -149,6 +151,7 @@ WITHHELD_REASONS = frozenset(
         WITHHELD_REGISTRY,
         WITHHELD_SWITCHED_OFF,
         WITHHELD_FEATURE_OFF,
+        WITHHELD_POLICY,
         WITHHELD_INSECURE_URL,
         WITHHELD_STUB_WITHDRAWN,
         WITHHELD_NO_TRANSPORT,
@@ -1111,13 +1114,15 @@ class McpSessionReport:
 
         The other half of :meth:`record_declared`, read from the WHOLE spec: a
         muted server is never sent to the host, so a spec cut down to what was
-        sent does not name it. Set, not accumulated.
+        sent does not name it. Set, not accumulated. A server kept muted only
+        because its program was not found is not switched off: the drop record
+        names it as not found (``mcp_prune.spec_dropped_servers``).
         """
         servers = spec.get("mcpServers") if isinstance(spec, dict) else None
         muted = (
             raw
             for raw, entry in (servers.items() if isinstance(servers, dict) else ())
-            if mcp_entry_is_muted(entry)
+            if mcp_entry_is_muted(entry) and not is_missing_mute(entry)
         )
         self.switched_off, _ = self._keep("switched_off", _clean(muted))
         withheld = (
@@ -1424,6 +1429,11 @@ class McpSessionReport:
         if clean in self._failed and clean not in self.crew_left_out:
             self.crew_left_out = (*self.crew_left_out, clean)
         return changed
+
+    def record_pruned_late(self, reasons: Mapping[str, str]) -> None:
+        """:meth:`record_pruned` for servers learned of after the start, announced once."""
+        if any([self.record_pruned(name, reason) for name, reason in reasons.items()]):
+            self._announce()
 
     def has_reported(self, name: Any) -> bool:
         """True when the report holds a settled state for *name* (see :meth:`unreported`)."""

@@ -414,7 +414,7 @@ async def _remove_member_leftovers(
     ``"kept"`` (a worktree :func:`remove_crewmate_worktrees` keeps on purpose) or
     ``"failed"``; *kind* is ``"avatar"``, ``"goal check-in"``, ``"page refresh job"``,
     ``"thread session"``,
-    ``"pause"``, ``"worktree"`` or ``"private template copy"``; *detail* names the item,
+    ``"pause"``, ``"worker report"``, ``"worktree"`` or ``"private template copy"``; *detail* names the item,
     empty for a failure.
     """
     report: list[tuple[str, str, str]] = []
@@ -474,6 +474,28 @@ async def _remove_member_leftovers(
     # A worker's close never removes the Bot's shared worktree, so one kept for a
     # worker this teardown closes later would stay for good.
     closed = await _close_member_thread_workers(state, name, cfg)
+
+    # After the workers closed, since a closing worker's turn end still reports: the
+    # reports held for its threads go, so a Bot made again under the slug is not woken
+    # with them. Only the gateway holds them (*state*); the CLI's delete leaves them to
+    # the next start (``mate_pending_writer``), which drops those no Bot claims.
+    def _unclaimed_slug() -> str:
+        from kiro_crew.members import member_slug
+
+        slug = member_slug(name, cfg)
+        return "" if _member_slug_is_claimed(slug) else slug
+
+    if state is not None:
+        from kiro_crew.dashboard import mate_thread_wakes
+
+        try:
+            slug = await _drained_to_thread(_unclaimed_slug)
+            gone = mate_thread_wakes.forget_reports_of(state, slug) if slug else []
+        except Exception:
+            logger.warning("crew delete: could not drop the reports of %r", name, exc_info=True)
+            report.append(("failed", "worker report", ""))
+        else:
+            report.extend(("removed", "worker report", key) for key in gone)
     # One with uncommitted changes is kept; its branches and the repositories'
     # own checkouts are never touched.
     # Worktrees sit under the slug, so a slug another live crew still derives

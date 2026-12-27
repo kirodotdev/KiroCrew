@@ -544,6 +544,7 @@
           "values": [
             "auto_permission_mode",
             "backend_not_chat_shareable",
+            "desktop_agent_chat",
             "harness_switched_off",
             "kas_engine_not_shareable",
             "mcp_registry_governed",
@@ -958,6 +959,7 @@
           "values": [
             "browser.step",
             "compaction.keep",
+            "computer.task",
             "memory.recall",
             "message.steer",
             "model.route",

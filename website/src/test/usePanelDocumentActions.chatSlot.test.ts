@@ -32,6 +32,22 @@ function render(slot: string | null) {
   return result.current
 }
 
+it("labels an artifact's tab with its name, and with its slug where the read failed", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  queryClient.setQueryData(['artifact', '1031f04dddadd5fd'], { slug: '1031f04dddadd5fd', name: 'Counter Widget', kind: 'widget', content: '<b/>' })
+  const fetchQuery = vi.spyOn(queryClient, 'fetchQuery')
+  const openArtifact = vi.fn()
+  const tabsCtl = { openArtifact, tabs: [] } as unknown as Ctl
+  const { result } = renderHook(() => usePanelDocumentActions({
+    tabsCtl, slotRef: { current: null }, queryClient, showActionError: vi.fn(), onOpened: vi.fn(),
+  }))
+  await act(async () => { await result.current.openArtifact('1031f04dddadd5fd') })
+  expect(openArtifact).toHaveBeenLastCalledWith({ slug: '1031f04dddadd5fd', kind: 'widget', title: 'Counter Widget' }, '<b/>', null)
+  fetchQuery.mockRejectedValueOnce(new Error('offline'))
+  await act(async () => { await result.current.openArtifact('gone') })
+  expect(openArtifact).toHaveBeenLastCalledWith({ slug: 'gone', kind: 'markdown', title: undefined }, '', null)
+})
+
 describe('side-panel file requests name their chat', () => {
   const realFetch = globalThis.fetch
   afterEach(() => { globalThis.fetch = realFetch; vi.restoreAllMocks() })

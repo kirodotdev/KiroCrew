@@ -87,6 +87,22 @@ function createSuccessorHandoff({
     return canRelaunchThisApp();
   }
 
+  // A failed handoff asked for the single-instance lock in vain, so the exit of
+  // any successor asks again. It is shared by all handoffs: while a newer one
+  // runs, an older copy's exit must not take the lock from the newer successor,
+  // and once that one failed too, the older copy may be the one holding it.
+  let lockWanted = false;
+
+  function retakeLock() {
+    try {
+      if (app.requestSingleInstanceLock()) return true;
+      glog("could not re-take the single-instance lock: another instance holds it");
+    } catch (lockError) {
+      glog(`could not re-take the single-instance lock: ${lockError && lockError.message}`);
+    }
+    return false;
+  }
+
   /**
    * Restart the app by starting a fresh copy of it and exiting only once that
    * copy is demonstrably alive.
@@ -132,7 +148,8 @@ function createSuccessorHandoff({
    * its gateway answered, or the bounded wait running out. The failure path
    * kills a successor that is still running so exactly one instance remains,
    * takes the single-instance lock back so a later manual launch still routes
-   * here, and runs the caller's ordinary failure bookkeeping.
+   * here (asking again when a killed successor exits, if the lock was still
+   * held), and runs the caller's ordinary failure bookkeeping.
    *
    * The liveness monitor is stopped for the duration: were it to fire during
    * the handoff it would force-stop the port the successor's gateway is
@@ -193,6 +210,7 @@ function createSuccessorHandoff({
     }
     sendStatus(restartingStatus);
     app.releaseSingleInstanceLock();
+    lockWanted = false;
     let settled = false;
     let gone = false;
     let pollTimer = null;
@@ -223,11 +241,9 @@ function createSuccessorHandoff({
         try { successor.kill(); }
         catch (killError) { glog(`could not stop the unconfirmed successor: ${killError && killError.message}`); }
       }
-      try {
-        if (!app.requestSingleInstanceLock()) glog("could not re-take the single-instance lock: another instance holds it");
-      } catch (lockError) {
-        glog(`could not re-take the single-instance lock: ${lockError && lockError.message}`);
-      }
+      // kill() only signals, so a running successor can still hold the lock here.
+      // Never while this app quits: the next launch would find the lock taken.
+      lockWanted = !quitting() && !retakeLock();
       onFailed({ reason: failureReason, port: expectPort });
       if (!midSession) return;
       const window = mainWindow();
@@ -341,6 +357,11 @@ function createSuccessorHandoff({
     });
     successor.once("exit", (code, signal) => {
       gone = true;
+      // Not while this app quits: the next launch would find the lock taken.
+      if (lockWanted && !quitting() && retakeLock()) {
+        lockWanted = false;
+        glog("re-took the single-instance lock: the stopped successor has exited");
+      }
       fail(`exited (code=${code} signal=${signal}) before its gateway answered`);
     });
   }

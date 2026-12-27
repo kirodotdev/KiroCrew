@@ -68,6 +68,7 @@ test("the panel is a hidden, frameless, non-activating macOS panel on top of eve
   assert.equal(win.options.transparent, true);
   assert.equal(win.options.backgroundColor, "#00000000");
   assert.equal(win.options.hasShadow, true);
+  assert.equal(win.options.roundedCorners, false, "the shadow follows the page's round shapes, not a rounded square");
   assert.equal("vibrancy" in win.options, false, "a token surface: a material would not follow the theme");
   // The orb, until the page reports what it shows.
   assert.equal(win.options.width, PANEL_ORB_SIZE);
@@ -739,6 +740,8 @@ test("the stopper never rejects and never logs the token", BOUNDED, async () => 
 test("only an idle or stopped run counts as not going", () => {
   assert.equal(runNotGoing({ run: { state: "idle" } }), true);
   assert.equal(runNotGoing({ run: { state: "stopped" } }), true);
+  // Its sub-agents are still being ended, and no request is taken meanwhile.
+  assert.equal(runNotGoing({ run: { state: "stopped", helpers: true } }), false);
   for (const body of [
     { run: { state: "running" } }, { run: { state: "paused" } }, { run: { state: "" } }, { run: { state: "IDLE" } },
     { run: "stopped" }, { run: null }, {}, null, undefined, "stopped", { state: "stopped" },

@@ -48,17 +48,26 @@ async def start_now_for_app(app: str, slot: Any | None) -> dict[str, Any]:
         sn.record_attempt(actor=actor, caller=sn.CALLER_APP, outcome=outcome)
         return dict(NOT_FOUND_BODY)
     work_id = slot_work_id(slot)
+
+    def record(outcome: sn.StartNowOutcome) -> None:
+        session_key = outcome.work.session_key if outcome.work else effective_session_key(slot)
+        sn.record_attempt(
+            actor=actor,
+            caller=sn.CALLER_APP,
+            session_key=session_key,
+            target=work_id,
+            outcome=outcome,
+        )
+
     try:
         service = await admission_gate.current_service()
     except Exception:  # noqa: BLE001 -- a service that cannot load is a failed attempt
         logger.warning("shared crew: app start now could not load admission", exc_info=True)
         outcome = sn.StartNowOutcome(False, reason=ReasonCode.RUNTIME_ERROR)
     else:
-        outcome = await sn.start_now(service, work_id, caller=sn.CALLER_APP)
-    session_key = outcome.work.session_key if outcome.work else effective_session_key(slot)
-    sn.record_attempt(
-        actor=actor, caller=sn.CALLER_APP, session_key=session_key, target=work_id, outcome=outcome
-    )
+        outcome = await sn.start_now(service, work_id, caller=sn.CALLER_APP, record=record)
+    if not outcome.recorded:
+        record(outcome)
     return sn.outcome_body(outcome)[0]
 
 

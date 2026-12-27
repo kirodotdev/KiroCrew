@@ -89,6 +89,13 @@ def live_capture_fixture() -> ModuleType:
 
 
 @pytest.fixture(autouse=True)
+def _the_title_of_the_window_passes(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """These cases are about the capture; ``test_computer_use_other_space_macos.py`` has the title."""
+    elsewhere = capture_macos.other_space_macos
+    _floor_monkeypatch.setattr(elsewhere, "target_may_be_driven", lambda *_: True)
+
+
+@pytest.fixture(autouse=True)
 def _home(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> Path:
     """A data home whose keystone turns Computer Use on, as every live frame asks."""
     _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))

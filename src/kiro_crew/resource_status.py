@@ -54,7 +54,8 @@ posture stays a single memory scalar, so :func:`admission_check` and
 On macOS the probe also reads the kernel's memory-pressure level
 (:func:`read_memory_pressure_level`). The level does not change the posture,
 which stays figure-based, and gates nothing here: it is reported on the same
-surfaces. The subagent gate's pressure hold reads it fresh through the same
+surfaces and decides the dashboard's memory pill (``resource_status_memory_pill``).
+The subagent gate's pressure hold reads it fresh through the same
 reader (``docs/system-specs/modules/subagent.md``).
 """
 

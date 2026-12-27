@@ -13,7 +13,8 @@ review may still block on:
 * after ``ROUND_LIMIT`` rounds every item outside a dangerous class moves there, except an
   open one whose file the author left alone;
 * a push that changes nothing in the pull request's own patch (a rebase) carries the
-  verdict over without a model call.
+  verdict over without a model call;
+* an edit of the title or the description starts nothing over.
 
 Two lanes, ``VERDICT_LANES``, give one verdict on the whole change and no list. There a
 pass stays until the pull request is a different change: its goal text changed, or the
@@ -489,14 +490,12 @@ def cmd_plan(args: argparse.Namespace) -> int:
         delta = _read_patch(args.delta)
         if args.lane in VERDICT_LANES:
             mode, why = judge_again(state, delta, intent)
-        elif not state["open"] and intent != state.get("intent", ""):
-            why = f"the goal in the description changed since the review of {state['head']}"
         elif not delta and not state["open"]:
             mode, why = "carry", f"the patch is the one reviewed at {state['head']}"
         else:
-            # A new goal waits until the list is empty: a first review would drop the list.
+            # An edited description does not count: the code this lane read is the same code,
+            # and a second full reading of it only draws a new sample of findings.
             mode, why = "delta", f"the lane reviewed {state['head']} in full"
-            plan["intent"] = state.get("intent", "")
     patch, ranges = _read_patch(args.patch), changed_lines(delta)
     plan.update(
         mode=mode,
@@ -791,7 +790,6 @@ def cmd_record(args: argparse.Namespace) -> int:
         "reviews": int(state.get("reviews", 1)) if carried else review_number(state, args.head),
         "head": args.head,
         "fork": plan["fork"],
-        "intent": plan["intent"],
         "open": opened,
         "ruled": _merge(state["ruled"], ruled),
         "later": _merge(state["later"], moved),

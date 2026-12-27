@@ -42,6 +42,7 @@ from typing import Any
 
 from aiohttp import web
 
+from kiro_crew.config.sections_shared_crew import NO_CREW_LIMIT
 from kiro_crew.shared_crew import admission_gate, admission_start_now
 from kiro_crew.shared_crew.admission import (
     InvalidTransition,
@@ -85,6 +86,8 @@ async def api_capacity(request: web.Request) -> web.Response:
     budget = admission_gate.actor_budget(request)
     body = service.capacity(budget).to_dict()
     body["start_now"] = admission_start_now.forced_in_use(service)  # read with the counts
+    # Only a set Crew limit is shared, so only then can a forced turn delay someone else's.
+    body["crew_concurrency_set"] = service.limits.crew_active < NO_CREW_LIMIT
     body["effective"] = service.limits.to_dict()
     report = await service.containment_report() if service.enabled else None
     body["containment"] = None if report is None else report.to_dict()
@@ -271,15 +274,20 @@ async def api_slot_start_now(request: web.Request) -> web.Response:
         named = None
     target = named if isinstance(named, str) and _WORK_ID.fullmatch(named) else ""
     work_id = startable_work_id(slot, target)
+
+    def record(outcome: admission_start_now.StartNowOutcome) -> None:
+        session_key = outcome.work.session_key if outcome.work else effective_session_key(slot)
+        _record_start_now(request, session_key=session_key, target=target, outcome=outcome)
+
     try:
         service = await admission_gate.current_service()
     except Exception:  # noqa: BLE001 -- a service that cannot load is a failed attempt
         logger.warning("shared crew: start now could not load admission", exc_info=True)
         outcome = admission_start_now.StartNowOutcome(False, reason=ReasonCode.RUNTIME_ERROR)
     else:
-        outcome = await admission_start_now.start_now(service, work_id)
-    session_key = outcome.work.session_key if outcome.work else effective_session_key(slot)
-    _record_start_now(request, session_key=session_key, target=target, outcome=outcome)
+        outcome = await admission_start_now.start_now(service, work_id, record=record)
+    if not outcome.recorded:
+        record(outcome)
     usage = outcome.start_now_usage()
     if outcome.started:
         return web.json_response(admission_start_now.outcome_body(outcome)[0])

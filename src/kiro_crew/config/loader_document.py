@@ -394,7 +394,7 @@ def read_config_for_update(path: Path | None = None) -> dict:
     return raw
 
 
-def _refuse_unpublishable(data: dict, path: Path) -> None:
+def _refuse_unpublishable(data: dict, path: Path, *, log_level: int = logging.WARNING) -> None:
     """Refuse *data* if it carries content this write must not land in ``config.json``.
 
     The publish floor for every writer that lands a config document -- the locked
@@ -405,17 +405,19 @@ def _refuse_unpublishable(data: dict, path: Path) -> None:
     under ``agent.deepseek_env`` (:func:`_refuse_deepseek_env_plaintext`), and an
     ``agent.env`` entry no spawn would ever apply (:func:`_refuse_agent_env_entries`).
     Keyed on the document's SHAPE rather than on the path, so an agent spec written
-    through the same function is untouched -- it has neither mapping.
+    through the same function is untouched -- it has neither mapping. *log_level* is
+    for the lines that name a stale value the write leaves as it found it.
     """
-    _refuse_deepseek_env_plaintext(data, path)
+    _refuse_deepseek_env_plaintext(data, path, log_level=log_level)
     _refuse_vault_env_plaintext(
         data,
         path,
         "strands_env",
         "a Strands session",
         guidance=_sections.STRANDS_ENV_LITERAL_GUIDANCE,
+        log_level=log_level,
     )
-    _refuse_agent_env_entries(data, path)
+    _refuse_agent_env_entries(data, path, log_level=log_level)
     # A plaintext key or header value under ``agent.strands_providers[]``: the rule of the env
     # maps above, on the list. Refused when this write introduces it or changes the
     # list while it stands; a list left exactly as found is named on the log only.
@@ -429,7 +431,8 @@ def _refuse_unpublishable(data: dict, path: Path) -> None:
         return
     names = ", ".join(repr(entry_id) for entry_id in ids)
     if _agent_key_on_disk(path, "strands_providers") == entries:
-        logger.warning(
+        logger.log(
+            log_level,
             "config.json already holds a plain-text key or header value in agent.strands_providers "
             "entry %s; this write left the list as it found it, and a Strands session "
             "on that entry is refused while it stands.",
@@ -443,17 +446,27 @@ def _refuse_unpublishable(data: dict, path: Path) -> None:
     )
 
 
-def _refuse_deepseek_env_plaintext(data: dict, path: Path) -> None:
+def _refuse_deepseek_env_plaintext(
+    data: dict, path: Path, *, log_level: int = logging.WARNING
+) -> None:
     """Refuse a plaintext provider key under ``agent.deepseek_env``.
 
     One of the maps :func:`_refuse_vault_env_plaintext` guards; kept by this name
     because the loader re-exports it.
     """
-    _refuse_vault_env_plaintext(data, path, "deepseek_env", "a DeepSeek session")
+    _refuse_vault_env_plaintext(
+        data, path, "deepseek_env", "a DeepSeek session", log_level=log_level
+    )
 
 
 def _refuse_vault_env_plaintext(
-    data: dict, path: Path, key: str, refused_session: str, guidance: str = ""
+    data: dict,
+    path: Path,
+    key: str,
+    refused_session: str,
+    guidance: str = "",
+    *,
+    log_level: int = logging.WARNING,
 ) -> None:
     """Refuse a plaintext provider key under ``agent.<key>``.
 
@@ -494,7 +507,8 @@ def _refuse_vault_env_plaintext(
     names = ", ".join(repr(name) for name in plaintext)
     if _agent_key_on_disk(path, key) == mapping:
         if guidance:
-            logger.warning(
+            logger.log(
+                log_level,
                 "config.json already holds a literal value under agent.%s entry %s; "
                 "this write left that mapping as it found it, and %s is refused while "
                 "it stands. %s",
@@ -504,7 +518,8 @@ def _refuse_vault_env_plaintext(
                 guidance,
             )
             return
-        logger.warning(
+        logger.log(
+            log_level,
             "config.json already holds a literal value under agent.%s entry %s; "
             "this write left that mapping as it found it. That mapping takes a "
             "'secret://<vault name>' reference only, and %s is refused "
@@ -580,7 +595,7 @@ def _config_text_bytes(path: Path) -> bytes:
     return text.encode("utf-8")
 
 
-def _refuse_agent_env_entries(data: dict, path: Path) -> None:
+def _refuse_agent_env_entries(data: dict, path: Path, *, log_level: int = logging.WARNING) -> None:
     """Refuse an ``agent.env`` entry that no agent spawn would ever apply.
 
     ``agent.env`` drops such an entry at load (``sections.coerce_agent_env``) and
@@ -607,7 +622,8 @@ def _refuse_agent_env_entries(data: dict, path: Path) -> None:
         return
     detail = "; ".join(refusals)
     if _agent_key_on_disk(path, "env") == mapping:
-        logger.warning(
+        logger.log(
+            log_level,
             "config.json already holds agent.env entries no agent process will receive "
             "(%s); this write left that mapping as it found it.",
             detail,
@@ -630,7 +646,9 @@ def _refuse_agent_env_entries(data: dict, path: Path) -> None:
     )
 
 
-def _refuse_aws_project_profiles(data: dict, path: Path) -> None:
+def _refuse_aws_project_profiles(
+    data: dict, path: Path, *, log_level: int = logging.WARNING
+) -> None:
     """Refuse an ``aws.project_profiles`` entry the load would drop.
 
     The load ignores such an entry with only a gateway-log line
@@ -653,7 +671,8 @@ def _refuse_aws_project_profiles(data: dict, path: Path) -> None:
         return
     detail = "; ".join(refusals)
     if _aws_project_profiles_on_disk(path) == mapping:
-        logger.warning(
+        logger.log(
+            log_level,
             "config.json already holds %s entries the load ignores (%s); this write "
             "left that mapping as it found it.",
             PROJECT_PROFILES_KEY,
@@ -670,6 +689,24 @@ def _aws_project_profiles_on_disk(path: Path) -> object:
     document = _prior_document(path)
     aws = document.get("aws") if isinstance(document, dict) else None
     return aws.get("project_profiles") if isinstance(aws, dict) else None
+
+
+def _refuse_content(data: dict, path: Path, *, log_level: int = logging.WARNING) -> None:
+    """Every rule on what a write of *data* to *path* may hold; raises ``ConfigWriteRefused``."""
+    _refuse_unpublishable(data, path, log_level=log_level)
+    _refuse_aws_project_profiles(data, path, log_level=log_level)
+
+
+def content_refusal(data: dict, path: Path) -> str | None:
+    """What a write of *data* to *path* would be refused with now for what it holds, or ``None``.
+
+    The writer's own rules, asked without a write: for a caller about to offer that write.
+    """
+    try:
+        _refuse_content(data, path, log_level=logging.DEBUG)
+    except ConfigWriteRefused as refusal:
+        return str(refusal)
+    return None
 
 
 def write_config_atomically(
@@ -730,8 +767,7 @@ def write_config_atomically(
     updated the target. Symlinking the config into a dotfiles repo is a normal
     setup, so the target is resolved first to preserve that behavior.
     """
-    _refuse_unpublishable(data, path)
-    _refuse_aws_project_profiles(data, path)
+    _refuse_content(data, path)
     is_config = loosening_provenance.leaf_for(path) == loosening_provenance.LEAF_CONFIG
     owners = is_config and (allow_bot_loss or resolving_pending)
     history_required = False

@@ -82,6 +82,7 @@ from kiro_crew.dashboard.crew_api_response_records import (
     is_conversation_id,
     is_response_id,
 )
+from kiro_crew.dashboard.crew_api_stream_pool import stream_ask
 from kiro_crew.remote_turn import SLOT_PREFIX as REMOTE_SLOT_PREFIX
 
 logger = logging.getLogger(__name__)
@@ -190,9 +191,12 @@ async def _approvals(
                 approvals.append(_approval(record, response_id, named["id"], caller))
         return approvals
 
+    if all(running.get(response_id) is not None for _record, response_id in turns):
+        # No kept record to read, so a write that hangs keeps none of these back.
+        return await asyncio.to_thread(found)
     try:
         # Off the loop: one read of a turn's record and its conversation's per approval.
-        return await asyncio.to_thread(found)
+        return await stream_ask(request, found)
     except OSError as exc:
         logger.warning(
             "Crew API approvals: a turn's record could not be read: %s", type(exc).__name__

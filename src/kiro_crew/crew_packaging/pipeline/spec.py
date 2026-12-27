@@ -16,6 +16,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from kiro_crew.agent_sdk.mcp_refs import entry_grants
+
 from . import prompt as _prompt
 from . import scan as _scan
 from .contract import ExportRefused
@@ -292,8 +294,33 @@ def build_spec(
             notes.append("removed tool references with no surviving server: " + ", ".join(orphans))
 
     # allowedTools cannot inflate past the surviving tools: a grant for a tool the
-    # bundle does not carry is dropped.
+    # bundle does not carry is dropped. A grant stays when it is a ``tools`` entry, or
+    # when it names one tool and a ``tools`` entry of the documented whole-set shapes
+    # carries it (``*``, a bare ``@server``, and ``@builtin`` for a bare built-in
+    # name) and, for an ``@server/...`` grant, the bundle keeps that server. A grant
+    # that is itself a pattern stays only as an exact ``tools`` entry.
     final_tools = set(spec.get("tools") or [])
+    whole_sets = {e for e in final_tools if e == "*" or (e.startswith("@") and "/" not in e)}
+    # The characters that make an ``allowedTools`` entry a pattern rather than one name.
+    pattern_chars = frozenset("*?[]{}!\\")
+
+    def _carried(grant: str) -> bool:
+        if _is_orphan(grant):
+            return False
+        if grant in final_tools:
+            return True
+        # globset, which kiro-cli matches grants with, also reads braces, ``!`` and a
+        # backslash as pattern syntax.
+        if not grant or not pattern_chars.isdisjoint(grant):
+            return False
+        if grant.startswith("@"):
+            server = grant[1:].split("/", 1)[0]
+            if server not in _BUILTIN_TOOL_GROUPS and server not in mcp:
+                return False
+        elif "@builtin" in final_tools:
+            return True
+        return any(entry_grants(entry, grant) for entry in whole_sets)
+
     # REFUSE a non-string allowedTools element rather than silently dropping it (the same
     # invented-vs-omitted concern as tools above: a dropped grant is a silent capability
     # change in a signed bundle). Shape of the list itself is checked at the top of this
@@ -306,7 +333,7 @@ def build_spec(
                 f"It grants a capability in a signed bundle and cannot be coerced or dropped "
                 f"silently. Fix the spec."
             )
-    granted = sorted(t for t in raw_allowed if t in final_tools)
+    granted = sorted(t for t in raw_allowed if _carried(t))
     if sorted(raw_allowed) != granted:
         notes.append(f"allowedTools narrowed to surviving tools ({len(granted)} kept)")
     spec["allowedTools"] = granted

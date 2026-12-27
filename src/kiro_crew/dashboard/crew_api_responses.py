@@ -165,6 +165,7 @@ from kiro_crew.dashboard.crew_api_response_stream import (  # noqa: F401
     encode,
 )
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
+from kiro_crew.dashboard.crew_api_stream_pool import StreamBusy, stream_ask, stream_write
 from kiro_crew.dashboard.kiro_readiness import (
     KAS_TURN_REFUSED_CODE,
     reject_if_kiro_unverified,
@@ -192,6 +193,7 @@ from kiro_crew.dashboard.turn_dispatch import (  # noqa: F401
     native_cancel_ack_timeout_secs,
     spawn_guarded_turn,
 )
+from kiro_crew.executors import submit_crew_stream
 from kiro_crew.prompt_segments import (
     SOURCE_INJECTED,
     SegmentedPrompt,
@@ -587,7 +589,7 @@ async def _record(
     if scheduled:
         record[SCHEDULE_FIELD] = True
     try:
-        await asyncio.to_thread(store.save, record)
+        await stream_write(store.save, record)
     except RecordNotDurable as exc:
         logger.warning(
             "Crew API response %s was recorded, and it is not confirmed that the record "
@@ -617,7 +619,11 @@ def _records_unreadable() -> Refusal:
 
 
 async def _conversation_of(
-    store: ResponseStore, conversations: ConversationStore, response_id: str, caller: Caller
+    request: web.Request,
+    store: ResponseStore,
+    conversations: ConversationStore,
+    response_id: str,
+    caller: Caller,
 ) -> str:
     """The conversation the turn *response_id* of *caller* ran in, or the :class:`Refusal`.
 
@@ -633,7 +639,7 @@ async def _conversation_of(
         # Another caller's running turn reads as absent, as its record does.
         running = None
     try:
-        kept = await asyncio.to_thread(conversations.kept_turn, store, response_id, caller)
+        kept = await stream_ask(request, conversations.kept_turn, store, response_id, caller)
     except OSError:
         raise _records_unreadable() from None
     found = kept if kept is not None else running
@@ -647,7 +653,11 @@ async def _conversation_of(
 
 
 async def _named_conversation(
-    parsed: ParsedRequest, store: ResponseStore, conversations: ConversationStore, caller: Caller
+    request: web.Request,
+    parsed: ParsedRequest,
+    store: ResponseStore,
+    conversations: ConversationStore,
+    caller: Caller,
 ) -> str | None:
     """The id of the conversation the request asks to continue; ``None`` when it
     names none. The id has this gateway's shape and is not known to exist yet."""
@@ -656,7 +666,8 @@ async def _named_conversation(
         raise _no_conversation()
     if parsed.previous_response_id is None:
         return named
-    via = await _conversation_of(store, conversations, parsed.previous_response_id, caller)
+    previous = parsed.previous_response_id
+    via = await _conversation_of(request, store, conversations, previous, caller)
     if named is not None and named != via:
         raise _invalid("conversation and previous_response_id name different conversations")
     return via
@@ -696,9 +707,10 @@ def _continued(
     conversations: ConversationStore,
     store: ResponseStore,
     caller: Caller,
-) -> str:
-    """The prompt of a turn that continues *conversation_id*: its earlier turns as
-    context, then the request's own input. Blocks: it reads the records.
+) -> list[dict[str, str]]:
+    """The messages of a turn that continues *conversation_id*: its earlier turns as
+    context, then the request's own input. :func:`_continued_prompt` makes the prompt of
+    them, outside the lock this runs under. Blocks: it reads the records.
 
     Only the turns the conversation's own record lists are read, and each one's
     record must name this conversation, so no turn of another conversation is ever
@@ -734,6 +746,11 @@ def _continued(
         for item in kept["response"]["output"]:
             messages.append({"role": "assistant", "content": item["content"][0]["text"]})
     messages.extend({"role": _ROLES[role], "content": text} for role, text in parsed.items)
+    return messages
+
+
+def _continued_prompt(parsed: ParsedRequest, messages: list[dict[str, str]]) -> str:
+    """The prompt of :func:`_continued`'s *messages*. Off the event loop: they may be large."""
     prompt = _with_files(
         parsed.files, _flatten_messages(_replies_after_the_next_question(messages))
     )
@@ -780,7 +797,7 @@ class _TurnStream:
         loop = asyncio.get_running_loop()
         before = self._last
         if before is None or before.done():
-            job: asyncio.Future[None] = loop.run_in_executor(None, write)
+            job: asyncio.Future[None] = asyncio.wrap_future(submit_crew_stream(write))
         else:
             job = loop.create_future()
 
@@ -789,7 +806,8 @@ class _TurnStream:
                     job.set_result(None)
 
             def _handed(_before: asyncio.Future[None]) -> None:
-                loop.run_in_executor(None, write).add_done_callback(_finished)
+                handed = asyncio.wrap_future(submit_crew_stream(write))
+                handed.add_done_callback(_finished)
 
             before.add_done_callback(_handed)
         self._last = job
@@ -903,7 +921,7 @@ class _TurnStream:
         if before is not None and not before.done():
             await asyncio.wait((before,))
         try:
-            await asyncio.get_running_loop().run_in_executor(None, write)
+            await stream_write(write)
         except RuntimeError as exc:
             # The gateway is stopping and takes no more writes; the stream's open
             # marker stays, so the next process takes the stream as broken.
@@ -955,7 +973,7 @@ async def _note_turn(
         return record is not None
 
     try:
-        noted = await asyncio.to_thread(note)
+        noted = await stream_write(note)
     except Exception as exc:
         noted = False
         logger.warning(
@@ -981,7 +999,7 @@ async def _unkeep(store: ResponseStore, response_id: str) -> None:
     (``ConversationStore.kept_turn``).
     """
     try:
-        await asyncio.to_thread(store.discard, response_id)
+        await stream_write(store.discard, response_id)
     except Exception as exc:
         logger.warning(
             "Crew API response %s is not listed in its conversation and its record "
@@ -1087,7 +1105,7 @@ async def _respond_parsed(
         # A turn that is not kept is not among the running turns a revoked grant's
         # are stopped from (``crew_api_response_cancel``), so a grant runs none.
         raise Refusal(413, "payload_too_large", "the input is too large")
-    conversation_id = await _named_conversation(parsed, store, conversations, caller)
+    conversation_id = await _named_conversation(request, parsed, store, conversations, caller)
     if conversation_id is None:
         # A new conversation: ``_run`` makes it once the turn is let in.
         return await _run(request, parsed, parsed.prompt, items, None, caller, grant)
@@ -1096,7 +1114,7 @@ async def _respond_parsed(
         raise Refusal(413, "payload_too_large", "the input is too large for a conversation")
     if not conversations.claim(conversation_id):
         try:
-            mine = await busy_is_callers(conversations, conversation_id, caller)
+            mine = await busy_is_callers(request, conversations, conversation_id, caller)
         except OSError:
             raise _records_unreadable() from None
         if not mine:
@@ -1106,14 +1124,14 @@ async def _respond_parsed(
         try:
             # Judged before the continuation renews the conversation's retention: a
             # turn refused here keeps nothing alive.
-            workspace = await asyncio.to_thread(
-                _workspace_of, request, conversations, conversation_id, caller, grant
-            )
+            record = await stream_ask(request, conversations.load, conversation_id, caller)
+            workspace = await asyncio.to_thread(_workspace_of, request, record, grant)
             if grant is not None:
                 grant = withdrawal.judged_as(request, replace(grant, workspace=workspace))
-            prompt = await asyncio.to_thread(
-                _continued, parsed, conversation_id, conversations, store, caller
+            messages = await stream_ask(
+                request, _continued, parsed, conversation_id, conversations, store, caller
             )
+            prompt = await asyncio.to_thread(_continued_prompt, parsed, messages)
         except OSError:
             raise _records_unreadable() from None
         return await _run(request, parsed, prompt, items, conversation_id, caller, grant, workspace)
@@ -1141,7 +1159,7 @@ async def _background(
     its grant, which stops every running turn of the grant, or its grant's lease
     (``crew_api_response_background.hold_lease``).
     """
-    stream = await backgrounds.prepare_stream(request.app["state"], caller_of(request))
+    stream = await backgrounds.prepare_stream(request, request.app["state"], caller_of(request))
     started: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
     request[_STARTED] = started
     task = asyncio.ensure_future(_respond_parsed(request, parsed, grant))
@@ -1271,19 +1289,14 @@ async def _release_workspace(state: Any, session_key: str, task: Any) -> None:
 
 
 def _workspace_of(
-    request: web.Request,
-    conversations: ConversationStore,
-    conversation_id: str,
-    caller: Caller,
-    grant: GrantTurn | None,
+    request: web.Request, record: dict[str, Any] | None, grant: GrantTurn | None
 ) -> session_mounts.SessionWorkspace | None:
-    """The workspace *conversation_id*'s turns run in, judged again against the caller's
-    grant as it is now; ``None`` for a conversation with none. Blocking.
+    """The workspace the turns of the conversation *record* run in, judged again against
+    the caller's grant as it is now; ``None`` for a conversation with none. Blocking.
 
     Raises :class:`Refusal` when the grant does not give its folder now or the working
-    directory changed, and ``OSError`` when the record cannot be read.
+    directory changed.
     """
-    record = conversations.load(conversation_id, caller)
     if record is None or WORKSPACE_FIELD not in record:
         return None
     workspace = session_mounts.from_record(record[WORKSPACE_FIELD])
@@ -1403,11 +1416,15 @@ async def _run(
                 if not conversations.claim(new_id):
                     raise ValueError("the conversation is already claimed")
                 started = new_id
-                await conversations.create_whole(new_id, caller)
+                await conversations.create_whole(new_id, caller, request)
             except Exception as exc:  # the record must never change the turn's answer
                 if started is not None:
                     conversations.release(started)
                     started = None
+                if isinstance(exc, StreamBusy):
+                    # Nothing was done yet, so the caller can ask again: better than a
+                    # turn no later one can continue.
+                    raise _records_unreadable() from None
                 logger.warning(
                     "Crew API turn runs in no conversation: none could be recorded (%s)",
                     type(exc).__name__,

@@ -876,7 +876,9 @@ def _same_dir(a: str, b: str) -> bool:
     return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
 
 
-def repo_exec_config_reason(proj: str, *, git: str = "", human_transport: bool = False) -> str:
+def repo_exec_config_reason(
+    proj: str, *, git: str = "", human_transport: bool = False, run: _ProbeRun = None
+) -> str:
     """Why *proj* must not be driven unattended, or ``""`` when it is clean.
 
     *git* is the binary the caller's own git commands run (default: the trusted
@@ -884,7 +886,10 @@ def repo_exec_config_reason(proj: str, *, git: str = "", human_transport: bool =
     trusted directories gets an answer about the git it actually uses rather than
     "unreadable". *human_transport* pairs with ``git_command_env(human_transport=
     True)``: that env leaves :data:`_HUMAN_TRANSPORT_KEYS` unpinned, so the
-    repository's own value of those keys is refused here instead.
+    repository's own value of those keys is refused here instead. *run*
+    (``subprocess.run``-shaped) runs every probe git elsewhere, such as in the
+    caller's OS sandbox under its own deadline; a probe it cannot finish answers
+    unreadable, which refuses.
 
     The rules are documented on :func:`_repo_exec_config_reason`.
     """
@@ -893,8 +898,13 @@ def repo_exec_config_reason(proj: str, *, git: str = "", human_transport: bool =
     # can match only on a URL from global config, so an isolated probe would miss
     # the keys it pulls in while the fetch loads them.
     probe_env = git_command_env(human_transport=True) if human_transport else None
-    with _probing_with(git, probe_env):
-        return _repo_exec_config_reason(proj, human_transport=human_transport)
+    run_token = _PROBE_RUN.set(run) if run is not None else None
+    try:
+        with _probing_with(git, probe_env):
+            return _repo_exec_config_reason(proj, human_transport=human_transport)
+    finally:
+        if run_token is not None:
+            _PROBE_RUN.reset(run_token)
 
 
 def _repo_exec_config_reason(proj: str, *, human_transport: bool) -> str:

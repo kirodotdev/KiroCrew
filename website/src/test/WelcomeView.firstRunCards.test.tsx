@@ -176,6 +176,29 @@ describe('WelcomeView with the first_run_cards preview on', () => {
     expect(screen.getByTestId('try-today-entry')).toBeDisabled()
   })
 
+  it.each([
+    ['a first-run card', [], FIRST_RUN.map(text), MORE.map(text)],
+    ['Crew\'s third suggestion', ['zzq one', 'zzq two', 'zzq three', 'zzq four'], ['zzq one', 'zzq two', 'zzq three'], ['zzq four']],
+  ])('puts the card Try today takes the place of first behind "Show more ideas": %s', async (_name, served, top, more) => {
+    serve(served)
+    tryToday.count = 2
+    onTestFinished(() => { tryToday.count = 0 })
+    const onSend = vi.fn()
+    renderWithProviders(<WelcomeView setInput={vi.fn()} onSend={onSend} />)
+    await screen.findByRole('button', { name: top[0] })
+    expect(cardNames()).toEqual(top.slice(0, 2))
+    expect(screen.getByTestId('try-today-entry')).toBeInTheDocument()
+    fireEvent.click(moreButton()!)
+    expect(cardNames()).toEqual([...top, ...more])
+    const back = screen.getByRole('button', { name: top[2] })
+    expect(back).toHaveFocus()
+    // Two in a row with it, and no row of three buttons.
+    expect(screen.getByTestId('more-ideas')).toHaveClass('sm:grid-cols-2')
+    later()
+    fireEvent.click(back)
+    expect(onSend.mock.calls).toEqual([[top[2]]])
+  })
+
   it('keeps "Show more ideas" open across a visit to a chat with messages, and takes no focus on the way back', async () => {
     serve([])
     const Page = ({ start, chat = 'chat-a' }: { start: boolean; chat?: string }) => {
@@ -252,6 +275,8 @@ describe('WelcomeView with the first_run_cards preview on', () => {
     expect(cardNames()).toEqual(['zzq one', 'zzq two', 'zzq three'])
     fireEvent.click(moreButton()!)
     expect(cardNames()).toEqual(['zzq one', 'zzq two', 'zzq three', 'zzq four', 'zzq five'])
+    // With no Try today card the added cards stand three in a row, as before.
+    expect(screen.getByTestId('more-ideas')).toHaveClass('sm:grid-cols-3')
   })
 
   it('a click sends the card\'s text once and leaves the message box alone', async () => {

@@ -5,7 +5,7 @@
  * from its saved transcript.
  */
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
-import { act, renderHook } from '@testing-library/react'
+import { act, render, renderHook } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -77,6 +77,21 @@ describe('useInboxLeaves: Open chat goes where the chat is drawn', () => {
     act(() => { void result.current.navigate('/settings') })
     await act(async () => { reopened() })
     expect(result.current.location.pathname).toBe('/settings')
+  })
+
+  it('leaves the person on the page they went to once the page that held the list is gone', async () => {
+    const reopened = reopening()
+    let leaves: ReturnType<typeof useInboxLeaves>
+    let go: ReturnType<typeof useNavigate>
+    let at = ''
+    const List = () => { leaves = useInboxLeaves(() => {}); return null }
+    const Page = () => { go = useNavigate(); at = useLocation().pathname; return at === '/notifications' ? <List /> : null }
+    render(<QueryClientProvider client={new QueryClient()}><Provider store={createTestStore()}><MemoryRouter initialEntries={['/notifications']}>
+      <NavigationLeaveGuardProvider><Page /></NavigationLeaveGuardProvider></MemoryRouter></Provider></QueryClientProvider>)
+    act(() => { void leaves.onOpenChat('chat-gone', { kind: 'agent', title: 'Done', body: '', ts: '2', slot: 'chat-gone' }) })
+    act(() => { void go('/settings') })
+    await act(async () => { reopened() })
+    expect(at).toBe('/settings')
   })
 
   it('asks before leaving a draft made while the chat was being reopened', async () => {

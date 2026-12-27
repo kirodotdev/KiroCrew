@@ -257,7 +257,9 @@ class NotificationCoordinator:
         self._keyed_write_in_flight = False
         # The rewrite still waiting for the lock and the changes it will make, which a
         # later caller joins (:meth:`rewrite`).
-        self._queued_rewrite: tuple[asyncio.Task[bool], dict[Any, bool | None]] | None = None
+        self._queued_rewrite: tuple[asyncio.Task[bool], dict[Any, dict[str, Any] | None]] | None = (
+            None
+        )
         # The notes the person marked unread since the gateway started: the inbox's check
         # that a wait is over (``inbox_settle.settle_ended_waits``) leaves them listed.
         self.kept_unread: set[Any] = set()
@@ -565,24 +567,27 @@ class NotificationCoordinator:
         except ValueError:
             pass
 
-    async def rewrite(self, state: Any, changes: Mapping[Any, bool | None] | None = None) -> bool:
+    async def rewrite(
+        self, state: Any, changes: Mapping[Any, bool | dict[str, Any] | None] | None = None
+    ) -> bool:
         """Durably rewrite the log after all earlier FIFO append jobs, with *changes* made.
 
         *changes* names notes by their stamp: ``True`` marks one read, ``False`` unread,
-        and ``None`` removes it. The rows are written first; memory changes, and each
-        change is announced, only once that lands. So a failed write changes nothing, and
-        the ring evicts by the read state the file holds.
+        and ``None`` removes it; a dict sets those fields, its ``"acked"`` among them. The
+        rows are written first; memory changes, and each change is announced, only once
+        that lands. So a failed write changes nothing, and the ring evicts by the read
+        state the file holds.
 
         A caller that arrives while another rewrite still waits for the lock joins
         that one: its snapshot is taken once the lock is held, so one write carries
-        both, a note's later change over its earlier one. A burst of single-note changes
-        (a day's clear, the acks of a chat's unread notes) then costs a few rewrites,
-        not one per note.
+        both, a note's later change over its earlier one, field by field. A burst of
+        single-note changes (a day's clear, the acks of a chat's unread notes) then costs a
+        few rewrites, not one per note.
         """
         loop = asyncio.get_running_loop()
         queued = self._queued_rewrite
         if queued is None or queued[0].done() or queued[0].get_loop() is not loop:
-            merged: dict[Any, bool | None] = {}
+            merged: dict[Any, dict[str, Any] | None] = {}
             task = asyncio.create_task(self._rewrite_once_locked(state, merged))
             queued = self._queued_rewrite = (task, merged)
             # As for dismissal: the set keeps the shared write alive when the caller
@@ -592,11 +597,14 @@ class NotificationCoordinator:
         task, merged = queued
         for ts, change in (changes or {}).items():
             # A removed note stays removed, whatever is asked of it after that.
-            if merged.get(ts, True) is not None:
-                merged[ts] = change
+            if (earlier := merged.get(ts, {})) is not None:
+                fields = {"acked": change} if isinstance(change, bool) else change
+                merged[ts] = None if fields is None else {**earlier, **fields}
         return await asyncio.shield(task)
 
-    async def _rewrite_once_locked(self, state: Any, changes: dict[Any, bool | None]) -> bool:
+    async def _rewrite_once_locked(
+        self, state: Any, changes: dict[Any, dict[str, Any] | None]
+    ) -> bool:
         async with self._rewrite_lock():
             # A change made from here on may miss this snapshot, so its caller
             # starts the next rewrite rather than joining this one.
@@ -609,7 +617,7 @@ class NotificationCoordinator:
             }
             targets = [note for note in state._notification_log if id(note) in chosen]
             rows = [
-                {**note, "acked": chosen[id(note)]} if id(note) in chosen else dict(note)
+                {**note, **fields} if (fields := chosen.get(id(note))) else dict(note)
                 for note in state._notification_log
                 if chosen.get(id(note), True) is not None
             ]
@@ -628,13 +636,14 @@ class NotificationCoordinator:
                         if chosen.get(id(note), True) is not None
                     ]
                 for note in targets:
-                    change = chosen[id(note)]
-                    if change is None:
+                    fields = chosen[id(note)]
+                    if fields is None:
                         event = "notification_dismiss"
                     else:
-                        note["acked"] = change
-                        event = "notification_ack" if change else "notification_unack"
-                        (self.kept_unread.discard if change else self.kept_unread.add)(note["ts"])
+                        note.update(fields)
+                        read = fields["acked"]
+                        event = "notification_ack" if read else "notification_unack"
+                        (self.kept_unread.discard if read else self.kept_unread.add)(note["ts"])
                     state.broadcast_ws(event, {"ts": note["ts"]})
                 # Only what the store still holds: a removed note's mark goes with it.
                 self.kept_unread &= {n.get("ts") for n in state._notification_log}
@@ -787,11 +796,14 @@ class NotificationCoordinator:
         """Persist, then remove the note stamped *ts* (:meth:`_change_one`)."""
         return await self._change_one(state, ts, None)
 
-    async def set_acknowledged(self, state: Any, ts: str, *, acknowledged: bool) -> bool:
-        """Persist, then mark the note stamped *ts* read or unread (:meth:`_change_one`)."""
-        return await self._change_one(state, ts, acknowledged)
+    async def set_acknowledged(
+        self, state: Any, ts: str, *, acknowledged: bool, fields: dict[str, Any] | None = None
+    ) -> bool:
+        """Persist, then mark the note stamped *ts* read or unread (:meth:`_change_one`),
+        with *fields* set in the same write."""
+        return await self._change_one(state, ts, {**(fields or {}), "acked": acknowledged})
 
-    async def _change_one(self, state: Any, ts: Any, change: bool | None) -> bool:
+    async def _change_one(self, state: Any, ts: Any, change: dict[str, Any] | None) -> bool:
         """``False`` when no note has that stamp, and when the file could not be written
         (:func:`unsaved` tells which). *ts* is the caller's own value, so it may be anything."""
         if not isinstance(ts, str) or all(n.get("ts") != ts for n in state._notification_log):

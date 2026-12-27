@@ -11,11 +11,13 @@ never imports it.
 from __future__ import annotations
 
 import asyncio
+import errno
 import hashlib
 import logging
 import os
 import re
 import threading
+import unicodedata
 from typing import Any
 
 from aiohttp import web
@@ -360,6 +362,30 @@ def _skill_not_utf8(raw: bytes) -> web.Response:
     )
 
 
+async def _skill_folder_write_error(exc: OSError, skill_file: str) -> bool:
+    """Whether *exc* says the skill folder itself refuses a write.
+
+    A Windows sharing violation can arrive as WinError 5, 32, or 33. Changing
+    the folder's permissions cannot release another process's handle, so a 5
+    is a folder refusal only when the target file is not held elsewhere.
+    """
+    from kiro_crew import platform_compat
+    from kiro_crew.platform_compat_files import _SHARING_VIOLATION_WINERRORS
+
+    winerror = getattr(exc, "winerror", None)
+    if winerror in _SHARING_VIOLATION_WINERRORS or (
+        winerror == 5
+        and await asyncio.to_thread(platform_compat.file_held_open_elsewhere, skill_file)
+    ):
+        return False
+    return exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS)
+
+
+def _skill_folder_path(skills: Any, name: str) -> str:
+    """The skill folder to name in a write refusal."""
+    return os.path.join(os.fspath(skills._dir), name)
+
+
 async def api_skill_detail(request: web.Request) -> web.Response:
     """GET/PUT/DELETE /api/skills/{name} — get, update, or delete a skill.
 
@@ -527,6 +553,7 @@ async def _skill_detail_verbs(request: web.Request) -> web.Response:
         base_hash: str | None = raw_hash
 
         unreadable: list[bytes] = []
+        write_errors: list[OSError] = []
 
         def _compare_and_update() -> str:
             # Serialized so two dashboard saves cannot both verify the same
@@ -546,9 +573,37 @@ async def _skill_detail_verbs(request: web.Request) -> web.Response:
                         return "not_found"
                     if hashlib.sha256(current.encode("utf-8")).hexdigest() != base_hash:
                         return "conflict"
-                return "ok" if skills.update_skill(name, content) else "not_found"
+                try:
+                    return "ok" if skills.update_skill(name, content) else "not_found"
+                except OSError as exc:
+                    write_errors.append(exc)
+                    return "write_error"
 
         result = await asyncio.to_thread(_compare_and_update)
+        if result == "write_error":
+            write_error = write_errors[0]
+            folder = _skill_folder_path(skills, name)
+            if not await _skill_folder_write_error(write_error, os.path.join(folder, "SKILL.md")):
+                raise write_error
+            try:
+                _sel().log_tool_invocation(
+                    session_key="",
+                    agent="api",
+                    source="dashboard",
+                    tool_name="api_skill_update",
+                    tool_kind="skill",
+                    outcome="error",
+                    metadata={"name": name, "reason": "folder_not_writable"},
+                )
+            except Exception:  # noqa: BLE001 — never mask the actionable write refusal
+                logger.debug("Could not audit skill write refusal", exc_info=True)
+            return web.json_response(
+                {
+                    "error": f"Make '{folder}' writable, then press Save again.",
+                    "code": "skill_write_failed",
+                },
+                status=503,
+            )
         if result == "conflict":
             try:
                 _sel().log_tool_invocation(
@@ -726,8 +781,13 @@ async def api_skills_create(request: web.Request) -> web.Response:
             {"error": "content is not valid UTF-8 text", "code": "content_not_encodable"},
             status=400,
         )
+    # Fold accents and compatibility letters to their plain ones, so 'Café' keeps its
+    # 'e'. NFC then rejoins what NFKD split without a mark: a Korean syllable is one hyphen.
+    folded = unicodedata.normalize("NFKD", name)
+    folded = "".join(c for c in folded if unicodedata.category(c) != "Mn")
+    folded = unicodedata.normalize("NFC", folded)
     # Sanitize name: lowercase, alphanumeric + hyphens + slashes for nesting
-    safe_name = re.sub(r"[^a-z0-9\-/]", "-", name.lower()).strip("-").strip("/")
+    safe_name = re.sub(r"[^a-z0-9\-/]", "-", folded.lower()).strip("-").strip("/")
     safe_name = re.sub(r"/+", "/", safe_name)  # collapse multiple slashes
     if not safe_name:
         return web.json_response(

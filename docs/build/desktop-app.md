@@ -1410,7 +1410,8 @@ so the app loses its child and no longer stops the gateway on quit. Before it
 stops anything the page reads `GET /api/restart`, which restarts nothing: while
 work is running it shows the same "Work is still running" dialog, with the work
 named, as every other restart control, and the app restarts only on "Restart
-anyway" (a "no" is a quiet cancel; a read that fails asks nothing). A restart
+anyway" (a "no" is a quiet cancel; a read that fails asks nothing). A 409 (the policy file
+cannot be read, so the new gateway would exit) is shown and stops nothing. A restart
 through the app ends turns that are mid-reply the way quitting does; they keep
 their Resume button.
 
@@ -1494,6 +1495,13 @@ dialog describes it: the restarted copy never served a gateway (offered again),
 the fallback port was already busy (free it, then click again), or the new
 gateway answered but its port holder could not be identified (the app stops it;
 the terminal route is named instead of the button).
+
+A restart through a fresh copy gives that copy the single-instance lock
+(`runtime/gateway/successor-handoff.js`). When it fails, the app stops the copy
+and asks for the lock back at once. If another instance still holds it, the app
+asks again each time a copy it started exits, until it has the lock, so the next
+launch focuses this window. It does not ask while it quits, or while a newer
+restart is still running, whose copy needs the lock.
 
 ### Crash diagnostics
 
@@ -1923,8 +1931,15 @@ this snapshot.
   service workers and cache storage once per app+gateway version pair (store key
   `lastCacheVersion`). The launch's connect runs it as its `beforeNavigate` hook,
   so the dashboard loads once. A failed clear leaves the pair unrecorded, so the
-  next launch retries. A clear marks a first or upgraded launch, and `/api/live`
-  answers before a new gateway can serve the dashboard. So after a clear, the
+  next launch retries. The boot waits at most 60 seconds for the clear
+  (`UPGRADE_CACHE_CLEAR_TIMEOUT_MS`). A session call that never returns (another
+  app process holding the disk cache is one suspected cause) logs
+  `upgrade cache: clear timed out ... waiting on <call>`, leaves the pair
+  unrecorded and loads the dashboard. A call that returns after that starts no
+  further call and records nothing, though it may still finish clearing while
+  the dashboard runs; its outcome is logged on a line of its own. A clear marks
+  a first or upgraded launch, and `/api/live` answers before a new gateway can
+  serve the dashboard. So after a clear, the
   hook also waits while `/api/ready` reports the gateway is still starting, for
   up to 15 seconds (`waitWhileGatewayStarts` in `gateway-wait.js`).
 - A renderer-recovery reload

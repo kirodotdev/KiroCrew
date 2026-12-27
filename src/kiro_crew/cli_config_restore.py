@@ -142,10 +142,8 @@ def _restore(copy: Copy, document: dict) -> None:
         f"✅ config.json is back as it was from {_when(copy)}: {bots} Bots, {stores} memory stores."
     )
     kept = _kept_digests()
-    if result.replaced is not None:
-        undo = config_history.digest(result.replaced)
-        if undo in kept and undo != copy.digest:
-            print(f"To undo this: kirocrew config restore {undo}")
+    if result.replaced is not None and config_history.digest(result.replaced) != copy.digest:
+        _offer("To undo this", result.replaced, kept)
     print(
         "Any key or token in config.json is the old one again too. If you changed one since, "
         "set it again."
@@ -153,8 +151,8 @@ def _restore(copy: Copy, document: dict) -> None:
     held_edit = result.held_edit
     if result.held and (held_edit is None or config_history.digest(held_edit) != copy.digest):
         print("A change made outside Kiro Crew was waiting for your review. It was not applied.")
-        if held_edit is not None and (edit := config_history.digest(held_edit)) in kept:
-            print(f"To use it instead: kirocrew config restore {edit}")
+        if held_edit is not None:
+            _offer("To use it instead", held_edit, kept)
     before = result.replaced or {}
     _print_restart_hint(
         [
@@ -171,6 +169,32 @@ def _kept_digests() -> set[str]:
         return {copy.digest for copy in _intact(config_history.copies())}
     except OSError:
         return set()
+
+
+def _offer(what: str, document: dict, kept: set[str]) -> None:
+    """Say how to put *document* back, when it is kept: by command only if the writer takes it.
+
+    It names the folder and the id, not a file: retention can delete a copy and a later save
+    renames the newest one, but the name of the one that is kept ends with its id.
+    """
+    from kiro_crew.config.loader import config_path
+    from kiro_crew.config.loader_document import content_refusal
+
+    version = config_history.digest(document)
+    if version not in kept:
+        return
+    refusal = content_refusal(document, config_path())
+    if refusal is None:
+        print(f"{what}: kirocrew config restore {version}")
+        return
+    print(
+        f"{what}: that version is kept as {version}, but Kiro Crew would refuse to put it back "
+        f"as it is:\n  {refusal}\n"
+        f"It is in {config_history.history_dir()}, in the file whose name ends with "
+        f"{version}.json. Run `kirocrew config edit` and set the settings you want back by "
+        "hand. Do not copy a key or another value that is refused: set it the way the "
+        "message above says."
+    )
 
 
 def _not_written(error: OSError, document: dict, sandbox_hint: str | None) -> str:

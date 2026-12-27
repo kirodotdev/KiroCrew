@@ -38,6 +38,9 @@ import threading
 import unicodedata
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import TypeVar
+
+_T = TypeVar("_T")
 
 logger = logging.getLogger(__name__)
 
@@ -362,21 +365,26 @@ _override_home_pin: tuple[str, Path | None] | None = None
 _pinned_homes: dict[int, Path] = {}
 
 
-def run_with_data_home(home: Path, target: Callable[..., object], *args: object) -> None:
-    """Call ``target(*args)`` with the data home resolved to *home* on this thread.
+def run_with_data_home(home: Path, target: Callable[..., _T], *args: object) -> _T:
+    """Call ``target(*args)`` with the data home resolved to *home* on this thread; its result.
 
     The entry of a worker thread whose dispatcher resolved the home while its own
     ``KIROCREW_HOME`` was in force: until *target* returns, :func:`config_dir`,
     :func:`data_home` and :func:`peek_data_home` answer *home* on this thread
     without reading the variable, which a test can clear in between
-    (``patch.dict``'s exit, an empty pin). Other threads are unaffected.
+    (``patch.dict``'s exit, an empty pin). Other threads are unaffected. A pin already
+    on this thread is back in force once *target* returns.
     """
     ident = threading.get_ident()
+    outer = _pinned_homes.get(ident)
     _pinned_homes[ident] = home
     try:
-        target(*args)
+        return target(*args)
     finally:
-        del _pinned_homes[ident]
+        if outer is None:
+            del _pinned_homes[ident]
+        else:
+            _pinned_homes[ident] = outer
 
 
 def _valid_override_home() -> Path | None:
@@ -1548,30 +1556,18 @@ def kiro_hooks_dir_as_written(value: str | os.PathLike[str]) -> Path:
     return requested if requested.is_absolute() else Path(os.getcwd()) / requested
 
 
-def _same_folder(first: str, second: str) -> bool:
+def _same_folder(first: str, second: str, *, candidate: bool) -> bool:
     """Whether two spellings that differ only in case or Unicode form name one folder on disk.
 
-    When neither exists, the folders holding them decide: two distinct folders on a
-    case-sensitive volume hold distinct names. Once both spellings meet in one parent
-    the volume cannot be asked without writing to it, so they count as one (the callers
-    then refuse); any other failure to look one up counts as one too."""
-    found: list[os.stat_result | None] = []
-    for name in (first, second):
-        try:
-            found.append(os.stat(name))
-        except (FileNotFoundError, NotADirectoryError):
-            found.append(None)
-        except OSError:
-            return True
-    one, other = found
-    if one is not None and other is not None:
-        return os.path.samestat(one, other)
-    if one is not None or other is not None:
-        return False
-    up_first, up_second = os.path.dirname(first), os.path.dirname(second)
-    if up_first in (first, up_second) or up_second == second:
-        return True
-    return _same_folder(up_first, up_second)
+    Asked of the sensitive-path resolver child within its deadline
+    (``security._child_realpath.same_folder``), so a share that does not answer cannot
+    stall the check; a folder that does not answer raises
+    ``security.paths_resolver.PathResolutionStalled``, which the callers refuse.
+    *candidate* is the caller's role (``_same_folder_on_disk``)."""
+    # Call time: this module imports no ``kiro_crew`` package at load.
+    from kiro_crew.security.paths_resolver import _same_folder_on_disk
+
+    return _same_folder_on_disk(first, second, candidate=candidate)
 
 
 def _folded_name(name: str) -> str:
@@ -1580,12 +1576,15 @@ def _folded_name(name: str) -> str:
     return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", name).casefold())
 
 
-def at_or_under(path: str | os.PathLike[str], root: str | os.PathLike[str]) -> bool:
+def at_or_under(
+    path: str | os.PathLike[str], root: str | os.PathLike[str], *, candidate: bool
+) -> bool:
     """Whether *path* is *root* or sits inside it, comparing names as the volume does.
 
     A spelling that differs only in case or Unicode form is the same folder on a volume
     that ignores the difference and another folder on one that keeps it, so such a
-    spelling is asked of the disk (:func:`_same_folder`) instead of folded.
+    spelling is asked of the disk (:func:`_same_folder`) instead of folded. *candidate*
+    is true when *path* is the agent's path and false when both are configured folders.
     """
     parts = os.path.normpath(os.fspath(path)).split(os.sep)
     root_parts = os.path.normpath(os.fspath(root)).split(os.sep)
@@ -1598,7 +1597,9 @@ def at_or_under(path: str | os.PathLike[str], root: str | os.PathLike[str]) -> b
         return True
     if [_folded_name(p) for p in head] != [_folded_name(p) for p in root_parts]:
         return False
-    return _same_folder(os.sep.join(head) or os.sep, os.sep.join(root_parts) or os.sep)
+    return _same_folder(
+        os.sep.join(head) or os.sep, os.sep.join(root_parts) or os.sep, candidate=candidate
+    )
 
 
 def kiro_state_roots() -> list[Path]:

@@ -125,7 +125,6 @@ from kiro_crew.computer_use.types import (
     CLICK_METHOD_AUTO,
     CLICK_METHOD_GLOBAL,
     CLICK_METHOD_SKY_CLICK,
-    DEFAULT_TEXT_LIMIT,
     DRAG_SHAPE_NOTE,
     ERR_LAUNCH_RUNNING_PARKED,
     ERR_POINT_REQUIRED,
@@ -579,7 +578,6 @@ class WindowsBackend(ComputerUseBackend):
         point: "tuple[float, float]",
         *,
         origin: "tuple[float, float, float, float]",
-        text_limit: int,
     ) -> "PointHit | str":
         """The control UI Automation's hit test finds on top at *point*, or the refusal.
 
@@ -597,7 +595,7 @@ class WindowsBackend(ComputerUseBackend):
             with windows_ffi.dpi_awareness_scope():
                 if not apps_windows.hwnd_owns_point(app, x, y):
                     return DriverResult(ok=False, text=_point_refusal(app, x, y))
-                answer = point_hit_windows.hit(app, point, origin=origin, text_limit=text_limit)
+                answer = point_hit_windows.hit(app, point, origin=origin)
             if isinstance(answer, str):
                 return DriverResult(ok=False, text=answer)
             found.append(answer)
@@ -755,17 +753,10 @@ class WindowsBackend(ComputerUseBackend):
         cap each position holds the element the model's walk put there. With no *budget*
         the cap is the ceiling. ``want_image`` is off, since a lookup never captures
         pixels.
-
-        The text limit is the model's. The lookup compares the name it reads with
-        ``rec.title``, which the model's walk clipped at that limit, so a name clipped
-        at any other length differs from the title of every control whose name is
-        longer than the shorter of the two, and the press is refused as drift. With no
-        *budget* the default limit is used.
         """
         return SnapshotRequest(
             max_nodes=MAX_TREE_NODES_LIMIT,
             max_depth=MAX_TREE_DEPTH_LIMIT if budget is None else budget.max_depth,
-            text_limit=DEFAULT_TEXT_LIMIT if budget is None else budget.text_limit,
             want_image=False,
         )
 

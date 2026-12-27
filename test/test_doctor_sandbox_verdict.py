@@ -344,6 +344,7 @@ class TestProfileAbsent:
         assert "❌" in out
         assert "not installed" in out
         assert "kirocrew service install" in out
+        assert "If something has to stop first, the command says" in " ".join(out.split())
         assert "cannot be verified from this shell" not in out
         assert issues
 

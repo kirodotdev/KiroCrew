@@ -619,6 +619,7 @@ function init({
         if ((listening || first) && (hidden || locked)) tellHidden();
       },
       hidePanel: () => panel.hide(),
+      passClicks: (on) => panel.passClicks(on),
       // Settings' Open: only while the panel could show, as the button reads it.
       openAskApp: async () => {
         await refresh();
