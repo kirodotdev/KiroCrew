@@ -61,11 +61,14 @@ async def api_memory_cloud_sync_held_apply(request: web.Request) -> web.Response
         applied = await service.apply_held_removals(batch)
     except service.HeldRemovalsChanged:
         await _audit(request, OPERATION_APPLY, "denied", "error=held_changed")
+        now = await asyncio.to_thread(service.held)
         return web.json_response(
             {
                 "error": "The held removals changed. Check the count and confirm again.",
                 "code": "held_changed",
-                **await asyncio.to_thread(service.held),
+                "removals": now["removals"],
+                "deletions": now["deletions"],
+                "batch": now["batch"],
             },
             status=409,
         )
