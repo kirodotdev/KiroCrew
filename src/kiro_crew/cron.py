@@ -269,8 +269,8 @@ def cron_owner_matches(job_owner: str, target: str) -> bool:
 
     Non-cron owners compare exactly: they have one spelling each, and loosening
     them would let one session's key reach another's jobs. The MCP ownership gate
-    (``_owned_by``) stays exact equality; this only decides what a RETIRED
-    principal's cleanup may release.
+    (``_owned_by``) stays exact equality but for a run beside its job's chat;
+    this only decides what a RETIRED principal's cleanup may release.
     """
     if job_owner == target:
         return True
