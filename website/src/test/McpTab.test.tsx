@@ -227,7 +227,7 @@ describe('McpTab: a server a Connections card manages', () => {
     expect(listedServers()).toEqual(['alpha'])
   })
 
-  // Its card has no tool rules and no Edit setup.
+  // Its card has no Edit setup.
   it('opens here from its name in that line, with its tool rules', async () => {
     mockApi.mcpServers.mockResolvedValue([server('alpha'), { ...notion, tools: ['search'], kirocrewManaged: true, probedAt: 1_700_000_000 }])
     renderMcpTab({ entry: '/capabilities?tab=mcp-servers' })
