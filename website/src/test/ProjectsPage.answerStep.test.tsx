@@ -3,8 +3,8 @@
  * person something. The link names the step, and the page opens it where the answer is
  * typed: the step's description, with what it asked read above.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { act, fireEvent, getConfig, render, screen, waitFor, within } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Link, MemoryRouter } from 'react-router-dom'
@@ -184,8 +184,9 @@ describe('Task Runner opened at the step that asked', () => {
       return async () => { await act(async () => { done() }) }
     }
     /** Type the moment the step shows its text: in the same task as the commit that shows it,
-     *  before React runs that commit's effects, as a person typing at once does. */
-    const type = () => new Promise<void>(resolve => {
+     *  before React runs that commit's effects, as a person typing at once does. The wait runs
+     *  in Testing Library's async wrapper, as `waitFor` does, so the page renders on its own. */
+    const type = () => getConfig().asyncWrapper(() => new Promise<void>(resolve => {
       const typeOnce = () => {
         const shown = field()
         if (!shown || (shown as HTMLTextAreaElement).value !== 'do 2 for Fruit order') return false
@@ -195,8 +196,9 @@ describe('Task Runner opened at the step that asked', () => {
         return true
       }
       const watcher = new MutationObserver(() => { typeOnce() })
+      onTestFinished(() => watcher.disconnect())
       if (!typeOnce()) watcher.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true })
-    })
+    }))
     /** Plan or run an idea, and answer a step from the bell before the plan is ready. */
     const planThenAnswer = async (how: 'Plan' | 'Run', on = true) => {
       const ready = later()
