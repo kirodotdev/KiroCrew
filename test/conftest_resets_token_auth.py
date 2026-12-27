@@ -13,7 +13,8 @@ import threading
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
-from conftest_floor_restores import _EXECUTOR_JOIN_SECS
+from conftest_floor_determinism import _runs_a_call
+import conftest_floor_restores
 from conftest_guards import per_test_guard
 
 
@@ -71,22 +72,26 @@ def _forget_gateway_instance_log():
     try:
         yield
     finally:
+        executors = sys.modules.get("kiro_crew.executors")
+        pool = getattr(executors, "_crew_stream_pool", None)
         if not drain_crew_stream_pool():
-            _drop_crew_stream_pool()
+            _drop_crew_stream_pool(pool)
         clear()
 
 
-def _drop_crew_stream_pool() -> None:
-    """Let a pool whose work is wedged go, so a later test builds its own rather than
-    waiting on this one again."""
+def _drop_crew_stream_pool(pool: object) -> None:
+    """Let *pool*, whose work is wedged, go with what is still queued on it, so neither
+    that work nor a later test's wait reaches the next tests."""
     executors = sys.modules["kiro_crew.executors"]
     with executors._lock:
-        pool, executors._crew_stream_pool = executors._crew_stream_pool, None
-    if pool is not None:
-        pool.shutdown(wait=False)
+        if executors._crew_stream_pool is not pool:
+            return
+        executors._crew_stream_pool = None
+    if isinstance(pool, ThreadPoolExecutor):
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
-def drain_crew_stream_pool(timeout: float = _EXECUTOR_JOIN_SECS) -> bool:
+def drain_crew_stream_pool(timeout: float | None = None) -> bool:
     """Wait until the Crew API streams' pool has run all the work queued on it so far.
 
     That work runs on the data home its caller resolved (``executors.submit_crew_stream``),
@@ -96,14 +101,24 @@ def drain_crew_stream_pool(timeout: float = _EXECUTOR_JOIN_SECS) -> bool:
     for one stream, the second takes the first's open marker as a crash (``410
     resync_required``), and a patch on the first misses the writes.
 
-    One holding call per worker, all at one barrier: the queue hands them out after
-    everything queued before them, so once every worker holds one, no earlier work is
-    still running. Whether the pool drained within *timeout*; a wedged job costs one
-    slow teardown, never a hung worker.
+    An idle pool returns at once. Otherwise one holding call per worker, all at one
+    barrier: the queue hands them out after everything queued before them, so once every
+    worker holds one, no earlier work is still running. Whether the pool drained within
+    *timeout* (``None``: the floor's executor join bound); a wedged job costs one slow
+    teardown, never a hung worker.
     """
+    if timeout is None:
+        timeout = conftest_floor_restores._EXECUTOR_JOIN_SECS
     executors = sys.modules.get("kiro_crew.executors")
     pool = getattr(executors, "_crew_stream_pool", None)
+    # shortcut: work still in submit_crew_stream's build hop (no pool yet) or queued on a
+    # pool already shut down is not waited for; drain those too if a test leaves either.
     if not isinstance(pool, ThreadPoolExecutor):  # never built, or a test's stand-in
+        return True
+    frames = sys._current_frames()
+    if not pool._work_queue.qsize() and not any(
+        _runs_a_call(worker, frames) for worker in list(pool._threads)
+    ):
         return True
     barrier = threading.Barrier(pool._max_workers + 1)
 

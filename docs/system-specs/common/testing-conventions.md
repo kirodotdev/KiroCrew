@@ -3367,15 +3367,13 @@ tests; the classes below are what the rest was made of.
   only the caller's wait, and the startup stream sweep of one
   test's app, run late on that pool, read the next test's grant record, so a credential
   that test never stored read as revoked.
-  A pin is not enough where the late work writes a process-wide cache keyed by home:
-  pinned to the earlier test's home, the same sweep called `gateway_instance_log()`
-  in the next test and swapped the one gateway log for its own, so the next test's
-  route built a second log over the same files, took the first one's open marker as a
-  crash and answered `410 resync_required` (`KeyError: 'events'`, an extra event on a
-  page, an SSE stream that ended at once in `test_crew_api_instance_events.py`;
-  `Resync` in `test_crew_api_owner_bot_wake.py`). The suite guard that clears that log
-  first drains the streams' pool (`conftest_resets_token_auth.drain_crew_stream_pool`:
-  one held call per worker at a barrier), so no work a test queued runs after its end.
+  A pinned home does not isolate a process-wide cache that late work can replace:
+  finish that work before the guard that clears the cache. The gateway instance log
+  is one such cache: a sweep pinned to the earlier test's home swaps it for that home's
+  log, the next test's route builds a second log over its own files, and the second
+  takes the first one's open marker as a crash (`410 resync_required`). The guard that
+  clears it drains the streams' pool first
+  (`conftest_resets_token_auth.drain_crew_stream_pool`).
   The `mc-maint` pool is the gateway's own, so `_join_test_loop_executor` (which joins
   the TEST LOOP's default executor at teardown) cannot reach it; the caller-resolves rule
   is the fix there. The loop's executor is covered: a cache write-through in

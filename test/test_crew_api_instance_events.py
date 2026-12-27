@@ -325,10 +325,9 @@ def test_the_end_of_a_test_waits_for_the_work_it_queued_on_the_streams_pool() ->
     job = executors.crew_stream_executor().submit(_queued)
     try:
         assert started.wait(FALLBACK_TIMEOUT_SECS)
-        # A bound the drain must reach: the job above cannot end before release.
-        assert not drain_crew_stream_pool(timeout=0.01)
+        assert not drain_crew_stream_pool(timeout=0)  # the job above holds a worker
         release.set()
-        assert drain_crew_stream_pool()
+        assert drain_crew_stream_pool(FALLBACK_TIMEOUT_SECS)
         assert job.done()
     finally:
         release.set()
