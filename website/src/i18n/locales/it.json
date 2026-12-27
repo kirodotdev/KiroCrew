@@ -11708,6 +11708,8 @@
         "stopped_shutdown": "Fermata allo spegnimento di Kiro",
         "stopped_memory": "Fermata perché usava troppa memoria",
         "stopped_trust_expired": "Fermata perché la concessione di fiducia che la permetteva è scaduta",
+        "stopped_time_limit": "Fermata perché ha raggiunto il limite di 2 ore",
+        "stopped_run_deadline": "Fermata perché l’esecuzione è terminata o ha raggiunto un limite",
         "waiting_for_approval": "In attesa della tua approvazione",
         "wake_job_end": "Attività in background terminata, Kiro ha continuato",
         "wake_check_in": "Kiro ha controllato un’attività in background",

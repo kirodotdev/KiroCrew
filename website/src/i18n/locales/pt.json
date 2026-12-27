@@ -11708,6 +11708,8 @@
         "stopped_shutdown": "Parada quando o Kiro foi desligado",
         "stopped_memory": "Parada porque usava memória demais",
         "stopped_trust_expired": "Parada porque a concessão de confiança que a permitia expirou",
+        "stopped_time_limit": "Parada porque atingiu o limite de 2 horas",
+        "stopped_run_deadline": "Parada porque a execução terminou ou atingiu um limite",
         "waiting_for_approval": "Aguardando sua aprovação",
         "wake_job_end": "Tarefa em segundo plano concluída, o Kiro continuou",
         "wake_check_in": "O Kiro verificou uma tarefa em segundo plano",

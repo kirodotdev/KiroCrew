@@ -272,7 +272,7 @@ _CLEARED_IN_PLACE = {
     _DASH + "warm_task_brief_inputs": ("_live_cache",),
     # The tool calls YOLO alone approved, which a timed grant's end stops, the calls put
     # to a card, which a YOLO switched on may answer, and whose YOLO holds each noted job.
-    _DASH + "background_tasks": ("_GRANT_CALLS", "_CARD_CALLS", "_NOTED_JOB_HOLDERS"),
+    _DASH + "background_tasks": ("_GRANT_CALLS", "_CARD_CALLS"),
     # Each test sees its own first scoped-hook miss logged.
     "kiro_crew.hook_scope": ("_LOGGED_MISSES",),
 }
