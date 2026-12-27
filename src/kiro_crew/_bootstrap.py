@@ -34,17 +34,19 @@ run, so non-ASCII would UnicodeEncodeError on Windows cp1252 pipes.
 
 from __future__ import annotations
 
+import builtins
 import codecs
 import contextlib
 import errno
 import gc
 import importlib
+import io
 import os
 import select
 import subprocess
 import sys
 from pathlib import Path
-from typing import Callable, TextIO, TypeVar
+from typing import Callable, NoReturn, TextIO, TypeVar
 
 # Module scope, not function-local: these are the only package imports this file
 # can safely make at import time. dep_sync, desktop_stdio and stdlib_shadow import
@@ -230,20 +232,29 @@ def main() -> None:
 
 
 def run_cli(cli_main: Callable[[], None]) -> None:
-    """Run *cli_main*; a write to stdout whose reader has gone ends it quietly with status 141."""
-    if sys.stdout is None:  # pythonw: no stdout, so no reader to leave
-        cli_main()
+    """Run *cli_main*; a write to a stream whose reader has gone ends it quietly with status 141."""
+    if sys.stdout is None:
+        if sys.platform == "win32":  # pythonw: no stdout, so no reader to leave
+            cli_main()
+        else:
+            _run_with_stdout_closed(cli_main)
         return
     try:
         try:
             cli_main()
         except SystemExit:
             sys.stdout.flush()
+            _spare_exit_a_gone_stderr()
             raise
         sys.stdout.flush()
+        _spare_exit_a_gone_stderr()
     except OSError as exc:
-        if not (_reader_gone(exc) and _reader_left(sys.stdout)):
+        if not _reader_gone(exc):
             raise
+        if not _reader_left(sys.stdout):
+            if not _spare_exit_a_gone_stderr():
+                raise
+            raise SystemExit(141) from None
         # The Python docs' SIGPIPE recipe, no signal handler: stdout's buffer drains to os.devnull.
         devnull = os.open(os.devnull, os.O_WRONLY)
         os.dup2(devnull, sys.stdout.fileno())
@@ -253,10 +264,59 @@ def run_cli(cli_main: Callable[[], None]) -> None:
             if sys.stderr is not None:
                 sys.stderr.flush()
         except OSError as err:
-            if _reader_gone(err) and _reader_left(sys.stderr):  # its reader left too (2>&1)
-                os.dup2(devnull, sys.stderr.fileno())
+            if _reader_gone(err):  # its reader may have left too (2>&1)
+                _spare_exit_a_gone_stderr()
         os.close(devnull)
         raise SystemExit(141) from None  # 128 + SIGPIPE (a literal: Windows has no signal.SIGPIPE)
+
+
+class _ClosedStdout(io.TextIOBase):
+    """Stands in for a stdout closed before the start, and notes whether anything was printed."""
+
+    lost = False
+
+    @property
+    def buffer(self) -> _ClosedStdout:
+        return self  # bytes are lost just as text is
+
+    def write(self, data: str | bytes) -> int:
+        self.lost = self.lost or bool(data)
+        return len(data)
+
+
+def _refuse_to_ask(prompt: object = "") -> NoReturn:
+    """``input`` while stdout is closed: nobody saw the question, so no answer is read."""
+    raise SystemExit("kirocrew: stdout is closed, so the question cannot be shown")
+
+
+def _run_with_stdout_closed(cli_main: Callable[[], None]) -> None:
+    """Run *cli_main* under ``>&-``: a success that lost its output ends with status 1."""
+    stdout = _ClosedStdout()
+    sys.stdout = stdout
+    ask = builtins.input
+    builtins.input = _refuse_to_ask
+    try:
+        run_cli(cli_main)
+    except SystemExit as exc:
+        if not stdout.lost or exc.code not in (None, 0):
+            raise
+    finally:
+        sys.stdout = None  # type: ignore[assignment]  # as CPython set it
+        builtins.input = ask
+    if stdout.lost:
+        raise SystemExit("kirocrew: stdout is closed, so the output was lost")
+
+
+def _spare_exit_a_gone_stderr() -> bool:
+    """Point stderr at os.devnull if its reader left, and say if so.
+
+    CPython flushes stderr as it exits, and replaces the exit status with 120 when that fails."""
+    if not _reader_left(sys.stderr):
+        return False
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(devnull, sys.stderr.fileno())
+    os.close(devnull)
+    return True
 
 
 def _reader_gone(exc: OSError) -> bool:

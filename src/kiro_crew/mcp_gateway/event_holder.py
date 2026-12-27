@@ -88,6 +88,36 @@ NOT_FOUND, FORBIDDEN, UNSUPPORTED = -32023, -32024, -32026
 _ENDING_CODES = frozenset({NOT_FOUND, FORBIDDEN, UNSUPPORTED})
 
 
+#: JSON-RPC "method not found": the one error that says a server offers no events.
+METHOD_NOT_FOUND = -32601
+NO_EVENTS = "does not offer MCP events"
+
+
+def events_probe(reply: Optional[dict[str, Any]], failure: str = "") -> tuple[Optional[bool], str]:
+    """What the fallback ``events/list`` probe says about a server: whether it offers
+    events (None: the probe told nothing) and, when not yes, the reason to report. The
+    one reader of the probe, so the two never disagree. *reply* None: no answer came,
+    for *failure*. An error is named by its code alone: the server's message is outside
+    text. Pure.
+
+    It says no events in exactly two cases, "method not found" (-32601) and a result
+    object with no ``events`` key, and yes only for a list of events (an empty one too).
+    Every other shape falls through to the probe failing."""
+    if reply is None:
+        return None, f"failed the events/list probe ({failure})"
+    result, error = reply.get("result"), reply.get("error")
+    if isinstance(error, dict) and type(error.get("code")) is int:
+        if error["code"] == METHOD_NOT_FOUND:
+            return False, NO_EVENTS
+        return None, f"failed the events/list probe (error {error['code']})"
+    if error is None and isinstance(result, dict):
+        if "events" not in result:
+            return False, NO_EVENTS  # It answered, with no events.
+        if isinstance(result["events"], list):
+            return True, ""
+    return None, "failed the events/list probe (a malformed answer)"
+
+
 def valid_cursor(value: object) -> bool:
     """A SEP-3415 cursor as the shim keeps one (``channel_host.shim.SPEC_CURSOR``)."""
     return SPEC_CURSOR.fullmatch(value)
@@ -168,6 +198,11 @@ class EventHolder:
         #: Set when the server gave a definite answer that it serves no events (such as a
         #: refused initialize), so a caller waiting for live hears it at once.
         self._refused = asyncio.Event()
+        #: What the server's last initialize said: whether it offers events (None: no
+        #: answer yet), and the reason that goes with a no. Written together only, by
+        #: :meth:`_answered`.
+        self.offers_events: Optional[bool] = None
+        self.offers_reason = ""
         #: Whether the current session reached live: then the reconnect backoff restarts.
         self._went_live = False
         #: Set when a row or a call arrives, to try a start before the backoff ends.
@@ -210,7 +245,12 @@ class EventHolder:
             refused.cancel()
         if self._live.is_set():
             return
+        if self._refused.is_set() and self.offers_events is False:
+            raise NoEvents(bound_reason(f"{self.spec.server!r} {self.offers_reason}"))
         raise HolderPaused(bound_reason(self.trouble or f"no connection within {timeout:g}s"))
+
+    def _answered(self, offers: Optional[bool], reason: str = "") -> None:
+        self.offers_events, self.offers_reason = offers, reason
 
     async def close(self) -> None:
         self._closed = True
@@ -253,17 +293,20 @@ class EventHolder:
         *,
         find: Optional[str] = None,
         before_page: Optional[Callable[[], Awaitable[None]]] = None,
+        until: Optional[Callable[[list[dict[str, Any]]], bool]] = None,
     ) -> tuple[list[dict[str, Any]], bool]:
         """The server's ``events/list`` and whether it was read to its end: up to
-        :data:`LIST_PAGES_MAX` pages, or with *find* until an entry of that name is read
-        (up to :data:`FIND_PAGES_MAX`). *before_page* runs before each page after the
-        first (the caller's policy, asked again); it raises to stop."""
+        :data:`LIST_PAGES_MAX` pages, or with *find* until an entry of that name is read,
+        or with *until* until it says what was read is enough (both up to
+        :data:`FIND_PAGES_MAX`). *before_page* runs before each page after the first (the
+        caller's policy, asked again); it raises to stop."""
         conn = self._conn
         if conn is None or not self._live.is_set():
             raise HolderPaused(bound_reason(self.trouble or "the holder has no live connection"))
         found: list[dict[str, Any]] = []
         cursor: Optional[str] = None
-        for page in range(FIND_PAGES_MAX if find is not None else LIST_PAGES_MAX):
+        searching = find is not None or until is not None
+        for page in range(FIND_PAGES_MAX if searching else LIST_PAGES_MAX):
             if page and before_page is not None:
                 await before_page()
             params: dict[str, Any] = {"_meta": CLIENT_META}
@@ -279,6 +322,8 @@ class EventHolder:
             if not valid_cursor(cursor):
                 return found, True
             if find is not None and any(e.get("name") == find for e in found):
+                return found, False
+            if until is not None and until(found):
                 return found, False
         return found, False
 
@@ -412,6 +457,7 @@ class EventHolder:
         return False
 
     async def _initialize(self, conn: _Connection) -> None:
+        self._answered(None)  # Each attempt's own answer.
         params = self.spec.initialize.get("params")
         reply = await self._request(conn, "initialize", params if isinstance(params, dict) else {})
         if "error" in reply:
@@ -420,6 +466,7 @@ class EventHolder:
         caps = result.get("capabilities") if isinstance(result, dict) else None
         await _send_line(conn.writer, {"jsonrpc": "2.0", "method": "notifications/initialized"})
         if advertises_events(caps):
+            self._answered(True)
             return
         # A server on the newest protocol names its extensions in ``server/discover``
         # (RFC §4.2).
@@ -427,15 +474,23 @@ class EventHolder:
         found_result = found.get("result")
         caps = found_result.get("capabilities") if isinstance(found_result, dict) else None
         if advertises_events(caps):
+            self._answered(True)
             return
         # shortcut: the pooled backend was initialized by the session's own stub in the
         # handshake era, where a server may refuse ``server/discover`` and name no extension
         # in ``initialize``; an ``events/list`` it answers is taken as the declaration. Drop
         # this once the gateway serves the newest era to the holder.
-        listed = await self._request(conn, "events/list", {"_meta": CLIENT_META})
-        listed_result = listed.get("result")
-        if not (isinstance(listed_result, dict) and isinstance(listed_result.get("events"), list)):
-            raise HolderPaused(f"{self.spec.server!r} does not offer MCP events")
+        try:
+            listed = await self._request(conn, "events/list", {"_meta": CLIENT_META})
+        except asyncio.TimeoutError:
+            self._answered(*events_probe(None, "no answer in time"))
+            raise ConnectionError(f"{self.spec.server!r} {self.offers_reason}") from None
+        except Exception:
+            self._answered(*events_probe(None, "the connection failed"))
+            raise ConnectionError(f"{self.spec.server!r} {self.offers_reason}") from None
+        self._answered(*events_probe(listed))
+        if self.offers_events is not True:
+            raise HolderPaused(f"{self.spec.server!r} {self.offers_reason}")
 
     async def _ping_loop(self, conn: _Connection) -> None:
         while True:
@@ -730,6 +785,10 @@ class HolderSpecStore:
                 atomic_write(self.path, json.dumps(kept), restrict_to_owner=True)
 
 
+class NoEvents(HolderPaused):
+    """The server answered, and it offers no MCP events."""
+
+
 class NotAttached(Exception):
     """The session has no live, initialized stub for that server through the gateway.
     *absent*: the daemon said no such stub exists (not only that it would not describe
@@ -840,6 +899,21 @@ class EventHolders:
                     self._checks.setdefault(key, []).append(check)
                     holder.kick()
             return holder
+
+    async def attached(self, session_key: str, server: str) -> bool:
+        """Whether *server* is one of this session's servers here now (its stub can be
+        described), without starting anything. A name this gateway does not front is
+        asked the daemon all the same, so it answers on the path one not attached takes."""
+        fronted = self._servers is None or server in self._servers()
+        if fronted and (session_key, server) in self._holders:
+            return True
+        try:
+            await self._fresh_spec(session_key, server)
+        except NotAttached as exc:
+            if exc.absent:
+                return False
+            raise  # It may exist (a describe refused, the daemon away): no answer.
+        return fronted
 
     def _calls_allow(self, key: tuple[str, str]) -> Callable[[], Awaitable[bool]]:
         async def ask() -> bool:

@@ -745,7 +745,9 @@ def _sensitive_write_path_refusal_as_named(path_str: str, base_dir: str | None) 
             # A spelling that differs only in case or Unicode form is asked of the
             # volume, not folded: on one that keeps the difference it is another folder.
             matched = any(
-                at_or_under(cand, target) for cand in candidates for target in hooks_targets
+                at_or_under(cand, target, candidate=True)
+                for cand in candidates
+                for target in hooks_targets
             )
         matched = matched or _native_store_write(path_str, base_dir)
         matched = matched or _install_root_write(path_str, base_dir)
@@ -1073,6 +1075,7 @@ def _configured_kiro_hooks_targets() -> list[str]:
         return []
     # Aliased, as in _loggable_stall_prefix: the bare names are facade-mirror exports.
     from .paths_resolver import StallCause as _StallCause
+    from .paths_resolver import StallStage as _StallStage
     from .paths_resolver import _non_folders as _non_folders_of
     from .paths_resolver import _realpaths_or_none as _resolve_all
     from .paths_resolver import _run_resolution_bounded as _bounded
@@ -1086,10 +1089,15 @@ def _configured_kiro_hooks_targets() -> list[str]:
 
     # In the resolver child within the gate's budget, as the root anchors are: a
     # folder that does not answer raises PathResolutionStalled, which the gate refuses.
-    found = _bounded(written, _resolve)
+    # The folders are configured, not the agent's, so a stall is the targets'.
+    targets = _StallStage.TARGETS
+    try:
+        found = _bounded(written, _resolve)
+    except PathResolutionStalled as exc:
+        raise PathResolutionStalled(exc.path, exc.prefix, cause=exc.cause, stage=targets) from None
     if found is None:
         raise PathResolutionStalled(
-            written, _prefix_of(written), cause=_StallCause.RESOLUTION_FAILED
+            written, _prefix_of(written), cause=_StallCause.RESOLUTION_FAILED, stage=targets
         )
     (resolved, real_home, real_scratch, *real_roots), not_a_folder = found
     if not resolved or not real_home or not _strictly_under(resolved, real_home):
@@ -1100,12 +1108,15 @@ def _configured_kiro_hooks_targets() -> list[str]:
         del real_roots[2]  # ``kiro_home`` ignores it too; ``~/.kiro`` is already listed
     from kiro_crew.config.paths import at_or_under
 
-    if any(r and at_or_under(r, resolved) for r in real_roots):
+    if any(r and at_or_under(r, resolved, candidate=False) for r in real_roots):
         return []  # holds Kiro state: the readers reject it too
     if (
         scratch_known
         and real_scratch
-        and (at_or_under(resolved, real_scratch) or at_or_under(real_scratch, resolved))
+        and (
+            at_or_under(resolved, real_scratch, candidate=False)
+            or at_or_under(real_scratch, resolved, candidate=False)
+        )
     ):
         return []  # in or holding the scratch folder: the readers reject it (unknown: fence)
     return list(dict.fromkeys(os.path.normpath(t) for t in (resolved, written)))

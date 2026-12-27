@@ -340,7 +340,7 @@ it, not inside an `error` object.
 
 ### Connection calls
 
-Level 119. Your app can call tools on a Connection the person already has (Settings →
+Level 120. Your app can call tools on a Connection the person already has (Settings →
 Connections), with the sign-in Kiro Crew holds for it, without ever holding the token.
 Name each tool on each Connection in the manifest:
 

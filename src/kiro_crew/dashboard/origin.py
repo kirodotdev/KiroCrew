@@ -708,7 +708,9 @@ def withdraw_refused_origins(app: web.Application, loop: asyncio.AbstractEventLo
         served = app.get("served_port")
         if served and served != app["port"]:
             floor |= origin_floor(served, tailnet_origin, https_port)
-        return floor | {dashboard_origin(url) for url in access.tailnet_direct().urls}
+        # The bound listeners' origins, not the shown links: the plain MagicDNS link is
+        # not shown while the HTTPS sites run, and its listener still serves.
+        return floor | access.tailnet_direct().origins
 
     allowed: set[str] = app["allowed_origins"]
     refused = {

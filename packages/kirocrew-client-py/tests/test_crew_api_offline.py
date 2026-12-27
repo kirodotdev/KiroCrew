@@ -1120,6 +1120,55 @@ def test_an_owner_question_operation_sends_its_method_path_query_and_body(
     assert (json.loads(request.content) if request.content else None) == sent
 
 
+def _waiting_questions(mode: str, handler: Any) -> list[models.OwnerQuestion]:
+    """The loop of the README's "Waiting questions"."""
+    found: list[models.OwnerQuestion] = []
+    after = None
+    while True:
+        try:
+            page = _call(mode, handler, "list_owner_questions", after=after, limit=100)
+        except CrewApiError as err:
+            if after is None or err.code != "invalid_request":
+                raise
+            found, after = [], None  # the question in `after` ended: start again
+            continue
+        found += page.data
+        if not page.has_more:
+            return found
+        after = page.data[-1].id
+
+
+@BOTH_CLIENTS
+def test_a_question_that_ends_between_two_pages_starts_the_read_again(mode: str) -> None:
+    second = {**CHOICE, "id": "que_" + "1" * 32}
+    more = httpx.Response(200, json={"object": "list", "data": [CHOICE], "has_more": True})
+    last = httpx.Response(200, json={"object": "list", "data": [second], "has_more": False})
+
+    def refused(code: str) -> httpx.Response:
+        error = {"type": "invalid_request_error", "code": code, "message": "no"}
+        return httpx.Response(400, json={"error": error})
+
+    def reading(*replies: httpx.Response) -> tuple[list[str], Any]:
+        targets: list[str] = []
+        waiting = list(replies)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            targets.append(request.url.raw_path.decode())
+            return waiting.pop(0)
+
+        return targets, handler
+
+    targets, handler = reading(more, refused("invalid_request"), last)
+    assert [question.id for question in _waiting_questions(mode, handler)] == [second["id"]]
+    root = "/v1/crew/owner/questions"
+    assert targets == [f"{root}?limit=100", f"{root}?after={QUESTION_ID}&limit=100", f"{root}?limit=100"]
+
+    # Any other refusal, and one of the first page, ends the read.
+    for replies in ([more, refused("some_future_code")], [refused("invalid_request")]):
+        with pytest.raises(CrewApiError):
+            _waiting_questions(mode, reading(*replies)[1])
+
+
 @BOTH_CLIENTS
 def test_every_page_of_the_waiting_questions_is_read_and_one_is_answered(mode: str) -> None:
     second = {**CHOICE, "id": "que_" + "1" * 32}
@@ -1132,15 +1181,7 @@ def test_every_page_of_the_waiting_questions_is_read_and_one_is_answered(mode: s
         last = "after" in request.url.params
         return httpx.Response(200, json={"object": "list", "data": [second if last else CHOICE], "has_more": not last})
 
-    # The loop of the README's "Waiting questions".
-    found: list[models.OwnerQuestion] = []
-    after = None
-    while True:
-        page = _call(mode, handler, "list_owner_questions", after=after, limit=100)
-        found += page.data
-        if not page.has_more:
-            break
-        after = page.data[-1].id
+    found = _waiting_questions(mode, handler)
     assert [question.id for question in found] == [QUESTION_ID, second["id"]]
     body = {"action": "accept", "answers": {"q1": "A"}}
     _call(mode, handler, "answer_owner_question", found[1].id, body)

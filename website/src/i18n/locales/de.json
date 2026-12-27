@@ -956,6 +956,7 @@
       "deleteHistory": {
         "confirm": "Löschen",
         "desc": "Dies löscht den gesamten Gesprächsverlauf dauerhaft und startet eine neue Sitzung. Kann nicht rückgängig gemacht werden.",
+        "failed": "Der Chatverlauf konnte nicht gelöscht werden. Versuche es erneut.",
         "title": "Chat-Verlauf löschen?"
       },
       "editor": {
@@ -1127,6 +1128,9 @@
         "cancel": "Abbrechen",
         "confirm": "Zurücksetzen",
         "desc": "Vollständiges Zurücksetzen: löscht Gespräch, Aktivitätsprotokoll, Screenshots und alle gelernten Einstellungen. „{{name}}“ beginnt völlig neu.",
+        "failed": "„{{name}}“ konnte nicht zurückgesetzt werden. Der Chat wurde nicht gelöscht. Versuche es erneut.",
+        "history_kept": "Alles andere wurde gelöscht, nur der Chat nicht. Drücke „Zurücksetzen“, um auch den Chat zu löschen.",
+        "owner_only": "Nur der Besitzer dieser Crew kann „{{name}}“ zurücksetzen.",
         "title": "„{{name}}“ zurücksetzen?"
       },
       "settingsPanel": {
@@ -4585,8 +4589,8 @@
         "auto_approve_kept_until_stop_body": "{{productName}} wurde neu gestartet, ohne gestoppt zu werden, daher ist die automatische Genehmigung weiterhin an. Sie bleibt an, bis du {{productName}} stoppst oder einen anderen Freigabemodus wählst.",
         "auto_approve_kept_timed_body": "{{productName}} wurde neu gestartet, ohne gestoppt zu werden, daher ist die automatische Genehmigung weiterhin an, mit der Zeit, die ihr noch blieb ({{minutes}} Min.).",
         "auto_approve_dropped_title": "Automatische Genehmigung durch einen Neustart beendet",
-        "auto_approve_dropped_hours_body": "Die automatische Genehmigung (YOLO) ist AUS: Die Freigabe von {{source}} hatte noch {{hours}} Std. übrig, als {{productName}} neu gestartet wurde. Freigaben liegen nur im Arbeitsspeicher, daher beendet ein Neustart sie. Schalte sie wieder ein, wenn du sie weiterhin möchtest.",
-        "auto_approve_dropped_minutes_body": "Die automatische Genehmigung (YOLO) ist AUS: Die Freigabe von {{source}} hatte noch {{minutes}} Min. übrig, als {{productName}} neu gestartet wurde. Freigaben liegen nur im Arbeitsspeicher, daher beendet ein Neustart sie. Schalte sie wieder ein, wenn du sie weiterhin möchtest.",
+        "auto_approve_dropped_hours_body": "Die automatische Genehmigung (YOLO) ist AUS: Die Freigabe von {{source}} hatte noch {{hours}} Std. übrig, als {{productName}} neu gestartet wurde. Schalte sie wieder ein, wenn du sie weiterhin möchtest.",
+        "auto_approve_dropped_minutes_body": "Die automatische Genehmigung (YOLO) ist AUS: Die Freigabe von {{source}} hatte noch {{minutes}} Min. übrig, als {{productName}} neu gestartet wurde. Schalte sie wieder ein, wenn du sie weiterhin möchtest.",
         "auto_approve_expired_unattended_title": "Automatische Genehmigung lief während eines unbeaufsichtigten Laufs ab",
         "auto_approve_expired_unattended_body": "Schalte die automatische Genehmigung wieder ein, um fortzufahren: {{loops}} Monitor-Schleife(n) laufen noch, und jeder Durchlauf, der darauf angewiesen war, wartet jetzt auf eine Tool-Freigabe. Sitzungen mit eigener Vertrauensfreigabe sind nicht betroffen. Für Läufe über Nacht setze agent.yolo_duration in den Einstellungen auf until_shutdown.",
         "auto_approve_expired_unattended_policy_body": "Wende dich an deinen Administrator, wenn du das nicht erwartet hast: Eine Richtlinie der Organisation hält die automatische Genehmigung ausgeschaltet. {{loops}} Monitor-Schleife(n) laufen noch, und jeder Durchlauf, der darauf angewiesen war, wartet jetzt auf eine Tool-Freigabe. Sitzungen mit eigener Vertrauensfreigabe sind nicht betroffen.",
@@ -5989,6 +5993,7 @@
     },
     "trustDropdown": {
       "always_allow_this_tool": "Dieses Tool immer erlauben",
+      "always_allow_undo_hint": "Schalte es unter „MCP-Server“ aus.",
       "trust": "Vertrauen",
       "trust_all_base": "Allen <mono/>-Befehlen vertrauen",
       "trust_all_base_channel": "Allen <mono/>-Befehlen für @{{role}} vertrauen — bis {{productName}} neu startet",
@@ -8398,6 +8403,16 @@
       "stop_failed_named": "{{name}} konnte nicht gestoppt werden",
       "stop_unknown_named": "{{name}} läuft vielleicht noch. Drücke erneut auf Stoppen.",
       "stop_unconfirmed": "Wird gestoppt… noch nicht bestätigt"
+    },
+    "offlineReading": {
+      "answer_when_back": "Antworten, wenn du wieder online bist",
+      "offline_showing_loaded": "Offline – Geladenes wird angezeigt",
+      "showing_loaded_draft_kept": "Geladenes wird angezeigt – dein Entwurf bleibt erhalten",
+      "back_online": "Wieder online",
+      "tunnel_down": "Verbindung unterbrochen",
+      "reconnect": "Neu verbinden",
+      "hide_card": "Ausblenden",
+      "show_card": "Verbindungsstatus anzeigen"
     }
   },
   "hooks": {
@@ -10669,6 +10684,8 @@
         "crew_turn_no_permit": "Der Durchlauf dieses Teams ist nie gestartet: Er hat auf einen freien Hintergrund-Durchlauf-Slot gewartet und aufgegeben. Es wurde nichts ausgeführt und nichts zurückgesetzt. Das Team erhält bei seinem nächsten Signal oder Leerlaufzyklus einen weiteren Durchlauf; erhöhe `dashboard.max_background_turns`, wenn sich die Flotte am Limit staut.",
         "turn_interrupted_restart": "Dieser Durchlauf wurde beim Neustart der App unterbrochen. Sieh dir die Teilausgabe oben an und setze dann fort.",
         "turn_interrupted_close": "Dieser Durchlauf wurde beim Schließen seines Chats unterbrochen. Sieh dir die Teilausgabe oben an und setze dann fort.",
+        "turn_interrupted_restart_recovered": "Dieser Durchlauf wurde beim Neustart der App unterbrochen.",
+        "turn_interrupted_close_recovered": "Dieser Durchlauf wurde beim Schließen seines Chats unterbrochen.",
         "capability_tool_limits_unsupported": "{{setting}} kann die Tool-Beschränkungen dieses Bot nicht anwenden. Wähle in den Einstellungen dieses Bot einen anderen Agent-Harness und sende deine Nachricht dann erneut.",
         "capability_tool_limits_unsupported_named": "{{setting}} kann die Tool-Beschränkungen dieses Bot nicht anwenden. Wähle in den Einstellungen dieses Bot {{harnesses}} und sende deine Nachricht dann erneut.",
         "capability_tool_limits_unsupported_picked": "{{setting}} kann die Tool-Beschränkungen dieses Bot nicht anwenden. Wähle einen anderen Agent-Harness und starte dann einen neuen Chat.",
@@ -13140,7 +13157,7 @@
         "decisions_custom_loopback_no_key": "Diese Adresse liegt auf diesem Rechner, daher wird ihr kein Jev-API-Schlüssel gesendet. Ein lokaler Proxy zum gehosteten Jev muss den Schlüssel selbst ergänzen.",
         "decisions_history_pointer": "Das ist das Höchste, was eine einzelne Entscheidung mitnehmen darf, gespeichert zusammen mit deiner Zustimmung. Angefragt wird decisions.history_budget_chars in config.json (standardmäßig in ~/.kiro/crew), und {{productName}} sendet nie mehr als die Zahl hier.",
         "decisions_history_off": "Dies wird wirksam, sobald der Hauptschalter des Entscheidungsmodells eingeschaltet ist.",
-        "decisions_scope_is_the_ok": "Der Schalter darunter ist die Zustimmung, die hier fehlt.",
+        "decisions_scope_is_the_ok": "Dafür braucht es dein OK: Schalte den Schalter darunter ein.",
         "decisions_scope_lapsed_memory_text": "Das ist wieder aus, weil in der früheren Beschreibung zwei Dinge fehlten, deren Senden es erlaubte: die Frage, die der Assistent seinem Gedächtnis stellt, und, wenn du die Laufprüfung des Browsers eingeschaltet hast, die Notizen des Browsers zu Websites. Schalte es wieder ein, wenn du es möchtest.",
         "decisions_scope_lapsed_nudge_evidence": "Das ist wieder aus, weil in der früheren Beschreibung fehlte, dass es auch das Senden von Kommentaren und Reviews zu Pull Requests erlaubte. Schalte es wieder ein, wenn du es möchtest. Bis dahin kann eine Schleife ohne Bedingungen den Assistenten bei jeder Prüfung wecken.",
         "decisions_what_compaction_keep": "Bewertet, welche Tool-Aufrufe der Sitzung eine Verdichtung behalten würde. Nur zur Messung — die Verdichtung selbst bleibt unverändert.",
@@ -13178,6 +13195,11 @@
         "decisions_desktop_text": "Auch senden, was {{productName}} auf dem Schreibtisch hört, damit das Entscheidungsmodell erkennt, ob es gemeint war",
         "decisions_desktop_text_desc": "Sendet, was {{productName}} beim freihändigen Zuhören hört, seine letzte Zeile und den Namen der App im Vordergrund. Es können andere Menschen sein, die sprechen.",
         "decisions_desktop_text_hint": "Was nicht an es gerichtet ist, wird nie aufbewahrt. Ist es aus, wird nur Gesagtes mit seinem Namen oder eine direkte Antwort auf seine Frage angenommen.",
+        "decisions_point_computer_task": "Schreibtisch: kurze Aufgaben schnell erledigt",
+        "decisions_what_computer_task": "Wenn du {{productName}} um eine kurze Aufgabe in einer App auf deinem Mac bittest, wählt das Entscheidungsmodell jeden Schritt, sodass sie in Sekunden erledigt ist. Ist das Modell aus, langsam oder unsicher, erledigt der Agent die Aufgabe wie gewohnt.",
+        "decisions_desktop_app_text": "Kurze Schreibtischaufgaben erledigen, ohne bei jedem Schritt zu fragen",
+        "decisions_desktop_app_text_desc": "Sendet deine Anfrage, den Namen der App und den Text des Fensters, in dem es arbeitet, an das Entscheidungsmodell, nie ein Bildschirmfoto. Hält vor dem Senden, Kaufen, Löschen oder Anmelden an.",
+        "decisions_desktop_app_text_hint": "Es tippt nur Wörter aus deiner Anfrage. Bittest du darum, etwas zu senden, zu kaufen, zu löschen oder dich anzumelden, macht das wie gewohnt der Agent. Kommt so ein Schritt während einer schnellen Aufgabe vor, stoppt sie dort und überlässt ihn dir.",
         "decisions_provider_download_note": "Beim ersten Mal lädt {{productName}} {{size}} Modelldateien und etwa 1 GB Software herunter und startet dann das Modell für dich.",
         "decisions_provider_memory_cost": "Solange {{name}} läuft, belegt es etwa {{peak}} Arbeitsspeicher, auch zwischen den Entscheidungen. Anderen Sitzungen und Apps bleibt entsprechend weniger: Wird der Speicher knapp, startet {{productName}} weniger Subagenten gleichzeitig, und andere Software auf diesem Rechner kann langsamer werden. Wähle Kein Modell, um ihn freizugeben.",
         "decisions_provider_ready": "Heruntergeladen. {{productName}} startet es, wenn du auf die Schaltfläche unten klickst.",
@@ -18470,7 +18492,7 @@
         "tool_approval": "Werkzeuggenehmigung",
         "rules_read_the_command_line_not_the_program_body": "Diese Regeln lesen nur die Befehlszeile, nicht die Programme, die sie ausführt. Abgeschirmt wird die Aktion durch die Sandbox auf Betriebssystemebene.",
         "yolo_active_expires_at": "Die automatische Genehmigung ist bis {{time}} aktiv.",
-        "yolo_active_until_restart": "Die automatische Genehmigung ist aktiv und bleibt aktiv, bis {{productName}} neu startet.",
+        "yolo_active_no_expiry": "Die automatische Genehmigung ist aktiv und läuft nicht nach Zeit ab.",
         "yolo_auto_approve": "YOLO (automatisch genehmigen)",
         "yolo_duration_12h": "12 Stunden",
         "yolo_duration_1h": "1 Stunde",
@@ -22125,7 +22147,29 @@
       "send_to_instances": "das Senden an Instanzen",
       "star_artifacts": "das Setzen oder Entfernen von Artefakt-Markierungen",
       "submit_comments": "Kommentare einreichen",
-      "switch_sessions": "das Wechseln von Sitzungen"
+      "switch_sessions": "das Wechseln von Sitzungen",
+      "switch_versions": "das Wechseln von Antwortversionen",
+      "delete_sessions": "das Löschen von Sitzungen",
+      "restart_gateway": "das Neustarten des Gateways",
+      "answer_approvals": "das Beantworten von Freigaben",
+      "add_files": "das Hinzufügen von Dateien",
+      "change_approval_modes": "das Ändern des Freigabemodus",
+      "change_conductor_mode": "das Ändern des Conductor-Modus",
+      "edit_messages": "das Bearbeiten von Nachrichten",
+      "filter_sessions": "das Sortieren und Filtern von Sitzungen",
+      "fork_sessions": "das Abzweigen von Chats",
+      "list_older_sessions": "das Auflisten älterer Sitzungen",
+      "pop_out_sessions": "das Auskoppeln von Sitzungen",
+      "regenerate_replies": "das Neugenerieren von Antworten",
+      "search_sessions": "das Durchsuchen von Sitzungen",
+      "set_goals": "das Festlegen von Zielen",
+      "stop_or_steer_replies": "das Stoppen oder Lenken von Antworten",
+      "switch_agents": "das Wechseln von Agenten",
+      "switch_models": "das Wechseln von Modellen",
+      "switch_projects": "das Wechseln von Projekten",
+      "use_session_menus": "die Sitzungsmenüs",
+      "use_voice": "die Spracheingabe",
+      "sign_in": "die Anmeldung"
     },
     "popoutController": {
       "crew_pane_cannot_pop_out_in_desktop_app": "In der Desktop-App funktionieren Pop-out-Fenster in einer Remote-Crew nicht. Arbeite in dieser Crew hier weiter.",

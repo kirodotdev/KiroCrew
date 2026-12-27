@@ -59,6 +59,8 @@ _OWNER_ONLY_READERS = {
     "dashboard/session_control_parts/turn_control.py",
     # Crew API responses: a token caller, never a teammate's dashboard session.
     "dashboard/crew_api_responses.py",
+    # A fast desktop run acts on the owner's own Mac, for the panel's own ask alone.
+    "dashboard/desktop_run.py",
 }
 
 

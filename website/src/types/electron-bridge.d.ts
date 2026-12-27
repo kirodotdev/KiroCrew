@@ -272,7 +272,7 @@ declare global {
 
   /** The menu bar item's face, the app's closed list
    *  (`runtime/desktop-agent/tray-face.js`). */
-  type DesktopAgentTrayFace = 'rest' | 'done' | 'notdone'
+  type DesktopAgentTrayFace = 'rest' | 'done' | 'notdone' | 'needs' | 'mic'
 
   /** The desktop agent's bridge (`electron/` desktop agent owner): its
    *  shortcut, the panel window, the microphone and the tray Stop. macOS
@@ -297,6 +297,9 @@ declare global {
      *  the app took, so the app can stop that run if the panel goes away. */
     reportState: (state: { live: boolean; listening: boolean; tray?: DesktopAgentTrayFace }) => Promise<boolean>
     hidePanel: () => void
+    /** Clicks go to what lies under the panel's window (true) while the pointer is
+     *  over one of its clear corners. Absent in an app that predates it. */
+    passClicks?: (on: boolean) => void
     /** Never prompts. */
     getMicStatus: () => Promise<DesktopAgentMicStatus>
     /** Asks macOS for the microphone, from a setup click only. */

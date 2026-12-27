@@ -226,10 +226,14 @@ def test_a_listed_units_log_emptied_between_its_check_and_its_open_reads_as_the_
         lg.KIND_SESSION, "u-emptied", owner="raymond", agent="kirocrew", slot=WORKER
     )
     del handle
-    with store.held_listing():
-        for segment in store.segment_paths(lg.KIND_SESSION, "u-emptied"):
+
+    def check_then_empty(_cls, kind, unit_id):
+        for segment in store.segment_paths(kind, unit_id):
             segment.unlink()
-        monkeypatch.setattr(CrewLog, "exists", classmethod(lambda _cls, _kind, _unit: True))
+        return True
+
+    monkeypatch.setattr(CrewLog, "exists", classmethod(check_then_empty))
+    with store.held_listing():
         with pytest.raises(CrewLogError) as raised:
             projection.open_session_log("u-emptied")
     assert isinstance(raised.value, store.ListedUnitUnreadable), raised.value

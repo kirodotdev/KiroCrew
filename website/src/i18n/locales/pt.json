@@ -894,6 +894,7 @@
       "deleteHistory": {
         "confirm": "Excluir",
         "desc": "Isso exclui permanentemente todo o histórico de conversa e inicia uma nova sessão. Não pode ser desfeito.",
+        "failed": "Não foi possível excluir o histórico do chat. Tente de novo.",
         "title": "Excluir o histórico do chat?"
       },
       "editor": {
@@ -1065,6 +1066,9 @@
         "cancel": "Cancelar",
         "confirm": "Redefinir",
         "desc": "Redefinição completa: limpa a conversa, o registro de atividades, as capturas de tela e todas as preferências aprendidas. “{{name}}” começa totalmente do zero.",
+        "failed": "Não foi possível redefinir “{{name}}”. O chat não foi excluído. Tente de novo.",
+        "history_kept": "Todo o resto foi limpo, mas o chat não foi excluído. Pressione “Redefinir” para excluir também o chat.",
+        "owner_only": "Somente o proprietário deste Crew pode redefinir “{{name}}”.",
         "title": "Redefinir “{{name}}”?"
       },
       "settingsPanel": {
@@ -4663,8 +4667,8 @@
         "auto_approve_kept_until_stop_body": "O {{productName}} reiniciou sem ter sido parado, então a aprovação automática continua ativa. Ela fica ativa até você parar o {{productName}} ou escolher outro modo de aprovação.",
         "auto_approve_kept_timed_body": "O {{productName}} reiniciou sem ter sido parado, então a aprovação automática continua ativa, com o tempo que ainda restava ({{minutes}} min).",
         "auto_approve_dropped_title": "Uma reinicialização desativou a aprovação automática",
-        "auto_approve_dropped_hours_body": "A aprovação automática (YOLO) está DESATIVADA: a autorização de {{source}} ainda tinha {{hours}} h quando o {{productName}} reiniciou. As autorizações ficam só na memória, então uma reinicialização as encerra. Ative-a de novo se você ainda quiser.",
-        "auto_approve_dropped_minutes_body": "A aprovação automática (YOLO) está DESATIVADA: a autorização de {{source}} ainda tinha {{minutes}} min quando o {{productName}} reiniciou. As autorizações ficam só na memória, então uma reinicialização as encerra. Ative-a de novo se você ainda quiser.",
+        "auto_approve_dropped_hours_body": "A aprovação automática (YOLO) está DESATIVADA: a autorização de {{source}} ainda tinha {{hours}} h quando o {{productName}} reiniciou. Ative-a de novo se você ainda quiser.",
+        "auto_approve_dropped_minutes_body": "A aprovação automática (YOLO) está DESATIVADA: a autorização de {{source}} ainda tinha {{minutes}} min quando o {{productName}} reiniciou. Ative-a de novo se você ainda quiser.",
         "auto_approve_expired_unattended_title": "A aprovação automática expirou durante uma execução sem supervisão",
         "auto_approve_expired_unattended_body": "Ative a aprovação automática de novo para continuar: {{loops}} loop(s) de monitor ainda estão rodando, e qualquer ciclo que dependia da aprovação automática agora espera a aprovação de uma ferramenta. Sessões com a própria confiança concedida não são afetadas. Para execuções durante a noite, defina agent.yolo_duration como until_shutdown em Configurações.",
         "auto_approve_expired_unattended_policy_body": "Fale com o seu administrador se você acha que isso não era esperado: uma política da organização mantém a aprovação automática desativada. {{loops}} loop(s) de monitor ainda estão rodando, e qualquer ciclo que dependia da aprovação automática agora espera a aprovação de uma ferramenta. Sessões com a própria confiança concedida não são afetadas.",
@@ -6093,6 +6097,7 @@
     },
     "trustDropdown": {
       "always_allow_this_tool": "Sempre permitir esta ferramenta",
+      "always_allow_undo_hint": "Desative em Servidores MCP.",
       "trust": "Confiar",
       "trust_all_base": "Confiar em todos os comandos <mono/>",
       "trust_all_base_channel": "Confiar em todos os comandos <mono/> para @{{role}} — até {{productName}} reiniciar",
@@ -8552,6 +8557,16 @@
       "stop_failed_named": "Não foi possível parar {{name}}",
       "stop_unknown_named": "{{name}} pode ainda estar em execução. Pressione Parar de novo.",
       "stop_unconfirmed": "Parando… ainda não confirmado"
+    },
+    "offlineReading": {
+      "answer_when_back": "Responda quando estiver online de novo",
+      "offline_showing_loaded": "Off-line – mostrando o que já foi carregado",
+      "showing_loaded_draft_kept": "Mostrando o que já foi carregado – seu rascunho foi mantido",
+      "back_online": "Online de novo",
+      "tunnel_down": "Conexão perdida",
+      "reconnect": "Reconectar",
+      "hide_card": "Ocultar",
+      "show_card": "Mostrar estado da conexão"
     }
   },
   "hooks": {
@@ -10905,6 +10920,8 @@
         "crew_turn_no_permit": "O turno desta equipe nunca começou: esperou por uma vaga de turno em segundo plano e desistiu. Nada foi executado e nada foi revertido. A equipe recebe outro turno no próximo sinal ou ciclo ocioso; aumente `dashboard.max_background_turns` se a frota estiver se acumulando no limite.",
         "turn_interrupted_restart": "Este turno foi interrompido quando o aplicativo reiniciou. Revise a saída parcial acima e depois retome para continuar.",
         "turn_interrupted_close": "Este turno foi interrompido quando o chat dele foi fechado. Revise a saída parcial acima e depois retome para continuar.",
+        "turn_interrupted_restart_recovered": "Este turno foi interrompido quando o aplicativo reiniciou.",
+        "turn_interrupted_close_recovered": "Este turno foi interrompido quando o chat dele foi fechado.",
         "capability_tool_limits_unsupported": "{{setting}} não consegue aplicar os limites de ferramentas deste Bot. Nas configurações deste Bot, escolha outro harness do agente e depois envie sua mensagem de novo.",
         "capability_tool_limits_unsupported_named": "{{setting}} não consegue aplicar os limites de ferramentas deste Bot. Nas configurações deste Bot, escolha {{harnesses}} e depois envie sua mensagem de novo.",
         "capability_tool_limits_unsupported_picked": "{{setting}} não consegue aplicar os limites de ferramentas deste Bot. Escolha outro harness do agente e depois comece um novo chat.",
@@ -13471,7 +13488,7 @@
         "decisions_custom_loopback_no_key": "Este endereço está nesta máquina, por isso não lhe é enviada nenhuma chave de API do Jev. Um proxy local para o Jev alojado tem de adicionar a chave por si.",
         "decisions_history_pointer": "É o máximo que uma decisão pode levar, guardado junto com o seu consentimento. O {{productName}} pede decisions.history_budget_chars no config.json (em ~/.kiro/crew por padrão) e nunca envia mais do que o número daqui.",
         "decisions_history_off": "Isto passa a valer quando o interruptor principal do modelo de decisão está ligado.",
-        "decisions_scope_is_the_ok": "O botão abaixo é o consentimento que falta aqui.",
+        "decisions_scope_is_the_ok": "Isto precisa do seu consentimento: ative o botão abaixo.",
         "decisions_scope_lapsed_memory_text": "Isto está desligado de novo porque a descrição anterior deixava de fora duas coisas que permitia enviar: a pergunta que o assistente faz à própria memória e, se você ligou a revisão de execuções do navegador, as notas do navegador sobre os sites. Ligue de novo se quiser.",
         "decisions_scope_lapsed_nudge_evidence": "Isto está desligado de novo porque a descrição anterior não dizia que também permitia enviar os comentários e as revisões de pull requests. Ligue de novo se quiser. Até lá, um laço sem condições pode acordar o assistente a cada verificação.",
         "decisions_what_compaction_keep": "Pontua quais chamadas de ferramenta da sessão uma compactação manteria. Só medição — a compactação em si não muda.",
@@ -13509,6 +13526,11 @@
         "decisions_desktop_text": "Enviar também o que o {{productName}} ouve na área de trabalho para que o modelo de decisão saiba se era para ele",
         "decisions_desktop_text_desc": "Envia o que o {{productName}} ouve enquanto escuta sem as mãos, a última frase dele e o nome do app em primeiro plano. Podem ser outras pessoas falando.",
         "decisions_desktop_text_hint": "O que não é para ele nunca é guardado. Desligado, só é aceito o que disser o nome dele ou responder logo à pergunta dele.",
+        "decisions_point_computer_task": "Área de trabalho: tarefas curtas, feitas rápido",
+        "decisions_what_computer_task": "Quando você pede ao {{productName}} uma tarefa curta em um app do seu Mac, o modelo de decisão escolhe cada passo para terminar em segundos. Se o modelo estiver desligado, lento ou incerto, o agente faz a tarefa como sempre.",
+        "decisions_desktop_app_text": "Fazer tarefas curtas na área de trabalho sem perguntar a cada passo",
+        "decisions_desktop_app_text_desc": "Envia ao modelo de decisão o seu pedido, o nome do app e o texto da janela em que ele trabalha, nunca uma captura de tela. Para antes de enviar, comprar, excluir ou entrar em uma conta.",
+        "decisions_desktop_app_text_hint": "Ele só digita palavras do seu pedido. Se você pedir para enviar, comprar, excluir ou entrar em uma conta, o agente faz isso como sempre. Se um passo assim aparecer durante uma tarefa rápida, ela para ali e deixa o passo para você.",
         "decisions_provider_download_note": "Na primeira vez, o {{productName}} baixa {{size}} de arquivos do modelo e cerca de 1 GB de software e depois inicia o modelo para você.",
         "decisions_provider_memory_cost": "Enquanto está rodando, o {{name}} mantém cerca de {{peak}} de memória ocupados, mesmo entre as decisões. As outras sessões e apps ficam com isso a menos: quando a memória fica curta, o {{productName}} roda menos subagentes ao mesmo tempo e outros programas nesta máquina podem ficar lentos. Escolha Nenhum modelo para liberá-la.",
         "decisions_provider_ready": "Baixado. O {{productName}} inicia o modelo quando você clicar no botão abaixo.",
@@ -18929,7 +18951,7 @@
         "tool_approval": "Aprovação de ferramentas",
         "rules_read_the_command_line_not_the_program_body": "Estas regras leem só a linha de comando, não os programas que ela executa. Quem isola a ação é a sandbox no nível do sistema operacional.",
         "yolo_active_expires_at": "A aprovação automática está ativa até {{time}}.",
-        "yolo_active_until_restart": "A aprovação automática está ativa e continua assim até o {{productName}} reiniciar.",
+        "yolo_active_no_expiry": "A aprovação automática está ativa, sem expiração por tempo.",
         "yolo_auto_approve": "YOLO (aprovação automática)",
         "yolo_duration_12h": "12 horas",
         "yolo_duration_1h": "1 hora",
@@ -22637,7 +22659,29 @@
       "send_to_instances": "enviar para instâncias",
       "star_artifacts": "destacar ou remover o destaque de artefatos",
       "submit_comments": "enviar comentários",
-      "switch_sessions": "alternar sessões"
+      "switch_sessions": "alternar sessões",
+      "switch_versions": "alternar versões da resposta",
+      "delete_sessions": "excluir sessões",
+      "restart_gateway": "reiniciar o gateway",
+      "answer_approvals": "responder a aprovações",
+      "add_files": "adicionar arquivos",
+      "change_approval_modes": "mudar o modo de aprovação",
+      "change_conductor_mode": "mudar o modo conductor",
+      "edit_messages": "editar mensagens",
+      "filter_sessions": "ordenar e filtrar sessões",
+      "fork_sessions": "bifurcar chats",
+      "list_older_sessions": "listar sessões antigas",
+      "pop_out_sessions": "abrir sessões em outra janela",
+      "regenerate_replies": "gerar respostas de novo",
+      "search_sessions": "pesquisar sessões",
+      "set_goals": "definir metas",
+      "stop_or_steer_replies": "parar ou direcionar respostas",
+      "switch_agents": "trocar de agente",
+      "switch_models": "trocar de modelo",
+      "switch_projects": "trocar de projeto",
+      "use_session_menus": "usar os menus da sessão",
+      "use_voice": "usar a entrada de voz",
+      "sign_in": "entrar"
     },
     "popoutController": {
       "crew_pane_cannot_pop_out_in_desktop_app": "No app de desktop, janelas destacadas não funcionam dentro de uma crew remota. Continue trabalhando nesta crew aqui.",

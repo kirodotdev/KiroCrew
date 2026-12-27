@@ -107,7 +107,7 @@ _BASE_NAMES = frozenset("""
     _search_deny_target _should_carry_xattr _spawn_policy_denial _tool_matches
     _unc_agents_root _unc_agents_root_cache _unc_data_home_root _unc_data_home_root_cache
     _validated_name_holds asdict audit_bash_exfiltration computer_use_action_classes
-    computer_use_action_from_title contextmanager current_context dataclass
+    contextmanager current_context dataclass
     dataclasses_replace edit_target_candidates effective_denied_regexes_from_config
     emit_internal_read_audit event_is_spawn_run field fire_tool_hooks get_global_hook_store
     hook_gate_kwargs hooks_config_from_config_dict identity_grant_covers_child is_edit_call
@@ -192,7 +192,12 @@ _LATER_MOVES: dict[str, dict[str, str]] = {
         "_fail_closed_on_gate_crash": "def (judge: 'Any') -> 'Any'",
         "HookManager": "class",
     },
-    "tool_identity": {"_cu_read_only_auto_approve": "def (tool_name: 'str') -> 'bool'"},
+    "tool_identity": {
+        "_cu_read_only_auto_approve": (
+            "def (mcp_tool_name: 'str', mcp_server_name: 'str', *, "
+            "mcp_identity_trusted: 'bool') -> 'bool'"
+        )
+    },
 }
 
 _FIRST_SPLIT = frozenset(name for names in _BASE_OWNERS.values() for name in names)
@@ -1317,7 +1322,6 @@ def test_the_corpus_sweep_finds_the_seams_the_suite_is_known_to_patch() -> None:
         "sel",
         "_governance_denial",
         "persisted_hook_store",
-        "_cu_read_only_auto_approve",
     } <= patched, sorted(patched)
     assert sorted(name for name in patched if not hasattr(hooks_mod, name)) == []
 

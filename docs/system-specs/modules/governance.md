@@ -3513,6 +3513,23 @@ denials leave the same forensic trail.
   the way they can an unpinned one, so an operator copying the example should
   expect its deny rows to be effectively permanent for anyone bound by that
   policy, not something end users can narrow per-rule.
+- **`filesystem.read` / `filesystem.write` govern the file tools, not the
+  shell.** A `read` tool-kind call is classified to `filesystem.read` by path
+  and an `edit` call to `filesystem.write`; a call with no kind (or a kind the
+  gate does not know) that carries a path and no `command` is asked in both.
+  A shell command (`cat`, `type` or `Get-Content` inside a Bash tool) arrives
+  as `tool_kind == "execute"` and is governed by the **`commands`** scope (the
+  command body), not `filesystem.*`: the paths its text names are never read
+  as `filesystem.*` items, so a `filesystem.read` deny refuses a read-tool
+  call whose path matches one of its patterns and is not asked about a shell
+  command that names the same path. This is the plane split of the egress
+  bullet above (a shell command is a `commands` item, never re-parsed into
+  its sub-effects). A policy that wants to bound what a shell reads or writes
+  denies the relevant `commands` patterns, as defense-in-depth and not a
+  bounded guarantee: a `commands` deny list is a finite set of known
+  patterns, not an allow-shaped ceiling. What a shell process can reach at
+  runtime rests on the OS sandbox, where one applies, and the sandbox reads
+  no `filesystem.*` rule.
 - **Per-app profile binding via MCP chokepoints is best-effort.** The managed
   `kirocrew-core` MCP server is spawned by kiro-cli, not by an app backend, so
   `KIROCREW_APP_NAME` is absent there — `learn_add`/`send_message` resolve the
@@ -5117,8 +5134,8 @@ Two things computer use still shares with this module, neither of them a decisio
   them too so "which verbs synthesize input" has one definition, but it currently has
   no caller in the package: it is retained as the accessor an edition would use
   rather than re-deriving the classes, not as a control on the dispatch path;
-* `CU_MCP_SERVER` / `is_computer_use_title` — the server key and title prefix, used
-  by `classify_tool_title` to route a computer-use title to the ordinary `mcp` pair.
+* `CU_MCP_SERVER`: the server key the read-only auto-approve matches against the
+  call's host-stamped identity.
 
 ## Audit
 

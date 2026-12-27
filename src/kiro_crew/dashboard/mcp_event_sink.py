@@ -6,7 +6,7 @@ it to this gateway: the holders on the MCP gateway's daemon
 (:class:`kiro_crew.mcp_gateway.event_holder.EventHolders`), the chat inbox an address names
 (:class:`kiro_crew.scheduling.chat_wakes.Conversation`), the policy ceiling a row asks before
 each wake, and the agent's calls (``subscribe(server, event, arguments, text)``,
-``list(kind="event" | "subscriptions")``, ``cancel``), which arrive on ``/api/automation``.
+``list(kind="sources" | "event" | "subscriptions")``, ``cancel``), which arrive on ``/api/automation``.
 
 Every MCP event is a third party's text: its event is signed as one that never follows the
 chat's mode, so the chat's reader starts it as an untrusted turn and holds it while YOLO or
@@ -211,6 +211,21 @@ def _answer(value: Any, *, outside: bool = False) -> str:
     return text
 
 
+def _fitted(page: dict[str, Any], after: Optional[str]) -> dict[str, Any]:
+    """*page* with whole server entries dropped from its end until its answer fits, and
+    ``next`` moved back to the last one kept, so the agent can read on from there."""
+    servers = list(page.get("servers") or [])
+    fitted = dict(page)
+    while servers and len(_whole(fitted, outside=True)) > ANSWER_MAX_CHARS:
+        servers.pop()
+        fitted = {
+            **page,
+            "servers": servers,
+            "next": servers[-1]["server"] if servers else (after or ""),
+        }
+    return fitted
+
+
 def _text_arg(body: dict[str, Any], name: str, limit: int) -> Optional[str]:
     value = body.get(name)
     if isinstance(value, str) and 0 < len(value) <= limit:
@@ -248,6 +263,21 @@ async def answer(
                 await found.source.describe(session_key, server, event, binding=binding),
                 outside=True,
             )
+        if op == "list" and body.get("kind") == "sources":
+            server = _text_arg(body, "server", 128)
+            after = _text_arg(body, "after", 128)
+            if server is None:
+                page = await found.source.sources(
+                    session_key, found.servers(), after, binding=binding
+                )
+                return _answer(_fitted(page, after), outside=True)
+            # One server: *after* goes on through its event names. A name is checked as
+            # every server is, fronted or not, so one it may not see and one that does
+            # not exist take one path and answer alike, an empty page.
+            page = await found.source.sources(
+                session_key, frozenset({server}), events_after=after, binding=binding
+            )
+            return _answer(page, outside=True)
         if op == "list":
             # Only this conversation's rows: two tabs can share a session.
             if chat is None:

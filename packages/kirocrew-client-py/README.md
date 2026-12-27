@@ -246,7 +246,7 @@ wait on, and answer them. Read the whole list, with `limit` 100 and no
 ```python
 import time
 
-from kirocrew_client import Crew, api
+from kirocrew_client import Crew, CrewApiError, api
 
 crew = Crew(base_url, token=owner_token)
 
@@ -254,7 +254,13 @@ crew = Crew(base_url, token=owner_token)
 def waiting_questions():
     found, after = [], None
     while True:
-        page = api.list_owner_questions(crew, after=after, limit=100)
+        try:
+            page = api.list_owner_questions(crew, after=after, limit=100)
+        except CrewApiError as err:
+            if after is None or err.code != "invalid_request":
+                raise
+            found, after = [], None  # the question in `after` ended: start again
+            continue
         found += page.data
         if not page.has_more:
             return found
@@ -275,7 +281,7 @@ while True:
 `{"q1": "Yes"}`. A `form` takes `content` instead, and a `link` takes neither.
 `409 question_already_resolved` means the question has already ended. If the
 question in `after` ends between two pages, the next page is
-`400 invalid_request`: read again from the start.
+`400 invalid_request`, and the loop reads again from the start.
 
 While the client keeps reading, a question card can open with no dashboard open;
 when it stops, one can still open for up to 60 seconds, and an open one waits

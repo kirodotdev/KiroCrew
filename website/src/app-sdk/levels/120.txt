@@ -1,0 +1,2 @@
+#53226
+permissions.connectionCalls, POST /api/apps/<name>/connections/<slug>/call and ctx.connection_call: the gateway calls the Connection tools the owner approved for the app, with the sign-in Crew holds, which never reaches the app.

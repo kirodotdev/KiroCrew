@@ -21,8 +21,11 @@ def schemas() -> list[dict[str, Any]]:
             "description": (
                 "Wake THIS chat on each event of one of this session's local MCP servers, "
                 "even after this session's harness has stopped and across a gateway "
-                "restart. Name the server and the event as that server names them, read "
-                "the event's arguments with list(kind=event, server, event), and pass them "
+                "restart. Find the server and event with list(kind=sources): a page of "
+                "this session's servers that offer events, with their names (pass `next` "
+                "as after); with server, after goes on from that server's `events_next`. "
+                "A server that cannot be checked now is left out: list again later. "
+                "Read the event's arguments with list(kind=event, server, event), and pass them "
                 "as `arguments`. Each event wakes this chat once, 48 a day per "
                 "subscription, as an untrusted turn that names the event as outside data "
                 "and repeats your `text`, the only part that instructs. Wrong arguments are "

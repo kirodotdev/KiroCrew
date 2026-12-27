@@ -175,3 +175,12 @@ describe("a shared localhost port", () => {
     assert.equal(sessionCookieHeader("http://localhost:5476", "v"), "mc_token_5476=v");
   });
 });
+
+describe("sessionCookieHeader", () => {
+  it("names the stated port and declines without one", () => {
+    assert.equal(sessionCookieHeader("http://localhost:5476", "v"), "mc_token_5476=v");
+    assert.equal(sessionCookieHeader("http://localhost", "v"), "", "no guessed default port");
+    assert.equal(sessionCookieHeader("not a url", "v"), "");
+    assert.equal(sessionCookieHeader("http://localhost:5476", ""), "");
+  });
+});

@@ -266,6 +266,7 @@
       "deleteHistory": {
         "confirm": "Delete",
         "desc": "This permanently deletes all conversation history and starts a new session. Cannot be undone.",
+        "failed": "Could not delete the chat history. Try again.",
         "title": "Delete chat history?"
       },
       "editor": {
@@ -437,6 +438,9 @@
         "cancel": "Cancel",
         "confirm": "Reset",
         "desc": "Full reset: clears conversation, activity log, screenshots, and all learned preferences. “{{name}}” starts completely fresh.",
+        "failed": "Could not reset “{{name}}”. The chat was not deleted. Try again.",
+        "history_kept": "Everything else was cleared, but the chat was not deleted. Press “Reset” to delete the chat too.",
+        "owner_only": "Only the owner of this Crew can reset “{{name}}”.",
         "title": "Reset “{{name}}”?"
       },
       "settingsPanel": {
@@ -4559,6 +4563,8 @@
         "crew_turn_no_permit": "This crew's turn never started: it waited for a free background-turn slot and gave up. Nothing ran and nothing was rolled back. The crew gets another turn on its next signal or idle cycle; raise `dashboard.max_background_turns` if the fleet is queueing at the cap.",
         "turn_interrupted_restart": "This turn was interrupted when the app restarted. Review the partial output above, then resume to continue.",
         "turn_interrupted_close": "This turn was interrupted when its chat was closed. Review the partial output above, then resume to continue.",
+        "turn_interrupted_restart_recovered": "This turn was interrupted when the app restarted.",
+        "turn_interrupted_close_recovered": "This turn was interrupted when its chat was closed.",
         "capability_tool_limits_unsupported": "{{setting}} can’t apply this bot’s tool limits. In this bot’s settings, pick another agent harness, then send your message again.",
         "capability_tool_limits_unsupported_named": "{{setting}} can’t apply this bot’s tool limits. In this bot’s settings, pick {{harnesses}}, then send your message again.",
         "capability_tool_limits_unsupported_picked": "{{setting}} can’t apply this bot’s tool limits. Pick another agent harness, then start a new chat.",

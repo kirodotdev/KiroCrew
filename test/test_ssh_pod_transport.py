@@ -22,6 +22,7 @@ from typing import Any
 
 import pytest
 from fake_ssh import calls, install
+from spawn_test_helpers import unblocked_signals
 
 from kiro_crew.cloud import ssh_pod_transport as st
 from kiro_crew.platform.interfaces_pods import PodTransportError
@@ -465,19 +466,21 @@ def test_the_control_socket_lives_where_no_agent_sandbox_reaches(tmp_path, monke
 
 
 _PROXY_STAND_IN = r"""
-import os, signal, sys
+import os, signal, sys, time
 mark = sys.argv[1]
 def note(word):
     with open(mark, "a") as fh:
         fh.write(word + "\n")
 signal.signal(signal.SIGTERM, lambda *_a: note("term"))
-def done(*_a):
-    note("done")
-    os._exit(0)
-signal.signal(signal.SIGWINCH, done)
+# The end signal only sets a flag: Python can run its handler inside an unfinished TERM
+# handler, so "done" is written here, once every handler has returned. A short sleep
+# rather than signal.pause(), which a signal handled just before it would leave waiting.
+ended = []
+signal.signal(signal.SIGWINCH, lambda *_a: ended.append(True))
 os.write(1, b"r")
-while True:
-    signal.pause()
+while not ended:
+    time.sleep(0.01)
+note("done")
 """
 
 _FAKE_CLIENT = r"""
@@ -521,7 +524,39 @@ def test_a_shared_run_leaves_the_proxy_its_connection_keeps(tmp_path, shared, co
     proc.communicate(timeout=default_timeout())
     assert proc.returncode == code
     pid = int((tmp_path / "mark.pid").read_text(encoding="utf-8"))
-    # A TERM the leader sent is handled before this signal, which a higher number.
+    # The leader sent its TERM before it exited, so the stand-in notes it before "done".
     os.kill(pid, signal.SIGWINCH)
     wait_until(lambda: mark.exists() and "done" in mark.read_text(encoding="utf-8"))
     assert ("term" in mark.read_text(encoding="utf-8")) is ended
+
+
+def test_the_proxy_stand_in_notes_a_term_its_end_signal_lands_inside(tmp_path) -> None:
+    """The end signal arriving while the TERM handler runs still leaves "term" before "done"."""
+    import signal
+    import subprocess
+
+    stand_in = _PROXY_STAND_IN.replace(
+        'lambda *_a: note("term")',
+        'lambda *_a: (os.kill(os.getpid(), signal.SIGWINCH), note("term"))',
+    )
+    assert stand_in != _PROXY_STAND_IN
+    mark = tmp_path / "mark"
+    with unblocked_signals():
+        # A session of its own: a terminal resize must not send it the end signal.
+        proxy = subprocess.Popen(
+            [sys.executable, "-c", stand_in, str(mark)],
+            stdout=subprocess.PIPE,
+            cwd=tmp_path,
+            start_new_session=True,
+        )
+    try:
+        assert proxy.stdout is not None
+        proxy.stdout.read(1)
+        os.kill(proxy.pid, signal.SIGTERM)
+        proxy.communicate(timeout=default_timeout())
+    finally:
+        if proxy.poll() is None:
+            proxy.kill()
+            proxy.communicate(timeout=default_timeout())
+    assert proxy.returncode == 0
+    assert mark.read_text(encoding="utf-8").split() == ["term", "done"]
