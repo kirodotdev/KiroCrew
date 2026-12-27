@@ -8,6 +8,7 @@
  * tab's own observer on this key when it mounts.
  */
 import { useQuery } from '@tanstack/react-query'
+import { toApiError } from '../../api/apiError'
 import type { AllSettingsRecord, SchemaEntry } from './resolveSettingRef'
 
 interface RawSchemaEntry {
@@ -27,7 +28,9 @@ interface RawSchemaEntry {
 
 export async function fetchConfigSchema(): Promise<Map<string, SchemaEntry>> {
   const res = await fetch('/api/config/schema')
-  if (!res.ok) throw new Error(`Config schema fetch failed: ${res.status}`)
+  // Status and body carried, so an owner-only refusal reads as one
+  // (`isPermissionRefusal`) and is not asked again.
+  if (!res.ok) throw await toApiError(res)
   const json = (await res.json()) as { entries: RawSchemaEntry[] }
   const map = new Map<string, SchemaEntry>()
   for (const entry of json.entries ?? []) {
@@ -71,11 +74,18 @@ export function useConfigSchema(): Map<string, SchemaEntry> | undefined {
  * "failed": the first is honestly nothing-yet, the second is an error the user
  * is owed through `ErrorNotice` rather than a silently missing hint.
  */
-export function useConfigSchemaQuery(): { schema: Map<string, SchemaEntry> | undefined; error: Error | null } {
-  const { data, error } = useQuery<Map<string, SchemaEntry>>({
+export function useConfigSchemaQuery(): {
+  schema: Map<string, SchemaEntry> | undefined
+  error: Error | null
+  /** How many reads have settled as a failure. Unlike `error`, a retry does not clear it. */
+  errorUpdateCount: number
+  /** When the last failed read settled; `useOutageFailure` keys on it. */
+  errorUpdatedAt: number
+} {
+  const { data, error, errorUpdateCount, errorUpdatedAt } = useQuery<Map<string, SchemaEntry>>({
     queryKey: ['config-schema'],
     queryFn: fetchConfigSchema,
     staleTime: Infinity,
   })
-  return { schema: data, error: error ?? null }
+  return { schema: data, error: error ?? null, errorUpdateCount, errorUpdatedAt }
 }
