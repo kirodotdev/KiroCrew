@@ -99,12 +99,18 @@ for KEY in $CRED_KEYS $JIRA_DYNAMIC; do
         fi
         printf '%s=%s\n' "$KEY" "$VAL" >> "$TMP"
         chmod 600 "$TMP"
+        # Named before the line is written (config/launch_cred_keys.py): a recreated
+        # container that does not set the key still knows the line is the launch's, and
+        # a start cut short never leaves a launch credential that reads as the owner's.
+        if ! grep -qx "$KEY" "$ACTIVE_HOME/.env-launch-keys" 2>/dev/null \
+            && ! printf '%s\n' "$KEY" >> "$ACTIVE_HOME/.env-launch-keys"; then
+            rm -f "$TMP"
+            echo "[entrypoint] WARNING: could not write $ACTIVE_HOME/.env-launch-keys;" \
+                 "leaving $ENV_FILE untouched and keeping $KEY in the environment." >&2
+            continue
+        fi
         mv "$TMP" "$ENV_FILE"
         _KIROCREW_LAUNCH_CRED_KEYS="${_KIROCREW_LAUNCH_CRED_KEYS:+$_KIROCREW_LAUNCH_CRED_KEYS }$KEY"
-        # Kept across starts (config/launch_cred_keys.py): a recreated container that no
-        # longer sets the key still knows the line is the launch's.
-        grep -qx "$KEY" "$ACTIVE_HOME/.env-launch-keys" 2>/dev/null \
-            || printf '%s\n' "$KEY" >> "$ACTIVE_HOME/.env-launch-keys"
         unset "$KEY"
         echo "[entrypoint] Stored $KEY in $ENV_FILE and removed it from the environment."
     fi

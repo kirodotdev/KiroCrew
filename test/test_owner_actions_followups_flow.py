@@ -217,8 +217,19 @@ def test_the_registry_makes_room_without_dropping_a_waited_on_request(monkeypatc
     assert set(state.owner_action_requests) == {"waited", "idle", "new"}
     idle.waiting = 1
     state.owner_action_requests["new"].waiting = 1
-    flow.remember(state, req("newer"))
-    assert {"waited", "idle", "new", "newer"} <= set(state.owner_action_requests)
+    # Nothing may go: the new request is refused before anybody is asked.
+    asked: list[str] = []
+
+    async def ask(_state: Any, shown: flow.OwnerRequest) -> bool:
+        asked.append(shown.id)
+        return True
+
+    async def standing(_state: Any, _req: flow.OwnerRequest) -> None:
+        return None
+
+    carrier = SimpleNamespace(ask=ask, standing=standing)
+    assert asyncio.run(flow.ask_owner(state, carrier, req("newer"))) is None
+    assert asked == [] and set(state.owner_action_requests) == {"waited", "idle", "new"}
 
 
 def test_a_fallback_tool_call_asks_the_owner_as_a_listed_one_does(monkeypatch) -> None:

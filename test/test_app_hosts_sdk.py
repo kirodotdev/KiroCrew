@@ -26,7 +26,7 @@ from typing import Any, Callable, Optional
 import pytest
 
 from kiro_crew.apps import backend_sdk as sdk
-from kiro_crew.apps import hosts_grant
+from kiro_crew.apps import hosts_attach, hosts_grant
 from kiro_crew.apps import hosts_sdk as hosts
 from kiro_crew.apps import point_grants
 from kiro_crew.apps.builtin_adoption_baseline import GrantBaseline
@@ -124,6 +124,8 @@ def _home(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / "home").mkdir()
     _floor_monkeypatch.setattr(hc.sys, "platform", "linux")
     profiles.save_registry({"profiles": [profiles.make_entry(PROFILE, REGION)], "default": PROFILE})
+    # An installed app has a gateway secret; a launch is refused without its identity.
+    _floor_monkeypatch.setattr(hosts_attach, "current_install", lambda _app: "install-one")
 
 
 @pytest.fixture()

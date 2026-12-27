@@ -158,11 +158,12 @@ def _install_on_record(job: Any) -> str:
     return getattr(job, "app_install", "") or attached_for or ""
 
 
-def is_of_current_install(job: Any) -> bool:
+def is_of_current_install(job: Any, current: str = "") -> bool:
     """Whether the app that has *job*'s app name now is the install it was launched or
-    attached for. ``True`` for a host with no install on its record. Blocking."""
+    attached for. ``True`` for a host with no install on its record. *current* is the
+    install the caller already read. Blocking."""
     was = _install_on_record(job)
-    return not was or was == current_install(job.launched_by)
+    return not was or was == (current or current_install(job.launched_by))
 
 
 def of_an_earlier_install(job: Any) -> bool:

@@ -123,22 +123,34 @@ def note_python(job_file: str) -> None:
 #: A file every checkout that boots as a detached pod carries (``pod/detached.py``'s own
 #: ``DETACHED_BOOT_FILE``, written out because this file is stdlib only).
 DETACHED_BOOT_FILE = "src/kiro_crew/pod/detached.py"
+#: ``host_pod_job_up.SIGN_IN_MODULE`` as a tree path.
+SIGN_IN_FILE = "src/kiro_crew/pod/sign_in.py"
 
 
 def old_target(j: Any, repo: str, commit: str) -> None:
-    """Refuse a rebuild onto *commit* before the running pod stops, when that pod runs
-    detached and *commit* predates detached pods: ``pod up`` would refuse it only after the
-    stop. Only trees are read, which a partial clone keeps."""
-    if j.pod_runner() != "detached":
-        return
-    argv = [j.git_bin(), "-C", repo, "ls-tree", "--name-only", commit, "--", DETACHED_BOOT_FILE]
-    done = j.run(argv, timeout=60)
-    if done.returncode != 0 or done.stdout.strip() != DETACHED_BOOT_FILE:
+    """Refuse a rebuild onto *commit* before the running pod stops, when ``pod up`` would
+    refuse *commit* only after the stop: on an attached host, one whose boot cannot apply
+    ``--sign-in`` (``host_pod_job_up.SIGN_IN_MODULE``); for a detached pod, one from before
+    detached pods. Only trees are read, which a partial clone keeps."""
+    kept = "the running pod was left as it was. Up a newer commit."
+    if os.environ.get(j.job_env.CONFINE_ENV) == "1" and not _carries(j, repo, commit, SIGN_IN_FILE):
+        raise j.JobError(
+            "driver_unsupported",
+            "commit %s cannot boot a pod signed out, which this host needs; %s"
+            % (commit[:12], kept),
+        )
+    if j.pod_runner() == "detached" and not _carries(j, repo, commit, DETACHED_BOOT_FILE):
         raise j.JobError(
             "checkout_too_old",
-            "commit %s predates detached pods, so it cannot run without systemd; the running "
-            "pod was left as it was. Up a newer commit." % commit[:12],
+            "commit %s predates detached pods, so it cannot run without systemd; %s"
+            % (commit[:12], kept),
         )
+
+
+def _carries(j: Any, repo: str, commit: str, path: str) -> bool:
+    argv = [j.git_bin(), "-C", repo, "ls-tree", "--name-only", commit, "--", path]
+    done = j.run(argv, timeout=60)
+    return done.returncode == 0 and done.stdout.strip() == path
 
 
 #: Where Linux says which boot this is; it changes on every boot.

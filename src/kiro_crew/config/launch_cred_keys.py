@@ -15,6 +15,8 @@ import os
 from pathlib import Path
 from typing import Iterable
 
+from kiro_crew.atomic_write import atomic_write
+
 logger = logging.getLogger(__name__)
 
 #: Beside ``.env`` in the data home: one credential name per line.
@@ -58,7 +60,9 @@ def forget(names: Iterable[str]) -> None:
             return
         path = _path()
         if kept:
-            path.write_text("".join(f"{n}\n" for n in kept), encoding="utf-8")
+            # Replaced whole: a write cut short must not lose the other names, which
+            # would read those launch credentials as keys the owner saved.
+            atomic_write(path, "".join(f"{n}\n" for n in kept), fsync=True, mode=0o600)
         else:
             path.unlink()
     except (OSError, UnicodeDecodeError):

@@ -198,9 +198,10 @@ def find(state: Any, request_id: str) -> Optional[OwnerRequest]:
     return _registry(state).get(request_id)
 
 
-def remember(state: Any, req: OwnerRequest) -> None:
-    """Keep *req*. A request a tool waits on, or whose yes is being acted on, is never
-    dropped for it: a tool that asks the same meanwhile waits on that one."""
+def remember(state: Any, req: OwnerRequest) -> bool:
+    """Keep *req*, or answer ``False`` when :data:`MAX_REQUESTS` are kept and none may
+    go. A request a tool waits on, or whose yes is being acted on, is never dropped for
+    it: a tool that asks the same meanwhile waits on that one."""
     reg = _registry(state)
     now = time.time()
     idle = [r for r in reg.values() if not r.acting and not r.waiting]
@@ -212,7 +213,10 @@ def remember(state: Any, req: OwnerRequest) -> None:
         if len(reg) < MAX_REQUESTS:
             break
         reg.pop(old.id, None)
+    if len(reg) >= MAX_REQUESTS and req.id not in reg:
+        return False
     reg[req.id] = req
+    return True
 
 
 def settle(state: Any, request_id: str, answer: dict[str, Any]) -> bool:
@@ -522,9 +526,8 @@ async def _act(state: Any, req: OwnerRequest, via: str, wait_secs: float) -> dic
 
 async def ask_owner(state: Any, carrier: Carrier, req: OwnerRequest) -> Optional[OwnerRequest]:
     """Ask *req* and return the request to wait on: *req*, or the one whose open question
-    asks exactly the same. ``None`` when nobody could be asked."""
-    remember(state, req)
-    if await carrier.ask(state, req):
+    asks exactly the same. ``None`` when nobody could be asked, a full registry included."""
+    if remember(state, req) and await carrier.ask(state, req):
         return req
     _registry(state).pop(req.id, None)
     # Read only now: two tools may ask the same at one moment, and one card is raised.

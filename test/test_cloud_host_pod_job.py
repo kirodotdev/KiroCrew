@@ -1335,6 +1335,23 @@ def test_a_rebuild_onto_a_commit_that_cannot_run_detached_leaves_the_pod_running
     assert host.ran(job_mod.kirocrew(), "pod", "down") and order[-1] == "up"
 
 
+def test_a_rebuild_an_attached_host_cannot_sign_out_leaves_the_pod_running(
+    host, monkeypatch
+) -> None:
+    """A commit without the sign-in module boots no pod on an attached host, whatever runs
+    it, so the pod that serves is not stopped for it."""
+    monkeypatch.setenv(job_mod.job_env.CONFINE_ENV, "1")
+    monkeypatch.setattr(job_mod, "pod_runner", lambda: "systemd")
+    (Path(job_mod.ROOT) / "wt" / POD).mkdir(parents=True)
+    order: list = []
+    _record_job(monkeypatch, order)
+    _ls_tree(host, "")
+    with pytest.raises(job_mod.JobError) as caught:
+        job_mod.run_job(_job_args())
+    assert caught.value.code == "driver_unsupported" and order == ["lock", "fetch", "unlock"]
+    assert not host.ran(job_mod.kirocrew(), "pod", "down")
+
+
 def test_a_kept_commit_still_points_origin_at_this_ups_upstream(tmp_path, monkeypatch) -> None:
     import subprocess
 

@@ -108,6 +108,10 @@ LAUNCH_ALREADY_RUNNING = "launch_already_running"
 LAUNCH_RECORD_UNREADABLE = "launch_record_unreadable"
 #: Refused: a config layer could not be read, so the owner's limits are not known.
 LIMITS_UNREADABLE = "limits_unreadable"
+_INSTALL_UNREADABLE_TEXT = (
+    "the secret of this app cannot be read, so a host cannot be launched for this install; "
+    "install the app again"
+)
 _LIMITS_UNREADABLE_TEXT = (
     "the owner's config could not be read, so no new host starts until it is fixed; "
     "removing a host still works"
@@ -492,7 +496,7 @@ def is_gone(job: Any) -> bool:
     return not job.instance_id and provision in (lj.STEP_PENDING, lj.STEP_SKIPPED)
 
 
-def is_live(job: Any, app_name: str) -> bool:
+def is_live(job: Any, app_name: str, install: str = "") -> bool:
     """Whether *job* is a host *app_name* launched that may still be running. Blocking.
 
     One an earlier install under the name launched is not: it is not this app's. An
@@ -507,7 +511,7 @@ def is_live(job: Any, app_name: str) -> bool:
         and job.launched_by == app_name
         and not is_gone(job)
         and not is_attached(job)
-        and is_of_current_install(job)
+        and is_of_current_install(job, install)
     )
 
 
@@ -527,7 +531,7 @@ def in_preflight(job: Any) -> bool:
         return False
 
 
-def counts_against_limit(job: Any, app_name: str) -> bool:
+def counts_against_limit(job: Any, app_name: str, install: str = "") -> bool:
     """Whether *job* counts against *app_name*'s ``max_live_per_app``.
 
     A host counts from the moment its provision step starts, when a create call can be
@@ -536,7 +540,7 @@ def counts_against_limit(job: Any, app_name: str) -> bool:
     refuses leaves ``created_nothing``, and a second launch is refused meanwhile by the
     one-launch-at-a-time rule (``launch_already_running``), not by the limit.
     """
-    return is_live(job, app_name) and not in_preflight(job)
+    return is_live(job, app_name, install) and not in_preflight(job)
 
 
 def _error_fields(job: Any) -> tuple[str, str, str]:
@@ -1140,7 +1144,7 @@ class AppHostsSDK:
         skip_signin: bool,
         signin_mode: str,
     ) -> Any:
-        from kiro_crew.apps.hosts_attach import current_install
+        from kiro_crew.apps.hosts_attach import INSTALL_UNREADABLE, current_install
         from kiro_crew.dashboard.cloud_launch_start import LaunchRefused, start_launch
 
         app = self._app_name
@@ -1153,6 +1157,10 @@ class AppHostsSDK:
             refusal = await asyncio.to_thread(grant_refusal, app)
             if refusal:
                 raise LaunchRefused(refusal, refusal)
+            # The host is counted and recorded by this install: one that cannot be read
+            # would count none of the app's hosts, and any later install would own this one.
+            if not install:
+                raise LaunchRefused(INSTALL_UNREADABLE, _INSTALL_UNREADABLE_TEXT)
             cfg = await asyncio.to_thread(_limits)
             if cfg is None:
                 raise LaunchRefused(LIMITS_UNREADABLE, _LIMITS_UNREADABLE_TEXT)
@@ -1169,7 +1177,7 @@ class AppHostsSDK:
                     LIFETIME_TOO_LONG, f"the owner allows at most {cfg.lifetime_hours} hours"
                 )
             mine = await asyncio.to_thread(
-                lambda: [j for j in existing if counts_against_limit(j, app)]
+                lambda: [j for j in existing if counts_against_limit(j, app, install)]
             )
             if len(mine) >= cfg.max_live_per_app:
                 raise LaunchRefused(

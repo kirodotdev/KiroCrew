@@ -39,6 +39,7 @@ from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
 from kiro_crew import cli_kas_api_key
+from kiro_crew.apps import hosts_attach
 from kiro_crew.apps import hosts_sdk as hosts
 from kiro_crew.cloud import api_key_handoff, api_key_seal, aws, launch_api_key
 from kiro_crew.cloud import launch_job as lj
@@ -75,6 +76,8 @@ def home_fixture(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> Path
     _floor_monkeypatch.setattr(agents, "_config_lock", asyncio.Lock())
     _floor_monkeypatch.setattr(hc.sys, "platform", "linux")
     _floor_monkeypatch.setattr(aws, "_in_agent_session", lambda: False)
+    # An installed app has a gateway secret; a launch is refused without its identity.
+    _floor_monkeypatch.setattr(hosts_attach, "current_install", lambda _app: "install-one")
     return home
 
 
@@ -920,3 +923,17 @@ def test_a_key_a_container_launch_wrote_is_not_handed_over_after_a_recreate(
     _write_env_updates({"KIRO_API_KEY": KEY})
     assert launch_api_key.saved_key() == KEY
     assert (_home / launch_cred_keys.FILE_NAME).read_text() == "SLACK_BOT_TOKEN\n"
+
+
+def test_a_record_write_cut_short_keeps_the_other_launch_names(_home: Path, monkeypatch) -> None:
+    from kiro_crew.config import launch_cred_keys
+
+    record = _home / launch_cred_keys.FILE_NAME
+    record.write_text("SLACK_BOT_TOKEN\nKIRO_API_KEY\n", encoding="utf-8")
+
+    def cut_short(*_a: object, **_k: object) -> None:
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(os, "replace", cut_short)
+    launch_cred_keys.forget(["KIRO_API_KEY"])
+    assert record.read_text(encoding="utf-8") == "SLACK_BOT_TOKEN\nKIRO_API_KEY\n"

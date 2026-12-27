@@ -48,6 +48,21 @@ def test_a_later_install_under_the_name_does_not_get_a_launched_host(
     assert deletes == []
 
 
+def test_a_launch_is_refused_while_the_install_identity_cannot_be_read(
+    granted, rows, limits, state, monkeypatch  # noqa: F811
+) -> None:
+    """Counted by no identity, the app's hosts would not count against its limit, and the
+    new one would belong to any later install under the name."""
+    installed = {"id": "install-a"}
+    monkeypatch.setattr(hosts_attach, "current_install", lambda _app: installed["id"])
+    _run(_launch(state))
+    before = len(state.cloud_launch_store.list())
+
+    installed["id"] = ""
+    assert _refused(_launch(state)) == hosts_attach.INSTALL_UNREADABLE
+    assert len(state.cloud_launch_store.list()) == before
+
+
 def test_the_earlier_installs_host_still_goes_at_its_lifetime(
     granted, rows, limits, state, deletes, monkeypatch  # noqa: F811
 ) -> None:

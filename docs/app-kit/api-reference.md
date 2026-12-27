@@ -3308,7 +3308,7 @@ A refused call raises `ctx.hosts.Refused` (a `PermissionError`) with nothing sta
 `"hosts_unavailable"` (no cloud launcher in this Gateway), `"unknown_provider"`,
 `"unknown_profile"`, `"size_not_allowed"`, `"size_not_on_lane"` (the lane lists its own sizes and that key is not one of them; `providers()` row `sizes` names the ones it takes), `"lifetime_too_long"`, `"host_limit_reached"`,
 `"launch_already_running"` (another launch is running, and one runs at a time across the Gateway: the reason says whose, and what you can do, which is to wait, or `remove` it when it is your own host),
-`"launch_record_unreadable"`, `"limits_unreadable"` (a config layer of the owner's could not be read, so no new host starts until it is fixed; `limits()` answers 0 hosts and no sizes meanwhile; `remove` still works) `"unknown_host"` (no host of yours has that id),
+`"launch_record_unreadable"`, `"limits_unreadable"` (a config layer of the owner's could not be read, so no new host starts until it is fixed; `limits()` answers 0 hosts and no sizes meanwhile; `remove` still works) `"install_unreadable"` (the app's own gateway secret cannot be read, so no new host starts: install the app again) `"unknown_host"` (no host of yours has that id),
 `"no_saved_key"` (`sign_in="api_key"` and the owner saved no Kiro API key) and
 `"api_key_sign_in_unsupported"` (that lane cannot hand a key to its host); a lane
 that refuses the launch answers its own code (`"unknown_provisioner"`,

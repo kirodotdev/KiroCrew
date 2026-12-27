@@ -905,6 +905,14 @@ def _empty_spawned_child_attribution(_floor_monkeypatch):
 
 
 @per_test_guard
+def _no_cached_ssh_version(_floor_monkeypatch):
+    """Give each test no ssh client version another one's probe read."""
+    module = sys.modules.get("kiro_crew.cloud.ssh_pod_transport")
+    if module is not None and hasattr(module, "_versions"):
+        _floor_monkeypatch.setattr(module, "_versions", {})
+
+
+@per_test_guard
 def _no_duplex_providers(_floor_monkeypatch):
     """Give every test no duplex voice provider that another one's boot kept."""
     module = sys.modules.get("kiro_crew.speech_providers")
