@@ -209,8 +209,9 @@ const activity = sdk.useChatActivity?.('notes') ?? 'idle'
 
 It carries no text and no tool name; show the chat with `ChatPanel` for those. A page that
 opens in the middle of a turn is right with the dashboard's first session list, and again
-after a reconnect. A key your declaration does not cover, a chat that does not exist and one
-this person may not see all read `'idle'`.
+after a reconnect. A key your declaration does not cover, one whose prefix another installed
+app's prefix overlaps, a chat that does not exist and one this person may not see all read
+`'idle'`.
 
 Level-1 additions to the SDK, each also re-exported by the vendor stub an app's bundle
 resolves through:

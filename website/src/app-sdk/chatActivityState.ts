@@ -19,13 +19,20 @@ interface AppRow {
   manifest?: { permissions?: object }
 }
 
-/** Whether *app* is on and its `permissions.chatLaunch` covers the chat *key*. */
+const declared = (row: AppRow) => knownChatLaunch((row.manifest?.permissions as { chatLaunch?: unknown } | undefined)?.chatLaunch)
+
+/** Whether *app* is on and its `permissions.chatLaunch` covers the chat *key*. A prefix that
+ *  another installed app's prefix overlaps covers nothing: the chat can be that app's. */
 export function coversChat(apps: readonly AppRow[], app: string, key: string): boolean {
   const row = apps.find(a => a.name === app)
-  if (!row || row.enabled === false) return false
-  const launch = knownChatLaunch((row.manifest?.permissions as { chatLaunch?: unknown } | undefined)?.chatLaunch)
+  const launch = row && row.enabled !== false ? declared(row) : undefined
   if (!launch) return false
-  return (launch.ownKey === true && key === app) || (key.length > launch.keyPrefix.length && key.startsWith(launch.keyPrefix))
+  const prefix = launch.keyPrefix
+  const covered = (launch.ownKey === true && key === app) || (key.length > prefix.length && key.startsWith(prefix))
+  return covered && !apps.some(other => {
+    const theirs = other === row ? undefined : declared(other)?.keyPrefix
+    return !!theirs && (theirs.startsWith(prefix) || prefix.startsWith(theirs))
+  })
 }
 
 /** The signals the session list files a row by. */

@@ -136,6 +136,7 @@ describe('coversChat', () => {
     ['an own key that is not its name', [app('notes', { keyPrefix: 'mail-', agents: ['notes'], ownKey: true })], 'mail', false],
     ['the bare prefix', [app('notes', LAUNCH)], 'notes-', false],
     ['no declaration', [app('notes')], 'notes', false],
+    ['another app with an overlapping prefix, on or off', [app('notes', LAUNCH), app('pad', { keyPrefix: 'notes-pad-', agents: ['pad'] }, false)], 'notes-pad-1', false],
     ['a declaration with no agent', [app('notes', { keyPrefix: 'notes-', agents: [] })], 'notes-1', false],
     ['an app that is not installed', [app('other', LAUNCH)], 'notes', false],
   ] as const)('%s', (_, apps, key, expected) => {

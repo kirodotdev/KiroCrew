@@ -16674,8 +16674,8 @@ newer overrides is `failed`, and a turn that waits in fair admission or an armed
 is `idle`. It asks the gateway nothing of its own: the socket's connect snapshot is the first
 read and the read after a reconnect, in a desktop window too, and a teammate's list has only the
 chats they may see. The page gets a state only for a chat its declaration covers (`coversChat`:
-the app is on in the shared `['apps']` list, and the key is under its prefix or, with `ownKey`,
-its own name) whose row is a plain chat no app owns. That is the scope of the call and not the
+the app is on in the shared `['apps']` list, no other installed app's prefix overlaps its own, and
+the key is under its prefix or, with `ownKey`, its own name) whose row is a plain chat no app owns. That is the scope of the call and not the
 gateway's admission of a create: a page's code runs in the dashboard's document.
 
 **Not a staged grant.** An app page's code runs in the dashboard's own document, so the
