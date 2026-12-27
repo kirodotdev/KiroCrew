@@ -1353,9 +1353,16 @@ channel-first ladder above and keep Slack as the fallback:
   `delete_after_run` one-shot (what `cron add --at`, `cron_add` and the
   dashboard create) is consumed by `_merge_job_result`, or kept and auto-paused
   when its run had already recorded `error`, so it never runs again. One that
-  keeps its row is left enabled, because the stop never reaches `_execute`'s
-  one-shot park, so it runs at its set time, at once when the gateway is back if
-  that time has passed. Pinned by `test_a_stopped_one_shot_is_consumed_or_left_due`.
+  keeps its row is not parked, because the stop never reaches `_execute`'s
+  one-shot park, so unless it is paused it runs at its set time, at once when the
+  gateway is back if that time has passed. Pinned by
+  `test_a_stopped_one_shot_is_consumed_or_left_due`. Its record still says
+  enabled, and `apply_run_record` lands a park only from a record that says the
+  job is disabled, so the merge leaves the stored `enabled` and `user_paused` as
+  they are: a pause another writer (the CLI in its own process, the `cron_pause`
+  tool on its own `CronService`) saved during the run is kept, and the job stays
+  paused when the gateway is back, pinned by
+  `test_a_pause_from_another_writer_outlives_the_stop_cut_of_a_kept_one_shot`.
   Both callers bound `stop()` (the gateway's `GRACEFUL_SHUTDOWN_SECS` around
   `_shutdown`, `_RESTART_STOP_SECS`), so `stop()` waits for the runs it cancelled
   under `asyncio.shield`: a cut of `stop()` must not cancel a run again inside the
