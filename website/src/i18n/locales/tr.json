@@ -347,6 +347,8 @@
     "backend": {
       "restart_exhausted_message_one": "{{app}} art arda {{count}} kez yeniden başlatılamadı ve birkaç dakikada bir yeniden denenecek. Şimdi yeniden denemek için {{app}} uygulamasını devre dışı bırakıp yeniden etkinleştirin.",
       "restart_exhausted_message_other": "{{app}} art arda {{count}} kez yeniden başlatılamadı ve birkaç dakikada bir yeniden denenecek. Şimdi yeniden denemek için {{app}} uygulamasını devre dışı bırakıp yeniden etkinleştirin.",
+      "server_down": "Sunucu çalışmıyor",
+      "server_down_retry": "Şimdi yeniden denemek için {{app}} uygulamasını devre dışı bırakıp yeniden etkinleştirin.",
       "restart_exhausted_title": "{{app}} yeniden başlatılamıyor"
     },
     "builtinAppRoute": {

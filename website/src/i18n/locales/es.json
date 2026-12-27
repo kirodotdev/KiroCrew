@@ -533,6 +533,8 @@
   },
   "apps": {
     "backend": {
+      "server_down": "Servidor detenido",
+      "server_down_retry": "Para reintentar ahora, desactiva {{app}} y vuelve a activarla.",
       "restart_exhausted_title": "{{app}} no consigue reiniciarse",
       "restart_exhausted_message_one": "{{app}} no ha conseguido reiniciarse {{count}} vez seguida y seguirá intentándolo cada pocos minutos. Para reintentar ahora, desactiva {{app}} y vuelve a activarla.",
       "restart_exhausted_message_many": "{{app}} no ha conseguido reiniciarse {{count}} veces seguidas y seguirá intentándolo cada pocos minutos. Para reintentar ahora, desactiva {{app}} y vuelve a activarla.",
