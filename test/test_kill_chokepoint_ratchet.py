@@ -97,8 +97,12 @@ PID_KILL_PRIMITIVES = frozenset(
 #: is on the same ground: a stdlib-only program that runs on a host an app launched,
 #: never imported by the gateway, whose one group signal (``signal_group``) stops a
 #: detached job, or a command past its timeout, that it started itself in a session of
-#: its own. Raising an entry for
-#: any other site the change itself adds is what the ratchet exists to stop.
+#: its own. ``agent_scratch_rescue.py`` (``_kill``) is the third ground: the hourly
+#: scratch sweep's own git child, started a moment before with a timeout, whose group
+#: is signalled when that runs out. It passes :func:`authorize_runtime_kill` first, so
+#: the shot is attributed, and is still counted because the gate brackets the signal
+#: rather than replacing it; no runtime lease is ever taken on that child. Raising an
+#: entry for any other site the change itself adds is what the ratchet exists to stop.
 BYPASS_SITES: dict[str, int] = {
     "acp/runtime_process_tree.py": 1,
     # The scratch sweep's own git child, started by it a moment before with a

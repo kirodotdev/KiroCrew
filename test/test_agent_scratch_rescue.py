@@ -10,6 +10,7 @@ import os
 import shlex
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -1512,6 +1513,34 @@ def test_a_saved_file_removed_before_publish_keeps_the_tree(
     monkeypatch.setattr(rescue, "save_work", _agent_deletes)
 
     assert _sweep() == 0
+    [moved] = [p for p in sc.quarantine_dir().iterdir() if p.name.endswith(f"-{path.name}")]
+    assert (moved / "clone" / "f.txt").is_file()
+    assert _entries(home) == []
+
+
+def test_a_fifo_planted_in_staging_before_publish_does_not_park_the_sweep(
+    home: Path, upstream: Path, monkeypatch
+) -> None:
+    # A FIFO in place of a saved file: a blocking open would wait for a writer forever
+    # while the sweep holds its lock. Non-blocking, the fstat check rejects it.
+    path = _dead_scratch()
+    _commit(_clone(upstream, path / "clone"), "f.txt", "unpushed\n", "unpushed")
+    real = rescue.save_work
+
+    def _agent_plants_a_fifo(tree, *args, **kwargs):
+        plan = real(tree, *args, **kwargs)
+        (plan.staging / "0.bundle").unlink()
+        os.mkfifo(plan.staging / "0.bundle")
+        return plan
+
+    monkeypatch.setattr(rescue, "save_work", _agent_plants_a_fifo)
+    result: list[int] = []
+    worker = threading.Thread(target=lambda: result.append(_sweep()), daemon=True)
+    worker.start()
+    worker.join(timeout=60)
+
+    assert not worker.is_alive(), "the sweep is parked on the FIFO"
+    assert result == [0]
     [moved] = [p for p in sc.quarantine_dir().iterdir() if p.name.endswith(f"-{path.name}")]
     assert (moved / "clone" / "f.txt").is_file()
     assert _entries(home) == []

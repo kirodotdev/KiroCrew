@@ -30,8 +30,8 @@ Reclamation is keyed on PROCESS liveness, never on file age:
   on Linux, no live process outside those groups still uses it
   (:mod:`kiro_crew.agent_scratch_users`); a directory with a live owner is
   never touched (agent processes can outlive a gateway restart), an ownerless
-  directory is never deleted in place, and a garbled owner file is left for a
-  human. A reclaimed directory that holds a git repository keeps only its work:
+  directory is deleted in place only once its repositories' work is saved, and a
+  garbled owner file is left for a human. A reclaimed directory that holds a git repository keeps only its work:
   the unpushed commits and uncommitted changes of each repository are saved in
   ``<data home>/rescue`` (:mod:`kiro_crew.agent_scratch_rescue`) and the tree is
   deleted. A tree whose work cannot be saved that way, and an ownerless one
@@ -1734,7 +1734,8 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
       runtime swap leaves one holding the dead runtime's own directory as its
       ``TMPDIR``. Each such tree logs a WARNING naming it and the pid, on every
       sweep that keeps it.
-    * A dir with NO owner record is never deleted in place. Allocation writes
+    * A dir with NO owner record is never deleted in place unless its git work
+      was saved first (the repository case below). Allocation writes
       a provisional owner atomically-with-creation and fails otherwise, so an
       ownerless dir is one a failed owner update left (:func:`adopt_owner`),
       or a state this code did not produce -- deleting on absence of evidence

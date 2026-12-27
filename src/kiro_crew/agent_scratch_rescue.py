@@ -319,10 +319,21 @@ def argv_name(argv: list[str]) -> str:
 
 
 def _kill(proc: subprocess.Popen[bytes]) -> None:
-    try:
-        platform_compat.kill_process_tree(proc.pid)  # git starts pack-objects below it
-    except OSError:
+    from kiro_crew.runtime_ownership import authorize_runtime_kill
+
+    # The sweep's own git child: no lease is ever taken on it, so the gate only
+    # writes who fired; a refusal still ends the child itself, never its group.
+    if not authorize_runtime_kill(
+        proc.pid,
+        reason="scratch rescue git past its time or output limit",
+        caller="agent_scratch_rescue._kill",
+    ):
         proc.kill()
+    else:
+        try:
+            platform_compat.kill_process_tree(proc.pid)  # git starts pack-objects below it
+        except OSError:
+            proc.kill()
     try:
         proc.wait(timeout=10)
     except subprocess.TimeoutExpired:
@@ -1185,7 +1196,10 @@ def publish(plan: Plan, rescue_root: Path, name: str, now: float) -> Path | None
         for file, size in plan.files.items():
             fd = os.open(
                 plan.staging / file,
-                os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0),
+                os.O_RDONLY
+                | getattr(os, "O_NOFOLLOW", 0)
+                | getattr(os, "O_NONBLOCK", 0)  # a FIFO planted here must not park the sweep
+                | getattr(os, "O_BINARY", 0),
             )
             try:
                 info = os.fstat(fd)
