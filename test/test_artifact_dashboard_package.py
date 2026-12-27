@@ -1405,3 +1405,58 @@ def test_a_theme_texture_written_as_an_inline_data_url_is_kept() -> None:
     css = '.wall{background:url( "data:image/svg+xml,%3Csvg%20xmlns=%27x%27/%3E" )} .b{color:red}'
     p["theme"].update({"css": css})
     assert dp.validate_package(p)["theme"]["css"] == css
+
+
+def test_an_agents_package_turned_into_text_gets_no_version_by_user(tmp_path: Path) -> None:
+    store = ArtifactStore(tmp_path)
+    store.create(name="x", content=json.dumps(package()), kind="dashboard")
+    _owner_write(store, "x", content=json.dumps(package(bound_to=SESSION_BOUND)), actor="agent")
+    art = _owner_write(store, "x", content="text", kind="markdown", actor="agent")
+    assert {e["by"] for e in art.events} == {"agent"}
+
+
+def test_an_agents_silent_package_held_as_text_gets_no_version_by_user(tmp_path: Path) -> None:
+    """Else a later switch to ``dashboard`` would find a version a person seems to have cut."""
+    store = ArtifactStore(tmp_path)
+    store.create(name="x", content="text", kind="markdown")
+    store.update("x", content=json.dumps(package()), actor="agent", snapshot=False)
+    art = store.update("x", content="more text", actor="agent", snapshot=True)
+    assert {e["by"] for e in art.events} == {"agent"}
+
+
+def test_a_crlf_package_over_the_cap_only_as_stored_gets_no_version_by_user(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A version is read with its newlines folded, so its size is judged that way too."""
+    text = json.dumps(package())
+    monkeypatch.setattr(dp, "MAX_PACKAGE_BYTES", len(text.encode()) + 10)
+    store = ArtifactStore(tmp_path)
+    store.create(name="x", content="text", kind="markdown")
+    store.update("x", content=text + "\r\n" * 10, actor="agent", snapshot=False)
+    art = store.update("x", content="more text", actor="agent", snapshot=True)
+    assert {e["by"] for e in art.events} == {"agent"}
+
+
+@pytest.mark.parametrize(
+    "saved",
+    ["[1, 2]", '{"rows": [1, 2]}', '{"kind": "dashboard"}', "{not json", '{"a":' * 100_000],
+    ids=["array", "object", "not-a-package", "not-json", "too-deep"],
+)
+def test_ordinary_json_is_kept_without_the_package_walk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, saved: str
+) -> None:
+    """The validator visits each value in Python, under the lock every artifact write takes."""
+    walked: list[str] = []
+    parse = dp.parse_package
+
+    def record(text: str) -> dict[str, Any]:
+        walked.append(text)
+        return parse(text)
+
+    monkeypatch.setattr(dp, "parse_package", record)
+    store = ArtifactStore(tmp_path)
+    store.create(name="x", content="text", kind="markdown")
+    store.update("x", content=saved)
+    store.update("x", content="agent", actor="agent", snapshot=True)
+    assert store.get("x", version=2).content == saved
+    assert walked == ([saved] if "dashboard" in saved else [])

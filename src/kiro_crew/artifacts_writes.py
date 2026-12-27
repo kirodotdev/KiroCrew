@@ -15,8 +15,10 @@ Instance fields written: none.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac as _hmac
+import json
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
@@ -490,6 +492,57 @@ def create_image(
     return art
 
 
+def _reads_as_package(saved: bytes) -> bool:
+    """Whether a version holding *saved* would read back as a dashboard package.
+    Newlines are folded first, as ``_read_text`` folds them: the size cap counts them.
+    The validator walks every value in Python and the store's lock is held here, so other
+    JSON is turned away on its first character, its size or its ``kind``."""
+    folded = saved.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    if not folded.lstrip().startswith(b"{") or len(folded) > _dashboard.MAX_PACKAGE_BYTES:
+        return False
+    try:
+        text = folded.decode("utf-8")
+        if json.loads(text).get("kind") != _dashboard.DASHBOARD_KIND:
+            return False
+        _dashboard.parse_package(text)
+    except (ArtifactValidationError, ValueError, RecursionError):
+        return False
+    return True
+
+
+def _keep_unversioned_save(
+    store: ArtifactStore, art: Artifact, snapshot_text: str | None = None
+) -> None:
+    """Version a save that the newest version lacks, before an agent's write replaces it.
+    Caller holds *store*'s lock and persists *art*, whose kind may already be the new one.
+    *snapshot_text*: a linked file's text this write versions; an equal save needs no other.
+    Not for a dashboard package, whatever kind holds it: an ``edited`` version by ``user``
+    can approve its page, and an agent may have written it."""
+    kept = store._load_meta(art.slug)
+    versions = store._artifact_dir(art.slug) / "versions"
+    live = versions.parent / "current.html"
+    if _dashboard.DASHBOARD_KIND in (kept.kind, art.kind) or not live.exists():
+        return
+    saved = store._read_bytes(live)
+    if _source_link.holds_old_form(art):  # versioned as given, as in update()
+        saved = _source_link.pending_save_text(store, art).encode("utf-8")
+    if snapshot_text is not None and saved == snapshot_text.encode("utf-8"):
+        return
+    with contextlib.suppress(OSError):  # no such version, or not readable
+        if store._read_bytes(versions / f"v{kept.version}.html") == saved:
+            return
+    if _reads_as_package(saved):
+        return
+    kept.version += 1
+    store._write_bytes(versions / f"v{kept.version}.html", saved)
+    kept.version_kinds[str(kept.version)] = kept.kind
+    # By ``user`` for any text without a version, an agent's own too: that takes a write that
+    # broke off or ``snapshot: false``, which no tool sends, and the text is kept, not lost.
+    store._append_event(kept, type="edited", by="user", version=kept.version)
+    store._write_meta(kept)
+    art.version, art.version_kinds, art.events = kept.version, kept.version_kinds, kept.events
+
+
 def update(
     self: ArtifactStore,
     slug: str,
@@ -517,7 +570,7 @@ def update(
     captured as a numbered version with a lifecycle event. When False
     (the default), the save is silent — the version dropdown stays the
     same and no event is emitted (explicit-snapshot
-    model).
+    model). An agent's write that replaces a save with no version versions it first.
 
     ``actor`` distinguishes lifecycle event types when a snapshot is
     taken: ``"user"`` (default) emits an ``edited`` event; ``"agent"``
@@ -795,6 +848,9 @@ def update(
             if art.source_path and not art.source_copy_only and not mirror_pending:
                 live = self._try_read_source_path(art.source_path, art.source_root)
                 if live is not None:
+                    if actor == "agent":
+                        # The file may have changed since a page save: that text is only here.
+                        _keep_unversioned_save(self, art, live)
                     art.content = live
                     # The file's text replaces the store's copy below. Without a new
                     # token, one read before the link would match again once the link
@@ -839,6 +895,11 @@ def update(
                     art.kind = detected
             prev = self._artifact_dir(slug) / "current.html"
             if content is not None:
+                if actor == "agent":
+                    # Also when the agent sends the saved text unchanged: two equal versions
+                    # are accepted, so the user's save always has one of its own. Each counts
+                    # toward the cap.
+                    _keep_unversioned_save(self, art)
                 art.content_token = self._rotate_content_token_locked(slug)
             prior = _source_link.pending_save_text(self, art) if art.source_mirror_pending else None
             old_form = _source_link.write_save_text(self, art, live_content)

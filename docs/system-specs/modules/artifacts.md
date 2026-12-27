@@ -2821,7 +2821,11 @@ bytes with each `os.linesep` turned back into `\n`, for a version an older Windo
 wrote, which wrote each `\n` that way; or with every `\r\n` and lone `\r` read as `\n`,
 so a version another machine's store wrote, carried in by a restored snapshot, matches
 an unchanged LF file. The MCP `artifact_update` path defaults to snapshots, while
-dashboard Save does not unless it sends `snapshot: true`.
+dashboard Save does not unless it sends `snapshot: true`. Before an agent's content write,
+or its snapshot of a linked file whose text differs, replaces `current.html`, text there
+that the newest version does not hold gets a version of its own, with an `edited` event by
+`user`; a dashboard package, whatever kind holds it, is left out, because such an event can
+approve its page.
 Older versions remain untouched until the prune cap is reached, so any retained
 version can be read via `get(slug, version=N)` or restored as a fresh snapshot by
 `artifact_revert`.
