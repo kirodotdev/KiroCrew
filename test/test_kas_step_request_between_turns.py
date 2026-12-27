@@ -446,8 +446,10 @@ def _parent_request(rid: int) -> JsonRpcMessage:
 
 
 def _outcomes(proc) -> list[tuple[int, str]]:
+    """Each answered request's id with the option picked, or the outcome that picks none."""
     written = [json.loads(c.args[0].decode()) for c in proc.stdin.write.call_args_list]
-    return [(f["id"], f["result"]["outcome"]["optionId"]) for f in written if "result" in f]
+    answers = [(f["id"], f["result"]["outcome"]) for f in written if "result" in f]
+    return [(i, o.get("optionId") or o["outcome"]) for i, o in answers]
 
 
 async def _stall_leaving(handle, queue, rt, left: JsonRpcMessage, *, on_terminal=None):
@@ -847,9 +849,9 @@ async def test_a_request_read_before_a_stop_s_answer_is_refused_in_the_stopped_t
     mode, monkeypatch
 ):
     """A person's Stop: the turn reads every frame until the engine answers the
-    cancel, so a request 64 queued before that answer is refused there in every mode
-    (shown, it would hold that answer), and nothing is left queued for a later turn to
-    start at."""
+    cancel, so a request 64 queued before that answer is answered ``cancelled`` there in
+    every mode (shown, it would hold that answer), and nothing is left queued for a later
+    turn to start at."""
     monkeypatch.setattr(
         session_handle_dispatch, "QUEUE_POLL_SECS", 0.05
     )  # flake-ok: a poll interval shortened so the test runs fast; no assertion rides on it
@@ -866,7 +868,7 @@ async def test_a_request_read_before_a_stop_s_answer_is_refused_in_the_stopped_t
         rt, handle, handle.prompt("work", timeout=FALLBACK_TIMEOUT_SECS), mode
     )
     assert asks == [] and queue.qsize() == 0 and calls == []
-    assert _outcomes(proc) == [(64, "reject_once")]
+    assert _outcomes(proc) == [(64, "cancelled")]
 
 
 @pytest.mark.asyncio
