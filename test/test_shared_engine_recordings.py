@@ -219,19 +219,19 @@ def _goose_state(on: bool, monkeypatch):
 
 def test_rf_row_95_a_shared_goose_session_answers_which_servers_it_placed(monkeypatch):
     """A tool call that asks reads them, so without the answer the turn failed."""
-    from kiro_crew.acp.session_handle_permissions import _claude_mcp_identity_servers
+    from kiro_crew.acp.session_handle_permissions import _placed_and_bridged
 
     state = _goose_state(True, monkeypatch)
     runtime = SimpleNamespace(
-        acp_backend=ACP_BACKEND_GOOSE, _session_harness_states={"s1": state, "s2": None}
+        _harness=harness_for(ACP_BACKEND_GOOSE), _session_harness_states={"s1": state, "s2": None}
     )
-    handle = SimpleNamespace(_runtime=runtime, _session_id="s1")
-    assert _claude_mcp_identity_servers(handle) == (("kirocrew-core", "note"), ())
+    handle = SimpleNamespace(_runtime=runtime, _session_id="s1", _session_key=CHAT)
+    assert _placed_and_bridged(handle) == (("note", "kirocrew-core"), ())
     monkeypatch.setattr(
         "kiro_crew.connections.crew_oauth_proxy.is_connection_server",
         lambda key, name: (key, name) == (CHAT, "note"),
     )
-    assert _claude_mcp_identity_servers(handle) == (("kirocrew-core", "note"), ("note",))
+    assert _placed_and_bridged(handle) == (("note", "kirocrew-core"), ("note",))
 
 
 def test_rf_row_95_the_goose_session_is_mains_with_the_fabric_off(monkeypatch):

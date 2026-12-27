@@ -26,7 +26,7 @@ _SERVERS = {
     "foo": {"command": "/bin/foo"},
     "dropme": {"command": "/bin/dropme"},
     "bare": {"args": ["--no-command"]},
-    "narrowed": {"command": "/bin/narrowed", "disabledTools": ["dangerous"]},
+    "narrowed": {"command": "/bin/narrowed", "disabledTools": ["delete_[ab]*"]},
     "dropbare": {"args": ["--no-command"]},
 }
 

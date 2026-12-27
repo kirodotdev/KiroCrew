@@ -134,6 +134,7 @@ def test_the_shared_runtime_hop_hands_the_scope_to_the_session_state(
     projection = SimpleNamespace(
         params={"mcpServers": handed},
         denied_tools=frozenset(),
+        hidden_tools=frozenset(),
         derived_spec_snapshot=None,
         agent_spec={"name": "kirocrew-worker"},
         zero_tools=False,

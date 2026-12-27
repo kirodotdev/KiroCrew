@@ -437,6 +437,7 @@ def _client_halves(monkeypatch, stored, section, then, confined, spec_side):
         _channel_id=None,
         _session_key="dashboard:a",
         _stub_session_token="tok",
+        _session_agent_spec=None,
     )
     client._acp_backend = ""
     client._mirrorless_member_mounts = lambda stubbed: withheld.append(frozenset(stubbed)) or []

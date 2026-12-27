@@ -68,7 +68,7 @@ def _pi(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
         _session_key="dashboard:chat-1", _channel_id="", _stub_session_token=""
     )
     projection = SimpleNamespace(servers=elements, disabled_tools=())
-    return _broker_only_spec_mounts(client, projection)  # type: ignore[arg-type]
+    return _broker_only_spec_mounts(client, projection, ())  # type: ignore[arg-type]
 
 
 def _codex(elements):

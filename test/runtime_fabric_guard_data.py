@@ -150,6 +150,7 @@ BYTE_MOVE: dict[str, str] = {
     "kiro_crew.dashboard.handlers.work_ledger_store_route": "L8a",
     "kiro_crew.dashboard.session_control_parts.spawn_edge": "L8b",
     "kiro_crew.dashboard.state_parts.slots_patch": "L9",
+    "kiro_crew.mcp_gateway.daemon.telemetry": "L5a",
     "kiro_crew.mcp_gateway.manager_http_regrant": "L5a",
     "kiro_crew.mcp_shared_dispatch_requests": "L5a",
     "kiro_crew.mcp_shared_dispatch_wake": "L5a",
@@ -269,6 +270,8 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.acp.harness.deepseek", "DeepseekHarness.resolve_spawn"),
         # A codex session's MCP launches made its own: off, the array as main sends it.
         ("kiro_crew.acp.harness.codex", "CodexHarness.session_request"),
+        # A server the gateway serves, judged by its declared entry: off, as main records it.
+        ("kiro_crew.acp.harness.base", "HarnessAdapter.note_mcp_servers"),
         # L1, from its hand-over and its tip's switch reads (Guard 4 rows beside).
         ("kiro_crew.acp.harness.kas", "KasHarness.session_extras"),
         ("kiro_crew.acp.harness.kas_projection", "project"),

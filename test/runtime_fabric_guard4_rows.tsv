@@ -11,6 +11,7 @@ kiro_crew.acp.client_mcp_array	_guard_unresolved_mcp_refs	a550dbd7cb7f90b4	shape
 kiro_crew.acp.client_mcp_array	_pooled_broker_stubs	a2e6acbf20cfb6ff	shaped	L5b-1	equals main once single-use locals are inlined	kiro_crew.acp.client_mcp_array:_pooled_broker_stubs	173d58b6e5e7d6e0	40c333ca6243377d
 kiro_crew.acp.client_mcp_array	_resolve_session_mcp_servers	bb47233c320fa07a	main	L5b-1		kiro_crew.acp.client_mcp_array:_resolve_session_mcp_servers	bb47233c320fa07a	e3b0c44298fc1c14
 kiro_crew.acp.client_permissions	_build_permission_event	2843ac79871c5515	main	L6b		kiro_crew.acp.client_permissions:_build_permission_event	2843ac79871c5515	e3b0c44298fc1c14
+kiro_crew.acp.harness.base	HarnessAdapter.note_mcp_servers	72cf2ece93a89f3d	main	L6b		kiro_crew.acp.harness.base:HarnessAdapter.note_mcp_servers	72cf2ece93a89f3d	e3b0c44298fc1c14
 kiro_crew.acp.harness.codex	CodexHarness.session_request	ceaaf1d9849ddd19	main	L6b		kiro_crew.acp.harness.codex:CodexHarness.session_request	ceaaf1d9849ddd19	e3b0c44298fc1c14
 kiro_crew.acp.harness.deepseek	DeepseekHarness.resolve_spawn	1d2613b630079080	main	L6b		kiro_crew.acp.harness.deepseek:DeepseekHarness.resolve_spawn	1d2613b630079080	e3b0c44298fc1c14
 kiro_crew.acp.harness.goose	GooseHarness.prepare_session	5bea2fc866352df2	main	L6b		kiro_crew.acp.harness.goose:GooseHarness.prepare_session	5bea2fc866352df2	e3b0c44298fc1c14

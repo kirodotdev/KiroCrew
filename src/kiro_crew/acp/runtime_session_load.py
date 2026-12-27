@@ -417,9 +417,7 @@ async def load_session(
         )
         # As create: one answer for both halves of the array, with the start's origin.
         if runtime_fabric_on():
-            from kiro_crew.acp.fabric_runtime_session_create import (  # noqa: PLC0415
-                placed_pooled_servers,
-            )
+            from kiro_crew.acp.fabric_runtime_session_create import placed_pooled_servers
 
             spec_side, pooled = await placed_pooled_servers(
                 self, pooled, active_agent, start_priority, session_key or ""
@@ -1029,7 +1027,6 @@ async def load_session(
     if not runtime_fabric_on():
         self._guard_unresolved_mcp_refs(handle, ref_spec, active_agent, wire_servers, mcp_json)
     else:
-        # A worker's MCP selection narrows what its refs are judged against.
         scope = getattr(mirrored, "ref_scope", (None, False))
         self._guard_unresolved_mcp_refs(
             handle, ref_spec, active_agent, wire_servers, mcp_json, ref_scope=scope

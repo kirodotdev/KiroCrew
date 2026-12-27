@@ -41,6 +41,7 @@ def _withheld(tmp_path, monkeypatch, backend: str, scope) -> dict[str, str]:
     projection = SimpleNamespace(
         params={"mcpServers": handed},
         denied_tools=frozenset(),
+        hidden_tools=frozenset(),
         derived_spec_snapshot=None,
         agent_spec=dict(_SPEC),
         zero_tools=False,

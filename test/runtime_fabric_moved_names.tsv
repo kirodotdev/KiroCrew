@@ -111,3 +111,4 @@ context_assembly.turn_message	_worker_mcp	context_assembly.turn_message_rails:_w
 acp.session_handle_mcp	McpConnectProgress	acp.session_handle_mcp_queue_wait:McpConnectProgress	moved
 acp.session_handle_mcp	dataclass	acp.session_handle_mcp_queue_wait:dataclass	moved
 acp.session_handle_mcp	field	acp.session_handle_mcp_queue_wait:field	moved
+mcp_gateway.gatewayd	threading	mcp_gateway.daemon.telemetry:threading	moved

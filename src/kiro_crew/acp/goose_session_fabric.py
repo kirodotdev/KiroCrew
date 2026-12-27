@@ -43,14 +43,6 @@ class FabricGooseSession(goose_mod._GooseSession):
         self._shell: tuple[str, ...] | None = None
         self._write: tuple[str, ...] | None = None
 
-    def _placed_mcp_server_names(self) -> tuple[str, ...]:
-        """The servers this session's last request placed, as ``AcpClient`` names them."""
-        return tuple(sorted(self.placed or ()))
-
-    def _harness_mcp_server_names(self) -> tuple[str, ...]:
-        """Every server goose may state a tool of: the placed ones, as on its own process."""
-        return self._placed_mcp_server_names()
-
     async def adopt_allowlist_spec(self, spec: dict[str, Any] | None) -> None:
         """Take the shell and write allowlists from *spec*, the one the array came from.
 
