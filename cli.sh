@@ -1438,6 +1438,9 @@ print(",".join(named))
   # `set -eu` an unguarded command would exit past the restore and leave the
   # working install orphaned at the backup path.
   if ! _run_step "$TMP/venv-create.log" "Creating virtual environment" "$PY" -m venv "$VENV"; then
+    # Stopped by Ctrl-C or a signal: no failure to explain, so no cause is named. The EXIT
+    # trap puts a moved-aside venv back.
+    if [ -n "$_rs_sig" ]; then err "the install was interrupted. Run the same command again to install Kiro Crew."; fi
     if [ -s "$TMP/venv-create.log" ]; then tail -n 20 "$TMP/venv-create.log" >&2; fi
     _report_disk_full "$TMP/venv-create.log"
     if [ -n "$_VENV_BACKUP" ] && [ -d "$_VENV_BACKUP" ]; then
