@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from kiro_crew import claude_image_strip as strip
+from kiro_crew.agent_sdk import claude_image_strip as strip
 
 _SID = "0f8fad5b-d9cb-469f-a165-70867728950e"
 _BLOCK = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "aGk="}}

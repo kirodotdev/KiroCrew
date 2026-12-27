@@ -514,7 +514,7 @@ class TestRunChatContextOverflow:
 
     @pytest.mark.asyncio
     async def test_a_failed_rewrite_leaves_the_next_message_its_try(self, tmp_path, monkeypatch):
-        from kiro_crew import claude_image_strip
+        from kiro_crew.agent_sdk import claude_image_strip
         from kiro_crew.dashboard.chat import _run_chat
 
         def _disk_full(path):

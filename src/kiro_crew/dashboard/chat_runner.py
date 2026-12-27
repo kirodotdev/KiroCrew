@@ -28,7 +28,6 @@ from typing import (  # noqa: F401
     ParamSpec,
 )
 
-from kiro_crew import claude_image_strip  # noqa: F401
 from kiro_crew import (  # noqa: F401
     context_omissions,
     injection_receipts,
@@ -98,6 +97,7 @@ from kiro_crew.agent_discovery import (
     session_skill_globs,
     warm_project_agent_names,
 )
+from kiro_crew.agent_sdk import claude_image_strip  # noqa: F401
 from kiro_crew.agent_sdk.backend_identity import is_claude_backend_name  # noqa: F401
 from kiro_crew.agent_sdk.capabilities import capabilities_of
 from kiro_crew.agent_sdk.drivers.acp_vocab import AcpRequestTimeout
