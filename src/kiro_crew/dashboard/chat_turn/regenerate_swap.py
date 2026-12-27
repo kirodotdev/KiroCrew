@@ -43,6 +43,7 @@ if TYPE_CHECKING:
         save_slot_off_loop,
         variant_from_row,
     )
+    from kiro_crew.dashboard.chat_turn.file_changes import carried_file_changes
     from kiro_crew.dashboard.chat_turn.segment_flush import _adopt_pending_variants
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot, row_mid
 
@@ -305,11 +306,14 @@ async def settle_regenerate(state: "DashboardState", slot: "_ChatSlot") -> None:
     if isinstance(variants, list):
         swapped["variants"] = variants
         swapped["variant_idx"] = len(variants) - 1
+    files = carried_file_changes(target.rows, reply)
+    if files:
+        swapped["meta"] = {**(reply.get("meta") or {}), **files}
     # No front trim from here until memory shows the swap: a trim would credit a
     # retired row to the frozen prefix after the write removed it from disk.
     slot._swap_in_flight = True
     try:
-        await _replace_previous_reply(state, slot, target, reply, swapped, variants, old)
+        await _replace_previous_reply(state, slot, target, reply, swapped, variants, files, old)
     finally:
         slot._swap_in_flight = False
 
@@ -321,6 +325,7 @@ async def _replace_previous_reply(
     reply: dict[str, Any],
     swapped: dict[str, Any],
     variants: Any,
+    files: dict[str, Any],
     old: set[int],
 ) -> None:
     """The pinned replace write and, once it commits, the same swap in memory."""
@@ -363,6 +368,8 @@ async def _replace_previous_reply(
     if isinstance(variants, list):
         reply["variants"] = variants
         reply["variant_idx"] = len(variants) - 1
+    if files:
+        reply.setdefault("meta", {}).update(files)
     # Memory now shows the swap, so a window copied from here on needs no fix.
     finish_swap(slot)
     slot._resumed_count = 0

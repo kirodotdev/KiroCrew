@@ -112,128 +112,6 @@ def with_blocked_links(out: dict, text: object) -> dict:
     return shown
 
 
-#: The file snapshot fields a reply version owns with its text.
-_VARIANT_FILE_KEYS = ("file_changes", "file_changes_omitted_files")
-
-
-def _variant_file_fields(container: object) -> dict:
-    """One canonical, display-redacted copy of a row or version's file fields."""
-    if not isinstance(container, dict):
-        return {}
-    return {key: _redact_value(container[key]) for key in _VARIANT_FILE_KEYS if container.get(key)}
-
-
-def redact_variant_file_fields(variant: dict) -> dict:
-    """A variant copy whose file fields have the canonical display redaction."""
-    out = dict(variant)
-    for key in _VARIANT_FILE_KEYS:
-        out.pop(key, None)
-    out.update(_variant_file_fields(variant))
-    return out
-
-
-def normalize_variant_file_ownership(row: dict) -> bool:
-    """Move a legacy row's file fields to its newest version.
-
-    Before versions carried file fields, switching changed text but never moved
-    the row's files. Therefore, when no version has either file field, the row's
-    fields belong to the last entry regardless of ``variant_idx``. Returns whether
-    that legacy ownership rule moved fields.
-    """
-    variants = row.get("variants")
-    meta = row.get("meta")
-    if not isinstance(variants, list) or not variants or not isinstance(meta, dict):
-        return False
-    if any(
-        isinstance(variant, dict) and any(key in variant for key in _VARIANT_FILE_KEYS)
-        for variant in variants
-    ):
-        return False
-    fields = _variant_file_fields(meta)
-    newest = variants[-1]
-    if not fields or not isinstance(newest, dict):
-        return False
-    newest.update(fields)
-    for key in _VARIANT_FILE_KEYS:
-        meta.pop(key, None)
-    if not meta:
-        row.pop("meta", None)
-    return True
-
-
-def budget_variant_file_changes(variants: list[dict], shown_idx: object) -> list[dict]:
-    """Bound every version's file snapshots together as one turn.
-
-    The version on screen is charged last, so its texts survive ahead of the
-    others. Paths and each version's existing omitted-file count remain when
-    snapshot texts are demoted. The turn helper supplies both the character and
-    row bounds, including its one protected changed entry.
-    """
-    from kiro_crew.dashboard.chat_runner import (
-        _MAX_SNAPSHOT_PATH_CHARS,
-        _apply_turn_snapshot_budget,
-    )
-
-    bounded = [dict(variant) for variant in variants]
-    shown = shown_idx if isinstance(shown_idx, int) and 0 <= shown_idx < len(bounded) else None
-    order = [index for index in range(len(bounded)) if index != shown]
-    if shown is not None:
-        order.append(shown)
-
-    flattened: list[dict] = []
-    admitted: dict[int, int] = {index: 0 for index in range(len(bounded))}
-    rejected: dict[int, int] = {index: 0 for index in range(len(bounded))}
-    existing_omitted: dict[int, int] = {}
-    last_write = 0
-    for index in order:
-        variant = bounded[index]
-        omitted = variant.get("file_changes_omitted_files")
-        existing_omitted[index] = omitted if isinstance(omitted, int) and omitted > 0 else 0
-        files = variant.get("file_changes")
-        if not isinstance(files, list):
-            variant.pop("file_changes", None)
-            continue
-        for entry in files:
-            if not isinstance(entry, dict):
-                rejected[index] += 1
-                continue
-            path = entry.get("path")
-            if not isinstance(path, str) or len(path) > _MAX_SNAPSHOT_PATH_CHARS:
-                rejected[index] += 1
-                continue
-            carried = dict(entry)
-            # A side that is not text counts as empty: a damaged transcript line
-            # must not stop the chat from loading. The path stays.
-            for side in ("before", "after"):
-                if side in carried and not isinstance(carried[side], str):
-                    carried[side] = ""
-            carried["_variant_owner"] = index
-            carried["_last_write"] = last_write
-            last_write += 1
-            admitted[index] += 1
-            flattened.append(carried)
-
-    kept, _demoted, _dropped = _apply_turn_snapshot_budget(flattened)
-    grouped: dict[int, list[dict]] = {index: [] for index in range(len(bounded))}
-    for entry in kept:
-        owner = entry.pop("_variant_owner", None)
-        if isinstance(owner, int) and owner in grouped:
-            grouped[owner].append(entry)
-
-    for index, variant in enumerate(bounded):
-        files = grouped[index]
-        if files:
-            variant["file_changes"] = files
-        else:
-            variant.pop("file_changes", None)
-        omitted = existing_omitted.get(index, 0) + rejected[index] + admitted[index] - len(files)
-        if omitted > 0:
-            variant["file_changes_omitted_files"] = omitted
-        else:
-            variant.pop("file_changes_omitted_files", None)
-    return bounded
-
-
 def variant_from_row(
     row: dict, *, shown_turn_stats: object = None, shown_subagents: object = None
 ) -> dict:
@@ -278,7 +156,6 @@ def variant_from_row(
     if isinstance(record, dict):
         entry[RECORD_META_KEY] = record
     if isinstance(meta, dict):
-        entry.update(_variant_file_fields(meta))
         mid = meta.get("mid")
         if isinstance(mid, str) and mid and not row.get("variants"):
             entry["mid"] = mid
@@ -362,12 +239,9 @@ def _variant_for_emit(variant: dict) -> dict:
         **{k: v for k, v in bounded.items() if k not in RETIRED_RECORD_KEYS},
         "content": display_variant_content(bounded.get("content", ""), variant),
     }
-    # The page reads a reply's stats and files from its row, which a switch updates;
-    # the variant's copies are only there for the switch to put back. File snapshot
-    # text never leaves the machine in a version list.
+    # The page reads a reply's stats from its row, which a switch updates; the
+    # variant's copy is only there for the switch to put back.
     out.pop("turn_stats", None)
-    for key in _VARIANT_FILE_KEYS:
-        out.pop(key, None)
     # A browsed variant shows its own engine sub-agent record, so it leaves through
     # the redaction its row's record leaves through, never as the line held it.
     from kiro_crew.dashboard.engine_subagent_record import RECORD_META_KEY
@@ -400,38 +274,18 @@ def adopt_variant_text(row: dict, variant: dict) -> None:
     """
     from kiro_crew.dashboard.engine_subagent_record import RECORD_META_KEY
 
-    moved_legacy_files = normalize_variant_file_ownership(row)
     meta = row.get("meta")
     # The row's engine sub-agent record belongs to the variant it shows now. The
     # newest variant is listed when its text is written, before its turn's record
     # is put on the row, so it is given the row's record here before the row moves.
     record = meta.get(RECORD_META_KEY) if isinstance(meta, dict) else None
     variants = row.get("variants")
-    current = None
-    if isinstance(variants, list) and variants:
+    if isinstance(record, dict) and isinstance(variants, list) and variants:
         shown = row.get("variant_idx")
         shown = shown if isinstance(shown, int) else len(variants) - 1
         current = variants[shown] if 0 <= shown < len(variants) else None
-    if isinstance(current, dict):
-        if current is not variant and isinstance(record, dict) and RECORD_META_KEY not in current:
+        if isinstance(current, dict) and current is not variant and RECORD_META_KEY not in current:
             current[RECORD_META_KEY] = record
-        if not moved_legacy_files:
-            # Use the same canonical redacted form as ``variant_from_row``. The row is
-            # the source of truth for the version being left once legacy ownership
-            # has already been resolved.
-            carried_files = _variant_file_fields(meta)
-            for key in _VARIANT_FILE_KEYS:
-                current.pop(key, None)
-            current.update(carried_files)
-    chosen_files = _variant_file_fields(variant)
-    for key in _VARIANT_FILE_KEYS:
-        if key in chosen_files:
-            if not isinstance(meta, dict):
-                meta = {}
-                row["meta"] = meta
-            meta[key] = chosen_files[key]
-        elif isinstance(meta, dict):
-            meta.pop(key, None)
     row["content"] = variant.get("content", "")
     row["ts"] = variant.get("ts", row.get("ts", ""))
     chosen = variant.get(RECORD_META_KEY)

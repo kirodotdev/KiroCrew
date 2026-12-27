@@ -51,11 +51,11 @@ FILE_CHANGES_OLDER_TURN = "older_turn"
 # ``rotate``, so the history reader never re-serves them as transcript rows.
 FILE_CHANGES_ARCHIVE_REASON = "file-changes"
 
-# A row or one of its versions carrying a non-empty ``file_changes`` list,
-# and a non-empty before/after string (an inline copy, or the id of a whole copy
-# in the snapshot store) anywhere in the row. Both match only an unescaped JSON
-# key, never the same words inside a string value (whose quotes are escaped), so
-# they are cheap byte pre-filters ahead of the one ``json.loads`` that decides.
+# A row carrying a non-empty ``file_changes`` list, and a non-empty before/after
+# string (an inline copy, or the id of a whole copy in the snapshot store)
+# anywhere in it. Both match only an unescaped JSON key, never the same
+# words inside a string value (whose quotes are escaped), so they are cheap byte
+# pre-filters ahead of the one ``json.loads`` that decides.
 _FILE_CHANGES_ROW = re.compile(r'"file_changes"\s*:\s*\[\s*\{')
 _FILE_CHANGE_COPY = re.compile(r'"(?:before|after)(?:_blob)?"\s*:\s*"(?!")')
 # The keys naming an entry's whole sides in the snapshot store.
@@ -79,27 +79,11 @@ _OTHER_LINE_BREAKS = (
 )
 
 
-def _file_change_lists(entry: object) -> list[list[object]]:
-    """Every non-empty file-change list the row or one of its versions carries."""
-    if not isinstance(entry, dict):
-        return []
-    lists: list[list[object]] = []
-    meta = entry.get("meta")
-    own = meta.get("file_changes") if isinstance(meta, dict) else None
-    if isinstance(own, list) and own:
-        lists.append(own)
-    variants = entry.get("variants")
-    if isinstance(variants, list):
-        for variant in variants:
-            changes = variant.get("file_changes") if isinstance(variant, dict) else None
-            if isinstance(changes, list) and changes:
-                lists.append(changes)
-    return lists
-
-
 def _is_file_change_row(entry: object) -> bool:
-    """Whether *entry* or one of its versions carries a non-empty file list."""
-    return bool(_file_change_lists(entry))
+    """Whether *entry* is a row whose ``meta.file_changes`` is a non-empty list."""
+    meta = entry.get("meta") if isinstance(entry, dict) else None
+    changes = meta.get("file_changes") if isinstance(meta, dict) else None
+    return isinstance(changes, list) and bool(changes)
 
 
 def _without_file_change_copies(line: str) -> str | None:
@@ -115,30 +99,28 @@ def _without_file_change_copies(line: str) -> str | None:
         row = json.loads(line)
     except ValueError:
         return None
-    change_lists = _file_change_lists(row)
-    if not change_lists:
+    if not _is_file_change_row(row):
         return None
     dropped = False
-    for changes in change_lists:
-        for entry in changes:
-            if not isinstance(entry, dict) or not any(
-                entry.get(key) for key in ("before", "after", *_FILE_CHANGE_BLOB_KEYS)
-            ):
-                continue
-            # The ids go with the copies: the turn keeps neither, and the store's
-            # budget reclaims a copy no newer turn names.
-            for key in _FILE_CHANGE_BLOB_KEYS:
-                entry.pop(key, None)
-            entry.update(
-                before="",
-                after="",
-                truncated=True,
-                content_omitted=True,
-                omitted_reason=FILE_CHANGES_OLDER_TURN,
-            )
-            entry.pop("snapshot_limit_chars", None)
-            entry.pop("turn_budget_chars", None)
-            dropped = True
+    for entry in row["meta"]["file_changes"]:
+        if not isinstance(entry, dict) or not any(
+            entry.get(key) for key in ("before", "after", *_FILE_CHANGE_BLOB_KEYS)
+        ):
+            continue
+        # The ids go with the copies: the turn keeps neither, and the store's
+        # budget reclaims a copy no newer turn names.
+        for key in _FILE_CHANGE_BLOB_KEYS:
+            entry.pop(key, None)
+        entry.update(
+            before="",
+            after="",
+            truncated=True,
+            content_omitted=True,
+            omitted_reason=FILE_CHANGES_OLDER_TURN,
+        )
+        entry.pop("snapshot_limit_chars", None)
+        entry.pop("turn_budget_chars", None)
+        dropped = True
     if not dropped:
         return None
     out = json.dumps(row)

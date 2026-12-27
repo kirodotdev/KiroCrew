@@ -645,6 +645,66 @@ def _apply_turn_snapshot_budget(
     return ordered, demoted, len(dropped)
 
 
+def _joined_change(first: dict[str, Any], last: dict[str, Any]) -> dict[str, Any]:
+    """Two runs' changes to one path as one entry.
+
+    A last write that failed, or that changed nothing, leaves the first run's change
+    standing. Two whole changes that touch, the last starting where the first ended,
+    are one: the first before, the last after. Otherwise the last stands alone: what
+    someone else wrote between the runs is not the agent's change.
+    """
+    from kiro_crew.dashboard.session_files import change_pair, pair_is_excerpt
+
+    failed = "unverified_write"
+    idle = last.get("before") == last.get("after") and not last.get("truncated")
+    if first.get("omitted_reason") != failed and (idle or last.get("omitted_reason") == failed):
+        return first
+    whole = all(change_pair(entry) and not pair_is_excerpt(entry) for entry in (first, last))
+    if whole and first["after"] == last["before"]:
+        return {**last, "before": first["before"]}
+    return last
+
+
+def carried_file_changes(replaced: list[dict[str, Any]], reply: dict[str, Any]) -> dict[str, Any]:
+    """The file fields for a *reply* that takes the place of the *replaced* rows.
+
+    A Regenerate retires those rows, not the edits they record: the files stay
+    changed on disk. So the row that keeps the old reply as a version lists the files
+    of every run, whichever version it shows. Empty when no replaced row has any.
+    A side read back from a transcript line meets the per-file cap here; the turn
+    budget is then spent once over all, on the newest run's files first.
+    """
+    by_path: dict[str, dict[str, Any]] = {}
+    omitted = 0
+    for row in (*replaced, reply):
+        if row is reply and not by_path:
+            return {}
+        meta = row.get("meta") if row.get("role") == "assistant" else None
+        fields = meta if isinstance(meta, dict) else {}
+        count, changes = fields.get("file_changes_omitted_files"), fields.get("file_changes")
+        omitted += count if isinstance(count, int) and count > 0 else 0
+        for change in changes if isinstance(changes, list) else ():
+            path = change.get("path") if isinstance(change, dict) else None
+            if not isinstance(path, str) or not path or len(path) > _MAX_SNAPSHOT_PATH_CHARS:
+                omitted += 1
+                continue
+            entry = dict(change)
+            for side in ("before", "after"):
+                text = entry.get(side)
+                entry[side], cut = _cap_redacted(
+                    text if isinstance(text, str) else "",
+                    _MAX_SNAPSHOT,
+                    _SNAPSHOT_TRUNCATION_MARKER,
+                )
+                if cut:
+                    entry.update(truncated=True, snapshot_limit_chars=_MAX_SNAPSHOT)
+            first = by_path.pop(path, None)
+            by_path[path] = _joined_change(first, entry) if first else entry
+    kept, _demoted, dropped = _apply_turn_snapshot_budget(list(by_path.values()))
+    omitted += dropped
+    return {"file_changes": kept, **({"file_changes_omitted_files": omitted} if omitted else {})}
+
+
 # Appended to a redacted path cut at its bound.
 _PATH_TRUNCATION_MARKER = "..."
 

@@ -10,6 +10,7 @@ import { QueryClientProvider, onlineManager } from '@tanstack/react-query'
 import { newQueryClient } from '../api/queryClient'
 import { createElement, type ReactNode } from 'react'
 import { renderWithProviders } from './helpers'
+import { OfflineWatcher } from '../components/OfflineReading'
 import AssistantMessage from '../pages/chat/AssistantMessage'
 import { useChatPins } from '../hooks/useChatPins'
 import { sseConnected, sseDisconnected } from '../store/dashboardSlice'
@@ -65,5 +66,22 @@ describe('reply More menu offline', () => {
     })
     expect(pinsApi.create).toHaveBeenCalledTimes(1)
     expect(qc.getMutationCache().getAll().some(m => m.state.isPaused)).toBe(false)
+  })
+})
+
+describe('Regenerate and the version on screen', () => {
+  it('names the version this row pages to, and sends nothing while offline', () => {
+    const onRegenerate = vi.fn()
+    const { store } = renderWithProviders(<><OfflineWatcher />
+      <AssistantMessage content="second" isStreaming={false} slotRunning={false} variantIdx={1}
+        variants={[{ content: 'first' }, { content: 'second' }]} onRegenerate={onRegenerate} /></>)
+    const press = () => fireEvent.click(screen.getByRole('button', { name: 'Regenerate response' }))
+    act(() => { store.dispatch(sseConnected()) })
+    fireEvent.click(screen.getByRole('button', { name: 'Previous version' }))
+    press()
+    expect(onRegenerate.mock.calls).toEqual([[0]])
+    act(() => { store.dispatch(sseDisconnected()) })
+    press()
+    expect(onRegenerate).toHaveBeenCalledTimes(1)
   })
 })

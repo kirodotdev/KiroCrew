@@ -1048,7 +1048,17 @@ describe('CrewChatWindow', () => {
     ] }
     renderWindow()
     fireEvent.click(await screen.findByRole('button', { name: 'Regenerate response' }, PEER_ROW_WAIT))
-    await waitFor(() => expect(posted()).toContainEqual(['api/chat/slots/k1/regenerate', { mid: 'm-a' }]))
+    await waitFor(() => expect(posted()).toContainEqual(['api/chat/slots/k1/regenerate', { mid: 'm-a', variant_idx: 0 }]))
+  })
+
+  it('shows a moved-reply refusal in the words of the page, not of the peer', async () => {
+    const { toApiError } = await import('../api/apiError')
+    const refusal = JSON.stringify({ error: 'server wording', code: 'reply_moved' })
+    mocks.crewPeerPost.mockRejectedValueOnce(await toApiError(new Response(refusal, { status: 409 })))
+    renderWindow()
+    fireEvent.click(await screen.findByRole('button', { name: 'Regenerate response' }, PEER_ROW_WAIT))
+    const notice = await screen.findByText(/server wording|disagree about which reply is the newest/)
+    expect(notice.textContent).not.toContain('server wording')
   })
 
   it('regenerates on the PEER without a body when the row has no id', async () => {

@@ -18,7 +18,6 @@ from typing import TYPE_CHECKING, Any, Literal, overload
 
 from kiro_crew.constants import reflow_and_label_glued_option_marker
 from kiro_crew.dashboard.chat_utils import (
-    budget_variant_file_changes,
     strip_provider_budget_banner,
     with_bounded_redaction_records,
 )
@@ -1013,7 +1012,7 @@ def _adopt_pending_variants(slot: _ChatSlot, newest: dict) -> list[dict]:
         pending_list.append(entry)
     pending_list.append(newest)
     slot._pending_variants = []
-    return budget_variant_file_changes(pending_list, len(pending_list) - 1)
+    return pending_list
 
 
 def _schedule_widget_registration(

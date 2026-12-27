@@ -95,6 +95,16 @@ describe('row callbacks keep their identity across streamed frames', () => {
     expect(calls.regenerateSlot).toHaveBeenCalledWith('slot-a')
   })
 
+  it('useRegenerate: sends the clicked row and its version, not the newest row', () => {
+    const ref = { current: next }
+    const { result } = renderHook(() => useRegenerate({
+      activeSlot: 'slot-a', messages: next, messagesRef: ref, slotRunning: false, activeSlotRemoteBound: false,
+      isStreaming: false, setRefusedPress: vi.fn(), showRefusedPress: vi.fn(),
+    }))
+    act(() => { result.current.handleRegenerate(first[1], 1) })
+    expect(calls.regenerateSlot).toHaveBeenCalledWith('slot-a', { mid: 'm2', variant_idx: 1 })
+  })
+
   it('useRegenerate: steps past a trailing taken-back steer to regenerate its reply', () => {
     const dispatch = vi.fn()
     const messages = [

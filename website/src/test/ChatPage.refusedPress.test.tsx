@@ -160,29 +160,29 @@ beforeEach(() => {
 })
 
 describe('refused presses render the notice above the composer', () => {
-  const repliesWithStableRowIds: Array<[string, Msg[]]> = [
+  const repliesWithStableRowIds: Array<[string, Msg[], number]> = [
     ['a second press after the re-run settled', [
       { role: 'user', content: 'hello' },
       { role: 'assistant', content: 'take two', meta: { mid: 'row-settled' }, variants: [{ content: 'take one' }, { content: 'take two' }], variant_idx: 1 },
-    ]],
+    ], 1],
     ['a press after switching away and back', [
       { role: 'user', content: 'hello' },
       { role: 'assistant', content: 'take one', meta: { mid: 'row-switched' }, variants: [{ content: 'take one', ts: 't1' }, { content: 'take two', ts: 't2' }], variant_idx: 0 },
-    ]],
+    ], 0],
     ['a press on the streamed reply before the next row fetch', [
       { role: 'user', content: 'hello' },
       { role: 'assistant', content: 'streamed answer', meta: { mid: 'row-streamed' } },
-    ]],
+    ], 0],
   ]
 
-  it.each(repliesWithStableRowIds)('%s sends the server row id', async (_name, rows) => {
+  it.each(repliesWithStableRowIds)('%s sends the row id and the version shown', async (_name, rows, version) => {
     regenerateSlot.mockResolvedValue({ ok: true })
     await renderWith(rows)
 
     fireEvent.click(screen.getByRole('button', { name: 'Regenerate response' }))
 
     const expected = (rows[1].meta as { mid: string }).mid
-    await waitFor(() => expect(regenerateSlot).toHaveBeenCalledWith('slot-a', expected))
+    await waitFor(() => expect(regenerateSlot).toHaveBeenCalledWith('slot-a', { mid: expected, variant_idx: version }))
   })
 
   it('a row without an id regenerates without one', async () => {
@@ -192,21 +192,6 @@ describe('refused presses render the notice above the composer', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Regenerate response' }))
 
     await waitFor(() => expect(regenerateSlot).toHaveBeenCalledWith('slot-a'))
-  })
-
-  it('translates a moved-reply refusal instead of showing the server language', async () => {
-    regenerateSlot.mockRejectedValue(new ApiError(
-      409,
-      'server wording',
-      JSON.stringify({ error: 'server wording', code: 'reply_moved' }),
-    ))
-    await renderWith([{ role: 'user', content: 'hello' }, { role: 'assistant', content: 'answer', meta: { mid: 'row-a' } }])
-
-    fireEvent.click(screen.getByRole('button', { name: 'Regenerate response' }))
-
-    const notice = await screen.findByTestId('refused-press-error', {}, NOTICE_READY)
-    expect(notice.textContent).toContain('The chat and this page disagree about which reply is the newest. Check for a new reply or load earlier messages, then press Regenerate again.')
-    expect(notice.textContent).not.toContain('server wording')
   })
 
   it('a refused regenerate shows the server reason with the per-action title', async () => {

@@ -17,6 +17,12 @@ describe('friendlyErrText', () => {
     expect(friendlyErrText(500, JSON.stringify({ message: 'kaboom' }))).toBe('kaboom')
   })
 
+  it('gives a moved-reply refusal its own message, on every chat surface', () => {
+    const out = friendlyErrText(409, JSON.stringify({ error: 'server wording', code: 'reply_moved' }))
+    expect(out).toContain('disagree about which reply is the newest')
+    expect(out).not.toContain('server wording')
+  })
+
   it('returns the raw body when it is not JSON', () => {
     expect(friendlyErrText(500, 'plain text error')).toBe('plain text error')
   })

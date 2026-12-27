@@ -11695,7 +11695,7 @@
       "retry_delete_all": "Pour réessayer, appuie à nouveau sur « Effacer ».",
       "could_not_open_this_session": "« {{title}} » n'a pas pu être ouvert. Réessayez.",
       "could_not_regenerate": "Impossible de régénérer",
-      "reply_moved": "Le chat et cette page ne désignent pas la même réponse comme la plus récente. Vérifiez si une nouvelle réponse est arrivée ou chargez les messages précédents, puis appuyez de nouveau sur Régénérer.",
+      "reply_moved": "Le chat et cette page ne désignent pas la même réponse comme la plus récente. Vérifie si une nouvelle réponse est arrivée ou charge les messages précédents, puis appuie de nouveau sur Régénérer.",
       "regenerate_previous_reply": "Version précédente. Conservée si aucune nouvelle réponse n’arrive. L’arrêt maintenant la garde.",
       "regenerate_previous_reply_kept_as_version": "Version précédente. Nouvelle réponse commencée : celle-ci passe dans les flèches de version. L’arrêt garde les deux.",
       "regenerate_new_reply": "Nouvelle version",

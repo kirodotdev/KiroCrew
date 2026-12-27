@@ -59,7 +59,7 @@ export function createCrewWindowRenderers(o: {
   onRewind: (ts: string, content: string, mid?: string) => boolean
   /** The reply that offers Regenerate (the newest, on an idle turn), or null. */
   regenerateRow: ChatMessage | null
-  onRegenerate: () => void
+  onRegenerate: (version: number) => void
 }): readonly MessageRenderer[] {
   const shared = createTranscriptRenderers({ slot: crewWindowSlot(o.instanceId, o.key) })
   return [

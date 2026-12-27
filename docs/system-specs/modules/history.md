@@ -2654,36 +2654,25 @@ no longer destroy older turns.
   taken-back steer too, where
   the runner stamped them (`hidden_reply.reply_turn_stats`, the twin of
   `replyTurnStats`, passed to `variant_from_row` as `shown_turn_stats`); the
-  same fixture pins that twin. The dashboard sends the drawn reply's `mid` with
-  Regenerate. A body that is not valid JSON or not an object is refused
-  `400 invalid_json` before the slot is looked up; a body with no string `mid` uses the
-  body-less compatibility path. When the full server window selects another row,
-  the handler answers `409 reply_moved` before it arms the turn or changes the
-  chat, telling the reader to check for a newer reply or load earlier messages.
-  A row without an id, an older dashboard and an older server keep the body-less
-  behavior. A version owns its file changes with its text. The row's
-  `variant_idx` identifies the version on screen before text-and-files fallback.
-  An older transcript whose versions have no file fields still holds the newest
-  version's files on the row, because the old switch changed text without moving
-  files. `normalize_variant_file_ownership` moves those fields to the last entry
-  before a switch or Regenerate reads them. Regenerate normalizes a deep copy, so
-  an empty turn or failed replacement leaves the live row unchanged. Every switch
-  re-applies the shared version-file budget with the chosen index as shown, and a
-  refused save restores content, metadata, versions and index from the pre-switch
-  snapshot. The budget step trusts its already-redacted input; row-to-version
-  moves redact through `_variant_file_fields`, and restored disk variants pass
-  through `redact_variant_file_fields` before their list is built and budgeted.
-  All versions share one turn snapshot budget, with the shown version charged
-  last; other versions keep their paths and omitted-file counts when their texts
-  are demoted. The frozen-prefix file-change bound walks the row's own file list
-  and every version's through `_file_change_lists`, so its parsed row count agrees
-  with `_FILE_CHANGES_ROW` and `_FILE_CHANGE_COPY` and older version copies are
-  archived then reduced to paths. File snapshot text stays on this machine and is
-  removed from version entries on the wire. The Files tab and the Artifacts list
-  read the row's shown-version files; a hidden version's paths appear there after
-  a switch puts that version on the row. The Git tab lists the repositories the
-  chat's tool calls touched, up to its own limit; after a gateway restart that
-  list is seeded from the same row files. A stored alternation placeholder keeps its own rule, checked first:
+  same fixture pins that twin. The dashboard sends the pressed reply's `mid`, and
+  the `variant_idx` of the version it showed, with Regenerate. A body that is not valid JSON or not an object is
+  refused `400 invalid_json` before the slot is looked up; a body with no string
+  `mid` uses the body-less compatibility path. When the full server window selects
+  another row, the handler answers `409 reply_moved` before it arms the turn or
+  changes the chat, telling the reader to check for a newer reply or load earlier
+  messages. A row without an id, an older dashboard and an older server keep the
+  body-less behavior. The version cap keeps the version the press named beside the
+  one the row shows, since another tab can have switched the row. The files a reply
+  changed belong to the row, not to a version: they stay changed on disk whichever
+  text is shown. A switch moves no files. The swap carries the retired rows'
+  `file_changes` onto the reply that takes their versions
+  (`file_changes.carried_file_changes`): one entry per path, the per-file cap on each
+  side, and one turn budget over all, the newest run's files first. Two whole changes
+  to one path join when the second starts where the first ended; a second write that
+  failed or changed nothing leaves the first; otherwise the newest stands alone, so
+  what someone else wrote between the runs is not shown as the agent's. A refused
+  swap carries nothing. The Files tab lists a carried edit at the row's time. A stored
+  alternation placeholder keeps its own rule, checked first:
   it is the target only when its turn has no other reply. A turn whose replies
   are otherwise all hidden is refused `no_assistant_message`, after the
   refusals that answer first.

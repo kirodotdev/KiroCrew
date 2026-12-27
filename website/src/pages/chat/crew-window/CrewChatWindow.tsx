@@ -712,7 +712,7 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
       return true
     },
     regenerateRow,
-    onRegenerate: () => mutate({ path: slotPath + '/regenerate', body: regenerateMid ? { mid: regenerateMid } : undefined }),
+    onRegenerate: (version) => mutate({ path: slotPath + '/regenerate', body: regenerateMid ? { mid: regenerateMid, variant_idx: version } : undefined }),
   }), [instanceId, key, name, running, actionPending, connected, slotPath, mutate, regenerateRow, regenerateMid, recoverIntoDraft, speakSent])
   const picker = useCrewWindowModelPicker({
     instanceId, slotKey: crewWindowSlot(instanceId, key), slotPath, slot: slotQ.data, caps: capsQ.data, enabled: versionOk, onWritten: settle,

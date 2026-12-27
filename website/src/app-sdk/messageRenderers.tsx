@@ -588,7 +588,7 @@ export interface AssistantBubbleOptions {
   messageTs?: string
   /** The bubble's own Regenerate action (its hover row), for the host that
    *  can regenerate this reply. Absent: no Regenerate. */
-  onRegenerate?: () => void
+  onRegenerate?: (version: number) => void
   /** The LOCAL slot these rows belong to. Set, the reply draws its lock tags
    *  from `meta.redactions` and their card offers the owner's reveal of the
    *  removed value, and its Blocked link card can allow the host for this

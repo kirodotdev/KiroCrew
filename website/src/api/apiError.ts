@@ -380,6 +380,7 @@ export const friendlyErrText = (status: number, body: string): string => {
   // Shown in the reader's language, not the gateway's English sentence; the
   // code decides, never the prose.
   if (errorBodyCode(body) === FILE_PENDING_REVIEW_CODE) return filePendingReviewMessage()
+  if (errorBodyCode(body) === 'reply_moved') return i18nT('pages.chatPage.reply_moved')
   // `config_unreadable` is NOT mapped here: other routes send it for other files
   // (mcp.json, channel settings), so only `saveFailureText`, at config.json
   // saves, turns it into the config.json sentence.

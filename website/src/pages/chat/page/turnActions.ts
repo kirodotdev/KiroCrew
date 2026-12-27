@@ -10,7 +10,6 @@ import { useMessageQuote } from '../../../chat-core/composer/useMessageQuote'
 import { type MessageQuote, stripQuoteBlock } from '../../../chat-core/composer/messageQuote'
 import { markDictated } from '../../../chat-core/composer/dictationProvenance'
 import { api } from '../../../api/client'
-import { apiErrorCode } from '../../../api/apiError'
 import { resolveAskAfterSend } from '../../../lib/resolveAskAfterSend'
 import { isSystemNoticeRow } from '../../../lib/systemNotice'
 import { injectOpensTurn } from '../RecoveryCard'
@@ -280,10 +279,7 @@ export function useRefusedPress() {
   // member from the single render-site call.
   const [refusedPress, setRefusedPress] = useState<{ action: RefusedPressAction; message: string } | null>(null)
   const showRefusedPress = useCallback((action: RefusedPressAction, e: unknown) => {
-    const message = apiErrorCode(e) === 'reply_moved'
-      ? i18nT('pages.chatPage.reply_moved')
-      : e instanceof Error && e.message ? e.message : String(e)
-    setRefusedPress({ action, message })
+    setRefusedPress({ action, message: e instanceof Error && e.message ? e.message : String(e) })
   }, [])
   return {
     refusedPress, setRefusedPress, showRefusedPress,
@@ -305,20 +301,6 @@ interface RegenerateOptions {
   showRefusedPress: (action: RefusedPressAction, e: unknown) => void
 }
 
-/** The newest assistant row the page draws as a reply. */
-export function latestTextReplyIndex(messages: readonly ChatMessage[]): number {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    // Agree with renderMessage's skip: a hidden invisible-only row draws
-    // nothing, so anchoring Regenerate/variant-switching on it would make
-    // those affordances unreachable for the rest of a quiet monitor run.
-    // System-notice rows (compaction / session reload) are passed over too:
-    // they draw a system card, not a reply, so hosting Regenerate/variant
-    // switching on them would target the wrong row.
-    if (messages[i].role === 'assistant' && !isHiddenReplyAt(messages[i], messages, i) && !isSystemNoticeRow(messages[i])) return i
-  }
-  return -1
-}
-
 /**
  * Regenerating the last reply: which row is the newest text reply, the regenerate
  * press and its spinner (with the streaming and safety-timeout resets), plus the two
@@ -329,7 +311,18 @@ export function latestTextReplyIndex(messages: readonly ChatMessage[]): number {
 export function useRegenerate({
   activeSlot, messages, messagesRef, slotRunning, activeSlotRemoteBound, isStreaming, setRefusedPress, showRefusedPress,
 }: RegenerateOptions) {
-  const lastTextIdx = useMemo(() => latestTextReplyIndex(messages), [messages])
+  const lastTextIdx = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      // Agree with renderMessage's skip: a hidden invisible-only row draws
+      // nothing, so anchoring Regenerate/variant-switching on it would make
+      // those affordances unreachable for the rest of a quiet monitor run.
+      // System-notice rows (compaction / session reload) are passed over too:
+      // they draw a system card, not a reply, so hosting Regenerate/variant
+      // switching on them would target the wrong row.
+      if (messages[i].role === 'assistant' && !isHiddenReplyAt(messages[i], messages, i) && !isSystemNoticeRow(messages[i])) return i
+    }
+    return -1
+  }, [messages])
   // A press re-runs the newest turn (handleRegenerate's boundary below), so only
   // a reply inside it carries Regenerate: when that turn's only reply is hidden, no row does.
   const regenerateIdx = useMemo(() => {
@@ -381,7 +374,9 @@ export function useRegenerate({
   // Reads `messagesRef`, not `messages`: the array is new on every streamed
   // frame, and this callback feeds the transcript renderers memo, so a
   // `messages` dep re-rendered every mounted row on every frame.
-  const handleRegenerate = useCallback(() => {
+  // *pressed* is the row the button was drawn on and *version* the one it showed:
+  // `messages` can already hold a newer reply than the one the person pressed.
+  const handleRegenerate = useCallback((pressed?: ChatMessage, version?: number) => {
     if (!activeSlot || regenerating || slotRunning || activeSlotRemoteBound) return
     const messages = messagesRef.current
     // Mirror the server's scan exactly (chat_regenerate.py): only a slot whose
@@ -425,10 +420,9 @@ export function useRegenerate({
       setReplacingMids(mids)
     }
     setRegenerating(true)
-    const pressedIdx = latestTextReplyIndex(messages)
-    const pressedMid = pressedIdx >= 0 ? messages[pressedIdx].meta?.mid : undefined
-    const regenerate = typeof pressedMid === 'string' && pressedMid
-      ? api.regenerateSlot(activeSlot, pressedMid)
+    const mid = pressed?.meta?.mid
+    const regenerate = typeof mid === 'string' && mid
+      ? api.regenerateSlot(activeSlot, { mid, variant_idx: version })
       : api.regenerateSlot(activeSlot)
     regenerate.catch((e: unknown) => {
       showRefusedPress('regenerate', e)

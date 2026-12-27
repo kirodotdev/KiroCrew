@@ -80,34 +80,6 @@ def _card(i: int) -> dict[str, Any]:
     }
 
 
-def _version_card(i: int, *, two_lists: bool = False) -> dict[str, Any]:
-    """An assistant row whose stored versions own file changes, not row meta."""
-    changes = [
-        {
-            "path": f"/repo/version-{i}.py",
-            "before": f"old version {i}\n" * 20,
-            "after": f"new version {i}\n",
-        }
-    ]
-    versions = [{"content": f"old {i}", "file_changes": changes}, {"content": f"new {i}"}]
-    if two_lists:
-        versions[1]["file_changes"] = [
-            {
-                "path": f"/repo/version-new-{i}.py",
-                "before": f"older new version {i}\n",
-                "after": f"newer new version {i}\n",
-            }
-        ]
-    return {
-        "role": "assistant",
-        "content": f"new {i}",
-        "ts": _ts(2 * i + 1),
-        "meta": {"mid": f"version-mid-{i}"},
-        "variants": versions,
-        "variant_idx": 1,
-    }
-
-
 def _plain(i: int) -> dict[str, Any]:
     return {
         "role": "user",
@@ -354,59 +326,6 @@ class TestCompactOlderFileChangeCopies:
 
         assert not out[0].endswith("\n")
         assert originals == [line + "\n"]
-
-    def test_an_older_versions_copies_are_dropped_and_its_paths_stay(self) -> None:
-        row = _version_card(0)
-        [line] = self._lines([row])
-
-        out, originals = compact_older_file_change_copies([line], keep_rows=0)
-
-        saved = json.loads(out[0])
-        change = saved["variants"][0]["file_changes"][0]
-        assert change["path"] == "/repo/version-0.py"
-        assert (change["before"], change["after"]) == ("", "")
-        assert change["content_omitted"] is True
-        assert change["omitted_reason"] == FILE_CHANGES_OLDER_TURN
-        assert originals == [line]
-
-    def test_the_second_save_streams_a_prefix_after_version_copies_are_cut(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, keep
-    ) -> None:
-        keep(1)
-        rows = [_plain(0), _version_card(0), _plain(1), _card(1)]
-        state, slot, _path = _loaded_slot(tmp_path, monkeypatch, rows, window=2)
-
-        assert _save_slot_to_history(state, slot) is True
-        slot._frozen_prefix_cache = None
-        slot._append_basis = None
-        slot._dirty = True
-        real = transcript_merge._streamed_prefix_source
-        results: list[object] = []
-
-        def recording(*args: Any, **kwargs: Any) -> object:
-            result = real(*args, **kwargs)
-            results.append(result)
-            return result
-
-        monkeypatch.setattr(transcript_merge, "_streamed_prefix_source", recording)
-        assert _save_slot_to_history(state, slot) is True
-        assert results and results[0] is not None
-
-    def test_a_row_with_version_file_lists_is_counted_once(self) -> None:
-        older = _version_card(0, two_lists=True)
-        newer = _version_card(1)
-        lines = self._lines([older, newer])
-
-        out, originals = compact_older_file_change_copies(lines, keep_rows=1)
-
-        saved_old, saved_new = map(json.loads, out)
-        assert not any(
-            change.get("before") or change.get("after")
-            for version in saved_old["variants"]
-            for change in version.get("file_changes", [])
-        )
-        assert saved_new == newer
-        assert originals == [lines[0]]
 
     @pytest.mark.parametrize("seed", range(300))
     def test_the_bound_holds_for_any_history(self, seed: int) -> None:
