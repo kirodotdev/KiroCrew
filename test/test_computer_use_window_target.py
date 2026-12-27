@@ -43,6 +43,7 @@ from kiro_crew.computer_use import (
     windows_driver,
 )
 from kiro_crew.computer_use.backend import ComputerUseBackend
+from kiro_crew.computer_use.render import UNLISTED_WINDOWS_NOTE
 from kiro_crew.computer_use.types import (
     ALL_TOOLS,
     ERROR_PREFIX,
@@ -53,7 +54,6 @@ from kiro_crew.computer_use.types import (
     PLATFORM_WINDOWS,
     READ_ONLY_TOOLS,
     TOOL_LIST_WINDOWS,
-    UNLISTED_WINDOWS_NOTE,
     AppRef,
     DriverResult,
     WindowRef,

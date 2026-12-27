@@ -32,10 +32,10 @@ from kiro_crew.computer_use import (
     other_space_macos,
     render,
 )
+from kiro_crew.computer_use.render import UNLISTED_WINDOWS_NOTE
 from kiro_crew.computer_use.types import (
     ERROR_PREFIX,
     TOOL_LIST_WINDOWS,
-    UNLISTED_WINDOWS_NOTE,
     AppRef,
     DriverResult,
 )
@@ -174,6 +174,12 @@ def test_a_macos_enumeration_failure_is_the_driver_guards_refusal(monkeypatch):
     monkeypatch.setattr(apps_macos, "list_windows", broken)
     result = macos_driver.MacOSBackend().list_windows(_NOTES)
     assert (result.ok, result.text) == (False, "list_windows failed unexpectedly (RuntimeError)")
+
+
+def test_the_macos_drivers_listing_verb_is_the_mixins():
+    """``MacOSBackend`` has ``list_windows`` from ``apps_macos.MacOSWindows``, named in its
+    bases ahead of ``ComputerUseBackend``, so the refusing default never answers on macOS."""
+    assert macos_driver.MacOSBackend.list_windows is apps_macos.MacOSWindows.list_windows
 
 
 def _slides(window_id: int, title: str) -> "macos_ffi.WindowInfo":

@@ -3,12 +3,12 @@
 The one import path for EVERY constant and frozen dataclass the computer-use
 package uses (docs/system-specs/common/code-style.md: no hardcoded strings/values
 in business logic). Two sibling modules define part of it, and this module
-re-exports every name they define: ``types_tools`` holds the tool names and the
-vocabulary and bounds of a call's arguments, and ``types_cursor_motion`` the
-cosmetic cursor's path, spring and sampling numbers. Deliberately
-platform-free and dependency-free — this module imports nothing from
-``kiro_crew`` but those two, which import nothing, and never touches ctypes, so
-it loads identically on macOS, Linux, Windows and in CI.
+re-exports every name they define: ``types_tools`` holds the tool names, the
+vocabulary and bounds of a call's arguments and the window reference a listing
+returns, and ``types_cursor_motion`` the cosmetic cursor's path, spring and sampling
+numbers. Deliberately platform-free and dependency-free — this module imports nothing
+from ``kiro_crew`` but those two, which import nothing of the package, and never
+touches ctypes, so it loads identically on macOS, Linux, Windows and in CI.
 
 The exceptions live here too: they are part of the seam contract that
 ``backend.py`` publishes and the platform drivers raise, and keeping them
@@ -119,6 +119,7 @@ from kiro_crew.computer_use.types_tools import (  # noqa: F401 - re-exported for
     WINDOWS_ACTION_SELECT,
     WINDOWS_ACTION_TOGGLE,
     WINDOWS_SUPPORTED_ACTIONS,
+    WindowRef,
 )
 
 # ── Platform identifiers ──
@@ -634,20 +635,6 @@ UNLISTED_APPS_NOTE = (
 NO_APPS_NOTE = (
     "No application computer use may drive has an on-screen window. "
     f"{UNLISTED_APPS_NOTE} Other apps can still be open."
-)
-WINDOWS_HEADER = "{count} on-screen window(s) of '{app}' (rects in screen coordinates):"
-#: ``computer_list_windows`` leaves out each window the target policy refuses, so a
-#: listing that does not say so reads as every window the app has, and an empty one
-#: as an app whose windows all closed. Static, like :data:`UNLISTED_APPS_NOTE`: it
-#: names no hidden window and counts none, so nothing refused reaches the model. A
-#: window whose title could not be read is left out too, as that policy could not
-#: judge it. So is a window on another Space, which the listing does not read: the
-#: last sentence says so in the words of ``render.OTHER_SPACE_MARK``, since the app
-#: list can show the same app with that mark.
-UNLISTED_WINDOWS_NOTE = (
-    "Windows blocked in Computer Use settings or by its built-in denylist, and windows "
-    "whose title could not be read, are never listed. Neither is a window that is not "
-    "on the user's screen now."
 )
 
 # ── Permission probe states (ADVISORY ONLY — never a hard gate) ──
@@ -1404,24 +1391,6 @@ class DriverResult:
     moved_pointer: bool = False
     effect: "EffectFact | None" = None
     windows: "tuple[WindowRef, ...]" = ()
-
-
-@dataclass(frozen=True)
-class WindowRef:
-    """One on-screen window of an application, for ``computer_list_windows``.
-
-    ``window_id`` is an opaque handle: the CoreGraphics window number on macOS. It is
-    only meaningful together with the app it was listed for, because the window server
-    recycles the numbers.
-
-    ``bounds`` is the screen rect in the package's top-left convention, or ``None``
-    when the window server did not report one. A small rect is worth showing: a
-    66x20 helper window is told apart from the document window by its size.
-    """
-
-    window_id: int
-    title: str = ""
-    bounds: "tuple[float, float, float, float] | None" = None
 
 
 @dataclass(frozen=True)

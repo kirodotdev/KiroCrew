@@ -50,9 +50,7 @@ from kiro_crew.computer_use.types import (
     TREE_INDENT,
     UNLISTED_ACTIONS,
     UNLISTED_APPS_NOTE,
-    UNLISTED_WINDOWS_NOTE,
     WINDOW_ORIGIN_NOTE,
-    WINDOWS_HEADER,
     AppRef,
     ElementRec,
     Snapshot,
@@ -118,8 +116,22 @@ APPS_CUT_NOTE = (
     "… {count} more, not listed for length. Each still answers to its name; a name that "
     "several share takes the first of them."
 )
+WINDOWS_HEADER = "{count} on-screen window(s) of '{app}' (rects in screen coordinates):"
 #: Ends a window listing over :data:`TREE_RESPONSE_BUDGET`.
 WINDOWS_CUT_NOTE = "… {count} more, not listed for length."
+#: ``computer_list_windows`` leaves out each window the target policy refuses, so a
+#: listing that does not say so reads as every window the app has, and an empty one
+#: as an app whose windows all closed. Static, like :data:`UNLISTED_APPS_NOTE`: it
+#: names no hidden window and counts none, so nothing refused reaches the model. A
+#: window whose title could not be read is left out too, as that policy could not
+#: judge it. So is a window on another Space, which the listing does not read: the
+#: last sentence says so in the words of ``render.OTHER_SPACE_MARK``, since the app
+#: list can show the same app with that mark.
+UNLISTED_WINDOWS_NOTE = (
+    "Windows blocked in Computer Use settings or by its built-in denylist, and windows "
+    "whose title could not be read, are never listed. Neither is a window that is not "
+    "on the user's screen now."
+)
 #: What a tree over the budget gives each title of its header, its selection, and one row.
 #: Together they leave room for rows whatever the window says.
 TITLE_SHARE = 1_000

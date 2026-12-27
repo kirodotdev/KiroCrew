@@ -223,7 +223,7 @@ _REASON_SKY_WINDOW_GONE = (
 )
 
 
-class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
+class MacOSBackend(live_capture_macos.MacOSLiveFrame, apps_macos.MacOSWindows, ComputerUseBackend):
     """Accessibility + CoreGraphics driver for macOS.
 
     Constructing this class does NOT load a framework: the FFI layer binds lazily
@@ -330,11 +330,6 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
     def window_bounds_refusal(self, app: AppRef) -> "str | None":
         """The dialog's refusal when *app* names an app-modal dialog, which has no rect."""
         return point_refusals_macos.modal_dialog(app)
-
-    def list_windows(self, app: AppRef) -> DriverResult:
-        return _guarded(
-            "list_windows", lambda: DriverResult(ok=True, windows=apps_macos.list_windows(app))
-        )
 
     def launch_app(
         self,

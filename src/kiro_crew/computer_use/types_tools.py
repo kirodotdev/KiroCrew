@@ -1,16 +1,19 @@
 """The computer-use tool names, and the vocabulary and bounds of a call's arguments.
 
 ``types`` re-exports every name defined here and stays the import path callers use.
-This module imports nothing, so it loads the same way on every platform.
+This module imports nothing of the package, and of the standard library only
+``dataclasses``, for :class:`WindowRef`, so it loads the same way on every platform.
 
 It holds the MCP tool names and their read and mutate classes, the click methods and
 which of them move the real pointer, the Windows named actions, the mouse buttons, the
 screen-coordinate and click-count bounds, the drag path shapes and step bounds, the
-tree-walk budgets and argument length caps the tool schemas validate, and the scroll
-directions and page bounds.
+tree-walk budgets and argument length caps the tool schemas validate, the scroll
+directions and page bounds, and the window reference a window listing returns.
 """
 
 from __future__ import annotations
+
+from dataclasses import dataclass
 
 # ── MCP tool names (server ``kirocrew-computer``) ──
 # All prefixed ``computer_`` so a browser tool can never collide with one of
@@ -236,3 +239,22 @@ SCROLL_DIRECTIONS: tuple[str, ...] = (SCROLL_UP, SCROLL_DOWN, SCROLL_LEFT, SCROL
 DEFAULT_SCROLL_PAGES = 1.0
 MIN_SCROLL_PAGES = 0.1
 MAX_SCROLL_PAGES = 20.0
+
+
+# ── Window listing ──
+@dataclass(frozen=True)
+class WindowRef:
+    """One on-screen window of an application, for ``computer_list_windows``.
+
+    ``window_id`` is an opaque handle: the CoreGraphics window number on macOS. It is
+    only meaningful together with the app it was listed for, because the window server
+    recycles the numbers.
+
+    ``bounds`` is the screen rect in the package's top-left convention, or ``None``
+    when the window server did not report one. A small rect is worth showing: a
+    66x20 helper window is told apart from the document window by its size.
+    """
+
+    window_id: int
+    title: str = ""
+    bounds: "tuple[float, float, float, float] | None" = None

@@ -14,6 +14,9 @@ Two jobs, and the second is security-critical:
 It also owns :func:`is_frontmost`, the one question here the window list cannot
 answer: the active app is not always the owner of the front window.
 
+:class:`MacOSWindows` is ``MacOSBackend``'s window-listing verb, kept here beside
+:func:`list_windows`, the enumeration it runs.
+
 **Never a process-name search.** Not ``pgrep``, not ``ps``, not a name scan of
 any kind — the string does not appear in this module and a test asserts that.
 The reason is a reproduced failure, not a style preference: ``pgrep -n "Google
@@ -55,6 +58,7 @@ from dataclasses import dataclass, replace
 from typing import Callable, NamedTuple
 
 from kiro_crew.computer_use import enable_state, floors, macos_ffi, other_space_macos, policy
+from kiro_crew.computer_use.backend import run_guarded
 
 # The real-pointer confinement verdict has its own module; this stays its import path.
 from kiro_crew.computer_use.point_guard_macos import (
@@ -71,6 +75,7 @@ from kiro_crew.computer_use.types import (
     TOOL_LIST_APPS,
     AppRef,
     ComputerUseError,
+    DriverResult,
     LaunchIdentity,
     PolicyConfig,
     WindowRef,
@@ -477,6 +482,20 @@ def list_windows(app: AppRef) -> "tuple[WindowRef, ...]":
     )
 
 
+class MacOSWindows:
+    """``MacOSBackend``'s window-listing verb, kept beside the enumeration it runs.
+
+    Listed before ``ComputerUseBackend`` in ``MacOSBackend``'s bases, so it overrides
+    that class's refusing default.
+    """
+
+    def list_windows(self, app: AppRef) -> DriverResult:
+        def run() -> DriverResult:
+            return DriverResult(ok=True, windows=list_windows(app))
+
+        return run_guarded("list_windows", run)
+
+
 def resolve_identity(pid: int) -> AppIdentity:
     """The OS-resolved identity of *pid*. Never raises.
 
@@ -865,6 +884,7 @@ __all__ = [
     "IDENTITY_CACHE_TTL_SECS",
     "Listing",
     "MAX_INFO_PLIST_BYTES",
+    "MacOSWindows",
     "PointVerdict",
     "WINDOW_MOVED",
     "WINDOW_REFUSED",
