@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from kiro_crew import _process_group_supervisor
 from kiro_crew.cloud import host_pod_job as job_mod
 from kiro_crew.cloud import host_pod_job_up as job_up
 
@@ -169,6 +170,9 @@ def test_a_kernel_that_cannot_stop_a_pod_by_identity_reads_none(monkeypatch) -> 
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="detached pods are Linux only")
+@pytest.mark.skipif(
+    not _process_group_supervisor.can_reap(), reason="needs a kernel with pidfd"
+)
 def test_the_pidfd_probe_passes_on_this_kernel() -> None:
     """The probe text runs as it stands on a Linux kernel with pidfd (5.3 or later)."""
     probe = [sys.executable, "-c", job_up.PIDFD_PROBE]

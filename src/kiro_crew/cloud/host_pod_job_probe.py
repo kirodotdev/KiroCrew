@@ -148,9 +148,9 @@ def old_target(j: Any, repo: str, commit: str) -> None:
 
 
 def _carries(j: Any, repo: str, commit: str, path: str) -> bool:
-    argv = [j.git_bin(), "-C", repo, "ls-tree", "--name-only", commit, "--", path]
+    argv = [j.git_bin(), "-C", repo, "ls-tree", "--name-only", "-z", commit, "--", path]
     done = j.run(argv, timeout=60)
-    return done.returncode == 0 and done.stdout.strip() == path
+    return done.returncode == 0 and done.stdout.split("\0")[0] == path
 
 
 #: Where Linux says which boot this is; it changes on every boot.

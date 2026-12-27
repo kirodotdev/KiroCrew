@@ -101,7 +101,7 @@ def channel_namespace_of(key: str) -> str:
 
 #: Session key -> the channel conversations whose running turns drive it: a channel that
 #: resumed a dashboard session runs its turns under that session's own key. In memory only.
-_DRIVERS: dict[str, list[str]] = {}
+_DRIVERS: dict[str, list[str]] = {}  # process-cache-ok: emptied as each driven turn ends
 
 
 @contextmanager

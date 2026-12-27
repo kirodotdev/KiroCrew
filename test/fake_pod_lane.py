@@ -209,6 +209,7 @@ class FakeHost:
         # Its pod service is given the data home the CLI uses, as the job asks (``able``).
         (site / "config.py").write_text(_STUB_CONFIG, encoding="utf-8")
         self.site = root / "stub-site"
+        pass_the_kernel_probe(self.site)
         stub.chmod(0o755)
         # The preflight needs a Node.js at the dashboard's floor whatever the test computer
         # has on its fixed PATH: one that says it is, and passes anything else on.
@@ -246,6 +247,27 @@ class FakeHost:
             _kill_group(state)
         for proc_file in (self.home / "kirocrew-host-pods" / "pods").glob("*/*.proc.json"):
             _kill_group(proc_file)
+
+
+#: A fake host's pods are fakes, so the driver's kernel probe passes on a test runner
+#: whose kernel has no pidfd. Only the probe's own process is changed.
+_PROBE_SHIM = (
+    'try:\n'
+    '    with open("/proc/self/cmdline", "rb") as handle:\n'
+    '        probe = b"pidfd_send_signal(os.pidfd_open" in handle.read()\n'
+    'except OSError:\n'
+    '    probe = False\n'
+    'if probe:\n'
+    '    import os, signal\n'
+    '    os.pidfd_open = lambda pid, flags=0: 0\n'
+    '    signal.pidfd_send_signal = lambda *args: None\n'
+)
+
+
+def pass_the_kernel_probe(site: Path) -> None:
+    """Put the probe's stand-in on *site*, a fake host's ``PYTHONPATH``."""
+    site.mkdir(parents=True, exist_ok=True)
+    (site / "sitecustomize.py").write_text(_PROBE_SHIM, encoding="utf-8")
 
 
 def _kill_group(record: Path) -> None:

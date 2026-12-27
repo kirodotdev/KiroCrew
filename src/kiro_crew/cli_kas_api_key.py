@@ -35,6 +35,8 @@ import time
 import warnings
 from pathlib import Path
 
+from kiro_crew.atomic_write import rename_with_retry
+
 #: The line ``--api-key-sealed`` and ``--api-key-stdin`` print once the key is saved and a
 #: new chat's engine signs in with it.
 SAVED_LINE = "Signed in to Kiro Crew with a Kiro API key."
@@ -183,7 +185,7 @@ def _take_receive_key(payload: str) -> bytes:
             continue
         claimed = path.with_name(f"{path.name}.{secrets.token_hex(8)}.taken")
         try:
-            os.rename(path, claimed)
+            rename_with_retry(path, claimed)
         except FileNotFoundError:
             return b""  # another command with this payload took it first
         os.unlink(claimed)

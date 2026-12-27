@@ -17,7 +17,7 @@ from typing import Iterable
 
 from kiro_crew.atomic_write import atomic_write
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("kiro_crew.config.loader")
 
 #: Beside ``.env`` in the data home: one credential name per line.
 FILE_NAME = ".env-launch-keys"
