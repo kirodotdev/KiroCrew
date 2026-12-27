@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import gc
+import weakref
 
 import pytest
 from chat_test_helpers import _make_state
@@ -137,6 +139,44 @@ async def test_what_follows_the_last_chat_failing_does_not_leave_the_gateway_wai
     with pytest.raises(RuntimeError, match="the first job"):
         await await_until(task, what="the restore")
     assert await await_until(barrier, what="the barrier") == tab_restore.FAILED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ready_first", [True, False])
+@pytest.mark.parametrize("how", [tab_restore.DONE, tab_restore.FAILED, tab_restore.STOPPED])
+async def test_a_restore_that_is_over_keeps_nothing_that_holds_its_state(
+    state, how, ready_first, monkeypatch
+):
+    """What follows holds the state, and so do the frames of an error the restore ended with."""
+
+    # pytest keeps every logged line, and with it the error that a failed restore logs.
+    monkeypatch.setattr(tab_restore.logger, "error", lambda *_args, **_kwargs: None)
+
+    class _After:
+        def __call__(self) -> None:
+            pass
+
+    def _serving() -> weakref.ref[_After]:
+        after = _After()
+        tab_restore.serving(state, after)
+        return weakref.ref(after)
+
+    restore = _Restore(OSError("the disk") if how == tab_restore.FAILED else None)
+    task = tab_restore.start(state, restore)
+    await await_until(restore.began, what="the restore")
+    kept = _serving() if ready_first else None
+    if how == tab_restore.STOPPED:
+        task.cancel()
+    restore.end()
+    await asyncio.wait([task], timeout=FALLBACK_TIMEOUT_SECS)
+    assert task.done()
+    if kept is None:
+        kept = _serving()
+    restored = weakref.ref(restore)
+    del restore, task
+    await asyncio.sleep(0)
+    gc.collect()
+    assert (kept(), restored()) == (None, None)
 
 
 @pytest.mark.asyncio

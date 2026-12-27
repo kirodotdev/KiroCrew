@@ -78,8 +78,18 @@ class _TabRestore:
 
     def end(self, how: Ended) -> None:
         self.ended = how
+        self.after = None  # it holds the state
         self.screen.set()
         self.over.set()
+
+    def let_go(self, task: asyncio.Task[None]) -> None:
+        """Keep no task that is over: the frames of its error hold the state.
+
+        The error is logged, and told by :func:`wait_until_over`.
+        """
+        self.task = None
+        if not task.cancelled():
+            task.exception()
 
     def finish(self) -> None:
         """Open the barrier, once every chat is back and the server says what follows."""
@@ -102,6 +112,7 @@ class _TabRestore:
                 self.end(STOPPED)
 
 
+#: A record must hold nothing of its state once it is over, or neither is ever released.
 _RUNS: weakref.WeakKeyDictionary[DashboardState, _TabRestore] = weakref.WeakKeyDictionary()
 #: Set once the jobs of the start may begin. Apart from the restore: a job can ask before it.
 _JOBS: weakref.WeakKeyDictionary[DashboardState, asyncio.Event] = weakref.WeakKeyDictionary()
@@ -119,12 +130,11 @@ def _restore_of(state: DashboardState | None) -> _TabRestore | None:
 def start(state: DashboardState, restore: Restore) -> asyncio.Task[None]:
     """Begin *restore* as a tracked task. The task raises what *restore* raises."""
     run = _RUNS[state] = _TabRestore()
-    run.task = asyncio.create_task(run.run(restore), name="tab-restore")
-    state._background_tasks.add(run.task)
-    run.task.add_done_callback(state._background_tasks.discard)
-    # Its error is logged, and told by :func:`wait_until_over`.
-    run.task.add_done_callback(lambda task: task.cancelled() or task.exception())
-    return run.task
+    run.task = task = asyncio.create_task(run.run(restore), name="tab-restore")
+    state._background_tasks.add(task)
+    task.add_done_callback(state._background_tasks.discard)
+    task.add_done_callback(run.let_go)
+    return task
 
 
 async def wait_for_screen(state: DashboardState) -> None:
@@ -184,8 +194,9 @@ def serving(state: DashboardState, after: Callable[[], None]) -> None:
     Never called for a restore that failed or was stopped.
     """
     run = _RUNS[state]
-    run.after = after
-    run.finish()
+    if run.ended is None:
+        run.after = after
+        run.finish()
 
 
 async def wait_until_over(state: DashboardState | None, stop: _StopSignal) -> Ended:
