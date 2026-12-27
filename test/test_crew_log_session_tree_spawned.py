@@ -1308,6 +1308,65 @@ def test_a_withdrawn_spawn_is_gone_from_a_restarted_tree(runtime_fabric_on, held
     assert set(_restart().created()) == {"chat-kept"}
 
 
+def _entries_a_restart_reads(kids: int, monkeypatch) -> int:
+    """Records decoded by the seed that meets one withdrawal behind a mark, for a creator
+    whose log holds *kids* spawns."""
+    from kiro_crew.crew_log import session_tree_projection_seed as seed
+
+    sid, mom = f"s-creator-{kids}", f"chat-mom-{kids}"
+    _open_creator(sid, mom)
+    children = [f"kid-{kids}-{n}" for n in range(kids)]
+    for child in children:
+        emit.on_session_spawned(sid, creator_slot=mom, child_slot=child)
+    emit.flush()
+    # The boot after the cold one reads the unit whole and marks where it stopped.
+    for _ in range(2):
+        held = _restart()
+        assert held.flush_checkpoint() is True
+    _withdraw(sid, children[0])
+    emit.flush()
+
+    read: list[object] = []
+    real = seed._until_skipped
+
+    def counted(walk):
+        for entry in real(walk):
+            read.append(entry)
+            yield entry
+
+    with monkeypatch.context() as patch:
+        patch.setattr(seed, "_until_skipped", counted)
+        revived = _restart()
+    assert {c for c, (slot, _at) in revived.created().items() if slot == mom} == set(children[1:])
+    assert revived.flush_checkpoint() is True
+    return len(read)
+
+
+def test_a_withdrawal_costs_the_same_however_long_the_creators_log_is(
+    runtime_fabric_on, monkeypatch
+):
+    """The seed reads on from its mark: never the creator's whole log again."""
+    assert (
+        _entries_a_restart_reads(5, monkeypatch) == _entries_a_restart_reads(20, monkeypatch) == 1
+    )
+
+
+def test_a_child_made_again_behind_its_withdrawal_is_held(runtime_fabric_on):
+    _open_creator("s-creator", "chat-mom")
+    emit.on_session_spawned("s-creator", creator_slot="chat-mom", child_slot="chat-again")
+    emit.flush()
+    for _ in range(2):
+        held = _restart()
+        assert held.flush_checkpoint() is True
+    _withdraw("s-creator", "chat-again")
+    emit._write("s-creator", "session/spawned", {"child": {"slot": "chat-again"}}, src=GATEWAY)
+    emit._write("s-creator", "session/spawned", {"child": {"slot": "chat-brief"}}, src=GATEWAY)
+    _withdraw("s-creator", "chat-brief")
+    emit.flush()
+
+    assert set(_restart().created()) == {"chat-again"}
+
+
 def test_a_withdrawal_lands_though_the_writer_is_at_its_ceiling(runtime_fabric_on, monkeypatch):
     """An ordinary entry is refused there, and the failed child would stay in the tree."""
     from types import SimpleNamespace

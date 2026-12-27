@@ -647,17 +647,26 @@ class SpawnWindow:
         self.bearing_limit = session_tree.TREE_UNIT_CAP
         self._spare: "deque[Entry]" = deque()
         self._bearing: "deque[Entry]" = deque()
+        #: Every child a withdrawal named: a read of a log's tail takes the spawn of each
+        #: out of what was read before it.
+        self.withdrawn: "set[str | None]" = set()
         self.cut = False
         self.hit_cap = False
 
+    def takes_back(self, entry: Entry) -> bool:
+        """Whether *entry* is a withdrawal (that create failed: it has no spawn), whose
+        child's held spawn is then dropped."""
+        if entry.data.get("withdrawn") is not True:
+            return False
+        child = _spawned_child_slot(entry)
+        self.withdrawn.add(child)
+        for held in (self._spare, self._bearing):
+            for gone in [e for e in held if _spawned_child_slot(e) == child]:
+                held.remove(gone)
+        return True
+
     def add(self, entry: Entry) -> None:
-        if not self.limit:
-            return
-        if entry.data.get("withdrawn") is True:  # that create failed: it has no spawn
-            child = _spawned_child_slot(entry)
-            for held in (self._spare, self._bearing):
-                for gone in [e for e in held if _spawned_child_slot(e) == child]:
-                    held.remove(gone)
+        if self.takes_back(entry) or not self.limit:
             return
         spare = _spawned_child_slot(entry) in self.parented
         if len(self._spare) + len(self._bearing) >= self.limit:

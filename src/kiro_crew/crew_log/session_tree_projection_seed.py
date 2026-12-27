@@ -621,6 +621,11 @@ def _replay_tail(
                 edges[key] = found
         if read is None:
             continue
+        if _fabric_on():
+            # A tail's withdrawals name spawns read before it; a spawn made again after
+            # one is in ``read.spawns``.
+            for child in getattr(read, "withdrawn", ()):
+                spawned.pop((child, record.sid), None)
         for entry in read.spawns:
             spawn = spawned_record(record.slot, record.sid, entry)
             if spawn is not None:
@@ -734,10 +739,9 @@ def _read_unit(
         if entry.type in _TREE_EDGE_TYPES:
             edge = entry
         elif entry.type == _SPAWNED_TYPE:
+            if window is not None and window.takes_back(entry):
+                continue  # no spawn: it takes back one, here or in the held set
             spawned += 1
-            if _fabric_on() and resume is not None and entry.data.get("withdrawn") is True:
-                # Only a whole read drops the held spawn a withdrawal takes back.
-                return _read_unit(sid, directory, None, limit, parented)
             if resume is not None and spawned > limit:
                 # Only a whole read keeps the newest *limit*, as main's full read does.
                 return _read_unit(sid, directory, None, limit, parented)
@@ -766,7 +770,15 @@ def _read_unit(
         first = _segment_first_seq(directory / at.segment) or 0
         new_mark = (*held[:1], first, at.offset, at.seq, held[1], spawned, *ident)
     if window is not None:
-        kept, cut, hit_cap = deque(window.entries()), window.cut, window.hit_cap
+        return SimpleNamespace(
+            mark=new_mark,
+            edge=edge,
+            spawns=window.entries(),
+            cut=window.cut,
+            hit_cap=window.hit_cap,
+            full=resume is None,
+            withdrawn=window.withdrawn,
+        )
     return SimpleNamespace(
         mark=new_mark, edge=edge, spawns=list(kept), cut=cut, hit_cap=hit_cap, full=resume is None
     )
