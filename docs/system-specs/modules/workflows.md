@@ -1668,7 +1668,7 @@ saved-definition provenance in every compact and full snapshot. A host run's
 disagree, each TaskRunner rebind and terminal publication writes a checkpoint, then
 renames the record to the name that file holds (a later snapshot landing sends it round
 again, at most three times; a cancel waits for the terminal one), and
-`WorkflowService.set_name` updates the live record only after its snapshot write lands;
+`RunRegistry.persist_async(run_id, name=...)` updates the live record only after its snapshot write lands;
 every later snapshot carries that committed name. A spec-stem placeholder and a Projects
 rename both reach the record; the `run_started` event keeps the first name. `paused` is
 an active, durable workflow status. A restored paused host run, or a host run

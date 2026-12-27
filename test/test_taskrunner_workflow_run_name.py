@@ -72,23 +72,25 @@ def _named(runner: TaskRunner, name: str = "Add a login page") -> bool:
 
 def _hook(runner: TaskRunner, service: WorkflowService, before, after=None) -> None:
     """Run ``before(point, name)`` ahead of each checkpoint and name publication."""
-    checkpoint, publish = runner._apersist_runs, service.set_name
+    checkpoint, publish = runner._apersist_runs, service.registry.persist_async
 
     async def _checkpoint() -> None:
         before("checkpoint", None)
         await checkpoint()
         (after or (lambda: None))()
 
-    async def _publish(run_id: str, name: str) -> bool:
+    async def _publish(run_id: str, *, name: str | None = None) -> bool:
+        if name is None:  # a checkpoint of the run's own state, not a rename
+            return await publish(run_id)
         before("publish", name)
-        published = await publish(run_id, name)
+        published = await publish(run_id, name=name)
         if name == "Second name":  # Projects saves another rename meanwhile
             _only(runner).name = "Third name"
             await runner._apersist_runs()
         return published
 
     runner._apersist_runs = _checkpoint  # type: ignore[method-assign]
-    service.set_name = _publish  # type: ignore[method-assign]
+    service.registry.persist_async = _publish  # type: ignore[method-assign]
 
 
 @pytest.mark.parametrize(
@@ -167,7 +169,7 @@ async def test_a_name_write_lands_before_reads_show_it_and_a_failed_one_keeps_th
     assert set(live_during_write) == {"TASK_3f9a1c2e"}
     assert _listed_name(service, run_id) == "TASK_3f9a1c2e"
     assert "failed to save the run name" in caplog.text
-    assert not await service.set_name(run_id, "Add a login page")
+    assert not await service.registry.persist_async(run_id, name="Add a login page")
     assert _listed_name(service, run_id) == "TASK_3f9a1c2e"
 
 

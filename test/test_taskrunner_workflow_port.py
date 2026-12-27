@@ -28,6 +28,11 @@ class _Service:
     def __init__(self, *, failing: frozenset[str] = frozenset()) -> None:
         self.calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
         self.failing = failing
+        self.registry = self
+
+    async def persist_async(self, run_id: str, *, name: str | None = None) -> bool:
+        self._record("persist_async", run_id, name=name)
+        return True
 
     def _record(self, call: str, /, *args: Any, **kwargs: Any) -> None:
         self.calls.append((call, args, kwargs))

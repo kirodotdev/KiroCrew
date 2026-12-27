@@ -23,7 +23,7 @@ from kiro_crew.task_models import Project
 from kiro_crew.task_planner import plan_to_yaml
 from kiro_crew.taskrunner_log import logger
 from kiro_crew.workflow_memory import TaskSnapshotError, read_task_registry
-from kiro_crew.workflows.registry import _await_owned
+from kiro_crew.workflows.registry import RunRegistry, _await_owned
 
 if TYPE_CHECKING:
     from kiro_crew.taskrunner import TaskRunner
@@ -71,7 +71,8 @@ class WorkflowRunPublisher(Protocol):
         clear_definition: bool = False,
     ) -> bool: ...
 
-    async def set_name(self, run_id: str, name: str) -> bool: ...
+    @property
+    def registry(self) -> RunRegistry: ...
 
     async def step(
         self,
@@ -306,7 +307,9 @@ def _committed_name(runner: TaskRunner, run: Project) -> tuple[str, int]:
     return ("" if kept else run.name), version
 
 
-async def _workflow_publish_name(runner: TaskRunner, run: Project, service: Any) -> None:
+async def _workflow_publish_name(
+    runner: TaskRunner, run: Project, service: WorkflowRunPublisher
+) -> None:
     """Give the record the name the runs file holds; a checkpoint runs only on a mismatch."""
     saved = True
     try:
@@ -323,7 +326,7 @@ async def _workflow_publish_name(runner: TaskRunner, run: Project, service: Any)
             record = service.status(run.workflow_run_id)
             if not name or not record or record.get("name", name) == name:
                 break
-            published = await service.set_name(run.workflow_run_id, name)
+            published = await service.registry.persist_async(run.workflow_run_id, name=name)
             saved = published and saved
             if not published or runner._persist_written == version:
                 break
