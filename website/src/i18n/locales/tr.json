@@ -11282,6 +11282,7 @@
         "terminal_output_not_queued_secret": "Ajanın ihtiyacı varsa çıktıyı kendin yapıştır. Bir parola ya da anahtara benziyordu.",
         "program_wake_failed": "Bu bot, programınızın isteğinde (ref: {{ref}}) başarısız oldu ve yeniden denemeyecek. Botun şimdiye kadar ne yaptığını kontrol edin, ardından programınızın isteği yeniden göndermesini sağlayın.",
         "background_job_memory_stopped": "Bellek kritik düzeyde az olduğu için {{productName}} bu sohbetteki “{{description}}” arka plan görevini durduruyor. Ölçülebilen ve durdurulabilen arka plan görevleri arasında en çok belleği bu kullanıyordu ({{mb}} MB).",
+        "queue_removal_unsaved": "Kuyruktaki bir mesaj kaldırıldı, ancak bu henüz kaydedilmedi. Yeniden başlatmadan sonra çalışırsa durdurun.",
         "webhook_message_waiting": "Webhook ayarları okunamadığı için bir webhook mesajı bekliyor. Ayarlar yeniden okunabildiğinde çalışır."
       },
       "initialPrompt": {
@@ -12174,6 +12175,8 @@
         "stopped_shutdown": "Kiro kapanınca durduruldu",
         "stopped_memory": "Çok fazla bellek kullandığı için durduruldu",
         "stopped_trust_expired": "İzin veren güven onayının süresi dolduğu için durduruldu",
+        "stopped_time_limit": "2 saatlik sınıra ulaştığı için durduruldu",
+        "stopped_run_deadline": "Çalıştırma bittiği veya bir sınıra ulaştığı için durduruldu",
         "waiting_for_approval": "Onayını bekliyor",
         "wake_job_end": "Arka plan görevi bitti, Kiro devam etti",
         "wake_check_in": "Kiro bir arka plan görevine baktı",

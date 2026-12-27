@@ -349,7 +349,7 @@ it, not inside an `error` object.
 
 ### Connection calls
 
-Level 123. Your app can call tools on a Connection the person already has (Settings →
+Level 124. Your app can call tools on a Connection the person already has (Settings →
 Connections), with the sign-in Kiro Crew holds for it, without ever holding the token.
 Name each tool on each Connection in the manifest:
 
@@ -4687,7 +4687,7 @@ route all the same.
 
 - `GET /api/gateway/live-target`, declared as `=/api/gateway/live-target`, answers
   `{ok, live, staged, staged_cancel_available, previous, live_verified, pinned,
-  restore_restart_pending, service}`: the
+  restore_restart_pending, restorable, service}`: the
   checkout the Gateway runs from, the one a cutover has staged for its next start,
   whether that stage can be cancelled without a restart, the one-level undo target,
   `false` in `live_verified` when the Gateway cannot confirm the checkout it runs, and,
@@ -4695,7 +4695,13 @@ route all the same.
   From level 117, `pinned` is `true` while the pointer names any checkout, usable or not,
   and `restore_restart_pending` is `true` after a restore that could not restart the Gateway
   itself, until it restarts. An older host answers neither key: read a missing key as
-  `false`. Paths and service facts only. `service` is `{manager, active, start_id, reason,
+  `false`. From level 123, `restorable` is `true` while Restore installed build has
+  something to clear: the pointer is pinned, or the service definition a cutover staged
+  still boots a checkout (a pointer cleared by hand, a drop-in a `service uninstall`
+  left; on macOS, a launcher a checkout's own `service install` wrote counts only while a
+  saved installer record exists, since without one Restore can only refuse). Gate a
+  Restore control on it; on an older host, which does not send it, fall
+  back to `pinned`. Paths and service facts only. `service` is `{manager, active, start_id, reason,
   manual_restart_command}`:
   - `manager`: `"systemd"`, `"launchd"` or `"foreground"`, what a restart from the
     Gateway runs through while one is automatic, else `null`. A Windows Gateway,

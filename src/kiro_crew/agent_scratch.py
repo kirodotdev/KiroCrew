@@ -166,6 +166,16 @@ _STRIP_MARK_SETTLE_SECONDS = 2.0
 #: Each young quarantined tree whose last strip was complete: its top folder's
 #: (device, inode, mtime_ns, ctime_ns) read before that walk, and the walk's sweep time.
 _STRIPPED_TREES: dict[str, tuple[tuple[int, int, int, int], float]] = {}
+#: How long after a kept tree's live user was named in a WARNING the sweep names
+#: it again at that level: about once a day while the tree is held, not on every
+#: hourly sweep (the sweeps between log it at DEBUG).
+_KEPT_REWARN_SECONDS = 24 * 3600.0
+#: Each tree the sweep keeps for a live user it does not own: that user's pid,
+#: its start id (so a recycled pid reads as a new user) and the sweep time of its
+#: last WARNING (:func:`_log_kept`). Dropped when a sweep finds no live user of
+#: the tree, and at the end of each full sweep once the tree is gone or the pid
+#: has exited (:func:`_forget_kept`).
+_KEPT_WARNED: dict[str, tuple[int, str | None, float]] = {}
 #: A name :func:`allocate_scratch` gives (eight hex characters) or gave in older
 #: releases (``<label>-<8 hex>``). Only such an ownerless tree is the sweep's to move.
 #: In the older form the token must hold a letter, so a dated folder
@@ -1521,6 +1531,40 @@ def _expire_quarantine(now: float) -> int:
     return expired
 
 
+def _log_kept(name: str, user: int, owned: bool, now: float) -> None:
+    """Log that the sweep keeps tree *name* because live pid *user* still uses it.
+
+    A WARNING the first time the sweep keeps it for *user*, and again once
+    :data:`_KEPT_REWARN_SECONDS` have passed; DEBUG on the hourly sweeps
+    between, which would otherwise repeat the line for as long as the user
+    lives. A new user of the tree (another pid, or the same pid with another
+    start id), or a clock set back past the last WARNING, warns at once.
+    """
+    started = platform_compat.get_process_start_id(user)
+    last = _KEPT_WARNED.get(name)
+    quiet = (
+        last is not None
+        and last[:2] == (user, started)
+        and 0 <= now - last[2] < _KEPT_REWARN_SECONDS
+    )
+    if not quiet:
+        _KEPT_WARNED[name] = (user, started, now)
+    logger.log(
+        logging.DEBUG if quiet else logging.WARNING,
+        "agent-scratch: keeping %r: %s, but live pid %d still uses it",
+        name,
+        "its owners are dead" if owned else "it has no owner record",
+        user,
+    )
+
+
+def _forget_kept(listed: set[str]) -> None:
+    """Drop each :data:`_KEPT_WARNED` entry whose tree is not in *listed* or whose pid exited."""
+    for name, (user, _, _) in list(_KEPT_WARNED.items()):
+        if name not in listed or not platform_compat.pid_exists(user):
+            _KEPT_WARNED.pop(name, None)
+
+
 def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> int:
     """Periodic sweep: remove directories whose owner is DEAD and content IDLE.
 
@@ -1541,8 +1585,9 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
       tree (:func:`agent_scratch_users.scratch_users`, Linux only). A tool
       that daemonized out of a runtime and outlived it is such a user, and a
       runtime swap leaves one holding the dead runtime's own directory as its
-      ``TMPDIR``. Each such tree logs a WARNING naming it and the pid, on every
-      sweep that keeps it.
+      ``TMPDIR``. Each such tree logs a WARNING naming it and the pid on the
+      first sweep that keeps it for that pid, then about once a day while it
+      stays kept, and DEBUG on the sweeps between (:func:`_log_kept`).
     * A dir with NO owner record is never deleted in place. Allocation writes
       a provisional owner atomically-with-creation and fails otherwise, so an
       ownerless dir is one a failed owner update left (:func:`adopt_owner`),
@@ -1637,13 +1682,9 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
             users = agent_scratch_users.scratch_users(root, SCRATCH_ENV_KEYS)
         user = users.get(entry.name)
         if user is not None:
-            logger.warning(
-                "agent-scratch: keeping %r: %s, but live pid %d still uses it",
-                entry.name,
-                "its owners are dead" if pids else "it has no owner record",
-                user,
-            )
+            _log_kept(entry.name, user, bool(pids), reference)
             continue
+        _KEPT_WARNED.pop(entry.name, None)  # no live user now: a later one is named afresh
         # Walked before the lock (a large checkout lists slowly); a spawn that
         # marks the tree active meanwhile still wins at the final look under it.
         holds_git = bool(pids) and holds_git_repository(child)
@@ -1669,6 +1710,7 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
     if only is not None:
         logger.debug("agent-scratch: removed %d dead dir(s) named %r at kill", removed, only)
         return removed
+    _forget_kept({entry.name for entry in entries})
     if removed:
         logger.info("agent-scratch: sweep removed %d dead idle scratch dir(s)", removed)
     return removed + _expire_quarantine(reference)

@@ -62,8 +62,6 @@ _CHECK_IN_INFIX = "-check-in-"
 ORIGIN_JOB_END = "job_end"
 ORIGIN_CHECK_IN = "check_in"
 
-MAX_RUNNING_JOBS = bt.MAX_RUNNING_JOBS
-
 _KAS_STATUS = {
     "running": bt.STATUS_RUNNING,
     "completed": bt.STATUS_COMPLETED,
@@ -120,7 +118,7 @@ def run_reads_jobs(session_key: str) -> bool:
     Only a key the run admitted before its session started
     (``agent_sdk.background_settle.admit``): that run waits for its jobs and reads the
     turns their ends start before it ends. And only while Kiro Crew's own job limits
-    (the job cap, memory relief, a time-limited Trust's end) watch the store, which
+    (the run-time limit, memory relief, a time-limited Trust's end) watch the store, which
     the dashboard installs: a gateway without them gives these runs no jobs.
     """
     from kiro_crew.agent_sdk.background_settle import admitted
@@ -547,7 +545,6 @@ def _card_update(session_id: str, update: dict[str, Any], runtime_tag: str) -> b
 
 __all__ = [
     "JOB_CLIENT_METHODS",
-    "MAX_RUNNING_JOBS",
     "METHOD_JOB_CANCEL",
     "METHOD_JOB_MOVE",
     "METHOD_JOB_OUTPUT",

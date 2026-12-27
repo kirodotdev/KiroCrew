@@ -132,6 +132,8 @@ _ERR_NOT_BUILT = (
 )
 #: The caller took its permission back between two characters: whole ones only went out.
 _ERR_TEXT_STOPPED = "typing was stopped after {typed} of {total} character(s)"
+_ERR_TEXT_REFUSED = "{refusal} {typed} of {total} character(s) had been typed"
+_ERR_TEXT_ENDED = "typing ended after {typed} of {total} character(s): {why}"
 #: Each typed character is its own gesture. The ones before it went out whole, and it
 #: was not sent at all, so the model can type exactly the rest.
 _ERR_TEXT_CUT_SHORT = (
@@ -412,7 +414,14 @@ def typable(text: str) -> list[bytes]:
         ) from exc
 
 
-def post_text(pid: int, text: str, *, done: int = 0, total: int = 0) -> None:
+def post_text(
+    pid: int,
+    text: str,
+    *,
+    done: int = 0,
+    total: int = 0,
+    why_stop: "Callable[[], str] | None" = None,
+) -> None:
     """Type *text* into *pid* as unicode key events.
 
     Uses ``CGEventKeyboardSetUnicodeString`` with a keycode of 0 rather than a
@@ -452,9 +461,10 @@ def post_text(pid: int, text: str, *, done: int = 0, total: int = 0) -> None:
 
     A fast run's text passes ``structured.gate`` first, and ``structured.may_type`` is asked
     right before each character's key-down, once its events are built. A no stops typing there,
-    with no key held, and the refusal says how many characters were typed.
+    with no key held, and the refusal says how many characters were typed. *why_stop* is asked
+    at the same place for every text, and any reason it gives ends the typing there.
     """
-    from kiro_crew.computer_use import structured
+    from kiro_crew.computer_use import served_call, structured
 
     libs = _frameworks()
     encoded = typable(text)
@@ -472,6 +482,13 @@ def post_text(pid: int, text: str, *, done: int = 0, total: int = 0) -> None:
         )
         try:
             with _built(libs, (True, False), build, refusal) as built:
+                # The window first, since that read can wait. Then whether the call may still
+                # act, with nothing after it: a yes to a fast run counts as sent.
+                if why_stop is not None and (why := why_stop()):
+                    raise ComputerUseError(_ERR_TEXT_ENDED.format(why=why, **where))
+                ended = served_call.current().refusal()
+                if ended:
+                    raise ComputerUseError(_ERR_TEXT_REFUSED.format(refusal=ended, **where))
                 if not structured.may_type():
                     raise ComputerUseError(_ERR_TEXT_STOPPED.format(**where))
                 _post_built(
@@ -1115,6 +1132,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         K_CG_MOUSE_BUTTON_RIGHT,
         K_CG_NULL_WINDOW_ID,
         K_CG_WINDOW_IMAGE_BOUNDS_IGNORE_FRAMING,
+        K_CG_WINDOW_LIST_ALL,
         K_CG_WINDOW_LIST_EXCLUDE_DESKTOP,
         K_CG_WINDOW_LIST_INCLUDING_WINDOW,
         K_CG_WINDOW_LIST_ON_SCREEN_ONLY,
@@ -1186,11 +1204,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _dict_int,
         _dict_str,
         _image_has_content,
+        _listed,
         _pixel_layout,
         _session_dictionary,
         _window_info,
         active_displays,
         all_pids,
+        all_windows,
         capture_window_jpeg,
         display_bounds_at,
         executable_path,

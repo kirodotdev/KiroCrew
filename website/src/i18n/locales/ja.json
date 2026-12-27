@@ -10319,6 +10319,7 @@
         "terminal_output_not_queued_secret": "エージェントに必要なら、出力をご自身で貼り付けてください。パスワードや鍵のように見えました。",
         "program_wake_failed": "このボットはプログラムからのリクエスト（ref: {{ref}}）に失敗し、再試行しません。ボットがすでに行った内容を確認してから、プログラムにもう一度送信させてください。",
         "background_job_memory_stopped": "メモリが極端に不足しているため、{{productName}} はこのチャットのバックグラウンドタスク「{{description}}」を停止しています。計測と停止ができたバックグラウンドタスクのうち、このタスクのメモリ使用量が最も多くなっていました（{{mb}} MB）。",
+        "queue_removal_unsaved": "キュー内のメッセージを削除しましたが、この削除はまだ保存されていません。再起動後に実行された場合は、停止してください。",
         "webhook_message_waiting": "Webhook の設定を読み取れないため、Webhook メッセージが待機しています。再び読み取れるようになると実行されます。"
       },
       "turnBlock": {
@@ -11147,6 +11148,8 @@
         "stopped_shutdown": "Kiro の終了時に停止しました",
         "stopped_memory": "メモリを使いすぎたため停止しました",
         "stopped_trust_expired": "許可していた信頼の付与が期限切れになったため停止しました",
+        "stopped_time_limit": "2時間の上限に達したため停止しました",
+        "stopped_run_deadline": "実行が終了したか上限に達したため停止しました",
         "waiting_for_approval": "承認を待っています",
         "wake_job_end": "バックグラウンドタスクが終了し、Kiro が続行しました",
         "wake_check_in": "Kiro がバックグラウンドタスクを確認しました",

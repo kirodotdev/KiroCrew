@@ -10556,6 +10556,7 @@
         "terminal_output_not_queued_secret": "Füge die Ausgabe selbst ein, wenn der Agent sie braucht. Sie sah wie ein Passwort oder Schlüssel aus.",
         "program_wake_failed": "Dieser Bot ist an der Anfrage deines Programms (ref: {{ref}}) gescheitert und versucht es nicht erneut. Prüfe, was er bereits getan hat, und lass dein Programm die Anfrage dann erneut senden.",
         "background_job_memory_stopped": "Der Arbeitsspeicher ist fast voll, daher stoppt {{productName}} die Hintergrundaufgabe „{{description}}“ in diesem Chat. Von den Hintergrundaufgaben, die gemessen und gestoppt werden konnten, belegte diese den meisten Speicher ({{mb}} MB).",
+        "queue_removal_unsaved": "Eine wartende Nachricht wurde entfernt, aber das ist noch nicht gespeichert. Wenn sie nach einem Neustart ausgeführt wird, stoppe sie.",
         "webhook_message_waiting": "Eine Webhook-Nachricht wartet, weil die Webhook-Einstellungen nicht gelesen werden können. Sie wird ausgeführt, sobald das wieder geht."
       },
       "turnBlock": {
@@ -11402,6 +11403,8 @@
         "stopped_shutdown": "Gestoppt, als Kiro beendet wurde",
         "stopped_memory": "Gestoppt, weil es zu viel Speicher belegte",
         "stopped_trust_expired": "Gestoppt, weil die Vertrauensfreigabe dafür abgelaufen ist",
+        "stopped_time_limit": "Gestoppt, weil das 2-Stunden-Limit erreicht war",
+        "stopped_run_deadline": "Gestoppt, weil die Ausführung beendet war oder ein Limit erreicht hat",
         "waiting_for_approval": "Wartet auf deine Genehmigung",
         "wake_job_end": "Hintergrundaufgabe beendet, Kiro hat weitergemacht",
         "wake_check_in": "Kiro hat eine Hintergrundaufgabe geprüft",

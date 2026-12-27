@@ -3625,8 +3625,8 @@ view: a stage opened for another of its sessions closes the older one.
   **Still counting** and asks one background prime; an unreadable fold hides
   the card. The Bot's own chat turns are not in the number;
 - **Usage**, the spend page's card right after **Credits used**: what the Bot used over a
-  period, **Today** (since local midnight, the day the usage shards are cut
-  by), **7 days** (the default, `usage_store.SPEND_WINDOW_DAYS`) or **30 days**,
+  period, **Today** (since midnight in the configured `timezone`, else the machine's,
+  the day the Daily History files rows under), **7 days** (the default, `usage_store.SPEND_WINDOW_DAYS`) or **30 days**,
   a choice held in the section's own state and never stored. Read by
   `GET /api/members/{slug}/usage?member=<name>&days=<1|7|30>`
   (`handlers.member_usage`), behind the goals GET's own gate
@@ -6364,7 +6364,13 @@ things here and leaves every other git step to the worker's prompt
    repository (the same subfolder when the path named one, unless that folder
    is a link out of the worktree or holds a control character or bracket). A
    path in the worktree the worker already runs in, or in that repository's own
-   checkout, moves nothing. A project a person picked for the session
+   checkout, moves nothing. Once a lookup has found the worker in its worktree,
+   later turns run no git: that answer stands in memory until the project is
+   gone or in another checkout (a repository made inside the worktree or in its
+   place), the Bot's workspace leads to another folder, or a message names a path
+   in a git checkout. No answer is kept while the nearest `.git` is not the
+   worktree's own, such as an unfinished one, or git cannot say that the worktree
+   was prepared. A project a person picked for the session
    (`POST /api/chat/slots/{slot}/project`, the folder the slot already has
    included) is kept on every later turn and no worktree is applied over it,
    re-checked after the lookup so a pick made meanwhile stands. The pick is held

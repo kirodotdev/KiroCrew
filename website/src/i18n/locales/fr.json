@@ -10793,6 +10793,7 @@
         "terminal_output_not_queued_secret": "Colle toi-même la sortie si l'agent en a besoin. Elle ressemblait à un mot de passe ou une clé.",
         "program_wake_failed": "Ce bot a échoué sur la demande de ton programme (ref : {{ref}}) et ne réessaiera pas. Vérifie ce qu'il a déjà fait, puis demande à ton programme de la renvoyer.",
         "background_job_memory_stopped": "La mémoire est presque épuisée, donc {{productName}} arrête la tâche en arrière-plan « {{description}} » de ce chat. Parmi les tâches en arrière-plan qu’il a pu mesurer et arrêter, c’est celle qui utilisait le plus de mémoire ({{mb}} Mo).",
+        "queue_removal_unsaved": "Un message en file d’attente a été retiré, mais ce n’est pas encore enregistré. S’il s’exécute après un redémarrage, arrête-le.",
         "webhook_message_waiting": "Un message de webhook attend, car les réglages des webhooks sont illisibles. Il sera exécuté dès qu'ils seront de nouveau lisibles."
       },
       "turnBlock": {
@@ -11657,6 +11658,8 @@
         "stopped_shutdown": "Arrêtée à l’arrêt de Kiro",
         "stopped_memory": "Arrêtée, car elle utilisait trop de mémoire",
         "stopped_trust_expired": "Arrêtée, car l’autorisation de confiance qui la permettait a expiré",
+        "stopped_time_limit": "Arrêtée, car elle a atteint la limite de 2 heures",
+        "stopped_run_deadline": "Arrêtée, car l’exécution s’est terminée ou a atteint une limite",
         "waiting_for_approval": "Attend ton approbation",
         "wake_job_end": "Tâche en arrière-plan terminée, Kiro a continué",
         "wake_check_in": "Kiro a vérifié une tâche en arrière-plan",

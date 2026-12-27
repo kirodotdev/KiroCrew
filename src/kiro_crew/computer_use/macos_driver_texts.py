@@ -156,6 +156,22 @@ _REFUSAL_PAGE_TAKES_NO_PRESS = (
 )
 
 
+_REFUSAL_PAGE_NEVER_DRAWN = (
+    "nothing was sent to element {index} of '{app}': it is on a web page whose window is on "
+    "another desktop, and the page takes a press by element only once it was on the user's "
+    'screen. Click it at its point with click_method "sky_click", which works there, as '
+    "typing and computer_set_value do"
+)
+
+
+def _page_never_drawn(app: AppRef, rec: ElementRec) -> DriverResult:
+    """Refusal for a press on a Chromium page on another Space that drops it."""
+    return DriverResult(
+        ok=False,
+        text=_REFUSAL_PAGE_NEVER_DRAWN.format(index=rec.index, app=app.bundle_id or app.name),
+    )
+
+
 def _page_takes_no_press(app: AppRef, rec: ElementRec) -> DriverResult:
     """Refusal for a press on an element of a Chromium page that does not list one."""
     return DriverResult(

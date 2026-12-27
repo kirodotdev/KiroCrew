@@ -21,9 +21,11 @@ restart on its own: the restart is a step of the cutover, under its lock.
     row and single-flight lock as the cutover: it is a cutover to "no live target".
 ``GET /api/gateway/live-target``
     The pointer state, ``{ok, live, staged, staged_cancel_available, previous,
-    live_verified, pinned, restore_restart_pending, service}``: which checkout is live,
+    live_verified, pinned, restore_restart_pending, restorable, service}``: which checkout
+    is live,
     which is staged, the undo target, whether the pointer names any checkout
-    (``pinned``), whether a restore is waiting on a manual restart, and the gateway as a service (``gateway_service_facts.facts``:
+    (``pinned``), whether a restore is waiting on a manual restart, whether Restore
+    installed build has anything to clear (``restorable``), and the gateway as a service (``gateway_service_facts.facts``:
     ``{manager, active, start_id, reason, manual_restart_command}``). Paths, the
     service facts and the generic restart command only, no secret.
 ``POST`` / ``PUT`` / ``DELETE /api/gateway/live-target/removal-lease``
@@ -294,6 +296,7 @@ async def api_gateway_live_target(request: web.Request) -> web.Response:
             "live_verified": state.live_verified,
             "pinned": state.pinned,
             "restore_restart_pending": state.restore_restart_pending,
+            "restorable": state.restorable,
             "service": service,
         }
     )

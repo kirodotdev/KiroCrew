@@ -163,6 +163,7 @@ const NOTICE_FAMILIES = {
   terminal_output_not_read: { role: 'notice', card: 'notice', tone: 'warn' },
   terminal_output_waiting: { role: 'notice', card: 'notice', tone: 'info' },
   webhook_message_waiting: { role: 'notice', card: 'notice', tone: 'warn' },
+  queue_removal_unsaved: { role: 'notice', card: 'notice', tone: 'warn' },
   program_wake_failed: { role: 'error', card: 'error' },
   background_job_memory_stopped: { role: 'notice', card: 'notice', tone: 'warn' },
 } as const satisfies Record<string, Family>
@@ -288,6 +289,7 @@ const COPY_KEY = {
   terminal_output_not_read: 'pages.chat.gatewayNotice.terminal_output_not_read',
   terminal_output_waiting: 'pages.chat.gatewayNotice.terminal_output_waiting',
   webhook_message_waiting: 'pages.chat.gatewayNotice.webhook_message_waiting',
+  queue_removal_unsaved: 'pages.chat.gatewayNotice.queue_removal_unsaved',
   program_wake_failed: 'pages.chat.gatewayNotice.program_wake_failed',
   background_job_memory_stopped: 'pages.chat.gatewayNotice.background_job_memory_stopped',
 } as const satisfies Record<GatewayNoticeToken, string>
@@ -754,6 +756,10 @@ const LEGACY: readonly Legacy[] = [
   {
     re: /^A webhook message is waiting because the webhook settings can't be read\. It runs when they can be read again\.$/u,
     token: 'webhook_message_waiting',
+  },
+  {
+    re: /^A queued message was removed, but this is not saved yet\. If it runs after a restart, stop it\.$/u,
+    token: 'queue_removal_unsaved',
   },
   {
     re: /^This bot failed your program's request \(ref: (?<ref>[^)]*)\) and won't retry\. Check what it already did, then have your program send it again\.$/u,
