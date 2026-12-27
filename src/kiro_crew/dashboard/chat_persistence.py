@@ -91,6 +91,7 @@ from kiro_crew.dashboard.recent_candidates import (  # noqa: F401
     recent_candidates,
     recent_session_wanted,
 )
+from kiro_crew.dashboard.row_digests import row_digest
 from kiro_crew.dashboard.slot_buffers import (  # noqa: F401
     committed_filtered_note_ids,
     drop_committed_restored_notes,
@@ -680,15 +681,13 @@ def _build_message_line(
 ) -> tuple[dict | None, str]:
     """``(entry, line)`` for a slot save, from the entry cache keyed by the row's *digest*.
 
-    *digest* is the save's own raw-message digest (``transcript_merge.row_digests``),
+    *digest* is the save's own raw-message digest (``row_digests.row_digests``),
     so a hit costs no serialization of *m*. The value also holds the entry's
     written line, ``json.dumps(entry) + "\\n"`` (``""`` for a row that builds no
     entry), so a hit writes the bytes a rebuild would. Same guards as
     :func:`_build_message_entry`: one huge row is not cached, and a row whose
     digest changed during the build is not filed under the old one.
     """
-    from kiro_crew.dashboard.slot_persistence.transcript_merge import _row_digest
-
     generation = redaction_seams.generation()
     raw = bypassed_in(redaction_seams.TRANSCRIPT)
     key = f"{attachments}\x00{redaction_seams.published_off()}\x00{raw}\x00{digest.hex()}"
@@ -700,7 +699,7 @@ def _build_message_line(
     entry = _build_message_entry_uncached(m, attachments=attachments)
     line = "" if entry is None else json.dumps(entry) + "\n"
     stable = redaction_seams.generation() == generation
-    if stable and len(line) <= _ENTRY_MAX_CACHEABLE_BYTES and _row_digest(m) == digest:
+    if stable and len(line) <= _ENTRY_MAX_CACHEABLE_BYTES and row_digest(m) == digest:
         _entry_cache_store(key, (entry, len(line), line))
     return entry, line
 
