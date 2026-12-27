@@ -329,20 +329,20 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(
 # Each value is sha256 of `git show MAIN_BASE:src/kiro_crew/<path>`. In CI's merge into
 # main each file is compared with main's copy at that first parent.
 MAINS_STATIC_FILE_SHAS = {
-    "config/prompt.md": "8c7b66b03736caa1291c1b398d9f368f9661b64298a1f7d68da2adff29300fbf",
+    "config/prompt.md": "a2ec2304f7c64d538fcdef822e4583fcd56d23762fb52bfec1810cf7c7a792d5",
     "builtin_skills/goal-conductor/SKILL.md": "6bab25ea10c2a13c14eec94f2497cd7d9ce10b90a1c1c0b098af02de2e2f0af1",
     "builtin_skills/goal-conductor/references/dispatch.md": "f74017d68c6456603e43a5d212a07452bef0c073086504c475c30c0288923907",
     "builtin_skills/goal-conductor/references/patrol-statuses.md": "078f44e2ce1f4c013e40ca42bf6f667ba6798002c0eb5462a74736dbb8a5bd01",
     "builtin_skills/goal-conductor/references/round-close.md": "edf4fa2683813f1cd5cc5d3b482e85562c4876454ebb70c5fc63a3b9250f2e93",
     "builtin_skills/goal-conductor/references/tools-and-evaluator.md": "012debbef55ede2e709de7bed9bcf8e8ecdb6ea73884b0c815873bc10f00a656",
     "builtin_skills/kirocrew-dev/writing-tests/references/memory.md": "b60f89c71328cdf8064dbdd2eb01bbb9c9556bb53561e5f8cca6af02221e8808",
-    "docs/agent-spec-fields.md": "990a2fc7885460a6f15bfcc93143f86875ed2dd80b20f945ebf3acdd37985f32",
-    "docs/configuration.md": "f584287cb7ba3d179570b1a3a607501a232a4190d15a98c5d4fb4125159632b5",
+    "docs/agent-spec-fields.md": "1f74504d9741439873a4e5319fab404ac79cafafea3c09291455043d5a86a75d",
+    "docs/configuration.md": "d4b0aa18f98efcbd4f624d097e1e315ac98e6293364a89cbe80fe19578fa9899",
     "docs/dynamic-subagent-sizing.md": "536006674d26ee91cffb6620ae2ce4379de14df98516c592d47f54cd6a16e485",
     "docs/memory-and-learning.md": "713aab531aef588201ca30006fab27441627898304d8cf78bbd4e2bd65ab252c",
     "docs/session-control.md": "4d2c004d63a3a6edd1fd62c04a6a9f223c00ddd44613a45677159e958d48190f",
     "docs/subagents.md": "080e6dbd59ed8577f679bab3058718129b25636a6712f2985a0515ba6ff94c6b",
-    "docs/work-ledger.md": "03a538640fe6e146a9209706a3dd5b94ae751fe3541b1f5e74b124d057733345",
+    "docs/work-ledger.md": "f633c096c45be4ef8c5fb3916cdd2a92dc0fba9138c70a92b990ec042b51a60d",
 }
 
 
