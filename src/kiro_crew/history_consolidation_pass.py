@@ -967,6 +967,7 @@ async def _consolidate(
 
         # Local, so the facade serves no constant its owners do not define.
         from kiro_crew.constants import MAX_SHORT_STRING
+        from kiro_crew.lesson_validation import LESSON_NEGATIVE_INSTRUCTION
 
         tier_mode = _tier_policy.MODE_OFF
         if include_history:
@@ -980,6 +981,7 @@ async def _consolidate(
                 # The same instruction learn_add's schema carries, from one
                 # constant, so both writers ask the model the same question.
                 f'"applies": {LESSON_APPLIES_INSTRUCTION} '
+                f'"negative": {LESSON_NEGATIVE_INSTRUCTION} '
                 + _tier_policy.prompt_rule_for(tier_mode)
                 + '"repo_scope" is OPTIONAL: include it ONLY when the correction is '
                 "genuinely specific to one codebase worked on in the chat. Give a "

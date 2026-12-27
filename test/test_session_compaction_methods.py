@@ -306,7 +306,6 @@ _APPEND_CLASSIFICATIONS = {
         ("parts.append", "[SLACK CODE CHANNEL — UNTRUSTED DATA]", 1),
         ("parts.append", "[SLACK THREAD REPLIES — UNTRUSTED DATA]", 1),
         ("parts.append", "[Skill: ", 1),
-        ("parts.append", "_approval_note", 1),
         ("parts.append", "_aws_block", 1),
         ("parts.append", "_followup_block", 1),
         ("parts.append", "_markers._neutralize_context_payload(ch_ctx)", 1),

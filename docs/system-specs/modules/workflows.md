@@ -1603,7 +1603,11 @@ between the check and the start cannot run. The grant, its scope and its entitle
 judged again just before the start and just after it. An app that lost any of them before
 the start is refused as its next one would be. When it lost them while the run started, the
 run is cancelled and the start is answered as made, 202 with that run and no error text, so
-its `Idempotency-Key` keeps the answer and starts no second run. The run's execution context names the grant
+its `Idempotency-Key` keeps the answer and starts no second run. The key and the run's id are on
+disk before the run starts (`before_start` of `start_definition`, `crew_api_idempotency.keep_first`),
+and before a saved task plan is registered or stored,
+so a start cut off before its answer is found by that id on a retry, and never started again; a key
+that cannot be written starts nothing. The run's execution context names the grant
 as its app (`local-grant:<grant>`, read through `apps.app_workflows.run_app`); only that
 grant's app lists, reads and cancels it there. Every app run is `temporary`, regardless
 of the grant's memory setting, so it reads and writes no memory. It is never written

@@ -756,6 +756,7 @@ def _build_mcp_gateway_config(mcp_gateway_data: dict, document: object = None) -
             # 0 means no daily limit, so a negative falls back to the default
             # instead of clamping to 0 and lifting the limit.
             wakes_per_day=subscriptions.read("wakes_per_day", _safe_nonnegative_int),
+            remote_enabled=subscriptions_data.get("remote_enabled") is True,
         ),
         event_subscriptions=McpEventSubscriptionsConfig(
             enabled=_section_dict(mcp_gateway_data, "event_subscriptions").get("enabled") is True,
