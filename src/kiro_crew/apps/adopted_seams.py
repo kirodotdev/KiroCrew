@@ -118,6 +118,10 @@ def _load_hook(name: str, tree: Path, hook: str) -> Callable[..., Any]:
     sys.modules[key] = module
     try:
         spec.loader.exec_module(module)
+    except (Exception, SystemExit):
+        # Left to register_adopted_seams: it rolls the load back, or keeps this module
+        # when a provider it registered imports from it at call time.
+        raise
     except BaseException:
         sys.modules.pop(key, None)
         raise
@@ -182,8 +186,9 @@ def register_adopted_seams(name: str, registry: ModuleType) -> list[str]:
     trust, when the central execution decision refuses it, when governance or the
     admission policy refuses its activation (:func:`_activation_refusal`, with a
     denial row), or when its tree has no hook. The hook's own return value, when it is a list of strings, is what it could
-    not register, and each is logged. A tree whose import or hook raises or exits is
-    rolled back and raises ``ImportError``, for the caller to log.
+    not register, and each is logged. A tree whose import or hook raises or exits raises
+    ``ImportError``, for the caller to log, and is rolled back unless a provider was
+    registered first.
     """
     from kiro_crew.apps.builtin_adoption_gate import adopted_under_pin_trust
     from kiro_crew.apps.execution import app_execution_denied

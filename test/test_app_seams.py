@@ -588,6 +588,33 @@ class TestAnAdoptedTreeWhoseWheelCopyIsGone:
         assert escaped is None, "the exit left the one-time load"
         assert found.answer() == "from the adopted tree"
 
+    def test_a_provider_kept_after_a_body_exit_never_runs_the_hook_again(
+        self, adopted_tree, tmp_path
+    ):
+        backend = tmp_path / "fixture-app" / "backend"
+        (backend / "seams.py").write_text(
+            "import sys\n"
+            "from kiro_crew.apps import seams as _core\n\n"
+            "MARK = 'from the first run'\n\n\n"
+            "class _Provider:\n"
+            "    def answer(self):\n"
+            "        from . import helper\n\n"
+            "        return helper.SEEN\n\n\n"
+            "_core.register('fixture_seam', 'fixture-app', _Provider())\n"
+            "sys.exit(3)\n",
+            encoding="utf-8",
+        )
+        (backend / "helper.py").write_text(
+            "from .seams import MARK\n\nSEEN = MARK\n", encoding="utf-8"
+        )
+        found, escaped = _first_lookup("fixture_seam")
+        assert escaped is None, "the exit left the one-time load"
+        try:
+            answer = found.answer()
+        except BaseException as exc:  # noqa: BLE001 - the test reads whatever the call raised
+            answer = exc
+        assert answer == "from the first run"
+
     def test_an_exit_is_logged_by_type_alone_and_without_its_cause(self, adopted_tree, tmp_path):
         body = "import sys\nsys.exit('first line\\rforged line')\n"
         (tmp_path / "fixture-app" / "backend" / "seams.py").write_text(body, encoding="utf-8")
