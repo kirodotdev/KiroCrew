@@ -506,6 +506,7 @@ async def _create(request: web.Request) -> web.Response:
             )
         if runtime_fabric_on():  # off, ``mcp_servers`` is ignored, as on main
             from kiro_crew.dashboard import dispatch_handover_fabric as handover
+            from kiro_crew.fabric_session_create import release_ledger_exempt as release
 
             outside = handover.before_create(state, _read_session_key(request), body)
         # A `crew` create, or (Wave 5) a work item with no crew, placed on one by
@@ -608,19 +609,14 @@ async def _create(request: web.Request) -> web.Response:
                 **asked,
             )
     except sc.SessionControlError as exc:
-        # Taken in ``create_session``: a body that never parsed (unbound here) took none.
-        if runtime_fabric_on() and "body" in locals():
-            from kiro_crew import fabric_session_create as session_create_fabric
-
-            session_create_fabric.release_ledger_exempt(
-                state, _read_session_key(request), str(body.get("ledger_item_id") or "")
-            )
+        # Taken in ``create_session``: a create refused before it (unbound here) took none.
+        if runtime_fabric_on() and "release" in locals():
+            release(state, _read_session_key(request), str(body.get("ledger_item_id") or ""))
         return _refusal(exc)
     except Exception:
-        if runtime_fabric_on():  # off, the error escapes untouched, as on main
-            from kiro_crew import fabric_session_create as session_create_fabric
-
-            session_create_fabric.release_ledger_exempt(state, _read_session_key(request), "")
+        # Off, the error escapes untouched, as on main.
+        if runtime_fabric_on() and "release" in locals():
+            release(state, _read_session_key(request), "")
         raise
     if not dry_run and isinstance(result, dict):
         # Before the first message: that starts the worker's first turn, which takes
@@ -655,10 +651,9 @@ async def _create(request: web.Request) -> web.Response:
             state, caller, has_ledger=ledger, source="session-create", attested_caller=attested
         )
         if runtime_fabric_on():
-            passed = {"fence": _carried_fence(request), "sender_clean": _carried_clean(request)}
-            picks = {"attested": attested, "outside_text": outside, "backend": backend}
-            asker = _read_session_key(request)
-            result = await handover.watched(state, asker, body, result, **passed, **picks)
+            seen: dict[str, Any] = {"fence": _carried_fence(request), "attested": attested}
+            seen.update(sender_clean=_carried_clean(request), outside_text=outside, backend=backend)
+            result = await handover.watched(state, _read_session_key(request), body, result, **seen)
         result = {**result, "patrol": patrol, "patrol_reason": reason}
         note = conductor_patrol.patrol_note(state, caller, reason, has_ledger=ledger)
         if note:

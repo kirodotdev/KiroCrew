@@ -31,14 +31,17 @@ HELP: dict[str, str] = {
 }
 
 
-def stub_base_on(mcp_gateway_data: dict, crew_by_sharing: bool = True) -> list[str]:
+def stub_base_on(
+    mcp_gateway_data: dict, crew_by_sharing: object = True, document: object = None
+) -> list[str]:
     """``integration_sections._resolve_stub_base`` with the fabric on.
 
     With sharing on, the control plane is stubbed unless the operator said no: it
     needs no launch approval and is built to serve every session from one backend,
     so an install that shares has nothing left to decide about it. *crew_by_sharing*
     False drops that default: main's answer, which a confined session keeps
-    (``mcp_gateway.crew_placement``).
+    (``mcp_gateway.crew_placement``). *document*, the raw config, is the caller's: it
+    decides the switch in a process nothing froze or told (``runtime_fabric_on``).
     """
     from kiro_crew.config import integration_sections as _s
 

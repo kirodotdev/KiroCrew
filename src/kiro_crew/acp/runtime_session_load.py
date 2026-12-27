@@ -414,8 +414,7 @@ async def load_session(
             launch_spec,
             session_key or "",
         )
-        # As create: one answer for both halves of the array, and the start's priority
-        # and origin (``call_origin``). Off, a load stamps nothing, as on main.
+        # As create: one answer for both halves of the array, with the start's origin.
         if runtime_fabric_on():
             from kiro_crew.acp.fabric_runtime_session_create import (  # noqa: PLC0415
                 placed_pooled_servers,
@@ -620,8 +619,7 @@ async def load_session(
             registry_pointers=kas_extras.hoist_registry_pointers,
         )
         if self.acp_backend in ACP_BACKENDS_SCOPED_LAZY_MCP and runtime_fabric_on():
-            # The scope create_session gave this session (``kas_mcp_session_scope``), with
-            # each server's lists now (``kas_mcp_list_ask``).
+            # create_session's scope for this session, with each server's lists now.
             from kiro_crew.acp.kas_mcp_list_ask import scoped_current  # noqa: PLC0415
 
             kas_agents, mcp_servers = await scoped_current(kas_agents, mcp_servers, session_key)
