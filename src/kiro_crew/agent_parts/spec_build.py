@@ -341,7 +341,7 @@ def _json_object_or_empty(path: Path, text: str) -> dict[str, Any]:
     """*text* parsed as a JSON object, or ``{}`` with a warning naming *path*."""
     try:
         data = loads_user_json(text)
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, RecursionError) as exc:
         logger.warning("Ignoring invalid %s: %s", path, exc)
         return {}
     if not isinstance(data, dict):
@@ -376,7 +376,7 @@ def _load_json(path: Path) -> dict[str, Any]:
         text = read_endorsed_config_text(path) if protected else path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return {}
-    except (OSError, UnicodeDecodeError) as exc:
+    except (OSError, ValueError) as exc:
         log_unread_config(logger, f"Ignoring invalid {path}", exc)
         return {}
     return _json_object_or_empty(path, text)
@@ -401,7 +401,7 @@ def _load_crew_config(path: Path) -> dict[str, Any]:
             # A folder or a FIFO in the file's place: opening a FIFO with no writer
             # would block the rebuild instead of holding it.
             raise CrewConfigUnreadable(path, "replace it with a plain file")
-        text = read_endorsed_config_text(path)
+        text = read_endorsed_config_text(path, any_depth=True)
     except FileNotFoundError as exc:
         if os.path.lexists(path):
             # A link whose target is gone (an unmounted share): the file still stands.

@@ -50,8 +50,8 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 | Status | Codes | Notes |
 |---|---|---|
 | 400 | `invalid_request`, `unsupported_parameter`, `unsupported_tool_type` | 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers. |
-| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. |
-| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. |
+| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. |
+| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused. |
 | 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
 | 503 | `instance_unavailable`, `prune_in_progress` | 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers. |
 
@@ -126,8 +126,8 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 | Status | Codes | Notes |
 |---|---|---|
 | 400 | `invalid_request`, `unsupported_parameter`, `unsupported_tool_type` | 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers. |
-| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. |
-| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. |
+| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. |
+| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused. |
 | 404 | `not_found`, `model_not_found` | 404: not_found, model_not_found. For embed-credential endpoints: no quota headers. |
 | 409 | `changed_since_preview` | changed_since_preview: what the card changes is no longer what it showed, so nothing was written; changed_since_apply: what the card wrote was changed afterwards, so its undo is refused; stale_revision: the card was revised after the revision sent; card_busy: another step of the card is running; card_\<status>, not_applied, undo_unavailable, card_open: the card is not in a state this decision answers; file_pending_review: the write of a step waits on an edit of a settings file the owner has not reviewed; undo_incomplete: the undo ran but what it removes is still there, so the card stays applied |
 | 422 |  | capability_unavailable: a step of this card needs a value only a person types (a secret) or a sign-in the dashboard waits for, so only the dashboard can answer it |

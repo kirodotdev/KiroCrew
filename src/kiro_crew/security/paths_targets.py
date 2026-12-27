@@ -23,11 +23,13 @@ import logging
 import os
 import threading
 import time
+import unicodedata
 from collections.abc import Callable, Iterator
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
+from sys import platform as _running_platform
 from typing import NamedTuple
 
 from kiro_crew import identity_stores
@@ -93,6 +95,10 @@ _caller_canonical: ContextVar[str | None] = ContextVar("_caller_canonical", defa
 #: :func:`~kiro_crew.security.paths.is_sensitive_resolved_path` clears it for the callers
 #: that must follow no link (their match stays lexical).
 _resolve_expanded_inline: ContextVar[bool] = ContextVar("_resolve_expanded_inline", default=True)
+
+#: macOS volumes (APFS, HFS+) open a name in either Unicode form, composed or decomposed,
+#: so a candidate is matched in both; ext4 and NTFS keep the two forms apart.
+_NAMES_OPEN_IN_EITHER_UNICODE_FORM = _running_platform == "darwin"
 
 
 @contextmanager
@@ -197,7 +203,18 @@ def _spelling_forms(
     candidates.update([_fold_unc_namespace(form) for form in candidates])
     trims = [_trim_windows_name_ends(f, loopback=lb) for f in candidates for lb in (True, False)]
     candidates.update(trims)
-    return candidates
+    return _with_both_unicode_forms(candidates)
+
+
+def _with_both_unicode_forms(spellings: set[str]) -> set[str]:
+    """*spellings*, plus each non-ASCII one composed and decomposed where a name opens
+    in either form. The candidates and the targets both get them, so a name written in
+    a mix of forms meets its other spelling in the composed form."""
+    if _NAMES_OPEN_IN_EITHER_UNICODE_FORM:
+        wide = [s for s in spellings if not s.isascii()]
+        spellings.update(unicodedata.normalize("NFC", s) for s in wide)
+        spellings.update(unicodedata.normalize("NFD", s) for s in wide)
+    return spellings
 
 
 class _BuiltTargets(set[str]):
@@ -619,7 +636,7 @@ def _anchor_targets(
         and os.path.normcase(os.path.normpath(value)) != os.path.normcase(os.path.normpath(key))
         for key, value in resolved_paths.items()
     )
-    built = _BuiltTargets(sensitive_targets)
+    built = _BuiltTargets(_with_both_unicode_forms(sensitive_targets))
     built.resolution_differed = differed
     return built
 

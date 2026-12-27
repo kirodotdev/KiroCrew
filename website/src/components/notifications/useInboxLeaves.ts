@@ -16,8 +16,12 @@ export function useInboxLeaves(closePanel: () => void) {
   const navigate = useNavigate()
   const mayLeave = useMayLeaveForNavigation()
   const { pathname } = useLocation()
-  const here = useRef(pathname)
-  useLayoutEffect(() => { here.current = pathname }, [pathname])
+  const here = useRef<string | null>(pathname)
+  // Emptied on unmount too: a page's own inbox goes with its page, and never hears of the next.
+  useLayoutEffect(() => {
+    here.current = pathname
+    return () => { here.current = null }
+  }, [pathname])
   const dispatch = useAppDispatch()
   const store = useAppStore()
   const installedApps = useLoadedInstalledApps()

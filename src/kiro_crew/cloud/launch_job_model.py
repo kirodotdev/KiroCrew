@@ -160,6 +160,12 @@ class LaunchJob:
     # The failure's raw provider text (AWS's own words, ARNs included), whole,
     # when ``error`` is its plain sentence; the dashboard folds it under that.
     error_detail: str = ""
+    # The first denied action of a failed launch that attaching the launcher policy
+    # grants (``iam.grantable_action`` on each of ``AWSError.denials``), which may not be
+    # the one ``error`` names. Passed over: an action or resource that policy does not
+    # cover, and a refusal by a Deny statement or a limit above the user or role (an
+    # organization's policy, a boundary), which no grant lifts. "" when none is left.
+    missing_action: str = ""
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
     # Which remote-instance provisioner drives this job (the CPP
@@ -320,6 +326,7 @@ class LaunchJob:
             "signin_detected": self.signin_detected,
             "error": self.error,
             "error_detail": self.error_detail,
+            "missing_action": self.missing_action,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "login_target": self.login_target.to_dict(),
@@ -390,6 +397,7 @@ class LaunchJob:
             signin_detected=bool(d.get("signin_detected", False)),
             error=error,
             error_detail=str(d.get("error_detail") or ""),
+            missing_action=str(d.get("missing_action") or ""),
             created_at=float(d.get("created_at", time.time())),
             updated_at=float(d.get("updated_at", time.time())),
             provider_id=str(d.get("provider_id") or BUILTIN_PROVISIONER_ID),

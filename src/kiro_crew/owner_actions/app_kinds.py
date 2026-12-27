@@ -27,6 +27,7 @@ import json
 import logging
 from typing import Any, Optional
 
+from kiro_crew.change_card_owner_action import OUTCOME_UNKNOWN
 from kiro_crew.owner_actions.model import Actor
 from kiro_crew.owner_actions.request_kinds import (
     INVALID_ARGUMENT,
@@ -195,7 +196,10 @@ def _run(decl: Any) -> Any:
         )
         status, body = await call(req.app, decl.route, payload)
         ok = 200 <= status < 300
-        _audit(actor, req.app, decl.name, "success" if ok else "denied", "" if ok else str(status))
+        ended = "success" if ok else "denied"
+        if not ok and body.get("code") == OUTCOME_UNKNOWN:
+            ended = "error"
+        _audit(actor, req.app, decl.name, ended, "" if ok else str(status))
         if _size(body) > MAX_RESULT_BYTES:
             body = {"ok": ok, "truncated": True}
         return status, body

@@ -672,9 +672,9 @@ folder list shows: where the name-by-name walk misses before creating anything,
 folder path (compared segment by segment, case-insensitive), and the MCP folder
 tools' `_resolve_artifact_folder_id` takes the folder whose listed `path` has the
 same segments. The walk runs first, so a path that resolves name by name resolves
-the same way. `resolve_path` cuts each segment as a create cuts a name (100 characters);
+the same way. `resolve_path` cleans each segment as a create cleans a name (`clean_name`: NFC, cut at 100 characters);
 the MCP tools match the path as typed first and, only when that names no folder, again
-with each segment cut that way and only a sole match taken, so the path that created a folder names it. `POST /api/artifacts` with a `folder` path and `POST /api/artifact-folders`
+with each segment cut that way and only a sole match taken, so the path that created a folder names it. A folder stored decomposed is found the same way; where a composed twin exists, a path keeps the twin. `POST /api/artifacts` with a `folder` path and `POST /api/artifact-folders`
 with a `parent` path refuse what their create would refuse before they mkdir -p, so
 a refused field, slug, color or depth leaves no folder behind (a slug that a concurrent
 save claims between the check and the create is refused after it): the save asks
@@ -2332,7 +2332,15 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   detail read redacts credential values, and then sets `content_redacted`) stays
   editable. Its autosave sends the placeholders back, and `PATCH` puts each value
   back under the placeholder the save still carries
-  (`dashboard/artifact_masked_merge.py`, `restore_masked_values`).
+  (`dashboard/artifact_masked_merge.py`, `restore_masked_values`). A placeholder is
+  what the read wrote in a value's place: its tag, or the tag in the quote of its
+  JSON level where the read writes a whole JSON number or literal as a JSON string
+  (`{"X-API-Key": "[REDACTED: credential]"}` for a stored `123456789`). A tag in quotes
+  takes them only where the stored text holds no quotes there but such a number or
+  literal, so that value goes back bare; a hidden string's own quotes stay the
+  text's, and an edit next to them keeps them. A quote another tag is right beside
+  is the text's too (two hidden values around one quote, `sed 's"A"B"g'`): the read
+  writes quotes only around a bare JSON scalar, and no such value is beside another.
 
   **Only the editor's save built from a masked read is merged or refused; every
   other save is written exactly as sent, as it was before the merge.** The
@@ -2521,6 +2529,9 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   Cleanup of a leftover legacy staging file is best-effort: an `OSError` is logged
   at debug level and does not fail a save whose replacement already published.
   A missing legacy file is the normal case and is not logged.
+  A `create` or `create_image` whose write fails removes the folder it made, so
+  the slug is free for a retry; a removal that fails too is logged as a warning,
+  and the write's own error is the one raised.
 - **Tolerant load** — `ArtifactStore._read_meta_file()` hands the parsed file to
   `decode_meta` in `kiro_crew.artifact_store.records`, which ignores unknown keys
   and supplies defaults for missing keys, so future schema additions don't break

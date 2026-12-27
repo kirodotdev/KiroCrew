@@ -21,6 +21,10 @@ The flow for one request (``POST /api/owner-actions/agent/request``):
 8. The request waits for the answer up to its wait (the tool's own timeout less a margin,
    never more than the tool approval timeout), then answers ``owner_no_answer``; the
    question stays, and a later yes still acts (on the facts the owner saw, or not at all).
+   The same question asked again while its card is open is that card's: no second one.
+
+An action that outlasts the wait goes on, and the tool hears ``approved``: the owner said
+yes and the end is not known yet. The asking chat's next turn reads how it ended.
 
 Every answer is one :func:`outcome`: ``{"state", "kind", "request_id", ...}``.
 """
@@ -34,6 +38,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional, Protocol
 
+from kiro_crew.change_card_owner_action import OUTCOME_UNKNOWN
 from kiro_crew.owner_actions import callers
 from kiro_crew.owner_actions.model import SYSTEM, VIA_TOOL, Actor, Answerer, session_digest
 from kiro_crew.owner_actions.request_kinds import BadRequest, RequestKind, spec_of
@@ -64,8 +69,18 @@ INVALID_ARGUMENT = "invalid_argument"
 REQUEST_TTL_SECS = 3600.0
 #: The most requests kept at once; the oldest finished ones go first.
 MAX_REQUESTS = 256
+#: The least an action that needs no question gets before its tool stops waiting: the relay
+#: waits longer than this past the tool's own wait.
+MIN_ACT_SECS = 5.0
 
 _SENTENCES = {
+    APPROVED: (
+        "This was allowed and is still being done. This chat's next turn reads how it "
+        "ended; if nothing comes, check before you ask again."
+    ),
+    OUTCOME_UNKNOWN: (
+        "This was allowed, but whether it was done is not known; check before asking again."
+    ),
     DECLINED: "The owner said no; do not ask again in this turn.",
     OWNER_NO_ANSWER: (
         "The owner did not answer in time. The question stays in the chat for an hour, and "
@@ -133,6 +148,10 @@ class OwnerRequest:
     card_id: str = ""
     answer: Optional[dict[str, Any]] = None
     waiter: Optional[asyncio.Future] = None
+    #: How many tools wait on :attr:`waiter`: the same question asked twice is one request.
+    waiting: int = 0
+    #: Whether the owner's yes is being acted on now.
+    acting: bool = False
     #: A carrier's own task that waits for the owner's press (a channel prompt).
     pending: Any = None
     #: Who sent the asking turn (``callers.turn_sender``): the answerer of a yes no person
@@ -172,12 +191,18 @@ def find(state: Any, request_id: str) -> Optional[OwnerRequest]:
 
 
 def remember(state: Any, req: OwnerRequest) -> None:
+    """Keep *req*. A request whose yes is being acted on is never dropped for it: a tool that
+    asks the same meanwhile waits on that one."""
     reg = _registry(state)
     now = time.time()
-    for key in [k for k, r in reg.items() if r.expires_at and r.expires_at < now]:
-        reg.pop(key, None)
-    while len(reg) >= MAX_REQUESTS:
-        reg.pop(next(iter(reg)), None)
+    idle = [r for r in reg.values() if not r.acting]
+    for old in idle:
+        if old.expires_at and old.expires_at < now:
+            reg.pop(old.id, None)
+    for old in idle:
+        if len(reg) < MAX_REQUESTS:
+            break
+        reg.pop(old.id, None)
     reg[req.id] = req
 
 
@@ -202,6 +227,11 @@ class Carrier(Protocol):
     def serves(self, chat: callers.AskingChat) -> bool: ...
 
     async def ask(self, state: Any, req: OwnerRequest) -> bool: ...
+
+    async def standing(self, state: Any, req: OwnerRequest) -> Optional[OwnerRequest]:
+        """The open question that asks exactly what *req* does, or ``None``: what an
+        :meth:`ask` that was refused may have repeated."""
+        ...
 
     async def still_open(self, state: Any, req: OwnerRequest) -> Optional[dict[str, Any]]:
         """``None`` while the question stands, else the answer it ended with."""
@@ -342,11 +372,10 @@ async def run_now(
         await asyncio.to_thread(notes.keep, req, told)
     if kind.run is not None:
         # An app's own kind: core calls the app's declared route as the owner.
-        status, body = await kind.run(state, req, actor)
+        status, body = await _ended(req, kind.run(state, req, actor))
     else:
-        status, body = await perform(
-            state, req.kind, kind.perform_args(req.args, req.facts, req.app), actor
-        )
+        args = kind.perform_args(req.args, req.facts, req.app)
+        status, body = await _ended(req, perform(state, req.kind, args, actor))
     if ends_turn:
         # A cutover that could only stage the new checkout (``staged_only``) restarted
         # nothing: its answer carries the manual restart, and no restart line is told.
@@ -359,6 +388,8 @@ async def run_now(
             req.told = True
         else:
             await asyncio.to_thread(notes.forget_kept, req.id)
+    if _not_known(status, body):
+        return outcome(APPROVED, req.kind, req.id, via=via, code=OUTCOME_UNKNOWN)
     if req.kind == "host.sign_in_code":
         body = _sign_in_view(body)
     if 200 <= status < 300:
@@ -375,6 +406,22 @@ async def run_now(
     )
 
 
+async def _ended(
+    req: OwnerRequest, action: Awaitable[tuple[int, dict[str, Any]]]
+) -> tuple[int, dict[str, Any]]:
+    """*action*'s answer; one that raised may have been done, so its end is not known."""
+    try:
+        return await action
+    except Exception as exc:  # noqa: BLE001 - the owner said yes: every end is answered
+        # The type alone: an exception's text can quote the value of a secret kind.
+        logger.warning("owner action %s (%s) raised %s", req.id, req.kind, type(exc).__name__)
+        return 500, {"code": OUTCOME_UNKNOWN}
+
+
+def _not_known(status: int, body: dict[str, Any]) -> bool:
+    return status >= 300 and body.get("code") == OUTCOME_UNKNOWN
+
+
 async def _run_secret(
     state: Any, kind: RequestKind, req: OwnerRequest, actor: Actor, secret: str
 ) -> dict[str, Any]:
@@ -387,7 +434,9 @@ async def _run_secret(
         )
     args = kind.perform_args(req.args, req.facts, req.app)
     args[kind.secret] = secret
-    status, body = await perform(state, req.kind, args, actor)
+    status, body = await _ended(req, perform(state, req.kind, args, actor))
+    if _not_known(status, body):
+        return outcome(APPROVED, req.kind, req.id, via=via, code=OUTCOME_UNKNOWN)
     if 200 <= status < 300:
         return outcome(DONE, req.kind, req.id, via=via, result={"saved": True})
     # The action's own words only: its code and its sentence, never its body.
@@ -413,28 +462,81 @@ def _sign_in_view(body: dict[str, Any]) -> dict[str, Any]:
     return {**{k: body[k] for k in ("code", "error") if k in body}, **renewed}
 
 
+async def _act(state: Any, req: OwnerRequest, via: str, wait_secs: float) -> dict[str, Any]:
+    """:func:`run_now` for a yes no person gave (a grant, the chat's mode, a read with no
+    question). It goes on past *wait_secs*, and the asking chat is then told how it ended."""
+    from kiro_crew.owner_actions import notes
+
+    task = asyncio.ensure_future(run_now(state, req, via))
+    running = getattr(state, "owner_action_tasks", None)
+    if not isinstance(running, set):
+        running = state.owner_action_tasks = set()
+    running.add(task)
+    waiting = True
+
+    def ended(finished: asyncio.Task) -> None:
+        running.discard(finished)
+        if waiting or finished.cancelled():
+            return
+        error = finished.exception()
+        if error is not None:
+            logger.warning("owner action %s failed after its tool's wait", req.id, exc_info=error)
+            answer = outcome(APPROVED, req.kind, req.id, via=via, code=OUTCOME_UNKNOWN)
+        else:
+            answer = finished.result()
+        if not req.told:
+            notes.leave(state, req, notes.text_for(req, answer, req.actor(via)))
+
+    task.add_done_callback(ended)
+    try:
+        await asyncio.wait({task}, timeout=max(wait_secs, MIN_ACT_SECS))
+    finally:
+        waiting = False
+    if task.done():
+        return task.result()
+    return outcome(APPROVED, req.kind, req.id, via=via)
+
+
+async def ask_owner(state: Any, carrier: Carrier, req: OwnerRequest) -> Optional[OwnerRequest]:
+    """Ask *req* and return the request to wait on: *req*, or the one whose open question
+    asks exactly the same. ``None`` when nobody could be asked."""
+    remember(state, req)
+    if await carrier.ask(state, req):
+        return req
+    _registry(state).pop(req.id, None)
+    # Read only now: two tools may ask the same at one moment, and one card is raised.
+    return await carrier.standing(state, req)
+
+
 async def _wait(
     state: Any, req: OwnerRequest, carrier: Carrier, wait_secs: float
 ) -> dict[str, Any]:
     if req.answer is not None:
         return req.answer
     loop = asyncio.get_running_loop()
-    req.waiter = loop.create_future()
+    if req.waiter is None:
+        req.waiter = loop.create_future()
+    waiter = req.waiter
+    req.waiting += 1
     deadline = loop.time() + max(0.0, wait_secs)
     try:
         while True:
             left = deadline - loop.time()
             if left <= 0:
+                if req.acting:
+                    return outcome(APPROVED, req.kind, req.id, card_id=req.card_id or None)
                 return outcome(OWNER_NO_ANSWER, req.kind, req.id, card_id=req.card_id or None)
             try:
-                return await asyncio.wait_for(asyncio.shield(req.waiter), min(left, 1.0))
+                return await asyncio.wait_for(asyncio.shield(waiter), min(left, 1.0))
             except asyncio.TimeoutError:
                 ended = await carrier.still_open(state, req)
                 if ended is not None:
                     settle(state, req.id, ended)
                     return ended
     finally:
-        req.waiter = None
+        req.waiting -= 1
+        if req.waiting <= 0:
+            req.waiter = None
 
 
 def _secret_names_refusal(args: Any) -> str:
@@ -471,10 +573,13 @@ async def handle(
     args: Any,
     chat: callers.AskingChat,
     wait_secs: float,
+    act_secs: float = 0.0,
     turn_by: Optional[Answerer] = None,
 ) -> dict[str, Any]:
     """The whole flow for one request; the module docstring says each step.
 
+    *wait_secs* is how long the owner's answer is waited for, *act_secs* how long an action
+    that needs no answer may take before the tool stops waiting for it.
     *turn_by* is who sent the asking turn, when the caller read it already
     (``callers.turn_sender``)."""
     spec = await spec_of(app, kind)
@@ -516,11 +621,11 @@ async def handle(
     )
     req.expires_at = req.created_at + REQUEST_TTL_SECS
     if not spec.needs_answer(cleaned):
-        return await run_now(state, req, VIA_TOOL)
+        return await _act(state, req, VIA_TOOL, act_secs)
     for decide in DECIDERS:
         via = await decide(state, req, chat)
         if via:
-            return await run_now(state, req, via)
+            return await _act(state, req, via, act_secs)
     if spec.secret and chat.kind == callers.CHANNEL:
         # A secret is typed into the owner's dashboard card, never into a channel.
         return outcome(REFUSED, kind, code=NEEDS_DASHBOARD)
@@ -529,11 +634,11 @@ async def handle(
     carrier = next((c for c in CARRIERS if c.serves(chat)), None)
     if carrier is None:
         return outcome(REFUSED, kind, code=NO_APPROVAL_SURFACE)
-    remember(state, req)
     req.carrier = carrier.name
-    if not await carrier.ask(state, req):
-        _registry(state).pop(req.id, None)
+    asked = await ask_owner(state, carrier, req)
+    if asked is None:
         return outcome(REFUSED, kind, code=NO_APPROVAL_SURFACE)
+    req = asked
     if wait_secs <= 0:
         return outcome(ASKED, kind, req.id, card_id=req.card_id or None)
     return await _wait(state, req, carrier, wait_secs)
@@ -557,12 +662,14 @@ __all__ = [
     "NOT_OWNER_CHAT",
     "NO_APPROVAL_SURFACE",
     "OWNER_ABSENT",
+    "OUTCOME_UNKNOWN",
     "OWNER_NO_ANSWER",
     "OwnerRequest",
     "REFUSED",
     "REQUEST_TTL_SECS",
     "STATES",
     "UNKNOWN_KIND",
+    "ask_owner",
     "find",
     "grant_needed",
     "handle",

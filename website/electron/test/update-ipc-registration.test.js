@@ -135,7 +135,7 @@ test("liveness recovery stands down during an update install", () => {
   );
   assert.match(
     REGISTRAR_SOURCE,
-    /onInstallDispatched:\s*\(\)\s*=>\s*\{[\s\S]{0,200}?closeCrewCompanionForUpdate\(\)/,
+    /onInstallDispatched:\s*\(\)\s*=>\s*\{[\s\S]{0,200}?closeAppWindowsForUpdate\(\)/,
     "ipc-registrar.js no longer closes the Crew Companion overlay at update dispatch -- it floats orphaned over the vanished dashboard during the quit handoff",
   );
 });
@@ -160,7 +160,7 @@ test("a failed install re-arms gateway recovery", () => {
   );
   assert.match(
     REGISTRAR_SOURCE,
-    /onInstallFailed:\s*\(\)\s*=>\s*\{[\s\S]{0,200}?reopenCrewCompanionAfterUpdate\(\)/,
+    /onInstallFailed:\s*\(\)\s*=>\s*\{[\s\S]{0,200}?reopenAppWindowsAfterUpdate\(\)/,
     "ipc-registrar.js no longer reopens the Crew Companion overlay when a failed install leaves the app running",
   );
 });

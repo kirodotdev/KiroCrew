@@ -1248,6 +1248,7 @@ def _build_permission_event(self: AcpSessionHandle, msg: JsonRpcMessage) -> AcpE
     # The folder this session was created or loaded in: a Windows read of a share at
     # or under it keeps the read-only auto-approval (``hooks.share_read_needs_card``).
     event.session_cwd = str(getattr(self, "_bound_cwd", "") or "")
+    event.asking_session = str(getattr(self, "_session_key", "") or "")
     return event
 
 

@@ -379,7 +379,7 @@ async def test_the_approval_route_says_whether_a_yes_may_last(kas, relayed):
             "/api/workflows/kas/approvals/k", json={"optionId": "yes"}, headers=headers
         )
         assert resp.status == 200, await resp.text()
-    kas.router.answer.assert_awaited_once_with("k", "yes", standing=not relayed)
+    kas.router.answer.assert_awaited_once_with("k", "yes", standing=not relayed, still=None)
 
 
 def _permission_request() -> dict:
@@ -1663,3 +1663,201 @@ async def test_model_route_maps_an_unknown_step_and_a_refusal(kas):
         assert refused.status == 409
         assert "does not offer that model" in (await refused.json())["error"]
     assert not any(m == wire.METHOD_SESSION_SET_CONFIG_OPTION for m, _ in rt.calls)
+
+
+async def test_a_pause_pressed_while_the_teammate_note_saves_refuses_the_launch(
+    kas, tmp_path, monkeypatch
+):
+    from kiro_crew import crew_pause
+
+    # Given: an idle open chat on a live session, and Pause all pressed while the
+    # teammate's note in it saves
+    rt, sessions = _kas_session()
+    chat = _Chat(str(tmp_path))
+    held: list[object] = []
+    monkeypatch.setattr(crew_pause, "holds_slot", lambda slot: slot in held)
+
+    async def noted_while_paused(_request, workflow_id="", slot_key=""):
+        held.append(chat)
+        return None
+
+    monkeypatch.setattr(kas_handlers, "_noted", noted_while_paused)
+
+    # When: a run is launched in it
+    async with TestClient(TestServer(_app_with({"chat-1": chat}, sessions))) as client:
+        resp = await client.post(
+            "/api/workflows/kas/runs", json={"slot": "chat-1", "source": "bundled://x"}
+        )
+        body = await resp.json()
+
+    # Then: main's paused-crew refusal, and nothing reached Kiro Agent or the chat
+    assert (resp.status, body["code"]) == (409, "crew_paused")
+    assert rt.calls == [] and chat.rows == []
+
+
+async def test_a_chat_closed_while_the_teammate_note_saves_refuses_the_launch(
+    kas, tmp_path, monkeypatch
+):
+    rt, sessions = _kas_session()
+    chat = _Chat(str(tmp_path))
+    chats = {"chat-1": chat}
+
+    async def noted_then_closed(_request, workflow_id="", slot_key=""):
+        chats.pop("chat-1")
+        return None
+
+    monkeypatch.setattr(kas_handlers, "_noted", noted_then_closed)
+    async with TestClient(TestServer(_app_with(chats, sessions))) as client:
+        resp = await client.post(
+            "/api/workflows/kas/runs", json={"slot": "chat-1", "source": "bundled://x"}
+        )
+        body = await resp.json()
+    assert (resp.status, body["code"]) == (400, "invalid_slot")
+    assert rt.calls == []
+
+
+async def test_an_approval_whose_answerer_lost_access_meanwhile_stays_held(kas):
+    """The router asks the press's recheck after its waits: False records no grant and
+    sends no answer, and the approval stays held."""
+    rt = driven(kas.router, parallel_state())
+    name_chat_session(kas.router, "chat-1", "acp-parent")
+    kas.router._step_runtime["sa"] = kas.router._run_runtime["w1"]
+    kas.router.sink_for(rt).on_step_request(
+        14, "sa", "session/request_permission", _permission_request()
+    )
+    await async_wait_until(lambda: kas.router.approvals(), timeout=FALLBACK_TIMEOUT_SECS)
+    key = kas.router.approvals()[0]["key"]
+    with pytest.raises(router_mod.KasWorkflowError):
+        await kas.router.answer(key, "yes", still=lambda: False)
+    assert rt.responses == []
+
+
+async def test_a_question_whose_answerer_lost_access_meanwhile_stays_held(kas):
+    rt = driven(kas.router, parallel_state())
+    name_chat_session(kas.router, "chat-1", "acp-parent")
+    kas.router._step_runtime["sa"] = kas.router._run_runtime["w1"]
+    kas.router.sink_for(rt).on_step_request(
+        15, "sa", "session/request_permission", question_request()
+    )
+    await async_wait_until(lambda: kas.router.questions(), timeout=FALLBACK_TIMEOUT_SECS)
+    key = kas.router.questions()[0]["key"]
+    with pytest.raises(router_mod.KasWorkflowError):
+        await kas.router.answer_question(key, {"tc-9": "Postgres"}, still=lambda: False)
+    assert rt.responses == []
+
+
+@pytest.mark.parametrize("prompt", ["approval", "question"])
+async def test_access_that_ends_while_the_answer_waits_for_the_write_sends_nothing(
+    kas, prompt, monkeypatch
+):
+    """The recheck runs under the runtime's write lock: access that ends while the answer
+    waits there sends nothing."""
+    rt = driven(kas.router, parallel_state())
+    name_chat_session(kas.router, "chat-1", "acp-parent")
+    kas.router._step_runtime["sa"] = kas.router._run_runtime["w1"]
+    request = _permission_request() if prompt == "approval" else question_request()
+    kas.router.sink_for(rt).on_step_request(16, "sa", "session/request_permission", request)
+    held = kas.router.approvals if prompt == "approval" else kas.router.questions
+    await async_wait_until(held, timeout=FALLBACK_TIMEOUT_SECS)
+    key = held()[0]["key"]
+    admitted = [True]
+    real = rt.send_response
+
+    async def revoked_at_the_lock(request_id, result, **kwargs):
+        admitted[0] = False  # the revoke lands while the write waits for its lock
+        return await real(request_id, result, **kwargs)
+
+    rt.send_response = revoked_at_the_lock
+    retired: list = []
+    monkeypatch.setattr(kas.router, "_retire", lambda k: retired.append(k))
+    with pytest.raises(router_mod.KasWorkflowError):
+        if prompt == "approval":
+            await kas.router.answer(key, "yes", still=lambda: admitted[0])
+        else:
+            await kas.router.answer_question(key, {"tc-9": "Postgres"}, still=lambda: admitted[0])
+    assert rt.responses == []
+    # Nothing was written: the request is still owed, and the owner can answer it.
+    assert [p["key"] for p in held()] == [key]
+    assert retired == []  # its notice stays unread
+
+
+async def test_a_teammates_refused_question_answer_changes_no_step_state(kas, monkeypatch):
+    """Refused at the write, an outside answer notes nothing on the run: its mode and
+    step grants stay."""
+    from kiro_crew.kas_workflows import router_gate
+
+    noted: list[str] = []
+    monkeypatch.setattr(router_gate, "_note_outside", lambda _r, wf: noted.append(wf))
+    rt = driven(kas.router, parallel_state())
+    name_chat_session(kas.router, "chat-1", "acp-parent")
+    kas.router._step_runtime["sa"] = kas.router._run_runtime["w1"]
+    kas.router.sink_for(rt).on_step_request(
+        17, "sa", "session/request_permission", question_request()
+    )
+    await async_wait_until(kas.router.questions, timeout=FALLBACK_TIMEOUT_SECS)
+    key = kas.router.questions()[0]["key"]
+    with pytest.raises(router_mod.KasWorkflowError):
+        await kas.router.answer_question(
+            key, {"tc-9": "Postgres"}, owners=False, still=lambda: False
+        )
+    assert noted == [] and rt.responses == []
+
+
+@pytest.mark.parametrize("outside_already", [False, True], ids=["first", "again"])
+async def test_an_outside_answer_meanwhile_ends_the_owners_in_flight_always(
+    kas, monkeypatch, outside_already
+):
+    """An outside answer that ends a run's "Always" while the owner's own "Always" waits
+    on its audit ends that one too: it is not recorded at its frame write."""
+    rt = driven(kas.router, parallel_state())
+    name_chat_session(kas.router, "chat-1", "acp-parent")
+    kas.router._step_runtime["sa"] = kas.router._run_runtime["w1"]
+    request = _permission_request()
+    request["options"].insert(1, {"optionId": "always", "kind": "allow_always", "name": "Always"})
+    kas.router.sink_for(rt).on_step_request(18, "sa", "session/request_permission", request)
+    await async_wait_until(kas.router.approvals, timeout=FALLBACK_TIMEOUT_SECS)
+    key = kas.router.approvals()[0]["key"]
+    workflow_id = kas.router._pending[key].workflow_id
+    if outside_already:
+        # Each outside answer counts, not only the first one to make the run another's.
+        router_mod._r_gate._note_outside(kas.router, workflow_id)
+    real = kas.router._audit_person_answer
+
+    async def audit_then_outside(*args, **kwargs):
+        await real(*args, **kwargs)
+        router_mod._r_gate._note_outside(kas.router, workflow_id)
+
+    monkeypatch.setattr(kas.router, "_audit_person_answer", audit_then_outside)
+    recorded: list = []
+    monkeypatch.setattr(kas.router, "_record_step_grant", lambda *a: recorded.append(a))
+    await kas.router.answer(key, "always")
+    assert recorded == []
+
+
+async def test_an_answer_the_pipe_never_took_changes_nothing(kas):
+    """The answer's effects run once the pipe took the frame: a runtime that died while
+    the answer waited for the lock writes nothing, and nothing changes."""
+    from kiro_crew.kas_workflows import router_answers
+
+    effects: list[str] = []
+
+    class _Died:
+        def is_alive(self) -> bool:
+            return True
+
+        async def send_response(self, _rid, _result, *, withdrawal_check=None, on_written=None):
+            withdrawal_check()  # the claim is taken under the lock ...
+            raise RuntimeError("runtime is dead")  # ... and the dead-runtime check refuses
+
+    import weakref
+
+    died = _Died()
+    claim = router_answers.AnswerClaim(
+        session_id="sa",
+        request_id=7,
+        method="session/request_permission",
+        runtime=weakref.ref(died),
+        stopped={},
+    )
+    sent = await router_answers._send(kas.router, claim, {}, on_write=lambda: effects.append("x"))
+    assert sent is False and effects == []

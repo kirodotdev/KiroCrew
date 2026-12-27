@@ -69,6 +69,10 @@ logger = logging.getLogger(__name__)
 #: reported as a failure of an action that actually succeeded.
 _WRITE_TIMEOUT_SECS = 15.0
 
+#: ``tailscale cert`` answers from its cache, or asks the certificate authority for
+#: a new certificate, which takes seconds on a first request.
+_CERT_TIMEOUT_SECS = 90.0
+
 #: Read of the current serve config. Local, so the read path's ceiling is right.
 _READ_TIMEOUT_SECS = 5.0
 
@@ -276,8 +280,7 @@ def _classify(output: str) -> ResultCode:
     """
     low = output.lower()
     if any(
-        s in low
-        for s in ("access denied", "permission denied", "must be run as root", "operator")
+        s in low for s in ("access denied", "permission denied", "must be run as root", "operator")
     ):
         return "no_permission"
     if any(
@@ -549,15 +552,13 @@ def serve_state(port: int, *, https_port: int = SERVE_HTTPS_PORT) -> ServeState:
         return ServeState(
             True,
             True,
-            f"Serve is proxying {https_port}{SERVE_MOUNT} to the dashboard "
-            f"on port {port}.",
+            f"Serve is proxying {https_port}{SERVE_MOUNT} to the dashboard " f"on port {port}.",
             port_free=False,
         )
     return ServeState(
         False,
         True,
-        f"Serve is configured on {https_port}{SERVE_MOUNT}, but not for "
-        f"this dashboard.",
+        f"Serve is configured on {https_port}{SERVE_MOUNT}, but not for " f"this dashboard.",
         port_free=False,
     )
 
@@ -593,6 +594,48 @@ def tcp_forwards_to(port: int) -> bool | None:
         return None
     suffix = f":{port}"
     return any(t.rstrip("/").endswith(suffix) for t in _tcp_forward_targets(doc))
+
+
+def issue_cert(name: str, cert_file: str, key_file: str) -> ServeResult:
+    """Have the daemon write the certificate and key for MagicDNS *name* to the two files.
+
+    Runs ``tailscale cert --cert-file <cert_file> --key-file <key_file> <name>``,
+    which returns the cached certificate and renews it when it is close to expiry.
+    Governed like :func:`publish`: a policy that keeps this machine off the tailnet
+    never reaches the CLI. The daemon's own words come back in ``detail`` when it
+    refuses (HTTPS not enabled for the tailnet, an unknown name).
+    """
+    refused = policy_refusal(audit_tool="tailnet_cert")
+    if refused is not None:
+        return refused
+    if is_governance_pinned_off(audit_tool="tailnet_cert"):
+        return ServeResult(
+            False,
+            "governance_pinned",
+            "Your administrator's security policy pins tailnet access off "
+            "(capabilities.tailnet_origin). No certificate was requested.",
+        )
+    rc, out, err = _run(
+        ["cert", "--cert-file", cert_file, "--key-file", key_file, name], _CERT_TIMEOUT_SECS
+    )
+    if rc == -1:
+        return ServeResult(
+            False,
+            "no_cli",
+            refused_cli_detail()
+            or "The tailscale CLI was not found in a standard install location.",
+        )
+    if rc == -2:
+        return ServeResult(
+            False, "timeout", "The tailscale CLI did not return a certificate in time."
+        )
+    if rc == -3:
+        return ServeResult(
+            False, "failed", f"The tailscale CLI could not be launched: {err.strip()}"
+        )
+    if rc != 0:
+        return ServeResult(False, "failed", _daemon_output(out=out, err=err) or f"exited {rc}")
+    return ServeResult(True, "ok", "")
 
 
 def manual_publish_command(port: int, *, https_port: int = SERVE_HTTPS_PORT) -> str:
@@ -729,8 +772,7 @@ def publish(
         return ServeResult(
             False,
             "failed",
-            "The tailscale CLI is installed but could not be launched: "
-            + (err or "").strip(),
+            "The tailscale CLI is installed but could not be launched: " + (err or "").strip(),
         )
     if rc != 0:
         said = _daemon_output(out=out, err=err)
@@ -847,9 +889,7 @@ def unpublish(
         # Idempotent no-op: nothing is served at all, so there is nothing to
         # withdraw and nothing to endanger. Reported as success because the
         # caller's goal ("not published") already holds.
-        return ServeResult(
-            True, "ok", "Nothing is published — no serve configuration is active."
-        )
+        return ServeResult(True, "ok", "Nothing is published — no serve configuration is active.")
     if state.published is False and state.port_free is True:
         # The same idempotent no-op one level narrower: serve IS configured, but
         # everything it holds sits on other ports. There is nothing on our port

@@ -472,6 +472,15 @@ async def test_a_card_its_turn_went_on_without_is_listed_until_it_is_answered(st
 
 
 @pytest.mark.asyncio
+async def test_a_wait_the_owner_dismissed_is_not_listed(state, smart):
+    _choice(state, "chat-choice")
+    async with _serve(state) as client:
+        (item,) = (await _inbox(client))["items"]
+        await client.post(f"{PATH}/dismiss", params=_q(), json={"ids": [item["id"]]})
+        assert (await _inbox(client))["items"] == []
+
+
+@pytest.mark.asyncio
 async def test_the_list_is_oldest_first_and_an_acked_note_is_absent(state, smart):
     _question(state, "ask-new", "chat-a", 2_000_000_000.0)
     _question(state, "ask-old", "chat-b", 1_000_000_000.0)

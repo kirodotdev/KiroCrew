@@ -65,6 +65,7 @@ REFUSED = {
     "webhooks.switch": ("PUT", "/api/webhooks/switch"),
     "security_policy.write": ("PATCH", "/api/security/denied-commands/scope"),
     "config_pending.resolve": ("POST", "/api/security/config-pending/config.json/apply"),
+    "bots_missing.resolve": ("POST", "/api/security/bots-missing/put-back"),
     "computer_use.write": ("PUT", "/api/computer-use/config"),
     "data_sharing.consent": ("PUT", "/api/decisions/consent"),
     "project_code.trust": ("POST", "/api/skills/-/trust"),
@@ -72,6 +73,7 @@ REFUSED = {
     "owner_credentials.consent": ("POST", "/api/aws/consent"),
     "saved_credentials.write": ("PUT", "/api/aws/project-profile"),
     "cron_secrets.grant": ("GET", "/api/crons/j1/secrets"),
+    "start_now.use": ("POST", "/api/chat/slots/tab-1/start-now"),
     "crew_backup.transfer": ("GET", "/api/portability/export"),
     "terminal.use": ("POST", "/api/terminal/sessions"),
     "managed_environments.use": ("GET", "/api/managed-environments/list"),
@@ -213,6 +215,24 @@ def test_every_row_the_gate_refuses_has_its_own_case_here() -> None:
         url = URL(target)
         rule = owner_rule_for(method, url.path, query=url.query)
         assert rule is not None and rule.action == action
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "/v1/crew/owner/questions"),
+        ("HEAD", "/v1/crew/owner/questions"),
+        ("GET", "/v1/crew/owner/questions/que_1"),
+        ("HEAD", "/v1/crew/owner/questions/que_1"),
+        ("POST", "/v1/crew/owner/questions/que_1/answer"),
+    ],
+)
+def test_the_questions_of_a_chat_have_a_row_their_handler_holds(method: str, path: str) -> None:
+    """The refusal itself: ``test_crew_api_questions.py``, for every kind of teammate."""
+    rule = owner_rule_for(method, path)
+    assert rule is not None and rule.action == "chat_questions.answer"
+    assert rule.held_in == "kiro_crew.dashboard.crew_api_questions"
+    assert rule.action in owner_only_actions()
 
 
 def test_a_method_nobody_registered_is_a_write() -> None:

@@ -140,13 +140,13 @@ class TestBlockAdjudicationContract:
         assert "one verdict line per finding" in flat
         assert "CI recomputes these counts" in flat
         assert "You cannot pass the gate by being vague" in flat
-        # A closed enum, whose first code is the ONLY one a DOWNGRADE may carry;
+        # A closed enum, whose first two codes are the ONLY ones a DOWNGRADE may carry;
         # every other code is an UPHOLD code, which is what lets the gate check
         # the verdict and its stated reason against each other.
         reasons = _step_env("codex-review.yml", ADJ_GATE)["REASONS"].split("|")
-        assert reasons[0] == "disproportionate-remedy"
+        assert reasons[:2] == ["disproportionate-remedy", "recorded-decision:[^[:space:]]+"]
         for code in reasons:
-            assert code in prompt, code
+            assert code.split("[")[0] in prompt, code
         assert _step_env("fork-gpt-review.yml", ADJ_GATE)["REASONS"] == "|".join(reasons)
 
     def test_a_fenced_finding_is_released_only_as_an_extreme_case(self) -> None:
@@ -582,6 +582,7 @@ class TestBlockAdjudicationContract:
 
 FOOTER = "[ADJUDICATION] deadbeef total={total} uphold={uph} downgrade={dwn}"
 MARKER = "[GPT-ADJUDICATED] deadbeef"
+RECORD = "2026-01-01-a-pill-is-round.md"
 DOWN = "DOWNGRADE {fid} kirocrew/x.py:10 reason=disproportionate-remedy"
 UP = "UPHOLD {fid} kirocrew/x.py:10 reason=harm-warrants-remedy"
 FFOOTER = "[ADJUDICATION-FENCED] deadbeef fenced={n} released={k}"
@@ -626,6 +627,7 @@ class TestBlockAdjudicationArithmetic:
         fenced: int = 0,
         ids: str = "F1 F2",
         fenced_ids: str = "",
+        memory: str = "",
     ) -> tuple[str, str]:
         if os.name == "nt":
             pytest.skip("the adjudication gate runs only on the Linux CI runner; skip on Windows")
@@ -657,6 +659,7 @@ class TestBlockAdjudicationArithmetic:
             IDS=ids,
             FENCED_IDS=fenced_ids,
             AT=" ".join(f"{fid} kirocrew/x.py:10" for fid in f"{ids} {fenced_ids}".split()),
+            MEMORY=memory,
             RUNNER_TEMP=str(tmp_path),
             GITHUB_OUTPUT=str(outputs),
         )
@@ -680,6 +683,52 @@ class TestBlockAdjudicationArithmetic:
         decision, note = self._run(tmp_path, lane, _cleared_output(2))
         assert decision == "cleared"
         assert "downgraded all 2" in note
+
+    @pytest.mark.parametrize("lane", LANES)
+    def test_a_recorded_decision_settles_a_finding_only_when_the_records_were_there(
+        self, tmp_path: Path, lane: str
+    ) -> None:
+        settled = DOWN.replace("disproportionate-remedy", f"recorded-decision:{RECORD}")
+        footer = FOOTER.format(total=2, uph=0, dwn=2)
+        rows = settled.format(fid="F1"), settled.format(fid="F2")
+        both = _adjudication(footer, *rows, MARKER)
+        records = tmp_path / "review-round" / "memory"
+        records.mkdir(parents=True)
+        (records / "settles.txt").write_text("2026-01-02-another.md\n", encoding="utf-8")
+        decision, note = self._run(tmp_path, lane, both, memory="true")
+        assert decision == "uphold" and "which this run does not allow" in note, "not given"
+        (records / RECORD).write_text("# A pill is round\n", encoding="utf-8")
+        assert self._run(tmp_path, lane, both, memory="true")[0] == "uphold", "it settles nothing"
+        with (records / "settles.txt").open("a", encoding="utf-8") as names:
+            names.write(f"{RECORD}\n")
+        unnamed = _adjudication(RECORD, footer, *(row.split(":2026")[0] for row in rows), MARKER)
+        assert self._run(tmp_path, lane, unnamed, memory="true")[0] == "uphold"
+        decision, note = self._run(tmp_path, lane, both, memory="true")
+        assert decision == "cleared" and "a recorded decision settles the behavior" in note
+        assert "disproportionate" not in note
+        twice = settled.replace(RECORD, "xreason=disproportionate-remedy")
+        double = _adjudication(footer, *(twice.format(fid=f"F{n}") for n in (1, 2)), MARKER)
+        assert self._run(tmp_path, lane, double, memory="true")[0] == "uphold", "two reasons"
+        rows = settled.format(fid="F1"), DOWN.format(fid="F2")
+        one = _adjudication(footer, *rows, MARKER).replace(RECORD, f"docs/decisions/{RECORD}")
+        decision, note = self._run(tmp_path, lane, one, memory="true")
+        assert decision == "cleared" and "a recorded decision settles 1, and the remedy" in note
+        decision, note = self._run(tmp_path, lane, one)
+        assert decision == "uphold" and "which this run does not allow" in note
+
+    @pytest.mark.parametrize("lane", LANES)
+    @pytest.mark.parametrize("reason", ["disproportionate-remedy", f"recorded-decision:{RECORD}"])
+    def test_an_uphold_for_the_reason_of_a_downgrade_settles_nothing(
+        self, tmp_path: Path, lane: str, reason: str
+    ) -> None:
+        """The other finding of a ruling that contradicts itself stays open too."""
+        footer = FOOTER.format(total=2, uph=1, dwn=1)
+        up = UP.replace("harm-warrants-remedy", reason).format(fid="F2")
+        ruling = _adjudication(footer, DOWN.format(fid="F1"), up, MARKER)
+        decision, note = self._run(tmp_path, lane, ruling, memory="true")
+        assert decision == "uphold" and "contradicts itself" in note
+        told = (tmp_path / "github-output").read_text(encoding="utf-8").splitlines()
+        assert "downgraded=" in told
 
     @pytest.mark.parametrize("lane", LANES)
     def test_decoration_does_not_defeat_the_parse(self, tmp_path: Path, lane: str) -> None:
@@ -744,6 +793,7 @@ class TestBlockAdjudicationArithmetic:
         )
         assert decision == ("cleared" if lane == "codex-review.yml" else "uphold")
         assert "security-class" in note
+        assert "recorded decision" not in note and "downgraded" not in note, "neither happened"
         flags = (tmp_path / "codex-adjudication-flags.md").read_text(encoding="utf-8")
         assert "monotonic writer" in flags
 
@@ -1545,3 +1595,30 @@ class TestBlockAdjudicationExtraction:
         assert "trailing space" not in findings
         assert "[BLOCK-MERGE]" not in findings
         assert "[GPT-REVIEWED]" not in findings
+        contract = tmp_path / ".review-adjudication/prompt.md"
+        assert contract.read_text(encoding="utf-8") == "contract deadbeef\n"
+
+        # A base with the round script, and a pull request at its third review.
+        rounds = tmp_path / "review-round"
+        rounds.mkdir()
+        shutil.copy(ROOT / ".github/scripts/review_rounds.py", rounds)
+        state = {"round": 2, "reviews": 2, "head": "0" * 40}
+        plan = {"head": "deadbeef", "state": state}
+        (rounds / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+        (rounds / "memory.md").write_text("PROJECT MEMORY\n", encoding="utf-8")
+        again = subprocess.run(
+            [bash, "-c", script],
+            cwd=tmp_path,
+            env=_child_env(env),
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        assert again.returncode == 0, again.stderr
+        assert contract.read_text(encoding="utf-8").splitlines() == [
+            "contract deadbeef",
+            "",
+            "RULE FLAGS: WEIGH (review 3 of this pull request)",
+            "PROJECT MEMORY",
+        ]

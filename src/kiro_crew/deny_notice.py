@@ -170,10 +170,15 @@ _DENY_CAUSE_TEXT: dict[str, tuple[str, str]] = {
     ),
     DENY_CAUSE_APPROVAL_DEFERRED: (
         "has not run yet: it needs a person's approval, and its approval card is still open",
-        "nobody refused the call. Go on with the work that does not depend on it. Do not "
-        "make the same call again and do not look for another way to do the same thing "
-        "while the card is open: you are told when the person answers. When nothing else "
-        "is left to do, name the step that waits for approval and end your turn.",
+        "nobody refused the call, and no part of it ran. Go on with the work that does not "
+        "depend on it. If the call held several steps, do not let them all wait: do the "
+        "others now, in calls of their own. That is allowed, as each new call is checked "
+        "again. Only the step that needs the approval waits; if you cannot tell which one it "
+        "is, it is the one that deletes something or cannot be undone. While the card is "
+        "open, do not make the same call again, do not put the step that waits in any other "
+        "call, and do not look for another way to do it: you are told when the person "
+        "answers. When nothing else is left to do, name the step that waits for approval and "
+        "end your turn.",
     ),
     DENY_CAUSE_APPROVAL_NO_BUDGET: (
         "was auto-declined because the turn had no budget left to host its approval prompt",

@@ -229,6 +229,102 @@ class TestUpdateKeepsAgentEdits:
         assert not _agent_file(tmp_path).with_suffix(".template").exists()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("change", ["needs-consent", "drops-the-agent"])
+    async def test_a_local_update_that_landed_and_then_failed_leaves_no_old_agent_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+    ) -> None:
+        from kiro_crew.apps import manager
+
+        v2 = _installed_with_edits(tmp_path, monkeypatch)
+        manifest_path = v2 / APP_MANIFEST_FILENAME
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if change == "needs-consent":
+            manifest["permissions"] = {"sessionApproval": True}
+        else:
+            manifest["agents"] = []
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+        def _late() -> None:
+            raise OSError("failed late")
+
+        monkeypatch.setattr(manager, "refresh_app_config_keys", _late)
+        async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
+            resp = await client.post(f"/api/apps/{APP}/update", json={"source": str(v2)})
+            assert resp.status == 400
+            assert "failed late" in (await resp.json())["error"]
+
+        assert (manager.get_app(APP) or {})["version"] == "1.1.0"
+        assert not _agent_file(tmp_path).exists()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("ok", [False, True], ids=["failed", "succeeded"])
+    @pytest.mark.parametrize("entry", ["local", "registry"])
+    @pytest.mark.parametrize("again", [False, True], ids=["stays-unreadable", "reads-again"])
+    @pytest.mark.parametrize("adopted", [False, True], ids=["own", "former-built-in"])
+    async def test_an_unreadable_record_keeps_the_users_agent_edits(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        entry: str,
+        ok: bool,
+        again: bool,
+        adopted: bool,
+    ) -> None:
+        """A record that cannot be read does not say that the app is off, nor whose it is."""
+        from kiro_crew.apps import builtin_adoption, execution
+        from kiro_crew.apps.manager import AppResult, app_dir, get_app
+
+        v2 = _installed_with_edits(tmp_path, monkeypatch)
+        if adopted:
+            # The package still ships a copy of the app, one that declares no agent.
+            shipped = tmp_path / "shipped" / APP
+            shipped.mkdir(parents=True)
+            manifest = json.loads((v2 / APP_MANIFEST_FILENAME).read_text(encoding="utf-8"))
+            manifest["agents"] = []
+            (shipped / APP_MANIFEST_FILENAME).write_text(json.dumps(manifest), encoding="utf-8")
+            monkeypatch.setattr(execution, "_shipped_builtin_apps", lambda: ((shipped, APP),))
+            monkeypatch.setattr(builtin_adoption, "adoption_pin_names", lambda: frozenset({APP}))
+            assert execution.shipped_builtin_app_root(APP) is None
+        started: list[str] = []
+        monkeypatch.setattr(routes_mod, "start_app_backend", started.append)
+        record = app_dir(APP) / "installed.json"
+        saved = record.read_bytes()
+
+        def _read_once(name: str) -> dict[str, Any] | None:
+            info = get_app(name)
+            if info is None and again:
+                record.write_bytes(saved)
+            return info
+
+        monkeypatch.setattr(routes_mod, "get_app", _read_once)
+
+        def _update(*_args: Any, **_kwargs: Any) -> AppResult:
+            record.write_bytes(b"{")
+            return AppResult(ok=ok, name=APP, error="" if ok else "cannot read the record")
+
+        async def _install(name: str, **kwargs: Any) -> dict[str, Any]:
+            await kwargs["before_replace"]()
+            return _update().to_dict()
+
+        body = {"source": str(v2)} if entry == "local" else {}
+        monkeypatch.setattr(routes_mod, "update_app", _update)
+        if entry == "registry":
+            monkeypatch.setattr(routes_mod, "is_registry_source", lambda s: True)
+            monkeypatch.setattr(routes_mod, "registry_name_from_source", lambda s: APP)
+            monkeypatch.setattr(routes_mod, "install_from_registry", _install)
+        async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
+            resp = await client.post(f"/api/apps/{APP}/update", json=body)
+            assert resp.status == (200 if ok else 400), await resp.text()
+
+        # The prune's own read can be the one that works again; the app then runs as before.
+        runs = adopted and again and entry == "registry"
+        assert started == ([APP] if runs else [])
+        after = json.loads(_agent_file(tmp_path).read_text(encoding="utf-8"))
+        assert {key: after.get(key) for key in _USER_EDITS} == _USER_EDITS
+        record.write_bytes(saved)
+        assert (get_app(APP) or {})["enabled"]
+
+    @pytest.mark.asyncio
     async def test_a_failed_registry_update_restores_the_users_agent_edits(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

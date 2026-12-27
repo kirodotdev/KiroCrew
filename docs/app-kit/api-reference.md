@@ -2880,6 +2880,22 @@ if not request.get("app"):
     denied = await ctx.require_owner(request, "save_item")
 ```
 
+On a Shared Crew a teammate has the owner's rights, so the gate lets them pass. Level 115
+adds `host_only=True`, which refuses them too. Use it for two reasons only, the ones Kiro
+Crew has for its own routes: the action is a security setting (who reaches the Crew, what
+an agent may do, credentials, the account a host runs with), or it destroys something of
+the owner's that nothing can restore. An important or a costly action is no reason. An
+older host raises `TypeError` for the argument, and without it the gate lets a teammate
+pass, so refuse the action there:
+
+```python
+if getattr(ctx, "sdk_level", 0) < 115:
+    return web.json_response({"error": "owner authorization required", "code": "owner_only"}, status=403)
+denied = await ctx.require_owner(request, "register_account", host_only=True)
+```
+
+Your page should not offer a teammate a control that is then refused.
+
 No permission gates it, because it only removes access. On a host without it, refuse
 the write (fail closed) rather than allow it:
 
@@ -3185,9 +3201,10 @@ The outcome your tool's caller reads:
 | `state` | Meaning |
 |---|---|
 | `done` | Performed. `result` is the action's answer (`{"saved": true}` only, for a secret) |
+| `approved` | The owner said yes and the end is not known. With no `code` it is still being done and the chat's next turn reads how it ended; if nothing comes (no chat shows the session, as for a sub-agent with no tab), check before you ask again. With `code` `outcome_unknown` it may or may not have been done: your route took the call and did not answer within 60 seconds, or Kiro Crew was stopped. Check before you ask again |
 | `asked` | The owner was asked and the tool did not wait (`wait=False`). Carries `request_id` |
 | `declined` | The owner said no. Do not ask again in this turn |
-| `owner_no_answer` | The wait ended (your tool's timeout less 15 s, at most the tool approval timeout). The question stays an hour and a later yes still acts. Carries `request_id` |
+| `owner_no_answer` | The wait ended (your tool's timeout less 15 s, at most the tool approval timeout). The question stays an hour and a later yes still acts. Carries `request_id`, unless Kiro Crew itself did not answer |
 | `owner_absent` | No owner to ask here: a sub-agent, a scheduled run, a background turn. `message` says which grant would cover it, or that none can |
 | `refused` | Not done. `code` says why: `unknown_kind`, `kind_not_declared`, `not_owner_chat`, `caller_unattributable`, `invalid_argument` (an argument the kind does not take, or a value of the wrong shape), `no_approval_surface`, `needs_dashboard`, `facts_changed`, or the action's own code (`target_not_granted`, `not_this_app`, `unknown_host`, `launch_job_kept`...) |
 
@@ -3546,9 +3563,15 @@ for each turn and ending when the turn ends; turns for one Bot run one at a time
 session cannot start other work: it has no session control, sub-agent, task, workflow,
 monitor, webhook or scheduling tool, so do the work in the turn. Each tool call is judged
 under your app, the Bot's name and the agent it runs, the strictest answer holding, and a
-call nothing approves asks the person. Your text is the whole prompt, so put the Bot's role
-in it. A Bot whose worker runs on a harness that cannot hold those tools off runs no turn
-(`harness_unsupported`).
+call nothing approves asks the person. From level 118, a call on your App's own
+`turns.unattended` list ([`permissions.crewApi`](manifest-reference.md), the tools the
+owner approved at install) runs without asking once the owner approved it for work you give
+your own Bots, which an install shows and approves and an App installed earlier waits for on
+its page. It runs with the same checks a Crew API turn of
+your App's grant uses: the owner turning your App off, pausing or revoking its Crew API
+access stops it on the next call. Your text is the whole prompt, so
+put the Bot's role in it. A Bot whose worker runs on a harness that cannot hold those tools
+off runs no turn (`harness_unsupported`).
 
 From level 63, `create(..., agent="<your agent's name>")` makes the Bot on one of your own
 agents, by the `name` its spec in `agents/` declares: the Bot is made as above and then
@@ -4231,6 +4254,7 @@ slots.send(state, slot, "Start with the README.")
 | `reserve(state, slot)` | task or `None` | Mark an idle slot busy for the calling task while it validates, so other starters queue. Released when the task ends, and anything queued meanwhile is started |
 | `discard_queued(slot)` | `None` | Drop queued messages, unconsumed steers, steers held for the turn's next tool call (each sender is told, as a hard stop tells it) and a pending synthesis |
 | `stop_turn(state, slot)` | bool | Drop queued work, stop the running turn cooperatively (not while the session compacts), then cancel it (async). Whether a turn was running |
+| `start_now(state, slot)` | dict | Start the turn Shared Crew's fair admission holds queued on your slot now, above the limit that holds it (async, level 116), as the owner's Start now button does. Answers the body `POST /api/chat/slots/{slot}/start-now` answers: `{"started": true, "forced", "start_now": {"in_use", "max"}, "work"}` (`forced: false` when fair admission admitted it first), or `{"error", "code"}` with `code` `not_queued` (nothing waits, the turn already started or is parked behind its own running turn, or admission is off), `start_now_limit` (two turns already started early host-wide, or another app's early start still runs: all apps together hold at most one), `memory_floor` or `runtime_error`. A slot that is not your live one answers `code: slot_not_found` and nothing is started. That route refuses your app token; this is the only way in |
 | `archive(state, slot)` | bool | Close the slot the way a tab's close button does (async): its AutoNudge loop retired, its turn ended, its transcript saved as closed and its session torn down, by the Gateway's own close. `False` when that close did not commit; the Gateway has then put the slot back where it could. A running turn is cancelled and waited for first (level 21): one that outlives the wait, or a turn the queue started on the slot during it, keeps the slot registered and open, nothing is closed, and the answer is `False`, so retry once the turn ends. A slot-close hook your app registered runs |
 | `transcript(state, key)` | list | The live slot's rows, else the saved ones when the saved transcript records your app as its owner (async). Raw: redact them (`ctx.scrub`) before you serve them |
 | `append_log_entry(state, key, action, data)` | `SlotLogAppend` | Append one entry of your app's own to the crew log of your live slot *key* (async, level 30): the slot's append-only session record, kept beside its turns and out of the agent's reach. The entry's type is `app:<your app>/<action>` and it is signed with your app's name; you name only the *action*, a plain name (letters, digits, `.`, `_`, `-`) of at most 64 characters, and *data*, a JSON object. Answers from the writer's own completion of this one append, never by looking for an equal entry: `landed` with the `entry` the writer wrote (`action`, `data`, `time` in epoch milliseconds, `unit`, `seq`), or `landed=False` when the completion does not say (the writer had not started it after 5 seconds, when it is dropped and never lands, or it found no log to write to), so read before you append the same fact again. A slot that is not yours, one bound to a channel thread's session, or one whose live log belongs to another slot raises `ChatSlotRefused`, recorded in the security event log under your app. `ChatSlotLogError` names the rest in `code`: `crew_log_unavailable` (no live slot or session yet, or the crew log is off), `entry_too_large` (over one 64 KiB log line; nothing is written), `rate_limited` (your app's appends draw on one budget of 1 MiB, refilled at 16 KiB a second, each charged at least 512 bytes; `retry_after` is the seconds to wait, and the refusal is recorded too), `not_recorded` (the writer refused this append, so it is not in the log; send it again) and `crew_log_unreadable`. Every string key and value of *data* is redacted before it is written (credential- and exfiltration-URL-shaped text is replaced), and the size limit applies to the redacted entry. A bad *action* or *data*, including *data* nested deeper than 32 levels or keys that collide once redacted, raises `ValueError` |
@@ -4256,7 +4280,8 @@ yours), and every call that acts on a slot raises
 `ChatSlotRefused` (a `PermissionError`) for any other slot: a person's chat, a core
 session, another app's slot, or an unscoped chat someone opened under your key.
 `send`, `reserve`, `set_title`, `stop_turn` and `arm_nudge` also refuse a slot object
-that is not the live slot under its key, such as one kept after `archive`. Each refusal
+that is not the live slot under its key, such as one kept after `archive`. `start_now`
+raises nothing: it answers `slot_not_found` for any slot that is not your live one. Each refusal
 of a level-24 call (an agent that runs as a Bot or cannot be checked, a legacy key, a slot
 or session that is not yours, the "Auto (decision model)" arm) is recorded once in the
 security event log, as the matching dashboard route records it. A
@@ -4561,6 +4586,10 @@ workflows your app ships through [`ctx.workflows`](#workflows-ctxworkflows) inst
 
 #### Live-target routes
 
+Level 117 adds `POST /api/gateway/live-target/restore`, the owner's way back from a
+cutover to the installed build (body `{dry_run?}`; an app's page calls it with the owner's
+session, as it does the cutover, and no app token reaches it).
+
 Level 34. The Gateway runs from one checkout, and can be pointed at a worktree of any
 operator-owned Kiro Crew repository and restarted into it: the cutover. Three routes
 expose it, and only through exact entries (an entry that starts with `=`): a broader
@@ -4568,12 +4597,16 @@ entry that matches the path admits your token past the scope check and is refuse
 route all the same.
 
 - `GET /api/gateway/live-target`, declared as `=/api/gateway/live-target`, answers
-  `{ok, live, staged, staged_cancel_available, previous, live_verified, service}`: the
+  `{ok, live, staged, staged_cancel_available, previous, live_verified, pinned,
+  restore_restart_pending, service}`: the
   checkout the Gateway runs from, the one a cutover has staged for its next start,
   whether that stage can be cancelled without a restart, the one-level undo target,
   `false` in `live_verified` when the Gateway cannot confirm the checkout it runs, and,
   from level 78, the Gateway as a service. Add `?fresh=1` to skip the pointer caches.
-  Paths and service facts only. `service` is `{manager, active, start_id, reason,
+  From level 117, `pinned` is `true` while the pointer names any checkout, usable or not,
+  and `restore_restart_pending` is `true` after a restore that could not restart the Gateway
+  itself, until it restarts. An older host answers neither key: read a missing key as
+  `false`. Paths and service facts only. `service` is `{manager, active, start_id, reason,
   manual_restart_command}`:
   - `manager`: `"systemd"`, `"launchd"` or `"foreground"`, what a restart from the
     Gateway runs through while one is automatic, else `null`. A Windows Gateway,
@@ -5963,7 +5996,7 @@ dashboard, app, or internal credential; a bare `curl` request is not authenticat
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/apps` | List all installed apps, each with cached `update` state, `permissionsWaiting` (true while an enabled app has permissions waiting for approval on its page; absent when its read raises an error) and, if declared, a `startup` row (`entry`, `state`, `reason`; `digest` only when admitted). The answer carries a weak `ETag` and `Cache-Control: private, no-cache`, so an unchanged list answers `If-None-Match` with a body-less 304 |
+| GET | `/api/apps` | List all installed apps, each with cached `update` state, `permissionsWaiting` (true while an enabled app has permissions waiting for approval on its page; absent when its read raises an error, or when nothing is found while a Crew API approval record or the owner's browser sites cannot be read) and, if declared, a `startup` row (`entry`, `state`, `reason`; `digest` only when admitted). The answer carries a weak `ETag` and `Cache-Control: private, no-cache`, so an unchanged list answers `If-None-Match` with a body-less 304 |
 | GET | `/api/apps/registry` | List available apps from registry |
 | GET | `/api/apps/blob?repo=&path=&ref=` | Proxy images from a registry app's git repo |
 | POST | `/api/apps/install` | Install from local path (owner only) |

@@ -131,7 +131,7 @@ New work goes to the owner of its responsibility:
 
 | Owner | Owns |
 |---|---|
-| `transcribe_ffmpeg` | the decoder's execution path: resolving the executable to run (bundled image, fixed system directories, store), the authenticated private snapshot it runs from, the spawn, the exit description, the reap and the temporary-output cleanup |
+| `transcribe_ffmpeg` | the decoder's execution path: resolving the executable to run (bundled image, fixed system directories, store), the authenticated private snapshot it runs from, the spawn (with an empty stdin unless the caller names one), the exit description, the reap and the temporary-output cleanup |
 | `transcribe_aws` | the `transcribe` provider: its client-library availability, the profile credential resolver, the streaming transcription and the custom-vocabulary listing |
 | `transcribe_local` | the on-device providers: the `local` recogniser's WAV read, transcode and language, and the `apple` lane |
 
@@ -685,8 +685,10 @@ After the three gates, each provider has its own precondition and failure frame:
   (Transcribe) or turning voice off first, and the source build only for a pip
   install.
   The model remains an explicit one-click download, and first dictation can join
-  the same transfer. Source/PyPI installs can still add the `voice` extra without
-  a gateway restart. What cannot be fixed by waiting arrives as an `error` frame
+  the same transfer. Turning voice on in Settings starts it too, and the Status
+  badge there reads "ready" only with the selected catalog model on disk.
+  Source/PyPI installs can still add the `voice` extra without a gateway restart.
+  What cannot be fixed by waiting arrives as an `error` frame
   carrying `stt_extra_missing`, `stt_no_wheel_for_platform`, `stt_import_failed`,
   or one of the preflight's `stt_unsupported_cpu`, `stt_load_crashed` and
   `stt_native_probe_crashed` ([Native preflight and the load fuse](#native-preflight-and-the-load-fuse)).
@@ -1493,8 +1495,8 @@ Five properties, each with a test:
   later or does not arrive at all.
 - **Never changes a WORD.** The load-bearing guard, and the length band alone was not
   it. A reply is accepted only when its letters and digits, lowercased, are identical
-  to the original's; the 0.6-1.8x length band is kept merely to bound the comparison
-  on a pathological reply. A length check by itself admits every substitution of a
+  to the original's; the 0.6-1.8x length band is kept for a reply that keeps every
+  word and piles up marks around them. A length check by itself admits every substitution of a
   similar length, which is every meaning-changing rewrite there is: `deploy to
   staging` comes back as `deploy to production`, passes, and lands in the composer of
   a user who is by definition not watching the text appear.
@@ -1541,21 +1543,21 @@ Five properties, each with a test:
   and a number is accepted for the same typographic reason a space before Latin text
   is, while `abc123` as `abc 123` is not.
 
-  The content check underneath all of that discards NOTHING, and that is deliberate.
-  Every check built on normalising both sides and comparing the remainder has to decide
-  what to drop, and whatever it drops becomes a class the model may change unobserved:
-  the same guard successively missed symbols (`hello` -> `hello 🚀`), combining marks
+  The content check underneath all of that leaves out punctuation and whitespace and
+  NOTHING else, and that is deliberate. Whatever else it dropped would become a class
+  the model may change unobserved: symbols (`hello` -> `hello 🚀`), combining marks
   (`कि` -> `क.`) and a symbol RELOCATED rather than added (`$100 fee` -> `100$ fee`,
-  same letters, same symbol, same divisions). So the two strings are case-folded and
-  ALIGNED instead, and every span that is not common to both must consist purely of
-  punctuation or whitespace. That one rule covers words changed, added, removed or
+  same letters, same symbol, same divisions). So the two strings are case-folded,
+  punctuation and whitespace are left out, and everything that remains must be equal, in
+  order. The check runs on the gateway's event loop, so its cost has to stay linear in
+  the two lengths: aligning the strings with `difflib` is quadratic on text that repeats
+  a few words. That one rule covers words changed, added, removed or
   reordered, symbols and control codes inserted, deleted or moved, and combining marks
   stripped -- the only characters exempt from the comparison are the ones the feature
   exists to change. Whitespace is tested with `str.isspace` rather than by category,
   because a newline and a tab are control characters and are ordinary separators here.
   The division rules still stand on top of it: deleting a space IS deleting
-  whitespace, so where the words divide needs its own rule. The 0.6-1.8x length band
-  runs first, which bounds the alignment's cost on a pathological reply.
+  whitespace, so where the words divide needs its own rule.
 
   `GET /api/stt/status` skips the acceleration probe unless the local provider is BOTH
   selected and enabled. Reading it runs the preflight child, whose

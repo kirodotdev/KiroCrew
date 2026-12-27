@@ -229,7 +229,8 @@ def _recording_config_reader(
                     st_mode & 0o777,
                     p,
                 )
-        seen.append(retry_read_sharing_window(lambda: read_config_text(p), p).encode("utf-8"))
+        text = retry_read_sharing_window(lambda: read_config_text(p, any_depth=True), p)
+        seen.append(text.encode("utf-8"))
         return seen[-1]
 
     return _read

@@ -7,7 +7,10 @@ permission guide reads one more:
 * ``GET  /api/computer-use/desktop-agent`` (``desktop_agent.read``): the ``State``;
 * ``POST .../summon`` (``desktop_agent.summon``): read the frontmost app that is not
   Kiro Crew and keep it as the next ask's target hint, unless a newer summon arrived
-  during the read. The panel posts an ask only once its newest summon answered;
+  during the read. The panel posts an ask only once its newest summon answered. It also
+  starts the session of the chat a follow-up would use (:func:`_start_ahead`), so that
+  start overlaps with the person's words; ``{"new": true}`` says that New is chosen, and
+  then nothing is started;
 * ``POST .../ask`` (``desktop_agent.ask``): ensure the desktop chat (a slot of origin
   ``desktop_agent``), seat the ``[Desktop agent request]`` context entry on it, and
   set the hold running before it answers, unless a stop landed meanwhile. The panel
@@ -58,7 +61,7 @@ import asyncio
 import logging
 import sys
 from dataclasses import dataclass
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Coroutine, Mapping
 
 from aiohttp import web
 
@@ -128,7 +131,7 @@ TITLE_MAX_CHARS = 120
 SCREEN_TEXT_ONLY = "on-screen text only"
 SCREEN_SCREENSHOTS_ON = "screenshots on"
 
-#: The ask body is ``{"new": bool}`` at most.
+#: The ask body is ``{"new": bool, "send_id": str}`` at most.
 MAX_BODY_BYTES = 4 * 1024
 
 #: The panel clips the addressed body's ``text`` and ``last_line`` to this many
@@ -153,6 +156,7 @@ class FrontApp:
     bundle_id: str
     window_title: str = ""
     pid: int = 0
+    window_id: int = 0
 
     def as_payload(self) -> dict[str, str]:
         return {"name": self.name, "bundle_id": self.bundle_id}
@@ -350,9 +354,19 @@ class DesktopAgent:
             logger.debug("desktop agent state frame not scheduled", exc_info=True)
 
     def _start_push(self) -> None:
-        task = asyncio.ensure_future(self.push())
+        self.in_background(self.push())
+
+    def in_background(self, work: Coroutine[Any, Any, Any]) -> None:
+        task = asyncio.ensure_future(work)
         self._pushes.add(task)
         task.add_done_callback(self._pushes.discard)
+
+    def warm_decisions(self) -> None:
+        """Ready the decision model for a fast run, in the background of a summon."""
+        from kiro_crew.dashboard import desktop_run
+
+        slot = self.current_slot()
+        self.in_background(desktop_run.warm(_session_key(slot) if slot else ""))
 
     async def push(self) -> int:
         """Send the state frame to the host owner's sockets. Never raises."""
@@ -614,9 +628,18 @@ async def api_desktop_agent_summon(request: web.Request) -> web.Response:
     agent, refused = await _gate(request, OP_SUMMON)
     if refused is not None or agent is None:
         return refused if refused is not None else _error("not_found", 404)
+    body, err = await read_bounded_json(request, max_bytes=MAX_BODY_BYTES, allow_absent=True)
+    if err is not None or body is None:
+        return err if err is not None else _error("invalid_json", 400)
+    fresh = body.get("new", False)
+    if not isinstance(fresh, bool):
+        return _error("invalid_new", 400)
     agent.summons += 1
     mine = agent.summons
     agent.front = None
+    agent.warm_decisions()
+    if not fresh:
+        agent.in_background(_start_ahead(agent, request, mine))
     front = await _read_front_app()
     if agent.summons == mine:
         agent.front = front
@@ -671,6 +694,7 @@ async def api_desktop_agent_ask(request: web.Request) -> web.Response:
     run = agent.hold.start_run(session_key, stops_seen=stops_seen)
     if run.state != hold.RUN_RUNNING or run.session_key != session_key:
         return _error(ERR_STOPPED, 409)
+    _leave_ask(agent.front, run, body.get("send_id"))
     _audit(request, OP_ASK, "ok")
     return web.json_response({"slot": str(slot.key), "session_key": session_key})
 
@@ -771,6 +795,23 @@ async def api_desktop_agent_addressed(request: web.Request) -> web.Response:
 # ── helpers ──
 
 
+def _leave_ask(front: "FrontApp | None", run: Any, send_id: object) -> None:
+    """Hand this ask to the turn of message *send_id*, which may be a fast run. An ask that
+    names no message leaves none, so the agent answers it."""
+    from kiro_crew.computer_use.desktop_agent import ask
+    from kiro_crew.computer_use.desktop_agent.moves import AppName
+    from kiro_crew.dashboard.chat_delivery import normalize_send_id
+
+    message = normalize_send_id(send_id)
+    if message is None:
+        ask.leave(None)
+        return
+    app = None
+    if front is not None:
+        app = AppName(front.name, front.bundle_id, True, front.pid, front.window_id)
+    ask.leave(ask.Ask(run, asyncio.get_running_loop().time(), message, app))
+
+
 def _stops_now(request: web.Request) -> "int | None":
     """The hold's stop count now, or ``None`` before the desktop agent is bound."""
     agent = request.app.get(_AGENT_KEY)
@@ -796,6 +837,51 @@ def _new_desktop_slot(request: web.Request) -> Any:
     except Exception:
         logger.debug("desktop agent chat creator stamp failed", exc_info=True)
     return slot
+
+
+def _computer_use_on() -> bool:
+    """BLOCKING. The keystone's switch."""
+    from kiro_crew.computer_use import enable_state
+
+    return enable_state.is_enabled()
+
+
+async def _start_ahead(agent: DesktopAgent, request: web.Request, summon: int) -> None:
+    """Start or resume the current desktop chat's session ahead of an ask. Never raises.
+
+    The chat's own session, under its own key, so it lists the desktop agent's tools: the
+    warm pool cannot (``get_or_create``'s ``bypass_desktop_agent``). It sends no prompt,
+    seats no context, starts no run and opens no chat, and no answer waits for it. Nothing
+    starts with no desktop chat yet, while Computer Use or the preview is off, for a summon
+    a newer one replaced, or while the chat's session is live or starting or its turn runs;
+    ``schedule_eager_spawn`` holds it to the host's memory.
+    """
+    try:
+        if agent.current_slot() is None:
+            return
+        # The switches last: from here to the start nothing waits.
+        if not (await asyncio.to_thread(_computer_use_on) and await _preview_admits()):
+            return
+        slot, sessions = agent.current_slot(), agent.state.sessions
+        if slot is None or slot.running or agent.summons != summon:
+            return
+        key, starting = _session_key(slot), getattr(slot, "_eager_spawn_task", None)
+        if sessions.has_session(key) or (starting is not None and not starting.done()):
+            return
+        from kiro_crew.dashboard.chat_runner import schedule_eager_spawn
+        from kiro_crew.dashboard.request_priority import owner_start_priority
+
+        # A reset chat keeps its entry with nothing to resume: it starts fresh.
+        saved = sessions._session_map
+        schedule_eager_spawn(
+            agent.state,
+            slot,
+            allow_resume=saved.has_sid(key) or saved.get_native_fork(key) is not None,
+            start_priority=owner_start_priority(request),
+            debounce=0.0,
+        )
+    except Exception:
+        logger.debug("desktop agent chat was not started ahead", exc_info=True)
 
 
 def _push_slots(state: Any) -> None:
@@ -916,6 +1002,7 @@ def read_front_app() -> "FrontApp | None":
             bundle_id=str(chosen.bundle_id or ""),
             window_title=str(chosen.window_title or ""),
             pid=int(chosen.pid or 0),
+            window_id=int(chosen.window_id or 0),
         )
     except Exception:
         logger.debug("desktop agent front app read failed", exc_info=True)

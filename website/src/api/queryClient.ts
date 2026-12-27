@@ -4,6 +4,7 @@ import { edgeThrottleDelayMs } from './edgeThrottleRetry'
 import { lateOutageFailure, sharedRetryDelayMs } from './transportHealth'
 import { isInstancesDisabledError } from '../utils/instancesDisabled'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
+import { paneReadsOffline } from '../lib/paneOffline'
 
 /**
  * True when the error is an HTTP 429 (edge/proxy rate limit). When the
@@ -172,6 +173,10 @@ export function newQueryClient(): QueryClient {
         // still refetch on focus as React Query intends.
         staleTime: Infinity,
       },
+      // An embedded pane offline refuses every write at the API client. With
+      // the default 'online' mode a mutation would instead pause while the
+      // browser is offline and run on reconnect with no new press.
+      ...(paneReadsOffline() ? { mutations: { networkMode: 'always' as const } } : {}),
     },
   })
   client.setQueryDefaults(['instances'], instancesQueryDefaults)
@@ -249,7 +254,9 @@ export function invalidateAcrossQueryClients(
  */
 export function refetchQueriesThatNeverLoaded(): void {
   invalidateAcrossQueryClients({
-    predicate: (q) => q.state.status === 'error' && q.state.data === undefined,
+    // `meta.refetchAfterOutage` opts in a failed query whose data no draft is
+    // built from (a sign-in poll stopped on a transport error mid-flow).
+    predicate: (q) => q.state.status === 'error' && (q.state.data === undefined || q.meta?.refetchAfterOutage === true),
   })
 }
 

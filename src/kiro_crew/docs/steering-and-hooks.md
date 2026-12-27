@@ -288,6 +288,14 @@ at that notice, described just above, so a hook that counts, rate-limits or
 audits calls sees a call that asks for approval twice there: once at the notice
 and once at its approval request.
 
+The same holds for a turn an app runs on its own bot, when a call runs without
+asking only because the owner approved that tool for the app. The hook is asked
+again at the approval request, and only that second answer counts. If the hook
+blocks then, fails, times out or cannot be read, the call waits for the owner. A
+call the gateway approves by itself, such as a plain file read or a tool in
+`auto_approve_tools`, does not get that second run in such a turn: there the hook
+is informational.
+
 On every other event a non-zero exit is warn-only: the run is recorded against
 the hook with its error, and the turn continues. Any exit other than 0 or 2, on
 any event, also leaves one WARNING in the gateway log,
@@ -880,8 +888,20 @@ only logged. On macOS, Kiro Crew only logs a
 warning and the file stays writable through the other name. Windows has no OS sandbox, so
 nothing is sealed there. An agent spec (`*.json`, `*.md`) directly in `~/.kiro/agents`
 that links to a file elsewhere has that file sealed the same way; one with a second hard
-link is still only logged. Agents still read the files.
-You edit them as before, outside a chat. A hook
+link is still only logged. The folder `agent.kiro_hooks_dir`
+names, when Kiro Crew reads your hooks from there, is covered the same way, except
+that the links in it are not followed, so a file a hook there links to outside it
+stays writable, and a hook file there is not checked for a second hard link unless
+the folder is, or is reached from, `~/.kiro/hooks` or `KIRO_HOME/hooks`. The
+`agent.kiro_hooks_dir` setting is not used when its text contains a `..` path
+segment or cannot be encoded for filesystem lookup, when it names a file rather
+than a folder, or when it holds the agent scratch folder. Kiro Crew reads the default
+`~/.kiro/hooks` folder instead and logs a warning. Write an encodable path to a folder,
+without `..`, to use the configured folder.
+A chat that is already running when you change `agent.kiro_hooks_dir` reads hooks
+from the new folder at its next turn, but its sandbox keeps sealing the folder it
+started with, so start a new chat after you change the setting.
+Agents still read the files. You edit them as before, outside a chat. A hook
 script runs in the sandbox too, so one that writes a file of its own (a log,
 a state file) must write it somewhere else.
 

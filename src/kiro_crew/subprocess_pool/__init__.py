@@ -9,9 +9,11 @@ from __future__ import annotations
 
 from kiro_crew.subprocess_pool.executor import (
     OP_LONG_NAME_SPELLINGS,
+    OP_NON_FOLDERS,
     OP_REALPATH_FILE_IN_FOLDER,
     OP_REALPATH_MANY,
     OP_REALPATH_SPELLINGS,
+    OP_SAME_FOLDER,
     SubprocessPoolExecutor,
     SubprocessPoolLastChildHeld,
     SubprocessPoolTimeout,
@@ -22,9 +24,11 @@ from kiro_crew.subprocess_pool.executor import (
 
 __all__ = [
     "OP_LONG_NAME_SPELLINGS",
+    "OP_NON_FOLDERS",
     "OP_REALPATH_FILE_IN_FOLDER",
     "OP_REALPATH_MANY",
     "OP_REALPATH_SPELLINGS",
+    "OP_SAME_FOLDER",
     "SubprocessPoolLastChildHeld",
     "SubprocessPoolTimeout",
     "SubprocessPoolUnavailable",

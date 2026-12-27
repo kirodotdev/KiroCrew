@@ -1325,9 +1325,10 @@ def spawn_rebuild(db_path: Path, out_path: Path) -> subprocess.Popen:
     *out_path* to :meth:`kiro_crew.memory_graph_sidecar.LayoutSidecar.adopt`.
 
     The child's stdin is a pipe whose write end the caller holds (``proc.stdin``),
-    and the child is given the caller's pid: it exits with ``OWNER_GONE_EXIT`` once
-    the last holder of that end closes it or that pid is gone, on Windows once that
-    pid is gone (:mod:`kiro_crew.memory_graph_build_child`, which states the worst
+    and the child is given the caller's pid and creation token
+    (:func:`kiro_crew.embeddings_child.parent_identity_argv`): it exits with
+    ``OWNER_GONE_EXIT`` once the last holder of that end closes it or that pid is
+    gone, on Windows once that pid is gone (:mod:`kiro_crew.memory_graph_build_child`, which states the worst
     case). The caller keeps ``proc.stdin`` open for as long as it wants the build.
 
     The pipe is opened on Windows too, where no thread in the child reads it and
@@ -1339,7 +1340,7 @@ def spawn_rebuild(db_path: Path, out_path: Path) -> subprocess.Popen:
     (:func:`kiro_crew.memory_graph_progress.progress_path`), which the caller
     removes with *out_path*.
     """
-    from kiro_crew.embeddings_child import _child_creationflags
+    from kiro_crew.embeddings_child import _child_creationflags, parent_identity_argv
     from kiro_crew.platform_compat import isolated_python_argv
 
     env = {**os.environ, **ONE_THREAD_ENV}
@@ -1351,7 +1352,7 @@ def spawn_rebuild(db_path: Path, out_path: Path) -> subprocess.Popen:
             "build",
             str(db_path),
             str(out_path),
-            str(os.getpid()),
+            *parent_identity_argv(),
         ),
         env=env,
         # Python creates the caller's end close-on-exec and not inheritable, so

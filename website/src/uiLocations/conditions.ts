@@ -86,7 +86,7 @@ export const UI_CONDITIONS = {
   open_app_update_available: 'the open app is a regular installed app and a newer version is waiting (Update stands where Sync otherwise is)',
   open_app_removable: 'the open app is a regular installed app (not a built-in or independently managed one) that is not locked against removal',
   open_app_disabled: 'the open app is a regular installed app (not a built-in or independently managed one) and is turned off (Disable stands in this place while it is on)',
-  open_app_builtin_disabled: 'the open app is a built-in app that ships with this dashboard and is turned off (some, such as AWS Control, start off)',
+  open_app_builtin_disabled: 'the open app is a built-in app that ships with this dashboard and is turned off (it starts off)',
   open_app_self_managed_disabled: 'the open app is an independently managed app and is turned off',
   // Schedule
   job_not_running: 'the open job is not running now (while it runs, Cancel Run stands in this place)',
@@ -97,7 +97,7 @@ export const UI_CONDITIONS = {
   // Added with the demand-gap batch (each checked against its render site).
   // Composer
   voice_input_supported: 'this browser can record from a microphone (the mic button is not drawn otherwise)',
-  project_aws_profile_shown: "the open session has a project folder and its project picker is open (press the folder button under the message box); the AWS profile row is drawn only when the AWS Control app has a registered profile or a folder is already bound in aws.project_profiles (profiles that are only in the computer's AWS config are not listed); to add one, turn on the AWS Control app, then AWS Control → Add accounts → Register selected",
+  project_aws_profile_shown: "the open session has a project folder and its project picker is open (press the folder button under the message box); the AWS profile row is drawn only when the AWS Control app has a registered profile or a folder is already bound in aws.project_profiles (profiles that are only in the computer's AWS config are not listed); to add one, install or turn on the AWS Control app from the App Store, then AWS Control → Add accounts → Register selected",
   // Schedule
   job_enabled: 'the open job is active (not paused)',
   job_paused: 'the open job is paused',

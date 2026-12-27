@@ -118,7 +118,13 @@ def _in_rebuildable_dir(rest: tuple[str, ...]) -> bool:
 def _mc_dir() -> Path:
     from kiro_crew.cron_service.store_location import LEGACY_CRONS_FILE, migrate_legacy_store
 
-    home = Path(os.environ.get("KIROCREW_HOME", config_dir()))
+    home = config_dir()
+    raw = os.environ.get("KIROCREW_HOME")
+    # An empty value, and a leading "~" whose expansion is by its spelling alone the folder
+    # the shared resolver returned, are read as that folder. Nothing is tested or resolved
+    # here, so the import's own opens judge the path. Every other value stays as typed.
+    if raw and not (raw.startswith("~") and Path(os.path.expanduser(raw)) == home):
+        home = Path(raw)
     if os.path.lexists(home / LEGACY_CRONS_FILE):
         migrate_legacy_store(home)  # for the reason ``snapshot_components._mc_dir`` gives
     return home

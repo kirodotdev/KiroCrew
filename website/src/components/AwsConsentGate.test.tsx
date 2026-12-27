@@ -46,9 +46,8 @@ beforeEach(() => {
 
 describe('AwsConsentGate', () => {
   it('lets the caller invalidate the surfaces a grant gates', async () => {
-    // A grant decides content this component cannot name. The AWS Control
-    // console decides whether to show the ask from a CACHED drive 409 and a
-    // cached consentMissing, so without this callback a withdraw would unmount
+    // A grant decides content this component cannot name. A surface may
+    // decide whether to show the ask from its own CACHED answer, so without this callback a withdraw would unmount
     // the receipt and leave no ask behind it - nothing on screen offering the
     // confirm back.
     vi.mocked(api.awsConsent).mockResolvedValue(

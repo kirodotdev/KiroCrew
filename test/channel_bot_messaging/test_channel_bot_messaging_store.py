@@ -286,15 +286,14 @@ def test_a_mention_right_after_cjk_text_names_the_bot() -> None:
     assert mentions("@momoİ", "momo")
 
 
-def test_a_stop_poll_gets_no_events_and_no_error(store: Store) -> None:
-    # The host's shim asks for Stop presses while a message is held; an unknown
-    # name would be a tool error that ends its connection.
+def test_message_stop_is_not_an_event_type_here(store: Store) -> None:
+    # Bot messaging has no Stop button, so it offers no ``message.stop``; the host's
+    # shim asks no Stop side query of a server on the Events extension.
+    from kirocrew_channel_bot_messaging.events import FeedSource
     from kirocrew_channel_bot_messaging.feed import names_for
 
-    assert names_for("message.stop") == (frozenset(), False)
-    _post(store, "zezhen", "hi")
-    evs, _ = Feed(store, "a").visible("momo", 0, names_for("message.stop")[0], False)
-    assert evs == []
+    assert names_for("message.stop") is None
+    assert not FeedSource(Feed(store, "a")).known("message.stop")
 
 
 def test_a_timeline_page_above_a_row_holds_only_older_rows(store: Store) -> None:

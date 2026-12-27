@@ -71,7 +71,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from functools import cached_property
 from types import MappingProxyType
@@ -267,6 +267,8 @@ class Ask:
         #: The agent the session runs, when the caller knows it: a session key
         #: with no execution record (a task-runner step) names its Bot this way.
         self.agent = agent
+        #: Whether a rule refused the call at some point (:attr:`shown`).
+        self.denied = False
         #: The deny-rule keys a deny pass waived for this call (:attr:`Policy.deny_pass`):
         #: the gate's second judgement and the wire's approval carry them.
         self.deny_waivers: frozenset[str] = frozenset()
@@ -294,6 +296,18 @@ class Ask:
     @property
     def request_id(self) -> Any:
         return self.event.request_id
+
+    @property
+    def shown(self) -> Any:
+        """The event as a card and the records name it: a codex read that a rule refused, as
+        the command it states (``AcpEvent.judge_as_stated_command``). What decides about the
+        call reads :attr:`event`."""
+        stated = getattr(self.event, "stated_input", "")
+        if not (self.denied and isinstance(stated, str) and stated):
+            return self.event
+        event = replace(self.event)
+        event.judge_as_stated_command()
+        return event
 
     @cached_property
     def low_fidelity(self) -> bool:
@@ -996,6 +1010,7 @@ class HookGate:
         waivers = {"deny_waivers": ask.deny_waivers} if ask.deny_waivers else {}
         result = self._consult(ask.event, **waivers)
         if result.action == TOOL_DENY:
+            ask.denied = True
             meta = {"rule_id": result.tier} if result.tier else EMPTY
             return Refusal.host("hook_deny", result.reason or "", DENY_CAUSE_POLICY, meta)
         if result.action != TOOL_AUTO_APPROVE:
@@ -1321,8 +1336,8 @@ class SubagentRows:
         return {
             "session_key": ask.session_key,
             "source": self.source,
-            "tool_name": ask.event.title,
-            "tool_kind": ask.event.tool_kind,
+            "tool_name": ask.shown.title,
+            "tool_kind": ask.shown.tool_kind,
             "outcome": "denied" if error else "rejected",
             "request_id": ask.request_id,
             "error": error,
@@ -1359,8 +1374,8 @@ class SubagentRows:
         return {
             "session_key": ask.session_key,
             "source": self.source,
-            "tool_name": ask.event.title,
-            "tool_kind": ask.event.tool_kind,
+            "tool_name": ask.shown.title,
+            "tool_kind": ask.shown.tool_kind,
             "outcome": outcome,
             "request_id": ask.request_id,
             "metadata": metadata,
@@ -1414,8 +1429,8 @@ class TaskrunnerRows:
             "session_key": ask.session_key,
             "agent": self.agent,
             "source": self.source,
-            "tool_name": ask.event.title,
-            "tool_kind": ask.event.tool_kind,
+            "tool_name": ask.shown.title,
+            "tool_kind": ask.shown.tool_kind,
             "outcome": outcome,
             "request_id": ask.request_id,
         }
@@ -1432,8 +1447,8 @@ class TaskrunnerRows:
             "session_key": ask.session_key,
             "agent": self.agent,
             "source": self.source,
-            "tool_name": ask.event.title,
-            "tool_kind": ask.event.tool_kind,
+            "tool_name": ask.shown.title,
+            "tool_kind": ask.shown.tool_kind,
             "outcome": "approved" if sent else OUTCOME_REJECTED_TRANSPORT_FLOOR,
             "request_id": ask.request_id,
             "metadata": {

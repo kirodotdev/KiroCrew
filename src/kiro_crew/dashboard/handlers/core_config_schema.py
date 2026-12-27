@@ -603,7 +603,8 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # the loader accepts rather than a second copy. Without the Feature preview
     # the gateway reads every one of these as its default
     # (``shared_crew.preview``), so a stored value waits for the preview.
-    # ``tailnet_direct``, ``ssm`` and ``ssm_port`` take effect on the next gateway start.
+    # ``tailnet_direct``, ``tailnet_direct_https_port``, ``ssm`` and ``ssm_port`` take effect
+    # on the next gateway start.
     # ``hard_limits`` and ``containment_enabled`` stay config-file-only: they refuse work or
     # start per-person cgroup slices, which this surface does not offer.
     "dashboard.shared_crew.admission_enabled": {"type": "bool"},
@@ -623,6 +624,12 @@ _EDITABLE_CONFIG: dict[str, dict] = {
         "type": "int",
         "min": SHARED_CREW_BOUNDS["ssm_port"][0],
         "max": SHARED_CREW_BOUNDS["ssm_port"][1],
+    },
+    "dashboard.shared_crew.tailnet_direct_https_port": {
+        "type": "int",
+        "min": SHARED_CREW_BOUNDS["tailnet_direct_https_port"][0],
+        "max": SHARED_CREW_BOUNDS["tailnet_direct_https_port"][1],
+        "off_value": 0,
     },
     "dashboard.shared_crew.typing_idle_seconds": {
         "type": "int",

@@ -235,6 +235,11 @@ async def handle_uninstall_app(request: web.Request) -> web.Response:
     except Exception:
         # A missing or malformed body keeps the safe defaults set above.
         pass
+    if not keep_data:
+        # Nothing restores the app's data, so only the owner deletes it.
+        denied = await require_owner_dashboard_request(request, "app_data.delete", host_only=True)
+        if denied is not None:
+            return denied
 
     resp = await _run_uninstall_fenced(
         request,
@@ -250,6 +255,23 @@ async def handle_uninstall_app(request: web.Request) -> web.Response:
         # Gone, the app asks for nothing: its permissions-waiting note goes too.
         await permissions_waiting_note.publish(request.app.get("state"), name)
     return resp
+
+
+async def _leave_attached_hosts(request: web.Request, name: str) -> list[str]:
+    """Ask for the machines attached for the removed app to be detached; what to tell of them."""
+    from kiro_crew.apps.hosts_attach import RETRIES, ask_to_detach
+    from kiro_crew.dashboard import handlers_cloud
+
+    state = request.app.get("state")
+    if state is None:
+        return []
+    try:
+        store = await handlers_cloud._astore(state)
+        async with handlers_cloud._launch_lock(state):
+            return await asyncio.to_thread(ask_to_detach, store, name)
+    except Exception as exc:  # noqa: BLE001 - the app is gone; the uninstall stands
+        logger.warning("could not detach the machines of %r", name, exc_info=True)
+        return [_redact_warning(f"machines attached for {name}: {exc}. {RETRIES}")]
 
 
 async def _run_uninstall(
@@ -742,6 +764,8 @@ async def _run_uninstall(
             not_released = await asyncio.to_thread(release_dependencies, name, keep_canonical)
             if not_released:
                 backend_warnings.append(not_released)
+            # For a retired built-in too: one that a registry copy adopts never comes here.
+            backend_warnings.extend(await _leave_attached_hosts(request, name))
 
         # Step 6: drop the resume pointer of every conversation the app owned.
         #

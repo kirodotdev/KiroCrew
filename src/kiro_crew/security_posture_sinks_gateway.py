@@ -166,6 +166,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "error surfaces as a 500 rather than an un-redacted board.",
     ),
     (
+        "Questions for you on a chat's row",
+        "dashboard/crew_work.py",
+        "The open questions a conductor or a Bot recorded for the person "
+        "(`person_asks`), on their way to the notification bell and the inbox route: "
+        "the question, the reason, and each option with its outcome. An AGENT writes "
+        "all of it. It passes the Board's recursive pass above before it is put on the "
+        "row, and a pass that cannot run leaves the questions out.",
+    ),
+    (
         "Chat titles and kept models in the Settings follow-default confirm",
         "dashboard/chat_follow_default.py",
         "The titles of the first five chats the Settings follow-default count names, "
@@ -254,7 +263,7 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
     ),
     (
         "Member capability editor responses",
-        "agent_capabilities.py",
+        "agent_capabilities_masking.py",
         "Owner-facing capability rows, Parent-change previews and impact summaries. "
         "safe_view applies redact_via_context before serialization and masks credential "
         "map values while preserving their structure. A Bot's in-place editor "
@@ -557,7 +566,7 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "Off-host backup uploads (opt-in)",
         "snapshot_redact.py",
         "The copy of a backup bundle that leaves the machine for object storage. The "
-        "destination is not this module's business: the AWS Control app owns the bucket, "
+        "destination is not this module's business: the app that uploads it owns the bucket, "
         "its hardening, the consent grant and the transport, and refuses to send at all "
         "if that posture is missing or unreadable. What lives here is the one thing a "
         "hardened destination does not do -- rewriting the bytes that leave -- because a "
@@ -571,21 +580,6 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "cannot complete refuses the send rather than falling through to an unredacted "
         "one. The LOCAL archive is never redacted either way: it does not cross the "
         "boundary, and rewriting it would damage the only copy that restores complete.",
-    ),
-    (
-        "Off-host backup pushes (the boundary itself)",
-        "apps/builtins/aws_control/backend/backup.py",
-        "Where a bundle actually leaves the machine. This module runs no scanner itself: "
-        "the only redaction it performs is the call into `snapshot.prepare_redacted_copy`, "
-        "which runs the full credential chain (inside URLs too) in `snapshot_redact.py` "
-        "(the row above). It is named here anyway because the call ORDER is the control -- "
-        "redaction runs before the upload is authorized and before any bytes reach the "
-        "transport, so a redaction that raises stops the push instead of letting it "
-        "proceed unredacted, and this module pushes whatever the seam returns: the "
-        "redacted copy when the operator opted in, the original when they did not. "
-        "Reversing those two steps would leave the guarantee intact on paper while "
-        "sending the secrets anyway, which is why the boundary gets its own row rather "
-        "than being left implicit in the module that computes the copy.",
     ),
     (
         "Session intent summaries",

@@ -138,8 +138,7 @@ def replacing_config() -> Iterator[None]:
     """
     from kiro_crew.config.loader_document import (
         ConfigWriteRefused,
-        _config_write_lock,
-        _lock_target,
+        _locked_target,
     )
 
     leaf = loosening_provenance.LEAF_CONFIG
@@ -151,7 +150,7 @@ def replacing_config() -> Iterator[None]:
             f"{path} is a link to a file that is not there, so nothing was changed. "
             "Bring that file back or remove the link, then try again."
         )
-    with _config_write_lock(_lock_target(path)):
+    with _locked_target(path):
         if loosening_provenance.enforcement_active():
             endorsed = loosening_provenance._endorsed_path(leaf)
             try:

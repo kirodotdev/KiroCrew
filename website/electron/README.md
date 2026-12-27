@@ -157,9 +157,9 @@ file, open an image) and `app-window-gateways.js` (which crew an app's windows s
 that is an app's own shell code (`{ app: true }`) hands its chords to the host serving that app.
 What the host keeps per app on this computer (the user's shortcut bindings) is `app-window-prefs.js`,
 in its own `app-window-prefs.json` store. It names no app and runs no app code, and a new app never
-gets a directory of its own here. `mochi/` and `crew-companion/` predate it and
-shrink as each moves onto it, and each stands down whenever its app's record is
-one the host serves (`hostOwnsAppWindows`); `test/app-window-host-independence.test.js`
+gets a directory of its own here. `mochi/` predates it, shrinks as it moves
+onto it, and stands down whenever its app's record is one the host serves
+(`hostOwnsAppWindows`); `test/app-window-host-independence.test.js`
 holds all three rules. Contract: `docs/system-specs/modules/app-kit-platform.md` §35.
 
 ### Desktop agent
@@ -194,8 +194,8 @@ runs the gateway, so a reserved chord can always be given back.
   it too). A shortcut press
   or the tray's Ask with nothing live also calls `focus()`, so typing reaches
   the panel; a panel-type window takes
-  key without activating the app (a click in the panel does activate it, as a
-  rule). It loads the dashboard's `/desktop-agent`
+  key without activating the app (a click in the panel does activate it, and
+  `front-return.js` gives the front back as the panel hides). It loads the dashboard's `/desktop-agent`
   route on the dashboard's own session, signed in as the dashboard window is,
   and is created on first use and reused. It hides when the agent is turned off
   or the gateway stops being this app's, except during a run, whose Stop stays
@@ -212,8 +212,11 @@ runs the gateway, so a reserved chord can always be given back.
   tray's Ask starts nothing (a press during a run still stops it). The local-dashboard gate admits its sender through
   `ipcRegistrar.admitLocalSurface`, and its mic requests never raise the macOS
   prompt (`mayAskForMic`). The window is frameless and transparent, with no
-  vibrancy and the window's own shadow, redrawn after each fit: the page
-  draws the input pill, the run's mark or the opened island in the theme's
+  vibrancy and the window's own shadow, redrawn after each fit, for the page's
+  round shapes (`roundedCorners: false`). Clicks on its clear corners go to the
+  app under it while the page says that the pointer is over one
+  (`desktop-agent:pass-clicks`). The page
+  draws the icon, the input pill, the run's mark or the opened island in the theme's
   tokens, as one surface that changes shape between them, and the window takes
   its size. The page reports it over the `desktop-agent:panel-size` invoke
   (`{width, height}`, CSS pixels), which answers `true` once the window has
@@ -248,9 +251,9 @@ runs the gateway, so a reserved chord can always be given back.
   an open panel (`desktop-agent:shell-stop`) so it ends its own listening and
   sends. The panel sends no stop of its own for it, so one press is one stop
   request.
-- `tray-face.js`: the menu bar item's face, macOS only. The panel reports one
-  of `rest`, `done` and `notdone` with its state (a live run shows its ring on
-  the panel, which stays on screen, so it has no face of its own),
+- `tray-face.js`: the menu bar item's face, macOS only. The panel reports one of `rest`, `done`, `notdone`, `needs` (a card waits) and `mic` (the panel listens)
+  with its state (a live run shows its ring on the panel, which stays on screen, so it
+  has no face of its own),
   and the owner puts the template image `agent-<face>Template.png` (with its
   `@2x`, beside `main.js`) and a tooltip that names the face on the item. Each
   face is the crew mark with one badge in place of its top-right head; `rest`
