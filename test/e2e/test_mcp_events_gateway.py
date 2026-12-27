@@ -305,6 +305,29 @@ def test_one_local_mcp_event_wakes_the_chat_once(
             entry = _stub_entry(handle.home)
             stub = loop.run_until_complete(_stub(entry, handle.home, session_key, token))
 
+            # The agent finds the server and its event first.
+            find = {"kind": "sources"}
+            listed = wait_until(
+                lambda: (lambda text: text if SERVER in text else "")(
+                    _call(handle, session_key, token, {"op": "list", "tool": "list", "args": find})
+                ),
+                timeout=FALLBACK_TIMEOUT_SECS,
+            )
+            page = json.loads(listed.split("\n", 1)[1])["outside_data"]
+            assert page == {
+                "servers": [{"server": SERVER, "health": "ok", "events": [EVENT]}],
+                "next": None,
+            }, listed
+            # A server this session does not have reads as an empty page, as one hidden.
+            none = {"kind": "sources", "server": "nowhere"}
+            nowhere = _call(
+                handle, session_key, token, {"op": "list", "tool": "list", "args": none}
+            )
+            assert json.loads(nowhere.split("\n", 1)[1])["outside_data"] == {
+                "servers": [],
+                "next": None,
+            }
+
             args = {"server": SERVER, "event": EVENT, "arguments": {"topic": "a"}, "text": _TEXT}
             body = {"op": "subscribe", **args, "tool": "subscribe", "args": args}
             # The held turn may not be running yet when the first call comes.

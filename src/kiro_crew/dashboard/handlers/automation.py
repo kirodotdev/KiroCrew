@@ -86,7 +86,7 @@ def _is_event_call(body: dict[str, Any]) -> bool:
     op = body.get("op")
     return (
         op == "subscribe"
-        or (op == "list" and body.get("kind") in ("event", "subscriptions"))
+        or (op == "list" and body.get("kind") in ("sources", "event", "subscriptions"))
         or (op == "cancel" and str(body.get("id") or "").startswith("evs_"))
     )
 

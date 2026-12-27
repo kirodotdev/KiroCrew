@@ -4683,10 +4683,13 @@ answers `tools/list` from):
   a stop keeps what is still queued owed. A holder pause posts its one notice also
   for a URI with no row
 - **MCP events through the Event service** (`rfc-mcp-events` phases 1 to 3, stdio
-  servers the gateway fronts, poll delivery): `list(kind=event, server, event)` gives
-  one event's description (2,000 characters) and `inputSchema` (16 KiB) of a server
-  the chat names, all marked as outside data; listing a session's servers and their
-  events is not offered yet.
+  servers the gateway fronts, poll delivery): `list(kind=sources)` pages through the
+  session's servers that offer events (50 servers, 50 names each, `after` to page;
+  with `server`, `after` goes on from that server's `events_next`; each call reads
+  `events/list` from its start, up to the 32 pages a lookup by name reads, and past
+  them the entry says `more_events_unlisted`; a server that offers no events is not
+  listed), and `list(kind=event, server, event)` gives one event's description (2,000
+  characters) and `inputSchema` (16 KiB), all marked as outside data.
   `subscribe(server, event, arguments, text)` (MCP events only; resources keep
   `resource_subscribe`) leaves the arguments to the server: its refusal of the first
   poll is the call's answer (no `jsonschema` in the gateway); `list(kind=subscriptions)` shows each row's health, and `cancel(evs_...)`
@@ -4727,8 +4730,18 @@ answers `tools/list` from):
   policy allows then, or for a call holding it whose own policy check says yes then; a
   row paused for the day starts nothing until its resume asks the policy again. A
   lookup by name asks the caller's policy again before each `events/list` page, and
-  each call's hold carries and removes its own policy check. The `events` directory is
-  HIDDEN in every
+  each call's hold carries and removes its own policy check. A
+  `list(kind=sources)` page is built from one set only: servers whose policy check and
+  attachment check both said yes in that call (`sources_page` is the only writer of
+  names). A no, an error or a timeout of either check never names a server, in an
+  entry, an error, a count or `next`, and nothing on the page depends on it, so asking for a hidden server
+  answers as asking for one that does not exist. Every server's checks run at once, so
+  one slow to answer holds up no other, and a named server is checked on the same path
+  whether this gateway fronts it or not. A server's trouble reaches the chat through
+  the URL and credential redactors. The caller's binding is asked again right
+  before `events/list`; a server hidden then is left out and the next one takes its
+  place, since only written entries count toward the 50. The page ends inside the tool's deadline: a shown
+  server asked and not answered is `unreachable`, one not asked waits for the next page. The `events` directory is HIDDEN in every
   sandbox mode (security.md). One holder per server, so a broken server marks only its own rows
   (`retrying`, `gone`, `denied`). Listed while `mcp_gateway.event_subscriptions.enabled`
   is on and `channel_servers.wakes` names a store. Not yet: remote servers,

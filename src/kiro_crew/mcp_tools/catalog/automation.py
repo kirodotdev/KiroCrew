@@ -88,7 +88,10 @@ def schemas() -> list[dict[str, Any]]:
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "kind": {"type": "string", "enum": ["schedules", "subscriptions", "event"]},
+                    "kind": {
+                        "type": "string",
+                        "enum": ["schedules", "subscriptions", "event", "sources"],
+                    },
                     "server": {"type": "string", "maxLength": 128},
                     "event": {"type": "string", "maxLength": 128},
                     "after": {"type": "string", "maxLength": 128},
