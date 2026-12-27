@@ -176,6 +176,19 @@ def test_manifest_that_disagrees_with_the_pin_is_refused(tmp_path: Path) -> None
     assert not (dest / "bin" / "node").exists()
 
 
+def test_tarball_that_differs_from_the_pin_is_refused_when_the_manifest_lists_the_pin(
+    tmp_path: Path,
+) -> None:
+    # The manifest agrees with the recorded pin, but the served bytes are other
+    # ones: only the tarball-against-pin comparison can refuse this.
+    m = re.search(r'^GLIBC217_SHA256_LINUX_X64="([0-9a-f]{64})"$', _script_text(), re.MULTILINE)
+    assert m, "no sha256 pin recorded for the linux-x64 glibc-217 tarball"
+    proc, dest, _ = _run_install(tmp_path, listed=m.group(1))
+    assert proc.returncode != 0, proc.stdout + proc.stderr
+    assert "Checksum verification failed" in proc.stdout
+    assert not (dest / "bin" / "node").exists()
+
+
 def test_both_downloads_are_https_only(tmp_path: Path) -> None:
     proc, _, log = _run_install(tmp_path, pin_served=True)
     assert proc.returncode == 0, proc.stdout + proc.stderr
