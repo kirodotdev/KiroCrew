@@ -424,8 +424,8 @@ def test_error_state_record_is_unpublished(world: tuple[_Source, _Import]) -> No
     assert rows["dashboard"] == PartOutcome(
         BOT.name, "dashboard", "not_restored", "unreadable_record"
     )
-    assert not os.path.lexists(dst.mc / "members" / SLUG / "dashboard")
-    assert (_stage_of(snap) / stores.ROLLED_BACK_RECORD).is_dir()
+    assert _names(dst.mc / "members" / SLUG / "dashboard") <= _LOCKS
+    assert (_stage_of(snap) / "rolled-back-instance.json").is_file()
     assert not (dst.mc / "artifacts" / src.package).exists()
 
 
@@ -589,6 +589,8 @@ def test_existing_dashboard_of_this_bot_is_kept(world: tuple[_Source, _Import]) 
     snap = dst.snap_from(src)
     live = dst.mc / "members" / SLUG / "dashboard"
     live.mkdir(parents=True)
+    shutil.copy(snap / "bot-members" / SLUG / "dashboard" / "instance.json", live)
+    shutil.rmtree(snap / BOT_ARTIFACTS_DIR / src.package)
     rows = _run(snap, dst.mc, owned_slugs=frozenset({SLUG}))
     assert rows["dashboard"] == PartOutcome(BOT.name, "dashboard", "kept")
 
@@ -729,10 +731,10 @@ def test_a_failed_page_write_keeps_the_record_and_its_package(
     )
     assert (dst.mc / "members" / SLUG / "dashboard" / "instance.json").is_file()
     assert (dst.mc / "artifacts" / src.package / "meta.json").is_file()
-    assert not os.path.lexists(_stage_of(snap) / stores.ROLLED_BACK_RECORD)
+    assert not os.path.lexists(_stage_of(snap) / "rolled-back-instance.json")
 
 
-def test_a_record_that_does_not_read_back_rolls_back_with_its_package(
+def test_a_record_that_does_not_read_back_rolls_back_and_keeps_its_package(
     world: tuple[_Source, _Import], _floor_monkeypatch: pytest.MonkeyPatch
 ) -> None:
     src, dst = world
@@ -742,43 +744,33 @@ def test_a_record_that_does_not_read_back_rolls_back_with_its_package(
     assert rows["dashboard"] == PartOutcome(
         BOT.name, "dashboard", "not_restored", "unreadable_record"
     )
-    assert not os.path.lexists(dst.mc / "members" / SLUG / "dashboard")
-    assert not os.path.lexists(dst.mc / "artifacts" / src.package)
-    stage = _stage_of(snap)
-    assert (stage / stores.ROLLED_BACK_RECORD / "instance.json").is_file()
-    assert (stage / stores.ROLLED_BACK_PACKAGE / "meta.json").is_file()
+    assert _names(dst.mc / "members" / SLUG / "dashboard") <= _LOCKS
+    assert (dst.mc / "artifacts" / src.package / "meta.json").is_file()
+    assert (_stage_of(snap) / "rolled-back-instance.json").is_file()
 
 
 def test_a_record_that_stays_published_keeps_its_package_and_names_only_the_page(
     world: tuple[_Source, _Import], _floor_monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # A43: the package moves back only once the record that pins it did. A record
-    # rollback that fails leaves both installed, and the part says only the page failed.
+    # A43: a record rollback that fails leaves both installed, and the part says only
+    # the page failed.
     src, dst = world
     snap = dst.snap_from(src)
-    real = stores._rename_noreplace
-
-    def record_stays(src_root: Path, src_parts: Any, dst_root: Path, dst_parts: Any) -> None:
-        if tuple(dst_parts)[-1] == stores.ROLLED_BACK_RECORD:
-            raise OSError(16, "Device or resource busy")
-        real(src_root, src_parts, dst_root, dst_parts)
-
     _floor_monkeypatch.setattr(stores, "_record_state_ok", lambda _slug: False)
-    _floor_monkeypatch.setattr(stores, "_rename_noreplace", record_stays)
+    _floor_monkeypatch.setattr(stores, "_move_back", lambda *_a: False)
     rows = _run(snap, dst.mc)
     assert rows["dashboard"] == PartOutcome(
         BOT.name, "dashboard", "page_not_rebuilt", "unreadable_record"
     )
     assert (dst.mc / "members" / SLUG / "dashboard" / "instance.json").is_file()
     assert (dst.mc / "artifacts" / src.package / "meta.json").is_file()
-    assert not os.path.lexists(_stage_of(snap) / stores.ROLLED_BACK_PACKAGE)
 
 
-def test_a_package_slugged_dashboard_rolls_back_beside_its_record(
+def test_a_package_slugged_dashboard_does_not_collide_with_its_record_rollback(
     tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # A43: the rollback names are fixed per item, never the package slug, so a
-    # package the archive calls "dashboard" cannot collide with the record's.
+    # A43: the record's rollback name is fixed, never the package slug, so a package
+    # the archive calls "dashboard" cannot collide with it.
     src = _Source(tmp_path / "src-home", _floor_monkeypatch, board="dashboard")
     assert src.package == "dashboard"
     dst = _Import(tmp_path / "dst-home", _floor_monkeypatch)
@@ -788,11 +780,9 @@ def test_a_package_slugged_dashboard_rolls_back_beside_its_record(
     assert rows["dashboard"] == PartOutcome(
         BOT.name, "dashboard", "not_restored", "unreadable_record"
     )
-    stage = _stage_of(snap)
-    assert (stage / stores.ROLLED_BACK_RECORD / "instance.json").is_file()
-    assert (stage / stores.ROLLED_BACK_PACKAGE / "meta.json").is_file()
-    assert not os.path.lexists(dst.mc / "artifacts" / "dashboard")
-    assert not os.path.lexists(dst.mc / "members" / SLUG / "dashboard")
+    assert (_stage_of(snap) / "rolled-back-instance.json").is_file()
+    assert (dst.mc / "artifacts" / "dashboard" / "meta.json").is_file()
+    assert _names(dst.mc / "members" / SLUG / "dashboard") <= _LOCKS
 
 
 def test_an_artifact_here_is_judged_by_its_pinned_version(
@@ -868,23 +858,16 @@ def test_an_unreadable_bound_dashboard_leaves_the_binding_unproven(
     assert (dst.mc / "members" / SLUG / "dashboard" / "instance.json").is_file()
 
 
-def test_a_record_publish_that_fails_takes_its_package_back(
+def test_a_record_publish_that_fails_keeps_its_package(
     world: tuple[_Source, _Import], _floor_monkeypatch: pytest.MonkeyPatch
 ) -> None:
     src, dst = world
     snap = dst.snap_from(src)
-    real = stores._rename_noreplace
-
-    def failing(src_root: Path, src_parts: Any, dst_root: Path, dst_parts: Any) -> None:
-        if tuple(dst_parts)[-1] == "dashboard":
-            raise OSError(28, "No space left on device")
-        real(src_root, src_parts, dst_root, dst_parts)
-
-    _floor_monkeypatch.setattr(stores, "_rename_noreplace", failing)
+    _fail_the_record_publish(_floor_monkeypatch)
     rows = _run(snap, dst.mc)
     assert rows["dashboard"] == PartOutcome(BOT.name, "dashboard", "not_restored", "write_failed")
-    assert not os.path.lexists(dst.mc / "artifacts" / src.package)
-    assert not os.path.lexists(dst.mc / "members" / SLUG / "dashboard")
+    assert (dst.mc / "artifacts" / src.package / "meta.json").is_file()
+    assert _names(dst.mc / "members" / SLUG / "dashboard") <= _LOCKS
 
 
 def test_existing_artifact_of_this_bot_is_rebuilt_into_a_page(
@@ -935,19 +918,20 @@ def test_without_atomic_rename_a_destination_that_appears_is_kept(
     src, dst = world
     snap = dst.snap_from(src)
     live = dst.mc / "members" / SLUG / "dashboard"
+    real = stores._publish_file
 
-    def racing(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
-        # Only the record's publish races; the package before it publishes as usual.
-        if Path(dst).name != "dashboard":
-            _no_atomic_rename()
-        live.mkdir()
-        (live / "instance.json").write_bytes(b'{"live": true}')
-        raise NotImplementedError("atomic no-replace rename is unavailable")
+    def racing(data: bytes, staged: Path, root: Path, parts: Any) -> Any:
+        # Another record lands right before this one is published.
+        if parts[-1] == "instance.json":
+            (live / "instance.json").write_bytes(b'{"live": true}')
+        return real(data, staged, root, parts)
 
-    _floor_monkeypatch.setattr(stores.platform_compat, "rename_noreplace", racing)
+    _floor_monkeypatch.setattr(stores.platform_compat, "rename_noreplace", _no_atomic_rename)
+    _floor_monkeypatch.setattr(stores, "_publish_file", racing)
     rows = _run(snap, dst.mc)
     assert rows["dashboard"] == PartOutcome(BOT.name, "dashboard", "kept")
-    assert sorted(p.name for p in live.iterdir()) == ["instance.json"]
+    # The lock file is the one thing the import leaves beside the other record.
+    assert sorted(p.name for p in live.iterdir()) == [".lock", "instance.json"]
     assert (live / "instance.json").read_bytes() == b'{"live": true}'
 
 
@@ -974,14 +958,14 @@ def test_without_atomic_rename_a_failed_publish_publishes_nothing(
     _floor_monkeypatch.setattr(stores.os, "rename", real_rename)
     # The package publishes first; the record is tried after it, and fails the same way.
     artifacts = dst.mc / "artifacts"
-    assert published == [str(artifacts / src.package), str(member / "dashboard")]
+    assert published == [str(artifacts / src.package), str(member / "dashboard" / "versions")]
     assert rows["dashboard"] == PartOutcome(BOT.name, "dashboard", "not_restored", "write_failed")
     # Neither the mkdir claim nor the parked sibling is left behind.
     assert not os.path.lexists(artifacts / src.package)
     assert not [
         p.name for p in artifacts.iterdir() if p.name.startswith(f".{src.package}.publish-")
     ]
-    assert not os.path.lexists(member / "dashboard")
+    assert _names(member / "dashboard") <= _LOCKS
 
 
 @requires_pinned_walk
@@ -1003,7 +987,7 @@ def test_a_stage_that_cannot_be_parked_is_write_failed(
     rows = _run(snap, dst.mc)
     _floor_monkeypatch.setattr(stores.os, "rename", real_rename)
     assert rows["dashboard"] == PartOutcome(BOT.name, "dashboard", "not_restored", "write_failed")
-    assert not os.path.lexists(dst.mc / "members" / SLUG / "dashboard")
+    assert _names(dst.mc / "members" / SLUG / "dashboard") <= _LOCKS
     assert (_stage_of(snap) / "dashboard" / "instance.json").is_file()
 
 
@@ -1722,7 +1706,8 @@ def test_a_briefing_publish_goes_through_the_shared_exclusive_create(
     _floor_monkeypatch.setattr(pinned_fs, "write_new_file_pinned", recording)
     assert _run(snap, dst.mc)["briefing"] == PartOutcome(BOT.name, "briefing", "restored")
     if pinned_fs.supports_pinned_walk():
-        assert sorted(created) == sorted(stores.BRIEFING_FILES)
+        # The dashboard's record files go in through the same create.
+        assert sorted(created) == sorted((*stores.BRIEFING_FILES, "history.json", "instance.json"))
 
 
 @contextlib.contextmanager
@@ -1821,3 +1806,51 @@ def test_an_unpinnable_store_publish_never_replaces_an_existing_store(
     assert (root / "members" / SLUG / "briefing.md").read_bytes() == b"theirs"
     assert (stage / SLUG / "briefing.md").read_bytes() == b"ours"
     assert len(calls) == 2
+
+
+#: The files a lock leaves in a dashboard folder.
+_LOCKS = {".lock", ".package-save.lock"}
+
+
+def _names(folder: Path) -> set[str]:
+    return {entry.name for entry in folder.iterdir()}
+
+
+def _fail_the_record_publish(mp: pytest.MonkeyPatch) -> None:
+    real = stores._publish_file
+
+    def no_record(data: bytes, staged: Path, root: Path, parts: Any) -> Any:
+        if parts[-1] == "instance.json":
+            raise OSError(28, "No space left on device")
+        return real(data, staged, root, parts)
+
+    mp.setattr(stores, "_publish_file", no_record)
+
+
+def test_a_package_that_would_pass_the_binding_scan_is_not_published(
+    world: tuple[_Source, _Import], _floor_monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src, dst = world
+    snap = dst.snap_from(src)
+    other = _save_other_package(dst.mc, "crewmate:other")
+    _floor_monkeypatch.setattr(dp, "MAX_BINDING_SCAN", 1)
+    rows = _run(snap, dst.mc)
+    assert rows["dashboard"] == PartOutcome(
+        BOT.name, "dashboard", "page_not_rebuilt", "unreadable_record"
+    )
+    assert not os.path.lexists(dst.mc / "artifacts" / src.package)
+    here = ArtifactStore(dst.mc / "artifacts")
+    assert dp.resolve_bound_slug("crewmate:other", store=here) == other
+
+
+def test_a_publish_of_this_import_counts_toward_the_binding_scan(
+    world: tuple[_Source, _Import], _floor_monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src, dst = world
+    dst.snap_from(src)
+    _floor_monkeypatch.setattr(dp, "MAX_BINDING_SCAN", 1)
+    index = stores.BoundIndex(dst.mc)
+    assert index.refusal("first-board", SLUG) == ""
+    index.published("first-board", SLUG)
+    assert index.refusal("first-board", SLUG) == ""
+    assert index.refusal("second-board", "bea") == "unreadable_record"

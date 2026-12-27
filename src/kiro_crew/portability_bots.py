@@ -38,18 +38,22 @@ from __future__ import annotations
 
 import logging
 import os
+import secrets
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from kiro_crew import (
+    platform_compat,
     portability_bot_bindings,
     portability_bot_crewmates,
     portability_bot_export,
     portability_bot_roster,
     portability_bot_stores,
 )
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.portability_bot_bindings import REBUILD
 from kiro_crew.portability_bot_types import (
     DECLARATIONS_NOT_CARRIED,
@@ -229,9 +233,10 @@ class PreparedBots:
     not set up, only when that config has an agent of its name); empty when that
     config cannot be read, so no row claims a Bot is there.
     ``withheld`` maps each imported
-    Bot this install did not have, whose member thread the archive carries and whose
+    Bot, whose member thread the archive carries and whose
     binding verdict (``portability_bot_bindings.binding_ladder``) neither keeps nor
-    rebuilds it, to that verdict's reason: its transcript is not installed.
+    rebuilds it, to that verdict's reason: its transcript is not installed. A Bot
+    this install had whose thread is here already is not listed.
     ``reserved_slugs`` holds the slugs this install's own config gave the reserved
     names before the import (``PreImport.reserved_slugs``), less every slug a Bot uses
     (an imported one, one of the installed config, or one this install had): their
@@ -546,9 +551,12 @@ def archive_config_to_install(vetted_settings: Mapping[str, object]) -> object:
     (``portability_bot_roster.same_bot``): that Bot's ``agents`` entry, and the
     ``memory_stores`` and ``workspaces`` entries it names, are set to the effective
     document's where it holds them, so a Bot the archive's overlay adds or
-    re-identifies is installed as the export named its files. Nothing else of the
-    overlay is taken. A section that is not an object counts as empty when an entry
-    is set in it. ``None`` with no vetted ``config.json``. Neither input is written.
+    re-identifies is installed as the export named its files. For a same Bot the
+    ``agents`` entry stays, and each ``memory_stores`` or ``workspaces`` entry it
+    names that ``config.json`` lacks is added from the effective document. Nothing
+    else of the overlay is taken. A section that is not an object counts as empty
+    when an entry is set in it. ``None`` with no vetted ``config.json``. Neither input
+    is written.
     """
     from kiro_crew.portability_bot_roster import same_bot
 
@@ -560,16 +568,19 @@ def archive_config_to_install(vetted_settings: Mapping[str, object]) -> object:
     agents = base.get("agents")
     held: Mapping[str, Any] = agents if isinstance(agents, dict) else {}
     for name, entry in _archive_agents(effective).items():
-        if same_bot(name, entry, held):
-            continue
-        named = entry if isinstance(entry, dict) else {}
+        same = same_bot(name, entry, held)
+        # The entry installed for a same Bot is config.json's: its names are declared.
+        installed = held[name] if same else entry
+        named = installed if isinstance(installed, dict) else {}
         for key, ref in (
             ("agents", name),
             ("memory_stores", named.get("memory_store")),
             ("workspaces", named.get("workspace")),
         ):
-            section = effective.get(key)
+            section, own = effective.get(key), base.get(key)
             if isinstance(ref, str) and isinstance(section, dict) and ref in section:
+                if same and (key == "agents" or (isinstance(own, dict) and ref in own)):
+                    continue
                 if out.get(key) is base.get(key):
                     out[key] = dict(base[key]) if isinstance(base.get(key), dict) else {}
                 out[key][ref] = section[ref]
@@ -589,8 +600,9 @@ def merge_roster_step(
 
     :func:`_roster_step` decides which archive Bots are imported. The named-store merge
     ran before it and installed every archive store this install lacked, each Bot's
-    private store included, so :func:`_withdraw_skipped_stores` then removes the ones
-    whose Bot was not imported; each gets an ``items`` line saying it was not installed.
+    private store included, so :func:`_withdraw_skipped_stores` then moves aside the ones
+    whose Bot was not imported; each gets an ``items`` line saying it was not installed,
+    and one saying where it is kept.
     :func:`replace_roster_step` calls this too, with the stores the replace installed
     as *stores_added*, and the private store of each Bot that step skipped goes back
     out by the same rule.
@@ -610,10 +622,13 @@ def merge_roster_step(
         **_archive_agents(archive_config_to_install(vetted_settings)),
         **_archive_agents(archive_effective_config(vetted_settings)),
     }
-    for store in _withdraw_skipped_stores(archive, step, added):
+    notes: list[str] = []
+    for store in _withdraw_skipped_stores(archive, step, added, notes=notes):
         summary["items"].append(
             f"{MEMORY_STORES_DIR_NAME}/{_clip(store)} (not installed: its Bot was not added)"
         )
+    if notes:
+        summary["items"].extend(notes)
     return step
 
 
@@ -709,8 +724,26 @@ def _private_store(entry: Any) -> str:
     return store if isinstance(store, str) else ""
 
 
+def _stores_named_in(config: Any) -> set[str]:
+    """Every store a ``memory_stores`` entry or an agent of *config* names."""
+    return set(config.memory_stores) | {a.memory_store for a in config.agents.values()}
+
+
+def _set_store_aside(aside: Path, store_dir: Path) -> None:
+    """Rename *store_dir* to *aside*; a store that will not move stays where it is."""
+    try:
+        platform_compat.make_owner_only_dir(aside.parent)
+        rename_with_retry(store_dir, aside)
+    except OSError:
+        logger.warning("memory store %s was not moved aside", store_dir.name, exc_info=True)
+
+
 def _withdraw_skipped_stores(
-    archive: Mapping[str, Any], step: RosterStep, stores_added: frozenset[str]
+    archive: Mapping[str, Any],
+    step: RosterStep,
+    stores_added: frozenset[str],
+    *,
+    notes: list[str] | None = None,
 ) -> list[str]:
     """Take back the private stores this import installed for archive Bots it did not import.
 
@@ -727,12 +760,19 @@ def _withdraw_skipped_stores(
     The removal is the product's own for a store one attempt allocated and never
     published (``memory_stores.retire_unpublished_allocation``): under the store
     namespace lock, with ``config.json`` read again under its own lock, and a config
-    that cannot be read keeps the store. Returns the names withdrawn, sorted. Never
-    raises: a store that stays is logged.
+    that cannot be read keeps the store. Nothing is deleted: the store is moved into
+    ``memory_stores/.member-backups/skipped-<id>/``. The config view is then read
+    once more; a store it names now, or one that cannot be checked, is moved back,
+    or, when something is at its name by then, stays aside. Returns the names
+    withdrawn, sorted; *notes* gets a line for each store left aside. Never raises:
+    a store that stays is logged.
     """
     from kiro_crew.memory_stores import (
         DEFAULT_MEMORY_STORE,
+        MEMBER_BACKUPS_DIR_NAME,
+        MEMORY_STORES_DIR_NAME,
         memory_store_name_defect,
+        memory_stores_root,
         retire_unpublished_allocation,
     )
 
@@ -749,23 +789,49 @@ def _withdraw_skipped_stores(
         return []
     try:
         config = _installed_config()
-        named = set(config.memory_stores) | {a.memory_store for a in config.agents.values()}
+        named = _stores_named_in(config)
     except Exception:  # noqa: BLE001 - an unread config proves no store unreferenced
         logger.warning("Could not read the config to withdraw skipped Bots' stores", exc_info=True)
         return []
+    root = memory_stores_root()
+    notes = [] if notes is None else notes
     withdrawn: list[str] = []
     for store in sorted(candidates - named):
+        aside = root / MEMBER_BACKUPS_DIR_NAME / f"skipped-{secrets.token_hex(8)}" / store
         try:
             removed = retire_unpublished_allocation(
-                config, "", store, previous_store="", previous_member_id=""
+                config,
+                "",
+                store,
+                previous_store="",
+                previous_member_id="",
+                dispose=partial(_set_store_aside, aside),
             )
         except Exception:  # noqa: BLE001 - the import goes on; the store stays
             logger.warning("Could not withdraw a skipped Bot's store", exc_info=True)
             removed = False
-        if removed:
-            withdrawn.append(store)
-        else:
+        if not removed:
             logger.warning("import: a skipped Bot's store %r stayed installed", store)
+            continue
+        line = f"{MEMORY_STORES_DIR_NAME}/{_clip(store)}"
+        kept = f"{MEMORY_STORES_DIR_NAME}/{aside.relative_to(root).as_posix()}"
+        # A save may have named it between the read above and the move.
+        try:
+            unnamed = store not in _stores_named_in(_installed_config())
+        except Exception:  # noqa: BLE001 - unread: it may be named, so it goes back
+            logger.warning("Could not read the config again", exc_info=True)
+            unnamed = False
+        if unnamed:
+            withdrawn.append(store)
+            notes.append(f"{kept} (the store this import installed, kept aside)")
+            continue
+        try:
+            if os.path.lexists(root / store):
+                raise FileExistsError(f"something is at {line}")
+            rename_with_retry(aside, root / store)
+        except OSError:
+            logger.warning("import: the store %r stayed aside", store, exc_info=True)
+            notes.append(f"{line} (named again: the one this import installed is at {kept})")
     return withdrawn
 
 
@@ -1025,26 +1091,36 @@ def _withheld_threads(
     *verdicts* holds the binding verdict (``portability_bot_bindings.binding_ladder``,
     the ladder the rebuild runs) of every Bot whose thread the archive carries.
     *withheld* maps Bot name -> why its archive thread is withheld. A Bot whose slug
-    is in ``owned_slugs`` is never listed. Any other whose thread the archive carries is
-    listed unless its verdict is ``kept`` or rebuilt; one whose verdict cannot be
-    computed is listed with ``unreadable_record``.
+    is in ``owned_slugs`` and whose thread is here already is never listed. Any other
+    whose thread the archive carries is listed unless its verdict is ``kept`` or
+    rebuilt; one whose verdict cannot be computed is listed with ``unreadable_record``.
     """
     owned = prepared.owned_slugs
     withheld: dict[str, str] = {}
     verdicts: dict[str, tuple[PartOutcome, str]] = {}
+
+    def here_already(bot: ImportedBot, stem: str) -> bool:
+        # An owned slug is exempt only for a thread this install has already: one
+        # it does not have goes in under a binding that holds, as every other's.
+        return bot.slug in owned and portability_bot_bindings._destination_transcript_exists(
+            mc, stem
+        )
+
     for bot in prepared.bots:
+        stem = ""
         try:
-            if portability_bot_bindings.member_stem(bot.slot_key) not in member_stems:
+            stem = portability_bot_bindings.member_stem(bot.slot_key)
+            if stem not in member_stems:
                 continue
             verdict = verdicts[bot.name] = portability_bot_bindings.binding_ladder(
                 mc, bot, prepared.claims, prepared.config, owned_slugs=owned
             )
         except Exception:  # noqa: BLE001 - an unjudged binding opens no thread
             logger.warning("Could not judge the binding of Bot %r", bot.name, exc_info=True)
-            if bot.slug not in owned:
+            if not here_already(bot, stem):
                 withheld[bot.name] = "unreadable_record"
             continue
-        if bot.slug not in owned and verdict[0].status not in ("kept", REBUILD):
+        if verdict[0].status not in ("kept", REBUILD) and not here_already(bot, stem):
             withheld[bot.name] = verdict[0].reason or "unreadable_record"
     return withheld, verdicts
 
@@ -1375,6 +1451,8 @@ def _restore_bots(
     store_notices: dict[str, list[str]] = {}
     # Bot name -> how many refresh scripts the page the stores step put in force declares.
     page_scripts: dict[str, int] = {}
+    # Bot name -> what the stores step set aside or had to leave in place.
+    store_notes: dict[str, list[str]] = {}
     outcomes += _per_bot(
         imported,
         {"dashboard": "not_restored", "briefing": "not_restored"},
@@ -1386,6 +1464,7 @@ def _restore_bots(
             owned_slugs=owned,
             notices=store_notices,
             page_scripts=page_scripts,
+            notes=store_notes,
             # The export left every Bot's member stores out (a linked ``members``
             # root, or a linked ``config.json``): a Bot with no carried store is then
             # not one that had none.
@@ -1465,6 +1544,7 @@ def _restore_bots(
         manifest,
         archive_bots=bots.archive_bots,
         page_scripts=page_scripts,
+        notes=store_notes,
     )
 
 
@@ -1606,6 +1686,7 @@ def _write_summary(
     *,
     archive_bots: bool,
     page_scripts: Mapping[str, int] | None = None,
+    notes: Mapping[str, list[str]] | None = None,
 ) -> None:
     by_bot: dict[str, list[PartOutcome]] = {}
     for outcome in outcomes:
@@ -1661,6 +1742,8 @@ def _write_summary(
                 f"bot {_clip(name)} (memory store moved aside by this Replace: "
                 f"{bots.moved_stores[name]})"
             )
+        # This install's own text, like the line above: paths under a checked slug.
+        lines.extend(f"bot {_clip(name)} ({note})" for note in (notes or {}).get(name, ()))
         for notice in notices:
             if notice == PAGE_SCRIPTS_NOTICE:
                 # One line with the count and where the scripts wait, not the bare word.

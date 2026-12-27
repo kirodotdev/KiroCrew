@@ -1147,8 +1147,8 @@ def _v1_transcripts(mc: Path) -> list[Path]:
 async def test_s2d_v1_bot_merge_of_its_own_export_restores_its_lost_transcript(
     homes, tmp_path
 ) -> None:
-    """A17: a self-restore puts back what this install had; A30 withholds only for a
-    Bot the destination did not have."""
+    """A17 for a version-1 Bot: no binding can be rebuilt, so its lost thread stays in
+    the archive and is named; restored, it would answer 409 member_binding_missing."""
     from kiro_crew.history import ConversationLog
     from kiro_crew.members import member_thread_session_alias
 
@@ -1165,14 +1165,32 @@ async def test_s2d_v1_bot_merge_of_its_own_export_restores_its_lost_transcript(
 
     summary = apply_import_zip(archive, mode="merge")
 
-    assert _v1_transcripts(mc) == lost
+    assert _v1_transcripts(mc) == []
     row = _row(summary, "Legacy")
     assert row["roster"] == "kept", row
-    # Never given a binding it did not have (R5 a).
+    # Never given a binding it did not have (R5 a): the row says why.
     assert row["binding"] == "not_rebuilt" and "no_member_id" in row["reasons"], row
     assert not dm_binding_path("legacy").exists()
+    assert summary["sessions_member_withheld"] == len(lost)
+    assert [r["slug"] for r in summary["bot_transcripts_orphaned"]] == ["legacy"]
+
+
+@pytest.mark.asyncio
+async def test_s2d_v2_bot_merge_of_its_own_export_still_restores_its_lost_transcript(
+    homes, tmp_path
+) -> None:
+    """A17 for a version-2 Bot: its binding can be rebuilt, so the thread comes back."""
+    atlas, board, archive = await _source(homes, tmp_path)
+    sessions = data_home() / "sessions"
+    lost = sorted(p for p in sessions.iterdir() if p.name.startswith(f"dashboard_{atlas.slot_key}"))
+    assert lost
+    for path in lost:
+        await remove_when_free(path.unlink)
+
+    summary = apply_import_zip(archive, mode="merge")
+
+    assert all(path.exists() for path in lost), lost
     assert not summary.get("sessions_member_withheld")
-    assert summary["bot_transcripts_orphaned"] == []
 
 
 @pytest.mark.asyncio

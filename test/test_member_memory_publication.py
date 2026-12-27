@@ -355,6 +355,17 @@ def test_retire_keeps_a_store_the_disk_config_still_references(owner_gateway):
     assert require_member_memory_store(KiroCrewConfig.load(), "new-member") == store
 
 
+def test_retire_deletes_an_unpublished_store_when_no_disposer_is_given(owner_gateway):
+    cfg = owner_gateway
+    cfg.agents["new-member"] = KiroCrewAgentConfig()
+    store = provision_member_memory(cfg, "new-member")
+    removed = retire_unpublished_allocation(
+        cfg, "new-member", store, previous_store="default", previous_member_id=""
+    )
+    assert removed is True
+    assert not _named_store_dir(store).exists()
+
+
 def test_retire_never_touches_a_pre_existing_binding(owner_gateway):
     cfg = owner_gateway
     store = provision_member_memory(cfg, "legacy")

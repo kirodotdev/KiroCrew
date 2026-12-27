@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import make_dir_link
-from kiro_crew import members
+from kiro_crew import members, platform_compat
 from kiro_crew import portability_bot_bindings as bindings
 from kiro_crew.config.loader_locations import config_path
 from kiro_crew.config.paths import config_dir
@@ -888,7 +888,8 @@ def test_write_dm_binding_only_if_absent_never_follows_or_replaces_a_dangling_li
         members.write_dm_binding(
             "atlas", member="Atlas", slot_key=SLOT, memory_store=STORE, only_if_absent=True
         )
-    assert os.path.islink(path) and os.readlink(path) == str(target)
+    assert os.path.islink(path)
+    assert platform_compat.strip_extended_length_prefix(os.readlink(path)) == str(target)
     assert not os.path.lexists(target)
     assert not [name for name in os.listdir(path.parent) if name.endswith(".tmp")]
 
@@ -916,7 +917,8 @@ def test_write_dm_binding_only_if_absent_never_follows_a_link_inside_the_folder(
         members.write_dm_binding(
             "atlas", member="Atlas", slot_key=SLOT, memory_store=STORE, only_if_absent=True
         )
-    assert os.path.islink(path) and os.readlink(path) == str(other)
+    assert os.path.islink(path)
+    assert platform_compat.strip_extended_length_prefix(os.readlink(path)) == str(other)
     assert not os.path.lexists(other)
     assert not [name for name in os.listdir(path.parent) if name.endswith(".tmp")]
 
@@ -937,6 +939,27 @@ def test_write_dm_binding_refuses_a_link_that_leaves_the_records_folder(tmp_path
         members.write_dm_binding(
             "atlas", member="Atlas", slot_key=SLOT, memory_store=STORE, **keywords
         )
-    assert os.path.islink(path) and os.readlink(path) == str(target)
+    assert os.path.islink(path)
+    assert platform_compat.strip_extended_length_prefix(os.readlink(path)) == str(target)
     assert not os.path.lexists(target)
     assert not [name for name in os.listdir(path.parent) if name.endswith(".tmp")]
+
+
+def test_orphans_past_the_row_cap_cost_no_roster_scan(tmp_path, monkeypatch):
+    snap = _snap(tmp_path)
+    (snap / "sessions").mkdir()
+    for n in range(250):
+        stem = f"dashboard_member-ghost{n // 2:03}.memory-gen{n % 2}"
+        (snap / "sessions" / f"{stem}.jsonl").write_text("{}\n", encoding="utf-8")
+    scans: list[str] = []
+
+    def names(_config, slug):
+        scans.append(slug)
+        return [f"Bot{i}" for i in range(30)]
+
+    monkeypatch.setattr(bindings, "_names_for_slug", names)
+
+    rows = bindings.orphan_transcripts(snap, [], SimpleNamespace())
+
+    # 200 rows of two generations each are shown: 100 slugs, scanned once each.
+    assert (len(rows), len(scans), len(rows[0]["candidates"])) == (250, 100, 20)

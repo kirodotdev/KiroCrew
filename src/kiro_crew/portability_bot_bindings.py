@@ -553,12 +553,17 @@ def orphan_transcripts(
     holds under the same stem lost nothing and is not listed. A transcript whose slug
     is in *passthrough_slugs* (a reserved Bot's, judged by the chat merge like any
     chat) is never listed. *listing* is :func:`sessions_listing` of *snap*, taken
-    here when ``None``.
+    here when ``None``. Every row is returned, but only the first ``MAX_ORPHAN_ROWS``,
+    the ones the summary shows, carry candidates, at most ``MAX_ORPHAN_CANDIDATES``
+    of them, from one roster scan per slug.
     """
+    from kiro_crew.portability_bots import MAX_ORPHAN_CANDIDATES, MAX_ORPHAN_ROWS
+
     allowed = {member_stem(bot.slot_key) for bot in bots}
     fs = _pf()
     entries = sessions_listing(snap) if listing is None else listing
     rows: list[dict] = []
+    named: dict[str, list[str]] = {}
     for name, entry in sorted(entries.items()):
         stem = _pf()._chat_stem(name)
         if stem is None or not is_member_stem(stem) or stem in allowed:
@@ -571,11 +576,15 @@ def orphan_transcripts(
             continue
         slug, generation = _split_slot(stem[len(_pf()._DASHBOARD_STEM_PREFIX) :])
         candidates: list[str] = []
-        if config is not None:
-            try:
-                candidates = _names_for_slug(config, members_mod.validate_slug(slug))
-            except Exception:
-                candidates = []
+        # A row past the cap is counted, never shown: it costs no roster scan.
+        if config is not None and len(rows) < MAX_ORPHAN_ROWS:
+            if slug not in named:
+                try:
+                    found = _names_for_slug(config, members_mod.validate_slug(slug))
+                except Exception:
+                    found = []
+                named[slug] = found[:MAX_ORPHAN_CANDIDATES]
+            candidates = named[slug]
         rows.append(
             {
                 "slug": _pf()._clip(slug),

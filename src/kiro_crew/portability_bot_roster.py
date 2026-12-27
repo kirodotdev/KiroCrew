@@ -70,6 +70,8 @@ _COPIED_FIELDS: frozenset[str] = frozenset(
         "session_color",
         "avatar",
         "imported",
+        "max_workers",
+        "approval_mode",
     }
 )
 
@@ -215,10 +217,15 @@ def merged_entry(name: str, entry: Any) -> dict | None:
     install's default and a key the schema does not model (one main retired, say) is
     ignored, as the loader never reads it; a copied value must be of its field's declared type (``bool``
     is no ``int``; a ``float`` is finite; a ``list[str]`` holds only ``str``), else
-    the whole entry is rejected. ``starters``
+    the whole entry is rejected. ``approval_mode`` never rejects the entry and is never
+    widened. A ``max_workers`` of 0 or less is left out. ``starters``
     keeps only what a save keeps (``member_starters.clean_starters``, which leaves out
     a credential-shaped starter).
     """
+    from kiro_crew.config.sections_agent_fields import (
+        MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE,
+        MEMBER_APPROVAL_MODES,
+    )
     from kiro_crew.member_starters import clean_starters
 
     if not isinstance(entry, dict):
@@ -228,8 +235,16 @@ def merged_entry(name: str, entry: Any) -> dict | None:
     for key, value in entry.items():
         if key not in _COPIED_FIELDS or key not in types:
             continue
+        if key == "approval_mode":
+            # Never widened: unset opens the Bot's thread in trust, so only a value
+            # other than that is carried, and an unknown one is carried as normal.
+            if value not in ("", MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE):
+                out[key] = value if value in MEMBER_APPROVAL_MODES else MEMBER_APPROVAL_MODES[0]
+            continue
         if not _field_value_ok(types[key], value):
             return None
+        if key == "max_workers" and value <= 0:
+            continue
         if key == "starters":
             out[key] = clean_starters(value).kept
             continue
@@ -356,9 +371,11 @@ def merge_roster(
     thread's own, and the overlay is the document read under the config lock.
     The overlay is never written; every entry the mutation adds
     goes to ``config.json`` and into the view. A Bot whose workspace directory under the
-    data home already exists is skipped with ``workspace_taken``: a folder already
-    here is never adopted. So is one whose directory ``publish_member_workspace``
-    finds named by a workspace of either config file.
+    data home holds anything is skipped with ``workspace_taken``: a folder with files is
+    never adopted, and an empty one is free, as for a create path. So is one whose
+    directory ``publish_member_workspace`` finds named by a workspace of either config
+    file. One whose store has no member database naming it is skipped
+    ``store_not_owned``.
     For each Bot that passed every check, the mutation adds a
     ``workspaces`` entry naming a fresh directory under the data home (the archive's
     own ``dir`` is never used: it is a path the archive chose) and then, right
@@ -370,9 +387,8 @@ def merge_roster(
     document is another step's and lists names, so it can also name a Bot this
     install keeps. For the Bot that passed, the mutation then adds
     its ``agents`` entry (cut back by :func:`merged_entry`) and its ``memory_stores``
-    entry (owned by its ``member_id``, cut back by :func:`merged_store_entry`). Once
-    the write is decided, :func:`_settle_added` removes again an empty workspace
-    directory the mutation made for a Bot that was not added.
+    entry (owned by its ``member_id``, cut back by :func:`merged_store_entry`). Nothing
+    is deleted: an empty workspace directory made for a Bot that was not added stays.
 
     A destination entry is never replaced: an archive Bot whose name is taken by
     another Bot is skipped whatever that Bot looks like. Its reason is
@@ -416,6 +432,7 @@ def merge_roster(
     from kiro_crew.config.sections_session import WorkspaceConfig
     from kiro_crew.member_workspace import (
         MemberWorkspaceUnavailable,
+        _holds_anything,
         publish_member_workspace,
         workspace_dir_name,
     )
@@ -447,8 +464,6 @@ def merge_roster(
     added: list[str] = []
     kept: list[str] = []
     skipped: dict[str, PartOutcome] = {}
-    # Workspace directories the mutation made that were not there before it, by Bot.
-    made: dict[str, Path] = {}
     # What the mutation wrote per added Bot, to tell after a raised
     # write whether it landed: (agents entry, store name, store entry, workspace).
     wrote: dict[str, tuple[dict, str, dict, str]] = {}
@@ -519,11 +534,15 @@ def merge_roster(
                 continue
             store = entry["memory_store"]
             workspace = entry["workspace"]
-            directory = config_dir() / workspace_dir_name(workspace)
-            if os.path.lexists(directory) and made.get(name) != directory:
-                # A folder already here is never adopted as an added Bot's workspace:
-                # its files would become that Bot's.
+            # A folder here that holds anything is never adopted as an added Bot's
+            # workspace: its files would become that Bot's. An empty one is free.
+            if _holds_anything(config_dir() / workspace_dir_name(workspace)):
                 skipped[name] = _skip(name, "workspace_taken")
+                continue
+            # The one file read, after every cheaper check: the database must name
+            # this Bot, as the reader requires.
+            if not _database_names(stores_root / store, entry["member_id"], store):
+                skipped[name] = _skip(name, "store_not_owned")
                 continue
             try:
                 # Re-checks the name against this document, and the directory against
@@ -538,7 +557,6 @@ def merge_roster(
             except MemberWorkspaceUnavailable:
                 skipped[name] = _skip(name, "workspace_taken")
                 continue
-            made[name] = directory
             if not teams_installed:
                 try:
                     # Inside the config lock, after every check for this Bot passed
@@ -589,7 +607,6 @@ def merge_roster(
         added[:] = [name for name in added if name in landed]
     if added:
         _invalidate_config_cache()
-    _settle_added(added, made)
     ordered = [skipped[n] for n in names if n in skipped]
     return RosterMerge(
         added=list(added),
@@ -658,21 +675,15 @@ def _landed(mc: Path, wrote: Mapping[str, tuple[dict, str, dict, str]]) -> froze
     )
 
 
-def _settle_added(added: Collection[str], made: Mapping[str, Path]) -> None:
-    """After the roster write: drop the workspace directories it did not use.
+def _database_names(directory: Path, member_id: str, store: str) -> bool:
+    """Whether the member database in *directory* names *member_id* and *store*."""
+    from kiro_crew.memory_stores import MEMORY_DB_FILE
+    from kiro_crew.vector_memory import read_member_database_identity, sqlite3
 
-    A directory in *made* belongs to a Bot the write did not add (the write failed,
-    or the mutation made it and then skipped the Bot ``write_failed`` because the
-    crew-teams release was unavailable) unless that Bot is in *added*; it is
-    removed when it is still empty, and left where it is otherwise.
-    """
-    for name, directory in made.items():
-        if name in added:
-            continue
-        try:
-            os.rmdir(directory)
-        except OSError:
-            logger.debug("import: workspace directory %s left in place", directory, exc_info=True)
+    try:
+        return read_member_database_identity(directory / MEMORY_DB_FILE) == (member_id, store)
+    except (OSError, ValueError, sqlite3.Error):
+        return False
 
 
 def imported_bots(

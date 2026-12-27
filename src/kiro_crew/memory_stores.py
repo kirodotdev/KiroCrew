@@ -1727,6 +1727,7 @@ def retire_unpublished_allocation(
     *,
     previous_store: str,
     previous_member_id: str,
+    dispose: Callable[[Path], object] | None = None,  # takes the folder in place of the delete
 ) -> bool:
     """Remove a store that one creation attempt allocated but never published.
 
@@ -1773,7 +1774,10 @@ def retire_unpublished_allocation(
             target = _named_store_dir(store)
             # A sharing violation or a busy file can leave the tree in place;
             # report what is actually on disk, not what was attempted.
-            shutil.rmtree(target, ignore_errors=True)
+            if dispose is None:
+                shutil.rmtree(target, ignore_errors=True)
+            else:
+                dispose(target)
             removed = not target.exists()
     agent = config.agents.get(member)
     if agent is not None and agent.memory_store == store:

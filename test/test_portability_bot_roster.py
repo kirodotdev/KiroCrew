@@ -318,6 +318,8 @@ _ADDED_KEYS = frozenset(
         "session_color",
         "avatar",
         "imported",
+        "max_workers",
+        "approval_mode",
         "kiro_agent",
     }
 )
@@ -560,7 +562,7 @@ def test_teams_unavailable_refuses_the_bot(home, monkeypatch):
     assert _reasons(result) == {"Nova": "write_failed"}
     assert "Nova" not in _read(home)["agents"]
     assert "member-nova" not in _read(home).get("workspaces", {})
-    assert not (home / "workspace-member-nova").exists()
+    assert (home / "workspace-member-nova").is_dir()
 
 
 def test_no_release_when_the_import_installed_the_archive_teams(home, monkeypatch):
@@ -661,7 +663,7 @@ def test_a_user_agent_of_the_name_skips_the_bot(home):
     assert _reasons(result) == {"Nova": "user_agent_named"}
 
 
-def test_a_write_that_fails_after_the_mutation_removes_its_empty_workspace(home, monkeypatch):
+def test_a_write_that_fails_after_the_mutation_leaves_its_empty_workspace(home, monkeypatch):
     released: list[str] = []
     monkeypatch.setattr(crew_teams, "release_for_create", released.append)
 
@@ -671,6 +673,7 @@ def test_a_write_that_fails_after_the_mutation_removes_its_empty_workspace(home,
 
     monkeypatch.setattr("kiro_crew.config.loader.update_config_locked", run_then_fail)
     (home / "workspace-member-kept").mkdir()
+    (home / "workspace-member-kept" / "notes.md").write_text("mine", encoding="utf-8")
     result = roster.merge_roster(
         _archive(
             Nova=(_bot("nova", "nova-mem", "member-nova"), _store("nova")),
@@ -682,8 +685,8 @@ def test_a_write_that_fails_after_the_mutation_removes_its_empty_workspace(home,
 
     assert result.added == []
     assert _reasons(result) == {"Nova": "write_failed", "Kept": "workspace_taken"}
-    # The directory this call made is gone; one that was already there is left.
-    assert not (home / "workspace-member-nova").exists()
+    # Nothing is deleted: the folder this call made stays, as one already there does.
+    assert (home / "workspace-member-nova").is_dir()
     assert (home / "workspace-member-kept").is_dir()
 
 
@@ -1089,3 +1092,56 @@ def test_imported_bots_a_v2_bot_with_its_own_database_and_a_v1_bot_are_imported(
 
     assert outcomes == []
     assert [b.name for b in bots] == ["Vega", "Atlas", "kirocrew"]
+
+
+def test_a_store_whose_database_names_another_bot_is_not_added(home):
+    _database(home, "nova-mem", "someone-else")
+    entry = _bot("nova", "nova-mem", "member-nova")
+
+    result = roster.merge_roster(
+        _archive(Nova=(entry, _store("nova"))), home, stores_added={"nova-mem"}
+    )
+
+    assert (result.added, _reasons(result)) == ([], {"Nova": "store_not_owned"})
+    after = _read(home)
+    assert "Nova" not in after["agents"] and "nova-mem" not in after["memory_stores"]
+    assert not (home / "workspace-member-nova").exists()
+
+
+def test_an_added_entry_keeps_the_owners_worker_limit(home):
+    entry = _bot("nova", "nova-mem", "member-nova", max_workers=1, approval_mode="")
+
+    roster.merge_roster(
+        _archive(Nova=(entry, _store("nova"))), home, stores_added=_carry(home, "nova-mem")
+    )
+
+    added = _read(home)["agents"]["Nova"]
+    assert (added.get("max_workers"), "approval_mode" in added) == (1, False)
+
+
+@pytest.mark.parametrize(
+    ("given", "kept"),
+    [
+        ("normal", "normal"),
+        ("trust_reads", "trust_reads"),
+        ("yolo", "normal"),
+        (5, "normal"),
+        (None, "normal"),
+    ],
+)
+def test_an_added_entry_never_widens_the_owners_approval_mode(home, given, kept):
+    entry = _bot("nova", "nova-mem", "member-nova", approval_mode=given)
+
+    roster.merge_roster(
+        _archive(Nova=(entry, _store("nova"))), home, stores_added=_carry(home, "nova-mem")
+    )
+
+    assert _read(home)["agents"]["Nova"].get("approval_mode") == kept
+
+
+def test_an_empty_folder_no_workspace_names_is_free(home):
+    (home / "workspace-member-nova").mkdir()
+
+    result = _nova_merge(home)
+
+    assert result.added == ["Nova"]

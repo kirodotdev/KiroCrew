@@ -99,6 +99,11 @@ from kiro_crew import pinned_fs, platform_compat, portability_bot_types
 from kiro_crew.atomic_write import atomic_write, atomic_write_at, rename_with_retry
 from kiro_crew.members import BRIEFING_FILE_NAME, MEMBERS_DIR_NAME
 from kiro_crew.owner_only_files import mkdirs_owner_only
+from kiro_crew.portability_bot_stores_record import (  # noqa: F401 - _move_back is read from here
+    _add_record,
+    _holds_a_dashboard,
+    _move_back,
+)
 from kiro_crew.portability_bot_stores_retained import (
     Retained,
     _installed_record_doc,
@@ -1146,13 +1151,15 @@ class BoundIndex:
     ``unreadable_record``) unless the scan already read two packages bound to that
     Bot (``another_package_of_this_bot``). The packages this
     import publishes are each bound to its own Bot, whose answer was already given, so
-    the index is not read again.
+    the index is not read again; each is noted under its Bot and counted
+    (:meth:`published`).
     """
 
     def __init__(self, mc: Path) -> None:
         self._mc = mc
         self._bound: dict[str, list[str]] | None = None
         self._incomplete = False
+        self._listed = 0
 
     def _load(self) -> dict[str, list[str]]:
         if self._bound is not None:
@@ -1163,6 +1170,7 @@ class BoundIndex:
         try:
             scan = dashboard_package.scan_bound_dashboards(_artifact_store(self._mc))
             bound, self._incomplete = scan.bound, not scan.complete
+            self._listed = scan.listed
         except Exception:  # noqa: BLE001 - unproven: nothing is published next to it
             logger.warning("import: the bound dashboards could not be listed", exc_info=True)
             self._incomplete = True
@@ -1175,16 +1183,34 @@ class BoundIndex:
         ``""`` when no dashboard artifact here is bound to ``crewmate:<slug>`` (or the
         one bound is *package* itself); ``another_package_of_this_bot`` when another
         one is, or more than one is (each is bound to this same Bot: the index is keyed
-        by its binding); ``unreadable_record`` when the scan could not prove either.
-        Publishing, or serving a page from *package*, would leave two packages bound to
-        one Bot, and the dashboard would answer neither.
+        by its binding); ``unreadable_record`` when the scan could not prove either, or
+        when a new record would pass the ``MAX_BINDING_SCAN`` records it opens, past
+        which no binding resolves. Publishing, or serving a page from *package*, would
+        leave two packages bound to one Bot, and the dashboard would answer neither.
         """
+        from kiro_crew.artifact_store import dashboard_package
+
         found = self._load().get(f"crewmate:{slug}", [])
         if len(found) > 1:
             return _OWN_OTHER
         if self._incomplete:
             return "unreadable_record"
-        return "" if found in ([], [package]) else _OWN_OTHER
+        if found == [package]:
+            return ""
+        if found:
+            return _OWN_OTHER
+        full = self._listed >= dashboard_package.MAX_BINDING_SCAN
+        return "unreadable_record" if full else ""
+
+    def published(self, package: str, slug: str) -> None:
+        """Note *package*, which this import published for *slug*, and count it.
+
+        :meth:`refusal` let it through first, so no other package is noted for *slug*.
+        A later question about *package* is then about one that is here, which adds
+        no record.
+        """
+        self._load()[f"crewmate:{slug}"] = [package]
+        self._listed += 1
 
     def live_binding(self, package: str) -> str | None:
         """The binding *package*'s live version names, as the scan read it.
@@ -1196,25 +1222,6 @@ class BoundIndex:
         if self._incomplete:
             return None
         return next((target for target, found in bound.items() if package in found), None)
-
-
-#: The names a rollback renames a published record and package back to in the Bot's
-#: own stage: fixed per item, never derived from the archive's package slug.
-ROLLED_BACK_RECORD = "rolled-back-record"
-ROLLED_BACK_PACKAGE = "rolled-back-package"
-
-
-def _roll_back(mc: Path, parts: Sequence[str], stage: Path, name: str) -> bool:
-    """Rename what this import published at ``mc/parts`` back into the stage as *name*.
-
-    True when it moved; a failure is logged and leaves it published.
-    """
-    try:
-        _rename_noreplace(mc, tuple(parts), stage.parent, (stage.name, name))
-    except _FAILURES:
-        logger.warning("import: %s stayed published", "/".join(parts), exc_info=True)
-        return False
-    return True
 
 
 def _retained_pages(
@@ -1383,6 +1390,8 @@ def _kept_pinned_record(
         if reason == "exists":
             # An artifacts/<P> appeared since there was none: judged as one here.
             return from_here()
+        if not reason:
+            index.published(package, bot.slug)
     reason = reason or _write_page(bot.slug, content)
     if not was_in_force:
         # No page was in force before. One that is now came with the archive's package.
@@ -1534,6 +1543,7 @@ def _install_dashboard(
     owned: bool,
     notices: dict[str, list[str]] | None = None,
     page_scripts: dict[str, int] | None = None,
+    notes: dict[str, list[str]] | None = None,
 ) -> PartOutcome:
     """Install the record, and the package it pins when that one may be published.
 
@@ -1545,12 +1555,14 @@ def _install_dashboard(
     never is, but the record still installs and the part is ``page_not_rebuilt`` with
     that reason; so is a record whose page cannot be rebuilt from this Bot's own
     ``artifacts/<P>`` here (``artifact_missing`` when it lacks the pinned version).
-    A record that fails to install or does not read back takes the package this
-    import published back into the stage (:data:`ROLLED_BACK_RECORD`, then, only once
-    the record moved, :data:`ROLLED_BACK_PACKAGE`), so no package nobody's record pins
-    is left behind; the part is then ``not_restored``, or ``page_not_rebuilt`` /
-    ``unreadable_record`` when the record cannot be moved back. A record that appeared
-    at the name meanwhile is reported as a store already here (:func:`_present`).
+    A package published here is never taken back: a record saved meanwhile may pin
+    it. The record goes into the dashboard folder, new or here already, under the
+    instance's lock (:func:`_add_record`). One that fails to install or does not read
+    back is not left there: the part is ``not_restored`` with that reason, and
+    ``page_not_rebuilt`` / ``unreadable_record`` only when the record cannot be moved
+    out again. A dashboard found at the name, a record that appeared meanwhile
+    included, is reported as a store already here (:func:`_present`). *notes*, when
+    given, gets the Bot's lines for what was set aside or left in place.
 
     Once the record is in place (and, for a record that pins a package, its page),
     the retained versions' pages are brought back from the carried package
@@ -1571,7 +1583,9 @@ def _install_dashboard(
     def row(status: str, reason: str = "") -> PartOutcome:
         return PartOutcome(bot.name, "dashboard", status, reason)
 
-    if os.path.lexists(mc.joinpath(*dest_dash)):
+    # A save leaves the folder and its lock file before any record, so the folder
+    # alone is no dashboard.
+    if _holds_a_dashboard(mc.joinpath(*dest_dash), owned=owned):
         if not owned:
             return _present(bot, "dashboard", owned)
         return _restore_kept_records_artifact(snap, mc, bot, stage, index, notices, page_scripts)
@@ -1583,7 +1597,8 @@ def _install_dashboard(
     if staged.refusal:
         return row("not_restored", staged.refusal)
     package = staged.pin[0]
-    published: tuple[str, str] | None = None
+    # A package published here stays, whatever the record does: by then a record
+    # another writer saves may pin it.
     if staged.checked:
         result = _publish_artifact(stage, mc, package)
         if result == "exists":
@@ -1594,34 +1609,23 @@ def _install_dashboard(
         elif result:
             staged.checked, staged.page = "", result
         else:
-            published = ("artifacts", package)
-
-    def roll_back_package() -> None:
-        if published is not None:
-            _roll_back(mc, published, stage, ROLLED_BACK_PACKAGE)
-
+            index.published(package, slug)
     try:
         _ensure_real_dir(mc, dest_member)
     except _FAILURES:
         # A FileExistsError here is a non-directory at ``members/<slug>``, not a record.
         logger.warning("import: no member directory for %r", slug, exc_info=True)
-        roll_back_package()
         return row("not_restored", "write_failed")
-    try:
-        _rename_noreplace(stage.parent, (stage.name, "dashboard"), mc, dest_dash)
-    except FileExistsError:
-        roll_back_package()
+    lines: list[str] = []
+    result = _add_record(mc, slug, stage, owned=owned, notes=lines)
+    if lines and notes is not None:
+        notes.setdefault(bot.name, []).extend(lines)
+    if result == "here":
         return _present(bot, "dashboard", owned)
-    except _FAILURES:
-        logger.warning("import: %r's dashboard was not installed", slug, exc_info=True)
-        roll_back_package()
-        return row("not_restored", "write_failed")
-    if not _record_state_ok(slug):
-        # The package moves back only once the record that pins it did.
-        if not _roll_back(mc, dest_dash, stage, ROLLED_BACK_RECORD):
-            return row("page_not_rebuilt", "unreadable_record")
-        roll_back_package()
-        return row("not_restored", "unreadable_record")
+    if result == "stuck":
+        return row("page_not_rebuilt", "unreadable_record")
+    if result:
+        return row("not_restored", result)
     if not package:
         # An unpinned record runs a catalog template: the archive never carries one, so
         # it is whole only when this install serves that template.
@@ -1714,11 +1718,16 @@ def _here_or(mc: Path, bot: ImportedBot, part: str, reason: str, *, owned: bool)
 
     A store this install has is reported as any store already here (:func:`_present`:
     ``kept`` when it is this Bot's own); one it lacks is ``not_restored`` / *reason*.
+    What makes a dashboard here is :func:`_holds_a_dashboard`'s rule.
     """
     member = mc / MEMBERS_DIR_NAME / bot.slug
-    names = ("dashboard",) if part == "dashboard" else BRIEFING_FILES
-    if safe_path_component(bot.slug) and any(os.path.lexists(member / n) for n in names):
-        return _present(bot, part, owned)
+    if safe_path_component(bot.slug):
+        if part == "dashboard":
+            here = _holds_a_dashboard(member / "dashboard", owned=owned)
+        else:
+            here = any(os.path.lexists(member / n) for n in BRIEFING_FILES)
+        if here:
+            return _present(bot, part, owned)
     return PartOutcome(bot.name, part, "not_restored", reason)
 
 
@@ -1746,6 +1755,7 @@ def _install_one(
     not_carried: bool = False,
     notices: dict[str, list[str]] | None = None,
     page_scripts: dict[str, int] | None = None,
+    notes: dict[str, list[str]] | None = None,
 ) -> list[PartOutcome]:
     def absent(part: str) -> PartOutcome:
         return _absent(mc, bot, part, owned=owned, not_carried=not_carried)
@@ -1767,7 +1777,15 @@ def _install_one(
         return _failed_rows(bot, has_dash, briefs, absent)
     dashboard = (
         _install_dashboard(
-            snap, mc, bot, stage, index, owned=owned, notices=notices, page_scripts=page_scripts
+            snap,
+            mc,
+            bot,
+            stage,
+            index,
+            owned=owned,
+            notices=notices,
+            page_scripts=page_scripts,
+            notes=notes,
         )
         if has_dash
         else absent("dashboard")
@@ -1793,6 +1811,7 @@ def install_bot_stores(
     carried_slugs: frozenset[str] | None = None,
     withheld_for: Collection[str] = (),
     not_carried_for: Collection[str] = (),
+    notes: dict[str, list[str]] | None = None,
 ) -> list[PartOutcome]:
     """Install every imported Bot's dashboard and briefing stores; one row per part.
 
@@ -1837,6 +1856,9 @@ def install_bot_stores(
     record or package came from the archive (:func:`_note_page_scripts`); a Bot whose
     page declares none has no entry. The caller reports it as the ``page_scripts_off``
     notice.
+
+    *notes*, when given, is filled by Bot name with lines naming what a dashboard step
+    set aside or had to leave in place (:func:`_add_record`); the caller lists them.
     """
     from kiro_crew.snapshot import _staging_is_pinned
 
@@ -1864,6 +1886,7 @@ def install_bot_stores(
                     not_carried=not_carried or bot.name in not_carried_for,
                     notices=notices,
                     page_scripts=page_scripts,
+                    notes=notes,
                 )
             )
         except Exception:

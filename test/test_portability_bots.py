@@ -178,6 +178,7 @@ class Units:
         owned_slugs,
         notices=None,
         page_scripts=None,
+        notes=None,
         not_carried=False,
         carried_slugs=None,
         withheld_for=(),
@@ -714,6 +715,50 @@ class TestSkippedBotStores:
         out = portability_bots._withdraw_skipped_stores(self.ARCHIVE, self._step(), self.ADDED)
         assert out == [] and store.is_dir()
 
+    @staticmethod
+    def _overlay_names_it_after_the_move(dest, monkeypatch, *, taken: bool = False) -> None:
+        from kiro_crew import memory_stores
+        from kiro_crew.config.loader import _invalidate_config_cache
+
+        real = memory_stores.retire_unpublished_allocation
+
+        def then_save(*args, **kwargs):
+            removed = real(*args, **kwargs)
+            entry = {"owner_member": "Zed", "owner_member_id": "zed", "memory_version": 2}
+            overlay = {"memory_stores": {"atlas-store": entry}}
+            (dest / "config.local.json").write_text(json.dumps(overlay), encoding="utf-8")
+            if taken:
+                (memory_stores.memory_stores_root() / "atlas-store").mkdir()
+            _invalidate_config_cache()
+            return removed
+
+        monkeypatch.setattr(memory_stores, "retire_unpublished_allocation", then_save)
+
+    def test_a_store_taken_back_is_moved_aside_not_deleted(self, store):
+        out = portability_bots._withdraw_skipped_stores(self.ARCHIVE, self._step(), self.ADDED)
+        assert out == ["atlas-store"] and not store.exists()
+        [aside] = (store.parent / ".member-backups").glob("skipped-*/atlas-store")
+        assert (aside / "memory" / "preferences.md").is_file()
+
+    def test_a_store_an_overlay_names_after_the_move_goes_back(self, store, dest, monkeypatch):
+        self._overlay_names_it_after_the_move(dest, monkeypatch)
+        out = portability_bots._withdraw_skipped_stores(self.ARCHIVE, self._step(), self.ADDED)
+        assert out == [] and (store / "memory" / "preferences.md").is_file()
+
+    def test_a_store_named_again_whose_name_is_taken_puts_both_paths_in_the_summary(
+        self, store, dest, monkeypatch
+    ):
+        self._overlay_names_it_after_the_move(dest, monkeypatch, taken=True)
+        notes: list[str] = []
+        portability_bots._withdraw_skipped_stores(
+            self.ARCHIVE, self._step(), self.ADDED, notes=notes
+        )
+        [aside] = (store.parent / ".member-backups").glob("skipped-*/atlas-store")
+        assert (aside / "memory" / "preferences.md").is_file()
+        [note] = notes
+        assert "memory_stores/atlas-store" in note
+        assert aside.relative_to(store.parent.parent).as_posix() in note
+
     def test_a_merge_takes_back_the_store_of_a_bot_it_skipped_and_says_so(
         self, tmp_path, dest, monkeypatch
     ):
@@ -736,6 +781,7 @@ class TestSkippedBotStores:
         assert (dest / "memory_stores" / "shared-store" / "manifest.json").is_file()
         line = "memory_stores/atlas-store (not installed: its Bot was not added)"
         assert line in summary["items"]
+        assert [item for item in summary["items"] if ".member-backups/skipped-" in item]
 
 
 class TestTemplateWarning:
@@ -1598,3 +1644,22 @@ def test_a_rows_part_status_and_reason_come_from_one_chosen_outcome():
     assert portability_bots._part_outcome(outcomes, "binding") is None
     assert portability_bots._part_status(outcomes, "binding", "none") == "none"
     assert portability_bots._part_reason(outcomes, "binding") == ""
+
+
+def test_an_owned_bots_thread_with_a_refused_binding_goes_in_only_where_it_is_already(
+    tmp_path, monkeypatch
+):
+    atlas = _bot("Atlas")
+    stem = portability_bot_bindings.member_stem(atlas.slot_key)
+    verdict = (PartOutcome("Atlas", "binding", "not_rebuilt", "no_member_id"), "")
+    monkeypatch.setattr(portability_bot_bindings, "binding_ladder", lambda *a, **k: verdict)
+    prepared = types.SimpleNamespace(bots=[atlas], owned_slugs={"atlas"}, claims={}, config=None)
+    stems = frozenset({stem})
+
+    assert portability_bots._withheld_threads(tmp_path, prepared, stems)[0] == {
+        "Atlas": "no_member_id"
+    }
+
+    (tmp_path / "sessions").mkdir()
+    (tmp_path / "sessions" / f"{stem}.jsonl").write_text("{}\n", encoding="utf-8")
+    assert portability_bots._withheld_threads(tmp_path, prepared, stems)[0] == {}

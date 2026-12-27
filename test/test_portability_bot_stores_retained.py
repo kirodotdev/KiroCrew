@@ -685,6 +685,50 @@ def test_a_record_that_nests_too_deep_is_an_unreadable_record(
         BOT.name, "dashboard", "not_restored", "unreadable_record"
     )
     assert rows["briefing"] == PartOutcome(BOT.name, "briefing", "restored")
-    assert not (dst.mc / "members" / SLUG / "dashboard").exists()
+    # The folder is never moved out: the record step's lock file stays in it, no record.
+    assert [p.name for p in (dst.mc / "members" / SLUG / "dashboard").iterdir()] == [".lock"]
     assert notices == {}
     assert tracebacks == []
+
+
+def test_a_pinned_records_older_page_comes_back_at_the_scan_cap(
+    world: tuple[_Source, _Import], _floor_monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src, dst = world
+    _, second = _second_version(src, '<p data-dashboard-field="goal">two</p>')
+    snap = dst.snap_from(src)
+    # The import's own package fills the last place; its older page adds no record.
+    _floor_monkeypatch.setattr(dp, "MAX_BINDING_SCAN", 1)
+    rows, notices = _install(snap, dst.mc)
+    assert rows["dashboard"] == PartOutcome(BOT.name, "dashboard", "restored")
+    assert notices == {}
+    assert _page_snapshots() == sorted([_page_name(src.digest), _page_name(second)])
+
+
+def test_a_template_records_carried_page_comes_back_at_the_scan_cap(
+    world: tuple[_Source, _Import], _floor_monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src, dst = world
+    _on_template(src)
+    snap = dst.snap_from(src)
+    _floor_monkeypatch.setattr(dp, "MAX_BINDING_SCAN", 1)
+    rows, notices = _install(snap, dst.mc)
+    assert rows["dashboard"] == PartOutcome(BOT.name, "dashboard", "restored")
+    assert notices == {}
+    assert _page_snapshots() == [_page_name(src.digest)]
+
+
+def test_the_next_bots_new_package_is_still_refused_at_the_scan_cap(
+    homes: Homes, tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch
+) -> None:
+    homes.use("a")
+    for name in ("Atlas", "Other"):
+        apply_dashboard(create_bot(name), f'<p data-dashboard-field="goal">{name}</p>')
+    archive = export_archive(tmp_path / "a.zip")
+    homes.use("b")
+    _floor_monkeypatch.setattr(dp, "MAX_BINDING_SCAN", 1)
+    summary = apply_import_zip(archive, mode="replace")
+    rows = [_row(summary, "Atlas"), _row(summary, "Other")]
+    assert sorted(row["dashboard"] for row in rows) == ["page_not_rebuilt", "restored"]
+    [refused] = [row for row in rows if row["dashboard"] == "page_not_rebuilt"]
+    assert refused["part_reasons"]["dashboard"] == "unreadable_record"

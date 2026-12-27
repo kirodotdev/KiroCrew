@@ -452,3 +452,38 @@ def test_the_import_keeps_no_file_with_additions_for_a_new_bot_of_an_owned_slug(
     # the new Bot's, whoever owns the slug.
     assert parts[_TWIN_NEW] == ("not_written", "held_by_other_bot")
     assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    ("config", "overlay", "stores", "workspaces"),
+    [
+        (
+            {"agents": {"Atlas": _ATLAS}},
+            {"memory_stores": {"atlas": {"memory_version": 2}}},
+            {"atlas": {"memory_version": 2}},
+            None,
+        ),
+        (
+            {
+                "agents": {"Atlas": {**_ATLAS, "workspace": "a"}},
+                "memory_stores": {"atlas": {}},
+            },
+            {
+                "agents": {"Atlas": {"workspace": "b"}},
+                "memory_stores": {"atlas": {"description": "overlay"}},
+                "workspaces": {"a": {"dir": "da"}, "b": {"dir": "db"}},
+            },
+            {"atlas": {}},
+            {"a": {"dir": "da"}},
+        ),
+    ],
+)
+def test_the_config_a_merge_installs_declares_what_a_same_bots_entry_names(
+    config, overlay, stores, workspaces
+):
+    vetted = {"config.json": config, "config.local.json": overlay}
+
+    document = portability_bots.archive_config_to_install(vetted)
+
+    assert document["agents"] == config["agents"]
+    assert (document.get("memory_stores"), document.get("workspaces")) == (stores, workspaces)

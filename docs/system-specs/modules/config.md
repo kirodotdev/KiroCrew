@@ -2521,8 +2521,12 @@ summary are byte-identical to one built without the Bot work.
   entry and no agent. The removal is `memory_stores.retire_unpublished_allocation`,
   the one every creation path uses for a store it allocated and did not publish: under
   the store namespace lock, with `config.json` read again under its own lock, and a
-  config that cannot be read keeps the store. Each store taken back adds the `items`
-  line `memory_stores/<store> (not installed: its Bot was not added)`. Left in place,
+  config that cannot be read keeps the store. Here it deletes nothing: the store is
+  renamed into `memory_stores/.member-backups/skipped-<id>/`. The view is then read
+  once more, and a store it names by then, or one it cannot judge, is renamed back;
+  when something is at its name by then, it stays aside. Each store taken back adds
+  the `items` line `memory_stores/<store> (not installed: its Bot was not added)` and
+  one naming the folder that keeps it. Left in place,
   the store would make the next import of the same archive skip the Bot with
   `store_taken` however the first conflict was cleared, since that import did not
   create the directory.
@@ -2565,7 +2569,10 @@ summary are byte-identical to one built without the Bot work.
   to what a create path sets: `kiro_agent` is the Bot's own name, only the fields
   `_COPIED_FIELDS` lists are copied (any other, such as `worker_reasoning_effort`,
   takes this install's default, and a key the schema does not model is ignored, as the
-  loader never reads one), and every copied value must be of the right type, else the Bot is `config_rejected`. Its store entry is cut back the same way by
+  loader never reads one), and every copied value must be of the right type, else the Bot is `config_rejected`.
+  `max_workers` is copied when above 0. `approval_mode` is never widened: missing, `""`
+  and `trust` are left out (unset reads as `trust`), and any other value that is no mode
+  is carried as `normal`. Its store entry is cut back the same way by
   `portability_bot_roster.merged_store_entry`: `owner_member` is the Bot's name,
   `owner_member_id` must equal its `member_id`, `memory_version` must be 2 and every
   other memory store field must be of the right type, else
@@ -2580,9 +2587,11 @@ summary are byte-identical to one built without the Bot work.
   lock, which would wait on its own thread's until the lock timed out and then skip
   the Bot `write_failed`, and judges the overlay as the document it read under the
   config lock. Inside that mutation, per Bot and once every
-  check for it passed, `publish_member_workspace` makes its workspace directory (a
-  Bot whose workspace directory already exists here, or is found by that function
-  among the directories the workspaces of either config file name, is skipped
+  check for it passed, its store's member database is read and must name its
+  `member_id` and store (else `store_not_owned`), and `publish_member_workspace` makes
+  its workspace directory (a Bot whose workspace directory here holds anything, an
+  empty one being free as for a create, or is found by that function among the
+  directories the workspaces of either config file name, is skipped
   `workspace_taken`),
   then `crew_teams.release_for_create(name)` runs immediately before the Bot's
   entries are written. A `TeamsUnavailable` skips that Bot with `write_failed` and
@@ -2590,9 +2599,9 @@ summary are byte-identical to one built without the Bot work.
   installed the archive's crew-teams `teams.json` (`teams_installed`, passed through
   `merge_roster_step`), so an added Bot is on each team that file lists its name on.
   The file lists names and another step installs it, so a Bot this install keeps is
-  on a team that lists its name too. An
-  empty workspace directory made for a Bot that did not end up added is removed
-  after the mutation. When `update_config_locked` raises, `merge_roster` re-reads
+  on a team that lists its name too. Nothing
+  is deleted: an empty workspace directory made for a Bot that did not end up added
+  stays, free to a later create or import. When `update_config_locked` raises, `merge_roster` re-reads
   `config.json`, and Bots whose entries landed as written stay added (their
   workspace kept). Three cases judge no Bot. Then none is kept or added and every
   archive Bot is skipped (even one that is the same Bot as an entry here): (a) it raises

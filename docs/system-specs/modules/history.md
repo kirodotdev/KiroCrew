@@ -1682,7 +1682,7 @@ every other member-thread transcript is withheld, in Merge and in Replace alike.
 withheld one is counted in `sessions_member_withheld`, unless this install already
 holds that stem (`_merge_sessions` checks this after
 `portability_bots.member_thread_withheld(allowed, stem)` says the stem is withheld):
-then it counts as already here, in `sessions_skipped_existing`. A Bot that was NOT on this install before gets its archive
+then it counts as already here, in `sessions_skipped_existing`. An imported Bot whose thread is not here gets its archive
 thread only when the verdict is `kept` or `rebuilt` (`REBUILD`). A withheld one is listed in
 `bot_transcripts_orphaned` with its slug, generation and the names of the destination
 Bots whose slug it carries. A withheld
@@ -1752,7 +1752,9 @@ reason lands in the Bot's `summary.bots` row (see
 [config: Bots in a whole-install export and import](config.md#bots-in-a-whole-install-export-and-import)).
 A version-1 Bot is owned when it was here as the same Bot, so its own existing
 binding is `kept`, but it is never given a NEW binding: it has no `member_id`
-(`no_member_id`), so a thread with no binding keeps failing closed on open.
+(`no_member_id`), so a thread with no binding keeps failing closed on open. An
+import therefore does not bring back its lost thread: the chat opens empty, and the
+thread stays in the archive, listed in `bot_transcripts_orphaned`.
 
 Image references inside a transcript are absolute paths into the source's
 `sessions/` directory, so an image renders after import only when the target's

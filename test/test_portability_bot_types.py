@@ -433,6 +433,7 @@ def test_every_version_name_is_read_by_the_one_ascii_rule() -> None:
     from kiro_crew import (
         portability_bot_export,
         portability_bot_stores,
+        portability_bot_stores_record,
         portability_bot_stores_retained,
         portability_bot_types,
     )
@@ -440,6 +441,7 @@ def test_every_version_name_is_read_by_the_one_ascii_rule() -> None:
     for module in (
         portability_bot_export,
         portability_bot_stores,
+        portability_bot_stores_record,
         portability_bot_stores_retained,
         portability_bot_types,
     ):
