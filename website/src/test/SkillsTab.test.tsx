@@ -196,6 +196,27 @@ describe('SkillsTab', () => {
     expect(screen.queryByText(/Loaded by/)).not.toBeInTheDocument()
   })
 
+  it.each([
+    ['über-uns', 'Über Uns'],
+    ['naïve_bayes', 'Naïve Bayes'],
+    ['cafe\u0301-menu', 'Cafe\u0301 Menu'],
+    ['pdf-2x-export', 'Pdf 2x Export'],
+    ['飞书cli', '飞书Cli'],
+    ['სკილი', 'სკილი'],
+    ['ışık', 'Işık'],
+  ])('shows the skill %s as %s, and the filter finds it by that', async (name, shown) => {
+    mockApi.skills.mockResolvedValue([
+      { key: 'a', name, description: 'first', source: 'kirocrew', loaded_by_agents: [] },
+    ])
+    renderWithQuery()
+    expect(await screen.findByLabelText(`Select ${shown}`)).toBeInTheDocument()
+    // `a first` is the key and the description, side by side in the searched text.
+    for (const value of [shown, 'a first']) {
+      fireEvent.change(screen.getByPlaceholderText(/filter skills/i), { target: { value } })
+      expect(screen.getByLabelText(`Select ${shown}`)).toBeInTheDocument()
+    }
+  })
+
   it('groups package skills under their own section, kiro-user with local skills', async () => {
     mockApi.skills.mockResolvedValue([
       { key: 'kiro-user/x', name: 'x', description: 'kiro-x', source: 'kiro-user', loaded_by_agents: [] },

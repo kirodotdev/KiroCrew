@@ -8553,6 +8553,8 @@ Frontmatter is parsed line-by-line (`_parse_frontmatter`): only a column-0 `key:
 
 Supports nested directories (e.g. `skills/utils/tiny-url/SKILL.md`). The skill name is the relative path from the skills root (e.g. `utils/tiny-url`).
 
+The dashboard's skills list, skill budget view and Bot editor show a name with `-` and `_` as blanks and a capital at the start of each word, in any alphabet (`titleWords` in `website/src/utils/titleWords.ts`: `über-uns` reads "Über Uns"). This is display only: the stored name and the key stay as written. The list's filter also reads the name as shown.
+
 Cold discovery overlaps filesystem I/O through a bounded worker pool. Global
 directory probes are committed in sorted depth-first order, preserving the same
 winner for aliases and pruning cycles before descent. Confined project walks
