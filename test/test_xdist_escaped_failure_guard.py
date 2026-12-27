@@ -244,7 +244,8 @@ def test_escaped_failed_is_reported_against_its_test_not_as_internalerror(tmp_pa
     # The inner worker makes its own `kc-pytest-*` temp root under the inherited temp
     # dir. Under `tmp_path` it goes with this test, even when the inner session dies
     # before its teardown removes it; under the outer worker's temp root it would be
-    # reported against whatever test that worker ran last.
+    # reported against whatever test that worker ran last. On macOS the root conftest
+    # moves the child's temp base to `/tmp` anyway, for its short paths.
     inner_tmp = tmp_path / "inner-tmp"
     inner_tmp.mkdir()
     for name in ("TMPDIR", "TEMP", "TMP"):

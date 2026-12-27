@@ -5760,7 +5760,9 @@ three died together of `MemoryError`, `WinError 1450`, `can't start new thread` 
 when its tests are one group anyway, and point the child's `TMPDIR`/`TEMP`/`TMP` at a
 directory under `tmp_path`: a child that dies before its teardown then leaves its
 `kc-pytest-*` root inside the test's own `tmp_path`, not under the worker's temp root,
-where the residue report blames the last test that worker ran.
+where the residue report blames the last test that worker ran. macOS is the exception:
+there the root conftest's `pytest_configure` moves the child's temp base to `/tmp` for
+its short paths, so a dead child's root stays in `/tmp`.
 
 **What a lost-run ceiling is.** A bound on a condition wait (`wait_for`, `join`,
 `communicate`, a poll deadline) that only ends a broken run, and fails the test loudly
