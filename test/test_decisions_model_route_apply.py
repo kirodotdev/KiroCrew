@@ -198,6 +198,23 @@ class TestTheProviderGetsTheMappedModel:
         assert _switched_to(client) == ["model-a"]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("explicit", [True, False])
+    async def test_an_agent_model_pin_does_not_stop_a_chat_on_auto_routing(
+        self, tmp_path, answers, monkeypatch, explicit
+    ):
+        answers("complex")
+        monkeypatch.setattr(
+            "kiro_crew.config.loader.resolve_agent_tier_model",
+            lambda *_args, **_kwargs: "model-a",
+        )
+        slot = _routed_slot("chat-agent-pin") if explicit else _slot("chat-agent-pin")
+        if not explicit:
+            slot.model = "auto"
+        client = await _run(tmp_path, slot)
+
+        assert _switched_to(client) == ["model-c"]
+
+    @pytest.mark.asyncio
     async def test_the_shipped_unpinned_map_switches_nothing_but_still_reports(
         self, tmp_path, answers, monkeypatch
     ):

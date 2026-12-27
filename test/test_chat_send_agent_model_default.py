@@ -35,6 +35,8 @@ pytestmark = pytest.mark.usefixtures("ample_host_free_memory")
 
 GLOBAL_DEFAULT = "claude-opus-5"
 CREW_PIN = "claude-sonnet-5"
+TEMPLATE = "kirocrew-research"
+TEMPLATE_PIN = "claude-opus-4.5"
 SLOT_PIN = "claude-haiku-5"
 
 
@@ -219,6 +221,37 @@ class TestRunChatDefaultModel:
         assert _requested(state) == CREW_PIN
         assert _session_model(state) == CREW_PIN
         assert slot.model == ""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("jev_route", [True, False])
+    async def test_an_auto_slot_on_a_pinned_template_starts_on_auto(
+        self, tmp_path, monkeypatch, _runner_config, jev_route
+    ):
+        monkeypatch.setattr(
+            "kiro_crew.config.loader._materialized_kiro_agent",
+            lambda name, project_dir=None: TEMPLATE if name == TEMPLATE else "",
+        )
+        cfg = _load_config(
+            tmp_path,
+            {
+                "agent": {"model": GLOBAL_DEFAULT, "provider": "acp"},
+                "agents": {"default": {"kiro_agent": "kirocrew", "memory_store": "default"}},
+                "default_agent": "default",
+                "templates": {TEMPLATE: {"model": TEMPLATE_PIN}},
+            },
+        )
+        _runner_config(cfg)
+        state, _client = _turn_state(tmp_path)
+        slot = _slot()
+        slot.agent = TEMPLATE
+        slot.agent_kind = "template"
+        slot.model = "auto"
+        slot.jev_route = jev_route
+
+        await _drive(state, slot)
+
+        assert _requested(state) == "auto"
+        assert slot.model == "auto"
 
     @pytest.mark.asyncio
     async def test_explicit_slot_pin_is_untouched(self, tmp_path, _runner_config):

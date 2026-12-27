@@ -107,7 +107,6 @@ from kiro_crew.config.sections_agent import (  # noqa: F401
     _CREW_MODE_AGENT_DEFAULT,
     _YOLO_DURATION_DEFAULT,
     AgentConfig,
-    _read_skip_permissions,
     coerce_fallback_model,
     yolo_duration_to_secs,
 )
@@ -202,6 +201,7 @@ from kiro_crew.config.sections_agent_fields import (  # noqa: F401
     _normalize_acp_backend,
     _normalize_jail,
     _normalize_yolo_duration,
+    _read_skip_permissions,
     _safe_avatar,
     _safe_expressions,
     _safe_motions,

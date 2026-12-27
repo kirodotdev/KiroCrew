@@ -60,6 +60,8 @@ export interface FollowDefaultCount {
   count: number
   digest: string
   default_model: string
+  /** The Default Model is Auto (decision model): counted chats land on routing. */
+  routed_default?: boolean
   models: { model: string; count: number }[]
   titles: string[]
 }
