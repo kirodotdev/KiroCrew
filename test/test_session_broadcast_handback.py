@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -119,11 +120,16 @@ async def _board(
 
 
 async def _broadcast(
-    tmp_path, monkeypatch, message: str, refused: tuple[str, ...] = ()
+    tmp_path,
+    monkeypatch,
+    message: str,
+    refused: tuple[str, ...] = (),
+    on_deliver: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """The real broadcast route to both workers, each delivery stubbed as a steer.
 
-    A worker in *refused* answers with the refusal its gate would return."""
+    A worker in *refused* answers with the refusal its gate would return.
+    *on_deliver* runs with each target while its message is in flight."""
     monkeypatch.setattr(sc, "session_control_enabled", lambda: True)
     state = _make_state(tmp_path)
     state.get_or_create_slot(CONDUCTOR)
@@ -133,6 +139,8 @@ async def _broadcast(
     async def _deliver(_state: Any, **kwargs: Any) -> dict[str, Any]:
         if kwargs["target"] in refused:
             raise sc.SessionControlError("the target is closing", code="target_closing")
+        if on_deliver is not None:
+            on_deliver(kwargs["target"])
         return {"ok": True, "target": kwargs["target"], "started": False, "steered": True}
 
     monkeypatch.setattr(sc, "send_to_target", _deliver)
@@ -199,6 +207,53 @@ async def test_a_broadcast_answer_hands_each_blocked_item_back(tmp_path, monkeyp
         item = wl.read_work_item(CONDUCTOR, item_id)
         assert item is not None
         assert item.decision == ANSWER and item.decided_at is not None
+
+
+@pytest.mark.parametrize(
+    ("first", "kept"),
+    [("[hold] waits for the other stage to merge", ANSWER), ("go ahead", "go ahead")],
+)
+@pytest.mark.asyncio
+async def test_a_message_to_a_held_worker_ends_the_hold(tmp_path, monkeypatch, first, kept):
+    """A hold keeps the move with the conductor, so a message to the held worker is
+    the conductor resuming it and stamps the hand-back. An ordinary answer is not
+    replaced by a later message: one answer per report."""
+    items, _recorded = await _board(
+        tmp_path, monkeypatch, {"status": "blocked", "summary": "waits for the other stage"}
+    )
+    for item_id in items.values():
+        wl.apply_conductor_action(CONDUCTOR, "decide", item_id=item_id, decision=first)
+
+    await _broadcast(tmp_path, monkeypatch, ANSWER)
+
+    for item_id in items.values():
+        item = wl.read_work_item(CONDUCTOR, item_id)
+        assert item is not None
+        assert item.decision == kept
+        assert wl._worker_owns_next_move(item) is True
+
+
+@pytest.mark.asyncio
+async def test_a_hold_recorded_while_a_message_is_in_flight_stays(tmp_path, monkeypatch):
+    """The stamp answers what the conductor saw before delivery. A hold the conductor
+    records while the message is in flight is newer than that message, so the stamp
+    leaves the hold in place."""
+    hold = "[hold] waits for the other stage to merge"
+    items, recorded = await _board(
+        tmp_path, monkeypatch, {"status": "blocked", "summary": "waits for the other stage"}
+    )
+
+    def _hold(target: str) -> None:
+        wl.apply_conductor_action(CONDUCTOR, "decide", item_id=items[target], decision=hold)
+
+    await _broadcast(tmp_path, monkeypatch, ANSWER, on_deliver=_hold)
+
+    assert _decides(recorded) == []
+    for item_id in items.values():
+        item = wl.read_work_item(CONDUCTOR, item_id)
+        assert item is not None
+        assert item.decision == hold
+        assert wl._is_held(item) is True
 
 
 @pytest.mark.asyncio

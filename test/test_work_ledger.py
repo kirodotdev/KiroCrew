@@ -965,6 +965,36 @@ def test_a_decide_hands_a_waiting_item_back_to_the_worker(status):
     assert wl.is_stale(item, worker_running=False, worker_closed=True, now=inside) is True
 
 
+@pytest.mark.parametrize(
+    ("status", "reason", "decision", "held"),
+    [
+        ("blocked", None, "[hold] waits for it_2 to merge", True),
+        ("blocked", None, "Stay idle until it_2 merges.", False),
+        ("blocked", None, "hold: waits for it_2", False),
+        ("blocked", None, "[HOLD] waits for it_2", False),
+        ("blocked", None, "Resume now; the [hold] is over.", False),
+        ("blocked", "approval", "[hold] waits for the person", False),
+        ("blocked", "needs_human", "[hold] waits for the person", False),
+        ("question", None, "[hold] waits for it_2 to merge", False),
+    ],
+)
+def test_only_a_hold_prefix_keeps_a_blocked_item_with_the_conductor(status, reason, decision, held):
+    """``[hold] `` at the start of the decision, on a ``blocked`` report that names no
+    person, keeps the next move with the conductor. Any other text hands it back."""
+    item_id = _new_item(acceptance={"kind": "human_approval"})
+    wl.apply_worker_report(CONDUCTOR, item_id, status=status, summary="waiting", reason=reason)
+    wl.apply_conductor_action(CONDUCTOR, "decide", item_id=item_id, decision=decision)
+    item = wl.read_work_item(CONDUCTOR, item_id)
+    assert item is not None
+    decided = wl.parse_stamp(item.decided_at or "")
+    assert decided is not None
+    past = decided + timedelta(seconds=wl.DEFAULT_STALE_WINDOW_SECS * 10)
+    assert wl._worker_owns_next_move(item) is not held
+    assert wl.is_stale(item, worker_running=False, now=past) is not held
+    # A held worker whose session is gone still raises the alert at once.
+    assert wl.is_stale(item, worker_running=False, worker_closed=True, now=decided) is True
+
+
 def test_a_report_after_the_decide_takes_the_move_back():
     """The worker answering with ``question`` again hands the move to the conductor."""
     item_id = _new_item(acceptance={"kind": "human_approval"})

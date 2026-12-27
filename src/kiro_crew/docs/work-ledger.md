@@ -314,6 +314,20 @@ A wake names only the item it is about, so the conductor reads its whole open
 board in every turn it gets, and acts on each stale row and each report it has
 not answered in that turn.
 
+**A conductor can hold a blocked worker.** When a worker reports `blocked` with
+no `reason` and must wait for another item, the conductor records one `decide`
+whose `decision` starts with `[hold] ` and names the wait. The next move then
+stays with the conductor. The idle worker raises no `reason=stall` wake, and the
+patrol's quiet-floor check spends no turn on it. A worker whose session closes
+still raises the stall wake at once. Only that exact prefix counts. A plain-text
+decision such as "stay idle" hands the move back to the worker, as before. The
+worker's next report, a `decide` without the prefix, or a `session_send` or
+broadcast from the conductor to the held worker on this gateway ends the hold.
+That message counts as the conductor's answer, as it does for any waiting
+worker. A send through a peer crew hands nothing back, so the hold stays. A
+`blocked` report with `reason` `approval` or `needs_human` waits on a person, so
+a hold does not apply to it, and the ask record stays the way to wait.
+
 **A report the harness never delivered is not silence.** When a worker's
 `work_report` or `work_brief` call fails before it reaches the ledger (KAS
 answers a tool name it cannot resolve with `Tool "work_report" is not

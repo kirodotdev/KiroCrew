@@ -453,7 +453,8 @@ def is_stale(
     report of ``done``, ``blocked`` or ``question`` already woke the conductor and hands
     the move to it or a person, so silence is the expected wait. Exceptions that hand
     the move back to the worker: a ``decide`` at or after a ``blocked`` / ``question``
-    report (the window then runs from the decision), and a ``done`` item ruled
+    report (the window then runs from the decision), unless it is a hold
+    (:func:`_worker_owns_next_move`), and a ``done`` item ruled
     ``verdict: fail`` and left OPEN (a retry). A ``blocked`` / ``question`` item whose
     worker CLOSED after reporting is flagged at once: nobody is left to act on the answer.
     :data:`STALE_ELIGIBLE_STATUSES` names the statuses that count, and so does no report.
@@ -517,6 +518,10 @@ def quiet_since(item: WorkItem, *, wake: bool = True) -> str:
     return since
 
 
+#: The start of a ``decide`` that answers a ``blocked`` report and keeps the next move.
+_HOLD_PREFIX = "[hold] "
+
+
 def _worker_owns_next_move(item: WorkItem) -> bool:
     """Whether *item*'s last report leaves the next move with the WORKER.
 
@@ -525,12 +530,34 @@ def _worker_owns_next_move(item: WorkItem) -> bool:
     does a ``done`` whose verdict came back ``fail`` on a still-open item — the
     conductor handed that work back -- and so does a ``blocked`` / ``question`` the
     conductor has answered with ``decide``.
+
+    One answer keeps the move with the conductor: a ``decide`` whose text starts with
+    :data:`_HOLD_PREFIX`, on a ``blocked`` report that names no person (no
+    ``reason``). The conductor holds the worker idle while another task finishes, so
+    its silence is the expected wait (:func:`_is_held`). Only that exact prefix counts,
+    never free text. The worker's next report, an ordinary ``decide`` or a message the
+    conductor sends the worker ends the hold.
     """
     if item.status is None or item.status in STALE_ELIGIBLE_STATUSES:
         return True
     if item.status in WAITING_STATUSES:
-        return _decided_after_report(item) is not None
+        return _decided_after_report(item) is not None and not _is_held(item)
     return item.status == "done" and item.verdict == "fail"
+
+
+def _is_held(item: WorkItem) -> bool:
+    """Whether the conductor answered *item*'s ``blocked`` report with a hold.
+
+    A ``decide`` at or after a ``blocked`` report with no ``reason``, whose text starts
+    with :data:`_HOLD_PREFIX`. Read by :func:`_worker_owns_next_move`, and by the
+    ``session_send`` hand-back, for which a message to a held worker resumes it.
+    """
+    return (
+        item.status == "blocked"
+        and not item.reason
+        and item.decision.startswith(_HOLD_PREFIX)
+        and _decided_after_report(item) is not None
+    )
 
 
 def _report_clock(item: WorkItem) -> str | None:

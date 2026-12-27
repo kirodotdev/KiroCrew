@@ -1045,6 +1045,41 @@ def test_a_parked_worker_answering_each_decide_with_progress_stalls_once(monkeyp
         assert len(_stalls(item)) == (1 if step == 0 else 0), step
 
 
+def test_a_held_blocked_worker_raises_no_stall_until_an_ordinary_decide(monkeypatch):
+    """A ``[hold] `` decide keeps a blocked item's next move with the conductor: no
+    stall however many holds follow, a closed worker still raises one, and an ordinary
+    decide hands the move back. A plain-text decide never opts in."""
+    from kiro_crew import work_ledger_rules
+    from kiro_crew.probes.work_ledger import WorkLedgerProbe
+
+    clock = _store_clock(monkeypatch)
+    clock.install(monkeypatch, work_ledger_rules, time=False, datetime=True)
+    _open_ledger()
+    item = _create()
+    _bind(item)
+    _report(item, "blocked", summary="waits for the other item's merge")
+    for step in range(3):
+        clock.advance(60)
+        work_ledger.apply_conductor_action(
+            CONDUCTOR, "decide", item_id=item, decision=f"[hold] Stay idle ({step})."
+        )
+        clock.advance(901)
+        assert _stalls(item) == [], step
+    gone = WorkLedgerProbe(worker_closed=lambda _key: True)
+    assert _stalls(item, gone) == [
+        f"[work-ledger wake] item={item} reason=stall last_status=blocked worker=closed"
+    ]
+    work_ledger.apply_conductor_action(
+        CONDUCTOR, "decide", item_id=item, decision="Resume: the [hold] is over."
+    )
+    assert _stalls(item) == []
+    clock.advance(901)
+    assert _stalls(item) == [
+        f"[work-ledger wake] item={item} reason=stall last_status=blocked worker=idle"
+    ]
+    assert _stalls(item) == []
+
+
 def test_an_unanswered_decide_re_arms_the_stall(monkeypatch):
     monkeypatch.setattr(work_ledger, "is_stale", lambda _item, **_kw: True)
     clock = _store_clock(monkeypatch)

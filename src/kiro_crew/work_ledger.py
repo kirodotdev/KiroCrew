@@ -1161,10 +1161,12 @@ from kiro_crew.work_ledger_remote import (  # noqa: E402, F401
 )
 from kiro_crew.work_ledger_rules import (  # noqa: E402, F401
     _DELIVERABLE_URL,
+    _HOLD_PREFIX,
     _WARNED_DEPTH_FALLBACKS,
     _WINDOWS_ABSOLUTE,
     _decided_after_report,
     _file_pins_concrete,
+    _is_held,
     _is_placeholder,
     _is_zoned_instant,
     _report_clock,

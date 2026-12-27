@@ -841,9 +841,27 @@ def test_the_patrol_leaves_person_wait_items_to_the_user_and_old_loops_still_pas
     assert "work_ask_record" not in old
 
 
+def test_the_patrol_holds_a_blocked_item_only_with_the_prefix_and_old_loops_still_pass():
+    """A blocked item that waits for another item gets one ``[hold] `` decide and no
+    reminders; the text from before that rule stays a shipped one."""
+    message = conductor_patrol.PATROL_MESSAGE
+    assert "When a blocked item with no reason must wait for another item" in message
+    assert "decision starts with '[hold] ' and names the wait" in message
+    assert "Do not repeat the hold, remind the worker or extend its budget." in message
+    assert "record a decide without that prefix and send the next step" in message
+    old = next(
+        text
+        for text in conductor_patrol.SHIPPED_PATROL_MESSAGES
+        if sha256(text.encode("utf-8")).hexdigest()
+        == "49163b5d44afeb7c5bda46e2d2bc2d7634665697b607c58cf03772a1a938a50e"
+    )
+    assert "[hold]" not in old
+
+
 # Exact persisted text is the fire-time grant; fingerprints keep this expectation
 # independent of edits to PATROL_MESSAGE and its compatibility literals.
 SHIPPED_PATROL_FINGERPRINTS = (
+    "49163b5d44afeb7c5bda46e2d2bc2d7634665697b607c58cf03772a1a938a50e",
     "dd2f2e5a2581e881a44b1798ebf8e0ad35e81ca5841ebafa07d23368e19374c0",
     "8ec9f75e8a8168f0409c2a7257b3eaba0b0d72240bd0d5c854100cb5de7964a5",
     "679df9b84bcaf4a572d073b2464770c22e2a0fcba4374c96c3c236a87ff568f4",

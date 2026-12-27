@@ -196,6 +196,31 @@ def test_floor_facts_sees_a_budget_run_out():
     assert check.decide(facts).reason.endswith("past its budget")
 
 
+def test_floor_facts_leave_a_held_blocked_item_to_the_conductor():
+    """A ``[hold] `` decide keeps the next move with the conductor, so an idle worker
+    with no budget line spends no floor turn. A closed worker still does."""
+    work_ledger.ensure_conductor(CONDUCTOR, goal="ship")
+    created = work_ledger.apply_conductor_action(
+        CONDUCTOR, "create", title="do it", acceptance={"kind": "human_approval"}
+    )
+    item_id = str(created["item"].item_id)
+    work_ledger.apply_conductor_action(
+        CONDUCTOR, "bind", item_id=item_id, worker_session_key=WORKER
+    )
+    work_ledger.apply_worker_report(CONDUCTOR, item_id, status="blocked", summary="waits")
+    work_ledger.apply_conductor_action(
+        CONDUCTOR, "decide", item_id=item_id, decision="[hold] waits for it_2 to merge"
+    )
+    later = datetime.now(timezone.utc) + timedelta(hours=3)
+    idle = ledger_probe.floor_facts(CONDUCTOR, ledger_idle=True, now=later, **_resolvers())
+    assert [item.worker_owns_move for item in idle.items] == [False]
+    assert check.decide(idle) == check.FloorVerdict(False, "all clear (1 open)")
+    resolvers = _resolvers()
+    resolvers["closed"] = lambda key: key != CONDUCTOR
+    gone = ledger_probe.floor_facts(CONDUCTOR, ledger_idle=True, now=later, **resolvers)
+    assert check.decide(gone) == check.FloorVerdict(True, f"{item_id}: stale")
+
+
 def test_floor_facts_with_no_ledger_is_an_error():
     facts = ledger_probe.floor_facts(CONDUCTOR, ledger_idle=True, **_resolvers())
     assert facts.error and check.decide(facts).wake is True
