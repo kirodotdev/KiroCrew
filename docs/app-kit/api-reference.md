@@ -981,6 +981,18 @@ const [caughtUp, setCaughtUp] = useState(sdk.APP_SDK_LEVEL < 45)
 />
 ```
 
+Set `attachRef` to put files into the panel's composer, a screenshot your app took for
+example. The ref is filled while the panel's chat is on screen and `null` otherwise. The files
+go the way of a drop: the chat checks their number and size, uploads them and shows them as
+chips. The person writes, sends or takes them off; nothing is sent for them. A host before
+`APP_SDK_LEVEL` 122 never fills the ref.
+
+```tsx
+const attachRef = useRef(null)
+<sdk.ChatPanel slotKey="coder-abc123" conversationOnly attachRef={attachRef} />
+<button onClick={() => attachRef.current?.([new File([png], 'capture.png', { type: 'image/png' })])}>Add</button>
+```
+
 | Prop | Type | Required | Purpose |
 |---|---|---|---|
 | `slotKey` | `string` | yes | Select the Kiro Crew session rendered by the panel |
@@ -988,6 +1000,7 @@ const [caughtUp, setCaughtUp] = useState(sdk.APP_SDK_LEVEL < 45)
 | `expandSteps` | `boolean` | no | Show the transcript's reasoning and tool steps expanded in this panel, without changing the user's settings |
 | `hide` | `readonly ChatPanelHideKey[]` | no | Parts of this panel's chat not to mount (level 42) |
 | `onStatus` | `(status: ChatPanelStatus) => void` | no | Told what the panel's chat shows: opening, shown with its row ids, failed or gone (level 45) |
+| `attachRef` | `{ current: ((files: readonly File[]) => void) \| null }` | no | Filled while the chat is on screen: puts files into its composer (level 122) |
 
 ## Pull Request Panel
 
@@ -4607,7 +4620,7 @@ route all the same.
 
 - `GET /api/gateway/live-target`, declared as `=/api/gateway/live-target`, answers
   `{ok, live, staged, staged_cancel_available, previous, live_verified, pinned,
-  restore_restart_pending, service}`: the
+  restore_restart_pending, restorable, service}`: the
   checkout the Gateway runs from, the one a cutover has staged for its next start,
   whether that stage can be cancelled without a restart, the one-level undo target,
   `false` in `live_verified` when the Gateway cannot confirm the checkout it runs, and,
@@ -4615,7 +4628,13 @@ route all the same.
   From level 117, `pinned` is `true` while the pointer names any checkout, usable or not,
   and `restore_restart_pending` is `true` after a restore that could not restart the Gateway
   itself, until it restarts. An older host answers neither key: read a missing key as
-  `false`. Paths and service facts only. `service` is `{manager, active, start_id, reason,
+  `false`. From level 123, `restorable` is `true` while Restore installed build has
+  something to clear: the pointer is pinned, or the service definition a cutover staged
+  still boots a checkout (a pointer cleared by hand, a drop-in a `service uninstall`
+  left; on macOS, a launcher a checkout's own `service install` wrote counts only while a
+  saved installer record exists, since without one Restore can only refuse). Gate a
+  Restore control on it; on an older host, which does not send it, fall
+  back to `pinned`. Paths and service facts only. `service` is `{manager, active, start_id, reason,
   manual_restart_command}`:
   - `manager`: `"systemd"`, `"launchd"` or `"foreground"`, what a restart from the
     Gateway runs through while one is automatic, else `null`. A Windows Gateway,

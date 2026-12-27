@@ -4197,6 +4197,7 @@
       "set_these_in_the_server_config_before_enabling_i": "Defínelas en la configuración del servidor antes de activarlo.",
       "source": "Origen",
       "v": "v",
+      "no_install_plan": "Esta entrada no indica cómo ejecutarlo, así que no se puede añadir desde aquí.",
       "waiting_for_the_install_plan_to_load": "Esperando a que se cargue el plan de instalación",
       "detail_load_failed": "No se pudieron cargar los detalles de este servidor.",
       "search_failed": "No se pudo buscar en el registro. Inténtalo de nuevo.",
@@ -10777,6 +10778,7 @@
         "terminal_output_not_queued_secret": "Pega tú mismo la salida si el agente la necesita. Parecía una contraseña o una clave.",
         "program_wake_failed": "Este bot no pudo completar la solicitud de tu programa (ref: {{ref}}) y no volverá a intentarlo. Revisa lo que ya hizo y haz que tu programa la envíe de nuevo.",
         "background_job_memory_stopped": "La memoria está en un nivel crítico, así que {{productName}} está deteniendo la tarea en segundo plano \"{{description}}\" de este chat. De las tareas en segundo plano que pudo medir y detener, esta era la que más memoria usaba ({{mb}} MB).",
+        "queue_removal_unsaved": "Se quitó un mensaje en cola, pero esto aún no se ha guardado. Si se ejecuta tras un reinicio, detenlo.",
         "webhook_message_waiting": "Un mensaje de webhook está en espera porque no se puede leer la configuración de webhooks. Se ejecutará cuando se pueda leer de nuevo."
       },
       "turnBlock": {
@@ -11641,6 +11643,8 @@
         "stopped_shutdown": "Se detuvo al apagarse Kiro",
         "stopped_memory": "Se detuvo porque usaba demasiada memoria",
         "stopped_trust_expired": "Se detuvo porque caducó el permiso de confianza que la permitía",
+        "stopped_time_limit": "Se detuvo al alcanzar el límite de 2 horas",
+        "stopped_run_deadline": "Se detuvo porque la ejecución terminó o alcanzó un límite",
         "waiting_for_approval": "Espera tu aprobación",
         "wake_job_end": "Terminó una tarea en segundo plano y Kiro continuó",
         "wake_check_in": "Kiro revisó una tarea en segundo plano",

@@ -446,9 +446,9 @@ def test_pi_carries_the_worker_kit(pixel_worker, tmp_path, monkeypatch):
         return {e.get("name") for e in _pi_worker_array(tmp_path, *args, monkeypatch, **kw)}
 
     assert "jira" in names("dashboard:chat-9")
-    # With no session, or a session not recorded as the worker, it is the bare base.
+    # With no session, or a session whose record names no crewmate, it is the bare base.
     assert "jira" not in names("")
-    assert "jira" not in names("dashboard:chat-9", worker=False)
+    assert "jira" not in names("dashboard:chat-7", worker=False)
 
 
 @pytest.mark.parametrize(

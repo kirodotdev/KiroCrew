@@ -37,7 +37,7 @@ import os
 import re
 import shutil
 import signal
-import socket
+import socket  # noqa: F401 - host_pod_job_token binds its listeners through j.socket
 import subprocess
 import sys
 import time
@@ -1048,7 +1048,11 @@ def check_owner(name: str) -> None:
 
 def fence(name: str) -> None:
     """Refuse ``superseded`` a ``start`` or ``down`` of *name* sent before the latest one of
-    the same record seen here, else record it. Called under :func:`name_lock`."""
+    the same record seen here, else record it. Called under :func:`name_lock`.
+
+    The same time is the same call, sent again when the shared connection stops answering.
+    It is not refused here: a ``start`` answers ``pod_busy`` and its name stays recorded.
+    """
     sent = os.environ.get(SENT_ENV, "")
     if not sent.isdigit():
         return
@@ -1056,7 +1060,7 @@ def fence(name: str) -> None:
     owner, path = os.environ.get(OWNER_ENV, ""), os.path.join(ROOT, FENCE_LEAF % name)
     seen = job_env.fence_record(path)
     last = seen.get(owner)
-    if isinstance(last, int) and last >= int(sent):
+    if isinstance(last, int) and last > int(sent):
         raise JobError("superseded", "a later up or down of this pod reached the host first")
     write_json(path, {**seen, owner: int(sent)})
 
@@ -1307,13 +1311,7 @@ def left(deadline: float, phase: str) -> float:
 
 def port_free(port: int) -> None:
     """Refuse ``port_busy`` when *port* on the loopback is taken, before a receiver starts."""
-    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        probe.bind(("127.0.0.1", port))
-    except OSError:
-        raise JobError("port_busy", str(port)) from None
-    finally:
-        probe.close()
+    return job_token.port_free(sys.modules[__name__], port)
 
 
 def receive(name: str, port: int, size: int, digest: str) -> str:

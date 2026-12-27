@@ -4053,6 +4053,7 @@
       "set_these_in_the_server_config_before_enabling_i": "활성화하기 전에 서버 설정에서 이 값을 지정하세요.",
       "source": "소스",
       "v": "v",
+      "no_install_plan": "이 항목에는 실행 방법이 없어 여기에서 추가할 수 없습니다.",
       "waiting_for_the_install_plan_to_load": "설치 계획이 로드되기를 기다리는 중",
       "detail_load_failed": "이 서버의 세부 정보를 불러올 수 없습니다.",
       "search_failed": "레지스트리를 검색할 수 없습니다. 다시 시도하세요.",
@@ -10303,6 +10304,7 @@
         "terminal_output_not_queued_secret": "에이전트에게 필요하면 출력을 직접 붙여 넣으세요. 비밀번호나 키처럼 보였습니다.",
         "program_wake_failed": "이 봇이 프로그램의 요청(ref: {{ref}})을 처리하지 못했으며 다시 시도하지 않습니다. 이미 수행한 작업을 확인한 다음 프로그램에서 요청을 다시 보내세요.",
         "background_job_memory_stopped": "메모리가 매우 부족해 {{productName}}이(가) 이 채팅의 백그라운드 작업 ‘{{description}}’을(를) 중지하고 있습니다. 측정하고 중지할 수 있었던 백그라운드 작업 중 이 작업이 메모리를 가장 많이 사용했습니다({{mb}} MB).",
+        "queue_removal_unsaved": "대기 중인 메시지를 제거했지만 이 제거는 아직 저장되지 않았습니다. 재시작 후 실행되면 중지하세요.",
         "webhook_message_waiting": "Webhook 설정을 읽을 수 없어 Webhook 메시지가 대기 중입니다. 설정을 다시 읽을 수 있으면 실행됩니다."
       },
       "turnBlock": {
@@ -11131,6 +11133,8 @@
         "stopped_shutdown": "Kiro가 종료될 때 중지됨",
         "stopped_memory": "메모리를 너무 많이 사용해 중지됨",
         "stopped_trust_expired": "허용한 신뢰 부여가 만료되어 중지됨",
+        "stopped_time_limit": "2시간 제한에 도달해 중지됨",
+        "stopped_run_deadline": "실행이 끝났거나 제한에 도달해 중지됨",
         "waiting_for_approval": "승인을 기다리는 중",
         "wake_job_end": "백그라운드 작업이 끝나 Kiro가 계속 진행함",
         "wake_check_in": "Kiro가 백그라운드 작업을 확인함",

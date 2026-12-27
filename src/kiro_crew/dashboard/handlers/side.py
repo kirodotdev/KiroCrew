@@ -34,6 +34,7 @@ from kiro_crew.agent_sdk.drivers.acp import (
     claude_adapter_min_version,
     goose_side_home_supported,
 )
+from kiro_crew.agent_sdk.host_auth import signs_in_separately
 from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.config.loader import (
     KiroCrewConfig,
@@ -954,7 +955,8 @@ async def _run_side_turn(
         # A signed-out CLI is actionable, so surface its own message rather than
         # the generic failure below — the side panel has no other channel to tell
         # the user what to do. Latch the service signed-out too, so the
-        # fail-closed gates stop trusting a stale ready value.
+        # fail-closed gates stop trusting a stale ready value; a harness with its
+        # own sign-in leaves that latch alone.
         logger.warning("Side turn auth required: slot=%s run_id=%s", slot.key, run_id)
         # Non-retryable: every queued question would hit the same wall. Draining
         # would spend the whole queue on identical failures and leave nothing to
@@ -965,7 +967,8 @@ async def _run_side_turn(
         # import would close a cycle.
         from kiro_crew.dashboard.chat_runner import _mark_kiro_signed_out
 
-        _mark_kiro_signed_out(state)
+        if not signs_in_separately(exc.backend):
+            _mark_kiro_signed_out(state)
         _broadcast(role="assistant", content=str(exc), is_error=True, final=True)
     except _AppAgentNotLoaded as exc:
         # Terminal for this turn and deliberately not a generic failure: the

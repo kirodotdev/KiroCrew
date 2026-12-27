@@ -3625,8 +3625,8 @@ view: a stage opened for another of its sessions closes the older one.
   **Still counting** and asks one background prime; an unreadable fold hides
   the card. The Bot's own chat turns are not in the number;
 - **Usage**, the spend page's card right after **Credits used**: what the Bot used over a
-  period, **Today** (since local midnight, the day the usage shards are cut
-  by), **7 days** (the default, `usage_store.SPEND_WINDOW_DAYS`) or **30 days**,
+  period, **Today** (since midnight in the configured `timezone`, else the machine's,
+  the day the Daily History files rows under), **7 days** (the default, `usage_store.SPEND_WINDOW_DAYS`) or **30 days**,
   a choice held in the section's own state and never stored. Read by
   `GET /api/members/{slug}/usage?member=<name>&days=<1|7|30>`
   (`handlers.member_usage`), behind the goals GET's own gate
@@ -6364,7 +6364,13 @@ things here and leaves every other git step to the worker's prompt
    repository (the same subfolder when the path named one, unless that folder
    is a link out of the worktree or holds a control character or bracket). A
    path in the worktree the worker already runs in, or in that repository's own
-   checkout, moves nothing. A project a person picked for the session
+   checkout, moves nothing. Once a lookup has found the worker in its worktree,
+   later turns run no git: that answer stands in memory until the project is
+   gone or in another checkout (a repository made inside the worktree or in its
+   place), the Bot's workspace leads to another folder, or a message names a path
+   in a git checkout. No answer is kept while the nearest `.git` is not the
+   worktree's own, such as an unfinished one, or git cannot say that the worktree
+   was prepared. A project a person picked for the session
    (`POST /api/chat/slots/{slot}/project`, the folder the slot already has
    included) is kept on every later turn and no worktree is applied over it,
    re-checked after the lookup so a pick made meanwhile stands. The pick is held
@@ -7944,10 +7950,11 @@ that would still show a credential once masked
 (`agent_capabilities.safe_view`: a credential argument such as
 `--api-key <value>`, `--token=<value>` or `-e NAME=<value>`, or a setting value
 repeated in an argument) is refused `carries_settings` and the conductor tells
-the user to add it in advanced settings; `{server, source: "registry", registry_id}` takes the official
-registry's install plan (`mcp_discover.official_install_plan`, the spec
+the user to add it in advanced settings; `{server, source: "registry", registry_id}` takes the install
+plan of the first switched-on MCP source with that id (`mcp_discover.registry_install_plan`, the spec
 `/api/mcp/discover/install` would write, under the name that install would give
-it); `{skill}` adds a loaded skill; each server may name `auto_approve` tools.
+it, and the card names that source, `registry_name` in the origin); `{skill}` adds a loaded
+skill; each server may name `auto_approve` tools.
 `additions_to_draft` resolves them into `mcpServers` / `tools` / `allowedTools`
 / `skills` operations and an `origins` map, refusing `already_has`,
 `not_loaded` (the worker has it, but its spec withholds it from every worker
@@ -8293,8 +8300,8 @@ What still holds every capability: the card is applied only from the owner's
 browser (`/api/cards/{id}/preview` and the step routes are owner-only), with no
 approval-mode branch, so YOLO or Trust approves the tool call that raises the
 card and never the card. A registry server passes the install policy
-(`mcp_discover.official_install_plan`, `blocked_by_policy` on LTS) before the
-card exists; a gateway server must be one this gateway runs and has on, with no
+(`mcp_discover.registry_install_plan`, `blocked_by_policy` on LTS) before the
+card exists, and either kind passes `mcp_servers` (`mcp_server_policy`); a gateway server must be one this gateway runs and has on, with no
 credential in its arguments (`resolve_server`); the written file passes the
 governance ceiling (`mate_capabilities`, `sanitize_agent_config_governance`;
 `approval_withheld_by_policy` when the ceiling strips every approval). A plain

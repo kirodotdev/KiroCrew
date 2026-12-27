@@ -60,7 +60,7 @@ differs:
 computer_list_apps()
 ```
 
-Returns the on-screen applications with their bundle ids (on Windows, image names),
+Returns the open applications with their bundle ids (on Windows, image names),
 pids and window titles. Skip this if the user named an app you can pass straight
 through — `app` accepts a display name (`"Finder"`, `"Preview"`) or a bundle id
 (`"com.apple.finder"`) on macOS, and an app name (`"Notepad"`) or an image name
