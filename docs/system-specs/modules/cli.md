@@ -3454,7 +3454,9 @@ Without `--when-idle`, `restart` behaves as below.
      [app-kit-platform](app-kit-platform.md) § 52). With `--when-idle` the refusal
      releases the committed hold, as any restart that did not happen does, and exits
      75 without the busy marker, which a Remote Crew hub reads as refused. Nothing
-     waits for the work to finish. Every other answer falls
+     waits for the work to finish. `409 restart_policy_unusable` (the policy file
+     cannot be read) stops the command the same way: the spawned gateway would exit
+     on that file. Every other answer falls
      back to the stop and spawn below, unchanged: any other 409 (the gateway names
      its reason in one line first), a 400 from an older gateway that does not know
      the key, a 401/403/404/405/503 (the gateway answers 403 to an unsupervised
