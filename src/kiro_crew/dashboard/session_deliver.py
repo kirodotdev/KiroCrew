@@ -572,9 +572,11 @@ async def _steer_resource_wake(
             "loop_id": f"resource:{origin.subscription}",
             RESOURCE_STEER_IDENTITY: identity,
         },
-        # Server text (a delta wake) ends the turn's chat mode the way a foreign
-        # steer does; a URI-only wake carries none, as its queued twin.
-        loop_wake=False if origin.outside_text else None,
+        # Every steered resource wake ends the turn's chat mode the way a foreign
+        # steer does: its saved instruction lands inside a turn already running in
+        # the chat's mode, and no grant shows who supplied that instruction (the
+        # direct path holds none, and steer is refused on the Event-service path).
+        loop_wake=False,
     )
     if outcome == STEER_STEERED:
         return DELIVERED_STEERED

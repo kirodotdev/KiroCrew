@@ -426,12 +426,12 @@ class TestRunning:
                     sd.RESOURCE_STEER_IDENTITY: {
                         "resourceServer": "srv",
                         "resourceSubscription": RESOURCE_ID,
-                        # The containment marks of the queued wake; a URI-only wake
-                        # carries no outside text, so it is not a foreign steer.
+                        # The containment marks of the queued wake.
                         "commands_off": True,
                     },
                 },
-                "loop_wake": None,
+                # A steered resource wake is foreign, URI-only ones included.
+                "loop_wake": False,
             }
         else:
             mock.assert_not_awaited()

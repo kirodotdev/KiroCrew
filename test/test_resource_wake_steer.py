@@ -362,13 +362,13 @@ class TestSteeredWakeEndsTheChatMode:
         assert not turn_follows_chat_mode(slot)
 
     @pytest.mark.asyncio
-    async def test_a_uri_only_steered_wake_keeps_the_turns_chat_mode(self, state: Any) -> None:
-        """As its queued twin, which opens in the chat's mode, carries no outside text."""
+    async def test_a_uri_only_steered_wake_also_ends_the_turns_chat_mode(self, state: Any) -> None:
+        """Its saved instruction has no grant naming who wrote it, so it is foreign too."""
         slot = self._chat_mode_turn(state)
         with patch("kiro_crew.dashboard.deny_override._crew_is_owners_alone", return_value=True):
             assert await _deliver_steered(state, slot) == session_deliver.DELIVERED_STEERED
-        assert slot._turn_foreign_steered is False
-        assert turn_follows_chat_mode(slot)
+        assert slot._turn_foreign_steered is True
+        assert not turn_follows_chat_mode(slot)
 
     @pytest.mark.asyncio
     async def test_a_work_ledger_wake_keeps_the_turns_chat_mode(self, state: Any) -> None:
