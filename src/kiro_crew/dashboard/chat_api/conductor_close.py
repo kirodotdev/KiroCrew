@@ -124,7 +124,10 @@ def _close_preview(state: DashboardState, key: str, chain_on: bool) -> "list[str
 
 
 async def _close_managed(
-    state: DashboardState, root_key: str, line: "tuple[frozenset[str], frozenset[str]]"
+    state: DashboardState,
+    root_key: str,
+    line: "tuple[frozenset[str], frozenset[str]]",
+    before_worker: "Callable[[Any], None] | None" = None,
 ) -> "tuple[list[str], list[str]]":
     """Close the open sessions a just-closed *root_key* still manages, down the line.
 
@@ -136,7 +139,8 @@ async def _close_managed(
     tree (``session_release``, an adoption elsewhere) keeps its manager record but
     stays open. Each pass reads the live slots again, so a session opened while an
     earlier one was closing is found too. Only a manager that actually closed passes
-    its line on. Returns ``(closed, failed)`` keys.
+    its line on. *before_worker* is called with each one while it is still live.
+    Returns ``(closed, failed)`` keys.
     """
     from kiro_crew.dashboard import session_managers
 
@@ -161,6 +165,8 @@ async def _close_managed(
                 # A handoff can land after the layer read; keep it out across the
                 # close awaits too. hand_back=False avoids taking this lock again.
                 try:
+                    if before_worker is not None:
+                        before_worker(child)
                     await close_slot(state, child, child.key, hand_back=False)
                 except Exception as exc:
                     logger.warning("Closing worker %s with its manager failed: %s", child.key, exc)
@@ -176,13 +182,15 @@ async def close_as_person(
     name: str,
     *,
     pre_pop_check: Callable[[], None] | None = None,
+    before_worker: Callable[[Any], None] | None = None,
 ) -> "tuple[list[str], list[str]]":
     """Close live *slot* the way the person's tab ✕ does, and what it manages.
 
     Reads the conductor line while the slot is still live, closes it with
     :func:`close_slot`, records the person's close for a cron tab set to start
     fresh, then closes the sessions the slot still manages. Raises
-    ``SlotCloseError`` when the slot itself stays open. Returns the
+    ``SlotCloseError`` when the slot itself stays open. *before_worker* is called
+    with each worker just before it closes. Returns the
     ``(closed, failed)`` worker keys. Shared by ``DELETE /api/chat/slots/{slot}``
     and the folder cleanup's root close, so the two cannot close differently.
     """
@@ -191,7 +199,7 @@ async def close_as_person(
     line = _conductor_line(state, name)
     await close_slot(state, slot, name, pre_pop_check=pre_pop_check)
     await note_cron_tab_closed_by_person(state, slot)
-    return await _close_managed(state, name, line) if line else ([], [])
+    return await _close_managed(state, name, line, before_worker) if line else ([], [])
 
 
 async def api_chat_slot_close_preview(request: web.Request) -> web.Response:

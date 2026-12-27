@@ -354,21 +354,26 @@ def test_a_service_that_is_not_running_lists_its_saved_rows_as_not_running(store
     assert payload["total"] == sum(s["rows"] for s in payload["stores"])
 
 
-def test_a_subscription_past_its_daily_wake_limit_reads_paused(tmp_path) -> None:
-    from kiro_crew.dashboard.resource_wakes import WAKES_PER_DAY, utc_day
+def test_a_subscription_past_its_daily_wake_limit_reads_paused(tmp_path, monkeypatch) -> None:
+    from kiro_crew.dashboard import resource_wakes
+    from kiro_crew.dashboard.resource_wakes import WAKES_PER_DAY
     from kiro_crew.mcp_gateway.resource_subscription_store import SubscriptionMeta
 
+    # One fixed UTC day for the record and the read, so midnight cannot fall between them.
+    monkeypatch.setattr(resource_wakes, "utc_day", lambda: "2026-01-02")
     home = tmp_path / "home"
     record = _holder("dashboard:chat-1", ["file:///a.md"])
     record.subscriptions["file:///a.md"] = SubscriptionMeta(
-        id="sub-1", instruction="i", wakes=WAKES_PER_DAY, wake_day=utc_day()
+        id="sub-1", instruction="i", wakes=WAKES_PER_DAY, wake_day="2026-01-02"
     )
     ResourceSubscriptionStore(home / "mcp-resource-subscriptions" / "subscriptions.json").put(
         record
     )
-    (row,) = inv.collect(home, tmp_path / "ws")["rows"]
+    (row,) = inv.collect(home, tmp_path / "ws", subscriptions_wakes_per_day=WAKES_PER_DAY)["rows"]
     assert row["id"] == "sub-1"
-    assert row["state"].startswith("paused (") and "wakes today" in row["state"]
+    assert row["state"].startswith("paused (") and "daily limit" in row["state"]
+    (unlimited,) = inv.collect(home, tmp_path / "ws", subscriptions_wakes_per_day=0)["rows"]
+    assert unlimited["state"] == "on", "a 0 limit never reads as a limit pause"
 
 
 def test_an_unreadable_token_store_lists_no_legacy_source(tmp_path) -> None:

@@ -98,6 +98,8 @@ POST /api/agent-panel/dashboard/rollback api_dashboard_rollback
 HEAD /api/agent-panel/dashboard/snapshot api_dashboard_snapshot
 GET /api/agent-panel/dashboard/snapshot api_dashboard_snapshot
 POST /api/agent-panel/dashboard/record api_dashboard_record
+HEAD /api/agent-panel/dashboard/read api_dashboard_read
+GET /api/agent-panel/dashboard/read api_dashboard_read
 HEAD /api/members/{slug}/panel api_member_panel
 GET /api/members/{slug}/panel api_member_panel
 POST /api/member-records/{slug} api_member_record

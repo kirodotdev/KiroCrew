@@ -190,6 +190,7 @@ class TestInitMcpGateway:
         orch._cfg.mcp_gateway.stub_servers = ["alpha-mcp"]
         orch._cfg.mcp_gateway.resource_subscriptions.enabled = enabled
         orch._cfg.mcp_gateway.resource_subscriptions.wake_window_secs = 0.0
+        orch._cfg.mcp_gateway.resource_subscriptions.wakes_per_day = 0
         orch.dashboard_state = MagicMock()
         orch.dashboard_state.open_slots_restored = False
         orch.dashboard_state.slot_exists.return_value = False
@@ -303,6 +304,9 @@ class TestInitMcpGateway:
                 assert dispatcher._service is service
                 # The dispatcher takes its setting from the config, not a constant.
                 assert dispatcher._window == 0.0
+                assert dispatcher._limit == 0
+                # The listing reads the same budget off the service.
+                assert service.wakes_per_day == 0
                 assert (
                     start_service.await_args.kwargs["backend_spawn_wait_secs"]
                     == orch._cfg.mcp_gateway.spawn_queue_wait_secs

@@ -1620,7 +1620,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Resource Pressure Threshold (GB)",
-      "help": "Available memory (GB) at or below which the agent is told host memory is 'tight' via a compact [RESOURCES] context line, so it can prefer the lighter path for heavy work (targeted tests, smaller sub-agent waves). On macOS the line also fires while the kernel reports memory pressure. Advisory only — not enforced. At the default 4.0 this is a floor under resource_pressure_pct; any other value is used exactly, and resource_pressure_pct 0 pins 4 GB. 0 disables the context line, that macOS case included. Lower this on small-memory hosts / memory-limited containers (e.g. a 2-4 GB pod) so the advisory only fires under genuine pressure.",
+      "help": "Available memory (GB) at or below which the agent is told host memory is 'tight' via a compact [RESOURCES] context line, so it can prefer the lighter path for heavy work (targeted tests, smaller sub-agent waves). On macOS the kernel's own memory pressure level decides instead, and this figure only when that level cannot be read. Advisory only — not enforced. At the default 4.0 this is a floor under resource_pressure_pct; any other value is used exactly, and resource_pressure_pct 0 pins 4 GB. 0 disables the context line, that macOS case included. Lower this on small-memory hosts / memory-limited containers (e.g. a 2-4 GB pod) so the advisory only fires under genuine pressure.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 4.0
@@ -1634,7 +1634,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Resource Critical Threshold (GB)",
-      "help": "Available memory (GB) at or below which the [RESOURCES] context line escalates to 'critically low' and advises against starting heavy work at all. At the default 2.0 this is a floor under resource_critical_pct; any other value is used exactly, and resource_critical_pct 0 pins 2 GB. Should be <= resource_pressure_gb; the posture lowers a higher figure to it, the adaptive spawn gate does not. It also arms the host memory guard, which on Linux stops the largest Crew tool or test tree at critical memory, or at tight memory with PSI full avg10 >= 10, or, with no memory controller in view, when the cgroup in view stalls 10% of the time between samples. 0 disables the critical tier and turns the memory guard off. When the container's memory limit is at or under it, the gateway logs one start-up warning naming the settings to lower.",
+      "help": "Available memory (GB) at or below which the [RESOURCES] context line escalates to 'critically low' and advises against starting heavy work at all; on macOS only when the kernel's memory pressure level cannot be read. At the default 2.0 this is a floor under resource_critical_pct; any other value is used exactly, and resource_critical_pct 0 pins 2 GB. Should be <= resource_pressure_gb; the posture lowers a higher figure to it, the adaptive spawn gate does not. It also arms the host memory guard, which on Linux stops the largest Crew tool or test tree at critical memory, or at tight memory with PSI full avg10 >= 10, or, with no memory controller in view, when the cgroup in view stalls 10% of the time between samples. 0 disables the critical tier and turns the memory guard off. When the container's memory limit is at or under it, the gateway logs one start-up warning naming the settings to lower.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 2.0
@@ -6809,7 +6809,9 @@
           "enabled": false,
           "event_service": false,
           "max_pinned_backends": 16,
-          "wake_window_secs": 60.0
+          "wake_window_secs": 60.0,
+          "wakes_per_day": 48,
+          "remote_enabled": false
         },
         "event_subscriptions": {
           "enabled": false
@@ -7317,7 +7319,9 @@
         "enabled": false,
         "event_service": false,
         "max_pinned_backends": 16,
-        "wake_window_secs": 60.0
+        "wake_window_secs": 60.0,
+        "wakes_per_day": 48,
+        "remote_enabled": false
       }
     },
     {
@@ -7377,6 +7381,36 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 60.0,
+      "requiresRestart": true
+    },
+    {
+      "path": "mcp_gateway.resource_subscriptions.wakes_per_day",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Wakes Per Day",
+      "help": "How many wakes one subscription may deliver per UTC day before it pauses until the next day. 0 means no daily limit. Read when the gateway starts, so a change takes effect after a restart. Default 48.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 48,
+      "requiresRestart": true
+    },
+    {
+      "path": "mcp_gateway.resource_subscriptions.remote_enabled",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Remote Server Subscriptions",
+      "help": "Also let a session subscribe on a remote (url) MCP server, not only on servers the gateway runs. Kiro Crew then holds one connection per server and sign-in, and presents, in this order, a bearer from this build's sign-in provider for that url, or one the server entry's own headersHelper prints (run in the sandbox stdio MCP servers run in; on POSIX hosts only, never on Windows), renewed when it expires; it never uses the chats' own sign-in. A server with neither is refused (not_signed_in). Needs Resource Subscriptions on, and at least one stdio MCP server routed through the gateway: remote subscriptions run in the service the gateway's broker starts. Takes effect after a restart; a subscribe made after turning it off is refused at once. Default False -- opt-in.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false,
       "requiresRestart": true
     },
     {

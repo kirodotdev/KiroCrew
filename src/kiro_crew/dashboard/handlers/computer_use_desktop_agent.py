@@ -12,14 +12,18 @@ permission guide reads one more:
   start overlaps with the person's words; ``{"new": true}`` says that New is chosen, and
   then nothing is started;
 * ``POST .../ask`` (``desktop_agent.ask``): ensure the desktop chat (a slot of origin
-  ``desktop_agent``), seat the ``[Desktop agent request]`` context entry on it, and
-  set the hold running before it answers, unless a stop landed meanwhile. The panel
-  then sends the person's words with the same ``POST /api/chat`` the composer uses,
-  so streaming, approvals and History work as for any chat. This is the one place a
-  run starts: a desktop session's mutating verb runs only inside one;
+  ``desktop_agent``) and keep the ask on it. The panel then sends the person's words with
+  the same ``POST /api/chat`` the composer uses, under the ask's ``send_id``, so streaming,
+  approvals and History work as for any chat. The turn those words start seats the
+  ``[Desktop agent request]`` context entry and sets the hold running, unless a stop landed
+  meanwhile (``dashboard.desktop_run``). Only an ask starts a run, and a desktop session's
+  mutating verb runs only inside one. With the chat's turn over and sub-agents of the run
+  still at work, an ask joins that run, and one for a new chat is refused (409
+  ``desktop_agent_busy``). So is every ask until a Stop has ended all that it stops;
 * ``POST .../stop``, ``.../pause``, ``.../resume``: move the hold
-  (:mod:`kiro_crew.computer_use.desktop_agent.hold`). Stop also stops the chat's turn
-  through the slot stop path;
+  (:mod:`kiro_crew.computer_use.desktop_agent.hold`). Stop also ends the chat's turn,
+  every sub-agent of it and their cards (:mod:`kiro_crew.dashboard.desktop_run_end`), and
+  the ``State`` says ``helpers`` while that still goes on;
 * ``POST .../panel-input`` (``desktop_agent.panel_input``): a click or key down on the
   panel, so the hold's takeover check does not read it as the person taking the
   target app back. It takes no body and answers ``{"ok": true}``;
@@ -121,6 +125,12 @@ DESKTOP_AGENT_DRAWING = (
     "screen, and for no other answer. "
     "Points are fractions of a display, or of an app's window. Clicks go through a drawing, "
     "and screen_clear takes it away."
+)
+#: The request entry's line for work beside the current job: what the person says while the
+#: turn runs steers it, and the run goes on while a sub-agent works.
+DESKTOP_AGENT_HELPERS = (
+    "When the person asks for a separate job while you work, or two parts of the job can be done "
+    "side by side in different apps, give it to a sub-agent and go on."
 )
 #: The pending-context source the request entry is seated under.
 CONTEXT_SOURCE = "desktop agent"
@@ -276,6 +286,8 @@ class DesktopAgent:
         self.summons = 0
         self.slot_name = ""
         self.loop: "asyncio.AbstractEventLoop | None" = None
+        #: The person's newest Stop; its work goes on until all it owns has ended.
+        self.stop: Any = None
         self._pushes: set[asyncio.Task[Any]] = set()
         #: Presses of the duplex voice choice so far: one that waited for its provider's
         #: status writes nothing once a later one came. One writes and ends sessions at a time.
@@ -297,6 +309,13 @@ class DesktopAgent:
             if newest is None or _created_at(slot) > _created_at(newest):
                 newest = slot
         return newest
+
+    def run_slot(self, run: Any) -> Any:
+        """The open chat *run* is of, which need not be the current one; ``None`` when it is
+        closed."""
+        from kiro_crew.dashboard.desktop_run_end import slot_of
+
+        return slot_of(self.state, run.session_key)
 
     async def payload(self) -> dict[str, Any]:
         """The ``State`` the routes and the frame carry, its disk reads off the loop."""
@@ -324,6 +343,49 @@ class DesktopAgent:
         }
 
     # ── the hold ──
+
+    def stop_is_over(self, work: Any) -> None:
+        """Let the Stop go, and with it its chat and its sub-agents' records."""
+        if self.stop is not None and self.stop.work is work:
+            self.stop = None
+
+    async def begin(self, slot: Any, ask: Any) -> Any:
+        """The words of *ask* (``desktop_run.Ask``) start their turn on *slot*, and their run
+        with it. What allows a run is read now, not taken from the ask. ``None`` when no run
+        started: a Stop came after the ask, or the desktop agent was turned off."""
+        try:
+            facts = await asyncio.to_thread(self.read_facts)
+            if facts.computer_use_on and await _preview_admits():
+                return self.start(slot, ask.seen, ask.front, screenshots=facts.screenshots)
+        except Exception:
+            logger.warning("the desktop agent's run did not start", exc_info=True)
+        return None
+
+    def start(
+        self,
+        slot: Any,
+        seen: "tuple[int, int]",
+        front: "FrontApp | None",
+        *,
+        screenshots: bool,
+        older_panel: bool = False,
+    ) -> Any:
+        """Set *slot*'s run going and seat its request entry, in one step; ``None`` when a
+        stop or a pause came since the counts *seen*, or another chat's run is not over."""
+        going = self.hold.snapshot()
+        its = self.run_slot(going) if going.turn_open else None
+        if its is not None and its is not slot and its.running:
+            return None
+        session_key = _session_key(slot)
+        # The hold pushes the state frame: the run, or its session, changed.
+        run = self.hold.start_run(session_key, seen=seen, ends_with_turn=older_panel)
+        ours = run.state == "running" and run.session_key == session_key
+        if not ours or (run.stops, run.pauses) != seen:
+            return None
+        self.slot_name = str(slot.key)
+        if not _seat_request(slot, front, screenshots=screenshots):
+            logger.info("desktop agent request context was not seated")
+        return run
 
     def run_changed(self, run: Any) -> None:
         """The run moved, on any thread: a drawing it ends goes, and the panel is told."""
@@ -475,20 +537,16 @@ def parent_lookup(state: Any) -> Callable[[str], "str | None"]:
             manager = getattr(state, "subagents", None)
             if manager is None:
                 return None
-            info = manager.get(session_key[len(SUBAGENT_PREFIX) :])
-            if info is None:
-                # A run whose conversation was continued under another key.
-                info = next(
-                    (
-                        run
-                        for run in list(getattr(manager, "all_agents", ()) or ())
-                        if getattr(run, "conversation_key", "") == session_key
-                    ),
-                    None,
-                )
+            from kiro_crew.subagent_manager.turn_session import _run_on
+
+            # Every run on the key: another chat can go on with a finished one's conversation.
+            info = _run_on(manager, session_key)
             if info is None:
                 return None
-            return str(getattr(info, "parent_session_key", "") or "")
+            # The root it was filed with: the runs between can be gone, and its parent's
+            # conversation can go on in another chat (``subagent_manager.spawn_tree``).
+            root = str(getattr(info, "root_session_key", "") or "")
+            return root or str(getattr(info, "parent_session_key", "") or "")
         except Exception:
             return None
 
@@ -648,13 +706,15 @@ async def api_desktop_agent_summon(request: web.Request) -> web.Response:
 
 
 async def api_desktop_agent_ask(request: web.Request) -> web.Response:
-    """POST .../ask: ensure the desktop chat, seat the request entry, set the run going.
+    """POST .../ask: ensure the desktop chat, and ready it for the words that follow.
 
-    The hold's stop count is read before the first await: a stop that lands while this
-    ask is answered (the person's, from the panel or the shell, or Computer Use turned
-    off) wins, and the ask answers 409 ``desktop_agent_stopped`` with nothing started.
+    The words' own turn starts the run (``desktop_run``), so an ask whose words never come
+    leaves nothing behind but its chat. The stop count is read before the first await: a stop
+    that lands from then until that turn (the person's, from the panel or the shell, or
+    Computer Use turned off) wins, here with a 409 ``desktop_agent_stopped``. The ask of an
+    older panel, whose id has no ``desktop-`` start, starts the run itself.
     """
-    stops_seen = _stops_now(request)
+    seen = _stops_now(request)
     agent, refused = await _gate(request, OP_ASK)
     if refused is not None or agent is None:
         return refused if refused is not None else _error("not_found", 404)
@@ -668,11 +728,27 @@ async def api_desktop_agent_ask(request: web.Request) -> web.Response:
     if not facts.computer_use_on:
         return _error(ERR_COMPUTER_USE_OFF, 409)
     # Asked again of the live config once the last wait is over: what the worker read can
-    # be old by now. From here to the run's start nothing else runs.
+    # be old by now. Nothing else runs from here to the answer.
     if (off := await _preview_refusal(request, OP_ASK)) is not None:
         return off
     current = agent.current_slot()
-    if current is not None and bool(getattr(current, "turn_running", False)):
+    from kiro_crew.dashboard import desktop_run
+
+    if current is not None and current.running:
+        return _error(ERR_BUSY, 409)
+    if _stops_now(request) != seen:
+        return _error(ERR_STOPPED, 409)
+    from kiro_crew.computer_use.desktop_agent import hold
+    from kiro_crew.dashboard.chat_delivery import normalize_send_id
+
+    # Sub-agents of the run still work: a new chat's run would leave them without one. And
+    # until the person's Stop has ended them, no ask is taken.
+    run = agent.hold.snapshot()
+    other = current is None or _session_key(current) != run.session_key
+    # An older panel stops the run when its words were not sent, so it cannot join one.
+    send_id = normalize_send_id(body.get("send_id")) or ""
+    older = not send_id.startswith(desktop_run.REQUEST_ID_PREFIX)
+    if run.helpers and (fresh or other or older or run.state == hold.RUN_STOPPED):
         return _error(ERR_BUSY, 409)
     slot = current
     created = False
@@ -683,35 +759,46 @@ async def api_desktop_agent_ask(request: web.Request) -> web.Response:
             return _error(ERR_BUSY, 409)
         created = True
     agent.slot_name = str(slot.key)
-    session_key = _session_key(slot)
-    if not _seat_request(slot, agent.front, screenshots=facts.screenshots):
-        logger.info("desktop agent request context was not seated")
     if created:
         _push_slots(agent.state)
-    from kiro_crew.computer_use.desktop_agent import hold
-
-    # The hold pushes the state frame: the run, or its session, changed.
-    run = agent.hold.start_run(session_key, stops_seen=stops_seen)
-    if run.state != hold.RUN_RUNNING or run.session_key != session_key:
+    slot._desktop_ask = None
+    if not older:
+        slot._desktop_ask = desktop_run.Ask(
+            agent=agent,
+            send_id=send_id,
+            seen=seen,
+            at=asyncio.get_running_loop().time(),
+            front=agent.front,
+            fast=body.get("clicked") is not True,
+        )
+    elif not agent.start(slot, seen, agent.front, screenshots=facts.screenshots, older_panel=True):
         return _error(ERR_STOPPED, 409)
-    _leave_ask(agent.front, run, body.get("send_id"))
     _audit(request, OP_ASK, "ok")
-    return web.json_response({"slot": str(slot.key), "session_key": session_key})
+    answer = {"slot": str(slot.key), "session_key": _session_key(slot), "stops": seen[0]}
+    return web.json_response(answer)
 
 
 async def api_desktop_agent_stop(request: web.Request) -> web.Response:
-    """POST .../stop: set the latch, then stop the chat's turn through the slot stop path."""
+    """POST .../stop: set the latch, then end the chat's turn and all the run started."""
     agent, refused = await _gate(request, OP_STOP)
     if refused is not None or agent is None:
         return refused if refused is not None else _error("not_found", 404)
     from kiro_crew.computer_use.desktop_agent import hold
+    from kiro_crew.dashboard import desktop_run_end
 
-    agent.hold.stop(hold.REASON_PERSON)
-    slot = agent.current_slot()
-    if slot is not None:
+    # Every Stop also ends an ask whose words have not started. With no run open it owns
+    # nothing else: what a chat did since is not the panel's, but for the turn on screen.
+    owns = agent.hold.snapshot().turn_open
+    run = agent.hold.stop(hold.REASON_PERSON, ending=owns)
+    if owns:
+        if agent.stop is not None and not agent.stop.work.done():
+            agent.stop.press_again()  # no ask is taken meanwhile: it is the same run's
+        else:
+            agent.stop = desktop_run_end.RunStop(agent.state, run, agent.run_slot(run))
+            agent.stop.work.add_done_callback(agent.stop_is_over)
+        await asyncio.wait({agent.stop.work}, timeout=desktop_run_end.STOP_WAIT_SECS)
+    elif (slot := agent.current_slot()) is not None:
         await _stop_turn(agent.state, slot)
-        if not bool(getattr(slot, "turn_running", False)):
-            agent.hold.turn_ended(_session_key(slot))
     _audit(request, OP_STOP, "ok")
     return web.json_response(await agent.payload())
 
@@ -795,32 +882,11 @@ async def api_desktop_agent_addressed(request: web.Request) -> web.Response:
 # ── helpers ──
 
 
-def _leave_ask(front: "FrontApp | None", run: Any, send_id: object) -> None:
-    """Hand this ask to the turn of message *send_id*, which may be a fast run. An ask that
-    names no message leaves none, so the agent answers it."""
-    from kiro_crew.computer_use.desktop_agent import ask
-    from kiro_crew.computer_use.desktop_agent.moves import AppName
-    from kiro_crew.dashboard.chat_delivery import normalize_send_id
-
-    message = normalize_send_id(send_id)
-    if message is None:
-        ask.leave(None)
-        return
-    app = None
-    if front is not None:
-        app = AppName(front.name, front.bundle_id, True, front.pid, front.window_id)
-    ask.leave(ask.Ask(run, asyncio.get_running_loop().time(), message, app))
-
-
-def _stops_now(request: web.Request) -> "int | None":
-    """The hold's stop count now, or ``None`` before the desktop agent is bound."""
+def _stops_now(request: web.Request) -> tuple[int, int]:
+    """The hold's counts of stops and pauses now; zeros before the desktop agent is bound."""
     agent = request.app.get(_AGENT_KEY)
-    if not isinstance(agent, DesktopAgent):
-        return None
-    try:
-        return int(agent.hold.snapshot().stops)
-    except Exception:
-        return None
+    run = agent.hold.snapshot() if isinstance(agent, DesktopAgent) else None
+    return (run.stops, run.pauses) if run is not None else (0, 0)
 
 
 def _new_desktop_slot(request: web.Request) -> Any:
@@ -911,6 +977,7 @@ def request_entry_text(front: "FrontApp | None", *, screenshots: bool) -> str:
         f"Screen: {SCREEN_SCREENSHOTS_ON if screenshots else SCREEN_TEXT_ONLY}",
         DESKTOP_AGENT_SESSIONS_ROUTING,
         DESKTOP_AGENT_DRAWING,
+        DESKTOP_AGENT_HELPERS,
     ]
     return "\n".join(lines)
 

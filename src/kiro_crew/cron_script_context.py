@@ -103,6 +103,28 @@ Done = DoneError
 Report = ReportError
 
 
+def empty_dashboard_read() -> dict[str, Any]:
+    """What ``dashboard_read()`` answers for a Bot with no page in force.
+
+    The ONE empty shape, used by the read door and by ``cron preview``'s stub, so a
+    script indexing ``["read"]["fields"]`` or ``["read"]["missing"]`` never meets a
+    missing key.
+    """
+    return {
+        "page_html": "",
+        "page_version": 0,
+        "fields": {},
+        "read": {
+            "fields": {},
+            "agentic": [],
+            "written_at": {},
+            "missing": [],
+            "stale_after": {},
+            "locale": "",
+        },
+    }
+
+
 @dataclass
 class ScriptContext:
     """Passed to script functions. Provides delivery, tool access and session control.
@@ -425,6 +447,43 @@ class ScriptContext:
             # the script's own failure.
             tag = f" ({code})" if isinstance(code, str) and code.isidentifier() else ""
             raise RuntimeError(f"crew_log_append() failed{tag}: {self._reason(result)}")
+        return result
+
+    def dashboard_read(self) -> dict:
+        """Read the bound crewmate's applied Dashboard page and values (``GET .../dashboard/read``).
+
+        Returns ``{"page_html", "page_version", "fields": {name: type}, "read": {"fields",
+        "agentic", "written_at", "missing", "stale_after", "locale"}}``: the page the
+        crewmate's tab shows and the values it shows in it, redacted the way the tab
+        redacts them, read once with no model turn. A field the gateway could not resolve
+        is named in ``read["missing"]`` and absent from ``read["fields"]``, never a
+        default. A crewmate with no applied page answers an empty ``page_html``.
+
+        The crewmate is the one this job is bound to, read from the job's own attested
+        identity; a job bound to no crewmate is refused ``cron_not_member_bound``. The
+        read waits up to 30 seconds for a cold value. Raises RuntimeError carrying the
+        gateway's reason if it refuses or cannot be reached; a gateway too old to have the
+        door answers one line saying so.
+        """
+        # A literal path, not a ``_get(path)`` twin of ``_post``: the call-site auth guard
+        # (``test_mcp_call_site_auth_coverage``) only vouches for a path it can read.
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self._port}/api/agent-panel/dashboard/read",
+            headers=self._headers(),
+            method="GET",
+        )
+        result = self._exchange(req)
+        if not isinstance(result, dict) or "error" in result:
+            code = result.get("code") if isinstance(result, dict) else None
+            if isinstance(result, dict) and result.get("status_code") == 404 and code is None:
+                raise RuntimeError(
+                    "dashboard_read() failed (gateway_too_old): this gateway has no "
+                    "dashboard read door; update Kiro Crew"
+                )
+            if isinstance(result, dict) and code is None and "status_code" not in result:
+                code = "gateway_unreachable"
+            tag = f" ({code})" if isinstance(code, str) and code.isidentifier() else ""
+            raise RuntimeError(f"dashboard_read() failed{tag}: {self._reason(result)}")
         return result
 
     @staticmethod

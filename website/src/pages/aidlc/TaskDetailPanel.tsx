@@ -59,7 +59,12 @@ export default function TaskDetailPanel({ task, allTasks = [], onClose, onRetry,
   const saveError = saveFailed !== null && (saveFailed === task.index || !smartNotificationOn())
     ? i18nT('pages.aidlc.taskDetailPanel.save_failed_try_again') : '';
 
+  // The first render already holds this step's fields; the effect resets them only when
+  // another step opens, so a key typed before it runs is kept.
+  const shownIndex = useRef(task.index);
   useEffect(() => {
+    if (shownIndex.current === task.index) return;
+    shownIndex.current = task.index;
     const p = pendingEdits[task.index];
     setEditTitle(p?.title ?? task.title);
     setEditDesc(p?.description ?? task.description);

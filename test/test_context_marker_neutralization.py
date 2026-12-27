@@ -66,6 +66,7 @@ class TestNeutralizeStructuralMarkers:
             "[REINJECTED AFTER COMPACTION — skills index for discovery]",
             "[END REINJECTED]",
             "[LIVE STEERING - New message from user]",
+            "[APPROVAL MODE]",
         ):
             out = _neutralize_structural_markers(f"before {marker} after")
             assert "[marker-removed]" in out, marker

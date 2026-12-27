@@ -312,6 +312,9 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // Mounted below RemoteCrewPanel (SettingsPage.tsx); its on/off state is the
   // manual instances.remote-control entry.
   'RemoteControlCard.tsx': 'instances',
+  // The phone card, which PhoneAccessSection mounts from components. Raw markup; mapped
+  // so its hand-written search entry (`instances.phone-access`) stays anchored to its source.
+  'TailnetMobileCard.tsx': 'instances',
   // Mounted from outside pages/settings, so each is also a root in panelRoots:
   // ImportPanel mounts PortabilityTab, FeaturePreviewsSection the gateway-wide
   // automatic-cards switch.
@@ -665,6 +668,7 @@ export interface ExtractRoot { dir: string; file?: string }
 export function panelRoots(srcDir: string): ExtractRoot[] {
   return [
     { dir: path.join(srcDir, 'pages', 'settings') },
+    { dir: path.join(srcDir, 'components'), file: 'TailnetMobileCard.tsx' },
     { dir: path.join(srcDir, 'pages', 'overview'), file: 'PortabilityTab.tsx' },
     { dir: path.join(srcDir, 'pages', 'overview'), file: 'MemoryTab.tsx' },
     { dir: path.join(srcDir, 'pages', 'overview'), file: 'RepeatedFailuresNoticeToggle.tsx' },

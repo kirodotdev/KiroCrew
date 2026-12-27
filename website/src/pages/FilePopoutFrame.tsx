@@ -15,6 +15,7 @@ import { appSpacePath } from './AppPopoutFrame'
 import { HydratingFileTab } from './chat/SidePanel'
 import { i18nT } from '../i18n/t'
 import { closeSelf, forwardToMain } from '../utils/filePopout'
+import { commentsSaveFailed, forgetCommentsSaveFailure } from '../utils/commentDrafts'
 import type { PartialCause } from '../utils/fileReadQuery'
 
 /**
@@ -131,8 +132,10 @@ export default function FilePopoutFrame() {
   // guard does not see: typed and not yet added (kept in this window's
   // sessionStorage, which closes with it, and restored there after a reload
   // with no box open), the overall instruction and an open inline edit (this
-  // window's memory only), and a send still out.
-  const hasUnsentCommentText = () => (!!commentDraftKey && hasUnaddedCommentDraft(commentDraftKey)) || hasInstructionDraft(instructionKey)
+  // window's memory only), a send still out, and added comments a full
+  // localStorage could not store.
+  const hasUnsentCommentText = () => (!!commentDraftKey && (hasUnaddedCommentDraft(commentDraftKey) || commentsSaveFailed(commentDraftKey)))
+    || hasInstructionDraft(instructionKey)
     || hasRowEditDraft(instructionKey) || sendsInFlight.current > 0
   const hasUnsentRef = useRef(hasUnsentCommentText)
   hasUnsentRef.current = hasUnsentCommentText
@@ -161,6 +164,7 @@ export default function FilePopoutFrame() {
       // The panel can be full screen when it closes.
       layer: 'top',
     }))) return
+    if (commentDraftKey) forgetCommentsSaveFailure(commentDraftKey)
     closing.current = true
     closeSelf()
   }
