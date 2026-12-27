@@ -16567,6 +16567,26 @@ runs under the person's approval rules, and a reopen of a person's chat under th
 (a follow-up the built-in opened before this seam) works as before. The body key
 `app_launch` does not keep an otherwise plain create from deferring its broadcast.
 
+**A delete the page asks for (level 121).** `useChatLauncher().requestDelete({slotKey})`
+(`app-sdk/chatDelete.ts`) asks the person in the dashboard's own dialog (`askAppConfirm`,
+drawn by `AppConfirmHost` outside the app's tree, which `DesktopWindowRoot` mounts for a
+`panel`; an overlay lets clicks through and a background window is never shown, so there the
+answer is `kept`): the chat's title, the asking app, and a line when an answer is running. Nothing is sent before
+the person presses the button, and a second ask while one is open, or an ask of a page that
+left the screen, answers `kept`. The prompts parked in the chat go with it. The
+delete is the person's own `DELETE /api/sessions/dashboard:<key>` with `?app_launch=<app>`,
+so a teammate gets what that route gives them, and
+`app_chat_launch.app_delete_refusal` first holds it to the declaration as the create is
+held: the same installed, enabled and unshared declaration (`_declared`), a covered key, no
+app-owned or non-chat slot, and a readable transcript no other app owns or opened. Both
+answers leave an audit row, `chat_launch_delete` under the app's name, without a key that
+holds a credential. It
+resolves to `deleted` (also for a chat with no saved history, whose empty live slot stays)
+or `kept`, and rejects with the gateway's refusal, `409 session_files_not_removed` for a
+transcript that is still there included, so a page never reports a delete that did not
+happen. One exception: a chat whose record cannot be read answers as if there were none,
+and nothing is removed.
+
 **Not a staged grant.** An app page's code runs in the dashboard's own document, so the
 declaration adds no reach its code lacks; as with `chatSlots` (§41) it names the seam
 so "which apps open chats for me, with which agents" is answerable from the manifest. It
@@ -16734,15 +16754,17 @@ Writers: `apps/chat_launch.py`, `apps/chat_launch_sdk.py`, `apps/app_turn_transc
 `apps/app_sdk_level.py`, `dashboard/app_chat_launch.py`,
 `dashboard/app_chat_launch_resume.py`, `history.py`,
 `dashboard/chat_api/slot_create.py`, `scripts/adoption_pin.py`,
-`website/src/app-sdk/scopedApi.ts`,
+`dashboard/handlers/sessions_parts/delete_routes.py`,
+`website/src/app-sdk/scopedApi.ts`, `website/src/app-sdk/chatDelete.ts`,
 `website/src/app-sdk/index.ts`, `website/src/app-sdk/sdkLevel.ts`,
-`website/src/api/client/chat.ts`,
+`website/src/api/client/chat.ts`, `website/src/desktopWindow/DesktopWindowRoot.tsx`,
 `website/src/components/appstore/chatLaunch.ts`,
 `website/src/components/appstore/trustGrants.ts`,
 `website/src/components/appstore/TrustAppModal.tsx`,
 `website/src/pages/AppDetailGrantBoxes.tsx`. Tests: `test/test_app_chat_launch.py`,
 `test/test_code_review_sage_permission_parity.py`, `test/test_builtin_adoption_pins.py`,
-`test/test_app_turn_transcripts.py`, `website/src/test/appChatLaunch.test.tsx`.
+`test/test_app_turn_transcripts.py`, `website/src/test/appChatLaunch.test.tsx`,
+`website/src/test/appChatDelete.test.tsx`.
 
 ## 45. An app's own agent browses the pages the owner approved (seam level 10)
 

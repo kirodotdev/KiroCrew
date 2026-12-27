@@ -511,6 +511,12 @@
       "app_off": "Cette app est désactivée, elle ne peut donc pas afficher le navigateur. Active-la dans Apps pour revoir la page.",
       "actions": "Ce que le Bot a fait"
     },
+    "chatDelete": {
+      "asked_by": "L’app {{app}} demande à supprimer ce chat et tout son historique. Cette action est irréversible.",
+      "confirm": "Supprimer le chat",
+      "running": "Une réponse est encore en cours dans ce chat. Le supprimer l’interrompt.",
+      "title": "Supprimer « {{title}} » ?"
+    },
     "browserSites": {
       "add_title": "Autoriser un nouveau site ?",
       "add_asked_by": "{{app}} demande à ajouter le site ci-dessous aux pages sur lesquelles son propre agent peut naviguer.",

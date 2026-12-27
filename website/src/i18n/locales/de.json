@@ -491,6 +491,12 @@
       "app_off": "Diese App ist ausgeschaltet und kann den Browser nicht zeigen. Schalte sie unter Apps ein, um die Seite wieder zu sehen.",
       "actions": "Was der Bot getan hat"
     },
+    "chatDelete": {
+      "asked_by": "Die App {{app}} möchte diesen Chat mit dem gesamten Verlauf löschen. Das lässt sich nicht rückgängig machen.",
+      "confirm": "Chat löschen",
+      "running": "In diesem Chat läuft noch eine Antwort. Durch das Löschen wird sie abgebrochen.",
+      "title": "„{{title}}“ löschen?"
+    },
     "browserSites": {
       "add_title": "Neue Website erlauben?",
       "add_asked_by": "{{app}} möchte die Website unten zu den Seiten hinzufügen, die sein eigener Agent besuchen darf.",

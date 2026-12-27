@@ -511,6 +511,12 @@
       "app_off": "Este app está desligado, então não pode mostrar o navegador. Ligue-o em Apps para ver a página de novo.",
       "actions": "O que o Bot fez"
     },
+    "chatDelete": {
+      "asked_by": "O app {{app}} pede para excluir este chat e todo o histórico dele. Isso não pode ser desfeito.",
+      "confirm": "Excluir chat",
+      "running": "Este chat ainda está respondendo. Ao excluí-lo, a resposta é interrompida.",
+      "title": "Excluir “{{title}}”?"
+    },
     "browserSites": {
       "add_title": "Permitir um site novo?",
       "add_asked_by": "{{app}} pede para adicionar o site abaixo às páginas em que o próprio agente pode navegar.",

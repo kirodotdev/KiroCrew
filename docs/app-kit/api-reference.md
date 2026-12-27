@@ -170,6 +170,15 @@ const slotKey = await createChat({ slotKey: 'notes-followup-42', agent: 'notes-r
 openChat({ slotKey })
 ```
 
+`requestDelete({ slotKey })` (seam level 121, feature-detect it) asks the person to delete
+such a chat with its whole history. The dashboard shows the question in its own dialog and
+deletes only on the person's click; your page draws no question of its own. It resolves to
+`'deleted'` (no history of the chat is left: also when there was none, and an open chat
+without a message then stays open) or `'kept'` (the person said no, or was not asked:
+another question is open, your page left the screen, or it asked from a desktop window that is
+no `panel`), and rejects with the gateway's refusal when the chat was not deleted, so
+keep what you show until it resolves to `'deleted'`.
+
 Level-1 additions to the SDK, each also re-exported by the vendor stub an app's bundle
 resolves through:
 
