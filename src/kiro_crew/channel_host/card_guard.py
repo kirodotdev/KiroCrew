@@ -49,7 +49,7 @@ def _load(path: Path) -> dict[tuple[str, str], float] | None:
         raw = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return {}
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
     try:
         rows = json.loads(raw)

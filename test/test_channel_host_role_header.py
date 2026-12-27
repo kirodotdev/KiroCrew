@@ -543,6 +543,11 @@ async def test_a_read_only_answer_is_posted_only_while_messaging_is_allowed(
     )
     monkeypatch.setattr(governance, "_vet_channel_governance", lambda *a: None)
     monkeypatch.setattr("kiro_crew.channel_host.read_only_turn.reply_confirmed", lambda *a: False)
+
+    async def slot_of(state: Any, session_key: str) -> Any:
+        return SimpleNamespace(key=session_key)
+
+    monkeypatch.setattr("kiro_crew.channel_host.deliver._resolve_slot", slot_of)
     async with _host(monkeypatch, tmp_path) as (send, sent):
         monkeypatch.setattr("kiro_crew.channel_host.read_only_turn.deliver", read_only)
         assert await send(_message(SAM)) == DROPPED

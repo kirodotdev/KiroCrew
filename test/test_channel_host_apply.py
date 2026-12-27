@@ -274,6 +274,7 @@ class TestApplyConfig:
         """A ``hooks.confirm_tools`` pattern on the Bot's reply tool: nobody is there
         to confirm the gateway's post, so it is refused."""
         from kiro_crew.channel_host import read_only_turn
+        from kiro_crew.channel_host.bot_grant import facade_entry as host_facade
         from kiro_crew.hooks import HookManager, HooksConfig
 
         posts: list[Any] = []
@@ -296,17 +297,37 @@ class TestApplyConfig:
             )
             await h.deliver("slack-momo", "momo", "dashboard:chat-Momo", _message(OTHER))
             (post,) = posts
-            # No hooks config read: fails closed.
+            # No Bot chat to read the spec of, and no hooks config read: fails closed.
             assert await post("unknown") is False
-            for patterns, posted in (([], True), (["@slack/reply_in_thread"], False)):
-                state = SimpleNamespace(
-                    context_builder=SimpleNamespace(
-                        hooks=HookManager(HooksConfig(confirm_tools=patterns))
-                    )
+        home = str(tmp_path)
+        own = {"mcpServers": {"support": host_facade("slack-momo", "momo", home)}}
+        other = {"slack": host_facade("slack-other", "momo", home)}
+        # The spec's own mount counts; another connection's alias does not.
+        assert read_only_turn.facade_aliases(own, other, "slack-momo", "momo") == {"support"}
+        slot = SimpleNamespace(agent="momo", project=None, agent_kind="")
+        monkeypatch.setattr(read_only_turn, "_bot_spec", lambda slot: own)
+        for patterns, confirmed in (
+            ([], False),
+            (["@support/reply_in_thread"], True),
+            (["@slack/reply_in_thread"], False),
+        ):
+            state = SimpleNamespace(
+                context_builder=SimpleNamespace(
+                    hooks=HookManager(HooksConfig(confirm_tools=patterns))
                 )
-                assert read_only_turn.reply_confirmed(
-                    state, "Momo", "slack-momo", "momo", "slack"
-                ) is (not posted)
+            )
+            assert (
+                read_only_turn.reply_confirmed(state, slot, "", "slack-momo", "momo") is confirmed
+            )
+
+        def unreadable(slot: Any) -> dict[str, Any]:
+            raise OSError("spec unreadable")
+
+        monkeypatch.setattr(read_only_turn, "_bot_spec", unreadable)
+        state = SimpleNamespace(
+            context_builder=SimpleNamespace(hooks=HookManager(HooksConfig(confirm_tools=[])))
+        )
+        assert read_only_turn.reply_confirmed(state, slot, "", "slack-momo", "momo") is True
         assert h.replied == []
 
     @pytest.mark.asyncio

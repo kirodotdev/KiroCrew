@@ -947,13 +947,12 @@ async def _start_channel_host(
                     return False
                 # The owner's confirm rule on the Bot's reply tool: nobody is there to
                 # confirm a gateway post, so it is refused.
+                from kiro_crew.channel_host import deliver as delivery
+
+                state = orch.dashboard_state
+                slot = None if state is None else await delivery._resolve_slot(state, session_key)
                 if await asyncio.to_thread(
-                    read_only_turn.reply_confirmed,
-                    orch.dashboard_state,
-                    crew_bot,
-                    server,
-                    bot,
-                    policy_member,
+                    read_only_turn.reply_confirmed, state, slot, crew_bot, server, bot
                 ):
                     logger.info(
                         "channel host: %s/%s reply tool needs the owner's confirmation; "
@@ -961,6 +960,10 @@ async def _start_channel_host(
                         server,
                         bot,
                     )
+                    return False
+                # Asked once more after the last wait: ``reply_as_bot`` picks the server
+                # and key with no wait before, so a save meanwhile is judged here.
+                if not still_admits(server, bot, session_key, policy_member, conversation, sender):
                     return False
                 return await host.reply_as_bot(server, bot, conversation, reply_thread, reply)
 

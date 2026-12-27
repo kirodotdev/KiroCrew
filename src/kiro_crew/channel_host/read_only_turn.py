@@ -207,27 +207,93 @@ async def answer(state: "DashboardState", slot: Any, text: str, *, person: bool 
 REPLY_TOOL = "reply_in_thread"
 
 
-def reply_confirmed(state: Any, crew_bot: str, server: str, bot: str, member: str) -> bool:
+def _names_facade(entry: object, server: str, bot: str) -> bool:
+    """Whether MCP *entry* is the channel host's facade for *bot* of *server*."""
+    args = entry.get("args") if isinstance(entry, dict) else None
+    words = [str(a) for a in args] if isinstance(args, list) else []
+
+    def after(flag: str) -> str | None:
+        at = words.index(flag) if flag in words else -1
+        return words[at + 1] if 0 <= at < len(words) - 1 else None
+
+    return "connect" in words and after("--server") == server and after("--bot") == bot
+
+
+def facade_aliases(
+    spec: dict[str, Any], granted: dict[str, Any], server: str, bot: str
+) -> set[str]:
+    """Every name a Bot's chat mounts *server*'s facade for *bot* under.
+
+    *spec* is the Bot's own agent spec and *granted* its grants
+    (``bot_grant.granted_servers``). A spec server wins over a grant of the same
+    name (``bot_grant.with_granted_servers``), so that grant is not mounted there.
+    A name another connection's facade holds is not this one's.
+    """
+    declared = spec.get("mcpServers")
+    mounted: dict[str, Any] = declared if isinstance(declared, dict) else {}
+    effective = {**{a: e for a, e in granted.items() if a not in mounted}, **mounted}
+    return {alias for alias, entry in effective.items() if _names_facade(entry, server, bot)}
+
+
+def _bot_spec(slot: Any) -> dict[str, Any]:
+    """The agent spec the Bot chat *slot* runs, as on disk. Raises when unreadable."""
+    from pathlib import Path
+
+    from kiro_crew.agent import session_agent_spec_path
+    from kiro_crew.agent_discovery_parts.spec_reads import read_agent_spec_strict
+    from kiro_crew.config.loader import KiroCrewConfig, resolve_agent_bindings
+
+    cfg = KiroCrewConfig.load()
+    try:
+        bindings = resolve_agent_bindings(
+            cfg,
+            slot.agent or None,
+            slot.project or None,
+            validate_memory_files=False,
+            selection_kind=str(getattr(slot, "agent_kind", "") or ""),
+        )
+    except StopIteration as exc:
+        raise LookupError(f"Bot {slot.agent!r} does not resolve") from exc
+    name = bindings.kiro_agent
+    if not name:
+        return {}
+    dirs = [Path(slot.project) / ".kiro" / "agents"] if slot.project else []
+    for agents_dir in [*dirs, None]:
+        path = session_agent_spec_path(name, agents_dir=agents_dir)
+        if path is not None:
+            doc = read_agent_spec_strict(path, operation="channel_reply_confirm", source="channel")
+            if not isinstance(doc, dict):
+                raise ValueError(f"spec of {name!r} is not an object")
+            return doc
+    return {}
+
+
+def reply_confirmed(state: Any, slot: Any, crew_bot: str, server: str, bot: str) -> bool:
     """Whether an operator ``hooks.confirm_tools`` pattern names the Bot's reply tool.
 
     The answer is posted by the gateway, not by a tool call, so no PreToolUse gate
     sees it. The owner's confirm rule still holds: a pattern that would ask before
     the Bot's own ``reply_in_thread`` on this server refuses the post, as nobody is
-    there to confirm it. Every name the Bot's chat may know the server by is asked
-    (its alias in the Bot's grants, the entry's chat app, the server's name); an
-    extra name can only refuse more. Fails closed (``_operator_confirms_call``).
+    there to confirm it. It is asked under each name the Bot's chat mounts this
+    server's facade under (:func:`facade_aliases`: its spec's own and its grants),
+    and never another connection's. Fails closed: no Bot chat, a spec that cannot
+    be read, or no hooks config read (``_operator_confirms_call``) refuses.
     """
     from types import SimpleNamespace
 
     from kiro_crew.channel_host.bot_grant import granted_servers
     from kiro_crew.dashboard.chat_turn.tool_approval import _operator_confirms_call
 
-    aliases = {member, server}
-    for alias, entry in granted_servers(crew_bot).items() if crew_bot else ():
-        args = list(entry.get("args") or ())
-        if ["--server", server, "--bot", bot] == args[-4:]:
-            aliases.add(alias)
-    for alias in sorted(a for a in aliases if a):
+    if slot is None:
+        return True
+    try:
+        spec = _bot_spec(slot)
+    except Exception:  # noqa: BLE001 - an unread spec may hold the alias a rule names
+        logger.warning("channel host: the Bot's spec could not be read; answer held", exc_info=True)
+        return True
+    aliases = facade_aliases(spec, granted_servers(crew_bot) if crew_bot else {}, server, bot)
+    # With no mount the tool's bare name is still asked.
+    for alias in sorted(aliases) or [""]:
         event = SimpleNamespace(
             mcp_server_name=alias, tool_name=REPLY_TOOL, title=REPLY_TOOL, is_shell=False
         )

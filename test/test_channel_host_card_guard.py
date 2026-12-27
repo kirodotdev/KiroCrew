@@ -48,14 +48,23 @@ def test_an_unreadable_registry_refuses_every_edit_and_records_nothing(home: Pat
     assert path.read_text(encoding="utf-8") == "{not json"
 
 
+def test_a_registry_that_is_not_text_refuses_every_edit(home: Path) -> None:
+    card_guard._path().parent.mkdir(parents=True, exist_ok=True)
+    card_guard._path().write_bytes(b"\xff\xfe not utf-8")
+    assert card_guard.edit_refusal(card_guard.EDIT_TOOL, _edit()) is not None
+    assert card_guard.remember("C1", "171.1") is False
+
+
 def test_old_cards_are_capped_and_young_ones_kept(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    now = [1_000_000.0]
-    monkeypatch.setattr(card_guard.time, "time", lambda: now[0])
+    from kiro_crew.testing.clock import ManualClock
+
+    clock = ManualClock(start=1_000_000.0)
+    clock.install(monkeypatch, card_guard)
     for n in range(card_guard.KEPT + 5):
         assert card_guard.remember("C1", f"{n}.0")
-    now[0] += card_guard.GUARD_SECS + 1
+    clock.advance(card_guard.GUARD_SECS + 1)
     assert card_guard.remember("C1", "young.0")
     rows = json.loads(card_guard._path().read_text(encoding="utf-8"))
     assert len(rows) == card_guard.KEPT + 1
