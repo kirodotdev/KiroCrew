@@ -249,3 +249,36 @@ class TestTheTailnetUrlCarriesTheConfiguredPort:
         out, _asked = self._run(home, monkeypatch, capsys, ours={443})
         assert "ts.net" not in out.out
         assert "Not printing a tailnet URL" in out.err
+
+
+class TestAFunnelMountIsWarnedAbout:
+    """#59727: the link is printed exactly as before, plus one warning on Funnel."""
+
+    def _run(self, home, monkeypatch, capsys, *, funnel: bool | None):
+        from kiro_crew import cli_server
+        from kiro_crew.dashboard.tailnet_serve import ServeState
+
+        _write_cfg(home, enabled=True)
+        monkeypatch.setattr(cli_server, "tailnet_origin", lambda *_: "https://box.ts.net")
+        monkeypatch.setattr(
+            cli_server.tailnet_serve,
+            "serve_state",
+            lambda _port, **_k: ServeState(True, True, "serving", port_free=False, funnel=funnel),
+        )
+        monkeypatch.setattr(cli_server, "resolve_dashboard_host", lambda **_k: "localhost")
+        monkeypatch.setattr(cli_server, "_probe_dashboard_health", lambda *_a, **_k: None)
+        cli_server._emit_session_urls(5476, SESSION)  # type: ignore[attr-defined]
+        return capsys.readouterr()
+
+    def test_funnel_keeps_the_link_and_adds_one_warning(self, home, monkeypatch, capsys):
+        from kiro_crew.dashboard.tailnet_serve import FUNNEL_DETAIL
+
+        out = self._run(home, monkeypatch, capsys, funnel=True)
+        assert f"https://box.ts.net/?token={SESSION}" in out.out
+        assert out.err.count(FUNNEL_DETAIL) == 1
+
+    @pytest.mark.parametrize("funnel", [False, None])
+    def test_no_warning_without_funnel(self, home, monkeypatch, capsys, funnel):
+        out = self._run(home, monkeypatch, capsys, funnel=funnel)
+        assert f"https://box.ts.net/?token={SESSION}" in out.out
+        assert "Funnel" not in out.err

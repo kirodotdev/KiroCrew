@@ -165,12 +165,20 @@ class ServeState:
     exactly like ``False``. The field exists because ``configured`` alone made
     a machine whose only serve mapping sits on port 80 indistinguishable from
     one whose HTTPS port is genuinely occupied, and both were refused.
+
+    ``funnel`` is read only when ``published`` is ``True``: ``True`` when the
+    document's ``AllowFunnel`` map also puts that port on Tailscale Funnel (the
+    public internet), ``False`` when it does not, ``None`` when it was not read
+    or has a shape this code does not recognise. It informs and gates nothing:
+    the CLI warns on it, and :attr:`detail` carries the same sentence for every
+    other surface. No publish or withdraw guard reads it.
     """
 
     published: bool | None
     configured: bool | None
     detail: str
     port_free: bool | None = None
+    funnel: bool | None = None
 
 
 def _stream_text(stream: str | bytes | None) -> str:
@@ -438,6 +446,29 @@ def _has_port_shaped_keys(node: Any) -> bool:
     return False
 
 
+#: Appended to the "ours" detail when the mount is also on Funnel.
+FUNNEL_DETAIL = (
+    "Tailscale Funnel is also on for this port, so the dashboard is reachable from the "
+    "public internet, not only from your tailnet."
+)
+
+
+def _funnel_on(doc: Any, https_port: int) -> bool | None:
+    """Whether the serve document's ``AllowFunnel`` map turns Funnel on for *https_port*.
+
+    Upstream keys that map by ``host:port`` with a boolean value. An absent map
+    is ``False`` (no Funnel is configured); a map of another shape is ``None``.
+    """
+    if not isinstance(doc, dict):
+        return None
+    allow = doc.get("AllowFunnel")
+    if allow is None:
+        return False
+    if not isinstance(allow, dict):
+        return None
+    return any(_key_port(str(k)) == https_port and v is True for k, v in allow.items())
+
+
 def _mount_subtrees(node: Any, mount: str) -> list[Any]:
     """Subtrees whose own dict key is *mount*, at any depth.
 
@@ -549,12 +580,11 @@ def serve_state(port: int, *, https_port: int = SERVE_HTTPS_PORT) -> ServeState:
             port_free=False,
         )
     if any(_find_proxy_target(m, needles) for m in mounts):
-        return ServeState(
-            True,
-            True,
-            f"Serve is proxying {https_port}{SERVE_MOUNT} to the dashboard " f"on port {port}.",
-            port_free=False,
-        )
+        funnel = _funnel_on(doc, https_port)
+        detail = f"Serve is proxying {https_port}{SERVE_MOUNT} to the dashboard " f"on port {port}."
+        if funnel is True:
+            detail += " " + FUNNEL_DETAIL
+        return ServeState(True, True, detail, port_free=False, funnel=funnel)
     return ServeState(
         False,
         True,
