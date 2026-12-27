@@ -71,7 +71,7 @@ from kiro_crew.discord.client_rest import (
     _classify_edit,
     _remember,
 )
-from kiro_crew.http_proxy import env_or_system_proxy
+from kiro_crew.http_proxy import ProxyUnavailable, env_or_system_proxy
 from kiro_crew.http_proxy import proxy_for_url as _proxy_for_url
 from kiro_crew.messaging.display_safety import redact_for_display
 from kiro_crew.messaging.identity import channel_outbound_permitted
@@ -1023,8 +1023,16 @@ class DiscordClient:
                         await asyncio.to_thread(fh.write, chunk)
                 finally:
                     await asyncio.to_thread(fh.close)
+        except aiohttp.ClientConnectorCertificateError:
+            raise  # as before: its text names the host, the port and the certificate fault
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-            # Keep the signed URL out of a transport error as well.
+            if not isinstance(exc, aiohttp.ClientError) and exc.errno is not None:
+                raise  # as before: the operating system timed out (the temp file), not the fetch
+            # Keep the signed URL out of a transport error as well. A connect error and
+            # an unusable proxy name only a host, a port and the cause: log those here,
+            # since the reason below is also shown in the chat.
+            if isinstance(exc, (aiohttp.ClientConnectorError, ProxyUnavailable)):
+                logger.warning("Discord attachment download could not connect: %s", exc)
             raise ValueError(
                 f"Discord attachment download transport error ({type(exc).__name__})"
             ) from None
