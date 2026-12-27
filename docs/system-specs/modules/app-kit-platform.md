@@ -12220,7 +12220,7 @@ spanning overlay and the background window are the 2026-11-13 ruling's item 3, c
 6841699202: "decide directly; users' normal use must not be affected; grant what is
 needed").
 
-**The declaration.** `desktop.windows` (1 to 4) and `desktop.shortcuts` (0 to 4).
+**The declaration.** `desktop.windows` (1 to 5) and `desktop.shortcuts` (0 to 4).
 A window has an `id` (`^[a-z][a-z0-9-]{0,31}$`), an `entry` (a `.js`/`.mjs` path under
 the app's `ui/` directory, the base `contributes.panelTabs[].entry` uses, contained
 against the app root at install), a `kind` and optional `openOnEnable`. The kinds are a
@@ -12532,6 +12532,22 @@ one spanning every display, panels, a background page, global shortcuts) in its 
 `desktopRequest.ts`), with the grants, so the operator sees what will run on the desktop
 before saying yes.
 
+**The window level.** A shell refuses a block it does not know whole, and the shell code of
+an app then stands down as well, so its user would see no window at all. So a shell
+announces the newest level of block it serves on every read of the app list, of this
+gateway's and of a crew's: `GET /api/apps?window_level=2` (`app-window-host-rules.js`
+`APP_LIST_PATH`). It is a query and not a header, because a relayed crew pane's request
+carries only the headers this computer's gateway lists. Level 1 is every block of up to four
+windows, level 2 allows a fifth. A block that needs more than the caller announced is moved
+out of the row's manifest into `desktopLeftOut: {needsWindowLevel, desktop}`
+(`apps/desktop_manifest.py` `leave_out_newer_desktop`). Such a shell draws what it drew
+before the block. Mochi's own shell code asks a chosen crew without a level for the same
+reason: while it draws the pet itself, a crew whose Mochi has the block is still on. No level, a repeated or an unreadable one is level 1, and one above the gateway's own
+newest is that newest. The dashboard announces nothing and puts the block back where it
+reads a row (`normalizeInstalledApp`), so the question that asks a person to trust the app
+shows all its windows. The stored manifest is untouched: approved grants, the update
+comparison and adoption read it, and `GET /api/apps/{name}` and `/manifest` keep the block.
+
 **What still runs in the shell.** Mochi keeps its main-process windows until it moves onto
 this seam (§9). Its pet goes on every Space as the host's overlay does: a non-activating
 panel on macOS, the process type unchanged. Its chat panel and crop window keep the
@@ -12636,9 +12652,9 @@ shortcuts. Without the block, every shell draws exactly what it drew for the bui
 record: the pet, the panel and the three shortcuts, from the window pages the wheel ships
 at `/app-windows/mochi/`, over the adopted routes, which are the deleted copy's table;
 `hostOwnsAppWindows` answers false and the host serves nothing for Mochi. Moving the
-windows onto the host waits for a shipped shell that carries this rule, for Mochi's
-reservation handed over with `{ app: true }`, for its five windows on a seam that takes
-four, and for `platformAccelerators`; the repository's `PORTING.md` keeps that list.
+windows onto the host needs this shell's hand-over of Mochi's reservation and its fifth
+window (level 119): an older shell gets the record without the block ("The window level"
+above) and keeps drawing the built-in's. The repository's `PORTING.md` keeps the list.
 Until then the wheel's window pages and Mochi's shell code stay. A fix to the app lands
 in that repository; a change to the window pages that needs one names its `App repo:`
 line.
@@ -12655,6 +12671,7 @@ Writers: `apps/desktop_manifest.py`, `apps/desktop_capabilities.py`, `apps/manif
 `website/electron/dashboard-session.js`, `website/electron/main.js`, `scripts/adoption_pin.py`,
 `website/electron/mochi/index.js`, `website/electron/mochi/instanceGate.js`,
 `website/src/desktopWindow/desktopWindowTarget.ts`,
+`apps/routes_listing.py`,
 `website/src/desktopWindow/DesktopWindowRoot.tsx`, `website/src/components/AppHost.tsx`,
 `website/src/components/appstore/TrustAppDesktopBox.tsx`,
 `website/src/components/appstore/desktopRequest.ts`, `website/src/app-sdk/sdkLevel.ts`,
@@ -12663,6 +12680,7 @@ Writers: `apps/desktop_manifest.py`, `apps/desktop_capabilities.py`, `apps/manif
 `website/src/pages/AppDetailGrantBoxes.tsx`, `website/src/pages/AppDetailPage.tsx`,
 `website/src/pages/appDetailPageStagedGrants.ts`.
 Tests: `test/test_app_manifest_desktop.py`, `test/test_app_desktop_capabilities.py`,
+`test/test_apps_window_level.py`,
 `website/electron/test/app-local-files.test.js`,
 `website/electron/test/app-window-gateways.test.js`,
 `website/electron/test/app-window-host.test.js`,

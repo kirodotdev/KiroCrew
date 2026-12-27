@@ -18,6 +18,7 @@ const { seedRenamedStore } = require("../store-rename");
 const { STORE_FILE_MODE, tightenStoreFileMode } = require("../store-file-mode");
 const { openLocalImage } = require("../app-local-files");
 const { sessionCookieHeader, sessionPortShared } = require("../gateway-session-token");
+const { APP_LIST_PATH } = require("../app-window-host-rules");
 const { linkTokenIsStale } = require("../link-token-age");
 const {
   MOCHI_APP,
@@ -616,7 +617,7 @@ async function mochiEnabledState() {
   return new Promise((resolve) => {
     // Delivered as `?token=` or as the `mc_token_<port>` cookie depending on
     // where gatewayToken()'s answer came from — see withGatewayAuth().
-    const { url, headers } = withGatewayAuth(`${BACKEND_URL}/api/apps`, auth);
+    const { url, headers } = withGatewayAuth(`${BACKEND_URL}${APP_LIST_PATH}`, auth);
     const req = http.request(
       url,
       { method: "GET", timeout: 5000, headers },
