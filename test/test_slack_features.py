@@ -207,6 +207,13 @@ class TestFindFolder:
         assert features.find_folder(cyc, "nope") is None
         assert features.folder_project_dir(cyc, "111111111111") is None
 
+    def test_project_dir_keeps_trailing_space(self) -> None:
+        folders = [
+            {"id": "111111111111", "name": "A", "parent_id": "", "project_dir": "/w/proj "},
+            {"id": "222222222222", "name": "B", "parent_id": "111111111111", "project_dir": "  "},
+        ]
+        assert features.folder_project_dir(folders, "222222222222") == "/w/proj "
+
 
 class TestResolution:
     def test_explicit_default_agent_wins(self) -> None:
