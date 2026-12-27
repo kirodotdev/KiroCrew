@@ -1429,10 +1429,12 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # Computer use: the redaction pass runs on third-party desktop content
         # (window titles, accessibility values) on its way INTO the model's
         # context, exactly like the MCP tool-result paths above. `policy.py` owns
-        # the single pass, `render.py` ends every renderer with it, and `tools.py`
-        # applies it to the error string. The user-visible surface for all three is
+        # the single pass, `credential_fields.py` runs it on the texts of a tree before
+        # any is cut, `render.py` ends every renderer with it, and `tools.py`
+        # applies it to the error string. The user-visible surface for all of them is
         # the dashboard/Slack transcript, which is a registered sink.
         "computer_use/policy.py",
+        "computer_use/credential_fields.py",
         "computer_use/render.py",
         "computer_use/tools.py",
         # The same pass on a dialog's desktop-supplied title, in the note naming that
@@ -1443,10 +1445,6 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # flat sentence that quotes the desktop): the same pass on desktop content on
         # its way into the model's context, shown on the same transcript.
         "computer_use/tools_shape.py",
-        # The same pass on the same window, as the rows a fast desktop run reads: on their
-        # way to the decision gate, whose own scrub runs before anything is sent, and into
-        # the chat's last line, which is a registered sink.
-        "computer_use/structured.py",
         # The desktop agent's ask runs the same pass on the front app's desktop-supplied
         # name and window title as it builds the request context it seats on the
         # desktop chat: the way into the model's context, never a transcript row; the
