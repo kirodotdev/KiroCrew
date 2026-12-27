@@ -9,6 +9,7 @@ rules go here.
 from __future__ import annotations
 
 import asyncio
+import configparser
 import logging
 import ntpath
 import os
@@ -38,6 +39,22 @@ logger = logging.getLogger("kiro_crew.dashboard.chat_folders")
 
 _WSL_SHARE = re.compile(r"\\\\(?:wsl\.localhost|wsl\$)\\([^\\]+)(\\.*)?", re.IGNORECASE)
 _DRIVE = re.compile(r"([A-Za-z]):(\\.*)?")
+_WSL_CONF = Path("/etc/wsl.conf")
+_DEFAULT_WSL_AUTOMOUNT_ROOT = "/mnt"
+
+
+def _wsl_automount_root() -> str:
+    """Return WSL's ``[automount] root`` without trailing slash, or ``/mnt``."""
+    parser = configparser.ConfigParser(interpolation=None)
+    try:
+        if not parser.read(_WSL_CONF, encoding="utf-8"):
+            return _DEFAULT_WSL_AUTOMOUNT_ROOT
+        raw = parser.get("automount", "root", fallback="").strip()
+    except (configparser.Error, OSError, UnicodeDecodeError):
+        return _DEFAULT_WSL_AUTOMOUNT_ROOT
+    if not raw.startswith("/"):
+        return _DEFAULT_WSL_AUTOMOUNT_ROOT
+    return raw.rstrip("/")
 
 
 def wsl_spelling_hint(raw: str) -> str:
@@ -63,10 +80,8 @@ def wsl_spelling_hint(raw: str) -> str:
         drive = _DRIVE.fullmatch(text)
         if not drive:
             return ""
-        # shortcut: assumes WSL's default automount root /mnt; read the root from
-        # /etc/wsl.conf when a person reports a custom one.
         rest = (drive.group(2) or "").replace("\\", "/")
-        linux = f"/mnt/{drive.group(1).lower()}{rest}"
+        linux = f"{_wsl_automount_root()}/{drive.group(1).lower()}{rest}"
     linux = linux.rstrip("/") or "/"
     return f"This gateway runs inside WSL, so use the folder's Linux spelling: {linux}"
 
