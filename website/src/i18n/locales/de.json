@@ -10663,6 +10663,7 @@
         "terminal_output_not_queued_full": "Füge die Ausgabe des Befehls in deine Nachricht ein, wenn der Agent sie braucht.",
         "terminal_output_not_queued_secret": "Füge die Ausgabe selbst ein, wenn der Agent sie braucht. Sie sah wie ein Passwort oder Schlüssel aus.",
         "program_wake_failed": "Dieser Bot ist an der Anfrage deines Programms (ref: {{ref}}) gescheitert und versucht es nicht erneut. Prüfe, was er bereits getan hat, und lass dein Programm die Anfrage dann erneut senden.",
+        "background_job_memory_stopped": "Der Arbeitsspeicher ist fast voll, daher stoppt {{productName}} die Hintergrundaufgabe „{{description}}“ in diesem Chat. Von den Hintergrundaufgaben, die gemessen und gestoppt werden konnten, belegte diese den meisten Speicher ({{mb}} MB).",
         "webhook_message_waiting": "Eine Webhook-Nachricht wartet, weil die Webhook-Einstellungen nicht gelesen werden können. Sie wird ausgeführt, sobald das wieder geht."
       },
       "turnBlock": {
