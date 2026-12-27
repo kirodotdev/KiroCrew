@@ -328,9 +328,7 @@ async def _wecom_config_save_locked(request: web.Request) -> web.Response:
         def _userids(value: object) -> list[str]:
             if not isinstance(value, list):
                 return []
-            return [
-                str(u.get("userid")) for u in value if isinstance(u, dict) and u.get("userid")
-            ]
+            return [str(u.get("userid")) for u in value if isinstance(u, dict) and u.get("userid")]
 
         staged_ids = _userids(staged["allowed_users"])
         if staged_ids == _userids(ov):
