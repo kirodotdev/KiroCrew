@@ -632,7 +632,7 @@ class TestSpawnSubAgentsReleasesDeferredMembers:
         answers = iter(
             [
                 {"error": "connect failed", "transport_error": True},
-                {"error": "no agent socket", "not_sent": True},
+                {"error": "connection refused", "refused": True},
                 {"released": ["q1"], "resumed": False},
             ]
         )
