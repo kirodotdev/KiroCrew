@@ -7668,7 +7668,7 @@ paths:
   /v1/crew/bot-messaging/bots/{bot}/home:
     put:
       operationId: put_v1_crew_bot_messaging_bots_bot_home
-      summary: Open a Bot's home channel, the chat its Bot page shows
+      summary: Open a Bot's home channel
       tags:
       - bot-messaging
       security:

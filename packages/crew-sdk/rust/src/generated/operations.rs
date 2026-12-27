@@ -516,7 +516,7 @@ pub struct GetBotMessagingHomeParams {
     pub x_request_id: Option<String>,
 }
 
-/// Open a Bot's home channel, the chat its Bot page shows
+/// Open a Bot's home channel
 ///
 /// `PUT /v1/crew/bot-messaging/bots/{bot}/home`.
 pub async fn get_bot_messaging_home(crew: &Crew, bot: &str, params: &GetBotMessagingHomeParams) -> Result<serde_json::Value, Error> {

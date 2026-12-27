@@ -376,8 +376,8 @@ venv launcher) exits at once: the host is gone and Windows reused its pid.
   chat's spec build logs a warning saying so (`bot_grant.granted_chat_spec`).
   While such a grant stands (`bot_grant.takes_home_name`), a home post's reply
   tool would be that server's, so the post route refuses a post in that Bot's
-  home channel with `bot_messaging.HOME_NAME_TAKEN` (the page shows it as the
-  send's refusal) and a home event that still arrives starts no turn, logged
+  home channel with `bot_messaging.HOME_NAME_TAKEN` and a home event that
+  still arrives starts no turn, logged
   once a Bot. That chat's start records no home-channel tools
   (`BotMessaging.mounted`), so once the grant goes, the next home post waits for
   its reload. shortcut: a server of that name in the Bot's own agent spec is not
@@ -444,9 +444,10 @@ venv launcher) exits at once: the host is gone and Windows reused its pid.
 - **A Bot's home channel.** `home-<slug>` (`common.HOME_PREFIX`, which no other
   channel may take: the New channel route makes "Home office" `home_office`; the prefix and the Bot's whole id, so an 80-character Bot id has
   one too) is an ordinary channel made by `open_home` with one Bot,
-  `channel.created`'s `home_of` naming it, and the people who reach the Bot's
-  chat; the Bot page shows it as the Bot's chat. Its presets, set by `home_of`
-  alone so a later policy can split on it: the Bot hears every message (no listen
+  `channel.created`'s `home_of` naming it, and the people who open the channel.
+  `PUT /v1/crew/bot-messaging/bots/{bot}/home` opens the channel. The Bot page
+  shows the Bot's own chat. The channel presets depend only on `home_of`:
+  the Bot hears every message (no listen
   mode, `set_listen_mode` refuses), no member is added the channel way
   (`add_member` refuses), every person sees its whole history, and read marks and
   unread counts are per person as in any channel. A channel is
@@ -588,64 +589,8 @@ venv launcher) exits at once: the host is gone and Windows reused its pid.
   shows its Channels only while `bot_messaging` is on. An open channel covers the
   Bot's chat column; members, listen modes and delivery status are a drawer behind
   the header's (i), and the side panel is hidden while a channel is open.
-  With the preview on, a Bot's page keeps its header, Profile and side panel, and
-  the stream under the header is its home channel, drawn as the Bot chat
-  (`BotHomeRows.tsx`: the chat's bubbles in its content width, a teammate's outlined on the left, and each
-  left-side run under its author's face and name once two people or more are in it,
-  and no system row; `BotHomeStream.tsx`). A reply the Bot wrote only in its own
-  chat is not copied in and has no row in the stream: a transcript turn carries no
-  id of the post that started it, so the stream cannot pair the two, and the Bot
-  is not bound to post in the channel. When the newest post is a person's, the
-  Bot is idle and a turn of the Bot has finished since the post (its chat's
-  `last_agent_ts` is later, or the page saw that chat end a turn; another session
-  ending is no turn there), one quiet line under it
-  (`BotHomeUnanswered.tsx`) says "radar hasn't replied here. See the working
-  transcript."; its link opens the transcript at its end. The stream's top fades
-  under the page header as the Bot chat's does (`EdgeFade`).
-  The roster row keeps its unread dot for the Bot's own chat when the home count is
-  0. The Bot's
-  status line, only while it works or waits (the identity pill's reading, with a labelled Stop for its turn, the same
-  press protocol as the transcript's, `chat-core/stop/useSlotStop.ts`, each surface
-  holding its own press) and its
-  Background tasks bar sit over the composer, its roster row shows the channel's
-  unread, the Bot's own chat is marked read only while it or its Working transcript is on
-  screen (the home stream does not draw its rows),
-  home channels stay out of the Channels list, and the header's Working
-  transcript switch shows the Bot's own chat through ChatPane's opt-in `readOnly`
-  (`components/ChatPaneReadOnly.tsx`: no composer, queue, starters, Resume, file drop or Run in terminal, and
-  no press reaches a conversation card's control but its readers, and a browser card
-  shows its picture with no control over the browser; the pending question and tool approval
-  cards stay and answer the waiting turn with no chat message). The home stream's
-  "Answer radar" opens the transcript at those cards. A
-  `PUT bots/{bot}/home` answered 404 (a gateway without home channels) or 503 because no bot messaging runs until a restart (the
-  channels policy, or a preview turned on since the start) keeps the Bot's
-  chat; any other failure shows that chat under one plain sentence ("Couldn't open
-  radar's messages. Showing its working transcript instead.") and Retry, with no
-  Ask the agent. Once that chat has stood in during a visit of the page, it
-  stays until the reader presses Open: a Retry, a refetch or a reopen that opens
-  the channel only shows "radar's messages are ready." with Open
-  (`useBotHomeStream`'s `ready`, `botMessagingView.fallback`). Leaving by Open is
-  leaving a chat as any switch does: its draft stays parked in that chat, and its
-  read-only transcript footer lists it (collapsed pastes spelled out, files
-  named); a staged quote is dropped, as `useMessageQuote` drops it on any switch.
-  Nothing hands a draft from the Bot's chat to the home composer. A reader's click
-  that drafts into the Bot's own chat (a Dashboard prompt, Refresh or card
-  reply, `crewDashboardStage.ts`, or a team inbox answer) shows that chat,
-  editable, with "Back to messages" (`botMessagingView.ownChat`); the text stays
-  in that chat, never in the channel's draft. Only that click switches the
-  view, and only while that Bot's page is still shown (a late refusal of a Bot
-  left behind restores its draft and moves nothing); moving to another Bot,
-  Open after a failed open, or the header's Working transcript switch ends it.
-  Its header has Back to messages as its one button and stays at two controls
-  (`headerTrail.ts`): Working transcript is a row of the linked-channel chip's
-  menu when that chip shows beside it, else one press away through Back. The stream's "New messages below" sits in its own row
-  above the composer, never over the rows. The
-  read-only footer names the draft: "Unsent draft in radar's chat". The home composer's draft is kept
-  per channel in the tab's sessionStorage, so a reload keeps it. The header's
-  switch is the only Working transcript control; the
-  transcript's footer draws no label of its own. A post goes out as typed
-  (only the blank check trims, and trailing blank lines are left out), so an
-  indented first line stays code.
+  Channel and DM composers use the chat's send shortcut and spellcheck settings.
+  Their drafts survive a reload in the same tab, keyed by conversation.
 - **Approvals.** A Kiro bot messaging bot's tool prompts are answered in the dashboard, as
   every channel server's are (below).
 

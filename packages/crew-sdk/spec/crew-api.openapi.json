@@ -10613,7 +10613,7 @@
             "firstPartySession": []
           }
         ],
-        "summary": "Open a Bot's home channel, the chat its Bot page shows",
+        "summary": "Open a Bot's home channel",
         "tags": [
           "bot-messaging"
         ],
