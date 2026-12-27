@@ -788,6 +788,7 @@
       "deleteHistory": {
         "confirm": "Sil",
         "desc": "Bu işlem tüm konuşma geçmişini kalıcı olarak siler ve yeni bir oturum başlatır. Geri alınamaz.",
+        "failed": "Sohbet geçmişi silinemedi. Yeniden deneyin.",
         "title": "Sohbet geçmişi silinsin mi?"
       },
       "editor": {
@@ -959,6 +960,9 @@
         "cancel": "İptal",
         "confirm": "Sıfırla",
         "desc": "Tam sıfırlama: konuşmayı, etkinlik günlüğünü, ekran görüntülerini ve öğrenilen tüm tercihleri temizler. “{{name}}” tamamen baştan başlar.",
+        "failed": "“{{name}}” sıfırlanamadı. Sohbet silinmedi. Yeniden deneyin.",
+        "history_kept": "Diğer her şey temizlendi ama sohbet silinmedi. Sohbeti de silmek için “Sıfırla”ya basın.",
+        "owner_only": "“{{name}}” yalnızca bu Crew'un sahibi tarafından sıfırlanabilir.",
         "title": "“{{name}}” sıfırlansın mı?"
       },
       "settingsPanel": {

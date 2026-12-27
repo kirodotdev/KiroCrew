@@ -151,6 +151,8 @@ beforeEach(() => {
   editResend.mockResolvedValue({ ok: true })
   respondApproval.mockResolvedValue(undefined)
   retryConnect.mockResolvedValue({ ok: true })
+  resetMochi.mockReset()
+  deleteHistory.mockReset()
   readLocalImage.mockResolvedValue(null)
 })
 
@@ -760,6 +762,57 @@ describe('ChatPanel context menu', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Reset' }))
     await waitFor(() => expect(resetMochi).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(screen.queryByText('old turn')).not.toBeInTheDocument())
+  })
+
+  it.each([
+    ['failed', async () => { throw new Error('reset failed: 503') }, 'Could not reset \u201cMochi\u201d. The chat was not deleted. Try again.'],
+    ['done without the chat', async () => 'history_kept', 'Everything else was cleared, but the chat was not deleted. Press \u201cReset\u201d to delete the chat too.'],
+  ])('keeps the question open and says why when a reset is %s', async (_label, answer, text) => {
+    history = [{ role: 'user', content: 'old turn', timestamp: 1700000000000 }]
+    resetMochi.mockImplementationOnce(answer as never)
+    const { container } = await renderPanel()
+    await screen.findByText('old turn')
+    const menu = await openMenu(container)
+    await userEvent.click(menu.getByRole('menuitem', { name: 'Reset Mochi' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Reset' }))
+    expect(await screen.findByText(text)).toBeInTheDocument()
+    expect(screen.getByText('old turn')).toBeInTheDocument()
+
+    // The next try takes the sentence away and ends as usual.
+    await userEvent.click(screen.getByRole('button', { name: 'Reset' }))
+    await waitFor(() => expect(screen.queryByText('Reset \u201cMochi\u201d?')).not.toBeInTheDocument())
+    expect(screen.queryByText(text)).not.toBeInTheDocument()
+    expect(screen.queryByText('old turn')).not.toBeInTheDocument()
+  })
+
+  it('leaves only Close after a refusal that another try cannot change', async () => {
+    history = [{ role: 'user', content: 'old turn', timestamp: 1700000000000 }]
+    resetMochi.mockImplementationOnce((async () => 'owner_only') as never)
+    const { container } = await renderPanel()
+    await screen.findByText('old turn')
+    const menu = await openMenu(container)
+    await userEvent.click(menu.getByRole('menuitem', { name: 'Reset Mochi' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Reset' }))
+    expect(await screen.findByText('Only the owner of this Crew can reset \u201cMochi\u201d.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Reset' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument()
+    const question = screen.getByText('Reset \u201cMochi\u201d?').parentElement as HTMLElement
+    expect(within(question).getByRole('button', { name: 'Close' })).toHaveFocus()
+    await userEvent.click(within(question).getByRole('button', { name: 'Close' }))
+    expect(screen.queryByText('Reset \u201cMochi\u201d?')).not.toBeInTheDocument()
+    expect(screen.getByText('old turn')).toBeInTheDocument()
+  })
+
+  it('keeps the question open when the chat history could not be deleted', async () => {
+    history = [{ role: 'user', content: 'kept turn', timestamp: 1700000000000 }]
+    deleteHistory.mockRejectedValueOnce(new Error('deleteHistory failed: 500'))
+    const { container } = await renderPanel()
+    await screen.findByText('kept turn')
+    const menu = await openMenu(container)
+    await userEvent.click(menu.getByRole('menuitem', { name: 'Delete chat history' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+    expect(await screen.findByText('Could not delete the chat history. Try again.')).toBeInTheDocument()
+    expect(screen.getByText('kept turn')).toBeInTheDocument()
   })
 })
 

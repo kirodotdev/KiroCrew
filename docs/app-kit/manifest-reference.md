@@ -2927,7 +2927,7 @@ Pair it with `platform.requiresDesktopApp` when the window is the app's own inte
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `desktop.windows[]` | object[] | 1 to 4 windows |
+| `desktop.windows[]` | object[] | 1 to 5 windows. A fifth needs App Kit seam level 119: set [`minKiroCrewVersion`](#recommended-fields) to `0.19.0`, so an older Gateway does not offer the update. A desktop app older than that shows none of your windows, so say so to your users |
 | `desktop.windows[].id` | string | `^[a-z][a-z0-9-]{0,31}$`, unique within the app |
 | `desktop.windows[].entry` | string | ESM module mounted in the window, relative to the app's `ui/` directory (like `contributes.panelTabs[].entry`), ending in `.js` or `.mjs` |
 | `desktop.windows[].kind` | `"overlay"` \| `"panel"` \| `"background"` | `overlay`: covers the display under the cursor, transparent, always on top, click-through outside the hit regions your page reports, never focused unless it asks. `panel`: a frameless always-on-top window of the size below. `background`: a page that is never shown, for work that must keep running while the app is on (a notification socket, a reminder poll); reopened at once if it dies. At most one per app |

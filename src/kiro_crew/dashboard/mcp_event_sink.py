@@ -156,14 +156,15 @@ async def start_mcp_events(
 ) -> Optional[McpEvents]:
     """Start the MCP source on *orch*'s chat wakes; None when they are off."""
     from kiro_crew.mcp_gateway.event_holder import EventHolders, HolderSpecStore
-    from kiro_crew.scheduling.chat_wakes import entry_error
+    from kiro_crew.scheduling.default_store import events_inbox
 
-    entry = orch._cfg.channel_servers.wakes
+    no_crons = getattr(orch, "_no_crons", False)
     state = orch.dashboard_state
-    if not entry or entry_error(entry) or state is None:
+    if events_inbox(orch._cfg.channel_servers.wakes, no_crons=no_crons) is None or state is None:
         logger.warning(
-            "events: mcp_gateway.event_subscriptions is on but channel_servers.wakes is not "
-            "usable; MCP event subscriptions stay off"
+            "events: mcp_gateway.event_subscriptions is on but the chat inbox does not start "
+            "here (channel_servers.wakes names no usable inbox, or KIROCREW_SCHEDULES is "
+            "off); MCP event subscriptions stay off"
         )
         return None
     inbox = ChatInbox(lambda: getattr(orch, "_wakes", None))
