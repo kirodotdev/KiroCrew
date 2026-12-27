@@ -21,6 +21,9 @@ from kiro_crew.testing.synthetic_credentials import github_classic
 
 RULES = "rules-in-force"
 NAMES = ["chat-1-a", "chat-2-b", "chat-3-c"]
+# A second more than the wait. A forced save sleeps on the clock, so its reading is no longer
+# exact as a float, and the wait itself can come out one rounding step short.
+DUE_S = short_list.SAVE_EVERY_S + 1
 
 
 @pytest.fixture(autouse=True)
@@ -768,7 +771,7 @@ def test_the_periodic_flush_writes_at_most_every_half_minute(tmp_path, monkeypat
 
     slot.title = "renamed"
     assert _title_after(short_list.SAVE_EVERY_S - 1) == "title of chat-1-a"
-    assert _title_after(1) == "renamed"
+    assert _title_after(DUE_S - short_list.SAVE_EVERY_S + 1) == "renamed"
 
 
 def test_a_closed_or_no_longer_persistent_tab_leaves_with_the_next_flush(tmp_path, monkeypatch):
@@ -806,7 +809,7 @@ async def test_a_channel_chat_taken_off_the_record_leaves_the_file(tmp_path, mon
     key = slot_history_key(state._slots[name])
     stamped = await asyncio.to_thread(session_map._header_records_privacy_mode, key, ["incognito"])
     assert stamped and state._slots[name].memory_mode == "persistent"
-    clock.advance(short_list.SAVE_EVERY_S)
+    clock.advance(DUE_S)
     await asyncio.to_thread(short_list.save, state, force=force)
     assert set(_saved(state)) == {"chat-1-a"}
     assert f"said in {name}" not in _file(state).read_text()
@@ -857,7 +860,7 @@ async def test_a_chat_closed_during_the_save_is_not_vouched_for(tmp_path, monkey
             return real_keep(log, book, name, slot, **rest)
 
         monkeypatch.setattr(short_list, "_keep", _keep)
-    clock.advance(short_list.SAVE_EVERY_S)
+    clock.advance(DUE_S)
     await asyncio.to_thread(short_list.save, state)
     assert closed == ["chat-2-b"] and "chat-2-b" not in _saved(state)
 
@@ -907,13 +910,13 @@ def test_an_unchanged_tab_is_not_looked_at_again(tmp_path, monkeypatch):
         state.conversation_log, "file_identity", lambda key: looked.append(key) or real(key)
     )
     state._slots["chat-2-b"].title = "renamed"
-    clock.advance(short_list.SAVE_EVERY_S)
+    clock.advance(DUE_S)
     short_list.save(state)
     assert looked == [slot_transcript_key("chat-2-b")]
     # A transcript replaced or removed since can be any tab's.
     state.conversation_log.update_metadata(slot_transcript_key("chat-9-other"), {"title": "x"})
     looked.clear()
-    clock.advance(short_list.SAVE_EVERY_S)
+    clock.advance(DUE_S)
     short_list.save(state)
     assert set(looked) == {slot_transcript_key("chat-1-a"), slot_transcript_key("chat-2-b")}
 
@@ -989,7 +992,7 @@ def test_a_deleted_chat_whose_tab_stays_open_has_no_text_in_the_file(tmp_path, m
     clock.install(monkeypatch, short_list)
     state, key = _scheduled_job_home(tmp_path, monkeypatch)
     assert state.conversation_log.delete_session(key)
-    clock.advance(short_list.SAVE_EVERY_S)
+    clock.advance(DUE_S)
     short_list.save(state)
     assert "Nightly report" not in _file(state).read_text()
     assert "said in cron-abcdef12" not in _file(state).read_text()
