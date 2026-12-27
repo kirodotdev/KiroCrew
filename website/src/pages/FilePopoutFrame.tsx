@@ -190,8 +190,8 @@ export default function FilePopoutFrame() {
             placeholder={doc.placeholder}
             onContentChange={text => setDoc(d => d && { ...d, text, placeholder: false })}
             onDiskContent={fromDisk}
-            onSave={async (filePath, content) => {
-              await writeFile(filePath, content, slot)
+            onSave={async (filePath, content, expected) => {
+              await writeFile(filePath, content, slot, expected)
               setDoc(d => d && { ...d, saved: content })
             }}
             onClose={() => { void closeWindow() }}

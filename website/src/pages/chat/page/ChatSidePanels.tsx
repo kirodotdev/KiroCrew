@@ -44,7 +44,7 @@ interface ChatSidePanelsProps {
   addSourceCommentToChat: (text: string) => void
   handleArtifactOpen: (slug: string) => Promise<void>
   handleFileOpen: ReturnType<typeof useChatPageResourcesController>['handleFileOpen']
-  handleFileSave: (filePath: string, content: string) => Promise<void>
+  handleFileSave: (filePath: string, content: string, expected?: string) => Promise<void>
   handleOpenWorkingTreeDiff: (filePath: string, opts?: { slot?: string | null; }) => Promise<void>
   hasBrowserTab: boolean
   hasLiveAppTab: boolean

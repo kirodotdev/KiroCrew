@@ -4217,6 +4217,9 @@
     "markdownPanel": {
       "open_in_remote_editor": "Apri in {{editor}}",
       "partial_copy_cannot_save": "È stata caricata solo una parte di questo file ({{reason}}), quindi non può essere salvato sopra il file su disco.",
+      "file_changed_on_disk": "Il file è cambiato sul disco da quando l'hai aperto o salvato l'ultima volta.",
+      "reload_from_disk": "Ricarica",
+      "overwrite_disk": "Sovrascrivi",
       "partial_copy_preview": "È stata caricata solo una parte di questo file ({{reason}}), quindi l'anteprima mostra solo quella parte. Scarica il file dal menu ⋯ per averlo per intero.",
       "add_to_artifact_library": "Aggiungi alla libreria degli artefatti",
       "add_to_artifacts": "Aggiungi agli artefatti",
