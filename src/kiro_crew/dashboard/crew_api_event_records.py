@@ -82,6 +82,9 @@ MESSAGE_CREATED: Final = "message.created"
 TURN_COMPLETED: Final = "turn.completed"
 APPROVAL_REQUESTED: Final = "approval.requested"
 APPROVAL_DECIDED: Final = "approval.decided"
+#: Written to a chat's stream and the owner's instance stream, never a conversation's.
+QUESTION_REQUESTED: Final = "question.requested"
+QUESTION_RESOLVED: Final = "question.resolved"
 TYPES: Final = (
     TURN_STARTED,
     MESSAGE_CREATED,

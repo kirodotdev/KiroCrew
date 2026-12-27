@@ -81,6 +81,7 @@ from kiro_crew.apps.manager_tree import (
     _update_trees,
     _validate_source_path,
     copy_app_tree_as_installed,
+    ensure_update_staging_dir,
     gateway_data_dir_obstruction,
     git_checkout_obstruction,
     preserved_data_awaits,
@@ -178,6 +179,7 @@ def install_app(
     held_consent: Mapping[str, list[str]] | None = None,
     hosts_consent: Sequence[str] = (),
     owner_actions_consent: Sequence[str] = (),
+    crew_api_consent: Sequence[str] = (),
 ) -> AppResult:
     """Install an app from a local directory path.
 
@@ -211,6 +213,10 @@ def install_app(
     ``owner_actions_consent`` is the ``ownerActions`` entries that card listed and the
     owner's click sent back (``owner_actions_manifest.card_consent``). Only those the
     manifest declares are approved; every other declared kind waits for the owner.
+    ``crew_api_consent`` is the ``crewApi`` entries that card listed
+    (``crew_api_grant.card_consent``). Only the entries for the app's own Bots wait for
+    it: one approves where the card listed it; with none sent, none does, and the rest
+    waits on the app's page. The app's own chats' entries are approved as declared.
     """
     # Imported here, not at module level: the MCP listing imports this module and
     # its import budget has no room (test_mcp_listing_import_budget).
@@ -606,7 +612,9 @@ def install_app(
 
     try:
         declared = grant_source(manifest)
-        grants = _consented_grant_entries(declared, held_consent)
+        grants = _consented_grant_entries(
+            declared, {**(held_consent or {}), "crewApi": list(crew_api_consent)}
+        )
         grants["agentTools"] = _card_approved_agent_tools(name, declared, agent_tools_consent)
         # Function-local, so this facade owner gains no module name (``_facade_mirror``).
         from kiro_crew.apps.hosts_grant import GRANT_FAMILY as HOSTS
@@ -899,6 +907,10 @@ def update_app(
     )
     grant_widening = _widening_entries(name, approved_grants, grant_source(manifest), tools=tools)
     widened_grants = any(grant_widening.values())
+    # Deferred: keeps the Crew API grant code off the facade's import path.
+    from kiro_crew.apps.crew_api_grant import asked_by_manifest  # noqa: PLC0415
+
+    version_asks = asked_by_manifest(grant_widening)
     if _adoption is not None:
         if not builtin_owned:
             return AppResult(
@@ -909,13 +921,12 @@ def update_app(
             )
         # Function-local, so this facade owner gains no module name (``_facade_mirror``).
         from kiro_crew.apps.builtin_adoption_checks import held_outside_carried
-        from kiro_crew.apps.builtin_host_grants import owner_held_api_entries
 
         # The held entries an adoption may not carry, from the one answer the adoption
         # check reads too, so the check and the swap agree on one tree.
         adoption_held = held_outside_carried(
             _held_back_entries(approved_grants, grant_source(manifest)),
-            baseline.owner_held_api if baseline is not None else owner_held_api_entries(name),
+            baseline.owner_held_api if baseline is not None else frozenset(),
         )
         if widened_session_approval or any(adoption_held.values()):
             return AppResult(
@@ -970,7 +981,7 @@ def update_app(
         # the owner has not approved, ``ui.frameSources`` and ``contributes`` points
         # included) or turned off (session control it newly reaches) waits for the
         # owner too, named by family, so the field list above is not the only gate.
-        widened += [f for f, entries in grant_widening.items() if entries and f not in widened]
+        widened += [f for f in version_asks if f not in widened]
         if widened_session_approval and "sessionApproval" not in widened:
             widened.append("sessionApproval")
         if widened:
@@ -1031,7 +1042,8 @@ def update_app(
     secret_file = dest / ".app_secret"
     tmp_data = dest.parent / f".{name}-data-tmp"
     tmp_secret = dest.parent / f".{name}-secret-tmp"
-    trees = _update_trees(name, f"{os.getpid()}-{os.urandom(4).hex()}")
+    stem = f"{os.getpid()}-{os.urandom(4).hex()}"
+    trees = _update_trees(name, stem)
     staging, moving_out, retired = trees
     moved_in: list[str] = []
 
@@ -1173,7 +1185,7 @@ def update_app(
         nonlocal record_written
         record_written = True
 
-    with pins, _tree_swap(name), update_marker:
+    with pins, _tree_swap(name, trees), update_marker:
         previous_ui: Path | None = None
         ui_recorded = False
         try:
@@ -1190,6 +1202,10 @@ def update_app(
             agent_readonly_dirs.remember_declaration(name)
             # ``data`` and ``.app_secret`` never move, so a running agent's fences on
             # them hold. The source-owned record never reaches the live tree.
+            ensure_update_staging_dir()
+            # In gateway-protected state before anything moves: recovery after a hard
+            # kill restores only the tree with this stem (``manager_adopt``).
+            protected_app_state.write_update_stem(name, stem)
             copy_app_tree_as_installed(source, staging, data_preserved=preserved_data_awaits(name))
             new_pin = pins.enter_context(contextlib.closing(_pin(staging)))
             _remove_in(new_pin, INSTALLED_META_FILENAME)
@@ -1235,6 +1251,8 @@ def update_app(
                 protected_app_state.set_owner_disabled(name, prior_owner_disabled)
                 dest_pin.verify()
                 _write_installed(name, existing)
+                with contextlib.suppress(OSError):  # a stale stem matches no later tree
+                    protected_app_state.write_update_stem(name, None)
             except (OSError, shutil.Error, ValueError) as rollback_exc:
                 rollback_error = f"; rollback failed: {rollback_exc}"
                 if record_written and new_pin is not None:
@@ -1260,6 +1278,8 @@ def update_app(
             )
 
         assert out_pin is not None and new_pin is not None  # bound by the swap above
+        with contextlib.suppress(OSError):  # the live record is back; a stale stem is inert
+            protected_app_state.write_update_stem(name, None)
         _remove_tree(out_pin)
         _remove_tree(new_pin)
         protected_app_ui.discard(previous_ui)
@@ -1318,6 +1338,18 @@ def update_app(
                     " -- review it on the app page and enable again" + startup_notice
                 ),
                 notice="session_approval_reconsent",
+                warnings=warnings,
+            )
+        if widened_grants and not version_asks:
+            # The page's banner says the same (``grants_reconsent_notice_own_bots``).
+            return AppResult(
+                ok=True,
+                name=name,
+                message=(
+                    f"updated {name} v{old_version} -> v{manifest.version}; "
+                    "it needs your OK for a new permission, which stays off until you "
+                    "approve it on the app page" + startup_notice
+                ),
                 warnings=warnings,
             )
         if widened_grants:

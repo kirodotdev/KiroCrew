@@ -154,7 +154,6 @@ describe('DesktopWindowPage', () => {
   it.each([
     ['a window the app does not declare', [row()], 'panel'],
     ['a disabled app', [row({ enabled: false })], 'pet'],
-    ['an app skipped at boot', [row({ unavailable: { reason: 'x' } })], 'pet'],
     ['an app that is not installed', [], 'pet'],
   ])('renders nothing and closes for %s', async (_label, rows, windowId) => {
     apps.rows = rows

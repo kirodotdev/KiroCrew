@@ -60,7 +60,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, NamedTuple
 
 from kiro_crew.dashboard.slot_buffers import SlotBufferCoordinator
 from kiro_crew.dashboard.slot_queue_repository import EMPTY_QUEUE_SIGNATURE, SlotQueueRepository
-from kiro_crew.dashboard.state_parts.transcript_rows import row_mid
+from kiro_crew.dashboard.state_parts.transcript_rows import append_and_surface, row_mid
 from kiro_crew.external_message_contract import is_out_of_memory, with_out_of_memory
 from kiro_crew.security.credential_sources import CredentialEvidence
 
@@ -1045,7 +1045,12 @@ def enqueue_or_run_prompt(
             row_meta["relay"] = dict(relay_meta)
         if author:
             row_meta[MESSAGE_AUTHOR_META_KEY] = dict(author)
-        self.append("user", prompt, "msg msg-u", meta=row_meta or None)
+        # No composer drew this row (every caller is a sender other than the person
+        # typing here), so it is surfaced live, also while a finishing stream reader
+        # is still attached; else it showed only after a reload.
+        append_and_surface(
+            state, self, "user", prompt, "msg msg-u", meta=row_meta or None, broadcast_user=True
+        )
     task = asyncio.create_task(run_chat_coro(state, self, prompt))
     self.task = task
     state._background_tasks.add(task)

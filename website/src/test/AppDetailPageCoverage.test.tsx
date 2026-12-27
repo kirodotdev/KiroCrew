@@ -64,6 +64,7 @@ vi.mock('../components/AppIcon', () => ({ default: () => <div data-testid="app-i
 
 import AppDetailPage from '../pages/AppDetailPage'
 import { i18next } from '../i18n/all'
+import { stubAppConfirm } from './appConfirmStub'
 
 /** Not one of the first-party names in APP_MANIFEST_KEY, so display name,
  *  description and highlights fall through to the fixture instead of a catalog. */
@@ -1073,6 +1074,164 @@ describe('AppDetailPage — uncovered surfaces', () => {
     expect(screen.getByText(/This version of Ledger Lens asks for new permissions/)).toBeInTheDocument()
     expect(screen.getByText('Ignore this to keep Ledger Lens on the permissions you already approved.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Approve new permissions' })).toBeInTheDocument()
+  })
+
+  it.each([
+    ['their names', ['Scout'], 'Its Bots are the ones Ledger Lens created. Bots you created are not among them.ScoutAny Bot Ledger Lens creates later is covered too.'],
+    ['that there are none yet', [], 'Its Bots are the ones Ledger Lens created. Bots you created are not among them.It has not created any yet. The first one it creates is covered, and so is every later one.'],
+    ['nothing when they could not be read', null, ''],
+  ])('the approval for the app\'s own Bots says %s', async (_case, ownBots, text) => {
+    for (const staged of [['turns.unattended.bots:fs_read'], ['bots:chat', 'turns.unattended.bots:fs_read']]) {
+      getApp.mockResolvedValue(installedApp({
+        manifest: { displayName: 'Ledger Lens', permissions: { api: [], events: [], crewApi: ['turns.unattended:fs_read'], members: true } },
+        approvedGrants: { api: [], events: [] },
+        crewApiGrant: { approved: ['turns.unattended:fs_read'], staged, ownBots },
+      }))
+      const { unmount } = renderDetail()
+      await loaded()
+      // The notice names them, alone and among other permissions alike. With no list there
+      // is no approval, and the button's own line is the one error.
+      if (ownBots === null) expect(screen.queryByTestId('own-bot-names')).toBeNull()
+      else expect(screen.getByTestId('own-bot-names').textContent).toBe(text)
+      const approve = screen.getByRole('button', { name: staged.length === 1 ? 'Let its Bots skip asking' : 'Approve new permissions' })
+      if (ownBots === null) {
+        expect(approve).toBeDisabled()
+        expect(approve).toHaveAccessibleDescription('You can approve this once the list of its Bots can be read. If you edited config.json by hand, check it for mistakes. Then restart Kiro Crew and open this page again. Ask the agent')
+      } else {
+        expect(approve).toBeEnabled()
+        expect(screen.queryByText(/restart Kiro Crew/)).not.toBeInTheDocument()
+      }
+      unmount()
+    }
+  })
+
+  it.each([true, false])('asks before it approves the app\'s own Bots alone (answer: %s)', async yes => {
+    const ask = stubAppConfirm(yes)
+    getApp.mockResolvedValue(installedApp({
+      manifest: { displayName: 'Ledger Lens', permissions: { api: [], events: [], crewApi: ['turns.unattended:fs_read'], members: true } },
+      approvedGrants: { api: [], events: [] },
+      crewApiGrant: { approved: ['turns.unattended:fs_read'], staged: ['turns.unattended.bots:fs_read'], ownBots: ['Scout'] },
+    }))
+    renderDetail()
+    await loaded()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Let its Bots skip asking' })) })
+    expect(ask).toHaveBeenCalledTimes(1)
+    expect(ask.mock.calls[0][0]).toMatchObject({ title: 'Let its Bots skip asking', confirmLabel: 'Let its Bots skip asking' })
+    // The notice names the Bots; the question says that they stop asking and for what, then how to make them ask again.
+    expect(screen.getByTestId('own-bot-names')).toHaveTextContent('Scout')
+    const { body } = ask.mock.calls[0][0] as { body: string }
+    expect(body).toBe('These Bots will not ask you before they use the tools below.\n• Read files on this computer\n\nTo make its Bots ask again, press “Disable” under the app’s name on this page. That turns the whole App off.')
+    if (yes) await waitFor(() => expect(enableApp).toHaveBeenCalledWith('ledger-lens', false, expect.objectContaining({ crewApi: ['turns.unattended.bots:fs_read'] })))
+    else expect(enableApp).not.toHaveBeenCalled()
+  })
+
+  it('does not say a new version asked when only the tools for the app\'s own Bots wait', async () => {
+    getApp.mockResolvedValue(installedApp({
+      manifest: { displayName: 'Ledger Lens', permissions: { api: [], events: [], crewApi: ['turns.unattended:fs_read'], members: true } },
+      approvedGrants: { api: [], events: [] },
+      crewApiGrant: { approved: ['turns.unattended:fs_read'], staged: ['turns.unattended.bots:fs_read'] },
+    }))
+    renderDetail()
+    await loaded()
+    expect(screen.getByText("You already let Ledger Lens use these tools without asking in the chats it starts. This lets the Bots it creates do the same. Commands you block in Settings → Security stay blocked.")).toBeInTheDocument()
+    expect(screen.queryByText(/This version of/)).not.toBeInTheDocument()
+    // Its own heading, and a way to say no: ignoring it keeps the Bots asking.
+    expect(screen.getByText('Let the Bots this app creates skip asking you?')).toBeInTheDocument()
+    expect(screen.getByText('Ignore this to keep its Bots asking you before each of these tools, as they do now.')).toBeInTheDocument()
+    expect(screen.queryByText(/Ignore this to keep Ledger Lens/)).not.toBeInTheDocument()
+    expect(screen.queryByTestId('grants-reconsent-undo')).toBeNull()
+    expect(screen.getByTestId('staged-crew-api')).toHaveTextContent(/^Bots this app creates: Read files on this computer without asking you$/)
+    // The button says what it turns on, and nothing here speaks of Bots to tick.
+    expect(screen.getByRole('button', { name: 'Let its Bots skip asking' })).toBeInTheDocument()
+    // The tools come first, then what this repeats.
+    expect(screen.getByTestId('staged-crew-api').compareDocumentPosition(screen.getByText(/^You already let Ledger Lens/)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Approve new permissions' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/Crew API scopes:/)).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['only other scopes', ['bots:chat'], /^Crew API scopes: .* and the Bots you tick on its page\.$/],
+    ['only other scopes, none for Bots to tick', ['artifacts:read'], /^Crew API scopes: .* reaches only what it started or made itself\.$/],
+    ['both, with Bots to tick', ['bots:read', 'turns.unattended.bots:fs_read'], /^Crew API scopes: .* and the Bots you tick on its page\.$/],
+    ['both, with none to tick', ['artifacts:read', 'turns.unattended.bots:fs_read'], /^Crew API scopes: .* reaches only what it started or made itself\.$/],
+    ['another scope beside an approved one that reaches ticked Bots', ['bots:create'], /^Crew API scopes: .* and the Bots you tick on its page\.$/, ['bots:chat']],
+  ])('keeps the general button and names the grant\'s reach: %s', async (_case, staged, heading, held: string[] = []) => {
+    getApp.mockResolvedValue(installedApp({
+      manifest: { displayName: 'Ledger Lens', permissions: { api: [], events: [], crewApi: ['turns.unattended:fs_read'], members: true } },
+      approvedGrants: { api: [], events: [] },
+      crewApiGrant: { approved: ['turns.unattended:fs_read', ...held], staged },
+    }))
+    renderDetail()
+    await loaded()
+    expect(screen.getByRole('button', { name: 'Approve new permissions' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Let its Bots/ })).not.toBeInTheDocument()
+    expect(screen.getByText(heading)).toBeInTheDocument()
+    expect(!!screen.queryByText('To make its Bots ask again, press “Disable” under the app’s name on this page. That turns the whole App off.')).toBe(staged.some(e => e.startsWith('turns.unattended.bots:')))
+    expect(screen.getByText(/This version of Ledger Lens asks for new permissions/)).toBeInTheDocument()
+  })
+
+  it('does not say a new version asked when what an install left waits beside the own Bots\' tools', async () => {
+    getApp.mockResolvedValue(installedApp({
+      manifest: { displayName: 'Ledger Lens', permissions: { api: [], events: [], browser: ['view'], crewApi: ['turns.unattended:fs_read'], members: true } },
+      approvedGrants: { api: [], events: [] },
+      browserGrant: { approved: [], staged: ['view'], preview: false },
+      crewApiGrant: { approved: ['turns.unattended:fs_read'], staged: ['turns.unattended.bots:fs_read'] },
+    }))
+    renderDetail()
+    await loaded()
+    expect(screen.getByText('Ledger Lens asks for these permissions. They stay off until you approve them.')).toBeInTheDocument()
+    expect(screen.queryByText(/This version of/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Approve new permissions' })).toBeInTheDocument()
+  })
+
+  it('keeps the general button when another kind of permission waits beside the own Bots\' tools', async () => {
+    getApp.mockResolvedValue(installedApp({
+      manifest: { displayName: 'Ledger Lens', permissions: { api: ['/api/memory/*'], events: [], crewApi: ['turns.unattended:fs_read'], members: true } },
+      approvedGrants: { api: [], events: [] },
+      crewApiGrant: { approved: ['turns.unattended:fs_read'], staged: ['turns.unattended.bots:fs_read'] },
+    }))
+    renderDetail()
+    await loaded()
+    expect(screen.getByRole('button', { name: 'Approve new permissions' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Let its Bots/ })).not.toBeInTheDocument()
+  })
+
+  it('names the remote hosts that wait beside the own Bots\' tools, and approves both', async () => {
+    getApp.mockResolvedValue(installedApp({
+      manifest: { displayName: 'Ledger Lens', permissions: { api: [], events: [], hosts: true, crewApi: ['turns.unattended:fs_read'], members: true } },
+      approvedGrants: { api: [], events: [] },
+      hostsGrant: { approved: false, staged: true },
+      crewApiGrant: { approved: ['turns.unattended:fs_read'], staged: ['turns.unattended.bots:fs_read'], ownBots: ['Scout'] },
+    }))
+    renderDetail()
+    await loaded()
+    expect(screen.getByTestId('hosts-staged')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Let its Bots/ })).not.toBeInTheDocument()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Approve new permissions' })) })
+    await waitFor(() => expect(enableApp).toHaveBeenCalledWith('ledger-lens', false, expect.objectContaining({ hosts: ['ownLaunches'], crewApi: ['turns.unattended.bots:fs_read'] })))
+  })
+
+  it('keeps the update wording when a new version also adds a tool', async () => {
+    getApp.mockResolvedValue(installedApp({
+      manifest: { displayName: 'Ledger Lens', permissions: { api: [], events: [], crewApi: ['turns.unattended:grep'], members: true } },
+      approvedGrants: { api: [], events: [] },
+      crewApiGrant: { approved: [], staged: ['turns.unattended:grep', 'turns.unattended.bots:grep'] },
+    }))
+    renderDetail()
+    await loaded()
+    expect(screen.getByText(/This version of Ledger Lens asks for new permissions/)).toBeInTheDocument()
+  })
+
+  it('keeps the update wording when one waiting tool of its Bots is approved for its chats and one is new', async () => {
+    getApp.mockResolvedValue(installedApp({
+      manifest: { displayName: 'Ledger Lens', permissions: { api: [], events: [], crewApi: ['turns.unattended:fs_read', 'turns.unattended:grep'], members: true } },
+      approvedGrants: { api: [], events: [] },
+      crewApiGrant: { approved: ['turns.unattended:fs_read'], staged: ['turns.unattended:grep', 'turns.unattended.bots:fs_read', 'turns.unattended.bots:grep'] },
+    }))
+    renderDetail()
+    await loaded()
+    expect(screen.getByText(/This version of Ledger Lens asks for new permissions/)).toBeInTheDocument()
+    expect(screen.queryByText(/lets the Bots it creates do the same/)).not.toBeInTheDocument()
   })
 
   it('lists the browser verbs an install held back, says the preview is off, and approves them', async () => {

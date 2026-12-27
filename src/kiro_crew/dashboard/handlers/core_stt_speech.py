@@ -10,7 +10,6 @@ import and patch; this module never imports it."""
 from __future__ import annotations
 
 import asyncio
-import difflib
 import logging
 import os
 import unicodedata
@@ -216,29 +215,25 @@ def _polish_split(text: str) -> tuple[str, set[int], set[int]]:
 def _polish_only_marks_differ(original: str, candidate: str) -> bool:
     """Whether every character *candidate* adds or drops is punctuation or whitespace.
 
-    Case is folded first, so a capitalised word reads as unchanged; then the two
-    strings are ALIGNED and every span that is not common to both must consist purely
-    of characters a correction pass may insert or remove. Nothing is discarded before
-    the comparison, which is what makes this complete where a check built on
-    normalising both sides is not: every such check answers "are the parts I kept
-    equal", and a character it chose to drop -- a symbol, a combining mark, a division
-    -- becomes a character the model may change unobserved. Here the only characters
-    exempt from the comparison are the ones the feature exists to change.
+    Case is folded first, so a capitalised word reads as unchanged; then the
+    characters a correction pass may insert or remove are left out of both strings and
+    everything that remains must be equal, in order. Those are the ONLY characters left
+    out. A symbol or a combining mark stays in, because a character this dropped would
+    be one the model may change unobserved. Where the words divide is lost with the
+    whitespace, so :func:`_polish_preserves_words` checks that separately.
 
-    It also catches MOVING one, which a check on presence cannot: ``"$100 fee"``
+    Order is what catches MOVING one, which a check on presence cannot: ``"$100 fee"``
     returned as ``"100$ fee"`` holds the same letters and the same symbol, and the
-    alignment reports the currency sign deleted in one place and inserted in another.
+    currency sign sits at a different place among them.
+
+    The cost is linear in the two lengths. This runs on the gateway's event loop, and
+    aligning the strings instead is quadratic on text that repeats a few words.
     """
-    left = original.casefold()
-    right = candidate.casefold()
-    for _tag, i1, i2, j1, j2 in difflib.SequenceMatcher(
-        a=left, b=right, autojunk=False
-    ).get_opcodes():
-        if _tag == "equal":
-            continue
-        if not all(_polish_is_ignorable(ch) for ch in left[i1:i2] + right[j1:j2]):
-            return False
-    return True
+    left, right = (
+        [ch for ch in text.casefold() if not _polish_is_ignorable(ch)]
+        for text in (original, candidate)
+    )
+    return left == right
 
 
 def _polish_preserves_words(original: str, candidate: str) -> bool:
@@ -248,7 +243,7 @@ def _polish_preserves_words(original: str, candidate: str) -> bool:
     about WHERE the words divide, which the first cannot see:
 
     1. Every character the candidate adds or drops is punctuation or whitespace --
-       see :func:`_polish_only_marks_differ`. Nothing is normalised away before that
+       see :func:`_polish_only_marks_differ`. Nothing else is left out of that
        comparison, so it covers every class of content at once: words changed, added,
        removed or reordered, symbols and control codes inserted or deleted, combining
        marks stripped, and any of those MOVED rather than altered.
@@ -393,8 +388,8 @@ async def api_stt_polish(request: web.Request) -> web.Response:
         ratio = len(candidate) / len(original)
         # Both, and the lexical one is the load-bearing half. The length band alone
         # accepts any rewrite of a similar length, which is every meaning-changing
-        # substitution there is; it is kept only to bound the cost of the comparison
-        # below on a pathological reply.
+        # substitution there is; it is kept for a reply that keeps every word and
+        # piles up marks around them.
         same_words = _polish_preserves_words(original, candidate)
         if _POLISH_MIN_RATIO <= ratio <= _POLISH_MAX_RATIO and same_words:
             # Redacted again: the model's reply is new text, so the inbound redaction

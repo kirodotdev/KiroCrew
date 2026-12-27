@@ -2716,6 +2716,7 @@
                 "type": "boolean"
               },
               "mid_turn_question": {
+                "description": "Amendment, 2026-12-23, proposed: whether the questions a chat waits on can be read and answered at /v1/crew/owner/questions. False to an app credential: only the machine owner answers them.",
                 "type": "boolean"
               },
               "tool_call_details": {
@@ -3972,6 +3973,10 @@
               "code": {
                 "$ref": "#/components/schemas/ErrorCode"
               },
+              "ended_reason": {
+                "description": "Only on question_already_resolved: why it ended; left out when it was answered.",
+                "type": "string"
+              },
               "entitlement": {
                 "description": "Only on entitlement_required: the missing entitlement, for example memory.read.",
                 "type": "string"
@@ -4024,6 +4029,10 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "state": {
+                "description": "Only on question_already_resolved: the state the question ended in.",
+                "type": "string"
+              },
               "type": {
                 "$ref": "#/components/schemas/ErrorType"
               }
@@ -4046,6 +4055,7 @@
         "description": "Open enum: a client treats an unknown code by its HTTP status. The examples are the known values, not all of them; the table is in the RFC. stale_session_reauth (401): this first-party session signed in before an owner was configured, the owner check does not accept it, and the user has to sign in again. grant_paused is 403 (the user has to resume it; it is not rate limiting). prune_in_progress (503): the Bot roster is being tidied; retry later.",
         "examples": [
           "invalid_request",
+          "invalid_answer",
           "unsupported_parameter",
           "unsupported_tool_type",
           "invalid_scope",
@@ -4068,6 +4078,7 @@
           "chat_busy",
           "chat_read_only",
           "approval_already_resolved",
+          "question_already_resolved",
           "grant_request_already_resolved",
           "resync_required",
           "payload_too_large",
@@ -4166,6 +4177,8 @@
               "chat.updated",
               "chat.closed",
               "chat.turn.started",
+              "question.requested",
+              "question.resolved",
               "response.completed",
               "response.failed",
               "response.incomplete",
@@ -4508,6 +4521,64 @@
               "type": "object"
             },
             "stream": "conversation stream"
+          },
+          "question.requested": {
+            "data": {
+              "properties": {
+                "chat": {
+                  "description": "On the instance stream only.",
+                  "pattern": "^chat_",
+                  "type": "string"
+                },
+                "kind": {
+                  "description": "choice, form or link; read the question at GET /v1/crew/owner/questions/{question_id}.",
+                  "type": "string"
+                },
+                "question_id": {
+                  "pattern": "^que_",
+                  "type": "string"
+                },
+                "turn": {
+                  "description": "On the chat's stream only, while a turn runs.",
+                  "type": "integer"
+                }
+              },
+              "type": "object"
+            },
+            "stream": "the machine owner's instance stream, and the chat's own stream (proposed amendment, 2026-12-23)"
+          },
+          "question.resolved": {
+            "data": {
+              "properties": {
+                "chat": {
+                  "description": "On the instance stream only.",
+                  "pattern": "^chat_",
+                  "type": "string"
+                },
+                "ended_reason": {
+                  "description": "Why it ended; left out when it was answered.",
+                  "type": "string"
+                },
+                "question_id": {
+                  "pattern": "^que_",
+                  "type": "string"
+                },
+                "state": {
+                  "enum": [
+                    "answered",
+                    "declined",
+                    "expired",
+                    "withdrawn"
+                  ]
+                },
+                "turn": {
+                  "description": "On the chat's stream only, while a turn runs.",
+                  "type": "integer"
+                }
+              },
+              "type": "object"
+            },
+            "stream": "the machine owner's instance stream, and the chat's own stream (proposed amendment, 2026-12-23)"
           },
           "response.completed": {
             "data": {
@@ -7623,6 +7694,312 @@
         ],
         "type": "object"
       },
+      "OwnerQuestion": {
+        "description": "Proposed amendment, 2026-12-23. What a question asks (message, mcp_server, tool_name, tool_call_id, questions, fields and url) is there only while it is pending, and only what its kind has. An ended question keeps its id, kind, state, times and chat.",
+        "properties": {
+          "background": {
+            "description": "Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. choice only, about the whole card, and only while it is pending. What the agent says led to the question. Absent when it sent none.",
+            "type": "string"
+          },
+          "chat": {
+            "description": "The chat that waits, as GET /v1/crew/chats lists it.",
+            "pattern": "^chat_",
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "ended_at": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ended_reason": {
+            "description": "Why it ended, null while pending and when answered. declined: dismissed (a choice), declined or cancelled. expired: timeout. withdrawn: turn_cancelled (the turn was stopped), superseded (the person sent a message instead) or tool_cancelled (the tool call that asked is gone). Open set.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expires_at": {
+            "description": "When the wait ends with no answer.",
+            "type": "integer"
+          },
+          "fields": {
+            "description": "form only.",
+            "items": {
+              "$ref": "#/components/schemas/OwnerQuestionField"
+            },
+            "type": "array"
+          },
+          "id": {
+            "description": "que_ and 128 random bits.",
+            "pattern": "^que_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "kind": {
+            "description": "choice: a question card an agent asks, one to four questions with options. form: a form of an MCP server or of the agent. link: an MCP server asks the person to open a page. Open set.",
+            "type": "string"
+          },
+          "mcp_server": {
+            "description": "form and link. The MCP server that asks, null when none is known, as for a form of the agent's own. A client shows it with the question.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "message": {
+            "description": "form and link. The text of who asks, the MCP server or the agent. It is not the user's.",
+            "type": "string"
+          },
+          "object": {
+            "const": "question"
+          },
+          "questions": {
+            "description": "choice only. Every one needs an answer.",
+            "items": {
+              "$ref": "#/components/schemas/OwnerQuestionItem"
+            },
+            "type": "array"
+          },
+          "state": {
+            "$ref": "#/components/schemas/OwnerQuestionState"
+          },
+          "tool_call_id": {
+            "description": "form and link. The engine's id of the call.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tool_name": {
+            "description": "form and link. The tool that was called.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "description": "link only. The page to open. It can hold a one-time secret, so a client shows its host first, opens it only when the person asks, and does not store or log it.",
+            "type": "string"
+          },
+          "why_you": {
+            "description": "Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. choice only, about the whole card, and only while it is pending. Why, as the agent says, only the person can decide. Absent when it sent none.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "object",
+          "kind",
+          "state",
+          "ended_reason",
+          "chat",
+          "created_at",
+          "expires_at",
+          "ended_at"
+        ],
+        "type": "object"
+      },
+      "OwnerQuestionAnswer": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "description": "accept answers, or agrees to open the link. decline refuses. cancel closes the question with no choice. On a choice, decline and cancel both dismiss the card.",
+            "enum": [
+              "accept",
+              "decline",
+              "cancel"
+            ]
+          },
+          "answers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "accept on a choice only: one text per question, keyed by its id. An option's label, or the person's own words.",
+            "type": "object"
+          },
+          "content": {
+            "additionalProperties": true,
+            "description": "accept on a form only: the fields' values, keyed by name.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      "OwnerQuestionField": {
+        "description": "One field of a form, as the dashboard's card receives it. Limits the server did not set are left out.",
+        "properties": {
+          "default": {
+            "description": "The value the server suggests."
+          },
+          "description": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string"
+          },
+          "kind": {
+            "description": "string, number, integer, boolean, enum or multi_enum. Open set.",
+            "type": "string"
+          },
+          "max_items": {
+            "type": "integer"
+          },
+          "max_length": {
+            "type": "integer"
+          },
+          "maximum": {
+            "type": "number"
+          },
+          "min_items": {
+            "type": "integer"
+          },
+          "min_length": {
+            "type": "integer"
+          },
+          "minimum": {
+            "type": "number"
+          },
+          "name": {
+            "description": "The key of its value in content.",
+            "type": "string"
+          },
+          "options": {
+            "items": {
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "value",
+                "label"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "required"
+        ],
+        "type": "object"
+      },
+      "OwnerQuestionItem": {
+        "properties": {
+          "header": {
+            "type": "string"
+          },
+          "id": {
+            "description": "q1, q2 and so on, the key of its answer.",
+            "type": "string"
+          },
+          "multi_select": {
+            "description": "More than one option may be chosen. The answer joins the labels with a comma and a space.",
+            "type": "boolean"
+          },
+          "options": {
+            "items": {
+              "properties": {
+                "consequence": {
+                  "description": "Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. What the agent says choosing this option leads to. Absent when it sent none.",
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "label",
+                "description"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "question": {
+            "type": "string"
+          },
+          "recommended": {
+            "description": "Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. The label of the one option of this question the agent recommends, exactly as in options. It is on the question, not on the option. Nothing is chosen by it. Absent when the agent recommends none.",
+            "type": "string"
+          },
+          "recommended_reason": {
+            "description": "Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. Why the agent recommends that option. There only with recommended, and absent when it gave no reason.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "question",
+          "header",
+          "options",
+          "multi_select"
+        ],
+        "type": "object"
+      },
+      "OwnerQuestionList": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/OwnerQuestion"
+            },
+            "type": "array"
+          },
+          "first_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "last_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "object": {
+            "const": "list"
+          }
+        },
+        "required": [
+          "object",
+          "data",
+          "has_more"
+        ],
+        "type": "object"
+      },
+      "OwnerQuestionState": {
+        "enum": [
+          "pending",
+          "answered",
+          "declined",
+          "expired",
+          "withdrawn"
+        ]
+      },
       "Quota": {
         "description": "This grant's quota and usage.",
         "properties": {
@@ -8569,7 +8946,7 @@
     }
   },
   "info": {
-    "description": "The 103 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
+    "description": "The 106 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
     "license": {
       "identifier": "Apache-2.0",
       "name": "Apache-2.0"
@@ -14075,7 +14452,7 @@
     },
     "/v1/crew/events": {
       "get": {
-        "description": "Filtered by the scopes held: conversations:read receives events of this grant's conversations; instance:read receives instance-level notices sent to this grant that belong to no conversation; bots:wake receives the Bot events of the turns this grant woke; chats:list receives chat.turn.completed for the chats GET /v1/crew/chats lists to this grant. A credential receives each class it holds a scope for; with none of them, 403 insufficient_scope. With Accept: text/event-stream the answer is SSE: each message's id: is the seq and event: is the type, and a comment line every 15 seconds keeps an idle connection alive. Otherwise the answer is paged JSON. An event is stored before it is sent; a slow client is disconnected instead of losing events. One user, one crew and one grant may hold at most 10 concurrent streams in total, and refreshing the access token does not reset the count; the whole crew also has a ceiling, crew_api.max_event_streams (configurable, default 100). Past either, 429 concurrency_limit. Retention: stored responses (with the stream events used to resume), the event index, resolved approvals and uploaded files are all kept 30 days by default; the owner can set `crew_api.retention_days` in the crew settings to 1 to 365 days. Deleting a conversation deletes its responses and events. When since is older than the oldest retained event, 410 resync_required with oldest_seq and latest_seq in the body. The instance stream is numbered separately for each grant. Served so far: the conversation stream as paged JSON, with `since`, `limit` and `wait`, and as SSE, with `since` and `Last-Event-ID`, and the events turn.started, message.created, approval.requested, approval.decided and turn.completed, to the machine owner and to a local app credential, each for the conversations it started itself (an app: the ones its grant opened; any other conversation is 404); and the instance stream, in both forms: to the machine owner, with the events conversation.created, conversation.deleted, grant.revoked and chat.turn.completed; to a local app credential whose grant holds chats:list, its own grant's stream, with chat.turn.completed for the chats GET /v1/crew/chats lists to it, as the chat turn event delivery amendments, 2026-12-11, accepted by maintainer rayrayxu on 2026-12-12, say. Not served yet: the other instance events on an app's own instance stream; the `bot` parameter is not read; the other event types are not sent; the event retention setting and the instance ceiling on concurrent streams are not built. The instance stream also holds bot.turn.completed for the wakes of POST /v1/crew/bots/{bot_id}/wake: the owner's own wakes on the owner's stream, and a grant's wakes on its own stream, served to a local app credential whose token holds bots:wake. The owner's stream also holds it for the wakes of POST /v1/crew/owner/bots/{slug}/wake (amendment, 2026-12-23, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8026302713). It also holds, proposed 2026-12-21, the end of each POST /v1/responses turn sent with background: true, as response.completed, response.failed, response.incomplete or response.cancelled, on the stream of the caller that started it: the owner's, or the grant's, served to a local app credential whose token holds conversations:read. While a conversation's stream or a grant's instance stream is open, a credential that loses a scope that gave it these events is sent no more of them: a wait is answered 403 insufficient_scope, and an SSE stream ends with no frame. The next request is judged by the scopes left. An SSE stream is judged before each write, which holds the events that are ready, up to 64 KiB, or one larger event alone (amendment, 2026-12-23, proposed): access taken away while a write is on its way lets at most that write out. Amendments, 2026-11-27, accepted by a maintainer on 2026-12-02, except item (4), which stays proposed: (1) A conversation's `seq` counts the events the gateway wrote for that conversation, from 1, whichever engine session each turn ran on. (2) A conversation's events are kept as long as the conversation, less the oldest ones a full stream drops (5), and deleted with it; a conversation made before the gateway served this operation has no earlier events. (3) message.created is sent when its turn ends, for each item of the turn that the history then lists, because a running turn is not in the history. (4) approval.requested and approval.decided are sent for a tool approval that a turn `POST /v1/responses` runs in the conversation waits on, not for one a background run asks for. approval.requested carries `approval_id` and no `tool` or `reason`: the gateway keeps neither on disk, and an event is stored before it is sent. It is sent once the approval is stored, so the Owner approval routes read the same id; an approval that cannot be stored is not announced and leaves the stream broken, as in (5). approval.decided carries `approval_id`, `state` and, when `state` is expired, `expired_reason`, as the approval reads them: a Stop pressed while it waited reads denied, a turn cancelled while it waited reads expired with turn_cancelled, and approval.decided carries that reason, and there is no `decided_by`. It is sent once the ending of the approval is stored; an ending that cannot be stored is not announced and leaves the stream broken, as in (5). No approval.decided is sent after its turn's turn.completed, nor for an approval the gateway's stop cut, which also reads expired with reason gateway_restart after the restart. (5) An event that cannot be stored never changes its turn. The stream is then broken: every request that names `since` is 410 resync_required, with the newest `seq` that is stored as `latest_seq`, until the stream can be read and written whole again. The gateway then stores a gap in the stream, numbered one above its newest `seq`, and a `since` below a gap is 410 resync_required; no number is given to a gap from memory. A stream that cannot be read is 503 instance_unavailable. A stream file that cannot be believed is replaced by one gap above the highest `seq` it names, wherever in the file. A gateway that stops while a turn of a conversation is running leaves that stream broken for the gateway that starts next, because the end of the turn was not stored. When no note that a stream is broken can be stored, it is held in memory and a gateway restart forgets it. A stream that has reached its size limit drops its oldest events to store a new one, and a `since` that would pass over a dropped event is 410 resync_required, with the oldest kept `seq` as `oldest_seq`; a `since` of the newest dropped `seq` passes over no dropped event. (6) A `since` past the newest `seq` is 410 resync_required. (7) A `since`, `limit` or `wait` outside what the parameters allow is 400 invalid_request; the 400 and 422 responses are part of this amendment. (8) At most 10 requests wait (`wait`) at once, the number this operation proposes for one user's streams; one more is 429 concurrency_limit with `limit: event_streams`. Amendments, 2026-12-04, proposed: (1) The answer is SSE when the `Accept` request header names `text/event-stream`, whatever else it names; there is no query parameter for it. On SSE, `limit` and `wait` are checked as for paged JSON and not used. A browser's `EventSource` cannot send an `Authorization` header; a client that holds a bearer credential reads the stream with `fetch`, which can, and sends `Last-Event-ID` itself on reconnect. (2) The `Last-Event-ID` request header is read on SSE alone. When it is sent and not empty it is the cursor, in place of `since`; an empty one counts as not sent. A value that is not a whole number of 0 or more is 400 invalid_request; a value that cannot be continued from is 410 resync_required, as for `since`. (3) An SSE stream opens with one frame that holds only `id:`, the cursor it starts from: the one sent, or the newest `seq` when none was sent. It sets the client's last event id and is no event. (4) When an open SSE stream can no longer be continued from the last `seq` it sent (the stream broke, or a full stream dropped events not yet sent), it sends one `event: error` frame with no `id:`, whose `data:` is the error body of 410 resync_required with `oldest_seq` and `latest_seq`, and closes. A reconnect is then answered 410. In a browser, `EventSource` also fires its own `error` event, with no `data`, on the same listener when a connection drops or a reconnect is refused; a client tells this frame from it by `data` being present. After the 410, `EventSource` stops reconnecting. (5) An SSE stream ends when the client leaves, when the gateway stops, when its conversation is deleted (a reconnect is then 404), when the client stops reading for 120 seconds (the gateway's deadline for any SSE write), and when the credential it was opened with is no longer valid (signed out, expired or revoked) or, for an app credential, when the owner has paused its grant. No frame is sent after the check fails, and the reconnect is 401, or 403 grant_paused for a paused grant. That credential is checked again no later than 15 seconds (the keepalive interval) after the last check, except while one write is blocked on a client that reads slowly, which can last up to 120 seconds, or one read of the stream's record is in progress; so such a stream ends at most 15 seconds after the write or read in progress ends, and sends no frame after the check fails, and the reconnect is 401. A request admitted without a credential of its own (the owner's implicit local session, and an admission that publishes none, such as the tailnet direct listener and the Kiro relay) has nothing to check again, and its stream keeps the behaviour that admission has on every other route: it ends when the client leaves or stops reading for 120 seconds, when the gateway stops, and when its conversation is deleted. (6) SSE streams and `wait` requests are counted together: at most 10 at once, the number (8) applies to waits; one more is 429 concurrency_limit with `limit: event_streams` and `Retry-After: 1`, before any frame is sent. The instance ceiling `crew_api.max_event_streams` is not built. (7) Each event is one `data:` line of JSON in which every control character and every character outside ASCII is escaped, so no text an event carries can end its line or start another frame; `id:` and `event:` hold only the `seq` and the event type. Instance stream amendments, 2026-12-04, proposed: (1) The instance stream (a request with no `conversation`) is served to the machine owner alone. The owner's instance stream is numbered from 1 on its own and holds every instance event of this Kiro Crew, whichever grant or conversation it is about. A grant's own instance stream, numbered for that grant alone, is not served yet: an app credential that sends no `conversation` is answered 403 owner_only before anything is read. (2) The instance stream holds conversation.created when a conversation is made, by `POST /v1/conversations` or by a `POST /v1/responses` turn that starts one; conversation.deleted when `DELETE /v1/conversations/{conversation_id}` removes one; and grant.revoked when a grant made through local authorization is revoked, by the owner, by the app at `/oauth/revoke`, or by the gateway when an authorization code or a rotated-out refresh token is used again. A conversation removed because its retention is over and a grant that expires send no event. grant.revoked follows the stored record: it is sent when a call stores the grant as revoked, and not when the call stores nothing, because the grant was already revoked or is past its expiry (the owner's revoke of a grant past its expiry is 404, and a token the app presents for one drops the grant from the record). conversation.updated, notice and bot.reply are not sent; bot.turn.completed is sent as POST /v1/crew/bots/{bot_id}/wake says. (3) conversation.created and conversation.deleted carry the conversation's id as `conversation` and an empty `data`: no title, model or metadata; read the conversation for those. grant.revoked carries a null `conversation` and `data` with `grant_id` alone: no reason and not the app's name. `response` is null on every instance event. (4) An instance event is stored after the change it reports is stored, and never for a change that was not stored. Revoking a grant that is already revoked sends none, and a retried `POST /v1/conversations` answered from its `Idempotency-Key` sends none. When the event cannot be stored the change stands and the instance stream is broken, as (5) of the amendments of 2026-11-27 says for a conversation stream; a change that fails after its record may already be stored breaks the stream too. A gateway that stops between a change and its event, with or without its shutdown step, leaves the instance stream broken for the gateway that starts next. The limit: when the stream's open marker cannot be stored, a gateway that stops between a change and its event forgets the event, and a loss that cannot be stored either is held in memory at most, until the stream is next written whole or the gateway stops. A power loss can also undo a conversation's creation or deletion whose directory could not be synced, while its event stays. (5) The instance stream is kept with no time limit and holds at most 8 MiB, the limit of a conversation stream; when full it drops its oldest events as a full conversation stream does, and a `since` that would pass over a dropped event is 410 resync_required. After a 410 on the instance stream, read `GET /v1/conversations` and `GET /v1/crew/owner/grants`, then continue from `latest_seq`. (6) The instance stream is served as paged JSON and as SSE with the same parameters, cursor rules and ending as a conversation stream, except that no conversation can be deleted under it. Instance streams count toward the same 10 as conversation streams and `wait` requests. Amendments, 2026-12-09, proposed: (1) The 10 of (8) and of the 2026-12-04 amendment (6) are counted for each caller on its own: the machine owner, and each grant, whichever of its tokens it uses. One caller's streams and waits never make another's request 429. The instance ceiling is not built. (2) A `wait` request of an app credential checks the credential again before it answers. A grant revoked, expired or paused while it waited gets the 401 or 403 it would get now, and no events. (3) A conversation stream needs conversations:read: a credential without it is 403 insufficient_scope there, whatever other scope it holds. Chat turn event delivery amendments, 2026-12-11, accepted by maintainer rayrayxu on 2026-12-12; they replace the 2026-12-04 instance stream amendment (1) where it says the instance stream is served to the machine owner alone: (1) An app credential reads its own grant's instance stream with no `conversation` when its grant holds chats:list. The stream is numbered for that grant alone. A credential that does not hold chats:list is answered 403 insufficient_scope there, whatever other scope it holds. (2) chat.turn.completed is written to the stream of every grant that may list the chat when the turn ends, and to the machine owner's stream. A grant that is paused when the turn ends is not sent it; after a resume, the app reads GET /v1/crew/chats. (3) `data.turn` is the turn's number in the chat's own log. It increases with each turn of a chat and is not consecutive: a turn that wrote more rows moves it further, so a client does no arithmetic on it. A turn that regenerates an earlier reply carries the number of the turn it repeats. (4) A turn of POST /v1/responses or POST /v1/chat/completions sends turn.completed on its conversation stream and never chat.turn.completed. (5) Two kinds of stop can leave a turn's event unwritten, and in both the readers are told. A gateway that stops without its shutdown step, after it opened a reader's instance stream, leaves that stream broken for the gateway that starts next; the gateway opens the owner's stream and that of every grant that may list chats soon after it starts, a grant's when the grant is made, and each stream before it writes a turn's event there. A shutdown that cannot write a queued event within its wait (at most 1 second) leaves the same streams broken. In both cases, from the first read after the restart, a cursor older than the stop is answered 410 resync_required, until the reader reads GET /v1/crew/chats again and continues from `latest_seq`. So a turn that ended just before such a stop, whose event was never written, is not missed. A turn that ends after the shutdown step began counts as one the shutdown cut off (item 5 of the chat turn events amendment): its event may be missing, and a client reads GET /v1/crew/chats again when its stream reconnects. (6) While the gateway cannot read its grant record, a grant's instance stream is not written and the grant is not told: a turn that ends then reaches the owner's stream alone. Once the record can be read again, an app that needs certainty reads GET /v1/crew/chats. (7) The gateway checks that a chat is still open when its turn ends, and then writes the event. A chat closed between that check and the write can still be named by that one event, so a client ignores a chat.turn.completed whose `chat` is not in its latest read of GET /v1/crew/chats, or reads the list again. (8) A grant's instance stream is deleted after the grant is revoked, and after an expired grant is dropped from the grant record, which happens when the gateway next writes that record or starts. The grant's credential is refused from then on, so no reader can read the stream again. Amendments, 2026-12-14, proposed: (1) On an instance stream, a page whose `has_more` is false holds every event after `since` that the credential is sent, up to `latest_seq`, so a client continues from `latest_seq`. (2) On SSE, when the gateway reads past the last event it sent over events the credential is not sent, it sends one frame that holds only `id:`, the last `seq` it read; it sets the client's last event id and is no event. Chat list events amendment, 2026-12-14, proposed: (1) Four more events are sent on the instance stream for the user's dashboard chats, to the readers and under the rule of chat.turn.completed: chat.created when a chat the list shows opens or comes into the list, chat.closed when it closes or leaves the list, chat.updated when a field of its row in GET /v1/crew/chats changes, and chat.turn.started when a turn opens in the chat's crew log. Each carries `chat`; chat.created and chat.updated also carry `status`, the row's status now; chat.updated also carries `changed`, the names of the fields that changed, in the row's order; chat.turn.started also carries `turn`, the number chat.turn.completed carries for the same turn. None carries a title, message text, tool, model or person. (2) A grant whose rows carry no titles is not told of a change of `title` alone, and its `changed` never names `title`. (3) While a chat's status is `running`, a change of `last_activity_at` alone sends no event; the chat's next event names it in `changed`. (4) The gateway compares each list it sends the dashboard with the rows it last reported, so a burst of changes between two lists is reported once, and the events of one chat are in the order the changes were seen. (5) A gateway that stops with its shutdown step keeps the rows it last reported. After a gateway restart, an app may receive chat.created for a chat it already knows. Treat chat.created as create-or-replace by chat id. During restore, chat.closed is sent only from the first complete list after the restore for saved chats that never returned; a gateway that stops without that step leaves the streams to resync, as (5) of the chat turn event delivery amendments says. (6) A client applies these events to its copy of the list: chat.created creates or replaces the chat by chat id, chat.updated sets its status, and chat.closed removes it. After a 410 it reads GET /v1/crew/chats and continues from `latest_seq`. (7) Served on both forms of the instance stream, to the machine owner and to a local app credential whose grant holds chats:list. Chat event stream amendment, 2026-12-15, proposed: (1) With `?chat={chat_id}`, GET /v1/crew/events answers the stream of one dashboard chat: turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided and turn.completed, under the cursor rules of a conversation stream. It serves the machine owner alone until a scope for reading chats exists: an app credential gets 403 owner_only whatever its scopes, and a request that names a chat and a conversation is 400. A chat's stream starts the first time a caller opens it and is kept while the chat is open, at most 8 MiB; a cursor from before its start is 410. A chat the list does not show to the caller is answered as an unknown id, 404. (2) Each event carries `turn`, the crew-log turn number chat.turn.started and chat.turn.completed carry, and ids and state words only: `tool_call_id` for a tool, `completed` and `total` for a plan, `approval_id` and a state for an approval, `role` for a message, `result` for a turn's end; `conversation` and `response` are null. approval.decided carries no `turn`, and neither does a plan.updated sent while no turn runs. A tool's name, arguments and output, a plan's items and a message's text are read from the chat's items. (3) tool.called is sent once per tool call, and tool.completed once, when the call ends. message.created is sent when a turn's reply is in the chat's items, before turn.completed. (4) A turn that joins a running turn (a steer) sends no event of its own; a turn refused before it reaches the agent sends neither turn.started nor turn.completed. (5) An approval's end is sent when the gateway's approval record stores it; an approval that was waiting when the gateway stopped sends no approval.decided, and the stream reads as broken (410) on the next start. (6) At most 64 events wait to be written; past that, events are dropped and every open chat stream answers 410, at the overflow's start and again at its end. Channel events amendment, 2026-12-16, proposed, planned: (1) The events of every channel a caller is a member of are also sent on its instance stream, the same events GET /v1/crew/channels/{channel_id}/events sends, each carrying `channel`: on the owner's stream for every channel of this Kiro Crew, and on a grant's own stream for the channels its grant is a member of while it holds channels:read, which this operation will then accept in place of the other scopes. The instance stream keeps its integer `seq`; a channel's own stream has the channel cursor. (2) channel.message.created carries the message id, the author, author_kind, mentions and `preview`, the first 200 characters of the text (a proposal with no measured data behind it), and never the full text; read it from GET /v1/crew/channels/{channel_id}/messages/{message_id}. (3) An approval a channel turn waits on is sent as approval.requested with `channel` and `approval_id`, and is answered at POST /v1/crew/owner/approvals/{approval_id}/decision. Not served: no channel event is sent yet.",
+        "description": "Filtered by the scopes held: conversations:read receives events of this grant's conversations; instance:read receives instance-level notices sent to this grant that belong to no conversation; bots:wake receives the Bot events of the turns this grant woke; chats:list receives chat.turn.completed for the chats GET /v1/crew/chats lists to this grant. A credential receives each class it holds a scope for; with none of them, 403 insufficient_scope. With Accept: text/event-stream the answer is SSE: each message's id: is the seq and event: is the type, and a comment line every 15 seconds keeps an idle connection alive. Otherwise the answer is paged JSON. An event is stored before it is sent; a slow client is disconnected instead of losing events. One user, one crew and one grant may hold at most 10 concurrent streams in total, and refreshing the access token does not reset the count; the whole crew also has a ceiling, crew_api.max_event_streams (configurable, default 100). Past either, 429 concurrency_limit. Retention: stored responses (with the stream events used to resume), the event index, resolved approvals and uploaded files are all kept 30 days by default; the owner can set `crew_api.retention_days` in the crew settings to 1 to 365 days. Deleting a conversation deletes its responses and events. When since is older than the oldest retained event, 410 resync_required with oldest_seq and latest_seq in the body. The instance stream is numbered separately for each grant. Served so far: the conversation stream as paged JSON, with `since`, `limit` and `wait`, and as SSE, with `since` and `Last-Event-ID`, and the events turn.started, message.created, approval.requested, approval.decided and turn.completed, to the machine owner and to a local app credential, each for the conversations it started itself (an app: the ones its grant opened; any other conversation is 404); and the instance stream, in both forms: to the machine owner, with the events conversation.created, conversation.deleted, grant.revoked and chat.turn.completed; to a local app credential whose grant holds chats:list, its own grant's stream, with chat.turn.completed for the chats GET /v1/crew/chats lists to it, as the chat turn event delivery amendments, 2026-12-11, accepted by maintainer rayrayxu on 2026-12-12, say. Not served yet: the other instance events on an app's own instance stream; the `bot` parameter is not read; the other event types are not sent; the event retention setting and the instance ceiling on concurrent streams are not built. The instance stream also holds bot.turn.completed for the wakes of POST /v1/crew/bots/{bot_id}/wake: the owner's own wakes on the owner's stream, and a grant's wakes on its own stream, served to a local app credential whose token holds bots:wake. The owner's stream also holds it for the wakes of POST /v1/crew/owner/bots/{slug}/wake (amendment, 2026-12-23, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8026302713). It also holds, proposed 2026-12-21, the end of each POST /v1/responses turn sent with background: true, as response.completed, response.failed, response.incomplete or response.cancelled, on the stream of the caller that started it: the owner's, or the grant's, served to a local app credential whose token holds conversations:read. While a conversation's stream or a grant's instance stream is open, a credential that loses a scope that gave it these events is sent no more of them: a wait is answered 403 insufficient_scope, and an SSE stream ends with no frame. The next request is judged by the scopes left. An SSE stream is judged before each write, which holds the events that are ready, up to 64 KiB, or one larger event alone (amendment, 2026-12-23, proposed): access taken away while a write is on its way lets at most that write out. Amendments, 2026-11-27, accepted by a maintainer on 2026-12-02, except item (4), which stays proposed: (1) A conversation's `seq` counts the events the gateway wrote for that conversation, from 1, whichever engine session each turn ran on. (2) A conversation's events are kept as long as the conversation, less the oldest ones a full stream drops (5), and deleted with it; a conversation made before the gateway served this operation has no earlier events. (3) message.created is sent when its turn ends, for each item of the turn that the history then lists, because a running turn is not in the history. (4) approval.requested and approval.decided are sent for a tool approval that a turn `POST /v1/responses` runs in the conversation waits on, not for one a background run asks for. approval.requested carries `approval_id` and no `tool` or `reason`: the gateway keeps neither on disk, and an event is stored before it is sent. It is sent once the approval is stored, so the Owner approval routes read the same id; an approval that cannot be stored is not announced and leaves the stream broken, as in (5). approval.decided carries `approval_id`, `state` and, when `state` is expired, `expired_reason`, as the approval reads them: a Stop pressed while it waited reads denied, a turn cancelled while it waited reads expired with turn_cancelled, and approval.decided carries that reason, and there is no `decided_by`. It is sent once the ending of the approval is stored; an ending that cannot be stored is not announced and leaves the stream broken, as in (5). No approval.decided is sent after its turn's turn.completed, nor for an approval the gateway's stop cut, which also reads expired with reason gateway_restart after the restart. (5) An event that cannot be stored never changes its turn. The stream is then broken: every request that names `since` is 410 resync_required, with the newest `seq` that is stored as `latest_seq`, until the stream can be read and written whole again. The gateway then stores a gap in the stream, numbered one above its newest `seq`, and a `since` below a gap is 410 resync_required; no number is given to a gap from memory. A stream that cannot be read is 503 instance_unavailable. A stream file that cannot be believed is replaced by one gap above the highest `seq` it names, wherever in the file. A gateway that stops while a turn of a conversation is running leaves that stream broken for the gateway that starts next, because the end of the turn was not stored. When no note that a stream is broken can be stored, it is held in memory and a gateway restart forgets it. A stream that has reached its size limit drops its oldest events to store a new one, and a `since` that would pass over a dropped event is 410 resync_required, with the oldest kept `seq` as `oldest_seq`; a `since` of the newest dropped `seq` passes over no dropped event. (6) A `since` past the newest `seq` is 410 resync_required. (7) A `since`, `limit` or `wait` outside what the parameters allow is 400 invalid_request; the 400 and 422 responses are part of this amendment. (8) At most 10 requests wait (`wait`) at once, the number this operation proposes for one user's streams; one more is 429 concurrency_limit with `limit: event_streams`. Amendments, 2026-12-04, proposed: (1) The answer is SSE when the `Accept` request header names `text/event-stream`, whatever else it names; there is no query parameter for it. On SSE, `limit` and `wait` are checked as for paged JSON and not used. A browser's `EventSource` cannot send an `Authorization` header; a client that holds a bearer credential reads the stream with `fetch`, which can, and sends `Last-Event-ID` itself on reconnect. (2) The `Last-Event-ID` request header is read on SSE alone. When it is sent and not empty it is the cursor, in place of `since`; an empty one counts as not sent. A value that is not a whole number of 0 or more is 400 invalid_request; a value that cannot be continued from is 410 resync_required, as for `since`. (3) An SSE stream opens with one frame that holds only `id:`, the cursor it starts from: the one sent, or the newest `seq` when none was sent. It sets the client's last event id and is no event. (4) When an open SSE stream can no longer be continued from the last `seq` it sent (the stream broke, or a full stream dropped events not yet sent), it sends one `event: error` frame with no `id:`, whose `data:` is the error body of 410 resync_required with `oldest_seq` and `latest_seq`, and closes. A reconnect is then answered 410. In a browser, `EventSource` also fires its own `error` event, with no `data`, on the same listener when a connection drops or a reconnect is refused; a client tells this frame from it by `data` being present. After the 410, `EventSource` stops reconnecting. (5) An SSE stream ends when the client leaves, when the gateway stops, when its conversation is deleted (a reconnect is then 404), when the client stops reading for 120 seconds (the gateway's deadline for any SSE write), and when the credential it was opened with is no longer valid (signed out, expired or revoked) or, for an app credential, when the owner has paused its grant. No frame is sent after the check fails, and the reconnect is 401, or 403 grant_paused for a paused grant. That credential is checked again no later than 15 seconds (the keepalive interval) after the last check, except while one write is blocked on a client that reads slowly, which can last up to 120 seconds, or one read of the stream's record is in progress; so such a stream ends at most 15 seconds after the write or read in progress ends, and sends no frame after the check fails, and the reconnect is 401. A request admitted without a credential of its own (the owner's implicit local session, and an admission that publishes none, such as the tailnet direct listener and the Kiro relay) has nothing to check again, and its stream keeps the behaviour that admission has on every other route: it ends when the client leaves or stops reading for 120 seconds, when the gateway stops, and when its conversation is deleted. (6) SSE streams and `wait` requests are counted together: at most 10 at once, the number (8) applies to waits; one more is 429 concurrency_limit with `limit: event_streams` and `Retry-After: 1`, before any frame is sent. The instance ceiling `crew_api.max_event_streams` is not built. (7) Each event is one `data:` line of JSON in which every control character and every character outside ASCII is escaped, so no text an event carries can end its line or start another frame; `id:` and `event:` hold only the `seq` and the event type. Instance stream amendments, 2026-12-04, proposed: (1) The instance stream (a request with no `conversation`) is served to the machine owner alone. The owner's instance stream is numbered from 1 on its own and holds every instance event of this Kiro Crew, whichever grant or conversation it is about. A grant's own instance stream, numbered for that grant alone, is not served yet: an app credential that sends no `conversation` is answered 403 owner_only before anything is read. (2) The instance stream holds conversation.created when a conversation is made, by `POST /v1/conversations` or by a `POST /v1/responses` turn that starts one; conversation.deleted when `DELETE /v1/conversations/{conversation_id}` removes one; and grant.revoked when a grant made through local authorization is revoked, by the owner, by the app at `/oauth/revoke`, or by the gateway when an authorization code or a rotated-out refresh token is used again. A conversation removed because its retention is over and a grant that expires send no event. grant.revoked follows the stored record: it is sent when a call stores the grant as revoked, and not when the call stores nothing, because the grant was already revoked or is past its expiry (the owner's revoke of a grant past its expiry is 404, and a token the app presents for one drops the grant from the record). conversation.updated, notice and bot.reply are not sent; bot.turn.completed is sent as POST /v1/crew/bots/{bot_id}/wake says. (3) conversation.created and conversation.deleted carry the conversation's id as `conversation` and an empty `data`: no title, model or metadata; read the conversation for those. grant.revoked carries a null `conversation` and `data` with `grant_id` alone: no reason and not the app's name. `response` is null on every instance event. (4) An instance event is stored after the change it reports is stored, and never for a change that was not stored. Revoking a grant that is already revoked sends none, and a retried `POST /v1/conversations` answered from its `Idempotency-Key` sends none. When the event cannot be stored the change stands and the instance stream is broken, as (5) of the amendments of 2026-11-27 says for a conversation stream; a change that fails after its record may already be stored breaks the stream too. A gateway that stops between a change and its event, with or without its shutdown step, leaves the instance stream broken for the gateway that starts next. The limit: when the stream's open marker cannot be stored, a gateway that stops between a change and its event forgets the event, and a loss that cannot be stored either is held in memory at most, until the stream is next written whole or the gateway stops. A power loss can also undo a conversation's creation or deletion whose directory could not be synced, while its event stays. (5) The instance stream is kept with no time limit and holds at most 8 MiB, the limit of a conversation stream; when full it drops its oldest events as a full conversation stream does, and a `since` that would pass over a dropped event is 410 resync_required. After a 410 on the instance stream, read `GET /v1/conversations` and `GET /v1/crew/owner/grants`, then continue from `latest_seq`. (6) The instance stream is served as paged JSON and as SSE with the same parameters, cursor rules and ending as a conversation stream, except that no conversation can be deleted under it. Instance streams count toward the same 10 as conversation streams and `wait` requests. Amendments, 2026-12-09, proposed: (1) The 10 of (8) and of the 2026-12-04 amendment (6) are counted for each caller on its own: the machine owner, and each grant, whichever of its tokens it uses. One caller's streams and waits never make another's request 429. The instance ceiling is not built. (2) A `wait` request of an app credential checks the credential again before it answers. A grant revoked, expired or paused while it waited gets the 401 or 403 it would get now, and no events. (3) A conversation stream needs conversations:read: a credential without it is 403 insufficient_scope there, whatever other scope it holds. Chat turn event delivery amendments, 2026-12-11, accepted by maintainer rayrayxu on 2026-12-12; they replace the 2026-12-04 instance stream amendment (1) where it says the instance stream is served to the machine owner alone: (1) An app credential reads its own grant's instance stream with no `conversation` when its grant holds chats:list. The stream is numbered for that grant alone. A credential that does not hold chats:list is answered 403 insufficient_scope there, whatever other scope it holds. (2) chat.turn.completed is written to the stream of every grant that may list the chat when the turn ends, and to the machine owner's stream. A grant that is paused when the turn ends is not sent it; after a resume, the app reads GET /v1/crew/chats. (3) `data.turn` is the turn's number in the chat's own log. It increases with each turn of a chat and is not consecutive: a turn that wrote more rows moves it further, so a client does no arithmetic on it. A turn that regenerates an earlier reply carries the number of the turn it repeats. (4) A turn of POST /v1/responses or POST /v1/chat/completions sends turn.completed on its conversation stream and never chat.turn.completed. (5) Two kinds of stop can leave a turn's event unwritten, and in both the readers are told. A gateway that stops without its shutdown step, after it opened a reader's instance stream, leaves that stream broken for the gateway that starts next; the gateway opens the owner's stream and that of every grant that may list chats soon after it starts, a grant's when the grant is made, and each stream before it writes a turn's event there. A shutdown that cannot write a queued event within its wait (at most 1 second) leaves the same streams broken. In both cases, from the first read after the restart, a cursor older than the stop is answered 410 resync_required, until the reader reads GET /v1/crew/chats again and continues from `latest_seq`. So a turn that ended just before such a stop, whose event was never written, is not missed. A turn that ends after the shutdown step began counts as one the shutdown cut off (item 5 of the chat turn events amendment): its event may be missing, and a client reads GET /v1/crew/chats again when its stream reconnects. (6) While the gateway cannot read its grant record, a grant's instance stream is not written and the grant is not told: a turn that ends then reaches the owner's stream alone. Once the record can be read again, an app that needs certainty reads GET /v1/crew/chats. (7) The gateway checks that a chat is still open when its turn ends, and then writes the event. A chat closed between that check and the write can still be named by that one event, so a client ignores a chat.turn.completed whose `chat` is not in its latest read of GET /v1/crew/chats, or reads the list again. (8) A grant's instance stream is deleted after the grant is revoked, and after an expired grant is dropped from the grant record, which happens when the gateway next writes that record or starts. The grant's credential is refused from then on, so no reader can read the stream again. Amendments, 2026-12-14, proposed: (1) On an instance stream, a page whose `has_more` is false holds every event after `since` that the credential is sent, up to `latest_seq`, so a client continues from `latest_seq`. (2) On SSE, when the gateway reads past the last event it sent over events the credential is not sent, it sends one frame that holds only `id:`, the last `seq` it read; it sets the client's last event id and is no event. Chat list events amendment, 2026-12-14, proposed: (1) Four more events are sent on the instance stream for the user's dashboard chats, to the readers and under the rule of chat.turn.completed: chat.created when a chat the list shows opens or comes into the list, chat.closed when it closes or leaves the list, chat.updated when a field of its row in GET /v1/crew/chats changes, and chat.turn.started when a turn opens in the chat's crew log. Each carries `chat`; chat.created and chat.updated also carry `status`, the row's status now; chat.updated also carries `changed`, the names of the fields that changed, in the row's order; chat.turn.started also carries `turn`, the number chat.turn.completed carries for the same turn. None carries a title, message text, tool, model or person. (2) A grant whose rows carry no titles is not told of a change of `title` alone, and its `changed` never names `title`. (3) While a chat's status is `running`, a change of `last_activity_at` alone sends no event; the chat's next event names it in `changed`. (4) The gateway compares each list it sends the dashboard with the rows it last reported, so a burst of changes between two lists is reported once, and the events of one chat are in the order the changes were seen. (5) A gateway that stops with its shutdown step keeps the rows it last reported. After a gateway restart, an app may receive chat.created for a chat it already knows. Treat chat.created as create-or-replace by chat id. During restore, chat.closed is sent only from the first complete list after the restore for saved chats that never returned; a gateway that stops without that step leaves the streams to resync, as (5) of the chat turn event delivery amendments says. (6) A client applies these events to its copy of the list: chat.created creates or replaces the chat by chat id, chat.updated sets its status, and chat.closed removes it. After a 410 it reads GET /v1/crew/chats and continues from `latest_seq`. (7) Served on both forms of the instance stream, to the machine owner and to a local app credential whose grant holds chats:list. Chat event stream amendment, 2026-12-15, proposed: (1) With `?chat={chat_id}`, GET /v1/crew/events answers the stream of one dashboard chat: turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided and turn.completed, under the cursor rules of a conversation stream. It serves the machine owner alone until a scope for reading chats exists: an app credential gets 403 owner_only whatever its scopes, and a request that names a chat and a conversation is 400. A chat's stream starts the first time a caller opens it and is kept while the chat is open, at most 8 MiB; a cursor from before its start is 410. A chat the list does not show to the caller is answered as an unknown id, 404. (2) Each event carries `turn`, the crew-log turn number chat.turn.started and chat.turn.completed carry, and ids and state words only: `tool_call_id` for a tool, `completed` and `total` for a plan, `approval_id` and a state for an approval, `role` for a message, `result` for a turn's end; `conversation` and `response` are null. approval.decided carries no `turn`, and neither does a plan.updated sent while no turn runs. A tool's name, arguments and output, a plan's items and a message's text are read from the chat's items. (3) tool.called is sent once per tool call, and tool.completed once, when the call ends. message.created is sent when a turn's reply is in the chat's items, before turn.completed. (4) A turn that joins a running turn (a steer) sends no event of its own; a turn refused before it reaches the agent sends neither turn.started nor turn.completed. (5) An approval's end is sent when the gateway's approval record stores it; an approval that was waiting when the gateway stopped sends no approval.decided, and the stream reads as broken (410) on the next start. (6) At most 64 events wait to be written; past that, events are dropped and every open chat stream answers 410, at the overflow's start and again at its end. Questions amendment, 2026-12-23, proposed: question.requested and question.resolved are sent to the machine owner alone when a question of a chat GET /v1/crew/chats lists begins and stops waiting: on the instance stream with `chat`, and on the chat's stream with `turn` while a turn runs. They carry the question's id, its kind and state words; the question is read and answered at /v1/crew/owner/questions. They say when to read that list. An open stream or wait does not itself let a question card open: only one GET whose answer holds the whole pending list does. A client skips an event type it does not know. A gateway that stops while a question waits leaves the streams that announced it to resync (410). Channel events amendment, 2026-12-16, proposed, planned: (1) The events of every channel a caller is a member of are also sent on its instance stream, the same events GET /v1/crew/channels/{channel_id}/events sends, each carrying `channel`: on the owner's stream for every channel of this Kiro Crew, and on a grant's own stream for the channels its grant is a member of while it holds channels:read, which this operation will then accept in place of the other scopes. The instance stream keeps its integer `seq`; a channel's own stream has the channel cursor. (2) channel.message.created carries the message id, the author, author_kind, mentions and `preview`, the first 200 characters of the text (a proposal with no measured data behind it), and never the full text; read it from GET /v1/crew/channels/{channel_id}/messages/{message_id}. (3) An approval a channel turn waits on is sent as approval.requested with `channel` and `approval_id`, and is answered at POST /v1/crew/owner/approvals/{approval_id}/decision. Not served: no channel event is sent yet.",
         "operationId": "listEvents",
         "parameters": [
           {
@@ -14200,6 +14577,8 @@
                   "chat.updated",
                   "chat.closed",
                   "chat.turn.started",
+                  "question.requested",
+                  "question.resolved",
                   "response.completed",
                   "response.failed",
                   "response.incomplete",
@@ -19279,6 +19658,384 @@
         "x-crew-phase": "2",
         "x-crew-scope": "grants:manage",
         "x-crew-spec-operation-id": "post_v1_crew_owner_grants_grant_id_resume",
+        "x-crew-status": "available",
+        "x-crew-tier": "owner"
+      }
+    },
+    "/v1/crew/owner/questions": {
+      "get": {
+        "description": "Proposed amendment, 2026-12-23. Lists the questions the user's chats wait on, in one state, oldest first: a question card an agent's tool call waits on (choice), a form (form) of an MCP server or of the agent, and a link (link) an MCP server sent. A question of a chat GET /v1/crew/chats does not list is not in the list. The card that asks before a browser step runs (js, cdp, http_get, upload) approves a step, so it is not in the list and stays with the dashboard. With no dashboard open, a question card opens only if the whole pending list was read, in one request, in the last 60 seconds. A client that answers questions therefore sends this GET with limit=100 every 20 to 30 seconds. The read counts when it has no chat and no after and its answer holds the whole list (has_more false), once that answer was sent. A HEAD, a read with chat, a page of a longer list (the last page too), a read of ended questions or of one question, a refused read, an answer whose client left before all of it was sent, and an open GET /v1/crew/events stream or wait do not count. While more than 100 questions wait, no read counts. So, at most 60 seconds after the last read that did, no new question card opens without a dashboard, and the tool call is told at once that nobody can answer; the questions already waiting are not affected and are read page by page. 60 seconds is a chosen number that survives one missed read; when the client stops, a card can still open for at most 60 more seconds. A card already open waits until it is answered or expires. The events question.requested and question.resolved say when to read. A form and a link wait whether or not the list was read. Questions are kept in memory only, with the 1,000 that ended last. The answer is Cache-Control: no-store. The host owner's credential is required; Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.",
+        "operationId": "listOwnerQuestions",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "pending, answered, declined, expired or withdrawn. Default: pending.",
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/OwnerQuestionState"
+            }
+          },
+          {
+            "description": "Only questions of this chat, a chat_ id GET /v1/crew/chats lists. Such a read does not let a question card open.",
+            "in": "query",
+            "name": "chat",
+            "required": false,
+            "schema": {
+              "pattern": "^chat_",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Start after this que_ id. It must be in the list the other parameters select.",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "pattern": "^que_",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerQuestionList"
+                }
+              }
+            },
+            "description": "The questions",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestNoQuota"
+          },
+          "401": {
+            "$ref": "#/components/responses/OwnerUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/OwnerForbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/InstanceUnavailableNoQuota"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "List waiting questions",
+        "tags": [
+          "questions"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": "questions:answer",
+        "x-crew-spec-operation-id": "get_v1_crew_owner_questions",
+        "x-crew-stability": "preview",
+        "x-crew-status": "available",
+        "x-crew-tier": "owner"
+      }
+    },
+    "/v1/crew/owner/questions/{question_id}": {
+      "get": {
+        "description": "Proposed amendment, 2026-12-23. Returns one question by its que_ id, in whatever state it is. An id the gateway never gave, one from before a gateway restart, and one of a chat GET /v1/crew/chats does not list are 404 alike. The answer is Cache-Control: no-store. The host owner's credential is required; Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.",
+        "operationId": "getOwnerQuestion",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "que_ id",
+            "in": "path",
+            "name": "question_id",
+            "required": true,
+            "schema": {
+              "pattern": "^que_",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerQuestion"
+                }
+              }
+            },
+            "description": "The question",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/OwnerUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/OwnerForbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundNoQuota"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/InstanceUnavailableNoQuota"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Read one question",
+        "tags": [
+          "questions"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": "questions:answer",
+        "x-crew-spec-operation-id": "get_v1_crew_owner_questions_question_id",
+        "x-crew-stability": "preview",
+        "x-crew-status": "available",
+        "x-crew-tier": "owner"
+      }
+    },
+    "/v1/crew/owner/questions/{question_id}/answer": {
+      "post": {
+        "description": "Proposed amendment, 2026-12-23. Answers one waiting question. The answer goes to the question the id was given to and never to a later one. The first valid answer wins, whether it comes from here or from the dashboard: a later one gets 409 question_already_resolved. The answer is not in this response, in a later read or in an event. The response is Cache-Control: no-store. The host owner's credential is required; Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.",
+        "operationId": "answerOwnerQuestion",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "que_ id",
+            "in": "path",
+            "name": "question_id",
+            "required": true,
+            "schema": {
+              "pattern": "^que_",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnerQuestionAnswer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerQuestion"
+                }
+              }
+            },
+            "description": "The question after the answer",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "invalid_answer": {
+                    "summary": "One of the questions has no answer.",
+                    "value": {
+                      "error": {
+                        "code": "invalid_answer",
+                        "message": "q2 needs a text answer",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "invalid_request_error"
+                      }
+                    }
+                  },
+                  "invalid_request": {
+                    "summary": "The body is not a JSON object.",
+                    "value": {
+                      "error": {
+                        "code": "invalid_request",
+                        "message": "the body must be a JSON object",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "invalid_request_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "400: invalid_request, invalid_answer. invalid_answer: the answer does not fit the question; it goes on waiting for another one, and the message names the field and never its value.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/OwnerUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/OwnerForbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundNoQuota"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "question_already_resolved": {
+                    "summary": "Nobody answered in time.",
+                    "value": {
+                      "error": {
+                        "code": "question_already_resolved",
+                        "ended_reason": "timeout",
+                        "message": "this question no longer waits",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "state": "expired",
+                        "type": "conflict_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "question_already_resolved: the question was answered, declined, expired or withdrawn before; the error carries state and, when there is one, ended_reason",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLargeNoQuota"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "unsupported_media_type": {
+                    "summary": "The body is not declared as JSON.",
+                    "value": {
+                      "error": {
+                        "code": "unsupported_media_type",
+                        "message": "JSON body requires Content-Type: application/json",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "invalid_request_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "415: unsupported_media_type, the Content-Type of the body is not JSON. A compressed body is unsupported_content_encoding. It is refused before the route, so its answer is not this error object: the code is at the top level, and the two headers are absent. Either way the question goes on waiting.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/InstanceUnavailableNoQuota"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Answer a question",
+        "tags": [
+          "questions"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": "questions:answer",
+        "x-crew-spec-operation-id": "post_v1_crew_owner_questions_question_id_answer",
+        "x-crew-stability": "preview",
         "x-crew-status": "available",
         "x-crew-tier": "owner"
       }

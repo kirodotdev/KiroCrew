@@ -316,3 +316,87 @@ def test_a_second_dropped_send_leaves_the_row_saying_so(tmp_path: Path, inbox: A
     for _ in range(2):
         events.send("sub1", _build(clock, "x" * (40 * 1024)))
         assert events.get("sub1")["health"] == HEALTH_RETRYING
+
+
+def test_ended_rows_hold_no_place_toward_the_limit(tmp_path: Path, inbox: Any) -> None:
+    from kiro_crew.events.api import HEALTH_DENIED, HEALTH_GONE
+
+    address = inbox.ensure(key="chat-1")["address"]
+    events = _events(tmp_path, Flaky(inbox), Clock())
+    for n in range(20):
+        events.put(subscription=_row(f"sub{n:02}", address, uri=f"file:///{n}"))
+    events.set_health("sub00", HEALTH_GONE)
+    events.set_health("sub01", HEALTH_DENIED)
+    events.put(subscription=_row("sub20", address, uri="file:///20"))
+    events.put(subscription=_row("sub21", address, uri="file:///21"))
+    with pytest.raises(Refused) as refused:
+        events.put(subscription=_row("sub22", address, uri="file:///22"))
+    assert refused.value.code == "limit"
+
+
+def test_owed_sends_are_listed_per_source_kind(tmp_path: Path, inbox: Any) -> None:
+    clock = Clock()
+    address = inbox.ensure(key="chat-1")["address"]
+    sender = Flaky(inbox)
+    sender.down.add(address)
+    events = _events(tmp_path, sender, clock)
+    events.put(subscription=_row("sub1", address))
+    with pytest.raises(Fault):
+        events.send("sub1", _build(clock))
+    # A row of another kind owes a send too, as only an MCP event row can.
+    with events._db() as db:
+        db.execute("UPDATE subscription SET source_key='mcp:files' WHERE id='sub1'")
+    events.put(subscription=_row("sub2", address, uri="file:///b"))
+    with pytest.raises(Fault):
+        events.send("sub2", _build(clock))
+    assert events.pending_ids("resource") == ["sub2"]
+    assert events.pending_ids("mcp") == ["sub1"]
+
+
+def test_a_page_and_its_outbox_are_taken_in_one_step(tmp_path: Path, inbox: Any) -> None:
+    address = inbox.ensure(key="chat-1")["address"]
+    events = _events(tmp_path, Flaky(inbox), Clock())
+    events.put(subscription=_row("sub1", address))
+    entries = [("e:a", {"n": 1}), ("e:b", {"n": 2}), ("e:a", {"n": 9})]
+    assert events.take("sub1", state={"cursor": "c1"}, entries=entries) is True
+    assert events.get("sub1")["state"] == {"cursor": "c1"}
+    seq, body = events.outbox_head("sub1")  # type: ignore[misc]
+    assert body == {"n": 1} and events.outbox_size("sub1") == 2  # A key goes in once.
+    events.outbox_done("sub1", seq, wake=("k", "2026-12-26"))
+    assert events.outbox_head("sub1")[1] == {"n": 2}  # type: ignore[index]
+    assert events.outbox_rows() == ["sub1"]
+    assert events.take("nobody", state={}, entries=[("e:x", {})]) is False
+    assert events.outbox_size("nobody") == 0
+    events.delete(id="sub1")
+    assert events.outbox_size("sub1") == 0
+
+
+def test_a_wake_count_outlives_its_row_until_the_day_ends(tmp_path: Path, inbox: Any) -> None:
+    address = inbox.ensure(key="chat-1")["address"]
+    events = _events(tmp_path, Flaky(inbox), Clock())
+    events.put(subscription=_row("sub1", address))
+    events.take("sub1", state={}, entries=[("e:a", {}), ("e:b", {})])
+    for _ in range(2):
+        seq, _body = events.outbox_head("sub1")  # type: ignore[misc]
+        events.outbox_done("sub1", seq, wake=("k", "2026-12-26"))
+    events.delete(id="sub1")
+    assert events.wakes(["k", "other"], "2026-12-26") == {"k": 2}
+    assert events.wakes(["k"], "2026-12-27") == {}
+    events.drop_old_wakes("2026-12-27")
+    assert events.wakes(["k"], "2026-12-26") == {}
+
+
+def test_a_page_filters_by_inbox_and_kind_before_its_limit(
+    tmp_path: Path, inbox: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import kiro_crew.events.local as local
+
+    monkeypatch.setattr(local, "PAGE_ROWS", 2)
+    events = _events(tmp_path, Flaky(inbox), Clock())
+    for n in range(3):
+        events.put(subscription=_row(f"a{n}", "inbox:other"))
+    events.put(subscription=_row("b0", "inbox:mine"))
+    mcp = {**_row("b1", "inbox:mine"), "source": {"kind": "mcp", "server": "files"}}
+    events.put(subscription=mcp)
+    page = events.page(owner="chat-1", to="inbox:mine", kind="resource")
+    assert [r["id"] for r in page["rows"]] == ["b0"] and page["next"] is None
