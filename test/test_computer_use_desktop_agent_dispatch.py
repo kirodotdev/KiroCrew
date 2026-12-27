@@ -354,8 +354,8 @@ def test_a_desktop_sessions_click_names_the_target_for_the_takeover_poll(fake, h
 
 def test_a_desktop_sessions_window_listing_leaves_the_takeover_poll_where_it_is(fake, held) -> None:
     """Listing another app's windows acts on nothing, so it does not name that app as
-    the run's target: the takeover poll stays on the app the run last acted on, and
-    the person taking that app back still pauses the run."""
+    the run's target: the takeover poll keeps to the apps the run has driven, and the
+    listed app is not one of them."""
     _get_state(DESK)
     held.start_run(DESK)
     tools.dispatch_tool(
@@ -364,6 +364,7 @@ def test_a_desktop_sessions_window_listing_leaves_the_takeover_poll_where_it_is(
     text = tools.dispatch_tool("computer_list_windows", LOGIN, session_key=DESK, attested=True)
     assert "window_id 8802" in text, text
     run = held.snapshot()
+    assert [(app.app, app.pid) for app in run.driven] == [("Fake Files", 4101)]
     assert (run.target_app, run.target_pid) == ("Fake Files", 4101)
 
 

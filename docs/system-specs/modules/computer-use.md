@@ -655,8 +655,9 @@ the listing: no tool accepts it as an argument.
   desktop action, and the listing is in it, so in a desktop agent run the hold
   refuses the listing while the run is paused or stopped, or for a chat that is not
   the run's own, as it refuses a click. The listing never names its app to
-  `desktop_agent.note_target`: it acts on nothing, so listing another app leaves the
-  takeover poll on the app the run last acted on. For the same reason it takes no
+  `desktop_agent.note_target`: it acts on nothing, so listing another app names it to
+  nobody: the takeover poll keeps watching the apps the run has driven
+  (`RunState.driven`) and no other. For the same reason it takes no
   drawing down: `desktop_agent.acting()` runs for the other verbs in
   `MUTATING_TOOLS`, as their act may change what a drawing points at, and not for
   the listing, as not for `computer_list_apps`. Pinned by

@@ -539,8 +539,8 @@ def _dispatch(
     #      note. Static prose, refused in band here because a pre-authorized tool
     #      skips the fail-open hooks gate. Reads still answer, except
     #      ``computer_list_windows``: it reads, but it is in ``MUTATING_TOOLS``, so
-    #      the hold refuses it as it refuses a mutating verb. It never moves the
-    #      takeover poll (the target note below skips it).
+    #      the hold refuses it as it refuses a mutating verb. It never names an app
+    #      to the takeover poll (the target note below skips it).
     caller = desktop_agent.desktop_caller(session_key, attested=attested)
     desktop = tool_name in MUTATING_TOOLS and caller.desktop
     run = desktop_agent.run_generation() if desktop else 0
@@ -696,8 +696,8 @@ def _dispatch(
     if desktop and tool_name != TOOL_LIST_WINDOWS:
         desktop_agent.acting()
     if desktop and target is not None and tool_name != TOOL_LIST_WINDOWS:
-        # The takeover poll watches the app the run last acted on. A listing acts on
-        # nothing, so it takes no drawing down and leaves the poll where it is.
+        # The takeover poll watches every app the run has driven. A listing acts on
+        # nothing, so it takes no drawing down and names no app to the poll.
         desktop_agent.note_target(target.name, target.pid)
     try:
         # Every session's pointer-moving call, the only kind that posts to the HID
