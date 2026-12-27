@@ -167,6 +167,9 @@ class _ResumeHold:
         # acceptance is unknown, the request was never sent, or the task store
         # could not complete it.
         self.released = False
+        # A release that still owes the gateway a send: until a final answer
+        # lands, a failed probe must not end the hold and drop it (see probe).
+        self.release_pending = False
 
     def release_deferred(self, ids: set[str]) -> None:
         """Tell the gateway to stop awaiting *ids*, the members settled as deferral-held.
@@ -178,6 +181,7 @@ class _ResumeHold:
         """
         if self.released or not self.parent_id or not ids:
             return
+        self.release_pending = True
         try:
             res = mcp_core._post(
                 f"/api/spawn/{self.parent_id}/release-deferred",
@@ -187,6 +191,10 @@ class _ResumeHold:
             )
         except Exception:
             return  # transport: try again on the next probe
+        # A refused connection proves nothing reached the gateway
+        # (_retry_refused), so the release is still owed: resend it.
+        if isinstance(res, dict) and res.get("refused"):
+            return
         if isinstance(res, dict) and (
             res.get("transport_error")
             or res.get("not_sent")
@@ -195,6 +203,7 @@ class _ResumeHold:
         ):
             return
         self.released = True
+        self.release_pending = False
 
     def probe(self) -> tuple[bool, dict[str, Any] | None]:
         """``(done, note)``: ``done`` False means ask again; ``note`` is the
@@ -220,8 +229,14 @@ class _ResumeHold:
         try:
             st = mcp_core._get(f"/api/spawn/{self.parent_id}/resume?wait_secs={hold:.1f}")
         except Exception:
+            # Unless a deferred release is still owed: advancing to collection
+            # would drop it for good, so hold another step and resend first.
+            if self.release_pending:
+                return False, None
             return True, None  # a gateway that cannot answer is not a reason to hold
         if not isinstance(st, dict) or st.get("error"):
+            if self.release_pending:
+                return False, None
             return True, None
         if st.get("known") is not True or st.get("granted") is not False:
             return True, None
@@ -661,6 +676,10 @@ class _SubAgentsStep(DeferredTool):
             self.hold.release_deferred(self.deferral_settled)
             done, self.resume_note = self.hold.probe()
             self.next_due = mcp_core.time.monotonic()
+            if not done and self.hold.release_pending:
+                # The probe failed at once rather than holding server-side;
+                # pace the release resend instead of spinning until deadline.
+                self.next_due += min(1.0, max(0.0, self.deadline - self.next_due))
             if not done:
                 return None
             self.phase = "collect"
