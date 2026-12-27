@@ -311,6 +311,7 @@
     "resource_critical": "Memoria crítica",
     "resource_posture_tooltip_critical": "Queda muy poca memoria en esta computadora ({{gb}} GB libres). Evita el trabajo pesado en paralelo.",
     "resource_posture_tooltip_tight": "Queda poca memoria en esta computadora ({{gb}} GB libres). El trabajo pesado puede ir más lento.",
+    "resource_posture_tooltip_tight_no_figure": "Queda poca memoria en esta computadora. El trabajo pesado puede ir más lento.",
     "resource_tight": "Memoria baja",
     "subagent_cap": "límite: {{cap}}",
     "notifications": "Notificaciones",

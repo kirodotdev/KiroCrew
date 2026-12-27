@@ -287,6 +287,7 @@
     "resource_critical": "内存严重不足",
     "resource_posture_tooltip_critical": "这台电脑内存严重不足（剩余 {{gb}} GB）。避免繁重的并行工作。",
     "resource_posture_tooltip_tight": "这台电脑内存不足（剩余 {{gb}} GB）。繁重的工作可能会变慢。",
+    "resource_posture_tooltip_tight_no_figure": "这台电脑内存不足。繁重的工作可能会变慢。",
     "resource_tight": "内存紧张",
     "subagent_cap": "上限：{{cap}}",
     "notifications": "通知",
