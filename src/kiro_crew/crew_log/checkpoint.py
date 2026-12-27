@@ -93,6 +93,7 @@ import dataclasses
 import hashlib
 import json
 import logging
+import os
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
@@ -1583,14 +1584,27 @@ def _history_present(handle: CrewLog) -> bool:
 
     ``False`` means the unit is being removed or already is. An error reading the
     directory is reported as PRESENT: it is not evidence of removal, and the
-    savepoint is checked against the log on every read anyway.
+    savepoint is checked against the log on every read anyway. Each listed segment is
+    stat'ed, because under a held listing the list is the record's and a writer that
+    removed the unit since has not changed it.
     """
     try:
-        return bool(_listed_segments(handle.kind, handle.id))
+        return any(_segment_still_there(path) for path in _listed_segments(handle.kind, handle.id))
     except OSError:
         return True
     except Exception:
         return True
+
+
+def _segment_still_there(path: Path) -> bool:
+    """Whether *path* is still there; a stat that fails otherwise than "gone" is present."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    return True
 
 
 def _identity(handle: CrewLog) -> tuple[str, int] | None:

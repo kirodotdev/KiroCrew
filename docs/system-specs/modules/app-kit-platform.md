@@ -111,6 +111,19 @@ checks each state and that a store row not yet drawn is not reported;
 `ChatPanel.hide.test.tsx` checks that the real chat page reports what it drew and
 reports nothing once Split View replaces its transcript.
 
+`ChatPanel` files: `attachRef` (level 122) is filled while the panel's chat is on screen
+(`showChat`, not failed or gone, the host page active) with a function that puts files into
+the panel's composer, and emptied when that ends. `ChatPage`'s resources controller hands
+its own `uploadFiles` to the panel through `ChatPanelAttachContext` (`usePanelFileIntake`),
+so only the chat this panel mounts takes them. They belong to the session on screen when
+the app hands them over, which in a panel with the sessions rail is the one the person
+chose, and a switch while a file uploads does not move it. The files get the
+chat's checks, chips, progress and notices, and a locked composer takes none. It sends
+nothing and needs no manifest permission: the person sees the chip in their own composer
+and decides. `ChatEmbed` has no such prop; its upload stays behind the app's declared paths.
+`ChatPanel.attach.test.tsx` checks the ref over the panel's states, and
+`ChatPanel.hide.test.tsx` that a file reaches the real chat page's composer.
+
 `ChatEmbed` status: `onStatus` takes `ChatPanelStatus`, computed in
 `useEmbedStatus` and reported by `useReportStatus` (`reportStatus.ts`), the
 effect `ChatPanel` reports through. `shown` needs a page for the
@@ -12667,8 +12680,8 @@ first stable shell whose host accepts the declaration. A newer gateway can meet 
 shell: the desktop app's bundled gateway is never newer than the app, but one installed
 separately, run as a service or reached over a tunnel updates on its own. Over an adopted
 record, a shell without the window host (0.12 and earlier) or with one that refuses
-`displays`, `background` and `gutter` (0.13.0-rc.1) draws built-in windows from the pages
-`/app-windows/crew-companion/`, which nothing newer reads. The other way round, this shell
+`displays`, `background` and `gutter` (0.13.0-rc.1) looks for the built-in's pages under
+`/app-windows/crew-companion/`, gets a 404 and shows no window. The other way round, this shell
 over a gateway of 0.13 or older, whose record is still the built-in's and declares no
 windows, shows none; so does a record whose move to the repository has not finished,
 which has no backend either. A fix to the app lands in that repository.

@@ -545,73 +545,6 @@
       "refused_page_title": "Não foi possível carregar {{route}}",
       "retry": "Tentar novamente"
     },
-    "crewCompanion": {
-      "accessory": {
-        "coffee": "Café",
-        "noprop": "Sem adereço",
-        "partyhat": "Chapéu de festa",
-        "popper": "Confete",
-        "shades": "Óculos escuros",
-        "sleepmask": "Máscara de dormir"
-      },
-      "break": {
-        "breathe": {
-          "1": "Que tal algumas respirações lentas?",
-          "2": "Um minuto de respiração pode ajudar.",
-          "3": "Quer respirar comigo por um momento?",
-          "4": "Vamos respirar fundo algumas vezes juntos.",
-          "5": "Uma pausa curta para respirar, se você quiser."
-        },
-        "distance": {
-          "1": "Olhe para algo distante por um momento.",
-          "2": "Dê aos seus olhos uma vista mais longa.",
-          "3": "Descanse os olhos no horizonte por vinte segundos.",
-          "4": "Dê uma olhada pela janela por um instante.",
-          "5": "Deixe os olhos focarem em algo distante."
-        },
-        "stretch": {
-          "1": "Que tal um alongamento?",
-          "2": "Gire os ombros para trás por um segundo.",
-          "3": "Levante e sacuda o corpo.",
-          "4": "Suas costas pediriam um alongamento.",
-          "5": "Um alongamento rápido, e já volta ao trabalho."
-        },
-        "water": {
-          "1": "Que tal uma pausa para beber água?",
-          "2": "Hora de um gole de água.",
-          "3": "Seu copo pediria uma recarga.",
-          "4": "Um pouco de água cairia bem.",
-          "5": "Momento de hidratação — que tal beber algo?"
-        }
-      },
-      "breathe": {
-        "start": "Respire comigo"
-      },
-      "gallery": {
-        "noArt": "Esse companheiro não tinha arte utilizável",
-        "saveFailed": "Falha ao salvar"
-      },
-      "menu": {
-        "change_avatar": "Trocar avatar",
-        "quit": "Desligar companheiro"
-      },
-      "notif": {
-        "finishedTask": "Tarefa concluída",
-        "jobs_finished": "{{count}} tarefas concluídas",
-        "open_session": "Abrir sessão",
-        "stoppedNamed": "Interrompida: {{name}}",
-        "taskStopped": "Tarefa interrompida"
-      },
-      "panel": {
-        "breathe": {
-          "title": "Que tal uma pausa para respirar?"
-        },
-        "close": "Fechar"
-      },
-      "state": {
-        "approval_pending": "Aprovação pendente"
-      }
-    },
     "mochi": {
       "approval": {
         "approve": "Aprovar",
@@ -4264,6 +4197,7 @@
       "set_these_in_the_server_config_before_enabling_i": "Defina-as na configuração do servidor antes de ativá-lo.",
       "source": "Origem",
       "v": "v",
+      "no_install_plan": "Esta entrada não diz como executá-lo, então não dá para adicioná-lo daqui.",
       "waiting_for_the_install_plan_to_load": "Aguardando o carregamento do plano de instalação",
       "detail_load_failed": "Não foi possível carregar os detalhes deste servidor.",
       "search_failed": "Não foi possível pesquisar no registro. Tente novamente.",
@@ -10845,6 +10779,7 @@
         "terminal_output_not_queued_secret": "Cole você mesmo a saída se o agente precisar dela. Ela parecia uma senha ou chave.",
         "program_wake_failed": "Este bot não conseguiu concluir a solicitação do seu programa (ref: {{ref}}) e não vai tentar de novo. Verifique o que ele já fez e faça seu programa enviá-la novamente.",
         "background_job_memory_stopped": "A memória está criticamente baixa, então o {{productName}} está interrompendo a tarefa em segundo plano \"{{description}}\" neste chat. Das tarefas em segundo plano que ele conseguiu medir e interromper, esta era a que usava mais memória ({{mb}} MB).",
+        "queue_removal_unsaved": "Uma mensagem na fila foi removida, mas isso ainda não foi salvo. Se ela for executada após uma reinicialização, pare-a.",
         "webhook_message_waiting": "Uma mensagem de webhook está esperando porque não é possível ler as configurações de webhooks. Ela será executada quando puderem ser lidas de novo."
       },
       "turnBlock": {

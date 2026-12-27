@@ -677,7 +677,7 @@ class TestResolveElement:
         window = _stage_window(fakes, children=[{"role": "AXButton", "title": "Save"}])
         before = snapshot_macos.build_snapshot(_APP, _req())
         button = next(rec for rec in before.elements if rec.role == "AXButton")
-        assert "Save" in render.fingerprint(button)
+        assert button.title == "Save"
 
         kids = fakes.ax.attrs[(window, "AXChildren")]
         child = fakes.heap.payload(kids)[0]

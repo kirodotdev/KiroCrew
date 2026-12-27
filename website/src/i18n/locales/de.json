@@ -607,73 +607,6 @@
       "no_mates_yet_open": "Noch keine Bots — Bots-Seite öffnen",
       "action_open_crewmates": "Bots öffnen"
     },
-    "crewCompanion": {
-      "accessory": {
-        "coffee": "Kaffee",
-        "noprop": "Kein Objekt",
-        "partyhat": "Partyhut",
-        "popper": "Knallbonbon",
-        "shades": "Sonnenbrille",
-        "sleepmask": "Schlafmaske"
-      },
-      "break": {
-        "breathe": {
-          "1": "Lust auf ein paar langsame Atemzüge?",
-          "2": "Eine Minute Atmen könnte helfen.",
-          "3": "Magst du kurz mit mir atmen?",
-          "4": "Lass uns zusammen ein paar langsame Atemzüge nehmen.",
-          "5": "Eine kurze Atempause, wenn du magst."
-        },
-        "distance": {
-          "1": "Schau kurz auf etwas in der Ferne.",
-          "2": "Gönn deinen Augen einen weiten Blick.",
-          "3": "Ruh deine Augen zwanzig Sekunden am Horizont aus.",
-          "4": "Schau kurz aus dem Fenster.",
-          "5": "Lass deinen Blick in die Ferne schweifen."
-        },
-        "stretch": {
-          "1": "Wie wär's mit einer Dehnung?",
-          "2": "Roll kurz die Schultern nach hinten.",
-          "3": "Steh auf und schüttel dich kurz aus.",
-          "4": "Dein Rücken hätte gern eine Dehnung.",
-          "5": "Eine kurze Dehnung, dann geht's weiter."
-        },
-        "water": {
-          "1": "Kurze Wasserpause?",
-          "2": "Zeit für einen Schluck Wasser.",
-          "3": "Dein Glas könnte einen Nachschub vertragen.",
-          "4": "Ein bisschen Wasser täte jetzt gut.",
-          "5": "Kurzer Trink-Check — magst du etwas trinken?"
-        }
-      },
-      "breathe": {
-        "start": "Mit mir atmen"
-      },
-      "gallery": {
-        "noArt": "Dieser Begleiter hatte keine verwendbaren Grafiken",
-        "saveFailed": "Speichern fehlgeschlagen"
-      },
-      "menu": {
-        "change_avatar": "Avatar wechseln",
-        "quit": "Begleiter ausschalten"
-      },
-      "notif": {
-        "finishedTask": "Aufgabe erledigt",
-        "jobs_finished": "{{count}} Aufgaben abgeschlossen",
-        "open_session": "Sitzung öffnen",
-        "stoppedNamed": "Abgebrochen: {{name}}",
-        "taskStopped": "Aufgabe abgebrochen"
-      },
-      "panel": {
-        "breathe": {
-          "title": "Kurze Atempause?"
-        },
-        "close": "Schließen"
-      },
-      "state": {
-        "approval_pending": "Freigabe ausstehend"
-      }
-    },
     "mochi": {
       "approval": {
         "approve": "Genehmigen",
@@ -4192,6 +4125,7 @@
       "set_these_in_the_server_config_before_enabling_i": "Lege diese in der Serverkonfiguration fest, bevor du sie aktivierst.",
       "source": "Quelle",
       "v": "v",
+      "no_install_plan": "Dieser Eintrag sagt nicht, wie er ausgeführt wird, und kann daher nicht von hier hinzugefügt werden.",
       "waiting_for_the_install_plan_to_load": "Warten auf das Laden des Installationsplans",
       "detail_load_failed": "Die Details dieses Servers konnten nicht geladen werden.",
       "search_failed": "Die Registry konnte nicht durchsucht werden. Bitte erneut versuchen.",
@@ -10608,6 +10542,7 @@
         "terminal_output_not_queued_secret": "Füge die Ausgabe selbst ein, wenn der Agent sie braucht. Sie sah wie ein Passwort oder Schlüssel aus.",
         "program_wake_failed": "Dieser Bot ist an der Anfrage deines Programms (ref: {{ref}}) gescheitert und versucht es nicht erneut. Prüfe, was er bereits getan hat, und lass dein Programm die Anfrage dann erneut senden.",
         "background_job_memory_stopped": "Der Arbeitsspeicher ist fast voll, daher stoppt {{productName}} die Hintergrundaufgabe „{{description}}“ in diesem Chat. Von den Hintergrundaufgaben, die gemessen und gestoppt werden konnten, belegte diese den meisten Speicher ({{mb}} MB).",
+        "queue_removal_unsaved": "Eine wartende Nachricht wurde entfernt, aber das ist noch nicht gespeichert. Wenn sie nach einem Neustart ausgeführt wird, stoppe sie.",
         "webhook_message_waiting": "Eine Webhook-Nachricht wartet, weil die Webhook-Einstellungen nicht gelesen werden können. Sie wird ausgeführt, sobald das wieder geht."
       },
       "turnBlock": {

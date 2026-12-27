@@ -384,6 +384,7 @@ def build_snapshot(
         has_secure=any(rec.secure for rec in elements),
         window_bounds=(float(bx), float(by), float(bw), float(bh)),
         selected_text="" if focused_secure else walk.selected_text,
+        selected_from="" if focused_secure else walk.selected_from,
         walk_budget=req,
     )
     refs = WalkRefs(

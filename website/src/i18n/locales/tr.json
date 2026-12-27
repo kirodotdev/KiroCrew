@@ -439,73 +439,6 @@
       "will_send_clipped": "Kalanını okumak için kaydırın — bu talimat aşağıda devam ediyor.",
       "working": "Çalışıyor…"
     },
-    "crewCompanion": {
-      "accessory": {
-        "coffee": "Kahve",
-        "noprop": "Aksesuar yok",
-        "partyhat": "Parti şapkası",
-        "popper": "Konfeti",
-        "shades": "Güneş gözlüğü",
-        "sleepmask": "Uyku maskesi"
-      },
-      "break": {
-        "breathe": {
-          "1": "Birkaç yavaş nefese ne dersiniz?",
-          "2": "Bir dakikalık nefes egzersizi iyi gelebilir.",
-          "3": "Bir süre benimle nefes almak ister misiniz?",
-          "4": "Birlikte birkaç yavaş nefes alalım.",
-          "5": "İsterseniz kısa bir nefes molası verelim."
-        },
-        "distance": {
-          "1": "Bir süre uzaktaki bir şeye bakın.",
-          "2": "Gözlerinize daha uzak bir manzara sunun.",
-          "3": "Gözlerinizi yirmi saniye ufukta dinlendirin.",
-          "4": "Biraz pencereden dışarı bakın.",
-          "5": "Gözleriniz uzaktaki bir şeye odaklansın."
-        },
-        "stretch": {
-          "1": "Biraz esnemeye ne dersiniz?",
-          "2": "Bir saniyeliğine omuzlarınızı geriye çevirin.",
-          "3": "Ayağa kalkıp biraz silkelenin.",
-          "4": "Sırtınız esnemek istiyor.",
-          "5": "Kısa bir esneme, sonra işe dönüş."
-        },
-        "water": {
-          "1": "Su molası?",
-          "2": "Bir yudum su içme zamanı.",
-          "3": "Bardağınızı doldurmanın zamanı gelmiş.",
-          "4": "Biraz su iyi gider.",
-          "5": "Su kontrolü — bir şeyler içmeye ne dersiniz?"
-        }
-      },
-      "breathe": {
-        "start": "Benimle nefes al"
-      },
-      "gallery": {
-        "noArt": "Bu yol arkadaşının kullanılabilir görseli yoktu",
-        "saveFailed": "Kaydedilemedi"
-      },
-      "menu": {
-        "change_avatar": "Avatarı değiştir",
-        "quit": "Yol arkadaşını kapat"
-      },
-      "notif": {
-        "finishedTask": "Bir görev tamamlandı",
-        "jobs_finished": "{{count}} iş tamamlandı",
-        "open_session": "Oturumu aç",
-        "stoppedNamed": "Durduruldu: {{name}}",
-        "taskStopped": "Bir görev durduruldu"
-      },
-      "panel": {
-        "breathe": {
-          "title": "Kısa bir nefes molası verelim mi?"
-        },
-        "close": "Kapat"
-      },
-      "state": {
-        "approval_pending": "Onay Bekliyor"
-      }
-    },
     "mochi": {
       "approval": {
         "approve": "Onayla",
@@ -5343,6 +5276,7 @@
       "set_these_in_the_server_config_before_enabling_i": "Etkinleştirmeden önce bunları sunucu yapılandırmasında ayarlayın.",
       "source": "Kaynak",
       "v": "v",
+      "no_install_plan": "Bu girdi nasıl çalıştırılacağını belirtmiyor, bu yüzden buradan eklenemez.",
       "waiting_for_the_install_plan_to_load": "Yükleme planının yüklenmesi bekleniyor"
     },
     "mcpCustomServerModal": {
@@ -11333,6 +11267,7 @@
         "terminal_output_not_queued_secret": "Ajanın ihtiyacı varsa çıktıyı kendin yapıştır. Bir parola ya da anahtara benziyordu.",
         "program_wake_failed": "Bu bot, programınızın isteğinde (ref: {{ref}}) başarısız oldu ve yeniden denemeyecek. Botun şimdiye kadar ne yaptığını kontrol edin, ardından programınızın isteği yeniden göndermesini sağlayın.",
         "background_job_memory_stopped": "Bellek kritik düzeyde az olduğu için {{productName}} bu sohbetteki “{{description}}” arka plan görevini durduruyor. Ölçülebilen ve durdurulabilen arka plan görevleri arasında en çok belleği bu kullanıyordu ({{mb}} MB).",
+        "queue_removal_unsaved": "Kuyruktaki bir mesaj kaldırıldı, ancak bu henüz kaydedilmedi. Yeniden başlatmadan sonra çalışırsa durdurun.",
         "webhook_message_waiting": "Webhook ayarları okunamadığı için bir webhook mesajı bekliyor. Ayarlar yeniden okunabildiğinde çalışır."
       },
       "initialPrompt": {

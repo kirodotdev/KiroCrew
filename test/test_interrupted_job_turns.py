@@ -112,6 +112,8 @@ def _run_job(state: Any, slot: Any, runtime: object, *, job: str = "j", descript
 async def _settle(state: Any) -> None:
     while state._background_tasks:
         await asyncio.wait_for(asyncio.gather(*list(state._background_tasks)), timeout=30)
+        # A gather of done tasks does not yield; let their discard callbacks run.
+        await asyncio.sleep(0)
 
 
 async def _die(state: Any, runtime: object, death: RuntimeDeath = _CRASH) -> None:

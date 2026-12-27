@@ -503,73 +503,6 @@
       "refused_page_title": "无法加载 {{route}}",
       "retry": "重试"
     },
-    "crewCompanion": {
-      "accessory": {
-        "coffee": "咖啡",
-        "noprop": "无道具",
-        "partyhat": "派对帽",
-        "popper": "拉炮",
-        "shades": "墨镜",
-        "sleepmask": "眼罩"
-      },
-      "break": {
-        "breathe": {
-          "1": "要不要慢慢深呼吸几下？",
-          "2": "花一分钟呼吸也许会舒服些。",
-          "3": "想和我一起呼吸一会儿吗？",
-          "4": "我们一起慢慢深呼吸几下吧。",
-          "5": "想的话，来个短暂的呼吸小憩吧。"
-        },
-        "distance": {
-          "1": "抬头看看远处吧。",
-          "2": "让眼睛看看远方吧。",
-          "3": "看看远方，让眼睛歇二十秒吧。",
-          "4": "望望窗外吧。",
-          "5": "让目光落在远处的东西上吧。"
-        },
-        "stretch": {
-          "1": "要不要伸个懒腰？",
-          "2": "转转肩膀吧。",
-          "3": "起来动一动吧。",
-          "4": "后背也想舒展一下啦。",
-          "5": "快速伸展一下，再继续吧。"
-        },
-        "water": {
-          "1": "要不要喝口水？",
-          "2": "喝口水吧。",
-          "3": "杯子该续点水啦。",
-          "4": "来点水应该很舒服。",
-          "5": "补个水 — 喝一口？"
-        }
-      },
-      "breathe": {
-        "start": "和我一起呼吸"
-      },
-      "gallery": {
-        "noArt": "该伙伴没有可用的图像",
-        "saveFailed": "保存失败"
-      },
-      "menu": {
-        "change_avatar": "更换头像",
-        "quit": "关闭伙伴"
-      },
-      "notif": {
-        "finishedTask": "任务完成了",
-        "jobs_finished": "{{count}} 个任务已完成",
-        "open_session": "打开会话",
-        "stoppedNamed": "中断：{{name}}",
-        "taskStopped": "任务中断了"
-      },
-      "panel": {
-        "breathe": {
-          "title": "来做个小小的呼吸练习？"
-        },
-        "close": "关闭"
-      },
-      "state": {
-        "approval_pending": "等待批准"
-      }
-    },
     "mochi": {
       "approval": {
         "approve": "批准",
@@ -4120,6 +4053,7 @@
       "set_these_in_the_server_config_before_enabling_i": "启用前请在服务器配置中设置这些变量。",
       "source": "来源",
       "v": "v",
+      "no_install_plan": "此条目没有说明如何运行，无法从这里添加。",
       "waiting_for_the_install_plan_to_load": "正在等待安装计划加载",
       "detail_load_failed": "无法加载此服务器的详细信息。",
       "search_failed": "无法搜索注册表。请重试。",
@@ -10371,6 +10305,7 @@
         "terminal_output_not_queued_secret": "如果智能体需要，请自己粘贴输出。它看起来像密码或密钥。",
         "program_wake_failed": "此 Bot 未能完成你的程序发来的请求（ref: {{ref}}），且不会重试。请先检查它已经做了什么，再让你的程序重新发送。",
         "background_job_memory_stopped": "内存严重不足，{{productName}} 正在停止这个对话中的后台任务\"{{description}}\"。在它能测量并停止的后台任务中，这个任务占用的内存最多（{{mb}} MB）。",
+        "queue_removal_unsaved": "一条排队消息已移除，但此移除尚未保存。如果它在重启后运行，请停止它。",
         "webhook_message_waiting": "Webhook 设置无法读取，一条 webhook 消息正在等待。设置恢复可读后会运行。"
       },
       "turnBlock": {

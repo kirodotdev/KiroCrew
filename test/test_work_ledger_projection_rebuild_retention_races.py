@@ -385,6 +385,54 @@ async def test_strict_listing_refuses_a_unit_emptied_after_its_header_retry(monk
     _refused_as_changing(raised)
 
 
+@pytest.mark.asyncio
+async def test_a_unit_retention_takes_a_segment_from_as_each_check_reads_it_reads_as_changing(
+    monkeypatch,
+):
+    """Retention removes a unit's segments one at a time, header segment first, so a unit
+    whose header will not prove can lose a segment between the reads that decide it, with
+    a later segment still holding entries. Both the pre-check and the strict listing see
+    that the unit's segments changed under them and ask for another rebuild, instead of
+    calling it a unit to repair or a listing that is incomplete."""
+    from kiro_crew import crew_log as lg
+    from kiro_crew.crew_log import CrewLog, store
+
+    await _rolled_board(monkeypatch)
+    handle = CrewLog.create(
+        lg.KIND_SESSION, "u-leaving", owner="raymond", agent="kirocrew", slot=WORKER
+    )
+    for turn in range(1, 5):
+        _turn(handle, turn)
+    del handle
+    directory = store.crew_log_dir(lg.KIND_SESSION, "u-leaving")
+    assert len(lg.segment_paths(lg.KIND_SESSION, "u-leaving")) >= 4
+    proved_header = store._proved_header
+    holds_no_segment = store._holds_no_segment
+    taken = []
+
+    def unreadable_header(candidate):
+        if candidate == directory:
+            return None
+        return proved_header(candidate)
+
+    def retention_takes_the_next_segment(candidate):
+        if candidate == directory:
+            segments = lg.segment_paths(lg.KIND_SESSION, "u-leaving")
+            if len(segments) > 1:
+                segments[0].unlink()
+                taken.append(segments[0].name)
+        return holds_no_segment(candidate)
+
+    monkeypatch.setattr(store, "_proved_header", unreadable_header)
+    monkeypatch.setattr(store, "_holds_no_segment", retention_takes_the_next_segment)
+
+    with eager.paused(), pytest.raises(Exception) as raised:
+        wl.rebuild_from_projection(CONDUCTOR)
+
+    _refused_as_changing(raised)
+    assert len(taken) >= 3, taken
+
+
 def test_a_unit_removed_and_made_again_under_the_listing_reads_as_the_store_changing():
     """A unit retention removed and a writer made again under the same id between two
     reads of one held listing has the same segment names and different files. The read
@@ -736,6 +784,7 @@ def _rebuild_counting_folder_listings(monkeypatch, item_id: str, units) -> tuple
     unit's folder made while the rebuild holds its listing (and so the board's locks)."""
     import os
     from contextlib import contextmanager
+    from pathlib import Path
 
     from kiro_crew import crew_log as lg
     from kiro_crew.crew_log import store
@@ -744,6 +793,7 @@ def _rebuild_counting_folder_listings(monkeypatch, item_id: str, units) -> tuple
     reads: dict[str, int] = {}
     holding = []
     real_scandir, real_listdir, real_held = os.scandir, os.listdir, store.held_listing
+    real_glob = Path.glob
 
     def note(path) -> None:
         unit = folders.get(str(path))
@@ -758,6 +808,10 @@ def _rebuild_counting_folder_listings(monkeypatch, item_id: str, units) -> tuple
         note(path)
         return real_listdir(path, *args, **kwargs)
 
+    def counting_glob(self, *args, **kwargs):
+        note(self)
+        return real_glob(self, *args, **kwargs)
+
     @contextmanager
     def counted_listing(*args, **kwargs):
         holding.append(True)
@@ -770,6 +824,7 @@ def _rebuild_counting_folder_listings(monkeypatch, item_id: str, units) -> tuple
     monkeypatch.setattr(store, "held_listing", counted_listing)
     monkeypatch.setattr(os, "scandir", counting_scandir)
     monkeypatch.setattr(os, "listdir", counting_listdir)
+    monkeypatch.setattr(Path, "glob", counting_glob)
     wl.item_path(CONDUCTOR, item_id).unlink()
     with eager.paused():
         counts = wl.rebuild_from_projection(CONDUCTOR)
@@ -888,6 +943,61 @@ async def test_savepoints_a_rebuild_writes_part_way_through_its_fold_list_no_uni
     assert counts["items"] == 1, counts
     assert saves, "the rebuild's fold wrote no savepoint part way through"
     assert reads == {unit: 1 for unit in own}, reads
+
+
+@pytest.mark.asyncio
+async def test_a_rebuild_lists_a_kept_unit_with_no_cut_counter_once_under_the_locks(monkeypatch):
+    """A unit written before cut counters existed has no counter, so the fold carries and
+    then confirms a digest of its raw records instead. That digest walks the segments the
+    record holds, so such a unit's folder is listed once under the locks like any other."""
+    from kiro_crew import crew_log as lg
+    from kiro_crew.crew_log import store
+
+    _real_units(monkeypatch)
+    status, body = await _record(CONDUCTOR, {"action": "goal", "goal": "ship it", "round": 1})
+    assert status == 200, body
+    status, body = await _record(
+        CONDUCTOR, {"action": "create", "title": "item one", "acceptance": ACCEPTANCE}
+    )
+    assert status == 200, body
+    own = store.session_units_for_slot(CONDUCTOR)
+    for unit in own:
+        (lg.crew_log_dir(lg.KIND_SESSION, unit) / ".cuts").unlink(missing_ok=True)
+        assert off_loop(lambda unit=unit: projection.open_session_log(unit).cuts()) is None
+
+    counts, reads = _rebuild_counting_folder_listings(monkeypatch, body["item"]["item_id"], own)
+
+    assert counts["items"] == 1, counts
+    assert reads == {unit: 1 for unit in own}, reads
+
+
+def test_a_savepoint_written_under_the_record_after_its_unit_was_removed_is_discarded(
+    monkeypatch,
+):
+    """A savepoint written part way through a rebuild's fold checks that its unit still
+    has a segment, and removes what it wrote when none is left. Under the held listing
+    that check stats the segments the record holds, so a unit a writer removed since the
+    record reads as gone and its savepoint files are not left on disk."""
+    from kiro_crew import crew_log as lg
+    from kiro_crew.crew_log import CrewLog, checkpoint, store
+
+    _real_units(monkeypatch)
+    handle = CrewLog.create(
+        lg.KIND_SESSION, "u-removed", owner="raymond", agent="kirocrew", slot=WORKER
+    )
+    _turn(handle, 1)
+    directory = lg.crew_log_dir(lg.KIND_SESSION, "u-removed")
+
+    with store.held_listing(record_units=(WORKER,)):
+        assert store.recorded_segment_paths(lg.KIND_SESSION, "u-removed")
+        for segment in lg.segment_paths(lg.KIND_SESSION, "u-removed"):
+            segment.unlink()
+        written = directory / "savepoint.json"
+        written.write_text("{}")
+        discarded = checkpoint._discard_if_unit_gone(handle, directory)
+
+    assert discarded
+    assert not written.exists()
 
 
 def test_a_mark_read_from_the_record_is_not_cached_against_a_segment_rolled_since(monkeypatch):

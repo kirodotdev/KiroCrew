@@ -123,14 +123,14 @@ def signed_event(
     )
 
 
-def _timing() -> dict[str, Any]:
-    """The window and the daily cap, from where today's resource wakes have them, and the
+def _timing(window_secs: Optional[float] = None) -> dict[str, Any]:
+    """The window (*window_secs* when given, else the default) and the daily cap, and the
     longest text the chat's reader shows."""
     from kiro_crew.channel_host.deliver import _TEXT_MAX
     from kiro_crew.dashboard import resource_wakes
 
     return {
-        "window_secs": resource_wakes.COALESCE_WINDOW_SECS,
+        "window_secs": resource_wakes.COALESCE_WINDOW_SECS if window_secs is None else window_secs,
         "wakes_per_day": resource_wakes.WAKES_PER_DAY,
         "wake_chars_max": _TEXT_MAX,
     }
@@ -142,6 +142,7 @@ def build_source(
     wakes: Callable[[], "ChatWakes | None"],
     *,
     events: LocalEvents,
+    window_secs: Optional[float] = None,
 ) -> ResourceSource:
     """The resource source for *service* on the opened *events*. Call ``start`` on it once."""
     from kiro_crew.dashboard.resource_wakes import ResourceWakeDispatcher
@@ -180,7 +181,7 @@ def build_source(
         build_event=signed_event,
         redact=redact_via_context,
         async_send=ChatInbox(wakes),
-        **_timing(),
+        **_timing(window_secs),
     )
 
 
@@ -238,6 +239,7 @@ async def through_events(
     orch: Any,
     direct: "Callable[[ResourceSubscriptionService], EventSink]",
     closers: list[Any],
+    window_secs: Optional[float] = None,
 ) -> Any:  # the sink factory the broker passes on, named as it names it
     """*direct*'s place as the holder service's sink factory: the resource source, or
     *direct* itself while the chat wakes are off or the store cannot open, so wakes keep
@@ -270,6 +272,7 @@ async def through_events(
             lambda: orch.dashboard_state,
             lambda: getattr(orch, "_wakes", None),
             events=events,
+            window_secs=window_secs,
         )
         closers.append(source)
         state._resource_events = source
