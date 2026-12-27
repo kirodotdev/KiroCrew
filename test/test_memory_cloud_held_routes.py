@@ -26,7 +26,7 @@ def _json(response) -> dict:
 def crew(gateway, monkeypatch):  # noqa: F811
     """The routes over a synthetic service; ``applied`` counts the applies run."""
     applied: list[int] = []
-    counts = {"removals": 21, "deletions": 0, "batch": "shown"}
+    counts = {"removals": 21, "deletions": 0, "batch": "shown", "source": "listing"}
 
     async def audit(request, operation, outcome, resources):
         gateway.audits.append((operation, outcome, resources))
@@ -35,7 +35,7 @@ def crew(gateway, monkeypatch):  # noqa: F811
         if batch != counts["batch"]:
             raise service.HeldRemovalsChanged
         applied.append(counts["removals"])
-        counts.update(removals=0, batch="")
+        counts.update(removals=0, batch="", source="")
         return applied[-1]
 
     monkeypatch.setattr(routes, "_audit", audit)
@@ -71,11 +71,16 @@ async def test_non_owner_reads_no_count_and_applies_nothing(
 
 
 @pytest.mark.asyncio
-async def test_the_owner_reads_the_two_counts(crew):
+async def test_the_owner_reads_the_held_batch(crew):
     response = await routes.api_memory_cloud_sync_held(make_request(crew.state, READ, owner=True))
 
     assert response.status == 200
-    assert _json(response) == {"removals": 21, "deletions": 0, "batch": "shown"}
+    assert _json(response) == {
+        "removals": 21,
+        "deletions": 0,
+        "batch": "shown",
+        "source": "listing",
+    }
     assert crew.applied == [] and crew.audits == [], "a read changes nothing"
 
 
@@ -86,7 +91,13 @@ async def test_the_owner_applies_the_held_removals_and_it_is_audited(crew):
     response = await routes.api_memory_cloud_sync_held_apply(request)
 
     assert response.status == 200
-    assert _json(response) == {"applied": 21, "removals": 0, "deletions": 0, "batch": ""}
+    assert _json(response) == {
+        "applied": 21,
+        "removals": 0,
+        "deletions": 0,
+        "batch": "",
+        "source": "",
+    }
     assert crew.applied == [21]
     assert crew.audits == [(routes.OPERATION_APPLY, "success", "applied=21")]
 

@@ -38,7 +38,7 @@ import weakref
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.memory_cloud_sync import control, erase_hold
+from kiro_crew.memory_cloud_sync import control
 from kiro_crew.memory_cloud_sync import instance as sync_instance_id
 from kiro_crew.memory_cloud_sync import records
 from kiro_crew.memory_cloud_sync import state as sync_state
@@ -56,9 +56,9 @@ from kiro_crew.memory_cloud_sync.cloud import (
     UploadSession,
     stored_sign_in,
 )
-from kiro_crew.memory_cloud_sync.engine import PassResult
+from kiro_crew.memory_cloud_sync.engine import HeldRemovalsChanged, PassResult
 from kiro_crew.memory_cloud_sync.engine import apply_held_removals as engine_apply_held_removals
-from kiro_crew.memory_cloud_sync.engine import held_batch, sync_instance
+from kiro_crew.memory_cloud_sync.engine import sync_instance
 from kiro_crew.memory_cloud_sync.local import InstanceLocal, StoreLocal
 from kiro_crew.memory_provider.contract import ProviderError
 
@@ -179,7 +179,7 @@ async def _sync(
 ) -> PassResult:
     """Register before any item write. Never discard a checkpoint to change accounts."""
     namespace = records.namespace_for_instance(instance.id)
-    state = await asyncio.to_thread(sync_state.load, _dir() / f"{namespace}.json")
+    state = await asyncio.to_thread(sync_state.load, _state_path(instance))
     registry = CloudMemory(records.INSTANCES_NAMESPACE, session.call)
     # Open stores before touching the cloud. An inaccessible index must not be
     # mistaken for an empty store or advance a checkpoint.
@@ -192,10 +192,7 @@ async def _sync(
         state.sign_in = sign_in
         await asyncio.to_thread(state.save)
 
-    local = await asyncio.to_thread(erase_hold.GuardedLocal, InstanceLocal(stores), state)
-    result = await sync_instance(local, CloudMemory(namespace, session.call), state)
-    result.removals_held += local.held
-    result.removals_batch = held_batch(state)
+    result = await sync_instance(InstanceLocal(stores), CloudMemory(namespace, session.call), state)
     written = status.get("instance_record_at")
     stale = not isinstance(written, (int, float)) or time.time() - written >= INSTANCE_RECORD_SECS
     if update_revision is not None and (
@@ -306,75 +303,69 @@ def _instance_for_counts() -> sync_instance_id.Instance | None:
         return None
 
 
-def _held_record(
-    status: dict[str, Any], instance: sync_instance_id.Instance | None
-) -> dict[str, Any]:
-    owner = status.get("instance")
-    if instance is None or not isinstance(owner, dict) or owner.get("id") != instance.id:
-        return {}
-    record = status.get("pass", status.get("last_held"))
-    return record if isinstance(record, dict) else {}
+def _state_path(instance: sync_instance_id.Instance) -> Path:
+    return _dir() / f"{records.namespace_for_instance(instance.id)}.json"
 
 
-def _count(record: dict[str, Any], key: str) -> int:
-    value = record.get(key)
+def _deletions_held(instance: sync_instance_id.Instance) -> int:
+    """Deletions the last pass of *instance* kept from the account, as that pass reported."""
+    status = read_status()
+    owner, last = status.get("instance"), status.get("pass")
+    if not isinstance(owner, dict) or owner.get("id") != instance.id or not isinstance(last, dict):
+        return 0
+    value = last.get("deletions_held")
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
 
-def _batch(record: dict[str, Any]) -> str:
-    value = record.get("removals_batch")
-    return value if isinstance(value, str) else ""
-
-
-class HeldRemovalsChanged(Exception):
-    """The removals kept for the owner are not the ones the owner was shown."""
-
-
 def held() -> dict[str, Any]:
-    """What the last reconciled pass held back on this instance: two counts and a name.
+    """The held batch of this instance, read from its sync state when asked.
 
-    ``batch`` names the removals counted (:func:`.engine.held_batch`); the owner's
-    action sends it back.
+    ``removals`` is how many members it has, ``batch`` its id
+    (:meth:`.state.SyncState.held_id`), which the owner's action sends back, and
+    ``source`` what held it (``listing`` or ``erase``); zero and empty for none. No
+    round has to run or be allowed for this: the state is the only place a held
+    batch is kept. ``deletions`` is what the last pass kept from the account.
     """
-    last = _held_record(read_status(), _instance_for_counts())
-    return {
-        "removals": _count(last, "removals_held"),
-        "deletions": _count(last, "deletions_held"),
-        "batch": _batch(last),
-    }
+    answer: dict[str, Any] = {"removals": 0, "deletions": 0, "batch": "", "source": ""}
+    instance = _instance_for_counts()
+    if instance is None:
+        return answer
+    answer["deletions"] = _deletions_held(instance)
+    try:
+        state = sync_state.load(_state_path(instance))
+    except ValueError:
+        return answer
+    if state.held_batch is not None:
+        answer.update(
+            removals=len(state.held_rows()), batch=state.held_id(), source=state.held_batch.source
+        )
+    return answer
 
 
 async def apply_held_removals(batch: str) -> int:
-    """Delete on this machine the memories whose removal the last passes held; how many.
+    """Delete on this machine the memories of the held batch *batch*; how many.
 
-    The owner's one action on :attr:`.engine.PassResult.removals_held`. It holds the
-    lock rounds hold and asks the Kiro service nothing, so it needs no sign-in and does
-    not ask the owner's sync setting: the records are already deleted in the account,
-    and this only finishes what the owner confirmed. A Shared Crew, whose stores hold
-    several people's memory, is refused.
+    The owner's one action on a held batch (:func:`.engine.apply_held_removals`). It
+    holds the lock rounds hold and asks the Kiro service nothing, so it needs no
+    sign-in and does not ask the owner's sync setting: this only finishes what the
+    owner confirmed. A Shared Crew, whose stores hold several people's memory, is
+    refused.
 
-    *batch* is the name :func:`held` gave the owner. A pass since may hold other
-    removals; then nothing is deleted and :class:`HeldRemovalsChanged` is raised, so
-    the owner is shown the count again before any of them is applied.
+    *batch* is the id :func:`held` gave the owner. When the state holds another
+    batch, or none, nothing is deleted and
+    :class:`.engine.HeldRemovalsChanged` is raised, so the owner is shown the count
+    again before anything is applied.
     """
     async with store_lock():
         if await asyncio.to_thread(_shared_crew):
             raise ValueError("shared_crew")
         instance = await asyncio.to_thread(sync_instance_id.recorded, _dir())
         if instance is None:
-            return 0
-        status = await asyncio.to_thread(_read_status_for_update)
-        last = _held_record(status, instance)
-        namespace = records.namespace_for_instance(instance.id)
-        state = await asyncio.to_thread(sync_state.load, _dir() / f"{namespace}.json")
-        if not batch or batch != _batch(last) or batch != held_batch(state):
             raise HeldRemovalsChanged
-        applied = await engine_apply_held_removals(InstanceLocal(await _open_stores()), state)
-
-        if applied and last:
-            last["removals_held"] = max(0, _count(last, "removals_held") - applied)
-            last["removals_batch"] = held_batch(state)
-            await asyncio.to_thread(_write_status, status)
+        state = await asyncio.to_thread(sync_state.load, _state_path(instance))
+        applied = await engine_apply_held_removals(
+            InstanceLocal(await _open_stores()), state, batch
+        )
         logger.info("cloud sync %s: the owner applied %d held removals", instance.id, applied)
         return applied
 
@@ -432,15 +423,6 @@ async def _run_round() -> dict[str, Any]:
             # The instance's memory, state or identity could not be read.
             status["error"] = f"local:{type(exc).__name__}"
             logger.warning("cloud sync round skipped: %s", type(exc).__name__)
-    if "pass" not in status and ("pass" in previous or "last_held" in previous):
-        # A refused round hasn't recounted anything. Never carry over the old
-        # pass's activity, or any counts that belonged to a different instance.
-        current = await asyncio.to_thread(_instance_for_counts)
-        last = _held_record(previous, current)
-        counts = {key: _count(last, key) for key in ("removals_held", "deletions_held")}
-        if current is not None and any(counts.values()):
-            status["instance"] = {"id": current.id, "name": current.name}
-            status["last_held"] = {**counts, "removals_batch": _batch(last)}
     stopped = status["stopped"]
     if stopped:
         logger.info("cloud sync round stopped: %s", stopped)

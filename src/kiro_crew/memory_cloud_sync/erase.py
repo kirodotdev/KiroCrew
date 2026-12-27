@@ -9,11 +9,19 @@ memory crosses the connection between the two machines.
 ``done``. A step lists the instance's namespace and deletes at most
 :data:`STEP_DELETES` of the records listed, paced as a pass paces its writes
 (:data:`.engine.WRITE_PAUSE_SECS`). It holds the lock rounds hold, so a pass never
-sends while a step deletes. Before deleting, a bulk erase records the paired IDs in
-this home's sync directory. Later rounds keep confirmed removals of those IDs
-for the owner to apply, even if the browser never requests the next step.
-Small erases follow ordinary removal propagation. The registration stays.
-A completed erase observed an empty live listing; it does not fence future writes.
+sends while a step deletes. The registration stays. A completed erase observed an
+empty live listing; it does not fence future writes.
+
+**What it means for the memory on this machine.** An erase deletes every record this
+Crew sent, so to this Crew it is a set of removals judged by the brake every removal
+taken down is judged by (:func:`.engine.over_brake`). Before its first delete, each
+step judges the records this home has paired: at or over the brake they all become
+pending removals and the held batch, in one write of the sync state
+(:mod:`.state`). A pass between two steps, a lost reply or a restart therefore
+finds a held batch and deletes nothing here; the owner applies it on this Crew, or a
+later pass does once it is at most half of what the Crew has sent by then, as for
+any held batch. Fewer than that are not held, and the next passes delete them here
+as the account lists them removed.
 
 **Who may be asked.** The installed security policy is asked before anything is
 read or sent, and again before each request (:func:`.control.policy_forbids`). The
@@ -26,11 +34,14 @@ this home registered, and only for the sign-in the service confirms as its owner
 from __future__ import annotations
 
 import asyncio
+import time
+from pathlib import Path
 from typing import Any
 
-from kiro_crew.memory_cloud_sync import control, erase_hold
+from kiro_crew.memory_cloud_sync import control
 from kiro_crew.memory_cloud_sync import instance as sync_instance_id
 from kiro_crew.memory_cloud_sync import records
+from kiro_crew.memory_cloud_sync import state as sync_state
 from kiro_crew.memory_cloud_sync.cloud import (
     KIND_ACCOUNT_UNVERIFIED,
     KIND_INVALID,
@@ -42,7 +53,7 @@ from kiro_crew.memory_cloud_sync.cloud import (
     SyncRefused,
     UploadSession,
 )
-from kiro_crew.memory_cloud_sync.engine import WRITE_PAUSE_SECS, Sleep
+from kiro_crew.memory_cloud_sync.engine import WRITE_PAUSE_SECS, Sleep, over_brake
 
 #: The name a refused erase is written under in the security event log.
 AUDIT_ERASE = "memory_cloud_erase"
@@ -102,6 +113,26 @@ class _EraseMemory(CloudMemory):
         raise CloudError("ListMemories", KIND_UNAVAILABLE)
 
 
+def hold_before_deleting(path: Path) -> None:
+    """Hold what the sync state at *path* has paired, when an erase of it is over the brake.
+
+    Every paired record is about to be deleted in the account, so they are all of
+    what was sent. A batch already held takes them in whatever their number.
+    """
+    state = sync_state.load(path)
+    paired = [
+        row
+        for row in state.rows.values()
+        if row.local_id and (row.status == sync_state.LIVE or row.pending_removal)
+    ]
+    if state.held_batch is None and not over_brake(len(paired), len(paired)):
+        return
+    for row in paired:
+        state.defer_removal(row.record_id)
+    state.hold(sync_state.SOURCE_ERASE, time.time())
+    state.save()
+
+
 def _answer(state: str, deleted: int = 0, remaining: int = 0, reason: str = "") -> dict[str, Any]:
     return {"state": state, "deleted": deleted, "remaining": remaining, "reason": reason}
 
@@ -143,7 +174,7 @@ async def erase_step(*, sleep: Sleep = asyncio.sleep) -> dict[str, Any]:
             listed = await cloud.live_ids()
             if listed:
                 await asyncio.to_thread(
-                    erase_hold.select, service._dir() / f"{cloud.namespace}.json"
+                    hold_before_deleting, service._dir() / f"{cloud.namespace}.json"
                 )
             for record_id in listed[:STEP_DELETES]:
                 await sleep(WRITE_PAUSE_SECS)

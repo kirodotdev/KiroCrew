@@ -664,8 +664,7 @@ def _facts(a, count: int) -> list[LocalItem]:
 
 
 def _pending_removals(a) -> int:
-    rows = a.state().rows.values()
-    return sum(row.reason == engine._PENDING_REMOVAL for row in rows)  # noqa: SLF001
+    return len(a.state().pending_removals())
 
 
 def test_a_few_removals_the_account_lists_among_many_items_are_applied_here(a, bff) -> None:
@@ -759,12 +758,120 @@ def test_held_removals_apply_once_they_are_no_longer_most_of_what_was_sent(a, bf
         a.memory.save(NewItem(kind="fact", text=f"later {n}", title=f"user.later{n}"))
     growing = a.sync()
     assert growing.removals_held == total - 1 and growing.pushed == total
+    held = a.state()
+    members = {row.local_id for row in held.held_rows()}
+    assert len(members) == total - 1
 
     released = a.sync()
 
     assert released.removed_here == total - 1 and released.removals_held == 0
     assert len(a.memory.held) == total + 1 and _pending_removals(a) == 0
+    assert a.state().held_batch is None
+    assert members.isdisjoint(a.memory.held), "exactly the batch that was held is applied"
     assert sorted(bff.contents(NAMESPACE)) == a.memory.texts()
+
+
+def test_a_batch_that_grew_in_the_pass_that_would_release_it_is_judged_as_it_is_then(
+    a, bff
+) -> None:
+    """The release is a judgment of the batch as that pass leaves it, not as it was."""
+    total = engine.MASS_DELETE_MIN + 2
+    saved = _facts(a, total)
+    a.sync()
+    for entry in saved[1:]:
+        bff.user_deletes(NAMESPACE, entry.item.text)
+    assert a.sync().removals_held == total - 1
+    later = [
+        a.memory.save(NewItem(kind="fact", text=f"later {n}", title=f"user.later{n}"))
+        for n in range(total)
+    ]
+    assert a.sync().pushed == total
+    # 21 held of 44 sent would be released by the next pass. That pass is also
+    # listed 3 more removals: 24 of 44 is over the brake again.
+    for entry in later[:3]:
+        bff.user_deletes(NAMESPACE, entry.item.text)
+
+    result = a.sync()
+
+    assert result.removed_here == 0 and result.removals_held == total + 2
+    assert len(a.memory.held) == total * 2 and len(a.state().held_rows()) == total + 2
+
+
+def test_records_a_listing_names_that_this_instance_never_sent_release_nothing(
+    a, bff, monkeypatch
+) -> None:
+    """What was sent is counted from this instance's own accepted writes, not a listing."""
+    total = engine.MASS_DELETE_MIN + 2
+    saved = _facts(a, total)
+    a.sync()
+    for entry in saved[1:]:
+        bff.user_deletes(NAMESPACE, entry.item.text)
+    assert a.sync().removals_held == total - 1
+    rows = len(a.state().rows)
+    listed = CloudMemory.list_changes
+    invented = tuple(records.remote_id("global", f"fact:invented{n}", 0) for n in range(500))
+
+    async def inflated(client, cursor):
+        listing = await listed(client, cursor)
+        return Listing(listing.written + invented, listing.removed, listing.cursor)
+
+    monkeypatch.setattr(CloudMemory, "list_changes", inflated)
+    for _ in range(2):
+        result = a.sync()
+        assert result.removed_here == 0 and result.removals_held == total - 1
+    bff.pruned.add(a.state().cursor)
+    from_the_start = a.sync()
+
+    assert from_the_start.full_listing and from_the_start.removed_here == 0
+    assert len(a.state().rows) == rows and len(a.state().held_rows()) == total - 1
+    assert len(a.memory.held) == total
+
+
+def test_a_removal_listed_while_a_batch_is_held_joins_it_and_renames_it(a, bff) -> None:
+    """One delete in Kiro Files is not applied past a held batch: it is held with it."""
+    total = engine.MASS_DELETE_MIN + 2
+    saved = _facts(a, total)
+    extra = a.memory.save(LESSON)
+    a.sync()
+    for entry in saved:
+        bff.user_deletes(NAMESPACE, entry.item.text)
+    assert a.sync().removals_held == total
+    shown = a.state().held_id()
+    bff.user_deletes(NAMESPACE, extra.item.text)
+
+    result = a.sync()
+
+    assert result.removed_here == 0 and result.removals_held == total + 1
+    assert len(a.memory.held) == total + 1
+    state = a.state()
+    assert len(state.held_rows()) == total + 1 and state.held_id() not in ("", shown)
+    assert state.held_batch.source == sync_state.SOURCE_LISTING
+
+
+def test_a_held_record_a_listing_from_the_start_shows_live_leaves_the_batch(a, bff) -> None:
+    """A listing named records removed that the account still holds: they are let go."""
+    total = engine.MASS_DELETE_MIN + 2
+    saved = _facts(a, total)
+    a.sync()
+    a.sync()
+    listed = CloudMemory.list_changes
+
+    async def wrong(client, cursor):
+        listing = await listed(client, cursor)
+        return Listing((), tuple(bff.live(NAMESPACE)), listing.cursor)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(CloudMemory, "list_changes", wrong)
+        assert a.sync().removals_held == total
+    assert len(a.memory.held) == total and len(a.state().held_rows()) == total
+    bff.pruned.add(a.state().cursor)
+
+    result = a.sync()
+
+    assert result.full_listing and result.removals_held == 0 and result.removed_here == 0
+    state = a.state()
+    assert state.held_batch is None and len(state.live_rows()) == total
+    assert len(a.memory.held) == total == len(saved)
 
 
 def test_a_held_removal_the_owner_deletes_here_is_settled_without_a_delete(a, bff) -> None:
@@ -1013,7 +1120,7 @@ def test_the_owner_applies_held_removals_without_a_request_to_the_account(a, bff
     bff.calls.clear()
 
     state = a.state()
-    applied = asyncio.run(engine.apply_held_removals(a.memory, state))
+    applied = asyncio.run(engine.apply_held_removals(a.memory, state, state.held_id()))
 
     assert applied == total - 1 and bff.calls == []
     assert a.memory.texts() == [saved[0].item.text] and _pending_removals(a) == 0
@@ -1043,7 +1150,7 @@ def test_applying_saves_a_cleared_document_before_the_next_delete(a, bff) -> Non
 
     a.memory.delete = watched
 
-    assert asyncio.run(engine.apply_held_removals(a.memory, state)) == len(saved)
+    assert asyncio.run(engine.apply_held_removals(a.memory, state, state.held_id())) == len(saved)
     assert on_disk_at_each_delete and set(on_disk_at_each_delete) == {sync_state.DEAD}
 
 
@@ -1055,14 +1162,18 @@ def test_applying_keeps_the_pairing_of_an_item_the_store_refuses_to_delete(a, bf
         bff.user_deletes(NAMESPACE, entry.item.text)
     a.sync()
     a.memory.keep_all = True
+    state = a.state()
 
-    assert asyncio.run(engine.apply_held_removals(a.memory, a.state())) == 0
+    assert asyncio.run(engine.apply_held_removals(a.memory, state, state.held_id())) == 0
     assert len(a.memory.held) == total and _pending_removals(a) == total - 1
+    assert len(a.state().held_rows()) == total - 1, "what was not deleted is still held"
 
 
 def test_applying_with_nothing_held_deletes_nothing(a, bff) -> None:
     saved = _facts(a, 3)
     a.sync()
 
-    assert asyncio.run(engine.apply_held_removals(a.memory, a.state())) == 0
+    for named in ("", "0" * 32):
+        with pytest.raises(engine.HeldRemovalsChanged):
+            asyncio.run(engine.apply_held_removals(a.memory, a.state(), named))
     assert len(a.memory.held) == len(saved)

@@ -58,10 +58,12 @@ export function memoryCloudSyncPolicy(answer: unknown, settled: boolean): Memory
  * disabled with the policy line, as the tailnet card does: nothing is synced
  * then, whatever the config holds, and an enabling write would be refused.
  *
- * Below the switch, when the last sync pass held removals (the account lists
+ * Below the switch, when this Crew holds a batch of removals (the account lists
  * memories as deleted and they were most of what this Crew synced), a line says
  * how many are kept here and one button deletes them on this machine
- * (`POST /api/memory/cloud-sync/held/apply`). Nothing is shown otherwise.
+ * (`POST /api/memory/cloud-sync/held/apply`). The count and the batch id come from
+ * the Crew's sync state on every read, so the line is there with sync off too.
+ * Nothing is shown otherwise.
  *
  * Saved through the ordinary config PATCH. The switch moves only when the
  * re-read config says so, so a refused or failed save leaves it at the saved
@@ -86,16 +88,17 @@ export default function MemoryCloudSyncSetting() {
       qc.invalidateQueries({ queryKey: ['dashboardConfig'] }),
     ]),
   })
-  // Removals the account lists that a pass kept here because they were most of what
-  // this Crew synced. A read that fails shows nothing: the count is not a setting.
+  // The held batch: removals kept here because they were most of what this Crew
+  // synced. A read that fails shows nothing: the count is not a setting.
   const heldQ = useQuery<{ removals?: number; batch?: string }>({
     queryKey: ['memoryCloudSyncHeld'],
     queryFn: () => api.memoryCloudSyncHeld(),
     retry: false,
   })
   const applyHeld = useMutation({
-    // The batch the count on screen belongs to: a pass that held more since is
-    // refused, and the re-read shows the new count before anything is deleted.
+    // The id of the batch the count on screen belongs to: when the batch changed
+    // since, the apply is refused (409) and the re-read shows the new count
+    // before anything is deleted.
     mutationFn: (batch: string) => api.applyMemoryCloudSyncHeld(batch),
     onSettled: () => qc.invalidateQueries({ queryKey: ['memoryCloudSyncHeld'] }),
   })

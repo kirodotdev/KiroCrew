@@ -8664,14 +8664,16 @@ record id is `crew-<40 hex of SHA-256("<store>\0<item id>")>-<generation>`.
 **State** (`state.py`, `memory_cloud_sync/<namespace>.json` under the data home). The
 listing cursor, the sign-in generation, and one row per cloud record: `live` (sent, and
 paired with a local item), `dead` (deleted; the cloud never takes the id again) or
-`held` (a local item that cannot be sent as it is). A `live` row keeps the digest of
+`held` (a local item that cannot be sent as it is, or a pending removal: a record the
+account removed whose local item is still paired). A `live` row keeps the digest of
 the item as it was sent (`records.fingerprint`: kind, text, scopes, title, negative
 clause, category, value type, tags, importance and the stored value; never ids, times
 or provenance), and a pass sends an item whose digest moved. Rows hold ids and digests,
 never text. The directory is READONLY in every sandbox mode, pre-created empty and
 withheld from a foreign harness: a row decides which local item a listed removal
 deletes and which cloud record a missing local item deletes. A state file that is
-there and cannot be read fails the round. `restore.json` there records the one-time load
+there and cannot be read fails the round. The file also holds the one record of
+removals that wait for the owner, the held batch (below). `restore.json` there records the one-time load
 into this home, if any ([below](#creation-time-import)).
 
 **One pass** (`engine.sync_instance`):
@@ -8679,7 +8681,7 @@ into this home, if any ([below](#creation-time-import)).
 | Step | Rule |
 |---|---|
 | Read | every saved item of every sent store once, each with its digest |
-| Pull removals | every record id listed as removed since the cursor deletes the paired local item, changed here or not: the person deleted it. When they are most of what was sent, none is applied (the hold below). Nothing else comes down; a listed write is this instance's own write coming back |
+| Pull removals | every record id listed as removed since the cursor is noted as a pending removal of the paired local item, changed here or not: the person deleted it. A complete set below the brake is then deleted here; at or over it none is (the held batch below). Nothing else comes down; a listed write is this instance's own write coming back |
 | Listing from the start | the first listing, or one after the cloud dropped the cursor (`gone`), names no removal, and a record just sent may not be in it yet. Each sent record it does not name is asked for by id (`GetMemory`, 200 a pass), and only one answered as deleted is taken as removed. The cursor is kept once every such record was asked for |
 | Push | an item with no row, or whose digest moved, is sent. A missing item deletes a cloud record only when its included store confirms the SQLite tombstone. An excluded/unreadable store or a missing file is not proof of deletion |
 | `conflict` on a put | `GetMemory` decides. Live: another write landed at the same time, sent again next pass. Deleted, and the item was paired with it: the person's delete, noted as a pending removal that the next pull applies with the others, under the same hold. Deleted, and the state holds an earlier dead generation Crew itself removed: the item goes out under the next generation. Deleted, and the state knows nothing of the id (it was lost): the item is held (`deleted_in_cloud`), neither sent nor deleted |
@@ -8690,37 +8692,57 @@ Removals come first, so an item the person deleted is not sent back as a change.
 memory the person deleted and Crew later learns again is a new local item and is sent
 again, under the next generation. A pass that would delete at least 20 records and
 more than half of what it has sent holds those deletions (`deletions_held`) and logs a
-warning: a store that was replaced or restored looks like that. The same bounds hold the
-removals a pass takes down: when the account names at least 20 sent records as removed
-and they are more than half of what was sent, the pass deletes no local item, keeps each
-pairing (`pending_cloud_removal`) and reports the count (`removals_held`, with a
-warning), so a wrong or compromised listing cannot empty the stores in one pass. After a
-listing from the start, Crew saves the cursor and the IDs it still needs to check. No
-automatic local delete runs until the whole batch has been checked. Held
-items are not sent back. A Crew that has sent fewer than 20 records is under the bound
-and applies every removal at once. A pass makes at most
+warning: a store that was replaced or restored looks like that. A pass makes at most
 500 cloud writes, 0.2 s apart; the rest wait (`pending`), and once the writes are used
 up the pass builds nothing for them. The state is saved after the
-pull, every 50 steps, and before any failure is raised, off the event loop. A cleared
-document or history day keeps its id, so its removal is saved as applied at once: a
-pass killed with it unsaved would clear the text saved there afterwards on its next run.
+pull, every 50 steps, and before any failure is raised, off the event loop.
 
-**What the owner does about held removals.** The round records the count in
-`status.json` (`pass.removals_held`). Settings → Memory shows it under the **Sync memory
-to the Kiro account** switch (`MemoryCloudSyncSetting.tsx`), whatever the switch says,
-with one button, **Delete them on this machine**:
+**Removals taken down and the held batch** (`state.py`, `engine.py`). The same brake
+(`engine.over_brake`: at least 20, and more than half of what was sent) decides what a
+removal in the account deletes on this machine, and the sync state is the only place
+anything about it is kept.
+
+| What | Rule |
+|---|---|
+| Pending removal | a row `held` with the reason `pending_cloud_removal`. A removal a listing names, a sent record a listing from the start does not name and `GetMemory` answers as deleted, and a put the account answers as deleted all become one. Noting it deletes nothing, and the item is not sent back |
+| When a pass judges | only when its listing is complete. After a listing from the start the state keeps the cursor and the ids still to ask about (`listing_check`), 200 a pass, and no pass deletes anything for a removal until every one was asked for |
+| What it judges | every pending removal together, the held batch's members included, against what was sent: the `live` rows plus the pending ones. Only this instance's own accepted writes add a `live` row, so a listing cannot raise that count |
+| Below the brake | each is deleted here and its row becomes `dead`. A Crew that has sent fewer than 20 records is always below it, so a single delete in Kiro Files applies on the next pass |
+| At or over the brake | they are **the held batch**: `held_batch` in the state file (`created_at`, `source`: `listing` or `erase`, and for the reader `id` and `record_ids`). Nothing is deleted. Its members are the pending removals, so one noted while a batch is held is a member at once; its id (`SyncState.held_id`, a digest of the members' record ids and pairings) changes whenever a member joins or leaves. A file whose `record_ids` are not exactly its pending removals is refused, not read |
+| The owner applies it | `engine.apply_held_removals(local, state, batch)` deletes the members' items only when `batch` is the id the state holds; otherwise `HeldRemovalsChanged` and nothing is deleted |
+| A later pass applies it | every complete pass judges the held batch again as it is then. Once it is no longer over the brake (at most half of what was sent by then, or fewer than 20), that pass applies it, after writing the state the judgment was made on |
+| A member leaves | when the owner deletes its item here (the store's tombstone), and, for a batch a listing held, when a listing from the start shows its record live. A batch an erase held keeps such a member: the erase is deleting it |
+
+**Invariant** (stated in `state.py`, checked by `test_memory_cloud_sync_held_batch.py`
+at every local delete over seeded interleavings of rounds, listings checked in parts,
+erase steps, kills, stale applies and wrong listings): a local item is deleted only if
+(a) it belongs to a complete judged batch below the brake, (b) it belongs to the held
+batch whose id the owner confirmed, or (c) it belongs to the held batch at a complete
+pass where that same persisted batch is no longer over the brake. Each step is one
+atomic write of the state file (temporary file, fsync, rename), and a judgment is
+written before the first delete it allows.
+
+A cleared document or history day keeps its id, and text saved there afterwards is a new
+memory. Before such an item is cleared its digest is written to its row (`clearing`), and
+the row is saved as `dead` right after. After a kill between the two, an item with another
+digest was saved since: the removal is settled without clearing it, and the new text is
+sent under the next generation.
+
+**What the owner does about a held batch.** Settings → Memory shows it under the **Sync
+memory to the Kiro account** switch (`MemoryCloudSyncSetting.tsx`), whatever the switch
+says, with one button, **Delete them on this machine**. The count and the id are read
+from the sync state each time (`service.held`); `status.json` holds no copy, so a round
+that is refused or fails changes nothing about what is shown.
 
 | Route | What it does |
 |---|---|
-| `GET /api/memory/cloud-sync/held` | answers `removals` and `deletions`, the two counts the last pass held, and `batch`, a digest of the held removals' record ids (`engine.held_batch`); no memory |
-| `POST /api/memory/cloud-sync/held/apply` | body `{batch}`, the name the read gave. `service.apply_held_removals`: under the lock rounds hold, deletes the local item of every kept pairing (`engine.apply_held_removals`), settles the pairings and lowers the recorded count. When the kept pairings are no longer the ones `batch` names (a pass held more since the count was shown), nothing is deleted and the answer is 409 `held_changed` with the counts as they are now. It asks the Kiro service nothing, so it needs no sign-in and does not ask the sync setting. A Shared Crew is refused. Audited as `memory.cloud_sync.held.apply` |
+| `GET /api/memory/cloud-sync/held` | answers `removals` (the held batch's member count), `batch` (its id) and `source`, read from the sync state, and `deletions`, what the last pass kept in the account; no memory |
+| `POST /api/memory/cloud-sync/held/apply` | body `{batch}`, the id the read gave. `service.apply_held_removals`: under the lock rounds hold, loads the state and deletes the local item of each member, settling its row. When the state holds another batch by then, or none, nothing is deleted and the answer is 409 `held_changed` with the count and id as they are now. It asks the Kiro service nothing, so it needs no sign-in and does not ask the sync setting. A Shared Crew is refused. Audited as `memory.cloud_sync.held.apply` |
 
 Both admit the machine owner's own dashboard session only (`owner_browser_refusal`), as
-the erase route does, and a relayed pane never reaches them. Until the owner presses the
-button the removals stay held; they are also applied by a later pass once they are no
-longer most of what was sent, and an item the owner deletes on the Crew settles its own.
+the erase route does, and a relayed pane never reaches them.
 Deletions held on the way up (`deletions_held`) have no action: the count is in the same
-answer and in `status.json`, and the page does not show it.
+answer and in `status.json`'s last pass, and the page does not show it.
 
 **The one local write** (`local.py`). A pass reads the index rows through
 `BuiltinMemoryProvider` (`StoreLocal`, one per store; `InstanceLocal` over them), each
@@ -8793,13 +8815,13 @@ removed. The result is what deleting each of those memories in Kiro Files gives:
 
 - The registration in `CREW-INSTANCES` is not touched. The instance stays listed in Kiro
   Files, with no memory.
-- The erase does not directly change the local memory stores or instance record. Remove does not stop the Crew. To its next pass the
-  deleted records are deletions the person made in the account (`engine._Pass.pull`).
-  They are every record the Crew sent, so the hold on removals that are most of what was
-  sent (`MASS_DELETE_MIN`) keeps them when there are 20 or more: the memory stays on the
-  Crew's machine and is not sent back (`removals_held`), until its owner deletes it there
-  from Settings → Memory. A Crew that sent fewer deletes
-  the local item paired with each one. The note under the choice says both before the
+- The erase deletes nothing in the local memory stores and does not touch the instance record. Remove does not stop the Crew. To that Crew
+  the erase is a set of removals under the brake every removal taken down is under.
+  They are every record the Crew sent, so with 20 or more of them the erase makes them
+  the held batch (`source: erase`) before its first delete in the account: the memory stays on the
+  Crew's machine and is not sent back, until its owner deletes it there
+  from Settings → Memory, or a later pass does once it is at most half of what the Crew has sent by then. A Crew that sent fewer is not held: its next passes delete
+  the local item paired with each record the account lists as removed. The note under the choice says both before the
   owner confirms: the Crew deletes this memory on its own machine at its next sync, and
   with 20 or more memories it first waits for the owner to confirm there. Memory the Crew saves afterwards is sent as new
   records while its sync stays on.
@@ -8814,11 +8836,15 @@ sign-in, so no credential and no memory crosses the connection between the two m
 | the Crew | `POST /api/memory/cloud-sync/erase` (`handlers/memory_cloud_erase.py`) | runs `erase.erase_step` and audits the outcome |
 
 `erase_step` holds the lock rounds hold (`service.store_lock`), pages through live
-records with `ListMemories`, and deletes at most 50 in one step. Before the first
-bulk delete, the Crew records the selected pairings locally. A round between steps or
-after a lost reply holds confirmed removals from that selection for the owner. A
-selection alone never authorizes a local delete. To report completion the final step
-must see an empty live listing; later writes are still possible.
+records with `ListMemories`, and deletes at most 50 in one step. Before its first
+delete, each step judges the records the sync state has paired
+(`erase.hold_before_deleting`): at or over the brake they all become pending removals
+and the held batch, in one write of the state. A round between two steps, a lost reply
+or a restart therefore finds the batch held and deletes nothing on this machine. An
+erase that stops partway leaves its batch held with the records it had not deleted yet
+still in it; the owner's action on it deletes those local items too, and their account
+records stay until the erase is run again or they are deleted in Kiro Files. To report
+completion the final step must see an empty live listing; later writes are still possible.
 
 **Who may run it.** Both routes admit the machine owner's own dashboard session only
 (`owner_browser_refusal`: no internal caller, app token, relayed pane or teammate), and the

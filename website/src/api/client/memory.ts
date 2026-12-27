@@ -59,11 +59,12 @@ export function memoryAuditParams(store: string, query?: Partial<MemoryAuditQuer
 /** One earlier Crew instance of the account. `name` is `''` when its label is not safe to show. */
 export type MemoryCloudRestoreInstance = { id: string; name: string; synced_at: number | null }
 export type MemoryCloudRestoreList = { instances: MemoryCloudRestoreInstance[]; reason: string }
-/** What the last sync pass held back on this Crew (`GET /api/memory/cloud-sync/held`):
- *  `removals` the account lists as deleted and the pass kept on this machine,
- *  `deletions` it kept in the account. Counts only; `batch` names the removals
- *  counted, and the apply sends it back so removals held since are not deleted. */
-export type MemoryCloudSyncHeld = { removals: number; deletions: number; batch: string }
+/** The held batch of this Crew, read from its sync state: `removals` memories the
+ *  account lists as deleted (or an erase is deleting) that are kept on this
+ *  machine, `batch` its id, which the apply sends back so a batch that changed
+ *  since is not deleted, and `source` what held it. `deletions` is what the last
+ *  pass kept in the account. Counts only. */
+export type MemoryCloudSyncHeld = { removals: number; deletions: number; batch: string; source: '' | 'listing' | 'erase' }
 
 /** A box in layout units: `[x0, y0, x1, y1]`. */
 export type GraphBbox = [number, number, number, number]

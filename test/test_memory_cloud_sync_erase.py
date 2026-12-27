@@ -437,8 +437,16 @@ def _erased_then_synced(account, count: int) -> tuple[FakeInstance, engine.PassR
     return memory, asyncio.run(a_pass())
 
 
+def _state(account) -> sync_state.SyncState:
+    return sync_state.load(account.home / "memory_cloud_sync" / f"{account.namespace}.json")
+
+
 @pytest.mark.parametrize("interrupted", [False, True])
-def test_bulk_selection_survives_steps_and_interruption(account, monkeypatch, interrupted):
+@pytest.mark.parametrize("listing", ["from a cursor", "from the start"])
+def test_an_erase_over_the_brake_is_held_whole_before_its_first_delete(
+    account, monkeypatch, interrupted, listing
+):
+    """Rounds between steps, a lost reply and a restart delete nothing on this machine."""
     memory = FakeInstance()
     count = 2 * erase.STEP_DELETES
     for i in range(count):
@@ -449,35 +457,57 @@ def test_bulk_selection_survives_steps_and_interruption(account, monkeypatch, in
     async def unpaced(local, cloud, state):
         return await sync(local, cloud, state, sleep=lambda _: asyncio.sleep(0))
 
+    def round_pass() -> dict:
+        return asyncio.run(service.run_round())["pass"]
+
     monkeypatch.setattr(service, "sync_instance", unpaced)
-    assert asyncio.run(service.run_round())["pass"]["pushed"] == count
+    assert round_pass()["pushed"] == count
+    if listing == "from a cursor":
+        round_pass()
+        assert _state(account).cursor
     whole = account.bff.__call__
 
     async def lose_reply(self, operation, payload):
+        if operation == "DeleteMemory":
+            held = _state(account)
+            assert len(held.held_rows()) == count, "held on disk before each step's first delete"
+            assert held.held_batch.source == sync_state.SOURCE_ERASE
         reply = await whole(operation, payload)
         if operation == "DeleteMemory" and account.left() == count - 1:
             raise bff_error(500, "InternalServerException")
         return reply
 
-    if interrupted:
-        monkeypatch.setattr(FakeBff, "__call__", lose_reply)
+    async def watch(self, operation, payload):
+        if operation == "DeleteMemory":
+            held = _state(account)
+            assert len(held.held_rows()) == count, "held on disk before each step's first delete"
+            assert held.held_batch.source == sync_state.SOURCE_ERASE
+        return await whole(operation, payload)
+
+    monkeypatch.setattr(FakeBff, "__call__", lose_reply if interrupted else watch)
     step = account.step()
     assert step["state"] == (erase.STOPPED if interrupted else erase.MORE)
+    monkeypatch.setattr(FakeBff, "__call__", watch)
     removed = 1 if interrupted else erase.STEP_DELETES
     assert account.left() == count - removed
-    # Fresh rounds load the checkpoint from disk; no browser or erase task survives.
+    # Fresh rounds load the state from disk; no browser or erase task survives. A
+    # listing from the start shows the records not deleted yet as live, and they
+    # stay held all the same: the erase is deleting them.
     for _ in range(2):
-        result = asyncio.run(service.run_round())["pass"]
-        assert result["removals_held"] == removed and result["removed_here"] == 0
+        result = round_pass()
+        assert result["removals_held"] == count and result["removed_here"] == 0
         assert len(memory.held) == count
-    assert asyncio.run(service.apply_held_removals(service.held()["batch"])) == removed
-    assert len(memory.held) == account.left() == count - removed
-    if interrupted:
-        assert account.step()["state"] == erase.MORE
-    assert account.step()["state"] == erase.DONE
-    result = asyncio.run(service.run_round())["pass"]
-    assert result["removals_held"] == count - removed and result["removed_here"] == 0
-    assert account.left() == 0
+    shown = service.held()
+    assert (shown["removals"], shown["source"]) == (count, sync_state.SOURCE_ERASE)
+    while (answer := account.step())["state"] == erase.MORE:
+        assert len(memory.held) == count
+    assert answer["state"] == erase.DONE and account.left() == 0
+    result = round_pass()
+    assert result["removals_held"] == count and result["removed_here"] == 0
+    assert service.held() == shown, "later steps change nothing about what is held"
+    assert len(memory.held) == count
+    assert asyncio.run(service.apply_held_removals(service.held()["batch"])) == count
+    assert memory.held == {} and service.held()["removals"] == 0
 
 
 def test_the_next_pass_of_a_crew_that_keeps_running_holds_a_large_erase(account) -> None:
@@ -503,55 +533,48 @@ def test_the_next_pass_of_a_crew_with_a_few_memories_deletes_them_here(account) 
     assert memory.held == {} and result.pushed == 0 and account.left() == 0
 
 
-def test_the_owner_applies_a_held_erase_on_the_crew_and_the_count_clears(
-    account, monkeypatch
-) -> None:
-    count = engine.MASS_DELETE_MIN + 10
-    memory, result = _erased_then_synced(account, count)
-    path = account.home / "memory_cloud_sync" / f"{account.namespace}.json"
-    batch = result.removals_batch = engine.held_batch(sync_state.load(path))
-    status = service.read_status()
-    status["pass"] = result.to_json()
-    service._write_status(status)  # noqa: SLF001 -- what the round that ran this pass records
-
+def _crew_memory(monkeypatch, memory: FakeInstance) -> None:
     async def no_stores():
         return []
 
     monkeypatch.setattr(service, "_open_stores", no_stores)
     monkeypatch.setattr(service, "InstanceLocal", lambda _stores: memory)
-    assert service.held() == {"removals": count, "deletions": 0, "batch": batch}
+
+
+def test_the_owner_applies_a_held_erase_on_the_crew_and_the_count_clears(
+    account, monkeypatch
+) -> None:
+    count = engine.MASS_DELETE_MIN + 10
+    memory, _result = _erased_then_synced(account, count)
+    batch = _state(account).held_id()
+    _crew_memory(monkeypatch, memory)
+    assert service.held() == {
+        "removals": count,
+        "deletions": 0,
+        "batch": batch,
+        "source": sync_state.SOURCE_ERASE,
+    }
     account.bff.calls.clear()
 
     applied = asyncio.run(service.apply_held_removals(batch))
 
     assert applied == count and memory.held == {}
-    assert service.held() == {"removals": 0, "deletions": 0, "batch": ""}
+    assert service.held() == {"removals": 0, "deletions": 0, "batch": "", "source": ""}
     assert account.bff.calls == [], "the account is asked nothing"
 
 
-def test_removals_held_after_the_owner_was_shown_the_count_are_not_applied(
+def test_a_batch_that_changed_since_the_owner_was_shown_it_is_not_applied(
     account, monkeypatch
 ) -> None:
-    """The owner confirms the removals on screen, not the ones a later pass holds."""
+    """The owner confirms the batch on screen, not the one the state holds by then."""
     count = engine.MASS_DELETE_MIN + 10
-    memory, result = _erased_then_synced(account, count)
-    path = account.home / "memory_cloud_sync" / f"{account.namespace}.json"
-    state = sync_state.load(path)
-    shown = engine.held_batch(state)
-    # A pass since the count was shown holds one removal fewer: another batch.
-    row = engine._held_rows(state)[0]  # noqa: SLF001
-    state.put(sync_state.Row(row.record_id, sync_state.DEAD, origin_id=row.origin_id))
+    memory, _result = _erased_then_synced(account, count)
+    state = _state(account)
+    shown = state.held_id()
+    # One member left since the count was shown: another batch.
+    state.settle_removal(state.held_rows()[0].record_id)
     state.save()
-    result.removals_batch = engine.held_batch(state)
-    status = service.read_status()
-    status["pass"] = result.to_json()
-    service._write_status(status)  # noqa: SLF001
-
-    async def no_stores():
-        return []
-
-    monkeypatch.setattr(service, "_open_stores", no_stores)
-    monkeypatch.setattr(service, "InstanceLocal", lambda _stores: memory)
+    _crew_memory(monkeypatch, memory)
 
     for stale in (shown, ""):
         with pytest.raises(service.HeldRemovalsChanged):
@@ -567,9 +590,9 @@ def test_a_shared_crew_applies_no_held_removal(account, monkeypatch) -> None:
         asyncio.run(service.apply_held_removals("any"))
 
 
-def test_held_counts_read_nothing_from_a_status_without_a_pass(account) -> None:
-    service._write_status(
-        {"pass": {"removals_held": "many", "deletions_held": True}}
-    )  # noqa: SLF001
+def test_the_held_read_takes_no_count_from_the_status(account) -> None:
+    service._write_status(  # noqa: SLF001 -- a status no round of this version writes
+        {"pass": {"removals_held": 30, "deletions_held": True}, "last_held": {"removals_held": 30}}
+    )
 
-    assert service.held() == {"removals": 0, "deletions": 0, "batch": ""}
+    assert service.held() == {"removals": 0, "deletions": 0, "batch": "", "source": ""}

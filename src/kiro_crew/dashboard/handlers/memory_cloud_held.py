@@ -1,4 +1,4 @@
-"""What account memory sync held back on this Crew, and the owner's one answer to it."""
+"""The removals account memory sync holds on this Crew, and the owner's one answer to them."""
 
 import asyncio
 import logging
@@ -15,13 +15,15 @@ OPERATION_APPLY = "memory.cloud_sync.held.apply"
 
 
 async def api_memory_cloud_sync_held(request: web.Request) -> web.Response:
-    """GET /api/memory/cloud-sync/held: the counts the last pass held back, and their name.
+    """GET /api/memory/cloud-sync/held: the held batch of this Crew, read from its sync state.
 
-    ``removals`` are memories the Kiro account lists as deleted that the pass kept on
-    this machine because they were most of what it had sent; ``deletions`` are records
-    it kept in the account for the same reason (:mod:`kiro_crew.memory_cloud_sync.engine`).
-    ``batch`` names the removals counted, for the apply. Counts and that name only,
-    never memory. Only the machine owner's own dashboard session is served.
+    ``removals`` is how many memories it holds: ones the Kiro account lists as deleted,
+    or an erase is deleting, that are kept on this machine because they were most of
+    what it had sent (:mod:`kiro_crew.memory_cloud_sync.state`). ``batch`` is its id,
+    for the apply, and ``source`` what held it. ``deletions`` are records the last pass
+    kept in the account under the same bounds. Counts and that id only, never memory.
+    The answer does not depend on sync being on. Only the machine owner's own
+    dashboard session is served.
     """
     refused = await owner_browser_refusal(request, OPERATION_READ)
     if refused is not None:
@@ -39,9 +41,9 @@ async def api_memory_cloud_sync_held_apply(request: web.Request) -> web.Response
     is asked of the Kiro service. Only the machine owner's own dashboard session is
     served, and every outcome is audited.
 
-    Body: ``{batch}``, the name the read gave. When the held removals are other than
-    those (a pass held more since), nothing is deleted and the answer is 409
-    ``held_changed`` with the counts as they are now.
+    Body: ``{batch}``, the id the read gave. When the held batch is another one by
+    then (a member joined or left), nothing is deleted and the answer is 409
+    ``held_changed`` with the batch as it is now.
     """
     refused = await owner_browser_refusal(request, OPERATION_APPLY)
     if refused is not None:
@@ -69,6 +71,7 @@ async def api_memory_cloud_sync_held_apply(request: web.Request) -> web.Response
                 "removals": now["removals"],
                 "deletions": now["deletions"],
                 "batch": now["batch"],
+                "source": now["source"],
             },
             status=409,
         )
