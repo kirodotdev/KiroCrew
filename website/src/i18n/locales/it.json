@@ -579,16 +579,7 @@
         }
       },
       "breathe": {
-        "end": "Termina",
-        "exhale": "Espira",
-        "exhale_with_route": "Espira {route}",
-        "hold": "Trattieni",
-        "inhale": "Inspira",
-        "inhale_with_route": "Inspira {route}",
-        "ready": "Preparati",
-        "start": "Respira con me",
-        "through_mouth": "dalla bocca",
-        "through_nose": "dal naso"
+        "start": "Respira con me"
       },
       "gallery": {
         "noArt": "Quel compagno non aveva grafica utilizzabile",
@@ -606,77 +597,13 @@
         "taskStopped": "Attività interrotta"
       },
       "panel": {
-        "add": {
-          "aria": "Aggiungi un promemoria con parole tue",
-          "placeholder": "Dimmi cosa ricordare…",
-          "submit": "Aggiungi promemoria"
-        },
-        "ask": {
-          "daily": "ogni giorno",
-          "in1h": "1 ora",
-          "tomorrow": "domani",
-          "when": "Quando? «{{text}}»"
-        },
-        "breakSummary": "Pause ogni ~{{mins}} min",
         "breathe": {
-          "cta": "Respiriamo →",
-          "sub": "Ti guido per circa un minuto.",
           "title": "Una piccola pausa per respirare?"
         },
-        "close": "Chiudi",
-        "confirm": {
-          "daily": "ogni giorno alle {{time}}",
-          "error": "Impossibile salvarlo.",
-          "every": "ogni {{unit}}",
-          "ok": "Fatto — {{when}}."
-        },
-        "empty": {
-          "sub": "Ti ricorderò comunque le pause.",
-          "title": "Niente in programma"
-        },
-        "seeAll": "Vedi tutti →",
-        "sessionOff": "avvisi attività non attivi",
-        "sessionOn": "avvisi attività attivi",
-        "upNext": "PROSSIMI"
+        "close": "Chiudi"
       },
       "state": {
         "approval_pending": "In attesa di approvazione"
-      },
-      "time": {
-        "in_days": "tra {{n}} giorni",
-        "in_h": "tra {{h}} h",
-        "in_hm": "tra {{h}} h {{m}} min",
-        "in_min": "tra {{n}} min",
-        "now": "adesso",
-        "repeat_daily": "ogni giorno",
-        "repeat_days": "ogni {{n}} giorni",
-        "repeat_hours": "ogni {{n}} h",
-        "repeat_minutes": "ogni {{n}} min",
-        "tomorrow": "domani"
-      },
-      "view": {
-        "allTitle": "Tutti i promemoria",
-        "back": "Indietro",
-        "breaksHint": "Acqua, stretching, guarda lontano.",
-        "breaksLabel": "Promemoria per le pause",
-        "daily": "ogni giorno",
-        "emptyHint": "Scrivi sopra cosa vuoi ricordare.",
-        "every": "ogni {{unit}}",
-        "everyCustom": "Minuti personalizzati",
-        "everyHowOften": "Ogni quanto",
-        "everyMinShort": "min",
-        "failed": "Questa schermata non si è caricata.",
-        "loading": "Leggo…",
-        "notifyNote": "Gli errori e tutto ciò che ti aspetta ti avvisano sempre, comunque siano impostate queste opzioni.",
-        "remove": "Rimuovi promemoria",
-        "sessionHint": "Un breve avviso quando un’attività finisce.",
-        "sessionLabel": "Avvisami quando le sessioni sono finite",
-        "settingsTitle": "Impostazioni",
-        "skip": "Salta",
-        "loadFailed": "Impossibile leggere le impostazioni salvate. I valori mostrati potrebbero non essere aggiornati.",
-        "saveFailedBreaks": "Impossibile salvare Promemoria per le pause. L’interruttore è tornato alla posizione precedente.",
-        "saveFailedInterval": "Impossibile salvare l’intervallo delle pause. È tornato al valore precedente.",
-        "saveFailedSession": "Impossibile salvare «Avvisami quando le sessioni sono finite». L’interruttore è tornato alla posizione precedente."
       }
     },
     "mochi": {
