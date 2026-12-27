@@ -63,9 +63,8 @@ def _no_venv(cfg: PodConfig, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _no_dist(cfg: PodConfig, monkeypatch: pytest.MonkeyPatch) -> None:
-    prov.dist_dir(Path(rt.read_env_file(cfg, "demo")["CHECKOUT"])).rename(
-        cfg.env_file("demo").with_name("dist.kept")
-    )
+    dist = prov.dist_dir(Path(rt.read_env_file(cfg, "demo")["CHECKOUT"]))
+    dist.rename(dist.with_name("dist.kept"))  # rename-ok: a test's own folder
 
 
 def _halt_fails(cfg: PodConfig, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -75,7 +74,7 @@ def _halt_fails(cfg: PodConfig, monkeypatch: pytest.MonkeyPatch) -> None:
 def _env_file_is_a_link(cfg: PodConfig, monkeypatch: pytest.MonkeyPatch) -> None:
     env = cfg.env_file("demo")
     kept = env.with_name("kept.env")
-    env.rename(kept)
+    env.rename(kept)  # rename-ok: a test's own file, no other handle
     env.symlink_to(kept)
     monkeypatch.setattr(lc, "halt_pod", lambda c, n: pytest.fail("must not stop"))
 
