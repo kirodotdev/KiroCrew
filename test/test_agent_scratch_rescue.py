@@ -1608,6 +1608,14 @@ def test_tool_temp_files_at_the_top_do_not_keep_the_tree(home: Path, upstream: P
     assert len(_entries(home)) == 1
 
 
+def test_a_checkout_named_like_a_tool_spool_is_still_saved(home: Path, upstream: Path) -> None:
+    path = _dead_scratch()
+    _commit(_clone(upstream, path / "toolbox-telemetry-parser"), "f.txt", "unpushed\n", "unpushed")
+
+    assert _sweep() == 1
+    assert len(_entries(home)) == 1
+
+
 def test_a_link_in_the_rescue_folder_is_not_walked_for_the_cap(home: Path, tmp_path: Path) -> None:
     root = sc.rescue_dir()
     root.mkdir(parents=True)

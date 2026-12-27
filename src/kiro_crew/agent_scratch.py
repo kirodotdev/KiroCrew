@@ -1306,8 +1306,6 @@ def _repositories(tree: Path, loose: list[Path] | None = None) -> list[tuple[Pat
                     found.append((current, False))
                 continue
             top_level = current == tree
-            if top_level and _TOOL_TEMP.fullmatch(entry.name):
-                continue  # a tool's temp file or folder in the session's TMPDIR
             if not is_dir:
                 if not (top_level and entry.name == OWNER_FILENAME):
                     files.append(path)
@@ -1318,10 +1316,17 @@ def _repositories(tree: Path, loose: list[Path] | None = None) -> list[tuple[Pat
                 stack.append(path)
     if loose is not None:
         checkouts = [path for path, bare in found if not bare]
-        logs = tree / KIRO_CLI_LOG_SUBDIR
+        # Tool spools at the top and kiro-cli's logs are not work. A repository under
+        # such a name was still found above, so its work is saved.
+        spools = [tree / KIRO_CLI_LOG_SUBDIR]
+        spools += [tree / n for n in os.listdir(tree) if _TOOL_TEMP.fullmatch(n)]
         loose.extend(unsaved)
         loose.extend(
-            f for f in files if logs not in f.parents and not any(c in f.parents for c in checkouts)
+            f
+            for f in files
+            if f not in spools
+            and not any(s in f.parents for s in spools)
+            and not any(c in f.parents for c in checkouts)
         )
     return found
 
