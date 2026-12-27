@@ -216,7 +216,7 @@ def _modifiers(item: Any) -> "int | None":
 
 
 def _title(elem: Any) -> str:
-    return render._clip(macos_ffi.ax_str(elem, AX_TITLE), MENU_TITLE_LIMIT) or UNTITLED_MENU
+    return render.clip_alone(macos_ffi.ax_str(elem, AX_TITLE), MENU_TITLE_LIMIT) or UNTITLED_MENU
 
 
 def find_menu_item(

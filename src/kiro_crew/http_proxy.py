@@ -215,26 +215,34 @@ def _os_reader() -> Callable[[], dict[str, str]] | None:
     )
 
 
-def warn_pac_only_proxy() -> None:
-    """Log one warning when the Windows or macOS proxy is set only by a setup (PAC) script.
+def pac_only_notice(program: str) -> str:
+    """Why *program* connects directly and what to set, or ``""`` when it does not apply.
 
-    The Windows and macOS settings readers return only a static proxy and nothing
-    here runs a PAC script, so with no proxy variable set such a host connects
-    directly.
+    It applies when the Windows or macOS proxy is set only by a setup (PAC) script:
+    the settings readers return only a static proxy and nothing here runs a PAC
+    script, so with no proxy variable set such a host connects directly. On macOS
+    this runs ``scutil``, so an async caller runs it in a thread.
     """
     if sys.platform not in ("win32", "darwin"):
-        return
+        return ""
     if names_proxy(proxy_environment()) or _system_proxies():
-        return
+        return ""
     windows = sys.platform == "win32"
-    if _pac_script_url() if windows else _macos_pac_script_url():
-        logger.warning(
-            "%s proxy: only a setup script (PAC) is set, which the gateway cannot "
-            "run, so it connects directly; if this network needs a proxy, set "
-            "HTTPS_PROXY to the proxy the script returns and NO_PROXY to the hosts it "
-            "sends direct",
-            "Windows" if windows else "macOS",
-        )
+    if not (_pac_script_url() if windows else _macos_pac_script_url()):
+        return ""
+    return (
+        f"{'Windows' if windows else 'macOS'} proxy: only a setup script (PAC) is set, "
+        f"which {program} cannot run, so it connects directly; if this network needs a "
+        "proxy, set HTTPS_PROXY to the proxy the script returns and NO_PROXY to the "
+        "hosts it sends direct"
+    )
+
+
+def warn_pac_only_proxy() -> None:
+    """Log :func:`pac_only_notice` for the gateway as one warning, when it applies."""
+    notice = pac_only_notice("the gateway")
+    if notice:
+        logger.warning("%s", notice)
 
 
 def _pac_script_url() -> str:

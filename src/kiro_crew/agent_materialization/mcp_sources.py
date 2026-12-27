@@ -27,6 +27,7 @@ from kiro_crew import user_json
 from kiro_crew.agent_files import AGENT_FILENAME
 from kiro_crew.agent_materialization import auto_approve, managed_mcp, mcp_aliases, mcp_pin
 from kiro_crew.agent_spec_format import mcp_file_digest
+from kiro_crew.build_reuse import reuse
 from kiro_crew.env import (
     MCP_PATH_HINT,
     dedup_path,
@@ -65,9 +66,9 @@ from kiro_crew.mcp_provenance import (
 )
 from kiro_crew.mcp_rebuild_mutes import (
     keeps_declaration,
-    lift_missing_mute,
-    lift_withheld_mute,
+    lift_rebuild_mutes,
     mute_missing,
+    mute_refused,
     mute_withheld,
     scope_declares,
 )
@@ -266,12 +267,15 @@ def _app_owned_mcp_server_apps(mounted_servers: Mapping[str, Any]) -> dict[str, 
     Never raises.
     """
     owners: dict[str, str] = {}
-    declared = _collect_app_mcp_servers(audit=False)
+    # One session start asks this for each server it mounts.
+    declared = reuse(
+        ("mcp_sources.app_servers",),
+        lambda: frozenset(_collect_app_mcp_servers(audit=False)),
+        weight=lambda names: sum(map(len, names)),
+    )
     for key, spec in mounted_servers.items():
         source = spec.get(SOURCE_KEY) if isinstance(spec, dict) else None
-        if not (isinstance(source, str) and ":" in source):
-            continue
-        if source not in declared:
+        if not isinstance(source, str) or ":" not in source or source not in declared:
             continue
         app = source.split(":", 1)[0]
         owners[key] = app
@@ -1254,6 +1258,8 @@ def entry_as_enabled(name: str, entry: dict) -> dict:
     if is_missing_mute(entry):  # its program is still missing: the next pass lifts it
         return entry
     live = {k: v for k, v in entry.items() if k not in ("disabled", WITHHELD_KEY)}
+    if mute_refused(own := {name: live}, audit_as="mcp_enable"):
+        return own[name]
     if "command" in live and _unrouted_secret_reference(
         name, live, _gateway_routed_names, _app_owned_mcp_keys
     ):
@@ -1472,7 +1478,7 @@ def resolve_mcp_servers(
         # and which therefore supplied nothing -- means we own nothing here, and
         # the entry's own wire values are the only copy of configuration written
         # in a file we do not control.
-        spec = lift_missing_mute(spec)  # before the url branch: a new url lifts it too
+        spec = lift_rebuild_mutes(spec)  # an earlier pass's: each reason is decided afresh
         if spec.get("url"):
             # An entry with no store owner is unmanaged: its own wire values are
             # the only copy of configuration written in a file we do not control,
@@ -1524,9 +1530,6 @@ def resolve_mcp_servers(
             # secret snapshotted here could be retired by the time it is written.
             _oauth_client_targets[name] = _store_entry is not None
             continue
-        # A mute this rebuild wrote on an earlier pass is lifted before anything
-        # reads the entry, so the decision below is taken afresh every pass.
-        spec = lift_withheld_mute(spec)
         # Build candidate specs in priority order: the merged winner first,
         # then the same server from each source as a resolution fallback, and
         # the unit _merge_command_unit returned last, or after the winner for a _Pin.
@@ -1684,6 +1687,7 @@ def resolve_mcp_servers(
                     MCP_PATH_HINT,
                 )
             agent_mod.logger.debug("MCP %r resolution failed; tried %s", name, "; ".join(tried))
+    mute_refused(valid_servers, audit_as="mcp_session_start")  # last: on what will run
     config["mcpServers"] = valid_servers
     return ResolvedServers(_unresolved_this_pass, _oauth_client_targets, _unresolved_commands)
 

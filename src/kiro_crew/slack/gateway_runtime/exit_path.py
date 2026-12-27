@@ -664,8 +664,11 @@ def _install_shutdown_signal_handlers(self: GatewayOrchestrator) -> None:
         # session's log, trace spans, the member event log -- would die with the
         # process: drained as the graceful exit drains them, each bounded so a
         # wedged disk delays this exit, never holds it. Never raises.
-        from kiro_crew.pre_exec_stops import drain_queued_writes_blocking
+        from kiro_crew.pre_exec_stops import drain_queued_writes_blocking, run_force_exit_stops
 
+        # The children the pre-exec stops would end (a pod's browser forward) outlive
+        # an os._exit too: each owner's blocking stop ends them.
+        run_force_exit_stops()
         drain_queued_writes_blocking()
         # Again, for whatever the gateway audited while the sweep and those
         # drains ran (the graceful teardown is still going on the
@@ -974,6 +977,12 @@ async def _shutdown_and_exit(
         )
     await _sign_in_drain
     await _env_stop
+    try:
+        from kiro_crew.dashboard.mate_thread_wakes import drain_pending_writes
+
+        await drain_pending_writes(self.dashboard_state)
+    except Exception:  # noqa: BLE001 - shutdown continues after the bounded drain
+        logger.warning("Pending worker reports could not be drained", exc_info=True)
     # The app backends this gateway spawned. The dashboard's cleanup hook stops
     # them, but the web server runs that hook only after its in-flight requests
     # drain, so a graceful shutdown that ran out of time may never have reached

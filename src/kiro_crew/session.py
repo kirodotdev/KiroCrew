@@ -706,6 +706,7 @@ class SessionManager:
     _remove_pooled_providers_by_pid = _runtimes._remove_pooled_providers_by_pid
     _in_flight_pids = _runtimes._in_flight_pids
     _companion_runtime_pids = _runtimes._companion_runtime_pids
+    _companion_runtimes = _runtimes._companion_runtimes
     _POOL_HEALTH_INTERVAL = _runtimes._POOL_HEALTH_INTERVAL
     _pool_health_loop = _runtimes._pool_health_loop
     _sweep_warm_pool_once = _runtimes._sweep_warm_pool_once
@@ -1016,6 +1017,10 @@ class SessionManager:
         # The work item a session key is bound to now (blocking), wired by the dashboard
         # so a kernel kill is reported on the item bound when the guard saw the tree.
         self.memory_guard_binding: Callable[[str], str | None] | None = None
+        # Awaited by a guard pass at critical memory on a host where it can read no tool
+        # tree, wired by the dashboard: stops one background job and answers whether one is
+        # stopping (``dashboard.background_job_relief``). Args: (the memory reading in words).
+        self.memory_guard_job_relief: "Callable[[str], Awaitable[bool]] | None" = None
         from kiro_crew.session_memory_guard import MemoryGuardState
 
         self._memory_guard = MemoryGuardState()

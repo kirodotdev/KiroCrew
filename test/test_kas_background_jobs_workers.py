@@ -291,7 +291,9 @@ def test_ten_workers_reach_the_gateway_wake_cap_before_their_own(monkeypatch, co
     assert all(jobs.chat_gets_jobs(f"dashboard:{k}", "kirocrew-worker") for k in keys)
     state = _State(keys)
     notices: list[tuple[str, str]] = []
-    monkeypatch.setattr(dash_bt, "_notice", lambda _s, k, text: notices.append((k, text)))
+    monkeypatch.setattr(
+        dash_bt, "_notice", lambda _s, k, text, _meta=None: notices.append((k, text))
+    )
     per_chat = dash_bt.GATEWAY_WAKE_CAP // len(keys)
     assert per_chat < dash_bt.WAKE_CAP
     allowed = [dash_bt.wake_allowed(state, k) for _ in range(per_chat) for k in keys]
@@ -350,7 +352,9 @@ def test_ten_workers_reach_the_running_job_cap(monkeypatch, conductors):
 def test_a_restart_ends_a_workers_job_says_so_and_lets_the_item_go_stale(tmp_path, monkeypatch):
     state, slot = _worker(tmp_path)
     notices: list[tuple[str, str]] = []
-    monkeypatch.setattr(dash_bt, "_notice", lambda _s, k, text: notices.append((k, text)))
+    monkeypatch.setattr(
+        dash_bt, "_notice", lambda _s, k, text, _meta=None: notices.append((k, text))
+    )
     monkeypatch.setattr(bt, "provider_session", lambda p: (p, bt.BACKEND_KAS))
     dash_bt.watch(state, slot, "sid-w")
     bt.STORE.upsert("sid-w", bt.BACKEND_KAS, "j", status=bt.STATUS_RUNNING)

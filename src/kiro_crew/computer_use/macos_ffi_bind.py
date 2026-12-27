@@ -167,6 +167,9 @@ CG_WINDOW_LAYER_MODAL_PANEL = 8
 # which the real-pointer guard looks past only when it can identify it
 # (``point_guard_macos``).
 CG_WINDOW_LAYER_DOCK = 20
+# Observed, not a named level: macOS 26 keeps one full-display Notification Center window
+# on this layer all the time, which the same guard looks past on the same terms.
+CG_WINDOW_LAYER_NOTIFICATION_CENTER = 21
 # ``CGGetDisplaysWithPoint`` asks for at most this many displays. One is enough: the
 # guard needs the rect of the display under the point, and mirrored displays share it.
 CG_DISPLAYS_PER_POINT = 1

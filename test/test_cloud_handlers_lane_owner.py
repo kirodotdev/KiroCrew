@@ -398,3 +398,25 @@ async def test_a_teammate_cannot_read_an_attached_host_through_the_launch_routes
     resp = await get("owner")
     assert resp.status == 200
     assert _body(resp)["attach"]["remote_user"] == "me"
+
+
+def test_a_lanes_delete_unregisters_its_own_crew_not_another_lanes_under_the_tag(
+    tmp_path, monkeypatch
+) -> None:
+    from kiro_crew.cloud import launch_job as lj
+    from kiro_crew.dashboard.cloud_launch_start import destroy_crew
+
+    store = lj.LaunchJobStore(root=tmp_path)
+    for provider, instance in (("aws_ec2", "i-builtin"), ("aws_lightsail", "mi-lane")):
+        job = store.create(
+            profile="dev", region="us-east-1", size_key="light", provider_id=provider
+        )
+        job.tag, job.instance_id = "kc-same", instance
+        store.save(job)
+    gone: list[str] = []
+    monkeypatch.setattr(hc.connect_mod, "unregister_instance", gone.append)
+    monkeypatch.setattr(lj, "_teardown_job", lambda *_a: True)
+    monkeypatch.setattr(hc, "_engine", lambda *_a: object())
+    jobs = sorted(store.list(), key=lambda j: j.provider_id != "aws_ec2")
+    destroy_crew(None, jobs, "kc-same", "dev", "us-east-1", "aws_lightsail")
+    assert gone == ["mi-lane"]

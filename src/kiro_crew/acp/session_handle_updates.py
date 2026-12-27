@@ -26,7 +26,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import platform_compat
-from kiro_crew.acp import batch_guard, kas_approve_for_me
+from kiro_crew.acp import batch_guard, kas_approve_for_me, kas_steer_move
 from kiro_crew.acp._dispatch import (
     MAX_ACTIVE_TOOL_CALLS,
     liveness_key,
@@ -450,6 +450,7 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
     if self._runtime.acp_backend == ACP_BACKEND_KAS:
         if session_update == "tool_call_update":
             self._note_mcp_call_disconnected(update)
+            kas_steer_move.note_call_status(self, update)
         kas_events = self._handle_kas_update(session_update, update)
         if kas_events is not None:
             return kas_events
