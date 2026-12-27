@@ -71,10 +71,11 @@ def move_transcript_past(log: ConversationLog, key: str, sig: float) -> None:
     """Deterministically advance a transcript's mtime past *sig*.
 
     Two writes can share one mtime tick (~15.6 ms on Windows), so the mtime is pinned
-    (testing-conventions.md § Determinism).
+    (testing-conventions.md § Determinism). The step is two seconds: a volume that stores
+    two-second stamps (FAT) can store one second past a stamp as that stamp again.
     """
     path = log._path(key)
-    os.utime(path, (sig + 1, sig + 1))
+    os.utime(path, (sig + 2, sig + 2))
 
 
 def close_before_resume(log: ConversationLog, key: str) -> None:

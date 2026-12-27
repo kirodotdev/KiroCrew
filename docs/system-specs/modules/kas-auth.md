@@ -142,6 +142,10 @@
 > Status, replacement refusal and removal share `_launch_owns_key`, which reads that marker
 > as launch ownership even after the entrypoint unsets the key. The marker stays in the
 > gateway environment across its in-place re-exec; a fresh container launch rebuilds it.
+> It also adds each name to `.env-launch-keys` beside `.env` (`config/launch_cred_keys.py`),
+> which outlives a recreate: a launch hand-over (`launch_api_key.saved_key`,
+> `pod_key_seam.pod_key_to_send`) never sends such a line. A Settings save or removal
+> (`_write_env_updates`) makes the line the owner's and drops its name.
 > The card offers Stop using key only while
 > `api_key_in_use` is true; it offers no Replace for a launch-provided key.
 > Both routes hold `agents._get_config_lock()`, shared with the channel savers, across

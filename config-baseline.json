@@ -6046,7 +6046,7 @@
       "sensitive": true,
       "tags": [],
       "label": "Wakes",
-      "help": "Where the wake-ups a chat schedules for itself wait until it takes them: {path, account} for a local file, or {url, token} for an inbox service. token is a secret://NAME reference to a Settings -> Secrets entry, never a value. Empty (the default) turns the schedule, list and cancel tools off. Takes effect after a restart.",
+      "help": "Where the wake-ups a chat schedules for itself wait until it takes them: {path, account} for a local file, or {url, token} for an inbox service. token is a secret://NAME reference to a Settings -> Secrets entry, never a value. Empty (the default) keeps them in a local file made at the first schedule. KIROCREW_SCHEDULES=0 turns the schedule, list and cancel tools off. Takes effect after a restart.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {},
@@ -6807,7 +6807,11 @@
         "response_spill_threshold_bytes": 262144,
         "resource_subscriptions": {
           "enabled": false,
+          "event_service": false,
           "max_pinned_backends": 16
+        },
+        "event_subscriptions": {
+          "enabled": false
         }
       }
     },
@@ -7310,6 +7314,7 @@
       "enumValues": null,
       "defaultValue": {
         "enabled": false,
+        "event_service": false,
         "max_pinned_backends": 16
       }
     },
@@ -7329,6 +7334,21 @@
       "requiresRestart": true
     },
     {
+      "path": "mcp_gateway.resource_subscriptions.event_service",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Durable Resource Wakes",
+      "help": "Send resource wakes through the Event service into the chat's own durable inbox instead of straight into the chat, so a wake that is owed or waiting survives a gateway restart. Needs Resource Subscriptions on and the chat wake inbox (channel_servers.wakes) set. A wake keeps today's rights. Takes effect after a restart. Default False -- opt-in.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false,
+      "requiresRestart": true
+    },
+    {
       "path": "mcp_gateway.resource_subscriptions.max_pinned_backends",
       "kind": "core",
       "type": "integer",
@@ -7341,6 +7361,37 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 16
+    },
+    {
+      "path": "mcp_gateway.event_subscriptions",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Event Subscriptions",
+      "help": "MCP event subscriptions a session keeps after its harness exits.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {
+        "enabled": false
+      }
+    },
+    {
+      "path": "mcp_gateway.event_subscriptions.enabled",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Event Subscriptions",
+      "help": "Let an agent subscribe its chat to the events (SEP-3415) of a local MCP server the gateway fronts: subscribe(server, event, arguments, text), list(kind=sources), list(kind=event) and cancel. Kiro Crew then holds one gateway connection per session and server, and each event wakes the chat once, as an untrusted turn, also after a restart. Needs the chat wake inbox (channel_servers.wakes) set. Takes effect after a restart. Default False -- opt-in.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false,
+      "requiresRestart": true
     },
     {
       "path": "mcp",
@@ -12261,6 +12312,7 @@
           "containment_enabled": true,
           "hard_limits": false,
           "tailnet_direct": false,
+          "tailnet_direct_https_port": 0,
           "ssm": false,
           "ssm_port": 5477,
           "typing_idle_seconds": 10
@@ -12342,6 +12394,7 @@
         "recent_tint_count": 0,
         "warm_task_brief_away_minutes": 30,
         "smart_notification": false,
+        "smart_notification_remote_crews": true,
         "show_unread_dot": true,
         "expand_linked_items": false,
         "command_bar_enabled": true,
@@ -12578,6 +12631,7 @@
         "containment_enabled": true,
         "hard_limits": false,
         "tailnet_direct": false,
+        "tailnet_direct_https_port": 0,
         "ssm": false,
         "ssm_port": 5477,
         "typing_idle_seconds": 10
@@ -12667,6 +12721,21 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false,
+      "requiresRestart": true
+    },
+    {
+      "path": "dashboard.shared_crew.tailnet_direct_https_port",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Direct Tailnet HTTPS Port",
+      "help": "Off at 0. From 1024 to 65535 (any other value reads as off), with the Direct Tailnet Link on: also listen at this port over HTTPS on this machine's own Tailscale addresses, with the certificate Tailscale issues for this machine's MagicDNS name (`tailscale cert`; HTTPS must be enabled for the tailnet). Everyone is admitted exactly as on the plain listener, by Tailscale naming the connection's own peer, so it works the same on macOS, Linux and Windows. Open https://<machine>.<tailnet>.ts.net:<port>/. A port equal to the dashboard's own port, or one that cannot be bound, leaves it off, as does a port `tailscale serve` already uses. On Linux `tailscale cert` needs root or `tailscale set --operator=$USER`. Needs Shared Crew turned on in Feature Previews; without it this reads as its default.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 0,
       "requiresRestart": true
     },
     {
@@ -14298,6 +14367,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
+    },
+    {
+      "path": "dashboard.smart_notification_remote_crews",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Smart notification: remote crews",
+      "help": "While Smart notification is on, the bell also lists what waits on you on every connected remote crew, and you answer it there. Each crew needs its own Smart notification on. No restart.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
     },
     {
       "path": "dashboard.show_unread_dot",

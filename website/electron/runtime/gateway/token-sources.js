@@ -53,7 +53,7 @@ function createTokenSources({
   psPpid,
   holdsHomeGatewayLock,
 }) {
-  // The Crew Companion asks for a token every few seconds, so a refusal that
+  // The app window host asks for a token every few seconds, so a refusal that
   // holds (a remote crew on the port, no gateway of ours) would otherwise
   // write the same line on every tick. Each refusal is logged when it first
   // appears and again only after the reason changes or a mint goes ahead.

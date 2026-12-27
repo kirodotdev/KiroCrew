@@ -176,7 +176,7 @@ async def _deliver_kept(
             state,
             admitted,
             connection=call.token_id,
-            admitted_at=call.admitted_at,
+            cut_mark=call.cut_mark,
             delivery_id=delivery_id,
         )
         if result.status != webhook_delivery.QUEUED:
@@ -198,6 +198,7 @@ async def _deliver_kept(
             delivery_id,
             connection=call.token_id,
             admitted_at=call.admitted_at,
+            cut_mark=call.cut_mark,
             target=target,
         )
     if refusal or kept is None:
@@ -313,7 +314,7 @@ async def api_hooks_send(request: web.Request) -> web.Response:
             text=text,
             instruction=str(entry.get("instruction") or ""),
             connection=call.token_id,
-            admitted_at=call.admitted_at,
+            cut_mark=call.cut_mark,
             created_by=str(entry.get("created_by") or ""),
         )
     hooks._sel().log_api_access(

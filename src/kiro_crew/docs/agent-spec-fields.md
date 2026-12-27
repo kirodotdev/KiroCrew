@@ -578,6 +578,10 @@ is the part worth knowing before you switch:
   `permissions` deny that withholds a server whole (the opt-outs under Ownership
   and refresh) leaves that server out of the array every mirror is handed, with
   the exceptions listed there; a per-tool entry does not (the bullet above).
+  On `strands` the session-start notice names each `excludedTools` entry that
+  withholds no server whole (`@srv/tool`, a built-in's name) as
+  `excludedTools[<entry>]`, since that tool stays on
+  (`mirrors.strands.unapplied_excluded_tools`).
 - **`autoApprove` and the rest of a spec-written `permissions` block travel
   nowhere.** Deliberately, and this is the one degradation you want: every call
   reaches Crew's gate instead of being pre-approved inside the harness.
@@ -1100,6 +1104,12 @@ mapping, and only an unmapped custom agent's row also depends on the harness:
 | `kirocrew` | mapped | mapped set only, injected by Crew | mapped set only, injected by Crew |
 | custom | none | inherited skill trees, injected by Crew | nothing |
 | custom | mapped | mapped set only, injected by Crew | mapped set only, injected by Crew |
+
+A crew's private copy of `kirocrew` (the dashboard forks a template on the crew's
+first definition edit and names the copy after the crew) takes the `kirocrew` rows
+too: its lineage, not its name, says it is the default agent
+(`agent_discovery.is_whole_catalog_template`). A copy of a custom template stays a
+custom agent.
 
 `kirocrew-worker` takes the `kirocrew` rows (`WHOLE_CATALOG_TEMPLATES`): its
 `skill://` entries are the default's own, so it maps nothing exactly when the

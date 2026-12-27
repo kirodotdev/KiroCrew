@@ -1346,8 +1346,6 @@ __all__ = [
     "CU_CLASS_TEXT_ENTRY",
     "CU_CLASS_CONTROL",
     "computer_use_action_classes",
-    "computer_use_action_from_title",
-    "is_computer_use_title",
     "register_scope",
     "register_matcher",
     "mcp_title_to_ref",
@@ -1413,6 +1411,7 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.platform.governance_parts.archetypes import (  # noqa: F401
         _MODES,
+        _ONE_CHAR_CLASS,
         Decision,
         ScopedMap,
         ScopedRuleset,
@@ -1420,6 +1419,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _compose_controls,
         _compose_posture,
         _dedup,
+        _names_bracket_folder,
         _refuse_unmatchable_host_entries,
         _reject_unknown_keys,
         _str_tuple,
@@ -1530,6 +1530,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _Marker,
         _match_command,
         _match_denied_command,
+        _match_denied_host,
         _match_denied_path,
         _match_exact,
         _match_host,
@@ -1632,7 +1633,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.platform.governance_parts.tool_calls import (  # noqa: F401
         _CU_ACTION_CLASSES,
         _CU_ACTION_TOOL_PREFIX,
-        _CU_TITLE_PREFIX,
         _CU_UNKNOWN_ACTION_CLASSES,
         _GUEST_UNVERIFIABLE_ITEM,
         _KIND_EDIT,
@@ -1660,7 +1660,5 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         classify_tool_args,
         classify_tool_title,
         computer_use_action_classes,
-        computer_use_action_from_title,
-        is_computer_use_title,
         mcp_title_to_ref,
     )

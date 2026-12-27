@@ -60,6 +60,7 @@ from kiro_crew.user_json import wide_bom_reason
 
 if TYPE_CHECKING:
     from kiro_crew.context import ContextBuilder
+    from kiro_crew.dashboard import desktop_run
     from kiro_crew.dashboard.chat_runner import (
         _STARTUP_QUERY_PREWARM_SECS,
         MAX_PROMPT_BYTES,
@@ -1036,6 +1037,10 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         # about timed-out results and can read them from disk. Settled or put
         # back in _turn_settle_debts; a notice the message already carries (a
         # verbatim replay) is not prepended twice.
+        # Imported here: this function runs under ``chat_runner``'s globals.
+        from kiro_crew.owner_actions import notes as owner_notes
+
+        owner_notes.adopt(state, slot, session_key)
         if slot._pending_subagent_failures:
             failures = slot._pending_subagent_failures[:]
             slot._pending_subagent_failures.clear()
@@ -1106,7 +1111,9 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         _turn_context = (
             TurnContext("", "", [])
             if turn._guest_session
-            else take_turn_context(state, slot, transcript_identity=_turn_identity)
+            else take_turn_context(
+                state, slot, transcript_identity=_turn_identity, also=desktop_run.tell(turn)
+            )
         )
         _ctx_prefix = _turn_context.prefix
         _ctx_prefix_without_cards = _turn_context.prefix_without_cards
@@ -1428,7 +1435,8 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         )
         # A Slack message the linked-thread route handed over names its sender on
         # its row: the turn carries the ``[CURRENT USER]`` line a Slack turn carries.
-        from kiro_crew.slack.sender_label import label_of
+        # A channel server's row carries the host's own decision about its sender.
+        from kiro_crew.slack.sender_label import channel_server_door, label_of
 
         _slack_user = label_of(_current_replay_message)
         _slack_user_kwargs: dict[str, Any] = (
@@ -1442,7 +1450,12 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             from kiro_crew.slack.turn_requester import row_sender_id
 
             _slack_user_kwargs["slack_sender"] = row_sender_id(_current_replay_message)
-            await roles_notice.send_if_due(state.slack_client)
+            _door = channel_server_door(_current_replay_message)
+            if _door is not None:
+                _slack_user_kwargs["slack_door"] = _door
+            else:
+                # The notice is about the built-in Slack's shared list.
+                await roles_notice.send_if_due(state.slack_client)
         # A Slack thread reply that names the bot nowhere and may go unanswered
         # (``route_linked_thread``): the guidance tells the agent to judge who it is for.
         if turn._mirror_reply_only and turn._directive_channel_origin:

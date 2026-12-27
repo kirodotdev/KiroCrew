@@ -12,7 +12,10 @@ the standing grants and the approval modes treat it as one of core's:
   names: a string, or a list the card shows as at most 20 names and a count, with a
   digest of the whole list, so a late yes on a list that changed (a file that was not on
   the card) refuses ``facts_changed``;
-* the line is core's: ``<App> asks to <verb words> <object>.``, then the facts;
+* the line is core's: ``<App> asks to <verb words> <object>.``, then the facts; the facts
+  also carry a digest of the declaration the line was worded from (:data:`DECLARATION`),
+  so a yes after an update changed the kind refuses ``facts_changed`` and never runs the
+  changed one;
 * the owner's yes calls the route again, phase ``perform``, as the owner
   (:mod:`kiro_crew.apps.owner_action_calls`), for a timely and a late yes alike.
 
@@ -49,10 +52,21 @@ MAX_RESULT_BYTES = 4096
 #: The most names of a list fact the card shows; the rest is a count.
 LIST_SHOWN = 20
 OPERATION = "owner_action.app_kind"
+#: The facts' key of the declaration digest: no declared fact can be named so.
+DECLARATION = "@declaration"
 
 
 def _size(value: Any) -> int:
-    return len(json.dumps(value, ensure_ascii=False, default=str))
+    # Measured as the card measures its record (``change_cards``: ASCII escapes), so what
+    # fits here fits there: a character past U+FFFF is 12 of them.
+    return len(json.dumps(value, default=str))
+
+
+def _declared(decl: Any) -> str:
+    """The digest of *decl*'s declaration, as its grant entry has it."""
+    from kiro_crew.apps.owner_actions_manifest import entry
+
+    return entry(decl.name, decl).partition("@")[2][:16]
 
 
 def _clean(decl: Any) -> Any:
@@ -103,6 +117,7 @@ def facts_of(decl: Any, body: Any) -> dict[str, Any]:
     for name in decl.facts:
         value = raw.get(name)
         out[name] = _list_fact(value) if isinstance(value, list) else _scalar_fact(value)
+    out[DECLARATION] = _declared(decl)
     return out
 
 
@@ -184,13 +199,18 @@ def _audit(actor: Actor, app: str, kind: str, outcome: str, error: str = "") -> 
 def _run(decl: Any) -> Any:
     async def run(state: Any, req: Any, actor: Actor) -> Answer:
         from kiro_crew.apps.owner_action_calls import call
+        from kiro_crew.owner_actions.requests import FACTS_CHANGED
 
         del state
+        if req.facts.get(DECLARATION) != _declared(decl):
+            # The owner said yes to the kind as it was declared then; this is another one.
+            _audit(actor, req.app, decl.name, "denied", FACTS_CHANGED)
+            return 409, {"code": FACTS_CHANGED}
         payload = _payload(
             PHASE_PERFORM,
             decl.name,
             dict(req.args),
-            facts=dict(req.facts),
+            facts={k: v for k, v in req.facts.items() if k != DECLARATION},
             request_id=req.id,
             via=actor.via,
         )
@@ -231,6 +251,7 @@ def app_request_kind(app: str, name: str) -> Optional[RequestKind]:
 
 
 __all__ = [
+    "DECLARATION",
     "LIST_SHOWN",
     "MAX_ARGS_BYTES",
     "OPERATION",

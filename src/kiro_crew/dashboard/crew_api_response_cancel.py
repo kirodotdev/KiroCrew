@@ -166,8 +166,8 @@ async def stop_turns_of_grant(request: web.Request, grant_id: str) -> int:
 
 
 async def stop_turns_if_ended(request: web.Request, grant_id: str) -> None:
-    """After a revoke or a pause that raised: stop *grant_id*'s turns when the record holds
-    it stopped all the same, as after a write whose sync failed. Never raises."""
+    """After a pause that raised: stop *grant_id*'s turns when the record holds it stopped
+    all the same, as after a write whose sync failed. Never raises."""
     from kiro_crew.dashboard import local_authorization as la
 
     try:
@@ -307,7 +307,7 @@ async def stop_ended_grant_turns_after(
 ) -> None:
     """:func:`stop_ended_grant_turns` after a committed *change* that turned an App off
     outside the disable route (a trust revoke, the blanket-trust sweep, the session
-    approval reconcile) or took a Bot or a work folder from a grant. *request* is the owner's, when one made the change, so a
+    approval reconcile), an install or update however it ended, or a change that took a Bot or a work folder from a grant. *request* is the owner's, when one made the change, so a
     refused approval names them. Never raises: the change is already committed."""
     try:
         await stop_ended_grant_turns(state, request)

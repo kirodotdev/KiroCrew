@@ -50,6 +50,7 @@ from collections import Counter
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from kiro_crew import memory_lesson_words as _lesson_word_rules
 from kiro_crew.lesson_value_decode import UNREADABLE, decode_lesson_value
 from kiro_crew.vector_memory_runtime import lessons as _lessons
 
@@ -85,6 +86,9 @@ class _Entry(NamedTuple):
     width: int  # float32 count of the stored vector; 0 when it has none
     owner: bool  # source is ``user_explicit``
     confidence: float
+    # ``memory_lesson_words.subject_words``: what a short rule is about, for the
+    # keyword-less half of ``topic_overlap``.
+    subjects: frozenset[str]
 
 
 class _State:
@@ -163,10 +167,11 @@ def _parse(store: VectorMemoryStore, row: Any) -> tuple[str, _Entry, bytes | Non
         confidence = 0.0
     entry = _Entry(
         _lessons._lesson_scope(decoded),
-        frozenset(sys.intern(word) for word in store._lesson_keywords(lowered)),
+        frozenset(sys.intern(word) for word in _lesson_word_rules.topic_keywords(lowered)),
         width,
         row["source"] == "user_explicit",
         confidence,
+        _lesson_word_rules.subject_words(lowered),
     )
     return lowered, entry, blob if width else None
 
@@ -179,6 +184,7 @@ class LessonCandidateIndex:
         self.texts: dict[str, str] = {}
         self.entries: dict[str, _Entry] = {}
         self.postings: dict[str, set[str]] = {}
+        self.by_subject: dict[frozenset[str], set[str]] = {}
         self.sketches: dict[int, dict[str, bytes]] = {}
         # Keys patched while their transaction was open: re-read once it has ended,
         # because a rollback leaves no other trace.
@@ -195,6 +201,11 @@ class LessonCandidateIndex:
                 keys.discard(key)
                 if not keys:
                     del self.postings[word]
+        keys = self.by_subject.get(old.subjects)
+        if keys is not None:
+            keys.discard(key)
+            if not keys:
+                del self.by_subject[old.subjects]
         if old.width:
             self.sketches.get(old.width, {}).pop(key, None)
 
@@ -203,6 +214,8 @@ class LessonCandidateIndex:
         self.entries[key] = entry
         for word in entry.words:
             self.postings.setdefault(word, set()).add(key)
+        if entry.subjects:
+            self.by_subject.setdefault(entry.subjects, set()).add(key)
 
     def refresh(self, store: VectorMemoryStore, key: str) -> None:
         """Bring *key*'s entry in line with the table (absent, tombstoned or new)."""
@@ -261,6 +274,13 @@ class LessonCandidateIndex:
                 entry = entries[key]
                 if entry.scope == scope and count / max(len(rule_words), len(entry.words)) >= 0.5:
                     found.add(key)
+        # The keyword-less half of ``topic_overlap``: a pair where either rule has no
+        # keyword is one topic when both name the same subject words.
+        subject = _lesson_word_rules.subject_words(rule_lower)
+        for key in self.by_subject.get(subject, ()) if subject else ():
+            entry = entries[key]
+            if entry.scope == scope and not (rule_words and entry.words):
+                found.add(key)
         past_cap: list[str] = []
         if vector:
             near, past_cap = self._nearest(np, vector, scope, source, confidence)

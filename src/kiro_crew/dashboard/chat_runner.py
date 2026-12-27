@@ -128,7 +128,7 @@ from kiro_crew.dashboard import chat_tool_data
 from kiro_crew.dashboard import chat_turn as _chat_turn
 from kiro_crew.dashboard import deferred_approvals
 from kiro_crew.dashboard import deferred_steer as _deferred_steer
-from kiro_crew.dashboard import directive_queue
+from kiro_crew.dashboard import desktop_run, directive_queue
 from kiro_crew.dashboard import engine_fallback as _engine_fallback
 from kiro_crew.dashboard import git_repo_touches as _git_repo_touches
 from kiro_crew.dashboard import run_clock as _run_clock
@@ -1164,6 +1164,9 @@ async def _run_chat(
     # One of a Bot's own check-ins (``goal_reminder.fire``): sets the turn's
     # ``slot._turn_goal_checkin``.
     _goal_checkin: bool = False,
+    # A background job's wake Kiro Crew starts itself (``interrupted_job_turns``): read
+    # as one KAS starts (``turn._kas_wake``), with no KAS stream behind it.
+    _job_wake: bool = False,
     # The Slack message this turn answers, routed from its linked thread
     # (``route_linked_thread``): the thread's session key, the sender, and whether
     # it was a voice memo. The mirror speaks the answer there as an unlinked
@@ -1252,6 +1255,7 @@ async def _run_chat(
         _prompt_on_channel=_prompt_on_channel,
         _mirror_reply_only=_mirror_reply_only,
         _goal_checkin=_goal_checkin,
+        _job_wake=_job_wake,
         _slack_voice=_slack_voice,
         _turn_actor=_turn_actor or ("app" if _app_wrote and not _directive_self_wake else ""),
         _sound_automation=_sound_automation,
@@ -1296,6 +1300,12 @@ async def _run_chat(
             turn_timing.emit("ended_at_slash_gate")
         return
     is_slash = turn.is_slash
+    # The desktop panel's own ask may be a short task the decision model can judge step by
+    # step. One that finished ends the turn before an agent session is claimed.
+    if await desktop_run.take(turn):
+        if _recorded:
+            turn_timing.emit("ended_at_desktop_run")
+        return
     # Where the most recent compaction started inside `assistant_text`. A
     # synthesized terminal arrives only at turn end, so the accumulator still
     # holds any unfinished pre-compaction fragment, and the continuation gate
@@ -1614,6 +1624,8 @@ async def _run_chat(
                     # The sub-agent reports a Stop held go with the cleared conversation.
                     stop_report_hold.drop(state, slot)
                     terminal_run_output.drop(state, slot)
+                    # And what a fast desktop run did for the old conversation.
+                    slot._desktop_run = ()
                     await _keep_cleared_turns(turn)
                 _replay_pending = turn._replay_pending
             elif event.kind == EVENT_AGENT_SWITCHED:

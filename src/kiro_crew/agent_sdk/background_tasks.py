@@ -420,6 +420,11 @@ def _retire_wakes(sess: _Session) -> None:
     sess.wake_current = None
 
 
+def never_stops(_session_id: str, _tool_call_id: str, _coming: int) -> bool:
+    """:attr:`BackgroundTaskStore.stops_at_once` while no limit is installed."""
+    return False
+
+
 class BackgroundTaskStore:
     """The gateway's background tasks, by ACP session id. Not thread-safe: event loop only."""
 
@@ -440,6 +445,11 @@ class BackgroundTaskStore:
         self._interrupted_chats_omitted = 0
         #: Called after every change of any session (the gateway-wide job cap).
         self._global: list[Listener] = []
+        #: ``(session id, tool call id, coming)`` -> whether Kiro Crew's own limits would
+        #: stop the job that call moves to as it starts, *coming* other calls being on
+        #: their way to one. Installed with the limits themselves
+        #: (``dashboard.background_tasks``); with none, no job is stopped.
+        self.stops_at_once: Callable[[str, str, int], bool] = never_stops
 
     # ── writes, from adapters ──
 

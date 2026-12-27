@@ -330,6 +330,20 @@ def test_only_security_report_skips_the_member_store_repair(
     assert ("repair_legacy_member_stores" in booted) is repaired
 
 
+@pytest.mark.parametrize(
+    ("argv", "repaired"),
+    [(("slack-posts",), False), (("ledger-sweep",), True)],
+    ids=["slack-posts", "ledger-sweep"],
+)
+def test_the_read_only_slack_posts_listing_skips_the_member_store_repair(
+    booted: list[str], monkeypatch: pytest.MonkeyPatch, argv: tuple[str, ...], repaired: bool
+) -> None:
+    for module in ("kiro_crew.slack.sent_log", "kiro_crew.ledger_sweep"):
+        monkeypatch.setattr(importlib.import_module(module), "run_command", lambda **_kw: None)
+    _run(monkeypatch, *argv)
+    assert ("repair_legacy_member_stores" in booted) is repaired
+
+
 def test_an_unexpected_boot_error_does_not_stop_a_standalone_command(
     booted: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -512,19 +526,6 @@ def test_an_internal_mcp_command_starts_its_server(
     # A child of a gateway: it takes the tree hold every non-gateway command takes, and
     # skips the member-store repair its gateway already ran.
     assert booted == ["hold_running_tree_lock", "ensure_data_home", "logging", "boot_platform"]
-
-
-def test_a_builtin_app_mcp_command_runs_that_apps_server(
-    booted: list[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    name = "sample_app"  # no shipped app registers code in this process
-    monkeypatch.setattr(cli, "_BUILTIN_NAMES", [name])
-    calls: list[Call] = []
-    monkeypatch.setattr(cli, "_builtin_mcp_server_available", lambda candidate: True)
-    commands = importlib.import_module("kiro_crew.cli_commands")
-    monkeypatch.setattr(commands, "_run_app_mcp_server", _recorder(calls))
-    _run(monkeypatch, f"mcp-{name}")
-    assert calls == [((name,), {})]
 
 
 def test_no_command_prints_the_banner_and_the_help(
