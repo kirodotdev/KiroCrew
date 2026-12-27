@@ -152,17 +152,23 @@ def current_install(app: str) -> str:
     return hashlib.sha256(f"attached-host:{install}".encode()).hexdigest()[:32] if install else ""
 
 
+def _install_on_record(job: Any) -> str:
+    """The install a launched (``app_install``) or attached host's record names, or ``""``."""
+    attached_for = (getattr(job, "attach", None) or {}).get("install")
+    return getattr(job, "app_install", "") or attached_for or ""
+
+
 def is_of_current_install(job: Any) -> bool:
-    """Whether the app that has *job*'s app name now is the install it was attached for.
-    ``True`` for a host with no install on its record. Blocking."""
-    was = (getattr(job, "attach", None) or {}).get("install")
+    """Whether the app that has *job*'s app name now is the install it was launched or
+    attached for. ``True`` for a host with no install on its record. Blocking."""
+    was = _install_on_record(job)
     return not was or was == current_install(job.launched_by)
 
 
 def of_an_earlier_install(job: Any) -> bool:
     """Whether *job* is known to be of another install than its app's name has now, so its
     machine may be detached: not while the current install cannot be read. Blocking."""
-    was = (getattr(job, "attach", None) or {}).get("install")
+    was = _install_on_record(job)
     return bool(was) and current_install(job.launched_by) not in ("", was)
 
 

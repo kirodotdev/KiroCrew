@@ -239,8 +239,12 @@ and `test_installer_prebuilt_frontend.py`.
 `discover_network` is **egress-kind-aware**, not just "has a default route":
 `_subnet_egress_kinds` classifies each subnet's effective route table (explicit
 association, else the VPC main table) as NAT (`NatGatewayId`/`NetworkInterfaceId`
-default route) or IGW (`igw-` default route). It prefers a **NAT** subnet (works
-regardless of a public IP), then an **IGW** subnet — and the launcher threads the
+default route) or IGW (`igw-` default route). In the default VPC its own default
+subnets (`DefaultForAz`) with an IGW route come first: a NAT subnet someone added to
+that VPC (another team's private subnet, say) is not the owner's choice, and its NAT
+gateway or route can go away without a word to the owner. After them, and in the
+only-VPC fallback below, it prefers a **NAT** subnet (works regardless of a public IP),
+then an **IGW** subnet — and the launcher threads the
 resolved egress kind into the template's `AssociatePublicIp` parameter: **IGW →
 `true`** (the Instance `NetworkInterfaces` block attaches a public IP, so an
 IGW-routed subnet works even when its `MapPublicIpOnLaunch` is false), **NAT →
@@ -263,7 +267,7 @@ through an internet gateway is dropped unless an `allow-bidirectional` exclusion
 its VPC or subnet (an `allow-egress` exclusion lets traffic out only through a NAT
 gateway or an egress-only internet gateway), so a host there gets a public address but
 reaches neither the internet nor SSM through the internet gateway, and the launch would
-wait for its `WaitCondition` until it times out. When discovery finds no NAT subnet,
+wait for its `WaitCondition` until it times out.
 `ec2_block_public_access.blocked_subnets` reads each internet-gateway subnet's own
 state (`BlockPublicAccessStates` in the `describe-subnets` rows it already has; EC2
 applies the exclusions and, for a shared subnet, the owner's setting, so an excluded
@@ -391,7 +395,7 @@ resource, such as `iam:PassRole` for the instance). The WaitCondition's reason
 is not read for it: it is the instance's own setup log, not a grant the launcher
 policy owns. A named action sets `missing_action` and puts
 ``grant `<action>` (see `kirocrew cloud iam-policy`) and retry`` right after
-`cloudformation deploy failed:`, ahead of the raw error, so the dashboard's
+`creating the stack failed:`, ahead of the raw error, so the dashboard's
 400-character error keeps it and `cloud launch` prints its grant line instead of
 the `--keep-on-failure` tip. On a build with host policies, a denied
 `iam:AttachRolePolicy` leads with the second policy from
@@ -448,16 +452,29 @@ next step: the same-size tier on the other architecture (for example
 `balanced-x86`) or another Region. A `--subnet` / Subnet ID pin, a reused stack
 and `--keep-on-failure` never move; the pinned case also says to clear the
 Subnet ID so the launch can try the other zones. The uploaded source is removed
-only when the launch finally fails. A cancel stops the retries: `deploy` asks its
-`cancelled` callback (the dashboard's launch job passes its cancel event) before
-it deletes a refused stack and again after the delete, and once it answers True
-it creates no new stack and raises the refusal. The launch job reads a provision
+only when the launch finally fails. A cancel stops the launch: `deploy` asks its
+`cancelled` callback (the dashboard's launch job passes its cancel event) right before
+the first create, before it deletes a refused stack and again after the delete, and
+once it answers True it creates no new stack (after a refusal it raises the refusal). The launch job reads a provision
 failure that follows a cancel as the cancel, so the job ends `cancelled` and its
 rollback removes whatever stack is left.
 
 Teardown removes the uploaded source object as part of the contract: after a **confirmed** `delete-stack`, `source.delete_source` returns `{removed, uri, error, no_bucket}` (`no_bucket` when S3 answered `NoSuchBucket`). If the stack delete itself did not confirm, the source object and `last_tag` pointer are preserved and the CLI exits non-zero.
 
 Destroy keeps two shared resources on purpose: the IAM boundary policy the crew's role was capped by, and the per-account, per-region source bucket (only the crew's object in it is deleted). `ec2.describe` reads both names from the stack's `PermissionsBoundaryArn` and `SourceBucket` parameters (`boundary_policy`, `source_bucket`), and `cloud destroy` lists them, with what each bills, before it asks and again after its last line. That line says "all AWS resources deleted" only when it lists nothing.
+
+A cleanup nobody is waiting on goes through `source.discard_source`: a failed launch,
+a confirmed rollback (`RealLaunchEngine.discard_source`, called by `launch_job._teardown`),
+and the dashboard's and an app's delete. An archive S3 refuses to delete is logged as a
+warning and kept as one sentence on the launch record (`LaunchJob.source_left`), which
+Remote Crew shows until the owner closes it. It is not retried by tag once the stack is
+gone.
+
+The upload leaves out what a host never reads (`source._DEV_ONLY_PREFIXES`): the tests,
+the design documents, the CI files and the dashboard's test and capture folders.
+
+A `describe-stacks` answer with no readable stack is an error, never "no stack"
+(`ec2_failure.described_stack`), so no delete or rollback reads it as already gone.
 
 `NoSuchBucket` counts as removed: only a source upload creates the bucket, so a launch from an installed package (no checkout to ship) left nothing behind and destroy says nothing about it. When the object really could not be removed, destroy warns and its last line names only the stack, never "all AWS resources deleted". A stack with no `InstanceId` output (one still being created, or a create that failed) prints `(id unknown)` in `destroy` and `status` where the id would go. `status` then shows the stack status where the instance state would go, and `gone` for an instance EC2 no longer has. `destroy --dry-run` makes the same stack lookup as the real run before it prints the delete command, so a stack that is gone reads `nothing to remove` in both.
 
@@ -1499,7 +1516,11 @@ Decision: [2026-12-20](../../decisions/2026-12-20-an-app-with-a-hosts-grant-laun
   a job file from before the field), with `label`, `expires_at`, `removed_at` and the
   removal retry state `removal_requested_at`, `removal_failures` and `removal_retry_at`.
   An app reads and removes only a job that names it, and the tag, profile and region come
-  from the job.
+  from the job. `LaunchJob.app_install` names the install that launched the host
+  (`hosts_attach.current_install`, written with the job): a later install under the same
+  name does not see it, count it or remove it, and it is removed at its lifetime. A record
+  with no install (written before the field, or when it could not be read) is matched by
+  name alone.
 * **Deleted by the stack id.** `LaunchJob.stack_id` is the id of the stack the launch
   created. `ec2.deploy(create_only=True)` takes it from the answer of its `create-stack`
   call (`_create_new_stack`), never from a lookup by name, and `run_launch` writes it to
@@ -1525,8 +1546,12 @@ Decision: [2026-12-20](../../decisions/2026-12-20-an-app-with-a-hosts-grant-laun
   `hosts_sdk.deletes_by_id` and the rollback), nor read by name: its removal fails with
   `stack_id_missing`, and it stays live and counting until the owner removes it and
   forgets the record. The cleared id before a retry must reach the disk, or the retry
-  ends. The owner's Delete still goes by name, and so does the rollback of an owner's
-  launch that kept no id.
+  ends. The owner's Delete goes by the id too: the one kept by the only launch job for the
+  tag in the asked profile and Region (`cloud_launch_start.destroy_crew`), which also
+  gives the instance id to unregister. A crew with no such id (launched by the CLI, or
+  before ids were kept) is deleted by name, and so is the rollback of an owner's launch
+  that kept none. A delete that finds the stack already gone removes the crew's registry
+  row before it answers.
 * **Removed means confirmed.** A host is recorded removed (`removed_at`) only once its lane
   confirms it gone: an engine `teardown` that answers `True`, or, for the built-in lane, a
   delete that finds the stack already absent. The EC2 delete is accepted at once and
@@ -1534,7 +1559,9 @@ Decision: [2026-12-20](../../decisions/2026-12-20-an-app-with-a-hosts-grant-laun
   `removal_retry_at`): about 30, 60 and 120 seconds after the request, then every 300
   seconds. A check reads the stack (`ec2.find_stack`) and, while it is still there, sends
   no second delete and starts no second teardown watcher; once it is gone the destroy runs
-  once more and finds it absent, which runs its cleanup. A host whose launch worker still
+  once more and finds it absent, which runs its cleanup. The owner's Delete of an app's
+  built-in host counts as that accepted delete (`hosts_sdk.note_owner_removal` reads its
+  answer), so the sweep checks it and sends no second one. A host whose launch worker still
   runs (a cancel's rollback waiting on its delete) is left to that rollback, with the ask
   kept so a later pass removes it if the rollback does not confirm. The sweep wakes for a due check (`cloud_app_hosts_sweep.next_wait`, at least 10
   seconds apart, and at once when a lane accepts a removal: `_mark_pending` sets
@@ -1546,10 +1573,16 @@ Decision: [2026-12-20](../../decisions/2026-12-20-an-app-with-a-hosts-grant-laun
   check just failed raises that failure and makes no second attempt before the backoff.
   The sweep deletes an app's record `FAILED_HOST_RETENTION_SECS` after its host was
   confirmed gone (`removed_at`). A check that finds the host still there writes no audit
-  row; the confirmation, or a failure, writes one `hosts.confirm` row. One still
-  unconfirmed on a check at least 10 minutes after the lane accepted the delete
-  (`hosts_sdk.accepted_for_at_least`, the sum of the waits between its checks) counts as
-  failed: a delete refused for hours first still gets the whole wait. A host being removed
+  row; the confirmation, or a failure, writes one `hosts.confirm` row. Each change to a
+  host's removal state pushes a `refresh` frame of kind `cloud_launches` (no job data;
+  `cloud_launch_start.announce_launch_change`), so an open Remote Crew panel, which polls
+  no finished launch, re-reads them; while the removal is under way and not failing, the
+  host's row reads "Deleting…". One still
+  unconfirmed on a check at least 10 minutes after the lane accepted the delete counts as
+  failed. The 10 minutes are counted on the clock from that acceptance
+  (`LaunchJob.removal_accepted_at`), so time the gateway was down counts too, with the sum
+  of the waits between the checks as the floor (`hosts_sdk.accepted_for_at_least`, all
+  an older record has): a delete refused for hours first still gets the whole wait. A host being removed
   still counts against `max_live_per_app` (it exists and bills until the lane confirms it
   gone), and `host_limit_reached` says how many are being removed and since when. A failed removal leaves the host live (it still counts against the
   limit), raises `host_failed` to the app, writes a `failure` row, logs a warning, and is
@@ -1630,9 +1663,11 @@ Decision: [2026-12-20](../../decisions/2026-12-20-an-app-with-a-hosts-grant-laun
   are this launch's own upload, which the CLI sent twice, and other bytes end the launch
   as `TagInUse`. An AWS CLI from before that option uploads nothing: the launch fails,
   with `created_nothing`, and says to update the CLI. The template travels in the call,
-  so it stays under CloudFormation's 51,200 bytes (`test_cloud_ec2_create_stack.py`). A
-  resumed provision uses `resume_provision`, never `deploy`, and the CLI's own `cloud
-  launch` keeps updating a stack it names. A new built-in EC2 job is written
+  so it stays under CloudFormation's 51,200 bytes (`test_cloud_ec2_create_stack.py`), and
+  every parameter the launcher sends is one it declares (`test_cloud_launch_leftovers.py`).
+  A resumed provision uses `resume_provision`, never `deploy`. The CLI's own `cloud
+  launch` creates the same way; on `TagInUse` it clears its saved pointer, and after a
+  failure that created nothing it names no stack. A new built-in EC2 job is written
   `tag_unchecked`, and `run_launch` writes it false through `on_tag_checked` before the
   create runs. A job a restart stopped mid-provision while it is still true
   (`launch_job.stopped_before_tag_check`) is ended before anything else reads it, by

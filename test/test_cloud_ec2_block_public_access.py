@@ -27,15 +27,18 @@ def _subnet(subnet_id: str, zone: str, mode: str | None) -> dict:
     return row
 
 
-def _fake(monkeypatch, *, mode=None, second=None, nat=False, calls=None):
+def _fake(monkeypatch, *, mode=None, second=None, nat=False, calls=None, default=False):
     """Answer the discovery reads for one default VPC with IGW subnets (and a NAT one).
 
     The NAT gateway ``nat-1`` lives in ``subnet-pub`` (whose state is *mode*).
+    *default* marks the IGW subnets as the VPC's own default subnets.
     """
     subnets = [
         _subnet("subnet-pub", "us-east-1a", mode),
         _subnet("subnet-pub2", "us-east-1c", mode if second is None else second),
     ]
+    for row in subnets if default else []:
+        row["DefaultForAz"] = True
     tables = [
         {"Routes": [_IGW], "Associations": [{"SubnetId": "subnet-pub"}]},
         {"Routes": [_IGW], "Associations": [{"SubnetId": "subnet-pub2"}]},
@@ -192,3 +195,19 @@ def test_an_explicit_nat_subnet_whose_gateway_is_cut_off_is_refused(monkeypatch)
 def test_an_explicit_nat_subnet_whose_gateway_subnet_allows_egress_is_kept(monkeypatch):
     _nat_fake(monkeypatch, "block-ingress")
     assert ec2.resolve_explicit_subnet("subnet-nat", "dev", "us-east-1")[2] == "nat"
+
+
+def test_the_default_vpcs_own_subnet_comes_before_a_nat_subnet(monkeypatch):
+    # A NAT subnet someone added to the default VPC is not the owner's choice.
+    _fake(monkeypatch, mode="off", nat=True, default=True)
+    assert ec2.discover_network("dev", "us-east-1") == ("vpc-1", "subnet-pub", "igw")
+
+
+def test_a_blocked_default_subnet_gives_way_to_a_nat_subnet(monkeypatch):
+    _fake(monkeypatch, mode="block-ingress", nat=True, default=True)
+    assert ec2.discover_network("dev", "us-east-1") == ("vpc-1", "subnet-nat", "nat")
+
+
+def test_a_nat_subnet_comes_first_without_a_default_subnet(monkeypatch):
+    _fake(monkeypatch, mode="off", nat=True)
+    assert ec2.discover_network("dev", "us-east-1") == ("vpc-1", "subnet-nat", "nat")

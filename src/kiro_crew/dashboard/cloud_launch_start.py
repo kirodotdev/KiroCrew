@@ -102,6 +102,7 @@ async def _start_launch(
     instance_type: str = "",
     confirm_recipient: str = "",
     launched_by: str = "",
+    app_install: str = "",
     expires_at: float = 0.0,
     label: str = "",
     admit: Optional[Callable[[Sequence[lj.LaunchJob]], Awaitable[None]]] = None,
@@ -184,6 +185,7 @@ async def _start_launch(
                     skip_signin=skip_signin,
                     instance_type=instance_type,
                     launched_by=launched_by,
+                    app_install=app_install,
                     expires_at=expires_at,
                     label=label,
                     signin_mode=signin_mode,
@@ -281,6 +283,48 @@ async def cancel_launch(state: "DashboardState", job: lj.LaunchJob) -> lj.Launch
     return await hc._in_executor(store.get, job.id) or job
 
 
+def _built_in_jobs(
+    jobs: Sequence[lj.LaunchJob], tag: str, profile: str, region: str
+) -> list[lj.LaunchJob]:
+    """The built-in lane's jobs for *tag* in the asked place; an empty *profile* or
+    *region* matches any, as the lanes with their own teardown treat them."""
+    return [
+        j
+        for j in jobs
+        if j.tag == tag
+        and j.provider_id == BUILTIN_PROVISIONER_ID
+        and (not profile or j.profile == profile)
+        and (not region or j.region == region)
+    ]
+
+
+def _keep_source_left(state: "DashboardState", jobs: Sequence[lj.LaunchJob]):
+    """A callback that writes an undeleted archive's sentence on *jobs* (``source_left``)."""
+
+    def keep(sentence: str) -> None:
+        store = getattr(state, "cloud_launch_store", None)
+        if store is None:
+            return
+        for job in jobs:
+            try:
+                store.update(job.id, lambda j: setattr(j, "source_left", sentence))
+            except OSError as exc:
+                _hc().logger.warning("Could not record a source left on %s: %s", job.id, exc)
+
+    return keep
+
+
+#: The ``refresh`` frame kind that tells an open Remote Crew panel to re-read its launches
+#: and crews: a finished launch is polled by nothing.
+CLOUD_LAUNCHES_KIND = "cloud_launches"
+
+
+def announce_launch_change(state: "DashboardState") -> None:
+    """Tell every open panel a launch record changed. On the event loop; kind only, no data."""
+    if push := getattr(state, "push_refresh", None):
+        push(CLOUD_LAUNCHES_KIND)
+
+
 def destroy_crew(
     state: "DashboardState",
     jobs: Sequence[lj.LaunchJob],
@@ -300,8 +344,15 @@ def destroy_crew(
     profile and region; an empty *profile* or *region* takes the job's, and one that differs
     raises ``ValidationError`` with nothing deleted. The answer then names the job's
     ``profile`` and ``region``. On the built-in lane a
-    *stack_id* (an app's host, from its job) makes the lookup, the delete and the wait
-    after it name that one stack, never one rebuilt under the same name.
+    *stack_id* makes the lookup, the delete and the wait after it name that one stack,
+    never one rebuilt under the same name, nor one in another account a re-pointed
+    profile now names. An app's host passes its own; with none passed (the owner's
+    delete) it is the id kept by the one launch job for *tag* in the asked place, and
+    the answer then names that job's ``profile`` and ``region``. A crew with no such id
+    is deleted by name.
+
+    A stack found already gone is cleaned up before this returns; else the cleanup
+    waits off the caller's thread for the delete to confirm.
     """
     hc = _hc()
     if lane != BUILTIN_PROVISIONER_ID:
@@ -328,7 +379,8 @@ def destroy_crew(
         )
         # The registry row still has to go, exactly as the built-in path's watcher does
         # it, and the id comes from the job rather than the caller.
-        registered = next((j.instance_id for j in jobs if j.tag == tag and j.instance_id), "")
+        # The crew's own job, never another lane's that carries the same tag.
+        registered = job.instance_id if job is not None else ""
         if ok and registered:
             hc.connect_mod.unregister_instance(registered)
         out: dict = {"ok": ok, "cleanup": "done" if ok else "skipped", "provisioner_id": lane}
@@ -342,7 +394,14 @@ def destroy_crew(
     # value silently remove a *different*, still-living crew's registration. The server
     # derives it: from the stack itself, BEFORE the delete, because the outputs are
     # unreadable once the stack is gone.
-    # The owner's own delete passes no id and calls these exactly as before.
+    owned = None
+    if not stack_id:
+        found_jobs = _built_in_jobs(jobs, tag, profile, region)
+        if len(found_jobs) == 1:
+            owned = found_jobs[0]
+            stack_id = owned.stack_id
+            if stack_id:
+                profile, region = profile or owned.profile, region or owned.region
     by_id = hc.ec2.by_id(stack_id)
     iid = ""
     status = ""
@@ -357,33 +416,68 @@ def destroy_crew(
         # `describe` cannot answer once the stack is gone, which is exactly the retry
         # case after a teardown was cut short. The launch job that created this tag
         # persists its instance id: server-owned state, never caller input.
-        # By id, only the job that created that stack: a later job may carry the tag.
-        iid = next(
-            (
-                j.instance_id
-                for j in jobs
-                if j.tag == tag and j.instance_id and (not stack_id or j.stack_id == stack_id)
-            ),
-            "",
-        )
+        # Only the job that owns this crew: by id the one that created that stack, else
+        # the one job for the tag in the asked place. Another job may carry the tag.
+        if stack_id:
+            iid = next(
+                (
+                    j.instance_id
+                    for j in jobs
+                    if j.tag == tag and j.instance_id and j.stack_id == stack_id
+                ),
+                "",
+            )
+        elif owned is not None:
+            iid = owned.instance_id
     # Issue the delete and return; do not block on DELETE_COMPLETE (minutes).
     out = hc.ec2.destroy(tag, profile, region, wait=False, **by_id)
     # The registry entry and the uploaded source go only once the delete confirms: a
     # stack that later reaches DELETE_FAILED would leave a live crew whose registration
     # and source archive were already thrown away.
     keep: dict = {}
+    mine = [
+        j
+        for j in _built_in_jobs(jobs, tag, profile, region)
+        if not stack_id or j.stack_id == stack_id
+    ]
+    source_left = _keep_source_left(state, mine)
     if stack_id:
         # The archive's key is the tag, and this delete names one stack. While that stack
         # is there no other can carry the tag, so the archive is this host's: it goes now.
-        # After the wait it could be the one of a crew rebuilt under the tag. A stack that
-        # was gone or already going keeps it for the same reason. The host has read it: an
-        # app's host is torn down only once its launch ended.
+        # After the wait it could be the one of a crew rebuilt under the tag. For an app's
+        # host, a stack that was gone or already going keeps it for the same reason. The
+        # host has read it: an app's host is torn down only once its launch ended. The
+        # owner's own delete also takes the archive of a stack found gone, once the name
+        # is seen to hold no other.
         keep = {"delete_source": False}
-        if status and not status.startswith("DELETE_") and not out.get("already_absent"):
-            hc._delete_uploaded_source(tag, profile, region)
-    hc._start_teardown_watch(tag, profile, region, iid, sync=sync_teardown, **by_id, **keep)
+        gone = bool(out.get("already_absent"))
+        if owned is None:
+            discard = bool(status) and not status.startswith("DELETE_") and not gone
+        else:
+            discard = not gone or _name_is_free(tag, profile, region)
+        if discard:
+            left = hc._delete_uploaded_source(tag, profile, region)
+            if left:
+                source_left(left)
+    else:
+        keep = {"on_source_left": source_left}
+    # A stack already gone has nothing to wait for: its registry row goes before the
+    # caller records the host removed, so a restart cannot keep the row.
+    inline = sync_teardown or bool(out.get("already_absent"))
+    hc._start_teardown_watch(tag, profile, region, iid, sync=inline, **by_id, **keep)
     out["cleanup"] = "pending"
+    out.update(profile=profile, region=region)
     return out
+
+
+def _name_is_free(tag: str, profile: str, region: str) -> bool:
+    """Whether no stack holds *tag*'s name now; ``False`` when AWS cannot say."""
+    hc = _hc()
+    try:
+        return hc.ec2.find_stack(tag, profile, region) is None
+    except Exception as exc:  # noqa: BLE001 - keep the archive
+        hc.logger.warning("Could not check the name %s after a delete: %s", tag, exc)
+        return False
 
 
 __all__ = [
