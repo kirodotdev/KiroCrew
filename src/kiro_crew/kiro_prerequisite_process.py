@@ -11,6 +11,7 @@ reports.
 from __future__ import annotations
 
 import asyncio
+import codecs
 import contextlib
 import functools
 import logging
@@ -652,11 +653,14 @@ async def _run_process(
         nonlocal output
         if stream is None:
             return
+        # One decoder per stream: a character a read splits is decoded whole.
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
         while True:
             chunk = await stream.read(4096)
             if not chunk:
+                output = _append_capped(output, decoder.decode(b"", final=True))
                 return
-            output = _append_capped(output, chunk.decode("utf-8", "replace"))
+            output = _append_capped(output, decoder.decode(chunk))
 
     stdout_task = asyncio.create_task(_capture(proc.stdout))
     stderr_task = asyncio.create_task(_capture(proc.stderr))

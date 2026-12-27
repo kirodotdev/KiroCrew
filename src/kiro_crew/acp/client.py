@@ -28,7 +28,7 @@ import re  # noqa: F401
 import shutil
 import signal  # noqa: F401
 import stat  # noqa: F401
-import subprocess as subprocess_mod
+import subprocess as subprocess_mod  # noqa: F401
 import sys
 import tempfile  # noqa: F401
 import time  # noqa: F401
@@ -54,6 +54,7 @@ from kiro_crew import (  # noqa: F401
     _facade_mirror,
     acp_tool_gate,
     agent_scratch,
+    env_mise,
     model_registry,
     model_scope,
     permission_floor,
@@ -492,7 +493,7 @@ from kiro_crew.sel import sel  # noqa: F401
 from kiro_crew.session_pid import _replace_child_pids  # noqa: F401
 from kiro_crew.session_token_sig import schedule_session_token_publish  # noqa: F401
 from kiro_crew.skill_usage import get_global_skill_read_observer  # noqa: F401  (facade surface)
-from kiro_crew.subprocess_utf8 import UTF8_TEXT
+from kiro_crew.subprocess_utf8 import UTF8_TEXT  # noqa: F401
 from kiro_crew.trust_patterns import GrantDeadline, GrantEnded, grant_deadline_guard  # noqa: F401
 from kiro_crew.turn_limit import current_turn_limit_secs  # noqa: F401
 from kiro_crew.user_json import loads_user_json  # noqa: F401
@@ -506,24 +507,23 @@ def _mise_which(tool: str) -> str | None:
     Respects MISE_DATA_DIR, global config, and .mise.toml — works
     regardless of how the user configured their mise installation.
     Returns None if mise isn't installed or the tool isn't registered.
+    mise runs inside the sandbox (``env_mise._run_mise``): it is found on
+    ``PATH``, in folders the sandboxed agent can write.
     """
     mise_bin = shutil.which("mise")
     if not mise_bin:
         return None
+    ran = env_mise._run_mise(mise_bin, ["which", tool], os.environ, 5)
+    if ran is None or ran[0] != 0:
+        return None
+    # The output holds stderr too: the path is mise's last line.
+    lines = ran[1].strip().splitlines()
+    path = lines[-1].strip() if lines else ""
     try:
-        result = subprocess_mod.run(
-            [mise_bin, "which", tool],
-            capture_output=True,
-            # mise (Rust) writes the path to a pipe as UTF-8; the locale code
-            # page would mangle a non-ASCII profile dir on Windows.
-            **UTF8_TEXT,
-            timeout=5,
-        )
-        if result.returncode == 0 and result.stdout.strip():
-            path = result.stdout.strip()
-            if Path(path).is_file():
-                return path
-    except (subprocess_mod.TimeoutExpired, OSError):
+        # ``is_file`` raises for some errors (a stale network mount): a lookup miss.
+        if path and Path(path).is_file():
+            return path
+    except OSError:
         pass
     return None
 

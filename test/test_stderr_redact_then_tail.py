@@ -178,11 +178,7 @@ class TestMiseActivationLog:
         monkeypatch.setenv("USERPROFILE", str(tmp_path))
         monkeypatch.setattr(env_mod, "_mise_bin", lambda: "/usr/bin/mise")
         stream = _two_markers(200) + "\n" + _straddling(200)
-        monkeypatch.setattr(
-            env_mod.subprocess,
-            "run",
-            lambda *_a, **_k: subprocess.CompletedProcess(_a, 1, stdout="", stderr=stream),
-        )
+        monkeypatch.setattr(env_mod, "_run_mise", lambda *_a, **_k: (1, stream))
         target = {"PATH": "/usr/bin"}
         with caplog.at_level(logging.DEBUG, logger=env_mod.logger.name):
             assert env_mod.activate_mise(target) == []

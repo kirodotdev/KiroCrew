@@ -13,20 +13,16 @@ from __future__ import annotations
 
 BENIGN_AGENT_SPAWNS: frozenset[str] = frozenset(
     {
-        # Four pre-existing spawns in ``acp/client.py`` and
-        # ``acp/runtime_process_tree.py`` that the scan could not see until receivers
-        # were derived from each file's imports (``acp/client.py`` binds the module
-        # as ``subprocess_mod``). None is
+        # Three pre-existing spawns in ``acp/runtime_process_tree.py`` that the scan
+        # could not see until receivers were derived from each file's imports. None is
         # agent-influenced and each is a fixed argv with a bounded timeout and no
-        # shell: ``mise which <tool>`` where the tool is a module-level binary-name
-        # constant; ``pgrep -P <pid>``, ``ps -o lstart= -p <pid>`` and
+        # shell: ``pgrep -P <pid>``, ``ps -o lstart= -p <pid>`` and
         # ``ps -o comm= -p <pid>``, all against a pid this core is already managing,
         # with ``ps`` resolved through ``platform_compat.trusted_system_bin`` rather
         # than PATH. They are listed rather than routed for the same reason the rest
         # of this group is: they are how process management and toolchain discovery
         # observe the machine, and the sandbox they would route through is a thing
         # they run underneath.
-        "acp/client.py::_mise_which",
         "acp/runtime_process_tree.py::_direct_children",
         "acp/runtime_process_tree.py::_get_start_time",
         "acp/runtime_process_tree.py::_read_basename",

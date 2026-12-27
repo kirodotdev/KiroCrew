@@ -11,7 +11,7 @@ import logging
 import os
 import shutil
 import sys
-from collections.abc import MutableMapping
+from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 
 from kiro_crew import platform_compat
@@ -49,6 +49,96 @@ def _mise_bin() -> str | None:
         if usable:
             return str(candidate)
     return None
+
+
+#: Set by the gateway when it runs ``ensure-node.sh`` itself (``cli._ensure_node`` at
+#: start, and the update child it starts): the script then runs no mise, whose default
+#: install ``~/.local/bin/mise`` is a file an agent writes.
+NODE_REPAIR_NO_MISE_ENV = "KIROCREW_NODE_REPAIR_NO_MISE"
+
+#: Variables :func:`kiro_crew.env.activate_mise` never takes from ``mise env``: Kiro
+#: Crew's own switches, and the loader, interpreter and git variables that make a
+#: program the gateway starts later run other code. mise prints any ``[env]`` entry of
+#: the configs it reads, so these would otherwise reach the gateway and every child.
+_DENIED_PREFIXES = ("KIROCREW_", "LD_", "DYLD_", "PYTHON", "GIT_")
+#: ``NVM_DIR`` too: the gateway's Node repair sources ``$NVM_DIR/nvm.sh`` outside the
+#: sandbox (``ensure-node.sh``).
+_DENIED_NAMES = frozenset({"NODE_OPTIONS", "BASH_ENV", "ENV", "HOME", "NVM_DIR"})
+
+
+def mise_env_denied(key: str) -> bool:
+    """Whether :func:`kiro_crew.env.activate_mise` drops *key* from mise's output.
+
+    Matched without case: Windows reads variable names that way.
+    """
+    upper = key.upper()
+    return upper in _DENIED_NAMES or upper.startswith(_DENIED_PREFIXES)
+
+
+def _run_mise(
+    mise: str,
+    args: list[str],
+    env: Mapping[str, str],
+    timeout_secs: float,
+    *,
+    warn: bool = False,
+) -> tuple[int, str] | None:
+    """Run *mise* with *args* inside the sandbox: ``(exit code, output)``, or ``None``.
+
+    The binary sits where the sandboxed agent writes as the same account
+    (``~/.local/bin/mise``, or any agent-writable ``PATH`` folder), and mise runs the
+    commands its configs name, so the gateway never runs it outside the sandbox. It
+    goes through the kiro-cli probes' runner (``kiro_cli._sandboxed_probe``) at the
+    configured tier, without the pinned kiro-cli's first-party carve-out: on a host
+    with no sandbox backend (and no ``agent.sandbox_allow_unsandboxed_exec``) the run
+    is refused, so mise's tools are not added there. *warn* logs that refusal as a
+    warning with the sandbox's own reason and remedy (the gateway's one activation at
+    start); otherwise it is a debug line. ``KIROCREW_NO_MISE`` in *env* or the
+    gateway's environment skips the run. On Windows, where the runner applies no
+    sandbox, mise runs only where ``agent.sandbox_allow_unsandboxed_exec`` (its
+    platform default there) permits unconfined execution.
+    ``MISE_QUIET`` keeps warnings out of the output, which holds stdout and stderr
+    together. ``None`` when it could not run or its answer is not whole.
+    """
+    # Call-time import: ``kiro_cli`` imports ``kiro_crew.env``, which imports this.
+    from kiro_crew.kiro_cli import _probe_ran, _sandboxed_probe  # noqa: PLC0415
+    from kiro_crew.kiro_prerequisite import _MAX_CAPTURED_OUTPUT  # noqa: PLC0415
+    from kiro_crew.sandbox_unavailable import _allow_unsandboxed_exec  # noqa: PLC0415
+
+    if env.get("KIROCREW_NO_MISE") or os.environ.get("KIROCREW_NO_MISE"):
+        return None
+    log = logger.warning if warn else logger.debug
+    if platform_compat.IS_WINDOWS and not _allow_unsandboxed_exec():
+        log(
+            "mise is not run: this host runs no sandbox and "
+            "agent.sandbox_allow_unsandboxed_exec is off. Set KIROCREW_NO_MISE=1 to stop "
+            "this check."
+        )
+        return None
+    result = _sandboxed_probe(
+        mise, args, timeout_secs, env={**env, "MISE_QUIET": "1"}, first_party=False
+    )
+    if result is not None and result.sandbox_failure is not None:
+        _kind, detail, remedy = result.sandbox_failure
+        log(
+            "mise is not run outside a sandbox, so its tools are not added: %s %s "
+            "Set KIROCREW_NO_MISE=1 to stop this check.",
+            detail,
+            remedy,
+        )
+        return None
+    if result is not None and len(result.output) >= _MAX_CAPTURED_OUTPUT:
+        # The runner keeps only the tail, so the answer is not whole: say so, rather
+        # than read part of it or report that mise did not run.
+        logger.warning(
+            "mise %s printed %d characters or more, past what is read, so it is not used",
+            args[-1] if args else "",
+            _MAX_CAPTURED_OUTPUT,
+        )
+        return None
+    if result is None or not _probe_ran(result) or result.returncode is None:
+        return None
+    return result.returncode, result.output
 
 
 def _pin_mise_dirs(target: MutableMapping[str, str], home: str) -> list[str]:
