@@ -784,7 +784,7 @@ export { useKeepAlive } from './keepAlive'
 export { useDraftReport } from './draftReport'
 export type { KeepAliveStatus } from './keepAlive'
 
-// What a chat the app may launch is doing (level 125).
+// What a chat the app's declaration covers is doing (level 125).
 export { useChatActivity } from './chatActivity'
 export type { ChatActivity } from './chatActivity'
 

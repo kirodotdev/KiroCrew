@@ -1,2 +1,2 @@
 #26967
-useChatActivity(slotKey) tells a page or a desktop window what a chat its permissions.chatLaunch admits is doing: idle, running, waiting for an approval or another answer, or failed. No text and no tool name. Any other key reads idle.
+useChatActivity(slotKey) tells a page or a desktop window what a chat its permissions.chatLaunch covers is doing, as the session list shows it: idle, running, waiting for an approval or another answer, or failed. No text and no tool name. Any other key reads idle.
