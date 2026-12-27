@@ -1673,7 +1673,7 @@ def _quarantined_at(name: str) -> float | None:
         return None
 
 
-def _expire_quarantine(now: float, cap: int) -> int:
+def _expire_quarantine(now: float, cap: int | None = None) -> int:
     """Convert, strip or delete each quarantined tree; remove the quarantine once empty.
 
     A tree older than :data:`QUARANTINE_TTL_SECONDS` is deleted. A younger one that
@@ -1699,6 +1699,8 @@ def _expire_quarantine(now: float, cap: int) -> int:
 
     Returns the number of trees deleted.
     """
+    if cap is None:
+        cap = _rescue_cap()  # `agent.scratch_rescue_cap_gb`, read live
     holding = quarantine_dir()
     if not _is_plain_dir(holding):
         _UNSAVEABLE.clear()
