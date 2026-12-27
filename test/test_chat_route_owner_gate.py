@@ -11,8 +11,11 @@ as its GET.
 
 from __future__ import annotations
 
+import json
+import os
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import quote
 
 import pytest
 from aiohttp import web
@@ -141,13 +144,17 @@ OWNER_CHAT_ROUTES = [
     ("DELETE", "/api/chat/pins/{id}"),
 ]
 
+# An absolute path on this platform, as a query value: a drive-less one is not
+# absolute on Windows, and the diff route answers 400 for a path that is not.
+_EDITED = quote(os.path.join(os.path.abspath(os.sep), "p", "a.py"), safe="")
+
 # (method, path, body, the status an admitted person gets from the handler)
 OWNER_CHAT_REQUESTS = [
     ("GET", "/api/project/session-files?slot=main", None, 200),
     ("HEAD", "/api/project/session-files?slot=main", None, 200),
     # 404 ``not_edited``: the chat recorded no change to that file.
-    ("GET", "/api/project/session-file-diff?slot=main&path=/p/a.py", None, 404),
-    ("HEAD", "/api/project/session-file-diff?slot=main&path=/p/a.py", None, 404),
+    ("GET", f"/api/project/session-file-diff?slot=main&path={_EDITED}", None, 404),
+    ("HEAD", f"/api/project/session-file-diff?slot=main&path={_EDITED}", None, 404),
     ("GET", "/api/chat/pins?slot=main", None, 200),
     ("HEAD", "/api/chat/pins?slot=main", None, 200),
     ("POST", "/api/chat/pins", {"slot_key": "main", "mid": "m9", "preview": "hi"}, 201),
@@ -292,9 +299,6 @@ STORED_PIN_IDS = [
 async def test_removing_a_pin_by_an_id_a_hand_edited_file_holds(
     pin_id: str, owner_status: int, teammate_status: int, who: str, tmp_path, monkeypatch
 ) -> None:
-    import json
-    from urllib.parse import quote
-
     from dashboard_chat_pins_helpers import _pin
     from yarl import URL
 
