@@ -1128,6 +1128,7 @@ OFF_ALL_ADDED: dict[str, frozenset[str]] = {
     ),
     "kiro_crew.embeddings": frozenset({"query_priority"}),
     "kiro_crew.executors": frozenset({"LIVENESS_THREAD_PREFIX", "liveness_executor"}),
+    "kiro_crew.history": frozenset({"runtime_fabric_on"}),
     "kiro_crew.history_consolidation": frozenset({"runtime_fabric_on"}),
     "kiro_crew.history_listing_index": frozenset({"OFF_RETRY_SECS"}),
     "kiro_crew.history_projection": frozenset({"runtime_fabric_on"}),
