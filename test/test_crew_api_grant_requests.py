@@ -545,7 +545,7 @@ async def test_only_the_host_owner_reads_a_request_or_revokes_a_grant(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fails", ["record", "audit"])
-async def test_a_revoke_that_cannot_be_recorded_is_503_and_revokes_nothing(
+async def test_a_revoke_that_cannot_be_recorded_is_503_and_the_grant_stays_refused(
     client, clock, monkeypatch, fails
 ):
     request_id, tokens = await _approved_tokens(client, clock)
@@ -561,7 +561,8 @@ async def test_a_revoke_that_cannot_be_recorded_is_503_and_revokes_nothing(
         "server_error",
         "instance_unavailable",
     )
-    assert client.store.verify(tokens["access_token"]) is not None
+    assert client.store._load()["grants"][tokens["grant_id"]]["status"] == la.ACTIVE
+    assert client.store.verify(tokens["access_token"]) is None
 
     monkeypatch.setattr(client.store, "_load", Mock(side_effect=OSError("disk")))
     unreadable = await client.get(_one(request_id), headers=AS_OWNER)

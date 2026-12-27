@@ -28,9 +28,11 @@ Linux CI identically.
 from __future__ import annotations
 
 import ast
+import ctypes
 import importlib
 import importlib.util
 import tempfile
+from contextlib import nullcontext
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Iterator
@@ -53,6 +55,7 @@ from kiro_crew.computer_use.types import (
     POINTER_MOVING_METHODS,
     ComputerUseError,
 )
+from kiro_crew.testing.clock import ManualClock
 
 
 class TestTheActivationRecordBytes:
@@ -88,6 +91,277 @@ class TestTheActivationRecordBytes:
         record = sky.activation_record(0x1_0000_0001, focused=True)
         assert len(record) == 0xF8
         assert record[0x3C:0x40] == b"\x01\x00\x00\x00"
+
+
+class TestTheKeyWindowRecords:
+    """A press and a release at no point, for one window. The bytes are observed ABI."""
+
+    def test_the_layout(self):
+        press, release = sky.key_window_records(0x12345678)
+        for record, kind in ((press, 0x01), (release, 0x02)):
+            assert len(record) == record[0x04] == 0xF8
+            assert record[0x08] == kind
+            assert record[0x20:0x30] == b"\xff" * 16
+            assert record[0x3A] == 0x10
+            assert record[0x3C:0x40] == b"\x78\x56\x34\x12"
+            assert record[0x8A] == 0
+        assert [i for i in range(0xF8) if press[i] != release[i]] == [0x08]
+
+
+class _KeyWindowSpi:
+    """The four calls ``key_window`` makes, recording what each record was."""
+
+    capability = sky.SkyLightCapability()
+
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+        self.front = 1
+        self.fail_on = ""
+
+    def get_process_for_pid(self, pid, buffer) -> int:
+        buffer[0] = pid.value
+        return 0
+
+    def get_front_process(self, buffer) -> int:
+        ctypes.cast(buffer, ctypes.POINTER(ctypes.c_uint8))[0] = self.front
+        return 0
+
+    def post_event_record(self, psn, record) -> int:
+        assert ctypes.cast(psn, ctypes.POINTER(ctypes.c_uint8))[0] == 5
+        names = {(0x0D, 1): "activate", (0x0D, 2): "release", (1, 0): "press", (2, 0): "up"}
+        name = names[(record[0x08], record[0x8A])]
+        if name == self.fail_on:
+            return 1000
+        self.sent.append(name)
+        return 0
+
+
+class TestTheBorrowedKeyWindow:
+    @pytest.fixture
+    def spi(self, monkeypatch) -> _KeyWindowSpi:
+        spi = _KeyWindowSpi()
+        self.frontmost: list = [False]
+        clock = ManualClock()
+        clock.install(monkeypatch, sky)
+        monkeypatch.setattr(sky, "_get_spi", lambda: spi)
+        monkeypatch.setattr(sky, "_window_is_current", lambda window_id, pid: window_id == 9)
+        monkeypatch.setattr(sky.apps_macos, "reads_as_frontmost", lambda pid: self.frontmost[0])
+        return spi
+
+    def test_a_borrowed_app_is_in_front_only_when_the_window_server_says_so(self, spi):
+        """The person who types in another app meanwhile has not taken this one back."""
+        with sky.key_window(5, 9):
+            self.frontmost[0] = True
+            assert sky.apps_macos.is_frontmost(5) is False
+            assert sky.apps_macos.is_frontmost(6) is True
+            spi.front = 5
+            assert sky.apps_macos.is_frontmost(5) is True
+        assert sky.apps_macos.borrowed_fronts == {}, "the person has it in front now"
+
+    def test_a_busy_borrowed_app_is_not_asked(self, spi):
+        self.frontmost[0] = None
+        with sky.key_window(5, 9):
+            assert sky.apps_macos.is_frontmost(5) is False
+
+    def test_the_borrow_is_known_from_the_first_record_to_the_last(self, spi, monkeypatch):
+        """The app calls itself frontmost from the first one until it has read the last."""
+        seen: list[tuple[str, object]] = []
+        real = spi.post_event_record
+
+        def post(psn, record):
+            answer = real(psn, record)
+            self.frontmost[0] = True
+            seen.append((spi.sent[-1], sky.apps_macos.is_frontmost(5)))
+            return answer
+
+        def released(pid):
+            seen.append(("waits", sky.apps_macos.is_frontmost(5)))
+            return True
+
+        monkeypatch.setattr(spi, "post_event_record", post)
+        monkeypatch.setattr(sky, "_await_released", released)
+        with sky.key_window(5, 9):
+            pass
+        names = ("activate", "press", "up", "release", "waits")
+        assert seen == [(name, False) for name in names]
+
+    @pytest.mark.parametrize("fail_on", ["", "press"])
+    def test_each_borrow_is_recorded_once_from_its_first_record_on(self, spi, fail_on):
+        spi.fail_on = fail_on
+        call = sky.served_call.ServedCall(borrowed=lambda: spi.sent.append("audit"))
+        with sky.served_call.serving(call):
+            with pytest.raises(ComputerUseError) if fail_on else nullcontext():
+                with sky.key_window(5, 9):
+                    pass
+        assert spi.sent[:2] == ["activate", "audit"]
+        assert spi.sent.count("audit") == 1
+
+    def test_neither_a_borrow_nor_a_click_starts_after_stop(self, spi, monkeypatch):
+        """The driver read the window, or waited for the lock, since the call was let through."""
+        monkeypatch.setattr(sky, "_built_recipe", lambda *a, **k: nullcontext([]))
+        call = sky.served_call.ServedCall(refusal=lambda: "stopped by the person")
+        with sky.served_call.serving(call):
+            with pytest.raises(ComputerUseError, match="stopped"):
+                with sky.key_window(5, 9):
+                    pytest.fail("the block ran")
+            with pytest.raises(ComputerUseError, match="stopped"):
+                sky.sky_click(
+                    pid=5,
+                    window_id=9,
+                    screen_x=10,
+                    screen_y=10,
+                    window_x=5,
+                    window_y=5,
+                    window_width=100,
+                    window_height=100,
+                    window_origin=(5.0, 5.0),
+                )
+        assert spi.sent == []
+
+    def test_the_window_is_made_key_and_given_back(self, spi):
+        with sky.key_window(5, 9) as borrowed:
+            assert borrowed is True
+            assert spi.sent == ["activate", "press", "up"]
+        assert spi.sent[3:] == ["release"]
+
+    def test_it_is_given_back_when_the_block_raises(self, spi):
+        with pytest.raises(ValueError):
+            with sky.key_window(5, 9):
+                raise ValueError
+        assert spi.sent[-1] == "release"
+
+    def test_an_app_the_user_brought_forward_meanwhile_keeps_its_focus(self, spi):
+        with sky.key_window(5, 9):
+            spi.front = 5
+        assert "release" not in spi.sent
+
+    def test_a_front_that_cannot_be_read_at_the_end_is_left_alone(self, spi):
+        with sky.key_window(5, 9):
+            spi.get_front_process = None
+        assert "release" not in spi.sent
+
+    def test_an_app_in_front_is_not_borrowed(self, spi):
+        spi.front = 5
+        with sky.key_window(5, 9) as borrowed:
+            assert borrowed is False
+        assert spi.sent == []
+
+    def test_a_window_server_that_does_not_say_who_is_in_front_refuses(self, spi, monkeypatch):
+        """Posted as it is, a formula would lose its first character."""
+        monkeypatch.setattr(spi, "get_front_process", lambda buffer: 1)
+        with pytest.raises(ComputerUseError, match="nothing was sent"):
+            with sky.key_window(5, 9):
+                pytest.fail("the block ran")
+        assert spi.sent == []
+
+    def test_a_macos_without_the_front_call_borrows_nothing(self, spi):
+        spi.get_front_process = None
+        with sky.key_window(5, 9) as borrowed:
+            assert borrowed is False
+        assert spi.sent == []
+
+    def test_an_app_that_goes_on_calling_itself_in_front_is_answered_for(self, spi, monkeypatch):
+        """Else a person who types in the app in front would pause the desktop run."""
+        monkeypatch.setattr(macos_ffi, "executable_path", lambda pid: "/an/app")
+        with sky.key_window(5, 9):
+            self.frontmost[0] = True
+        assert spi.sent[-1] == "release"
+        assert sky.apps_macos.is_frontmost(5) is False
+        assert 5 in sky.apps_macos.borrowed_fronts
+        self.frontmost[0] = False
+        assert sky.apps_macos.is_frontmost(5) is False
+        assert sky.apps_macos.borrowed_fronts == {}, "the app has said so itself"
+
+    def test_the_person_in_another_app_does_not_stop_a_background_click(self, spi, monkeypatch):
+        """The clicked app calls itself in front for the time of the click's own focus."""
+        monkeypatch.setattr(macos_ffi, "executable_path", lambda pid: "/an/app")
+        monkeypatch.setattr(sky, "_built_recipe", lambda *a, **k: nullcontext([]))
+        monkeypatch.setattr(sky, "_post_recipe", lambda *a, **k: spi.sent.append("click"))
+        monkeypatch.setattr(sky.apps_macos, "window_bounds", lambda *_: (5.0, 5.0, 100.0, 100.0))
+        real = spi.post_event_record
+
+        def activates(psn, record) -> int:
+            answer = real(psn, record)
+            self.frontmost[0] = spi.sent[-1] == "activate"
+            return answer
+
+        monkeypatch.setattr(spi, "post_event_record", activates)
+        taken = "the person took the app back"
+        call = sky.served_call.ServedCall(
+            refusal=lambda: taken if sky.apps_macos.is_frontmost(5) else None
+        )
+        with sky.served_call.serving(call):
+            sky.sky_click(
+                pid=5,
+                window_id=9,
+                screen_x=10,
+                screen_y=10,
+                window_x=5,
+                window_y=5,
+                window_width=100,
+                window_height=100,
+                window_origin=(5.0, 5.0),
+            )
+        assert spi.sent == ["activate", "click", "release"]
+        assert sky.apps_macos.is_frontmost(5) is False
+        assert sky.apps_macos.borrowed_fronts == {}, "nothing is left once the app agrees"
+
+    def test_a_borrow_that_fails_keeps_the_answer_of_the_one_before(self, spi, monkeypatch):
+        """The app still calls itself in front from the first borrow."""
+        monkeypatch.setattr(macos_ffi, "executable_path", lambda pid: "/an/app")
+        with sky.key_window(5, 9):
+            self.frontmost[0] = True
+        spi.fail_on = "activate"
+        with pytest.raises(ComputerUseError, match="nothing was sent"):
+            with sky.key_window(5, 9):
+                pytest.fail("the block ran")
+        assert sky.apps_macos.is_frontmost(5) is False
+
+    def test_an_app_that_quit_leaves_no_entry(self, spi, monkeypatch):
+        monkeypatch.setattr(macos_ffi, "executable_path", lambda pid: "")
+        with sky.key_window(5, 9):
+            self.frontmost[0] = None
+        with sky.key_window(5, 9):
+            assert list(sky.apps_macos.borrowed_fronts) == [5]
+            self.frontmost[0] = False
+        assert sky.apps_macos.borrowed_fronts == {}
+
+    def test_no_window_borrows_nothing(self, spi):
+        with sky.key_window(5, 0) as borrowed:
+            assert borrowed is False
+        assert spi.sent == []
+
+    @pytest.mark.parametrize(("owner", "refused"), [(5, False), (6, True), (None, True)])
+    def test_a_window_off_the_screen_borrows_nothing_and_a_gone_one_refuses(
+        self, spi, monkeypatch, owner, refused
+    ):
+        identity = owner and macos_ffi.WindowIdentity(pid=owner, layer=0, bounds=(0, 0, 9, 9))
+        monkeypatch.setattr(macos_ffi, "window_identity", lambda window_id: identity)
+        if refused:
+            with pytest.raises(ComputerUseError, match="nothing was sent"):
+                with sky.key_window(5, 8):
+                    pytest.fail("the block ran")
+        else:
+            with sky.key_window(5, 8) as borrowed:
+                assert borrowed is False
+        assert spi.sent == []
+
+    def test_without_the_private_symbols_nothing_is_borrowed(self, spi):
+        spi.capability = sky.SkyLightCapability(missing_symbols=("SLEventPostToPid",))
+        with sky.key_window(5, 9) as borrowed:
+            assert borrowed is False
+        assert spi.sent == []
+
+    @pytest.mark.parametrize(
+        ("fail_on", "sent"), [("activate", []), ("up", ["activate", "press", "release"])]
+    )
+    def test_a_refused_borrow_refuses_the_input(self, spi, fail_on, sent):
+        """Sent as it is, a formula would lose its first character."""
+        spi.fail_on = fail_on
+        with pytest.raises(ComputerUseError, match="nothing was sent"):
+            with sky.key_window(5, 9):
+                pytest.fail("the block ran")
+        assert spi.sent == sent
 
 
 class TestTheClickRecipe:

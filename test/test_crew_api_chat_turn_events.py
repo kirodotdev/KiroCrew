@@ -41,7 +41,13 @@ from kiro_crew.dashboard import turn_end_event as tee
 from kiro_crew.dashboard.crew_api_event_records import Resync
 from kiro_crew.dashboard.crew_api_instance_events import OWNER_STREAM, InstanceLog
 from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK
-from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout, finished
+from kiro_crew.testing.wait import (
+    FALLBACK_TIMEOUT_SECS,
+    async_wait_until,
+    await_until,
+    default_timeout,
+    finished,
+)
 
 audit, clock, store = kit.audit, kit.clock, kit.store
 
@@ -50,6 +56,10 @@ SECRET = b"s" * 32
 
 @pytest.fixture
 def log(tmp_path, monkeypatch) -> InstanceLog:
+    # Its lines are read right after a revoke: wait for them however slow the disk is.
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.local_authorization_streams.WAIT_SECS", FALLBACK_TIMEOUT_SECS
+    )
     log = InstanceLog(directory=tmp_path / "instance")
     monkeypatch.setattr(instance_events, "gateway_instance_log", lambda: log)
     monkeypatch.setattr("kiro_crew.dashboard.token_secret._get_secret", lambda: SECRET)

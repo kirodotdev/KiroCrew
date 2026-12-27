@@ -60,7 +60,10 @@ pin selection, but it reads `linked_session_key` while holding the transcript
 lock because that field may be the only exact cron owner key. Unreadable metadata
 therefore returns `409 cron_ownership_unknown` with the row intact; the operator
 must release any candidate jobs, repair the metadata, and retry. A readable exact
-delete leaves every other session untouched.
+delete leaves every other session untouched. When the transcript is still there
+afterwards (its lock stayed held, or a file that leaves with it could not be removed) the
+answer is `409 session_files_not_removed`; `200 {"ok": false}` means there was no
+transcript to delete.
 
 ### Composition and source ownership
 

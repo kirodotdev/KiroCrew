@@ -138,7 +138,7 @@ import sys as _sys
 import time
 from contextlib import nullcontext
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
 
 from kiro_crew import _facade_mirror
 from kiro_crew.computer_use import (
@@ -153,6 +153,7 @@ from kiro_crew.computer_use import (
     policy,
     refresh_diff,
     render,
+    served_call,
     service,
     structured,
     window_change,
@@ -542,6 +543,7 @@ def _dispatch(
     #      takeover poll (the target note below skips it).
     caller = desktop_agent.desktop_caller(session_key, attested=attested)
     desktop = tool_name in MUTATING_TOOLS and caller.desktop
+    run = desktop_agent.run_generation() if desktop else 0
     if desktop:
         held = desktop_agent.hold_refusal(tool_name, caller)
         if held:
@@ -719,6 +721,9 @@ def _dispatch(
                 verify_anchor,
                 keep_screen_awake=keep_screen_awake,
                 desktop=desktop,
+                held=lambda: (
+                    desktop_agent.admitted_refusal(tool_name, caller, run) if desktop else None
+                ),
             )
     except ReadAgain as exc:
         # A drift found before anything acted: refused, and the window read again.
@@ -747,10 +752,12 @@ def _run(
     *,
     keep_screen_awake: bool = False,
     desktop: bool = False,
+    held: "Callable[[], str | None]" = lambda: None,
 ) -> str:
     """Execute an authorized tool. Never reached before the gate has said yes.
 
     *desktop*: step 1c held this call as a desktop agent session's and let it through.
+    *held* asks step 1c again, for a driver about to reach the app.
     """
     if tool_name == TOOL_END_TURN:
         # Scoped to the calling session: a model ending ITS turn must not drop
@@ -1000,7 +1007,17 @@ def _run(
     # The app's windows now, so the reply can say the action closed or opened one.
     before = window_change.read(svc, target)
     perform = functools.partial(_perform, budget=req, session_key=session_key)
-    with svc.drift_refusal(target, rec, session_key=session_key):
+    served = served_call.ServedCall(
+        refusal=held,
+        borrowed=functools.partial(
+            gate.audit_focus_borrow,
+            tool_name,
+            session_key=session_key,
+            agent=agent,
+            app_label=target.label,
+        ),
+    )
+    with served_call.serving(served), svc.drift_refusal(target, rec, session_key=session_key):
         try:
             detail = perform(tool_name, clean, svc, target, rec, text, request)
         except ComputerUseError as exc:

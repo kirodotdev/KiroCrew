@@ -8879,8 +8879,11 @@ adopted record is never moved to a newer pin by itself. The providers are
 kept in `_builtin_providers`, so `release_app` hands a seam back to them after a
 disable, as it hands one back to a wheel copy's. A third-party record, a record
 installed from another source under the pinned name, a record whose execution grant
-lapsed and a tree without the hook register nothing, and a hook that raises is logged
-and skipped. The hook runs once per process and its providers answer for the life of
+lapsed and a tree without the hook register nothing, and a hook that raises or exits
+(`SystemExit`) is logged and skipped (as an `ImportError` naming the exception type alone, with no
+cause for an exit), its modules rolled back as `load_app_module`'s are (kept when
+it had already registered a provider, which imports from them at call time), so
+the later pin rows and the frozen worker slot modes still load. The hook runs once per process and its providers answer for the life of
 the process, whether or not the app is enabled, as a wheel copy's do. Pinned by
 `test_app_seams.py::TestAnAdoptedTreeWhoseWheelCopyIsGone`.
 `test_core_aws_control_decoupling.py` is the gate: no module
@@ -12221,7 +12224,7 @@ spanning overlay and the background window are the 2026-11-13 ruling's item 3, c
 6841699202: "decide directly; users' normal use must not be affected; grant what is
 needed").
 
-**The declaration.** `desktop.windows` (1 to 4) and `desktop.shortcuts` (0 to 4).
+**The declaration.** `desktop.windows` (1 to 5) and `desktop.shortcuts` (0 to 4).
 A window has an `id` (`^[a-z][a-z0-9-]{0,31}$`), an `entry` (a `.js`/`.mjs` path under
 the app's `ui/` directory, the base `contributes.panelTabs[].entry` uses, contained
 against the app root at install), a `kind` and optional `openOnEnable`. The kinds are a
@@ -12261,7 +12264,11 @@ on this computer's gateway only from a crew (below). It opens each `openOnEnable
 window, registers each shortcut, and closes and releases everything for an app that is
 disabled, gone, or whose declaration changed. A cached link token is re-resolved
 once it is 240 s old, before the gateway's 300 s link window refuses it
-(`website/electron/link-token-age.js`); a borrowed session cookie is never aged out.
+(`website/electron/link-token-age.js`); a borrowed session cookie is never aged out, and a
+request that carries one goes over Electron's own network stack
+(`website/electron/gateway-request.js`): the gateway pins a session to the loopback address
+the window signed in from, and Node can resolve `localhost` to the other one. A sign-in the
+gateway refuses twice in one tick is named in the log once.
 A probe that is refused is still re-resolved once; one that cannot be answered leaves
 every window and shortcut as it is.
 Every probe makes the gateway rebuild every app's row, so while none of the shell's
@@ -12533,6 +12540,22 @@ one spanning every display, panels, a background page, global shortcuts) in its 
 `desktopRequest.ts`), with the grants, so the operator sees what will run on the desktop
 before saying yes.
 
+**The window level.** A shell refuses a block it does not know whole, and the shell code of
+an app then stands down as well, so its user would see no window at all. So a shell
+announces the newest level of block it serves on every read of the app list, of this
+gateway's and of a crew's: `GET /api/apps?window_level=2` (`app-window-host-rules.js`
+`APP_LIST_PATH`). It is a query and not a header, because a relayed crew pane's request
+carries only the headers this computer's gateway lists. Level 1 is every block of up to four
+windows, level 2 allows a fifth. A block that needs more than the caller announced is moved
+out of the row's manifest into `desktopLeftOut: {needsWindowLevel, desktop}`
+(`apps/desktop_manifest.py` `leave_out_newer_desktop`). Such a shell draws what it drew
+before the block. Mochi's own shell code asks a chosen crew without a level for the same
+reason: while it draws the pet itself, a crew whose Mochi has the block is still on. No level, a repeated or an unreadable one is level 1, and one above the gateway's own
+newest is that newest. The dashboard announces nothing and puts the block back where it
+reads a row (`normalizeInstalledApp`), so the question that asks a person to trust the app
+shows all its windows. The stored manifest is untouched: approved grants, the update
+comparison and adoption read it, and `GET /api/apps/{name}` and `/manifest` keep the block.
+
 **What still runs in the shell.** Mochi keeps its main-process windows until it moves onto
 this seam (§9). Its pet goes on every Space as the host's overlay does: a non-activating
 panel on macOS, the process type unchanged. Its chat panel and crop window keep the
@@ -12637,9 +12660,9 @@ shortcuts. Without the block, every shell draws exactly what it drew for the bui
 record: the pet, the panel and the three shortcuts, from the window pages the wheel ships
 at `/app-windows/mochi/`, over the adopted routes, which are the deleted copy's table;
 `hostOwnsAppWindows` answers false and the host serves nothing for Mochi. Moving the
-windows onto the host waits for a shipped shell that carries this rule, for Mochi's
-reservation handed over with `{ app: true }`, for its five windows on a seam that takes
-four, and for `platformAccelerators`; the repository's `PORTING.md` keeps that list.
+windows onto the host needs this shell's hand-over of Mochi's reservation and its fifth
+window (level 119): an older shell gets the record without the block ("The window level"
+above) and keeps drawing the built-in's. The repository's `PORTING.md` keeps the list.
 Until then the wheel's window pages and Mochi's shell code stay. A fix to the app lands
 in that repository; a change to the window pages that needs one names its `App repo:`
 line.
@@ -12655,7 +12678,9 @@ Writers: `apps/desktop_manifest.py`, `apps/desktop_capabilities.py`, `apps/manif
 `website/electron/mochi/hostHandOff.js`,
 `website/electron/dashboard-session.js`, `website/electron/main.js`, `scripts/adoption_pin.py`,
 `website/electron/mochi/index.js`, `website/electron/mochi/instanceGate.js`,
+`website/electron/gateway-request.js`,
 `website/src/desktopWindow/desktopWindowTarget.ts`,
+`apps/routes_listing.py`,
 `website/src/desktopWindow/DesktopWindowRoot.tsx`, `website/src/components/AppHost.tsx`,
 `website/src/components/appstore/TrustAppDesktopBox.tsx`,
 `website/src/components/appstore/desktopRequest.ts`, `website/src/app-sdk/sdkLevel.ts`,
@@ -12664,9 +12689,11 @@ Writers: `apps/desktop_manifest.py`, `apps/desktop_capabilities.py`, `apps/manif
 `website/src/pages/AppDetailGrantBoxes.tsx`, `website/src/pages/AppDetailPage.tsx`,
 `website/src/pages/appDetailPageStagedGrants.ts`.
 Tests: `test/test_app_manifest_desktop.py`, `test/test_app_desktop_capabilities.py`,
+`test/test_apps_window_level.py`,
 `website/electron/test/app-local-files.test.js`,
 `website/electron/test/app-window-gateways.test.js`,
 `website/electron/test/app-window-host.test.js`,
+`website/electron/test/gateway-request.test.js`,
 `website/electron/test/app-window-host-span.test.js`,
 `website/electron/test/app-window-host-prefs.test.js`,
 `website/electron/mochi/test/hostHandOff.test.js`,
@@ -15473,8 +15500,8 @@ launched; the transport is in `cloud/` ([cloud](cloud.md), "Pods on an app's hos
   109, `providers()` rows carry `pods` and each host view `pods_offered`
   (`host_pods_sdk.pods_offered`: `False`, or `{"send", "open"}`). A row is
   `hosts_sdk.lane_row`: plain descriptor data an app draws a one-step launch dialog from,
-  `{"id", "kind", "label", "short_label", "pods", "carries_pods", "bills", "sizes",
-  "default_size", "attach", "removal"}`, from `RemoteProvisioner.short_label`,
+  `{"id", "kind", "label", "short_label", "pods", "bills", "sizes", "attach",
+  "removal"}`, with no key that restates another one, from `RemoteProvisioner.short_label`,
   `pod_transport`, `billed_to_owner` (`False` when a lane does not say) and `attaches`, and
   the owner's `app_hosts.sizes` (the first is the default; none on a lane that attaches; on a lane that declares `size_shapes`, only its own keys: `hosts_sdk.lane_sizes`, which `launch` also admits, refusing any other key `size_not_on_lane` before anything is created).
   Since level 110, `attach` is `False` or `{"notice": attach_engine.ATTACH_NOTICE}` and
@@ -15501,12 +15528,17 @@ launched; the transport is in `cloud/` ([cloud](cloud.md), "Pods on an app's hos
   that is not removed, `{}` otherwise (on Lightsail: `lightsail_instance`, `region`,
   `managed_node`, `delete_by_hand`). Each key is one the lanes in this repository fill; a key
   only a downstream lane would fill is not added. No call reads these to decide anything. The pods an app started are
-  `LaunchJob.app_pods`, written under the launch lock through `LaunchJobStore.update`; every
-  verb but `up` refuses another name (`unknown_pod`). A new name an `up` added goes back
+  `LaunchJob.app_pods`, written under the launch lock through `LaunchJobStore.update` and
+  synced to disk; every verb but `up` refuses another name (`unknown_pod`). An `up` holds a
+  new name in memory while its bundle is built, counted against the limit, and puts it on
+  the record only right before it sends `start` (`_record`), so a gateway that stops during
+  the build leaves no name for a job the host never got. A `down` the host refuses
+  `not_this_apps_pod` (another host record's pod of that name) gives the name back and
+  leaves that pod. A new name an `up` added goes back
   only when nothing can run under it: that `up` failed before it sent `start`, or the host
   answered `start` with one of `host_pods_sdk._NOTHING_STARTED`. After a lost answer, a
   bundle that did not arrive or any other failure the name stays, so `down` and a detach
-  reach a pod that may have started. On a lane with forwards, `status`, `logs` and `pod_api` send their arguments and read their answer over a forward (`_answer`, the host job's `answer`), never in a script or its output the lane may keep; on a lane with no forwards a `pod_api` path with a query is refused `pod_send_unsupported`. Calls into a host's lane, and an `up`'s local bundle build (`host_pod_bundle.build`), run on a pool of their own (`MAX_HOST_POD_WORKERS`, 4, threads `kc-host-pods`), so a host that stops answering or a slow checkout never holds the gateway's shared pool. A token handout or a read's `answer` and the forward exchange that collects from it run on one worker call (`_listen_then_take`), so the listener's 90 seconds never run out while the second half waits behind other calls. Every forward `pod_open` opened is closed by one pre-exec stop (`app-host-pod-forwards`, `close_every_forward`) when the gateway restarts in place or ends in `os._exit`, as well as at `atexit`. Every `remove_host` pass on a host that may still run (the app's `remove`
+  reach a pod that may have started. On a lane with forwards, `status`, `logs` and `pod_api` send their arguments and read their answer over a forward (`_answer`, the host job's `answer`), never in a script or its output the lane may keep; on a lane with no forwards a `pod_api` path with a query is refused `pod_send_unsupported`. Calls into a host's lane, and an `up`'s local bundle build (`host_pod_bundle.build`), run on a pool of their own (`MAX_HOST_POD_WORKERS`, 4, threads `kc-host-pods`), so a host that stops answering or a slow checkout never holds the gateway's shared pool. A token handout or a read's `answer` and the forward exchange that collects from it run on one worker call (`_listen_then_take`), so the listener's 90 seconds never run out while the second half waits behind other calls. Every forward `pod_open` opened is tracked from the moment it opens until its kill returns, and closed by one pre-exec stop (`app-host-pod-forwards`, `close_every_forward`, every close at once) when the gateway restarts in place or ends in `os._exit`, by a blocking force-exit stop of the same name (`pre_exec_stops.register_force_exit_stop`) when a second signal forces the exit, as well as at `atexit`. Every `remove_host` pass on a host that may still run (the app's `remove`
   and each sweep retry) closes the host's forwards before its teardown, and the pass that
   records the host removed empties `app_pods`. A failed launch that left nothing, which an
   app can still read for a day, is `host_not_ready` to every pod call, counts against no
@@ -15526,38 +15558,62 @@ launched; the transport is in `cloud/` ([cloud](cloud.md), "Pods on an app's hos
 * *Opening.* `pod_open(job_id, name, *, request)` applies `pods_sdk.host_owner_refusal`
   (the rule `ctx.pods.mint_token` applies: `no_request`, `app_token`, `not_owner`), then
   refuses `pod_open_not_local` unless the browser is on the gateway machine
-  (`host_pods_sdk.browser_here`: `dashboard.origin.is_direct_local_request`, or a request on
-  the dashboard's own unix socket with no forwarding header; the link is the
-  gateway's loopback, so from another computer it would hand the token to that computer's
-  own port; a relay set up on the gateway itself reads as local), then opens a
+  (`host_pods_sdk.browser_here`: `dashboard.origin.is_direct_local_request` whose `Host`
+  names the port the connection arrived on, `origin.names_its_own_port`, or a request on
+  the dashboard's own unix socket with no forwarding header; the link is the gateway's
+  loopback, so a browser on another computer would open it on its own; a relay from
+  another computer delivers the browser's own port, as `cloud connect`'s 5599 does, and
+  one that keeps the port number reads as local), then asks the host's
+  `url` verb, which the pod CLI answers under `--expect-checkout` only while the pod holds
+  both `127.0.0.1` and `[::1]` on its port (`pod.link.browser_origin`; the host's end of
+  the forward reaches whichever family answers there), then opens a
   forward to the pod's port on the host behind a link relay that listens at the pod's own
   port on `127.0.0.1` and `[::1]` here for the forward's life
   (`host_pod_transport.open_browser_forward`, `host_pod_link_relay.LinkRelay`; a port
   either family has taken here, or a listener that fails on a host that has IPv6, refuses
   the open). The relay passes a connection on to the lane's forward, on a free
   `127.0.0.1` port, only when its first request head carries exactly one `Host` and it is
-  this link's name, and closes any other before a byte of it goes upstream: a pod of one
+  this link's name (on port 80 also without `:80`, as a browser sends it), and closes any
+  other before a byte of it goes upstream: a pod of one
   name has the same port on every host, so a tab still open on another host's link, with
-  that host's pod cookie, reaches no pod through it. `pod_open` then
+  that host's pod cookie, reaches no pod through it. Before the relay is made, one
+  `GET /api/version` naming the tagged link goes through the forward
+  (`host_pod_link_relay.admitted_name`): a pod of a commit that predates tagged links
+  answers `403 Host header not allowed`, and the open is refused (`LinkNameUnsupported`):
+  every host's pod on that port shares its untagged name, so `up` a newer commit, then open it.
+  `pod_open` then
   takes the pod's token over a second,
   short forward from the host's handout (started with the SHA-256 of a one-time secret, so
   no script or output holds the token), and returns the URL for that
-  response only, at the pod's own browser origin tagged with the host's job id
+  response only (`BrowserForward.link_url`). The URL carries a one-time hand-over target
+  (`?kc_open=<random>`, `LinkRelay.hand_over`), never the token: the relay answers a `GET`
+  of it with a `303` to `/?token=…` on the same link, so the token leaves this machine's
+  relay only, and a browser on another computer whose link reached that computer's own
+  loopback sent it nothing of use. The URL is at the pod's own browser origin tagged with the host's job id
   (`dashboard.urls.pod_link_origin(port, job_id)`,
   `http://kc-pod-<port>-<job_id>.localhost:<port>`), never the dashboard's host, so the
   browser sends the pod no dashboard cookie, the pod's cookies stay in a jar of its own,
   and a pod of the same name (and so the same port) on another host gets another jar. A
   pod gateway admits every tag of its own link on its own port, on the `Host` and `Origin`
-  checks (`urls.untagged_pod_link_origin`): each tag is a `*.localhost` name on that same
-  port, so whatever serves one serves them all. The dashboard's own page reads only the
+  checks (`urls.served_pod_link_tag`, port 80 also with no port written): each tag is a
+  `*.localhost` name on that same port, so whatever serves one serves them all. Only the
+  link the pod serves counts, so a gateway that is not a pod admits no tag, even of a pod
+  link an operator added to its origins. The dashboard's own page reads only the
   untagged name as a pod served from this computer
   (`website/src/lib/loopbackHost.ts` `isUntaggedPodLinkHost`; `isPodLinkHost` reads both):
   a page on a tagged link is a forward from another host, so it takes the device sign-in
   and offers no app web origin (`remote-front-door`), since neither a loopback sign-in
   callback nor an app origin framed here reaches that host. Forwards live on
   `DashboardState.app_host_pod_forwards`, at most `MAX_FORWARDS_PER_APP` (4) an app, and
-  close after `FORWARD_SECS` (2 hours), on `pod_close`, on `down`, on `hosts_sdk.remove_host`
-  (the lifetime sweep included) and at exit.
+  close after `FORWARD_SECS` (2 hours), on `pod_close`, on `down`, on an `up` whose start
+  answer is lost or that rebuilds the pod, when the app is turned off or removed
+  (`teardown.notify_app_disabled`, `close_app_forwards`), on `hosts_sdk.remove_host`
+  (the lifetime sweep included, and a pass that only asks a launch or a sign-in restart
+  to stop) and at exit. An open still running when one of those closes its pod publishes
+  nothing (`_Opening.stopped`), and nothing is kept per host once the close returns. A
+  forward whose session ended frees its slot and is never handed out; a reopen of a pod
+  whose forward still carries the owner's tab keeps that forward and only takes a new
+  token, so a reopen that fails leaves the tab working.
 * *Audited.* One row per call: `hosts.pod.up`, `.status`, `.restart`, `.down`, `.logs`,
   `hosts.pod.api`, `hosts.pod.open`, `hosts.pod.close`, naming the job, the pod and the
   commit's first 12 digits, never a token.
@@ -16443,7 +16499,7 @@ instead. This is it, for the person's chats; the chats an app owns and drives ar
 
 **Declaration.** `permissions.chatLaunch`, parsed by `apps/chat_launch.parse_chat_launch`
 into `Permissions.chatLaunch` (`manifest_sections.py`):
-`{"keyPrefix", "agents", "folder"?, "memoryModes"?}`. `keyPrefix` is lowercase kebab
+`{"keyPrefix", "agents", "folder"?, "memoryModes"?, "ownKey"?}`. `keyPrefix` is lowercase kebab
 words ending in `-`, at most 64 characters; `agents` is 1 to 16 registered agent names;
 `folder` an optional printable name of at most 80 characters; `memoryModes` a non-empty
 subset of `persistent`, `incognito`, `temporary`, `["persistent"]` when omitted. An
@@ -16451,7 +16507,13 @@ unknown key or any malformed part makes the whole value declare nothing (`None`)
 direction a grant fails in. A prefix that starts like, or is the start of, a key the
 core mints for itself (`chat-` for a person's tab, `cron-`, `workflow-`, `task-review-`,
 `member-`; `chat_launch.CORE_KEY_PREFIXES`, pinned equal to the core constants) is
-malformed, so no declaration names a core slot. `to_dict` and `signing_payload` carry it
+malformed, so no declaration names a core slot. `ownKey: true` (level 120) also admits
+the key that is the app's own name (`covers_key`), for an app that keeps one lasting
+chat. It is malformed unless it is `true` and `keyPrefix` is that name and `-`, judged
+against the manifest's name at the parse and against the installed name in
+`declared_chat_launch`; a parse that is not given the name reads such a declaration as
+nothing. It is declared and never implied by the prefix, so an approved prefix does not
+grow by a key: `within` counts it as wider. `to_dict` and `signing_payload` carry it
 only when declared, so an older signature still verifies.
 
 **The create.** `useChatLauncher().createChat({slotKey, agent, title?, folderId?,
@@ -16485,7 +16547,7 @@ before anything else is read, which admits it only when:
   app-agent owner rides along;
 - `name` is unchanged by `_normalize_slot_key`, is the declared prefix followed by 1 to
   128 of `[A-Za-z0-9._-]` within 193 characters (the length the slot registry keeps
-  unfolded), and is not a key `slot_ownership.app_reserved_key_reason` reserves;
+  unfolded) or the declared own key, and is not a key `slot_ownership.app_reserved_key_reason` reserves;
 - `agent` is a declared agent and the memory mode (`persistent` when absent) a declared
   one; a `folder_id` names a folder whose name is the declared `folder`;
 - no live slot under the key is app-owned (`_app`) or of another mode; no other live
@@ -16508,7 +16570,8 @@ runs under the person's approval rules, and a reopen of a person's chat under th
 **Not a staged grant.** An app page's code runs in the dashboard's own document, so the
 declaration adds no reach its code lacks; as with `chatSlots` (§41) it names the seam
 so "which apps open chats for me, with which agents" is answerable from the manifest. It
-is shown whole, the agents, the folder, the key prefix and every memory mode, on the
+is shown whole, the agents, the folder, the key prefix, the own key and every memory
+mode, on the
 trust prompt (`TrustAppModal`, from `trustGrants`, through
 `components/appstore/chatLaunch.ts`: `chatLaunchLine` and `chatLaunchScopeLine`, which
 reads `memoryModes` as the gateway does and shows a value with an unknown mode as
@@ -16516,14 +16579,16 @@ nothing), in the catalog's pre-install disclosure
 (`official_catalog._disclosed_permissions_manifest`, normalized), in the CLI install
 summary (`format_permissions_summary`) and on the detail page (`ChatLaunchBox`). E9
 (§33) refuses an adopted manifest whose declaration is not `within` the wheel copy's:
-the same prefix and folder, and no agent or memory mode the wheel copy lacks.
+the same prefix and folder, and no agent, memory mode or own key the wheel copy lacks.
 
 **Seam level.** 10 (an `APP_SDK_LEVEL` of 10 or more, both sides), the level of the seam batch, which
 it shares with §37's tool gate fence on an installed app's masks (driver decision of
 2026-11-13 on #26967, comment 6844003956: one level for a batch, feature-detected; level
 9, §32c's `permissions.bots`, shipped in v0.13.0-rc.2, so it is closed), so an app tests
 for `createChat` on the launcher, never the level alone; `scripts/adoption_pin.py` counts
-a declared `chatLaunch` as a level-10 use.
+a declared `chatLaunch` as a level-10 use and its `ownKey` as a level-120 one. A host
+below 120 reads a `chatLaunch` with `ownKey` as undeclared, so an app that declares it
+sets `minKiroCrewVersion`.
 An older host has no `createChat` and ignores the key.
 
 **The frozen copy.** Code Review Sage's pin row freezes `{"keyPrefix": "sage-followup-",

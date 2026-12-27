@@ -47,7 +47,8 @@ clock moved backwards (`website/electron/link-token-age.js`), so it never sends 
 the gateway's 300 s link window refuses. That refusal would be a `denied` security
 event, and its 403 would reset the reconcile to its 5 s base cadence
 (`MOCHI_PET_RECONCILE_MS`). Without that reset, a disabled pet's reconcile settles at
-its 300 s ceiling (`MOCHI_PET_RECONCILE_MAX_MS`). A borrowed session cookie is never aged out, and a
+its 300 s ceiling (`MOCHI_PET_RECONCILE_MAX_MS`). A borrowed session cookie is never aged out and
+goes over Electron's own network stack (`gateway-request.js`), and a
 401/403 still re-resolves the credential. Crew Companion, the app window host and the
 update lane's gateway arm (`runtime/update/gateway-arm.js`) use the same rule.
 

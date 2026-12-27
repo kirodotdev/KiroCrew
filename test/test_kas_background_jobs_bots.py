@@ -391,6 +391,55 @@ async def test_a_typed_turn_in_a_bots_thread_with_jobs_still_asks_its_card(
     assert not any(m.get("content") == dash_bt.WAKE_DECLINE_NOTICE for m in slot.messages)
 
 
+@pytest.mark.asyncio
+async def test_a_wake_kiro_crew_starts_for_an_interrupted_job_asks_nobody(
+    tmp_path, monkeypatch, _jobs_on
+):
+    """``interrupted_job_turns``' turn is a job's wake no KAS stream marks: its own
+    dispatch says so, so its card is declined and the chat is not marked as written in
+    by someone else."""
+    state, client, slot = _bot_thread(tmp_path, ToolHookResult.allow(), agent_turn=False)
+    _kas_jobs_session(monkeypatch)
+    client.stream = MagicMock(
+        side_effect=lambda *a, **kw: _async_events(
+            [_permission_event(title="make build"), _text("Checked."), _complete_event()]
+        )
+    )
+    linked_card = AsyncMock(return_value="999.000")
+    monkeypatch.setattr(chat_runner, "post_linked_approval", linked_card)
+    foreign_before = slot._wake_foreign_wrote
+    with _patch_stats(), patch("kiro_crew.dashboard.chat_runner.sel"):
+        await asyncio.wait_for(
+            _run_chat(
+                state,
+                slot,
+                "[Background jobs interrupted]",
+                _synthetic_payload=True,
+                _text_injected=True,
+                _turn_actor="gateway",
+                _sound_automation=True,
+                _job_wake=True,
+            ),
+            timeout=60,
+        )
+        if slot.task:
+            await slot.task
+    linked_card.assert_not_called()
+    client.approve_tool.assert_not_called()
+    client.reject_tool.assert_called()
+    assert any(m.get("content") == dash_bt.WAKE_DECLINE_NOTICE for m in slot.messages)
+    assert slot._wake_foreign_wrote == foreign_before
+
+
+def test_a_job_wake_with_no_session_yet_asks_nobody_from_the_slot_alone():
+    """``interrupted_job_turns``' turn opens before its engine: no wake session id is
+    read, yet a card the slot alone decides on (an agent's question) asks nobody."""
+    assert dash_bt.slot_asks_nobody(_bot_slot(_turn_job_wake=True, _turn_kas_wake_sid="")) is True
+    assert dash_bt.slot_asks_nobody(_bot_slot(_turn_job_wake=False, _turn_kas_wake_sid="")) is False
+    plain = SimpleNamespace(key="chat-1", linked_session_key="", mode="", _turn_job_wake=True)
+    assert dash_bt.slot_asks_nobody(plain) is False  # a person answers there
+
+
 def _queue_wake(session_id: str) -> None:
     """KAS ended a job on *session_id* and started its wake turn, which no turn took yet."""
     bt.STORE.upsert(session_id, bt.BACKEND_KAS, "job-1", status=bt.STATUS_COMPLETED)

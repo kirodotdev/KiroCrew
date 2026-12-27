@@ -606,6 +606,7 @@ def _isolate_pre_exec_stops(_floor_monkeypatch):
     from kiro_crew import pre_exec_stops
 
     _floor_monkeypatch.setattr(pre_exec_stops, "_stops", {})
+    _floor_monkeypatch.setattr(pre_exec_stops, "_force_exit_stops", {})
 
 
 @floor_guard

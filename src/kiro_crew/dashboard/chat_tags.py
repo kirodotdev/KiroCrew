@@ -1109,6 +1109,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _commit_tags_snapshot,
         _reconcile_failed_tag_create,
         _tag_by_id,
+        _tag_by_name,
         _valid_color,
         _write_tags_snapshot,
         create_tag_definition,

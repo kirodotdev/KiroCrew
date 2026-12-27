@@ -393,7 +393,26 @@ def post_key(pid: int, keycode: int, flags: int = 0, *, name: str = "") -> None:
         )
 
 
-def post_text(pid: int, text: str) -> None:
+class TextCutShort(ComputerUseError):
+    """Typing that failed part way. ``sent`` is how many characters the app may have."""
+
+    def __init__(self, message: str, sent: int) -> None:
+        super().__init__(message)
+        self.sent = sent
+
+
+def typable(text: str) -> list[bytes]:
+    """*text* as the units of each character, or a refusal for one that cannot be typed."""
+    try:
+        return [char.encode("utf-16-le") for char in text]
+    except UnicodeEncodeError as exc:
+        raise ComputerUseUnsupported(
+            f"the text contains a character that cannot be typed ({exc.reason}); "
+            "nothing was sent"
+        ) from exc
+
+
+def post_text(pid: int, text: str, *, done: int = 0, total: int = 0) -> None:
     """Type *text* into *pid* as unicode key events.
 
     Uses ``CGEventKeyboardSetUnicodeString`` with a keycode of 0 rather than a
@@ -427,6 +446,10 @@ def post_text(pid: int, text: str) -> None:
     NULL case refuse with nothing typed too, but it would hold two events per character
     at once.
 
+    A text sent in parts names the *done* characters before this one and the *total*, so a
+    refusal counts in the whole text. Every refusal after the encoding is a
+    :class:`TextCutShort`.
+
     A fast run's text passes ``structured.gate`` first, and ``structured.may_type`` is asked
     right before each character's key-down, once its events are built. A no stops typing there,
     with no key held, and the refusal says how many characters were typed.
@@ -434,16 +457,10 @@ def post_text(pid: int, text: str) -> None:
     from kiro_crew.computer_use import structured
 
     libs = _frameworks()
-    try:
-        encoded = [char.encode("utf-16-le") for char in text]
-    except UnicodeEncodeError as exc:
-        raise ComputerUseUnsupported(
-            f"the text contains a character that cannot be typed ({exc.reason}); "
-            "nothing was sent"
-        ) from exc
-    total = len(encoded)
+    encoded = typable(text)
+    total = total or done + len(encoded)
     structured.gate(acts=False)
-    for typed, units in enumerate(encoded):
+    for typed, units in enumerate(encoded, start=done):
         buf = (c_uint16 * (len(units) // 2)).from_buffer_copy(units)
 
         def build(is_down: bool, buf: "Array[c_uint16]" = buf) -> "c_void_p | None":
@@ -466,17 +483,17 @@ def post_text(pid: int, text: str) -> None:
                     gesture="text",
                 )
         except _ReleaseNotPosted as exc:
-            raise ComputerUseError(_ERR_TEXT_KEY_HELD.format(**where, detail=exc.detail)) from exc
-        except ComputerUseError:
-            raise
+            message = _ERR_TEXT_KEY_HELD.format(**where, detail=exc.detail)
+            raise TextCutShort(message, typed - done + 1) from exc
+        except ComputerUseError as exc:
+            raise TextCutShort(str(exc), typed - done) from exc
         except Exception as exc:
             # Raised before this character's key-down was posted. With nothing typed
             # yet there is no count to report, so the error passes through as it is.
             if not typed:
                 raise
-            raise ComputerUseError(
-                _ERR_TEXT_NOT_SENT.format(**where, detail=type(exc).__name__)
-            ) from exc
+            message = _ERR_TEXT_NOT_SENT.format(**where, detail=type(exc).__name__)
+            raise TextCutShort(message, typed - done) from exc
 
 
 def post_scroll(
@@ -1067,6 +1084,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         CG_WINDOW_LAYER_DOCK,
         CG_WINDOW_LAYER_MODAL_PANEL,
         CG_WINDOW_LAYER_NORMAL,
+        CG_WINDOW_LAYER_NOTIFICATION_CENTER,
         CG_WINDOW_NAME,
         CG_WINDOW_NUMBER,
         CG_WINDOW_OWNER_NAME,

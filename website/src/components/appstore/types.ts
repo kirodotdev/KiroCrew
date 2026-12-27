@@ -726,7 +726,14 @@ export function normalizeInstalledApp<T extends InstalledApp>(raw: T): T {
   const str = (v: unknown, fallback = '') => (typeof v === 'string' ? v : fallback)
   const strings = (v: unknown): string[] =>
     Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string') : []
-  const manifest = (raw.manifest ?? {}) as InstalledApp['manifest']
+  // A `desktop` block the list moved out of the manifest for older desktop shells
+  // (`apps/desktop_manifest.py`) goes back in: every reader here, the question that asks
+  // the person to trust the app among them, sees all the windows it declares.
+  const leftOut = (raw as { desktopLeftOut?: { desktop?: unknown } }).desktopLeftOut
+  const manifest = {
+    ...(leftOut && typeof leftOut === 'object' && leftOut.desktop ? { desktop: leftOut.desktop } : {}),
+    ...raw.manifest,
+  } as InstalledApp['manifest']
   const ui = (manifest.ui && typeof manifest.ui === 'object' ? manifest.ui : {}) as
     NonNullable<InstalledApp['manifest']['ui']>
   const name = str(raw?.name)

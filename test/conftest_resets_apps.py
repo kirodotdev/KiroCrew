@@ -104,9 +104,11 @@ def _forget_crew_api_stops_in_memory():
     """Give every test no installed-grant stop or App record write held in memory.
 
     ``local_authorization._WORKING`` (the grants that work in each record's last read or
-    write, and those a write in progress stops), its ``_RENEWED``, and
-    ``crew_api_grant._RECORD_WRITES`` and ``_RECORD_WRITERS`` (each App's record writes,
-    and the writers holding its lock now) live at module level and are read by an
+    write, and those a write in progress stops), its ``_RENEWED``, the owner's revokes that
+    are not stored yet (``local_authorization_revoke_asked``) with what still runs for one
+    (``_marking``, ``_STILL_STOPPING``), and ``crew_api_grant._RECORD_WRITES`` and
+    ``_RECORD_WRITERS`` (each App's record writes, and the writers holding its lock now)
+    live at module level and are read by an
     unattended call's last check (``crew_api_unattended``). Left set, a later test on the
     same worker would see another test's stops. Cleared before and after; a test that never
     imported these modules pays a few dict lookups.
@@ -116,6 +118,10 @@ def _forget_crew_api_stops_in_memory():
         for name, attr in (
             ("kiro_crew.dashboard.local_authorization", "_WORKING"),
             ("kiro_crew.dashboard.local_authorization", "_RENEWED"),
+            ("kiro_crew.dashboard.local_authorization_revoke_asked", "_ASKED"),
+            ("kiro_crew.dashboard.local_authorization_revoke_asked", "_UNSETTLED"),
+            ("kiro_crew.dashboard.local_authorization_streams", "_marking"),
+            ("kiro_crew.dashboard.crew_api_grant_requests", "_STILL_STOPPING"),
             ("kiro_crew.apps.crew_api_grant", "_RECORD_WRITES"),
             ("kiro_crew.apps.crew_api_grant", "_RECORD_WRITERS"),
         ):
