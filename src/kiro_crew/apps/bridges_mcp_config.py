@@ -177,6 +177,7 @@ def _write_mcp_json_unlocked(data: dict[str, Any], *, removal: bool = False) -> 
     # Deferred: the agent facade imports config.loader and the bridges family is
     # imported during the backend's boot path (same shape as bridges_agents).
     from kiro_crew import agent as _agent
+    from kiro_crew.host_import_ledger import rewrite_spec
     from kiro_crew.unchanged_file import already_written
 
     if _agent._declined_foreign_spec_removal(path, write=not removal):
@@ -199,7 +200,9 @@ def _write_mcp_json_unlocked(data: dict[str, Any], *, removal: bool = False) -> 
     payload = (json.dumps(data, indent=2) + "\n").encode("utf-8")
     if not already_written(path, payload):
         path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write(path, payload)
+        rewrite_spec(
+            path, data.get("hooks"), payload=payload, write=lambda: atomic_write(path, payload)
+        )
     return True
 
 

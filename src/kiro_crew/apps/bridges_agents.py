@@ -1330,13 +1330,14 @@ def _register_agents(
                 # failure a retry could clear. Imported here, like every other read of
                 # the agent facade in this module.
                 from kiro_crew import agent as _agent
+                from kiro_crew.host_import_ledger import crew_written
 
-                text = json.dumps(merged, indent=2) + "\n"
+                payload = (json.dumps(merged, indent=2) + "\n").encode("utf-8")
                 record_text = json.dumps(record, indent=2) + "\n"
                 # Both files as this pass derived them again, the usual gateway start:
                 # nothing to write, so nothing to serialize, to own or to audit, unless a
                 # copy of the spec waits to be ended.
-                unchanged = already_written(link_path, text) and already_written(
+                unchanged = already_written(link_path, payload) and already_written(
                     record_path, record_text
                 )
                 if not unchanged or os.path.lexists(agent_copies.copy_path(link_path)):
@@ -1344,7 +1345,9 @@ def _register_agents(
                         if _agent._declined_foreign_spec_write(link_path):
                             continue
                         if not unchanged:
-                            atomic_write(link_path, text)
+                            hooks = merged.get("hooks")
+                            with crew_written(link_path, hooks, payload=payload, copied=True):
+                                atomic_write(link_path, payload)
                             written = True
                             logger.info("Registered agent: %s (from %s)", link_name, agent_path)
                             for granted_names, switched_off_names in applied:

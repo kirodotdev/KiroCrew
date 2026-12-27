@@ -1499,7 +1499,8 @@ so the app loses its child and no longer stops the gateway on quit. Before it
 stops anything the page reads `GET /api/restart`, which restarts nothing: while
 work is running it shows the same "Work is still running" dialog, with the work
 named, as every other restart control, and the app restarts only on "Restart
-anyway" (a "no" is a quiet cancel; a read that fails asks nothing). A restart
+anyway" (a "no" is a quiet cancel; a read that fails asks nothing). A 409 (the policy file
+cannot be read, so the new gateway would exit) is shown and stops nothing. A restart
 through the app ends turns that are mid-reply the way quitting does; they keep
 their Resume button.
 

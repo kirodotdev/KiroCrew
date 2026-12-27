@@ -628,6 +628,7 @@ _HELD_OFF_SENTENCE = {
     "cutover_in_progress": (
         "Cannot restart: a cutover is in progress. Restart again once it has finished."
     ),
+    "restart_policy_unusable": "The security policy is unreadable; fix it, then restart.",
 }
 
 
@@ -710,8 +711,11 @@ class TestWhenIdle:
         assert json.loads(host.sent[0][0].data) == {"restart": True}
         host.assert_not_stopped_or_spawned()
 
-    def test_a_removal_after_the_idle_answer_releases_the_hold_and_stops_nothing(self, host, asks):
-        host.answer = _held_off("removal_in_progress")
+    @pytest.mark.parametrize("code", ["removal_in_progress", "restart_policy_unusable"])
+    def test_a_refusal_after_the_idle_answer_releases_the_hold_and_stops_nothing(
+        self, host, asks, code
+    ):
+        host.answer = _held_off(code)
 
         with pytest.raises(SystemExit) as exited:
             idle_cli._restart_when_idle(_PORT, max_wait_secs=0)

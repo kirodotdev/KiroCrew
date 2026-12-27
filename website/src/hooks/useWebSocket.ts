@@ -54,6 +54,7 @@ import { useSocketConnection } from './websocket/connection'
 import { markGatewayConnected } from './websocket/gatewayConnectivity'
 import { createFoldWatch, FOLD_HELLO_FRAME, type FoldWatch } from './websocket/foldWatch'
 import { applySlotFoldFrame, readSlotFoldFrame, resetWorkDeltaBases, SLOT_DELTA_FRAME, type SlotFoldFrame, type SlotFoldOutcome } from './websocket/workDelta'
+import { noteAppEventFrame } from '../utils/appEvents'
 import { appWatchedSlots, noteAppSlotChanged, noteAppSlotFrame, onAppWatchedSlotsChange } from '../utils/appSlotPush'
 import { catchupSlots, createChunkWatch, type ChunkWatch } from './websocket/chunkWatch'
 import { spawnApprovalParts } from '../utils/spawnApprovalText'
@@ -343,6 +344,7 @@ export function useWebSocket() {
         const { type, data, msg } = decodeFrame(e.data)
         // App embeds watching this frame's slot re-read it (utils/appSlotPush.ts).
         noteAppSlotFrame(type, data)
+        noteAppEventFrame(type, data)
         switch (type) {
           case 'dashboard':
             bundle.onDashboardStatus(data)

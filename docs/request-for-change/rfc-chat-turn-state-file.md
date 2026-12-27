@@ -1,6 +1,6 @@
 ---
 title: Chat turn state file -- what changes on every turn leaves the transcript's first line, so an ordinary turn only appends
-status: draft
+status: accepted
 author: buluoray
 created: 2026-12-26
 last-audited: 2026-12-26
@@ -14,7 +14,8 @@ superseded-by: []
 
 # RFC: Chat turn state file
 
-**Status:** `draft`. Proposed; no maintainer has accepted it and nothing is on main. It
+**Status:** `accepted` by maintainer bolichen97 on 2026-12-27, as recorded in
+https://github.com/kirodotdev/KiroCrew/pull/60617#issuecomment-8125034285. Nothing is on main. It
 answers [#57490](https://github.com/kirodotdev/KiroCrew/issues/57490), which found the
 cost, measured five layouts and recommended one, called a3. This RFC proposes a3 with two
 differences (section 6). Claims about main were checked at `aabdf93f9d8`.
@@ -242,5 +243,7 @@ file on each periodic save) does not depend on this RFC.
 
 1. Is rule 5 the right limit on what a loss may cost: a missing or extra notice, a cut turn
    that waits for a person after a restart, or an older place in a list, and never a message?
+   **Answer:** yes.
 2. Does this count as large? A revert fully undoes the format (section 8), but
    `CONTRIBUTING.md` lists new persisted files. This RFC assumes that it does.
+   **Answer:** yes, this counts as large.

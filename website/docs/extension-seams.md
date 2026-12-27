@@ -627,6 +627,8 @@ step and the QR mint still refuses a pinned install with `governance_pinned`), s
 hiding a card cannot grant access the backend would otherwise deny. At the render
 site the gate sits outside both the `ErrorBoundary` and the spacing wrapper, so a
 suppressed build emits no element at all rather than an empty, still-spaced one.
+`settingEntryOffered` reads the same registry, so Settings search and the command
+palette do not offer a card the build removed.
 
 **Non-app route prefixes.** `registerNonAppPrefix(prefix)` tells `MigrationCheck`
 that a route can never host a migratable app, so the migration banner does not

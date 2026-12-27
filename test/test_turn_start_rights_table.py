@@ -35,6 +35,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import source_corpus
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
@@ -185,8 +186,9 @@ _SRC = Path(__file__).resolve().parents[1] / "src" / "kiro_crew"
 def _calls() -> dict[str, tuple[ast.Call, ...]]:
     """``file::function::callee`` -> every call of a place in that function, in ``src``."""
     found: dict[str, list[ast.Call]] = {}
-    for path in sorted(_SRC.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+    for path, _text, tree in source_corpus.parsed_candidates(
+        require_any=tuple(_CALLEES), skip_syntax_errors=False
+    ):
         for fn in ast.walk(tree):
             if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue

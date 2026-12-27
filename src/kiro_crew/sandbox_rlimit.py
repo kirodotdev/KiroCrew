@@ -31,9 +31,15 @@ except ImportError:  # non-POSIX (Windows)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence
-    from typing import Any
+    from typing import Any, Protocol
 
     from kiro_crew.shell_quoting import WindowsCommandLine
+
+    class _UnsealedNote(Protocol):  # ``sandbox_wrap.UnsealedLaunch``
+        def marker(self) -> str | None: ...
+        def record(self) -> bool: ...
+        def started(self) -> None: ...
+
 
 # Logged under the sandbox's name, which operator log filters, level settings
 # and the tests' caplog scopes key on.
@@ -365,6 +371,7 @@ _SHIM_NICE_FLAG = "--nice="
 _SHIM_SETSID_FLAG = "--setsid"
 _SHIM_CHDIR_FLAG = "--chdir="
 _SHIM_CLOSE_FDS_FLAG = "--close-fds"
+_SHIM_UNSEALED_MARKER_FLAG = "--unsealed-marker="
 
 _SHIM_ARGV_CACHE: dict[str, tuple[str, ...]] = {}
 _SHIM_UNAVAILABLE_LOGGED = False
@@ -1166,6 +1173,7 @@ def popen_limited(
     profile: str = RLIMIT_PROFILE_TOOL,
     abort_retry: "Callable[[], bool] | None" = None,
     start_fd: int | None = None,
+    unsealed: "_UnsealedNote | None" = None,
     **kwargs: "Any",
 ) -> "subprocess.Popen[Any]":
     """``subprocess.Popen`` with resource limits applied AFTER ``exec``.
@@ -1210,13 +1218,26 @@ def popen_limited(
     that end closes first, the caller's death included. So a caller can put the
     child on record before the command exists. It needs the shim; without one the
     command starts at once, which the caller sees as a pipe that nothing reads.
+
+    ``unsealed`` notes a launch that starts outside the seal
+    (``sandbox_wrap.held_unsealed_note``). The spawn shim writes its marker once it has
+    started and before it runs the command, so an attempt that never starts writes none;
+    with no shim it is recorded just before each spawn.
     """
     from kiro_crew.shell_quoting import WindowsCommandLine
 
     cmd, preexec = _prepare_limited_spawn(argv, profile, kwargs, "popen_limited", start_fd)
+    marker = unsealed.marker() if unsealed is not None else None
+    shim = spawn_shim_argv(profile)[:-1] if marker is not None and preexec is None else ()
+    unsealed_now = unsealed  # recorded here only when no shim writes the marker
+    if shim and list(cmd[: len(shim)]) == list(shim):
+        noted = f"{_SHIM_UNSEALED_MARKER_FLAG}{marker}"
+        cmd, unsealed_now = [*shim, noted, *cmd[len(shim) :]], None
     for delay in _INTERPRETER_ENOENT_DELAYS:
         try:
             _fail_as_a_removed_interpreter(cmd)
+            if unsealed_now is not None:
+                unsealed_now.record()
             proc = subprocess.Popen(cmd, preexec_fn=preexec, **kwargs)
             break
         except FileNotFoundError as exc:
@@ -1234,6 +1255,10 @@ def popen_limited(
         # caller unchanged, so a genuinely broken install still reports exactly
         # the error it reports today -- just ~4s later.
         _fail_as_a_removed_interpreter(cmd)
+        if unsealed_now is not None:
+            unsealed_now.record()
         proc = subprocess.Popen(cmd, preexec_fn=preexec, **kwargs)
+    if unsealed is not None:
+        unsealed.started()
     proc.args = argv if isinstance(argv, WindowsCommandLine) else list(argv)
     return proc

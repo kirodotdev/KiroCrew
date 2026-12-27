@@ -279,7 +279,12 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "audit_type: 'str | None' = None) -> 'bool'",
     ),
     "_yolo": ("property", False, False, "(self) -> 'bool'"),
-    "ack_notification": ("function", True, False, "(self, ts: 'str') -> 'bool'"),
+    "ack_notification": (
+        "function",
+        True,
+        False,
+        "(self, ts: 'str', *, fields: 'dict[str, Any] | None' = None) -> 'bool'",
+    ),
     "acknowledge_notifications_where": (
         "function",
         True,

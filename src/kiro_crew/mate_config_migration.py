@@ -387,6 +387,23 @@ def _crew_owned_shadow(cfg: KiroCrewConfig, name: str) -> Any:
     return path
 
 
+def _put_back(target: Any, path: Any) -> None:
+    """Move a retired private copy *target* back to *path*, recorded as Crew's copy first, so
+    the move's new change time cannot make its hooks read as the owner's."""
+    import os
+
+    from kiro_crew.host_import_ledger import crew_written
+
+    payload = target.read_bytes()
+    try:
+        doc = json.loads(payload)
+        hooks = doc.get("hooks") if isinstance(doc, dict) else True
+    except ValueError:
+        hooks = True  # hooks that cannot be told are recorded too
+    with crew_written(path, hooks, payload=payload, copied=True):
+        os.replace(target, path)
+
+
 def _retire_shadow(cfg: KiroCrewConfig, name: str, path: Any) -> Callable[[], None]:
     """Move crewmate *name*'s private copy *path* out of the agents folder and drop its lineage.
 
@@ -423,7 +440,7 @@ def _retire_shadow(cfg: KiroCrewConfig, name: str, path: Any) -> Callable[[], No
         try:
             agent_state.clear_fork_info(name)
         except BaseException:
-            os.replace(target, path)
+            _put_back(target, path)
             raise
     refresh_materialized_agents(heal_default=False)
     logger.info("crewmate migration: retired %s's private copy to %s", name, target)
@@ -431,7 +448,7 @@ def _retire_shadow(cfg: KiroCrewConfig, name: str, path: Any) -> Callable[[], No
     def undo() -> None:
         with agent_mod.agents_spec_lock(agents_dir):
             if not path.exists():
-                os.replace(target, path)
+                _put_back(target, path)
             agent_state.set_fork_info(name, info["forked_from"], info["private_to"])
         refresh_materialized_agents(heal_default=False)
         logger.info("crewmate migration: put %s's private copy back at %s", name, path)

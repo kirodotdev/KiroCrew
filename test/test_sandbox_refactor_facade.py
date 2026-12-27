@@ -334,7 +334,9 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _background_warm _kick_background_warm
         prewarm_backend warm_backend _probe_unshare userns_available _backend
         unavailable_kind _warn_no_isolation detect_backend reset_backend wrap_argv
-        remedy_recovery
+        remedy_recovery _unsealed_spawn _note_unsealed_spawn sealed_since _seal_record
+        _seal_began _UNSEALED_HELD _record_unsealed_spawn held_unsealed_note UnsealedLaunch
+        held_wrap
         """.split()),
     "kiro_crew.sandbox_cgroup": tuple("""
         _CGROUP_DEFAULT_MAX_PROCESSES _CGROUP_DEFAULT_CPU_WEIGHT _CGROUP_MEMORY_FRACTION
@@ -401,7 +403,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _INTERPRETER_ENOENT_DELAYS _is_transient_interpreter_enoent
         _fail_as_a_removed_interpreter _retry_interpreter_enoent popen_limited
         _FORK_FREE_SPAWN _FORK_ONLY_SPAWN_KWARGS fork_free_spawns _fork_free_spawn_plan
-        _SHIM_SETSID_FLAG _SHIM_CHDIR_FLAG _SHIM_CLOSE_FDS_FLAG
+        _SHIM_SETSID_FLAG _SHIM_CHDIR_FLAG _SHIM_CLOSE_FDS_FLAG _SHIM_UNSEALED_MARKER_FLAG
         _PROFILE_NICE _SHIM_NICE_FLAG _UNBOUNDED_SESSION_HOST_NICE
         RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST
         """.split()),

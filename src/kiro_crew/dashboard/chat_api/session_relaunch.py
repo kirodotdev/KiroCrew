@@ -782,7 +782,8 @@ async def api_chat_slot_project(request: web.Request) -> web.Response:
         if not is_dir:
             from kiro_crew.dashboard.chat_folders_paths import wsl_spelling_hint
 
-            hint = wsl_spelling_hint(typed)
+            # Off the loop: the WSL probes read /proc and binfmt_misc, which can automount.
+            hint = await asyncio.to_thread(wsl_spelling_hint, typed)
             return web.json_response(
                 {"error": f"Not a directory. {hint}" if hint else "Not a directory"}, status=400
             )

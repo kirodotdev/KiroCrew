@@ -242,6 +242,10 @@ export function runReconnectCatchUp(ws: WebSocket, ctx: CatchUpContext): void {
   // this counter, which a `crons` frame bumps. A run that started or ended, or a job
   // edited, while the socket was down sent that frame to nobody here.
   dispatch(triggerCronRefresh())
+  // An app turned on, turned off or approved while the socket was down sent its
+  // `app_state` frame to nobody here, so the app list is read again: the dashboard shell
+  // and a desktop window both do that on this event.
+  window.dispatchEvent(new Event('mc:apps-changed'))
   ctx.seedAutomations()
   dispatch(fetchNotifications()).then(() => ctx.syncPendingApprovals())
   ctx.syncPendingQuestions()

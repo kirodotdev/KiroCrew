@@ -125,6 +125,9 @@ export const REVIEW_PARAM = 'review'
 /** The pre-install row's one-line explanation, which also describes its button. */
 const RESOLVE_DESC_ID = 'mcp-resolve-desc'
 
+/** The line on what a Share press does to open chats, which also describes the controls. */
+const RESTARTS_ID = 'mcp-share-restarts-chats'
+
 /** The MCP Servers page's two views under the sharing hero. */
 export type McpPageView = 'servers' | 'sharing'
 
@@ -797,6 +800,7 @@ export function McpManagement({
           >
             {i18nT('pages.mcpManagement.enable_all')}
           </Btn>
+          <p id={RESTARTS_ID} className="basis-full text-[12.5px] text-[var(--text)]">{i18nT('pages.mcpManagement.share_restarts_chats')}</p>
           {(prepareAll.isPending || enableAll.isPending || notice) && (
             <span role="status" className="basis-full text-[12.5px] text-[var(--muted)]">
               {prepareAll.isPending && (measureProgress?.running || unmeasuredCount > 0)
@@ -834,6 +838,7 @@ export function McpManagement({
                 primary
                 className={SHARE_BUTTON_CLASS}
                 disabled={enableAll.isPending || busy}
+                aria-describedby={RESTARTS_ID}
                 onClick={() => enableAll.mutate(allPlan)}
               >
                 <Check size={14} aria-hidden="true" />
@@ -898,7 +903,7 @@ export function McpManagement({
               // Shared before the working-folder question existed: asked once here.
               const cwdUnanswered = s.stub && needsCwdAnswer(s)
               const detailsOpen = openDetails.has(s.name)
-              const describedBy = hint ? hintId : detailsOpen ? detailsWhyId(s.name) : undefined
+              const describedBy = `${hint ? hintId : detailsOpen ? detailsWhyId(s.name) : ''} ${RESTARTS_ID}`.trim()
               return (
                 <Fragment key={s.name}>
                   <tr className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-2 border-t border-[var(--border)] px-3 py-3 md:table-row md:px-0 md:py-0">
@@ -1007,6 +1012,7 @@ export function McpManagement({
                           type="button"
                           disabled={busy}
                           aria-labelledby={`mcp-cwd-answer-${s.name} ${serverNameId(s.name)}`}
+                          aria-describedby={RESTARTS_ID}
                           onClick={() => {
                             setError(null)
                             setRestartNotice(null)
@@ -1030,6 +1036,8 @@ export function McpManagement({
                           type="button"
                           busy={busy}
                           aria-labelledby={`mcp-roots-answer-${s.name} ${serverNameId(s.name)}`}
+                          // On any other row this answer is only saved.
+                          aria-describedby={s.in_allowlist || s.cwd_use === 'uses_cwd' ? RESTARTS_ID : undefined}
                           onClick={() => {
                             setError(null)
                             setRestartNotice(null)

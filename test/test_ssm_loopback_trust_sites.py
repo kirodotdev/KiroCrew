@@ -20,6 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import source_corpus
 from aiohttp.test_utils import make_mocked_request
 from source_corpus import untraced
 
@@ -178,9 +179,11 @@ def _call_sites() -> tuple[dict[str, int], dict[str, int]]:
     # The walk only parses source text and runs no package code, so pausing the
     # coverage tracer loses no measured line.
     with untraced():
-        for path in SRC.rglob("*.py"):
-            rel = path.relative_to(SRC).as_posix()
-            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        for path, _text, tree in source_corpus.parsed_candidates(
+            require_any=("is_direct_local_request", "is_loopback"), skip_syntax_errors=False
+        ):
+            rel = path.relative_to(source_corpus.src_root()).as_posix()
+            for node in ast.walk(tree):
                 if not isinstance(node, ast.Call):
                     continue
                 func = node.func
