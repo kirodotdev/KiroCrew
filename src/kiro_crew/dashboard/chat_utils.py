@@ -588,7 +588,9 @@ def _validate_tool_name(tool_name: str, *, is_shell: bool = False, canonical_nam
 
     ``canonical_name`` is the adapter-authored tool identity that travelled
     beside the title (``AcpEvent.tool_name``, read from the harness's own
-    ``_meta`` channel, never from the title or the model's ``description``).
+    ``_meta`` channel, never from the title or the model's ``description``;
+    else ``AcpEvent.harness_tool_id``, the id a backend such as claude names a
+    built-in by when it publishes no ``tool_name``).
     The length cap protects the case where the title IS the only identity a
     hook can match on; when a canonical identity is present the title is
     content (a ``read`` title embeds the paths it reads, exactly as a shell

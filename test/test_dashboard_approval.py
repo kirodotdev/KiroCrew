@@ -1380,6 +1380,28 @@ class TestLongTitleWithCanonicalIdentity:
         assert pre[0].kwargs["tool_name"] == self._TITLE
 
     @pytest.mark.asyncio
+    async def test_auto_approve_proceeds_with_only_the_harness_tool_id(self, tmp_path):
+        """claude names a built-in only in ``harness_tool_id``; ``tool_name`` stays empty.
+
+        A long ``Grep``/``WebSearch`` title (the whole search) is content there too.
+        """
+        state, client = _make_state(
+            tmp_path, context_builder=_context_builder(ToolHookResult.auto_approve())
+        )
+        slot = _make_slot()
+        event = self._read_event(tool_name="")
+        event.harness_tool_id = "claude#Grep"
+        _set_stream(client, [event, _complete_event()])
+
+        with _patch_stats():
+            await _run_chat(state, slot, "hello")
+
+        client.approve_tool.assert_called_once_with("req-1")
+        client.reject_tool.assert_not_called()
+        rows = [m.get("content", "") for m in slot.messages]
+        assert not any("(invalid:" in row for row in rows), rows
+
+    @pytest.mark.asyncio
     async def test_auto_approve_without_identity_keeps_the_loud_refusal(self, tmp_path):
         """A backend publishing no ``_meta`` identity is refused exactly as before."""
         state, client = _make_state(

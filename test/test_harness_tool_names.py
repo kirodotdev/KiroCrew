@@ -171,6 +171,14 @@ def test_a_claude_permission_event_names_the_read_builtin_its_frame_stamped(tool
     assert event.harness_tool_id == f"claude#{tool}"
 
 
+def test_a_claude_builtin_is_named_by_harness_tool_id_alone():
+    # The chat turn's title-length check reads this id as the call's identity:
+    # claude publishes no ``tool_name`` for a built-in such as Grep.
+    event = _claude_permission_event({"claudeCode": {"toolName": "Grep"}}, "search")
+    assert event.tool_name == ""
+    assert event.harness_tool_id == "claude#Grep"
+
+
 def test_a_claude_frame_without_its_stamp_is_not_named_by_its_title():
     # The adapter builds the title from the call's arguments, so "Read" there is
     # not a tool name.

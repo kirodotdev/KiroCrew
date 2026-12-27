@@ -138,5 +138,7 @@ class TestCanonicalNameExemption:
         )
         calls = re.findall(r"_validate_tool_name\([^)]*\)", source)
         assert len(calls) >= 6, f"expected the known permission paths, found {len(calls)}"
-        missing = [c for c in calls if "canonical_name=event.tool_name" not in c]
+        missing = [
+            c for c in calls if "canonical_name=event.tool_name or event.harness_tool_id" not in c
+        ]
         assert not missing, missing

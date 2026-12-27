@@ -166,3 +166,20 @@ def test_the_steps_screen_runs_the_chat_turns_check_on_a_long_unnamed_title():
     reason = step_input_denial(event, None)
     # Then: it refuses with the chat turn's reason
     assert reason == str(chat.value)
+
+
+def test_the_steps_screen_reads_the_harness_tool_id_as_the_calls_name():
+    from kiro_crew.acp.types import AcpEvent
+    from kiro_crew.kas_workflows.policy import step_input_denial
+    from kiro_crew.validation_parts.input_bounds import MAX_TOOL_NAME_LEN
+
+    # Given: a long search title whose only identity is the harness's tool id
+    event = AcpEvent(
+        kind="permission_request",
+        title="grep " + "x" * (MAX_TOOL_NAME_LEN + 1),
+        harness_tool_id="claude#Grep",
+    )
+    # When: the step's input screen judges it
+    reason = step_input_denial(event, None)
+    # Then: the title-length check does not refuse it
+    assert reason is None or "exceeds max length" not in reason
