@@ -289,7 +289,7 @@ def _learn(args: argparse.Namespace) -> None:
                     from kiro_crew.memory_origin_gate import record_origin_gate
 
                     record_origin_gate(vs, origin.gate)
-            neg = f" ({negative})" if negative else ""
+            neg = f" (NOT: {negative})" if negative else ""
             # What the save COST. The store's dedup rules tombstone a stored lesson
             # the submitted rule contains or heavily overlaps, and printing "Saved:"
             # plus the dedup NOTE below without ever naming the removed rule would
@@ -498,7 +498,11 @@ def _learn(args: argparse.Namespace) -> None:
                 if not lessons and not unreadable:
                     print("No lessons.")
                 for le in lessons:
-                    neg = f" — {_TERMINAL_CTRL_RE.sub('', str(le.negative))}" if le.negative else ""
+                    neg = (
+                        f" — NOT: {_TERMINAL_CTRL_RE.sub('', str(le.negative))}"
+                        if le.negative
+                        else ""
+                    )
                     # Same display policy as the vector-store branch above and
                     # the dashboard's JSONL path: a blank/legacy category gets
                     # the store's own "knowledge" default instead of printing [].
