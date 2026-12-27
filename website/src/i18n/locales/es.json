@@ -2032,7 +2032,9 @@
       "trusted_channel_base": "De confianza — los comandos {{base}} se aprobarán automáticamente para @{{role}} hasta que {{productName}} se reinicie",
       "trusted_channel_command": "De confianza — <mono/> se aprobará automáticamente para @{{role}} hasta que {{productName}} se reinicie",
       "trusted_channel_still_asks": "Aprobado esta vez — por la configuración del shell de este host, @{{role}} seguirá preguntando cada vez",
-      "title_wants_to_run": "<title/> quiere ejecutarse"
+      "title_wants_to_run": "<title/> quiere ejecutarse",
+      "rejected_remembered": "Rechazado — tu motivo se guardó como lección",
+      "rejected_lesson_failed": "La lección no se guardó: {{error}}"
     },
     "approvalSubagent": {
       "asked_by": "Solicitado por el subagente {{name}}",
@@ -2851,7 +2853,10 @@
       "receipt_trusted_site_act_session": "Se confía en leer, hacer clic, escribir y subir archivos en <mono/> hasta que termine este chat",
       "receipt_trusted_base_session": "Cualquier comando <mono/> es de confianza hasta que termine este chat",
       "receipt_trusted_reads": "Los comandos de solo lectura son de confianza hasta que termine este chat",
-      "receipt_trusted_all": "Todas las herramientas son de confianza hasta que termine este chat"
+      "receipt_trusted_all": "Todas las herramientas son de confianza hasta que termine este chat",
+      "receipt_rejected_once_remembered": "Rechazado una vez y tu motivo guardado como lección — {{productName}} sigue preguntando por las demás",
+      "receipt_rejected_all_remembered": "Todo rechazado y tu motivo guardado como lección — {{productName}} rechaza las demás sin preguntar",
+      "receipt_rejected_lesson_failed": "Rechazado, pero la lección no se guardó: {{error}}"
     },
     "chatPane": {
       "agent_list": "Lista de agentes",
@@ -5321,7 +5326,10 @@
     "rejectDropdown": {
       "reject_all": "Rechazar todo: rechazar las demás sin preguntar",
       "reject_once": "Rechazar una vez: seguir preguntando por las demás",
-      "reason_placeholder": "¿Por qué? El agente lo leerá (opcional)"
+      "reason_placeholder": "¿Por qué? El agente lo leerá (opcional)",
+      "remember_this": "Recordar esto",
+      "remember_too_long": "Demasiado largo para guardarlo como lección",
+      "lesson_rule": "Rechazado «{{call}}»: {{reason}}"
     },
     "remoteArtifactCard": {
       "clone": "Clonar",

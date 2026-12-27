@@ -41,7 +41,11 @@ from kiro_crew.constants import (
     DENY_CAUSE_POLICY,
     DENY_CAUSE_SURFACE_POLICY,
 )
-from kiro_crew.deny_notice import DENY_CAUSE_APPROVAL_DEFERRED, host_reject_kwargs
+from kiro_crew.deny_notice import (
+    DENY_CAUSE_APPROVAL_DEFERRED,
+    host_reject_kwargs,
+    person_reject_kwargs,
+)
 from kiro_crew.late_approvals import ApprovalDeferred
 from kiro_crew.llm_helpers import (
     CREDENTIAL_RELOAD_RETRY_NOTICE,
@@ -353,6 +357,9 @@ class ChannelAgent:
     _pending_approval_id: str = field(default="", repr=False)
     #: The mode whose switch answered the waiting card, ``""`` when a person did.
     _approval_answered_by: str = field(default="", repr=False)
+    # The reason typed with Reject, kept by the approve endpoint as it settles the Future;
+    # the card takes it as its wait ends (``channel_approval_card``).
+    _rejection_reason: str = field(default="", repr=False)
     # The provider's text when the last lost-session verdict was a credential
     # failure ("" otherwise), so the recovery notices can name the real cause.
     _credential_error: str = field(default="", repr=False)
@@ -1745,6 +1752,8 @@ async def _stream_task(
                     "base_command": _base_binary or "",
                     "name_grants_refused": "1" if _grants_refused else "",
                 }
+                if getattr(event, "takes_rejection_reason", False) is True:
+                    approval_meta["rejection_reason_accepted"] = "1"
 
                 async def _answered_already(
                     event: Any = event, cmd: str = _cmd, no_profile: bool = _no_profile
@@ -1839,7 +1848,9 @@ async def _stream_task(
                         cause=DENY_CAUSE_APPROVAL_TIMEOUT,
                         title=event.text or event.title or "",
                     )
-                await client.reject_tool(event.request_id)
+                await client.reject_tool(
+                    event.request_id, **person_reject_kwargs(event, answer.reason)
+                )
 
             elif event.kind == EVENT_COMPLETE:
                 # A turn the backend never finished is not the agent's reply:

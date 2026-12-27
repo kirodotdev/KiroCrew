@@ -1666,7 +1666,11 @@ request body: the verified actor of a person's own dashboard request; for an age
 write (`learn_add` posts through the internal caller), whoever started the turn
 running in the calling session (`decisions.running_turn_initiator`); else Unknown. A
 known writer is stored on the row as `written_by` `{id, kind, name}` in both lesson
-stores. A row without one (every lesson written before this) loads unchanged.
+stores. A row without one (every lesson written before this) loads unchanged. A lesson
+an approval card's Remember this saves (memory-skills-hooks, write source 5) is the
+clicking person's own dashboard request, so its writer is whoever rejected the call: a
+teammate's tick is the teammate's lesson, and the owner's name goes on one only when the
+owner rejected.
 
 Newest wins. The lesson stores decide what conflicts. The vector store (V1) replaces
 an older lesson on topic overlap (shared keywords at least half the larger set) or

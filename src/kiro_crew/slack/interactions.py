@@ -68,6 +68,7 @@ from kiro_crew.slack.allowlist import (
     persist_allowed_user,
     persist_tracking_channel,
 )
+from kiro_crew.slack.approval_reason import TOOL_DENY_REASON_ACTION_PREFIX
 from kiro_crew.slack.channel_policy import channel_refusal
 from kiro_crew.slack.events_queue import (
     _configured_approval_mode,
@@ -711,6 +712,12 @@ async def dispatch(payload: dict) -> None:
         await _handle_channel_remove(payload, action, channel, msg_ts, user_id)
         return
 
+    # ── Deny with reason on a transport card: the modal for the reason ──
+    # Its submit (interactions_approvals) is the Deny; this press only opens it.
+    if action_id.startswith(TOOL_DENY_REASON_ACTION_PREFIX):
+        await _open_deny_reason_modal(payload, action, channel, msg_ts, user_id)
+        return
+
     # ── Messaging-transport interactive tool approval (decider-backed) ──
     # These buttons come from the new transport path's SlackRenderer
     # (build_approval_blocks → mc_tool_approve_/trust_/deny_<rid>).
@@ -720,23 +727,6 @@ async def dispatch(payload: dict) -> None:
         or action_id.startswith(TOOL_TRUST_ACTION_PREFIX)
         or action_id.startswith(TOOL_DENY_ACTION_PREFIX)
     ):
-        # Defense-in-depth auth gate: dispatch() already denies non-allowed
-        # users at the top, but re-check here (deny-by-default) so a tool
-        # approval / Trust escalation can never be resolved by an unauthorized
-        # actor even if this branch is ever reached via another path. Mirrors
-        # native _handle_tool_approval's explicit trust-escalation check.
-        if not (is_allowed_user(user_id) or is_shared_user(user_id)):
-            sel().log_api_access(
-                caller=user_id or "unknown",
-                operation="slack.transport_tool_approval",
-                outcome="denied",
-                source="slack",
-                resources=f"action={action_id} unauthorized",
-                error="unauthorized user",
-            )
-            return
-        pressed_trust = action_id.startswith(TOOL_TRUST_ACTION_PREFIX)
-        approved = pressed_trust or action_id.startswith(TOOL_APPROVE_ACTION_PREFIX)
         # value / action_id suffix carry the session-namespaced approval token
         # (session_key:request_id) so a click resolves ONLY its own session's
         # pending tool — kiro-cli request ids restart at 1 per session — plus the
@@ -746,25 +736,8 @@ async def dispatch(payload: dict) -> None:
         approval_key, press_nonce = split_approval_token(
             action.get("value", "") or action_id.rsplit("_", 1)[-1]
         )
-        # A shared user answers only their own turn's prompt, Trust included; the
-        # prompt stays pending for the person it belongs to.
-        _asker = getattr(SlackApprovalDecider._REGISTRY.get(str(approval_key)), "requester", "")
-        if is_shared_listed(user_id) and _asker != user_id:
-            sel().log_api_access(
-                caller=user_id,
-                operation="slack.transport_tool_approval",
-                outcome="denied",
-                source="slack",
-                resources=f"approval_key={approval_key}",
-                error="not the requester",
-            )
-            # Who can answer, while this card's window is still open; a closed or
-            # stale one is answered by nobody, so say that instead.
-            _live = bool(SlackApprovalDecider.session_for(approval_key, nonce=press_nonce))
-            _why = _owner_only_text(_asker) if _live else APPROVAL_NOT_WAITING_TEXT
-            _thread = payload.get("message", {}).get("thread_ts") or ""
-            await _tell_user(channel, user_id, _thread, _why)
-            return
+        pressed_trust = action_id.startswith(TOOL_TRUST_ACTION_PREFIX)
+        approved = pressed_trust or action_id.startswith(TOOL_APPROVE_ACTION_PREFIX)
         if pressed_trust and is_shared_listed(user_id):
             # A shared user's grant below reads the code-channel store with nothing
             # awaited before the answer: load it off the loop here.
@@ -779,10 +752,30 @@ async def dispatch(payload: dict) -> None:
         # False rather than silently dropping. Silently returning would strand the
         # kiro-cli approval future until it times out (~300s) with the tool neither
         # run nor cleanly refused. Only approve/trust are blocked outright.
-        if approved and not (
+        policy_ok = not approved or (
             await channel_inbound_permitted("slack")
             and not channel_refusal(channel, operation="slack.interactive", caller=user_id)
+        )
+        # Defense-in-depth auth gate: dispatch() already denies non-allowed
+        # users at the top, but re-check here (deny-by-default) so a tool
+        # approval / Trust escalation can never be resolved by an unauthorized
+        # actor even if this branch is ever reached via another path. Mirrors
+        # native _handle_tool_approval's explicit trust-escalation check. A shared
+        # user answers only their own turn's prompt, Trust included; the prompt
+        # stays pending for the person it belongs to. Deny with reason asks the same.
+        # It runs after every await of the press (dispatch's code-channel check, the
+        # store load and the channels policy above) and lets an answer through with
+        # none, so who may answer cannot change before the Trust grant or the settle.
+        if await _refuse_transport_answer(
+            channel,
+            payload.get("message", {}).get("thread_ts") or "",
+            user_id,
+            approval_key,
+            press_nonce,
+            f"approval_key={approval_key}",
         ):
+            return
+        if not policy_ok:
             logger.info("slack tool-approval dropped: denied by channels governance policy")
             # Resolve the pending future as DENIED so the tool is refused promptly
             # instead of left pending until timeout.
@@ -1219,8 +1212,8 @@ from kiro_crew.slack.interactions_approvals import _handle_review_revise  # noqa
 from kiro_crew.slack.interactions_approvals import BRIDGE_ACTION_STALE_NOTICE  # noqa: E402
 from kiro_crew.slack.interactions_approvals import _handle_bridge_action  # noqa: E402
 from kiro_crew.slack.interactions_approvals import _handle_tool_approval  # noqa: E402
-from kiro_crew.slack.interactions_approvals import _owner_only_text  # noqa: E402
-from kiro_crew.slack.interactions_approvals import APPROVAL_NOT_WAITING_TEXT  # noqa: E402
+from kiro_crew.slack.interactions_approvals import _open_deny_reason_modal  # noqa: E402
+from kiro_crew.slack.interactions_approvals import _refuse_transport_answer  # noqa: E402
 from kiro_crew.slack.interactions_approvals import SHARED_TRUST_ON_TEXT  # noqa: E402
 from kiro_crew.slack.interactions_approvals import SHARED_TRUST_IN_FLAT_DM  # noqa: E402
 from kiro_crew.slack.interactions_approvals import SHARED_TRUST_IN_THREAD  # noqa: E402
@@ -1303,6 +1296,18 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.slack.interactions_approvals import _post_review_auth_error  # noqa: F401
     from kiro_crew.slack.interactions_approvals import _restore_review_card  # noqa: F401
     from kiro_crew.slack.interactions_approvals import _revision_destination  # noqa: F401
+    from kiro_crew.slack.interactions_approvals import _owner_only_text  # noqa: F401
+    from kiro_crew.slack.interactions_approvals import APPROVAL_NOT_WAITING_TEXT  # noqa: F401
+    from kiro_crew.slack.interactions_approvals import REASON_ONLY_REQUESTER_TEXT  # noqa: F401
+    from kiro_crew.slack.interactions_approvals import _handle_deny_reason_submit  # noqa: F401
+    from kiro_crew.slack.interactions_approvals import (
+        _refuse_reason_from_non_requester,
+    )  # noqa: F401
+    from kiro_crew.slack.approval_reason import DENY_REASON_CALLBACK_ID  # noqa: F401
+    from kiro_crew.slack.approval_reason import deny_reason_modal  # noqa: F401
+    from kiro_crew.slack.approval_reason import keep_person_reason  # noqa: F401
+    from kiro_crew.slack.approval_reason import modal_card  # noqa: F401
+    from kiro_crew.slack.approval_reason import typed_reason  # noqa: F401
     from kiro_crew.slack.format import OPTIONS_SEVERAL_BLOCK  # noqa: F401
     from kiro_crew.slack.format import OPTIONS_SEVERAL_CALLBACK  # noqa: F401
     from kiro_crew.slack.format import OPTIONS_SEVERAL_INPUT  # noqa: F401

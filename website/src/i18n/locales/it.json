@@ -2032,7 +2032,9 @@
       "trusted_channel_base": "Attendibile — i comandi {{base}} verranno approvati automaticamente per @{{role}} fino al riavvio di {{productName}}",
       "trusted_channel_command": "Attendibile — <mono/> verrà approvato automaticamente per @{{role}} fino al riavvio di {{productName}}",
       "trusted_channel_still_asks": "Approvato questa volta — per la configurazione della shell di questo host, @{{role}} chiederà comunque ogni volta",
-      "title_wants_to_run": "<title/> chiede di essere eseguito"
+      "title_wants_to_run": "<title/> chiede di essere eseguito",
+      "rejected_remembered": "Rifiutato — motivo salvato come lezione",
+      "rejected_lesson_failed": "La lezione non è stata salvata: {{error}}"
     },
     "approvalSubagent": {
       "asked_by": "Richiesto dal sub-agente {{name}}",
@@ -2851,7 +2853,10 @@
       "receipt_trusted_site_act_session": "Lettura, clic, digitazione e caricamento di file su <mono/> sono attendibili fino alla fine di questa chat",
       "receipt_trusted_base_session": "Qualsiasi comando <mono/> è attendibile fino alla fine di questa chat",
       "receipt_trusted_reads": "I comandi di sola lettura sono attendibili fino alla fine di questa chat",
-      "receipt_trusted_all": "Tutti gli strumenti sono attendibili fino alla fine di questa chat"
+      "receipt_trusted_all": "Tutti gli strumenti sono attendibili fino alla fine di questa chat",
+      "receipt_rejected_once_remembered": "Rifiutato una volta e motivo salvato come lezione — {{productName}} continua a chiedere per le altre",
+      "receipt_rejected_all_remembered": "Rifiutato tutto e motivo salvato come lezione — {{productName}} rifiuta le altre senza chiedere",
+      "receipt_rejected_lesson_failed": "Rifiutato, ma la lezione non è stata salvata: {{error}}"
     },
     "chatPane": {
       "agent_list": "Elenco degli agenti",
@@ -5321,7 +5326,10 @@
     "rejectDropdown": {
       "reject_all": "Rifiuta tutto — rifiuta le altre senza chiedere",
       "reject_once": "Rifiuta una volta — continua a chiedere per le altre",
-      "reason_placeholder": "Perché? L’agente lo leggerà (facoltativo)"
+      "reason_placeholder": "Perché? L’agente lo leggerà (facoltativo)",
+      "remember_this": "Ricorda questo",
+      "remember_too_long": "Troppo lungo per salvarlo come lezione",
+      "lesson_rule": "Rifiutato «{{call}}»: {{reason}}"
     },
     "remoteArtifactCard": {
       "clone": "Clona",

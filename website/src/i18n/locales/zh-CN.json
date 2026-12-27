@@ -1956,7 +1956,9 @@
       "trusted_channel_base": "已信任 — {{base}} 命令将对 @{{role}} 自动批准，{{productName}} 重启前有效",
       "trusted_channel_command": "已信任 — <mono/>将对 @{{role}} 自动批准，{{productName}} 重启前有效",
       "trusted_channel_still_asks": "本次已批准 — 由于此主机的 shell 设置，@{{role}} 每次仍会请求批准",
-      "title_wants_to_run": "<title/> 请求运行"
+      "title_wants_to_run": "<title/> 请求运行",
+      "rejected_remembered": "已拒绝 — 你的理由已保存为经验",
+      "rejected_lesson_failed": "经验未保存：{{error}}"
     },
     "approvalSubagent": {
       "asked_by": "由子代理 {{name}} 请求",
@@ -2753,7 +2755,10 @@
       "receipt_trusted_site_act_session": "已信任在<mono/>上读取、点击、输入和上传，直到本次聊天结束",
       "receipt_trusted_base_session": "已信任任意<mono/>命令，直到本次聊天结束",
       "receipt_trusted_reads": "已信任只读命令，直到本次聊天结束",
-      "receipt_trusted_all": "已信任所有工具，直到本次聊天结束"
+      "receipt_trusted_all": "已信任所有工具，直到本次聊天结束",
+      "receipt_rejected_once_remembered": "已拒绝一次，并把你的理由保存为经验 — 其余的 {{productName}} 仍会逐个询问",
+      "receipt_rejected_all_remembered": "已全部拒绝，并把你的理由保存为经验 — 其余的 {{productName}} 将不再询问，一并拒绝",
+      "receipt_rejected_lesson_failed": "已拒绝，但经验未保存：{{error}}"
     },
     "chatPane": {
       "agent_list": "代理列表",
@@ -5123,7 +5128,10 @@
     "rejectDropdown": {
       "reject_all": "拒绝全部 —— 后续不再询问，一并拒绝",
       "reject_once": "拒绝一次 —— 后续仍逐个询问",
-      "reason_placeholder": "原因（可选）— 智能体会读到"
+      "reason_placeholder": "原因（可选）— 智能体会读到",
+      "remember_this": "记住这条",
+      "remember_too_long": "太长，无法保存为经验",
+      "lesson_rule": "已拒绝“{{call}}”：{{reason}}"
     },
     "remoteArtifactCard": {
       "clone": "克隆",

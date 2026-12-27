@@ -254,6 +254,8 @@ Slack Socket Mode → events.py (dispatch) → handler.py → SessionManager →
 | `slack/outbound.py` | Lifecycle of a posted OPTIONS control. Holds no rendering of its own — `slack/format.py` owns that, so the redaction pipeline exists once |
 | `slack/retry.py` | `open_dm_with_retry` — one bounded DM-open retry with a single retryability classification and backoff. The backoff is linear (1s, then 2s); a 429 whose `Retry-After` names a longer wait sleeps that long instead, capped at 30s (`_MAX_RETRY_AFTER_SECS`). Reached through `GatewayOrchestrator._open_dm_with_retry`; other DM-open sites still call `SlackClientOps.open_dm` directly, so coverage is the orchestrator paths, not every sender. `post_message` stays single-shot per call site |
 | `slack/renderer.py` | `SlackRenderer` — maps the neutral `messaging.TurnDriver` `OutputEvent` stream onto Slack streaming + Block Kit |
+| `slack/approval_blocks.py` | `build_approval_blocks`: the transport approval card's blocks and buttons, re-exported from `slack/renderer.py` |
+| `slack/approval_reason.py` | Deny with reason on the transport card: its modal and the reason kept for the reject (see "Deny with reason (transport card)") |
 | `slack/renderer_steer_note.py` | `SteerNote`, composed into `SlackRenderer`: where a message a person steered into the running turn landed, the next reply text opens under a blank line and `↪ _Your new message came in here._`; `delivered_text` leaves the note out |
 | `slack/renderer_tool_outcomes.py` | `ToolOutcomes`, composed into `SlackRenderer`: a tool call's terminal outcome on its card (`on_tool_result`; `_outcome` holds it while the step's narration is pending, `_flush_outcomes` sends what no narration came for) and the plan header count sent before a message's stream stops (`_title_plan`, see "Plan header count") |
 | `slack/renderer_typing_status.py` | `TypingStatus`, composed into `SlackRenderer`: the `is_typing` thread status a run of reasoning chunks sends, once per `_TYPING_REFRESH_S` after Slack accepted it (see "Reasoning status") |
@@ -2346,6 +2348,55 @@ the ACP client's popped-options cancelled-outcome fallback, which cancels the
 whole turn. Every fallback rejection that reaches the wire is recorded in the
 SEL audit trail by `_reject_orphaned_tool`. Editors of either function (both in
 `slack/handler_runtime/permission_ladder.py`) must preserve this contract.
+
+### Deny with reason (transport card)
+
+On the default transport path, a request that takes a reason (KAS's one-time Deny,
+`AcpEvent.takes_rejection_reason`) gets a fourth button, **Deny with reason**
+(`mc_tool_reason_<key>`, carrying the card's own token), after Deny. Deny stays one
+click, and every other card is byte for byte the three buttons it was
+(`slack/approval_blocks.build_approval_blocks`). The press
+(`interactions_approvals._open_deny_reason_modal`) opens a modal
+(`slack/approval_reason.deny_reason_modal`: one required box of at most
+`REJECTION_REASON_MAX_CHARS`, English like every Slack card string). Every answer to
+this card, Approve, Trust, Deny, Deny with reason and that modal's submit, passes the
+one gate `interactions_approvals._refuse_transport_answer`. A press runs all awaits
+first: the shared user's code-channel store load for Trust, then the channels policy
+for Approve and Trust. Nothing awaits from the gate to the Trust grant or the settle.
+The gate's pass path checks, in order: an allowed or shared user; a shared user not
+refused in the card's channel (`shared_user_refused_here`, awaited first by its
+caller: `dispatch` for every press, the submit for itself; a code channel is the
+owner's, said with `tell_owner_only`); a shared user only on their own turn's prompt.
+The modal open and submit check that the prompt still waits before applying the
+requester-only reason rule (`_refuse_reason_from_non_requester`, which tells anyone
+else `REASON_ONLY_REQUESTER_TEXT`). On a shared user's turn only that user may give a
+reason: their sender Trust keeps answering the turn's calls, so another person's
+words never enter it, and the owner's plain Deny still works. A listed user the gate
+refuses is told why privately, and an unauthorized one gets nothing.
+
+The submit (`_handle_deny_reason_submit`, callback `mc_tool_deny_reason`) cleans the
+reason with `rejection_reason_text`, refusing one that is not text or is over the
+cap. The two checks that await come next: the code-channel check for a shared
+submitter and the channels policy. A channels policy that refuses Slack or the card's
+channel (`channel_inbound_permitted`, `channel_refusal`) keeps the words out: the
+submit still denies, as a Deny does under that policy, with no reason
+(`with_reason=dropped_channels_policy`). Then nothing awaits from the gate, through
+the pending check, the requester-only reason rule and the settle, to the reason
+hand-off, so a person taken off `slack.shared_access` meanwhile settles nothing. It
+resolves the prompt as a Deny with the card's nonce and, only when that settled it,
+keeps the reason against the asking decider (`keep_person_reason`), so the waiter the
+settlement wakes finds it. A submit that settled nothing (another person answered
+while the modal was open, a second modal lost the race, or the card is stale) keeps
+no reason, so the winner's stands, and leaves the card as it is: only the submitter
+is told privately that it is not waiting. The `TurnDriver` sends it with the reject
+(`deny_notice.decider_reject_kwargs`, see [messaging](messaging.md)); a submit that
+comes after the turn went on is too late for that reject, so the late answer the
+agent is told quotes it instead (`late_cards`, "They wrote:").
+The card then reads `🚫 Denied`, the SEL row is `slack.transport_tool_approval` with
+`with_reason=1`, and the reason itself is never logged or posted. The native path's
+card (review-mode channels, `messaging.use_transport=false`) and a linked chat's
+mirrored card offer no reason, and no Slack card offers Remember this: the lessons
+route names a writer only for a dashboard actor or a turn initiator.
 
 ## Session Management
 

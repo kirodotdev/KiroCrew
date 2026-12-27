@@ -67,13 +67,14 @@ from kiro_crew.messaging.renderer import (
 from kiro_crew.messaging.split import repaired_for_delivery, split_markdown_safe
 from kiro_crew.messaging.transport import TransportCapabilities
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
-from kiro_crew.slack.approval_card import (
-    approval_detail_blocks,
-    approval_header_text,
-    approval_notice_blocks,
-    bounded_scan,
-    shown_input,
+from kiro_crew.slack.approval_blocks import (  # noqa: F401 -- re-exported
+    TOOL_APPROVE_ACTION_PREFIX,
+    TOOL_DENY_ACTION_PREFIX,
+    TOOL_TRUST_ACTION_PREFIX,
+    build_approval_blocks,
 )
+from kiro_crew.slack.approval_card import bounded_scan, shown_input
+from kiro_crew.slack.approval_reason import take_person_reason as _take_person_reason
 from kiro_crew.slack.approval_tokens import (  # noqa: F401 -- re-exported
     _APPROVAL_TOKEN_SEP,
     _approval_registry_key,
@@ -134,13 +135,6 @@ from kiro_crew.tool_call_title import format_raw_command
 
 logger = logging.getLogger(__name__)
 
-#: Block Kit action_id prefixes for tool approve/deny buttons.
-TOOL_APPROVE_ACTION_PREFIX = "mc_tool_approve_"
-TOOL_DENY_ACTION_PREFIX = "mc_tool_deny_"
-#: "Trust" auto-approves all subsequent tools for THIS session only (not
-#: global). Mirrors the native path's per-session trust_tool button.
-TOOL_TRUST_ACTION_PREFIX = "mc_tool_trust_"
-
 #: Thread-status text shown while the turn is in flight (mirrors handler).
 _STATUS_WORKING = "is working on your request"
 
@@ -170,78 +164,6 @@ def _display_safe(text: str) -> str:
 #: Slack channel capabilities live in ``slack/transport.py`` (imported above).
 #: This module deliberately carries no second literal copy of the declaration;
 #: two literals for one fact is a drift hazard.
-
-
-def build_approval_blocks(
-    title: str,
-    request_id: str | int,
-    session_key: str = "",
-    nonce: str = "",
-    *,
-    purpose: str = "",
-    tool_input: str = "",
-    mcp_identity: tuple[str, str] = ("", ""),
-    notice: str = "",
-) -> list[dict[str, Any]]:
-    """Build Block Kit approve/deny buttons for a tool-permission request.
-
-    Above them, the tool, the trusted *mcp_identity* server it runs on, its *purpose*
-    and *tool_input*, then the host's *notice* (a held irreversible cloud command's
-    high-risk line), drawn by :mod:`kiro_crew.slack.approval_card` for the approver.
-
-    The ``action_id``s and ``value`` encode a session-namespaced approval token
-    (``session_key:request_id``) so the interaction handler correlates a click
-    back to the awaiting decider WITHOUT colliding across concurrent sessions
-    (kiro-cli request ids restart at 1 per session).
-
-    *nonce* is this prompt's own discriminator, minted by
-    :meth:`SlackApprovalDecider.reserve`. Without it the token names only a
-    session and a request id, both of which recur: a provider restart puts request
-    id ``1`` back in play, and buttons from a timed-out prompt stay clickable
-    because only a DECIDED click rewrites the message. A press on those would then
-    carry a token the registry accepts and would approve -- or Trust -- a request
-    nobody read. An empty *nonce* builds a token the decider refuses, so a caller
-    that armed no window cannot post buttons that authorize anything.
-
-    The nonce rides in each button's ``value`` and NOT in its ``action_id``: the
-    interaction handler falls back to the ``action_id`` suffix when a payload
-    carries no value, and that fallback splits on ``_``, which the nonce's own
-    alphabet contains. A nonce in the ``action_id`` would come back cut in half.
-    """
-    key = _approval_registry_key(session_key, request_id)
-    token = build_approval_token(session_key, request_id, nonce)
-    return [
-        {"type": "section", "text": {"type": "mrkdwn", "text": approval_header_text(title)}},
-        *approval_detail_blocks(purpose, tool_input, mcp_identity),
-        *approval_notice_blocks(notice),
-        {
-            "type": "actions",
-            "elements": [
-                {
-                    "type": "button",
-                    "text": {"type": "plain_text", "text": "Approve"},
-                    "style": "primary",
-                    "action_id": f"{TOOL_APPROVE_ACTION_PREFIX}{key}",
-                    "value": token,
-                },
-                {
-                    # Per-session trust: auto-approve all subsequent tools for
-                    # THIS session only (not global YOLO). Mirrors native.
-                    "type": "button",
-                    "text": {"type": "plain_text", "text": "Trust session"},
-                    "action_id": f"{TOOL_TRUST_ACTION_PREFIX}{key}",
-                    "value": token,
-                },
-                {
-                    "type": "button",
-                    "text": {"type": "plain_text", "text": "Deny"},
-                    "style": "danger",
-                    "action_id": f"{TOOL_DENY_ACTION_PREFIX}{key}",
-                    "value": token,
-                },
-            ],
-        },
-    ]
 
 
 class SlackApprovalDecider:
@@ -276,6 +198,10 @@ class SlackApprovalDecider:
     #: left over from an earlier prompt at the same key from deciding this one.
     #: Retired with the window, so a nonce never outlives the prompt it authorizes.
     _NONCES: dict[str, str] = {}
+
+    #: The reason a person typed with Deny with reason, which the ``TurnDriver``
+    #: takes as it rejects (``deny_notice.decider_reject_kwargs``; slack.approval_reason).
+    take_person_reason = _take_person_reason
 
     def __init__(self, session_key: str = "", requester: str = "") -> None:
         self._futures: dict[str, asyncio.Future[bool]] = {}
@@ -1630,6 +1556,7 @@ class SlackRenderer(
                     tool_input=detail,
                     mcp_identity=self.prompt_mcp_identity,
                     notice=self.prompt_notice,
+                    takes_reason=self.prompt_takes_reason,
                 ),
                 "Tool approval requested",
                 self.thread_ts,

@@ -1046,11 +1046,12 @@ async def test_a_shared_user_removed_during_a_transport_trust_press_widens_nothi
         press = _press(FRIEND, TOOL_TRUST_ACTION_PREFIX + "slack:t1:7", channel="D1")
         press["actions"][0]["value"] = build_approval_token("slack:t1", 7, nonce)
         await interactions.dispatch(press)
+        assert not decider._futures["7"].done()
     finally:
         decider.discard(7)
     assert not is_session_trusted("slack:t1") and session_trust._trusted_senders == {}
-    # The one tool ran, and the card says Trust stayed off.
-    assert _notice_slack.updates == [("D1", "card1", interactions.SHARED_TRUST_ONE_TOOL_TEXT)]
+    # Revocation leaves the prompt waiting for an authorized answer.
+    assert _notice_slack.updates == []
 
 
 @pytest.mark.asyncio
@@ -1110,6 +1111,7 @@ async def test_an_answered_press_gets_no_refusal_notice(
         ("approve_tool", True),
         ("reject_tool", True),
         ("mc_tool_approve_x", True),
+        ("mc_tool_reason_x", True),
         ("options_choice_1", True),
         ("mc_stop_confirm", True),
         ("mc_inline_stop_k", True),

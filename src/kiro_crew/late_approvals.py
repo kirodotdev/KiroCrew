@@ -323,7 +323,11 @@ class LateApprovals:
         from kiro_crew.dashboard.deferred_approvals import answer_text
 
         expired = error is not None or getattr(answer, "expired", False) is True
-        told = answer_text(card.named, approved, expired=expired, by_person=by_person)
+        # What the person typed with their no, which this call's reject could not carry.
+        written = "" if approved else _shown(str(getattr(answer, "reason", "") or ""))
+        told = answer_text(
+            card.named, approved, written=written, expired=expired, by_person=by_person
+        )
         news = _News(told, card.key, yes)
         self._news.append(news)
         if self.prompt_runs:
@@ -461,19 +465,22 @@ def _yes(answer: Any, holds: list[YesHolds]) -> _Yes:
     return _Yes(answer, late_answer_deadline(), holds[-1] if holds else None)
 
 
+def _shown(text: str) -> str:
+    """*text* as the agent may read it: credentials and exfiltration links redacted."""
+    from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+
+    return redact_credentials(redact_exfiltration_urls(text)[0])[0]
+
+
 def _named(event: Any) -> str:
     """How the agent is told which call an answer is for."""
     from kiro_crew.dashboard.deferred_approvals import call_text
-    from kiro_crew.security import redact_credentials, redact_exfiltration_urls
-
-    def shown(text: str) -> str:
-        return redact_credentials(redact_exfiltration_urls(text)[0])[0]
 
     return call_text(
         event,
-        shown(getattr(event, "title", "") or ""),
-        shown(getattr(event, "tool_input", "") or ""),
-        shown,
+        _shown(getattr(event, "title", "") or ""),
+        _shown(getattr(event, "tool_input", "") or ""),
+        _shown,
     )
 
 

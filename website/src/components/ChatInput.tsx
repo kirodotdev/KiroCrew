@@ -1095,7 +1095,7 @@ function ChatInput({
       <AnimatePresence key={`approval-card:${activeSlot ?? ''}`}>
         {pendingApproval && approvalId && (
           <ApprovalCardMotion key="approval-card" reduced={reduceMotion} requestKey={approval.approvalKey}>
-          <ToolApprovalCard approval={approval} activeSlot={activeSlot} approvalMode={approvalMode} />
+          <ToolApprovalCard approval={approval} activeSlot={activeSlot} approvalMode={approvalMode} memoryWritable={memoryMode !== 'incognito' && memoryMode !== 'temporary'} />
           </ApprovalCardMotion>
         )}
       </AnimatePresence>

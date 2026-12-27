@@ -1022,7 +1022,10 @@
     "rejectDropdown": {
       "reject_all": "Reject all — refuse the rest without asking",
       "reject_once": "Reject once — keep asking about the rest",
-      "reason_placeholder": "Why? The agent reads this (optional)"
+      "reason_placeholder": "Why? The agent reads this (optional)",
+      "remember_this": "Remember this",
+      "remember_too_long": "Too long to save as a lesson",
+      "lesson_rule": "Rejected \"{{call}}\": {{reason}}"
     },
     "tailnetMobile": {
       "automatic_https": "After HTTPS is enabled for this tailnet, Tailscale creates and renews the private certificate automatically.",
@@ -1146,7 +1149,9 @@
       "trusted_channel_all": "Trusted — all tools in this channel are auto-approved, persists across restarts",
       "trusted_channel_base": "Trusted — {{base}} commands are auto-approved for @{{role}} until {{productName}} restarts",
       "trusted_channel_command": "Trusted — <mono/> is auto-approved for @{{role}} until {{productName}} restarts",
-      "trusted_channel_still_asks": "Approved this run — this host's shell setup means @{{role}} will still ask each time"
+      "trusted_channel_still_asks": "Approved this run — this host's shell setup means @{{role}} will still ask each time",
+      "rejected_remembered": "Rejected — your reason is saved as a lesson",
+      "rejected_lesson_failed": "The lesson was not saved: {{error}}"
     },
     "approvalModePicker": {
       "approve_for_me_failed": "Approve for me could not be turned on. Try again.",
@@ -1688,7 +1693,10 @@
       "receipt_trusted_site_act_session": "Trusted reading, clicking, typing and uploading on <mono/> until this chat ends",
       "receipt_trusted_base_session": "Trusted any <mono/> command until this chat ends",
       "receipt_trusted_reads": "Trusted read-only commands until this chat ends",
-      "receipt_trusted_all": "Trusted all tools until this chat ends"
+      "receipt_trusted_all": "Trusted all tools until this chat ends",
+      "receipt_rejected_once_remembered": "Rejected once and saved your reason as a lesson — {{productName}} keeps asking about the rest",
+      "receipt_rejected_all_remembered": "Rejected all and saved your reason as a lesson — {{productName}} refuses the rest without asking",
+      "receipt_rejected_lesson_failed": "Rejected, but the lesson was not saved: {{error}}"
     },
     "chatPane": {
       "crewmate_quiet": "{{name}} hasn't said anything to you yet.",

@@ -60,7 +60,7 @@ from kiro_crew.constants import (
     DENY_CAUSE_SURFACE_POLICY,
     STEER_NOTICE_BOUND_SECS,
 )
-from kiro_crew.deny_notice import host_reject_kwargs, steer_refusal_notice
+from kiro_crew.deny_notice import decider_reject_kwargs, host_reject_kwargs, steer_refusal_notice
 from kiro_crew.executors import run_in_tool_gate_pool
 from kiro_crew.hooks import approver_present
 from kiro_crew.late_approvals import ApprovalDeferred
@@ -137,7 +137,7 @@ APPROVAL_INTERACTIVE = "interactive"
 #: the running turn BEFORE it rejects, each with its own reason, so the model is
 #: not left with kiro-cli's generic "User denied tool execution" for a call
 #: nobody answered. A plain callable without the attribute is a denial with no
-#: cause.
+#: cause. One offering ``take_person_reason`` hands over a reason typed with a Deny.
 ApprovalDecider = Callable[[Any], Awaitable[bool]]
 
 #: Strong references to the teardown-time orphan rejects scheduled by
@@ -1816,10 +1816,9 @@ class TurnDriver:
         :func:`kiro_crew.deny_notice.steer_refusal_notice`; a failure there
         never blocks the reject that follows.
 
-        Returns the ``reject_tool`` keyword arguments for that reject: Crew's own
-        reason (:func:`~kiro_crew.deny_notice.host_reject_kwargs`) for a host
-        cause on a request that takes one, else ``{}``, so a human's Deny stays
-        the bare reject.
+        Returns the ``reject_tool`` keyword arguments for that reject, only on a
+        request that takes a reason: Crew's own for a host cause, else the one a
+        person typed with their Deny (:func:`~kiro_crew.deny_notice.decider_reject_kwargs`).
 
         Cancellation mid-steer (turn teardown) must still answer the wire: a
         stranded ``session/request_permission`` blocks the subprocess forever and
@@ -1831,7 +1830,7 @@ class TurnDriver:
         security control), and the cancellation re-raises.
         """
         if cause not in (DENY_CAUSE_APPROVAL_TIMEOUT, DENY_CAUSE_APPROVAL_UNDELIVERABLE):
-            return {}
+            return decider_reject_kwargs(event, self.decider)
         reason = (
             "the tool-approval prompt went unanswered until its window closed"
             if cause == DENY_CAUSE_APPROVAL_TIMEOUT

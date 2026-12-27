@@ -2032,7 +2032,9 @@
       "trusted_channel_base": "Confiável — os comandos {{base}} serão aprovados automaticamente para @{{role}} até {{productName}} reiniciar",
       "trusted_channel_command": "Confiável — <mono/> será aprovado automaticamente para @{{role}} até {{productName}} reiniciar",
       "trusted_channel_still_asks": "Aprovado desta vez — por causa da configuração do shell deste host, @{{role}} continuará pedindo a cada vez",
-      "title_wants_to_run": "<title/> quer ser executado"
+      "title_wants_to_run": "<title/> quer ser executado",
+      "rejected_remembered": "Rejeitado — seu motivo foi guardado como lição",
+      "rejected_lesson_failed": "A lição não foi guardada: {{error}}"
     },
     "approvalSubagent": {
       "asked_by": "Pedido pelo subagente {{name}}",
@@ -2851,7 +2853,10 @@
       "receipt_trusted_site_act_session": "Ler, clicar, digitar e enviar arquivos em <mono/> é confiável até este chat terminar",
       "receipt_trusted_base_session": "Qualquer comando <mono/> é confiável até este chat terminar",
       "receipt_trusted_reads": "Comandos somente leitura são confiáveis até este chat terminar",
-      "receipt_trusted_all": "Todas as ferramentas são confiáveis até este chat terminar"
+      "receipt_trusted_all": "Todas as ferramentas são confiáveis até este chat terminar",
+      "receipt_rejected_once_remembered": "Rejeitado uma vez e seu motivo guardado como lição — {{productName}} continua perguntando sobre as demais",
+      "receipt_rejected_all_remembered": "Tudo rejeitado e seu motivo guardado como lição — {{productName}} rejeita as demais sem perguntar",
+      "receipt_rejected_lesson_failed": "Rejeitado, mas a lição não foi guardada: {{error}}"
     },
     "chatPane": {
       "agent_list": "Lista de agentes",
@@ -5321,7 +5326,10 @@
     "rejectDropdown": {
       "reject_all": "Rejeitar tudo — rejeitar as demais sem perguntar",
       "reject_once": "Rejeitar uma vez — continuar perguntando sobre as demais",
-      "reason_placeholder": "Por quê? O agente vai ler isto (opcional)"
+      "reason_placeholder": "Por quê? O agente vai ler isto (opcional)",
+      "remember_this": "Lembrar isto",
+      "remember_too_long": "Longo demais para guardar como lição",
+      "lesson_rule": "Rejeitado \"{{call}}\": {{reason}}"
     },
     "remoteArtifactCard": {
       "clone": "Clonar",
