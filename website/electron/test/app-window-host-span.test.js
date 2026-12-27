@@ -157,7 +157,7 @@ async function started(rows, overrides = {}, cursor = null, displays = null) {
   if (displays) fake.setDisplays(displays);
   const clock = fakeTimers();
   const state = { rows, now: 1_000_000 };
-  const calls = { sessions: [], links: [] };
+  const calls = { sessions: [], links: [], routes: [] };
   const lines = [];
   const host = createAppWindowHost({
     electron: fake.electron,
@@ -171,6 +171,7 @@ async function started(rows, overrides = {}, cursor = null, displays = null) {
     timers: clock.timers,
     showDashboardSession: (slot) => { calls.sessions.push(slot); return true; },
     openExternal: (url) => calls.links.push(url),
+    openDashboardRoute: (route) => { calls.routes.push(route); return true; },
     ...overrides,
   });
   await host.start();
@@ -719,6 +720,40 @@ test("only a window the user is acting in may raise the dashboard or open an htt
   press(gallery, "rawKeyDown");
   link(fromWindow(gallery), "https://example.com/pressed");
   assert.deepStrictEqual(calls.links, ["https://petdex.dev/path?q=1", "https://example.com/pressed"]);
+});
+
+test("only a window the user is acting in may bring the dashboard to a page, one per press", async (t) => {
+  const { host, fake, calls, lines } = await started([appRow("pets", COMPANION)]);
+  t.after(() => host.stop());
+  const [left] = windowsOf(fake, "pets", "pet");
+  const [brain] = windowsOf(fake, "pets", "brain");
+  ready(fake, left);
+  ready(fake, brain);
+  const open = fake.ipc[CHANNELS.openRoute];
+  open(fromWindow(left), "/settings/no-press");
+  press(left);
+  open(fromWindow(left), "/settings/chat/models?highlight=key%3Ax");
+  open(fromWindow(left), "/settings/second-of-one-press");
+  press(brain);
+  open(fromWindow(brain), "/settings/background");
+  // A frame inside the page, and a sender the host did not create.
+  press(left);
+  open({ sender: left.webContents, senderFrame: { sub: true } }, "/settings/frame");
+  open({ sender: { id: 999, getURL: () => "", mainFrame: null } }, "/settings/stranger");
+  assert.deepStrictEqual(calls.routes, ["/settings/chat/models?highlight=key%3Ax"]);
+
+  // The host checks the address itself, whatever the preload let through.
+  for (const bad of [undefined, 7, { route: "/chat" }, "https://example.com/", "//example.com/settings", "/go/x", "/api/sessions"]) {
+    press(left);
+    open(fromWindow(left), bad);
+  }
+  assert.strictEqual(calls.routes.length, 1);
+  assert.strictEqual(lines.filter((l) => l.includes("pets: refused a dashboard link")).length, 7);
+
+  press(left);
+  host.suspend();
+  open(fromWindow(left), "/settings/suspended");
+  assert.strictEqual(calls.routes.length, 1);
 });
 
 test("a background page opens a window without taking the user's focus, and without an anchor", async (t) => {

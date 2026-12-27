@@ -10,10 +10,10 @@
  * A mounted window runs the dashboard's live socket, so an SDK chat panel in it
  * can send.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { fireEvent, render, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { renderWithProviders } from '../test/helpers'
 import { askAppConfirm } from '../lib/appConfirm'
 import {
@@ -27,13 +27,33 @@ const hosted = vi.hoisted(() => ({ props: [] as Record<string, unknown>[] }))
 const apps = vi.hoisted(() => ({ rows: [] as unknown[], fail: null as Error | null, reads: 0 }))
 const socket = vi.hoisted(() => ({ mounts: 0 }))
 
-/** Stands in for the app: renders its entry, and a button that runs its SDK `navigate('/chat')`. */
+const launch = vi.hoisted(() => ({ next: {} as Record<string, unknown>, to: '/chat' }))
+/** What the SDK's `openChat` stages before it navigates; this one is never too old to claim. */
+const stage = (over: Record<string, unknown>) => {
+  (window as { __mc_chat_launch?: unknown }).__mc_chat_launch = { ...over, ts: Infinity }
+}
+
+/** Stands in for the app: its entry, a button that runs its SDK `navigate('/chat')`, and a few other navigations. */
 function HostedApp({ entry }: { entry: ReactNode }) {
   const navigate = useNavigate()
+  const location = useLocation()
   return (
     <div data-testid="hosted-app">
       {entry}
       <button type="button" onClick={() => navigate('/chat')}>go</button>
+      <button type="button" aria-label="setting" onClick={() => navigate('/settings/chat?highlight=key%3Ax')} />
+      <button type="button" aria-label="replace" onClick={() => navigate('/settings/chat', { replace: true })} />
+      <button type="button" aria-label="own view" onClick={() => navigate('/embed/chat?crew=a&key=b')} />
+      <button type="button" aria-label="open chat" onClick={() => { stage(launch.next); navigate(launch.to) }} />
+      <a href="/settings/security/redaction">plain</a>
+      <a href="/artifacts/my-page?tab=a" target="_blank" rel="noreferrer"><b>blank</b></a>
+      <a href="/chat" onClick={e => e.preventDefault()}>handled</a>
+      <a href="/api/file" download>download</a>
+      <a href="#part">fragment</a>
+      <a href="/embed/sessions">embed</a>
+      <a href="https://example.com/settings">elsewhere</a>
+      <a href={`blob:${window.location.origin}/1`}>blob</a>
+      <i data-testid="at" data-at={location.pathname + location.search} />
     </div>
   )
 }
@@ -159,7 +179,7 @@ describe('DesktopWindowPage', () => {
     apps.rows = [row()]
     const b = bridge()
     const { findByTestId } = renderWithProviders(<DesktopWindowPage target={{ app: 'pets', window: 'pet' }} bridge={b} />)
-    expect((await findByTestId('hosted-app', {}, { timeout: APP_LIST_TIMEOUT_MS })).textContent).toBe('desktop/pet.mjsgo')
+    expect((await findByTestId('hosted-app', {}, { timeout: APP_LIST_TIMEOUT_MS })).textContent).toContain('desktop/pet.mjs')
     const props = hosted.props.at(-1)!
     expect((props.app as { name: string }).name).toBe('pets')
     expect(b.close).not.toHaveBeenCalled()
@@ -234,6 +254,89 @@ describe('DesktopWindowRoot', () => {
   afterEach(() => {
     window.history.replaceState(null, '', prevPath)
     delete (window as { kirocrewDesktopWindow?: unknown }).kirocrewDesktopWindow
+  })
+
+  it('hands a followed link to the shell each time and stays where it was', async () => {
+    const openRoute = vi.fn()
+    ;(window as { kirocrewDesktopWindow?: unknown }).kirocrewDesktopWindow = bridge({ openRoute })
+    const { findByRole, getByTestId } = render(<DesktopWindowRoot target={{ app: 'pets', window: 'pet' }} />)
+    const link = await findByRole('button', { name: 'setting' }, { timeout: APP_LIST_TIMEOUT_MS })
+    expect(openRoute).not.toHaveBeenCalled()
+    for (const times of [1, 2]) {
+      fireEvent.click(link)
+      await waitFor(() => expect(openRoute).toHaveBeenCalledTimes(times))
+      await waitFor(() => expect(getByTestId('at').dataset.at).toBe(PATH))
+    }
+    expect(openRoute.mock.calls).toEqual([['/settings/chat?highlight=key%3Ax'], ['/settings/chat?highlight=key%3Ax']])
+    expect(window.location.pathname).toBe(PATH)
+  })
+
+  /** jsdom cannot follow a link, so what is left alone is stopped after the page's own listener. */
+  function keepLinksHere() {
+    const prevented: boolean[] = []
+    const stop = (e: Event) => { prevented.push(e.defaultPrevented); e.preventDefault() }
+    window.addEventListener('click', stop)
+    onTestFinished(() => window.removeEventListener('click', stop))
+    return prevented
+  }
+
+  it('hands over a plain link and a new-tab link, once the page left them alone', async () => {
+    const openRoute = vi.fn()
+    ;(window as { kirocrewDesktopWindow?: unknown }).kirocrewDesktopWindow = bridge({ openRoute })
+    const { findByText, getByText } = render(<DesktopWindowRoot target={{ app: 'pets', window: 'pet' }} />)
+    const plain = await findByText('plain', {}, { timeout: APP_LIST_TIMEOUT_MS })
+    const prevented = keepLinksHere()
+    fireEvent.click(plain)
+    fireEvent.click(getByText('blank'))
+    expect(openRoute.mock.calls).toEqual([['/settings/security/redaction'], ['/artifacts/my-page?tab=a']])
+    expect(prevented).toEqual([true, true])
+    fireEvent.click(plain, { ctrlKey: true })
+    fireEvent.click(plain, { metaKey: true })
+    fireEvent.click(plain, { shiftKey: true })
+    fireEvent.click(plain, { altKey: true })
+    fireEvent.click(plain, { button: 1 })
+    for (const name of ['handled', 'download', 'fragment', 'embed', 'elsewhere', 'blob']) fireEvent.click(getByText(name))
+    expect(openRoute).toHaveBeenCalledTimes(2)
+    expect(prevented.slice(2)).toEqual([false, false, false, false, false, true, false, false, false, false, false])
+  })
+
+  it('leaves every link alone under a shell with no openRoute', async () => {
+    ;(window as { kirocrewDesktopWindow?: unknown }).kirocrewDesktopWindow = bridge()
+    const { findByText } = render(<DesktopWindowRoot target={{ app: 'pets', window: 'pet' }} />)
+    const plain = await findByText('plain', {}, { timeout: APP_LIST_TIMEOUT_MS })
+    const prevented = keepLinksHere()
+    fireEvent.click(plain)
+    expect(prevented).toEqual([false])
+  })
+
+  it.each([
+    ['a message', { message: 'hi' }, '/chat', []],
+    ['a message for a chat', { message: 'hi', slotKey: 'chat-1' }, '/chat?sid=chat-1', []],
+    ['a new chat', { autoSend: false }, '/chat?new=1', []],
+    ['only a chat', { slotKey: 'chat-1' }, '/chat?sid=chat-1', [['/chat?sid=chat-1']]],
+  ])('opens the dashboard for a chat launch only when nothing is lost: %s', async (_label, next, to, opened) => {
+    launch.next = next
+    launch.to = to
+    const openRoute = vi.fn()
+    ;(window as { kirocrewDesktopWindow?: unknown }).kirocrewDesktopWindow = bridge({ openRoute })
+    const { findByRole, getByTestId } = render(<DesktopWindowRoot target={{ app: 'pets', window: 'pet' }} />)
+    fireEvent.click(await findByRole('button', { name: 'open chat' }, { timeout: APP_LIST_TIMEOUT_MS }))
+    // The launch is claimed by the hand-over's own effect, whichever way it decides.
+    await waitFor(() => expect((window as { __mc_chat_launch?: unknown }).__mc_chat_launch).toBeUndefined())
+    await waitFor(() => expect(getByTestId('at').dataset.at).toBe(PATH))
+    expect(openRoute.mock.calls).toEqual(opened)
+  })
+
+  it.each([
+    ["the chat panel's own view", 'own view', '/embed/chat?crew=a&key=b'],
+    ['a rewrite of the address, which no one followed', 'replace', '/settings/chat'],
+  ])('keeps %s in the window', async (_label, name, at) => {
+    const openRoute = vi.fn()
+    ;(window as { kirocrewDesktopWindow?: unknown }).kirocrewDesktopWindow = bridge({ openRoute })
+    const { findByRole, getByTestId } = render(<DesktopWindowRoot target={{ app: 'pets', window: 'pet' }} />)
+    fireEvent.click(await findByRole('button', { name }, { timeout: APP_LIST_TIMEOUT_MS }))
+    await waitFor(() => expect(getByTestId('at').dataset.at).toBe(at))
+    expect(openRoute).not.toHaveBeenCalled()
   })
 
   it("keeps the document on the window's own path when the app navigates", async () => {

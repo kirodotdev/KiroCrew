@@ -23,6 +23,7 @@ import { SidePanelGlyph } from '../../../components/SidePanelGlyph'
 import Clickable from '../../../components/Clickable'
 import { useLabelTip } from '../../../components/InstantTip'
 import { i18nT } from '../../../i18n/t'
+import { isHostedDesktopWindow } from '../../../desktopWindow/desktopWindowTarget'
 import { uiLocation } from '../../../uiLocations/uiLocation'
 import { crewRootOf, mateRootOf } from '../../../lib/crewMode'
 import { platformShortcut } from '../../../utils/platform'
@@ -288,7 +289,7 @@ export default function ChatTitleOverlay({
           <Clickable className="flex items-center gap-1 text-accent bg-accent/10 hover:bg-accent/20 transition-colors cursor-pointer pointer-events-auto text-[11px] font-medium px-1.5 py-0.5 rounded" onClick={() => focusActivePopout(activeSlot)} title={i18nT('pages.chatPage.this_session_is_open_in_its_own_window_focus_it')} aria-label={i18nT('pages.chatPage.focus_popped_out_window')}>
             <ExternalLink size={13} /> {i18nT('pages.chatPage.popped_out')}
           </Clickable>
-        ) : (
+        ) : !isHostedDesktopWindow() && (
           <TipClickable className="flex items-center justify-center w-7 h-7 rounded-md hover:bg-bg-hover transition-colors bg-transparent border-none cursor-pointer shrink-0 text-muted hover:text-text pointer-events-auto" onClick={() => openActivePopout(activeSlot, currentSlot?.title)} aria-label={i18nT('pages.chatPage.pop_out_session_to_its_own_window')} {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.pop_out_sessions')))}>
             <ExternalLink size={15} />
           </TipClickable>
