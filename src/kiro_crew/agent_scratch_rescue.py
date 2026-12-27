@@ -55,6 +55,7 @@ import stat
 import subprocess
 import tempfile
 import time
+import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -764,8 +765,16 @@ def _without_credentials(url: str) -> str:
     authority, slash, path = rest.partition("/")
     userinfo, at, host = authority.rpartition("@")
     if scheme.lower() in ("http", "https"):
-        path = path.split("?", 1)[0].split("#", 1)[0]
-        return f"{scheme}://{host}{slash}{path}"
+        try:
+            parts = urllib.parse.urlsplit(url)
+            port = parts.port
+        except ValueError:
+            return ""  # unparsable: nothing of it is recorded
+        name = parts.hostname or ""
+        if ":" in name:
+            name = f"[{name}]"
+        netloc = f"{name}:{port}" if port is not None else name
+        return urllib.parse.urlunsplit((parts.scheme, netloc, parts.path, "", ""))
     login = userinfo.split(":", 1)[0]
     return f"{scheme}://{login}{at}{host}{slash}{path}"
 

@@ -1267,13 +1267,22 @@ def _repositories(tree: Path, loose: list[Path] | None = None) -> list[tuple[Pat
     """
     found: list[tuple[Path, bool]] = []
     files: list[Path] = []
+    unsaved: list[Path] = []  # inside a bare repository: loose wherever it sits
     stack = [tree]
     while stack:
         current = stack.pop()
         if _is_git_directory(current):
             found.append((current, True))
-            # The walk does not enter it: a checkout kept inside would go unsaved.
-            files.extend(current / n for n in os.listdir(current) if n not in _BARE_NAMES)
+            # Its bundle holds only its own refs: a name git does not keep here, or a
+            # repository anywhere below (a checkout in `hooks/`), would go unsaved.
+            for name in os.listdir(current):
+                inner = current / name  # name-composed: cannot escape the tree
+                if name not in _BARE_NAMES or (
+                    name != "objects"
+                    and _is_plain_dir(inner)
+                    and _search(inner, basetemp_at_top=False)
+                ):
+                    unsaved.append(inner)
             continue
         for entry in os.scandir(current):
             path = current / entry.name  # name-composed: cannot escape the tree
@@ -1294,6 +1303,7 @@ def _repositories(tree: Path, loose: list[Path] | None = None) -> list[tuple[Pat
     if loose is not None:
         checkouts = [path for path, bare in found if not bare]
         logs = tree / KIRO_CLI_LOG_SUBDIR
+        loose.extend(unsaved)
         loose.extend(
             f for f in files if logs not in f.parents and not any(c in f.parents for c in checkouts)
         )

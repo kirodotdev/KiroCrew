@@ -1573,6 +1573,25 @@ def test_a_checkout_inside_a_bare_repository_keeps_the_tree_whole(
     assert _entries(home) == []
 
 
+def test_a_checkout_in_a_bare_repositorys_hooks_keeps_the_tree_whole(
+    home: Path, upstream: Path
+) -> None:
+    path = _dead_scratch()
+    bare = path / "bare.git"
+    path.mkdir(parents=True, exist_ok=True)
+    _git(path, "clone", "-q", "--bare", str(upstream), bare.name)
+    platform_rm = bare / "hooks"
+    for child in platform_rm.iterdir():
+        child.unlink()
+    platform_rm.rmdir()
+    _commit(_clone(upstream, platform_rm), "f.txt", "unpushed\n", "unpushed")
+
+    assert _sweep() == 0
+    [moved] = [p for p in sc.quarantine_dir().iterdir() if p.name.endswith(f"-{path.name}")]
+    assert (moved / "bare.git" / "hooks" / "f.txt").is_file()
+    assert _entries(home) == []
+
+
 def test_a_link_in_the_rescue_folder_is_not_walked_for_the_cap(home: Path, tmp_path: Path) -> None:
     root = sc.rescue_dir()
     root.mkdir(parents=True)
@@ -1593,6 +1612,8 @@ def test_remote_urls_are_recorded_without_credentials() -> None:
     assert strip("ssh://git@host:22/r") == "ssh://git@host:22/r"
     assert strip("ssh://git:pw@host/r") == "ssh://git@host/r"
     assert strip("https://example.com/r.git?token=x#f") == "https://example.com/r.git"
+    assert strip("https://u:p@example.com?token=x") == "https://example.com"
+    assert strip("https://example.com:8443#t") == "https://example.com:8443"
     assert strip("git@github.com:o/r.git") == "git@github.com:o/r.git"
     assert strip("/srv/repo.git") == "/srv/repo.git"
 
