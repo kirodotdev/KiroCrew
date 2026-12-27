@@ -1175,10 +1175,19 @@ class QuestionCoordinator:
 
     @staticmethod
     def withdraw_agent_ask(state: Any, ask_id: str, session_key: str) -> bool:
-        """The tool call was cancelled: pull the card and forget the ask."""
+        """The tool call was cancelled: pull the card and forget the ask.
+
+        A card two tool calls wait on (``ask["waiters"]``, set where a second call
+        joins it) stays, open or answered, for the other one: only the last call
+        to leave pulls it and forgets its answer.
+        """
         ask = state._agent_asks.get(ask_id)
         if ask is None or ask["session_key"] != session_key:
             return False
+        waiters = ask.get("waiters", 1)
+        if waiters > 1:
+            ask["waiters"] = waiters - 1
+            return True
         if not ask["future"].done():
             # The index tells a withdrawn tool call from a stopped turn; the card does not.
             card_ended(state, ask_id, "tool_cancelled")
