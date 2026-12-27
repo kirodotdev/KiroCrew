@@ -358,7 +358,11 @@ def _doctor_mcp_tools(
                 agent_data["tools"] = tools
                 agent_data["allowedTools"] = allowed
                 agent_data["mcpServers"] = mcps
-                atomic_write(agent_path, json.dumps(agent_data, indent=2) + "\n")
+                from kiro_crew.host_import_ledger import crew_written
+
+                payload = (json.dumps(agent_data, indent=2) + "\n").encode("utf-8")
+                with crew_written(agent_path, agent_data.get("hooks"), payload=payload):
+                    atomic_write(agent_path, payload)
                 print("  → Auto-fixed agent config")
 
     if not probe_targets:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -60,7 +61,13 @@ def _write_installed_config(path: Path, config: dict[str, Any]) -> None:
     flock legal -- on the event loop it would stall the gateway whenever app
     registration held it.
     """
-    write_config_atomically(path, config)
+    from kiro_crew.atomic_write import text_bytes
+    from kiro_crew.host_import_ledger import crew_written
+
+    # The bytes ``write_config_atomically`` publishes.
+    payload = text_bytes(json.dumps(config, indent=2) + "\n")
+    with crew_written(path, config.get("hooks"), payload=payload):
+        write_config_atomically(path, config)
 
 
 def _commit_agent_config(

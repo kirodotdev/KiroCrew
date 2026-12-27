@@ -85,6 +85,59 @@ def test_a_rewrite_keeps_a_spec_as_unproven_as_it_was(agents, monkeypatch, saved
     assert (recorded is ledger.UNKNOWN_IMPORTS) is (saved == "before-the-seal")
 
 
+def _app_registers_a_server(path, spec: dict) -> None:
+    from kiro_crew.apps import bridges_mcp_config
+
+    assert bridges_mcp_config._write_mcp_json_unlocked(spec)
+
+
+def _owner_saves_the_agent_config(path, spec: dict) -> None:
+    from kiro_crew.dashboard.handlers.agents import _write_installed_config
+
+    _write_installed_config(path, spec)
+
+
+def _doctor_fixes_the_tools(path, _spec: dict) -> None:
+    from kiro_crew.cli_doctor import _doctor_mcp_tools
+
+    _doctor_mcp_tools(path, [])
+
+
+@pytest.mark.parametrize("saved", ["before-the-seal", "since-the-seal"])
+@pytest.mark.parametrize(
+    "writer", [_app_registers_a_server, _owner_saves_the_agent_config, _doctor_fixes_the_tools]
+)
+def test_a_writer_of_the_main_spec_does_not_make_its_hooks_the_owners(
+    agents, monkeypatch, writer, saved
+):
+    from kiro_crew import cli_doctor
+    from kiro_crew.apps import bridges_mcp_config
+
+    async def probed(server):
+        server.status, server.tools, server.error = "ok", [], ""
+        return server
+
+    spec = agents / "kirocrew.json"
+    server = {"command": "/bin/kirocrew", "args": ["mcp-core"]}
+    old = {
+        "name": "kirocrew",
+        "mcpServers": {"kirocrew-core": server},
+        "tools": [],
+        "hooks": _HOOKS,
+    }
+    spec.write_text(json.dumps(old))
+    monkeypatch.setattr(bridges_mcp_config, "_mcp_json_path", lambda: spec)
+    monkeypatch.setattr(cli_doctor, "probe_server", probed)
+    since = time.time() + (5.0 if saved == "before-the-seal" else -5.0)
+    monkeypatch.setattr(sandbox_wrap_mod, "sealed_since", lambda: since)
+    ManualClock(start=since + 10.0).install(monkeypatch, ledger)
+    before = spec.read_bytes()
+    writer(spec, {**old, "model": "auto"})
+    assert spec.read_bytes() != before
+    recorded = ledger.recorded_host_imports(spec.name)
+    assert (recorded is ledger.UNKNOWN_IMPORTS) is (saved == "before-the-seal")
+
+
 def test_the_owners_next_save_ends_crews_mark(agents):
     from kiro_crew.agent import _atomic_json_write
 

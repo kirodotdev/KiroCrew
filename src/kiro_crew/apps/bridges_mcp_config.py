@@ -191,7 +191,10 @@ def _write_mcp_json_unlocked(data: dict[str, Any], *, removal: bool = False) -> 
             data.setdefault("mcpServers", {})["kirocrew-core"] = provenance
     payload = (json.dumps(data, indent=2) + "\n").encode("utf-8")
     path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write(path, payload)
+    from kiro_crew.host_import_ledger import crew_written
+
+    with crew_written(path, data.get("hooks"), payload=payload):
+        atomic_write(path, payload)
     return True
 
 
