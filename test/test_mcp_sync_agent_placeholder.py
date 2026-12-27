@@ -302,8 +302,8 @@ def test_a_row_that_may_stand_for_two_servers_is_granted_nothing(
 
 
 @pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
-def test_a_row_already_mounted_is_turned_on_without_a_new_grant(tmp_path, monkeypatch, batch):
-    """Only an entry this enable copies in is granted: a re-enable asks."""
+def test_a_row_whose_command_the_rebuild_resolved_keeps_its_grant(tmp_path, monkeypatch, batch):
+    """The row's own copy, with the command the rebuild resolved, is granted again."""
     cfg = _enable_with(
         tmp_path,
         monkeypatch,
@@ -312,8 +312,7 @@ def test_a_row_already_mounted_is_turned_on_without_a_new_grant(tmp_path, monkey
         store={},
         mounts={"ns-notes": {"command": "/usr/bin/npx", "disabled": True, COPIED_KEY: True}},
     )
-    assert "@ns-notes" in cfg["tools"]
-    assert "@ns-notes" not in cfg["allowedTools"]
+    assert "@ns-notes" in cfg["allowedTools"]
 
 
 @pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])

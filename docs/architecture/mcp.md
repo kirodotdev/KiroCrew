@@ -5248,13 +5248,16 @@ change card, and the server is written to the template's additions record
   onto one alias, the alias stays stamped and mount-only: withholding wins.
   Switching either row off and on reads the stamp on that mount too, so it
   stays mount-only, and drops a whole-server grant an earlier enable wrote.
-  The switch writes a whole-server grant only onto the entry the same enable
-  copies in from the row's own config key: every config file was read, exactly
-  one key maps to the alias (holding one entry wherever it appears), no other
-  key or mount shares its `<base>-<n>` family (`notes` beside `notes-2` blocks
-  both), and the spec held no entry under the alias before (not even `null`).
-  Any other row is mounted without a new grant, so turning an already mounted
-  server back on asks until the next rebuild decides
+  The switch writes a whole-server grant only onto the row's own copy of its
+  server: every config file was read, exactly one key maps to the alias (holding
+  one entry wherever it appears), no other key or mount shares its `<base>-<n>`
+  family (`notes` beside `notes-2` blocks both), and the mount is either absent
+  (the switch copies the entry in) or Kiro Crew's copy of that entry: stamped
+  `COPIED_KEY`, with no app or provenance stamp, launching what the entry
+  declares (`mcp_sources._same_launch`, `env.PATH` left out). So switching your
+  own server off and on grants it again. Any other mount (an app's, the
+  edition's, a hand-written or `null` entry, a copy whose launch changed) is
+  turned on without a new grant, so its tools ask until the next rebuild decides
   (`mcp_page_grant.row_maps_to_one_mount`). A whole-server grant the spec
   already holds stays as it is; only a mount-only stamp removes it.
   Removing the server removes the stamp with it; to approve the whole server, remove it

@@ -388,8 +388,8 @@ def _page_withholds_grant(
     ``mcpServers``, and *mounts* the agent spec's ``mcpServers``. Answers ``(withheld, stamped)``. Three cases withhold the grant
     (``mcp_sources.sync_shared_server_refs``): the MCP page's placeholder (a per-tool
     disable or a mute for a server another file supplies), which installs nothing and
-    is no server to copy into the spec; a row this enable does not copy in from its
-    one config key (:func:`~kiro_crew.mcp_page_grant.row_maps_to_one_mount`); and an entry a change
+    is no server to copy into the spec; a row whose mount is not its own copy of its
+    one config entry (:func:`~kiro_crew.mcp_page_grant.row_maps_to_one_mount`); and an entry a change
     card added, stamped ``MOUNT_ONLY_KEY`` in either file or on the mount. The mount
     counts because the rebuild merges entries with one launch onto one alias and keeps
     the stamp there. *stamped* is that last case: the rebuild strips a whole-server

@@ -1,12 +1,12 @@
-"""The MCP page grants a server only onto the entry the same enable copies in.
+"""The MCP page grants a server only onto the row's own copy of it.
 
 Turning a server on from the MCP page writes ``@<alias>`` into ``allowedTools``,
 which applies to whatever the agent spec mounts under that alias. The grant is
-written only when this enable copies the row's own entry in: every config file was
-read, exactly one key maps to the alias and holds one entry wherever it appears, no
-other key or mount is in the alias's ``-<n>`` family, and the spec held nothing under
-the alias before. Every other case is mounted without a new grant, so its tools ask,
-on the single and the batch path alike.
+written only when every config file was read, exactly one key maps to the alias and
+holds one entry wherever it appears, no other key or mount is in the alias's ``-<n>``
+family, and the mount is absent (this enable copies the entry in) or Kiro Crew's own
+unstamped copy of that entry, still launching it. Every other case is mounted
+without a new grant, so its tools ask, on the single and the batch path alike.
 """
 
 from __future__ import annotations
@@ -18,11 +18,13 @@ from unittest.mock import patch
 import pytest
 
 import kiro_crew.dashboard.handlers.mcp as mcp_mod
-from kiro_crew.mcp_provenance import COPIED_KEY, SOURCE_KEY
+from kiro_crew.mcp_provenance import COPIED_KEY, DERIVED_KEY, SOURCE_KEY
 
 _A = {"command": "a-notes-mcp"}
 _B = {"command": "b-notes-mcp"}
 _C = {"command": "c-notes-mcp"}
+_U = {"url": "https://a", "type": "http"}
+_H = {"command": "a-notes-mcp", "args": ["${HOME}/notes"]}
 _UNREADABLE = object()
 
 
@@ -87,6 +89,30 @@ def _enable(tmp_path: Path, monkeypatch, batch: bool, rows, glob, store, mounts)
         ("ns-notes", {"ns-notes": _A}, _UNREADABLE, {}),
         # A hand-edited spec holds ``null`` under the alias.
         ("ns-notes", {"ns-notes": _A}, {}, {"ns-notes": None}),
+        # A copy that carries a provenance record: not the plain copy of the row's entry.
+        ("ns-notes", {"ns-notes": _A}, {}, {"ns-notes": {**_A, COPIED_KEY: True, DERIVED_KEY: {}}}),
+        # A copy with the row's command but other arguments.
+        ("ns-notes", {"ns-notes": _A}, {}, {"ns-notes": {**_A, "args": ["x"], COPIED_KEY: True}}),
+        # A copy with another environment value, endpoint, header or transport.
+        (
+            "ns-notes",
+            {"ns-notes": _A},
+            {},
+            {"ns-notes": {**_A, "env": {"K": "v"}, COPIED_KEY: True}},
+        ),
+        (
+            "ns-notes",
+            {"ns-notes": _U},
+            {},
+            {"ns-notes": {**_U, "url": "https://b", COPIED_KEY: True}},
+        ),
+        (
+            "ns-notes",
+            {"ns-notes": _U},
+            {},
+            {"ns-notes": {**_U, "headers": {"X": "y"}, COPIED_KEY: True}},
+        ),
+        ("ns-notes", {"ns-notes": _U}, {}, {"ns-notes": {**_U, "type": "sse", COPIED_KEY: True}}),
     ],
     ids=[
         "slashed-key",
@@ -101,9 +127,15 @@ def _enable(tmp_path: Path, monkeypatch, batch: bool, rows, glob, store, mounts)
         "store-and-global-differ",
         "unreadable-store",
         "null-mount",
+        "provenance-stamped-copy",
+        "copy-with-other-args",
+        "copy-with-other-env",
+        "copy-with-other-url",
+        "copy-with-other-headers",
+        "copy-with-other-type",
     ],
 )
-def test_a_row_this_enable_does_not_copy_in_is_granted_nothing(
+def test_a_row_whose_mount_is_not_its_own_copy_is_granted_nothing(
     tmp_path, monkeypatch, batch, row, glob, store, mounts
 ):
     cfg = _enable(tmp_path, monkeypatch, batch, [row], glob, store, mounts)
@@ -130,3 +162,53 @@ def test_a_row_this_enable_copies_in_is_granted(tmp_path, monkeypatch, batch, gl
     cfg = _enable(tmp_path, monkeypatch, batch, ["ns-notes"], glob, store, {})
     assert cfg["mcpServers"]["ns-notes"][COPIED_KEY] is True
     assert "@ns-notes" in cfg["allowedTools"]
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
+@pytest.mark.parametrize(
+    "mounted",
+    [
+        {**_A, COPIED_KEY: True, "disabled": True},
+        {"command": "/usr/local/bin/a-notes-mcp", COPIED_KEY: True},
+        {**_A, "env": {"PATH": "/opt/bin"}, COPIED_KEY: True},
+    ],
+    ids=["switched-off-copy", "resolved-command", "expanded-path"],
+)
+def test_the_rows_own_earlier_copy_is_granted_again(tmp_path, monkeypatch, batch, mounted):
+    cfg = _enable(
+        tmp_path, monkeypatch, batch, ["ns-notes"], {"ns-notes": _A}, {}, {"ns-notes": mounted}
+    )
+    assert "@ns-notes" in cfg["allowedTools"]
+
+
+@pytest.mark.parametrize("entry", [_A, _H], ids=["plain", "home-in-args"])
+@pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
+def test_switching_the_rows_own_server_off_and_on_grants_it_again(
+    tmp_path, monkeypatch, batch, entry
+):
+    """The real switch-off keeps the copy, marked disabled, and drops the grant."""
+    agent_cfg = tmp_path / "kirocrew.json"
+    mcp_json = tmp_path / "mcp.json"
+    crew = tmp_path / "crew" / "mcp.json"
+    crew.parent.mkdir()
+    agent_cfg.write_text(json.dumps({"mcpServers": {}, "tools": [], "allowedTools": []}))
+    mcp_json.write_text(json.dumps({"mcpServers": {"ns-notes": entry}}))
+    crew.write_text(json.dumps({"mcpServers": {}}))
+    monkeypatch.setattr(mcp_mod, "_KIROCREW_MCP_JSON", crew)
+    monkeypatch.setattr(mcp_mod, "may_skip_gate_now", lambda _ref: True)
+    sync = mcp_mod._sync_mcp_to_agent_batch if batch else mcp_mod._sync_mcp_to_agent
+    row: object = ["ns-notes"] if batch else "ns-notes"
+    with (
+        patch("kiro_crew.dashboard.handlers.mcp._GLOBAL_MCP_JSON", mcp_json),
+        patch(
+            "kiro_crew.dashboard.handlers.agents._installed_agent_config", return_value=agent_cfg
+        ),
+    ):
+        seen = []
+        for enabled in (True, False, True):
+            sync(row, enabled=enabled)
+            seen.append(json.loads(agent_cfg.read_text(encoding="utf-8")))
+    assert "@ns-notes" in seen[0]["allowedTools"]
+    assert "ns-notes" in seen[1]["mcpServers"]  # the switch-off kept the copy
+    assert "@ns-notes" not in seen[1]["allowedTools"]
+    assert "@ns-notes" in seen[2]["allowedTools"]
