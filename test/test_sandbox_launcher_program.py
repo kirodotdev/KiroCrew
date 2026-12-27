@@ -1451,6 +1451,9 @@ def _replaced_root_run(
     )
     roots = [str(first), str(second)] if both else [str(first)]
     replaced = _ReplacedRoots(roots, from_create, err)
+    # No system temp directory holds a stage, so the stage is made under the stand-in root
+    # too and the sweep below replaces the root before it as well.
+    monkeypatch.setattr(program, "_STAGE_PARENT_DIRS", ())
     monkeypatch.setattr(program.tempfile, "mkdtemp", replaced.mkdtemp)
     monkeypatch.setattr(program.tempfile, "mkstemp", replaced.mkstemp)
     return run, home, libc, replaced, str(first), str(second)
