@@ -1549,9 +1549,9 @@ custom-rules:
         (website/src/apps/builtinRegistry.ts, overlayRegistry.ts,
         builtinIcons.tsx) or a new per-app asset directory under
         website/public/app-assets/.
-      - FLAG a new per-app row in a core built-in table: BUILTIN_NAMES in
-        src/kiro_crew/apps/builtins/__init__.py, or the name sets in
-        src/kiro_crew/apps/manager_builtins.py.
+      - FLAG a new per-app row in a core built-in table: the name sets in
+        src/kiro_crew/apps/manager_builtins.py, or a new list of app
+        packages in src/kiro_crew/apps/builtins/__init__.py.
       - FLAG a new line of core code (backend, frontend, Electron shell,
         scripts, CI workflows) that imports a specific app
         (kiro_crew.apps.builtins.<app>, website/src/apps/<app>/) or hard-codes
