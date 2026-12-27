@@ -343,6 +343,11 @@ def _forget_dashboard_plain_caches():
             module = sys.modules.get(name)
             for attr, empty in empties.items() if module is not None else ():
                 setattr(module, attr, empty() if callable(empty) else empty)
+        # A zone name's lookup, which a test that swaps the zone data would leave behind.
+        usage_rows = sys.modules.get("kiro_crew.usage_rows")
+        zone_clear = getattr(getattr(usage_rows, "_loaded_zone", None), "cache_clear", None)
+        if zone_clear is not None:
+            zone_clear()
 
     clear()
     try:
