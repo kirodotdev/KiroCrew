@@ -117,6 +117,8 @@ APPS_CUT_NOTE = (
     "… {count} more, not listed for length. Each still answers to its name; a name that "
     "several share takes the first of them."
 )
+#: Ends a window listing over :data:`TREE_RESPONSE_BUDGET`.
+WINDOWS_CUT_NOTE = "… {count} more, not listed for length."
 #: What a tree over the budget gives each title of its header, its selection, and one row.
 #: Together they leave room for rows whatever the window says.
 TITLE_SHARE = 1_000
@@ -220,32 +222,38 @@ def render_windows(app: AppRef, windows: "tuple[WindowRef, ...]") -> str:
 
     One line per window: the ``window_id`` that names it, the title, and the screen
     rect. The rect is what tells a 66x20 helper from the real document window, so
-    it is shown even though the title usually suffices. Titles are redacted, then
-    flattened and clipped (:func:`_clip_field`), and the whole listing ends with
+    it is shown even though the title usually suffices. The app label and the titles
+    are cleaned together (:func:`credential_fields.clean_rows`), then flattened and
+    clipped (:func:`_clip`): the clip can cut through a credential and leave a prefix
+    too short for the redaction patterns to match. The leading windows that fit
+    :data:`TREE_RESPONSE_BUDGET` are kept and the rest counted
+    (:data:`WINDOWS_CUT_NOTE`), and the whole listing ends with
     :data:`UNLISTED_WINDOWS_NOTE` and the redaction pass, for the same reasons as
     :func:`render_apps`.
     """
-    label = _clip_field(app.bundle_id or app.name) or "(unnamed)"
-    lines = [WINDOWS_HEADER.format(count=len(windows), app=label)]
-    for win in windows:
+    (label,), *titles = credential_fields.clean_rows(
+        [(app.bundle_id or app.name,), *((win.title,) for win in windows)]
+    )
+    shown = _clip(label, _APP_FIELD_LIMIT) or "(unnamed)"
+    lines = [WINDOWS_HEADER.format(count=len(windows), app=shown)]
+    for win, (title,) in zip(windows, titles):
         line = f"- window_id {win.window_id}"
-        title = _clip_field(win.title)
+        title = _clip(title, _APP_FIELD_LIMIT)
         line += f' "{title}"' if title else " (untitled)"
         if win.bounds is not None:
             line += " " + _render_frame(win.bounds)
         lines.append(line)
-    lines.append(UNLISTED_WINDOWS_NOTE)
-    return policy.redact_result("\n".join(lines))
-
-
-def _clip_field(text: str) -> str:
-    """One listing field, redacted and then flattened and clipped (:func:`_clip`).
-
-    Redacted FIRST: the clip can cut through a credential and leave a prefix too
-    short for the redaction patterns to match, which the pass over the whole listing
-    then lets through.
-    """
-    return _clip(policy.redact_result(text), _APP_FIELD_LIMIT)
+    ends = list(itertools.accumulate(reply_length(line) + 1 for line in lines))
+    keep = len(windows)
+    while True:
+        rest = len(windows) - keep
+        cut = [WINDOWS_CUT_NOTE.format(count=rest)] if rest else []
+        text = policy.redact_result("\n".join((*lines[: keep + 1], *cut, UNLISTED_WINDOWS_NOTE)))
+        over = reply_length(text) - TREE_RESPONSE_BUDGET
+        if over <= 0 or keep == 0:
+            return text
+        # The windows whose lines sum up to what was too much, at least one.
+        keep = max(0, bisect.bisect_right(ends, ends[keep] - over) - 1)
 
 
 def render_tree(snap: Snapshot, *, text_limit: int) -> RenderedTree:

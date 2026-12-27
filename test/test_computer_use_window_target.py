@@ -66,7 +66,7 @@ from kiro_crew.platform.governance_parts.tool_calls import (
     computer_use_action_classes,
 )
 from kiro_crew.testing.fake_computer_use import FAKE_FILES_APP, FakeComputerUseBackend
-from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.testing.synthetic_credentials import B64, github_classic, synth
 
 # A tiny helper window listed BEFORE the real document window.
 _HELPER_ID = 9101
@@ -379,6 +379,123 @@ def test_an_app_label_over_the_field_limit_is_clipped_in_the_listing():
     out = render.render_windows(replace(FAKE_FILES_APP, name=name, bundle_id=""), ())
     assert name not in out
     assert name[:200] + "…" in out
+
+
+def _long_listing(count: int = 200) -> "tuple[WindowRef, ...]":
+    """*count* windows whose listing is far over one reply: long titles, every seventh
+    untitled, every third with no rect."""
+    return tuple(
+        WindowRef(
+            window_id=5000 + i,
+            title="" if i % 7 == 3 else f"Report {i} " + "word " * 38,
+            bounds=None if i % 3 == 1 else (10.0 + i, 20.0, 640.0, 480.0),
+        )
+        for i in range(count)
+    )
+
+
+def _listed_ids(out: str) -> list[int]:
+    return [int(line.split()[2]) for line in out.splitlines() if line.startswith("- window_id ")]
+
+
+def test_a_long_window_listing_fits_the_reply_and_counts_the_rest():
+    """A listing over ``render.TREE_RESPONSE_BUDGET`` keeps the leading windows that fit
+    and says how many are not listed, as a long app list does. The header still counts
+    every window, and the closing note still ends the listing."""
+    windows = _long_listing()
+    out = render.render_windows(FAKE_FILES_APP, windows)
+    assert render.reply_length(out) <= render.TREE_RESPONSE_BUDGET
+    assert render.reply_length(out) > render.TREE_RESPONSE_BUDGET - 1_000
+    listed = _listed_ids(out)
+    assert 0 < len(listed) < len(windows)
+    assert render.WINDOWS_CUT_NOTE.format(count=len(windows) - len(listed)) in out
+    assert out.startswith(f"{len(windows)} on-screen window(s)")
+    assert out.endswith("\n" + UNLISTED_WINDOWS_NOTE)
+    # An untitled window and one with no rect are among those kept.
+    lines = out.splitlines()
+    assert "- window_id 5003 (untitled) @ x=13,y=20 640x480" in lines
+    assert next(line for line in lines if line.startswith("- window_id 5001 ")).endswith('"')
+
+
+def test_a_long_window_listing_keeps_the_first_windows_in_the_drivers_order():
+    """The windows kept are the leading ones, front to back as the driver gave them:
+    none is skipped and none is reordered."""
+    windows = _long_listing()
+    listed = _listed_ids(render.render_windows(FAKE_FILES_APP, windows))
+    assert listed == [win.window_id for win in windows][: len(listed)]
+
+
+def test_a_long_window_listing_reaches_the_model_whole(keystone: Path, fake_backend):
+    """Through the dispatcher the reply is under ``render.REPLY_LIMIT``, the size past
+    which the engine shows the model only the two ends of a reply."""
+    _enable(keystone)
+    fake_backend.extra_windows = {
+        FAKE_FILES_APP.key: tuple(
+            replace(FAKE_FILES_APP, window_id=win.window_id, window_title=win.title or "Untitled")
+            for win in _long_listing()
+        )
+    }
+    out = _dispatch(TOOL_LIST_WINDOWS, app=FAKE_FILES_APP.name)
+    assert not out.startswith(ERROR_PREFIX), out
+    assert render.reply_length(out) <= render.REPLY_LIMIT
+    assert "not listed for length" in out
+
+
+def test_a_short_window_listing_is_not_cut():
+    """A listing inside the budget lists every window and carries no count of a rest."""
+    windows = _long_listing(count=40)
+    out = render.render_windows(FAKE_FILES_APP, windows)
+    assert _listed_ids(out) == [win.window_id for win in windows]
+    assert "not listed for length" not in out
+
+
+def test_a_budget_no_window_line_fits_leaves_the_header_the_count_and_the_note(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """With no room for a single window line the listing is its header, the count of
+    all its windows and the closing note. A real line is far under the budget (a label
+    and a title of 200 characters each at most), so the budget is lowered here."""
+    monkeypatch.setattr(render, "TREE_RESPONSE_BUDGET", 150)
+    windows = (WindowRef(window_id=5, title="Quarterly report " * 9),)
+    out = render.render_windows(FAKE_FILES_APP, windows)
+    assert _listed_ids(out) == []
+    assert out.splitlines() == [
+        out.splitlines()[0],
+        render.WINDOWS_CUT_NOTE.format(count=1),
+        UNLISTED_WINDOWS_NOTE,
+    ]
+    assert out.startswith("1 on-screen window(s)")
+
+
+_DASHES, _KIND = "-" * 5, "RSA PRIVATE" + " KEY"
+_KEY_BEGIN, _KEY_END = f"{_DASHES}BEGIN {_KIND}{_DASHES}", f"{_DASHES}END {_KIND}{_DASHES}"
+_KEY_BODY = [synth(64, B64, seed) for seed in range(6)]
+_PROSE = "The river path is open again. "
+
+
+def _key_parts() -> set[str]:
+    return {line[i : i + 10] for line in _KEY_BODY for i in range(0, len(line) - 9, 5)}
+
+
+@pytest.mark.parametrize("opens_in", ["a-title", "the-app-label"])
+def test_a_key_over_the_texts_of_a_window_listing_is_taken_out(opens_in: str):
+    """A private key whose lines are spread over the listing's texts, one line a text,
+    shows none of its body: the label and the titles are read together, as the texts of
+    an app list are, and no body line alone looks like a credential. Every window is
+    still listed, an untitled one among them."""
+    opening = _PROSE * 9 + _KEY_BEGIN
+    titles = [*_KEY_BODY[:3], "", *_KEY_BODY[3:], _KEY_END, "After"]
+    app = FAKE_FILES_APP
+    if opens_in == "the-app-label":
+        app = replace(FAKE_FILES_APP, bundle_id=opening)
+    else:
+        titles = [opening, *titles]
+    windows = tuple(WindowRef(window_id=70 + i, title=title) for i, title in enumerate(titles))
+    out = render.render_windows(app, windows)
+    assert sorted(part for part in _key_parts() if part in out) == []
+    assert _listed_ids(out) == [win.window_id for win in windows]
+    assert f"- window_id {70 + titles.index('')} (untitled)" in out
+    assert '"After"' in out
 
 
 def test_each_listing_line_carries_the_window_rect():

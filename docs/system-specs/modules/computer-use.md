@@ -636,9 +636,12 @@ the listing: no tool accepts it as an argument.
   `computer_list_apps` does, and its reply goes, each title under the app list's
   title key, through `gate.apply_observation_ceiling` (`tools_shape._render_windows`, the twin
   of `_render_apps`) and ends with `policy.redact_result`, so a credential in a window
-  title is redacted. Each title, and the app label, is redacted before it is clipped
-  to 200 characters (`render._clip_field`): a cut through a credential leaves a prefix too short for the redaction
+  title is redacted. The app label and the titles are cleaned together
+  (`credential_fields.clean_rows`, as `render_apps` cleans an app list) before each is clipped
+  to 200 characters: a cut through a credential leaves a prefix too short for the redaction
   patterns to match, so the final pass over the whole listing could not catch it.
+  A listing over `TREE_RESPONSE_BUDGET` keeps the leading windows that fit and counts
+  the rest (`render.WINDOWS_CUT_NOTE`), as `render_apps` does.
 - **Approval.** No approval rule names the listing: it gets the decision the gate
   gives any `kirocrew-computer` tool of its class, as the tool table says.
 - **The desktop agent.** `tools._dispatch` step 1c reads `MUTATING_TOOLS` for a
