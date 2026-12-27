@@ -1041,7 +1041,17 @@ describe('CrewChatWindow', () => {
     expect(screen.queryByTestId('crew-window-unreachable')).toBeNull()
   })
 
-  it('regenerates on the PEER', async () => {
+  it('sends the pressed reply id with Regenerate', async () => {
+    detail = { running: false, messages: [
+      { role: 'user', content: 'hi', ts: 't1' },
+      { role: 'assistant', content: 'hello', ts: 't2', meta: { mid: 'm-a' } },
+    ] }
+    renderWindow()
+    fireEvent.click(await screen.findByRole('button', { name: 'Regenerate response' }, PEER_ROW_WAIT))
+    await waitFor(() => expect(posted()).toContainEqual(['api/chat/slots/k1/regenerate', { mid: 'm-a' }]))
+  })
+
+  it('regenerates on the PEER without a body when the row has no id', async () => {
     renderWindow()
     fireEvent.click(await screen.findByRole('button', { name: 'Regenerate response' }, PEER_ROW_WAIT))
     await waitFor(() => expect(posted()).toContainEqual(['api/chat/slots/k1/regenerate', undefined]))

@@ -30,7 +30,9 @@ from kiro_crew.dashboard.chat_utils import (
     GATEWAY_PROMPT_INJECT_KINDS,
     TEXT_INJECTED_META_KEY,
     adopt_variant_text,
+    budget_variant_file_changes,
     effective_session_key,
+    normalize_variant_file_ownership,
     reject_if_slot_under_construction,
     slot_history_key,
     variant_from_row,
@@ -60,7 +62,12 @@ from kiro_crew.dashboard.slot_ownership import (
     deny_app_slot_session_access,
     slot_not_found,
 )
-from kiro_crew.dashboard.state import TURN_OPENING_INJECT_KINDS, DashboardState, _ChatSlot
+from kiro_crew.dashboard.state import (
+    TURN_OPENING_INJECT_KINDS,
+    DashboardState,
+    _ChatSlot,
+    row_mid,
+)
 from kiro_crew.dashboard.system_notices import is_system_notice
 from kiro_crew.dashboard.wire_rows import WireRows
 from kiro_crew.history_schema import (
@@ -87,13 +94,11 @@ def _cap_keeping_shown(variants: list[dict], shown: str, shown_idx: object) -> l
     The version on screen when Regenerate is pressed is the reply being
     replaced. A user who switched back to an old version and regenerated it
     must still find it among the versions afterwards, so the cap drops the
-    oldest OTHER versions. *shown_idx* is the row's ``variant_idx``; when it
-    does not point at the shown text, the newest entry holding it is kept.
+    oldest OTHER versions. *shown_idx* is the row's ``variant_idx`` and names
+    the shown version by position, including a version whose text was omitted.
+    Text matching is the fallback for rows saved before that position was useful.
     """
-    if isinstance(shown_idx, int) and 0 <= shown_idx < len(variants):
-        keep = shown_idx if variants[shown_idx].get("content") == shown else None
-    else:
-        keep = None
+    keep = shown_idx if isinstance(shown_idx, int) and 0 <= shown_idx < len(variants) else None
     if keep is None:
         keep = next(
             (i for i in range(len(variants) - 1, -1, -1) if variants[i].get("content") == shown),
@@ -228,10 +233,10 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
     The previous reply is replaced only when the new turn produced one; see
     ``chat_turn.regenerate_swap``.
     """
-    # The readiness latch is honored before the turn is dispatched, as for the
-    # other history actions, when that turn signs in via kiro-cli.
     state: DashboardState = request.app["state"]
     name = request.match_info["slot"]
+    # The readiness latch is honored before the turn is dispatched, as for the
+    # other history actions, when that turn signs in via kiro-cli.
     if await rerun_signs_in_via_kiro_cli(state.sessions, state._slots.get(name)):
         # The session the rerun's turn will run on names its harness; the slot
         # is looked up again after the await, so this read only feeds the gate.
@@ -246,10 +251,24 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
         )
         if blocked is not None:
             return blocked
+    # Read the optional pressed-row id before the slot is looked up (the gate
+    # above only looks at the slot's session). A slow body then cannot let a
+    # same-name replacement be selected before the request is known.
+    pressed_mid = ""
+    if request.can_read_body:
+        try:
+            payload = await request.json()
+        except Exception:
+            return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
+        if not isinstance(payload, dict):
+            return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
+        candidate = payload.get("mid")
+        if isinstance(candidate, str):
+            pressed_mid = candidate
     slot = state._slots.get(name)
     # The app claim, recorded on the audit row below. Ownership itself is decided
     # before this handler runs, by the per-slot checkpoint (slot_ownership.py),
-    # on the slot that was live then. The readiness await above can outlast a
+    # on the slot that was live then. The awaits above can outlast a
     # close and a same-name create, so the slot looked up now must be that one.
     request_app = request.get("app", "")
     if not slot or checkpoint_slot_replaced(request, slot):
@@ -397,8 +416,25 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
         if ai_idx < 0:
             # The turn holds replies, but none the dashboard shows.
             return _no_assistant_message()
+        # A paged dashboard can put its button on a different row from the one
+        # this full window finds. Refuse before arming or changing anything.
+        if pressed_mid and row_mid(msgs[ai_idx]) != pressed_mid:
+            return web.json_response(
+                {
+                    "error": (
+                        "The chat and this page disagree about which reply is the newest. "
+                        "Check for a new reply or load earlier messages, then press "
+                        "Regenerate again."
+                    ),
+                    "code": "reply_moved",
+                },
+                status=409,
+            )
 
-        ai_msg = msgs[ai_idx]
+        # Normalize legacy file ownership on a detached copy. The live row must
+        # stay byte-for-byte as it was until a replacement swap commits.
+        ai_msg = copy.deepcopy(msgs[ai_idx])
+        normalize_variant_file_ownership(ai_msg)
         _rv = ai_msg.get("variants")
         variants: list[dict] = list(_rv) if isinstance(_rv, list) else []  # type: ignore[arg-type]
         # The kept version carries the stats the page showed under it: its own, or
@@ -413,11 +449,36 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
                 shown_meta.get(RECORD_META_KEY) if isinstance(shown_meta, dict) else None
             ),
         )
-        # The placeholder is not a reply, so it is not kept as a variant.
-        if not is_stored_echo_row(ai_msg) and not any(
-            v.get("content") == current_entry["content"] for v in variants
-        ):
-            variants.append(current_entry)
+        # A row already showing an entry knows that version by position. This is
+        # also the old-data path: fill file fields that entry predates, but never
+        # list the shown version twice. Without a usable position, text and files
+        # together identify an existing entry.
+        shown_idx = ai_msg.get("variant_idx")
+        known_idx = None
+        if isinstance(shown_idx, int) and 0 <= shown_idx < len(variants):
+            shown = variants[shown_idx]
+            if isinstance(shown, dict) and shown.get("content", "") == current_entry["content"]:
+                filled = dict(shown)
+                for key in ("file_changes", "file_changes_omitted_files"):
+                    if key not in filled and key in current_entry:
+                        filled[key] = current_entry[key]
+                variants[shown_idx] = filled
+                known_idx = shown_idx
+        if known_idx is None and not is_stored_echo_row(ai_msg):
+            known_idx = next(
+                (
+                    index
+                    for index, version in enumerate(variants)
+                    if version.get("content", "") == current_entry["content"]
+                    and version.get("file_changes") == current_entry.get("file_changes")
+                    and version.get("file_changes_omitted_files")
+                    == current_entry.get("file_changes_omitted_files")
+                ),
+                None,
+            )
+            if known_idx is None:
+                variants.append(current_entry)
+                known_idx = len(variants) - 1
         # Stats the page drew from a later row (the hidden note a re-run blocked
         # again stamps) belong to the newest run, and the swap retires that row.
         # So a newest version with no stats of its own takes them, and that
@@ -439,10 +500,9 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
                 if not isinstance(newest.get(RECORD_META_KEY), dict) and isinstance(record, dict):
                     filled[RECORD_META_KEY] = record
                 variants[-1] = filled
+        variants = budget_variant_file_changes(variants, known_idx)
         if len(variants) > _MAX_VARIANTS:
-            variants = _cap_keeping_shown(
-                variants, current_entry["content"], ai_msg.get("variant_idx")
-            )
+            variants = _cap_keeping_shown(variants, current_entry["content"], known_idx)
 
         # Nothing is deleted or written here. The previous reply stays in the
         # window and on disk while the new turn runs; the turn's end replaces it
@@ -693,10 +753,15 @@ async def api_chat_slot_switch_variant(request: web.Request) -> web.Response:
         # first switch, so absence is restored as absence.
         _prior_fields = {
             key: copy.deepcopy(target_dict[key])
-            for key in ("content", "ts", "meta", "variant_idx")
+            for key in ("content", "ts", "meta", "variants", "variant_idx")
             if key in target_dict
         }
         adopt_variant_text(target_dict, chosen)
+        live_variants = target_dict.get("variants")
+        if isinstance(live_variants, list):
+            target_dict["variants"] = budget_variant_file_changes(
+                live_variants, idx  # type: ignore[arg-type]
+            )
         slot.invalidate_source_links()
         target_dict["variant_idx"] = idx
         slot._dirty = True
@@ -736,7 +801,7 @@ async def api_chat_slot_switch_variant(request: web.Request) -> web.Response:
             # goes out, the app's anti-enumeration 404 included: the takeover
             # that popped the slot is exactly the case whose drain would
             # persist the switched row the caller was told failed.
-            for key in ("content", "ts", "meta", "variant_idx"):
+            for key in ("content", "ts", "meta", "variants", "variant_idx"):
                 if key in _prior_fields:
                     target_dict[key] = _prior_fields[key]
                 else:

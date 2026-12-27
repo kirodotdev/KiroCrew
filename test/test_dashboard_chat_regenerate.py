@@ -484,17 +484,17 @@ class TestRegenerateAndVariants:
         assert "v1" not in contents
         assert contents[-1] == f"v{_MAX_VARIANTS}"
 
-    def test_cap_keeping_shown_falls_back_to_the_text_when_the_index_is_stale(self):
-        """A ``variant_idx`` that does not point at the shown text: the newest
-        entry holding that text is the one kept."""
+    def test_cap_keeping_shown_uses_position_then_falls_back_to_text(self):
+        """A valid ``variant_idx`` identifies the shown entry even when its text
+        differs; without an index, the newest entry holding the text is kept."""
         from kiro_crew.dashboard.chat import _MAX_VARIANTS
         from kiro_crew.dashboard.chat_regenerate import _cap_keeping_shown
 
         full = [{"content": f"v{i}"} for i in range(_MAX_VARIANTS + 2)]
         kept = [v["content"] for v in _cap_keeping_shown(full, "v1", 5)]
         assert len(kept) == _MAX_VARIANTS
-        assert kept[0] == "v1"
-        assert "v0" not in kept and "v2" not in kept
+        assert "v5" in kept
+        assert "v0" not in kept and "v1" not in kept
         newest = [v["content"] for v in _cap_keeping_shown(full, f"v{_MAX_VARIANTS + 1}", None)]
         assert newest == [f"v{i}" for i in range(2, _MAX_VARIANTS + 2)]
 

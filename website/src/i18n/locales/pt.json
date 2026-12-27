@@ -11890,6 +11890,7 @@
       "retry_delete_all": "Para tentar novamente, pressione “Limpar” de novo.",
       "could_not_open_this_session": "Não foi possível abrir \"{{title}}\". Tente novamente.",
       "could_not_regenerate": "Não foi possível gerar novamente",
+      "reply_moved": "O chat e esta página discordam sobre qual resposta é a mais recente. Verifique se há uma nova resposta ou carregue as mensagens anteriores e pressione Gerar novamente.",
       "regenerate_previous_reply": "Versão anterior. Fica se nenhuma resposta nova chegar. Parar agora a mantém.",
       "regenerate_previous_reply_kept_as_version": "Versão anterior. Nova resposta iniciada: esta vai para as setas de versão. Parar mantém as duas.",
       "regenerate_new_reply": "Nova versão",

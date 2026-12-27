@@ -4905,6 +4905,7 @@
       "retry_delete_all": "To retry, press Delete all again.",
       "could_not_open_this_session": "Couldn't open \"{{title}}\". Try again.",
       "could_not_regenerate": "Couldn't regenerate",
+      "reply_moved": "The chat and this page disagree about which reply is the newest. Check for a new reply or load earlier messages, then press Regenerate again.",
       "regenerate_previous_reply": "Previous version. Kept if no new reply arrives. Stopping now keeps it.",
       "regenerate_previous_reply_kept_as_version": "Previous version. New reply started: this one moves to the version arrows. Stopping keeps both.",
       "regenerate_new_reply": "New version",

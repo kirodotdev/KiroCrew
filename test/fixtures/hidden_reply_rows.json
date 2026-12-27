@@ -1177,6 +1177,55 @@
         4,
         4
       ]
+    },
+    {
+      "name": "turn stats: a stamped invisible row ends the walk",
+      "rows": [
+        {
+          "role": "user",
+          "content": "Draft the rollout plan."
+        },
+        {
+          "role": "assistant",
+          "content": "Stage one ships to beta on Monday."
+        },
+        {
+          "role": "assistant",
+          "content": "\u200b",
+          "meta": {
+            "turn_stats": {
+              "elapsed_ms": 900
+            }
+          }
+        },
+        {
+          "role": "inject",
+          "content": "[Tool blocked \u2014 reason sent to the agent] The command was denied by policy."
+        },
+        {
+          "role": "assistant",
+          "content": "[STEERING steer-0a1b2c3d: Stopped retrying the blocked command.]",
+          "meta": {
+            "turn_stats": {
+              "elapsed_ms": 1200
+            }
+          }
+        }
+      ],
+      "hidden": [
+        false,
+        false,
+        true,
+        false,
+        true
+      ],
+      "stats": [
+        null,
+        null,
+        2,
+        4,
+        4
+      ]
     }
   ]
 }

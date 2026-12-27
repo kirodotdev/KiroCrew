@@ -897,3 +897,542 @@ async def test_an_ordinary_rerun_builds_the_same_version_as_before(state):
     assert _transcript(slot) == [("user", _PROMPT), ("assistant", _NEW)]
     assert [v["content"] for v in slot.messages[-1]["variants"]] == [_REPLY, _NEW]
     assert slot.messages[-1]["variants"][-1] == expected
+
+
+@pytest.mark.asyncio
+async def test_a_press_that_names_another_row_changes_nothing(state):
+    slot = state.get_or_create_slot("s1")
+    _s1(slot)
+    slot.drain()
+    before = _transcript(slot)
+    run_chat = AsyncMock()
+
+    with patch("kiro_crew.dashboard.chat_regenerate._run_chat", new=run_chat):
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(
+                f"/api/chat/slots/{slot.key}/regenerate",
+                json={"mid": slot.messages[-1]["meta"]["mid"]},
+            )
+            body = await resp.json()
+
+    assert resp.status == 409, body
+    assert body == {
+        "error": (
+            "The chat and this page disagree about which reply is the newest. "
+            "Check for a new reply or load earlier messages, then press Regenerate again."
+        ),
+        "code": "reply_moved",
+    }
+    assert _transcript(slot) == before
+    run_chat.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_regenerate_from_first_old_version_keeps_files_on_newest(state):
+    files = [{"path": "notes.md", "before": "old", "after": "new"}]
+    slot = state.get_or_create_slot("s1")
+    slot.append("user", _PROMPT)
+    row = slot.append("assistant", _REPLY, meta={"file_changes": files})
+    row["variants"] = [{"content": _REPLY}, {"content": _NEW}]
+    row["variant_idx"] = 0
+    slot.drain()
+
+    status, body, _run_chat, variants, _armed = await _regenerate(state, slot)
+
+    assert status == 200, body
+    assert [v["content"] for v in variants] == [_REPLY, _NEW]
+    assert "file_changes" not in variants[0]
+    assert variants[1]["file_changes"] == files
+    # Preparing a Regenerate never normalizes the live row before a swap commits.
+    assert row["meta"]["file_changes"] == files
+    assert not any("file_changes" in version for version in row["variants"])
+
+
+@pytest.mark.asyncio
+async def test_twenty_file_versions_share_one_turn_budget_and_keep_shown_text(state):
+    from kiro_crew.dashboard.chat_runner import _MAX_TURN_SNAPSHOT_CHARS
+
+    side = "x" * (_MAX_TURN_SNAPSHOT_CHARS // 2)
+    versions = [
+        {
+            "content": f"v{i}",
+            "file_changes": [{"path": f"file-{i}.txt", "before": side, "after": side + "y"}],
+            "file_changes_omitted_files": i + 1,
+        }
+        for i in range(20)
+    ]
+    slot = state.get_or_create_slot("s1")
+    slot.append("user", _PROMPT)
+    row = slot.append(
+        "assistant",
+        "v0",
+        meta={
+            "file_changes": versions[0]["file_changes"],
+            "file_changes_omitted_files": 1,
+        },
+    )
+    row["variants"] = versions
+    row["variant_idx"] = 0
+    slot.drain()
+
+    status, body, _run_chat, kept, _armed = await _regenerate(state, slot)
+
+    assert status == 200, body
+    assert len(kept) == 20
+    assert kept[0]["file_changes"][0]["before"] == side
+    assert [v["file_changes"][0]["path"] for v in kept] == [f"file-{i}.txt" for i in range(20)]
+    assert [v["file_changes_omitted_files"] for v in kept] == list(range(1, 21))
+    stored = sum(
+        len(entry.get("path", "")) + len(entry.get("before", "")) + len(entry.get("after", ""))
+        for version in kept
+        for entry in version.get("file_changes", [])
+    )
+    shown = sum(
+        len(entry.get("path", "")) + len(entry.get("before", "")) + len(entry.get("after", ""))
+        for entry in kept[0]["file_changes"]
+    )
+    assert stored <= _MAX_TURN_SNAPSHOT_CHARS + shown
+
+
+@pytest.mark.asyncio
+async def test_file_versions_under_the_turn_budget_lose_nothing(state):
+    versions = [
+        {"content": "v0", "file_changes": [{"path": "a.txt", "before": "a", "after": "b"}]},
+        {"content": "v1", "file_changes": [{"path": "b.txt", "before": "c", "after": "d"}]},
+    ]
+    slot = state.get_or_create_slot("s1")
+    slot.append("user", _PROMPT)
+    row = slot.append("assistant", "v1", meta={"file_changes": versions[1]["file_changes"]})
+    row["variants"] = versions
+    row["variant_idx"] = 1
+    slot.drain()
+
+    status, body, _run_chat, kept, _armed = await _regenerate(state, slot)
+
+    assert status == 200, body
+    assert kept == versions
+
+
+def test_the_version_cap_keeps_a_textless_shown_version_by_position():
+    from kiro_crew.dashboard.chat_regenerate import _MAX_VARIANTS, _cap_keeping_shown
+
+    shown = {"file_changes": [{"path": "shown.txt"}]}
+    other_textless = {"file_changes": [{"path": "other.txt"}]}
+    variants = [shown, other_textless, *({"content": f"v{i}"} for i in range(_MAX_VARIANTS))]
+
+    kept = _cap_keeping_shown(variants, "", 0)
+
+    assert len(kept) == _MAX_VARIANTS
+    assert shown in kept
+    assert other_textless not in kept
+
+
+def test_variant_wire_rows_never_carry_file_texts():
+    from kiro_crew.dashboard.chat_utils_display import _variant_for_emit
+
+    shown = _variant_for_emit(
+        {
+            "content": "done",
+            "file_changes": [{"path": "notes.md", "before": "old", "after": "new"}],
+            "file_changes_omitted_files": 2,
+        }
+    )
+
+    assert "file_changes" not in shown
+    assert "file_changes_omitted_files" not in shown
+
+
+@pytest.mark.asyncio
+async def test_version_files_survive_store_restart_and_switch(state):
+    from kiro_crew.dashboard.chat_persistence import (
+        _rehydrate_slot_from_history,
+        _save_slot_to_history,
+    )
+
+    old_files = [{"path": "old.txt", "before": "one", "after": "two"}]
+    new_files = [{"path": "new.txt", "before": "three", "after": "four"}]
+    slot = state.get_or_create_slot("s1")
+    slot.append("user", _PROMPT)
+    row = slot.append("assistant", _NEW, meta={"file_changes": new_files})
+    row["variants"] = [
+        {"content": _REPLY, "file_changes": old_files},
+        {"content": _NEW, "file_changes": new_files},
+    ]
+    row["variant_idx"] = 1
+    slot.drain()
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
+    state._slots.pop("s1")
+    restored = _rehydrate_slot_from_history(state, "s1")
+    assert restored is not None
+
+    async with TestClient(TestServer(_make_app(state))) as client:
+        resp = await client.post("/api/chat/slots/s1/switch-variant", json={"index": 0})
+
+    assert resp.status == 200, await resp.text()
+    assert restored.messages[-1]["meta"]["file_changes"] == old_files
+
+
+def _version_file_chars(versions: list[dict]) -> int:
+    return sum(
+        len(entry.get("path", "")) + len(entry.get("before", "")) + len(entry.get("after", ""))
+        for version in versions
+        for entry in version.get("file_changes", [])
+    )
+
+
+def test_variant_budget_does_not_redact_on_the_event_loop(monkeypatch):
+    from kiro_crew.dashboard.chat_utils_display import budget_variant_file_changes
+
+    def refused_redaction(_value):
+        raise AssertionError("budgeting must not redact")
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_utils_display._redact_value", refused_redaction)
+    versions = [
+        {"content": "v0", "file_changes": [{"path": "a.txt", "before": "a", "after": "b"}]},
+        {"content": "v1", "file_changes": [{"path": "b.txt", "before": "c", "after": "d"}]},
+    ]
+
+    kept = budget_variant_file_changes(versions, 1)
+
+    assert [version["file_changes"] for version in kept] == [
+        version["file_changes"] for version in versions
+    ]
+
+
+@pytest.mark.asyncio
+async def test_disk_loaded_variant_file_fields_are_redacted_before_budget(state):
+    from kiro_crew.dashboard.chat_persistence import (
+        _rehydrate_slot_from_history,
+        _save_slot_to_history,
+    )
+
+    planted_secret = "Qh4Tm2Vx9KpRc/Z8Nw3Hd/" + "Jf1Lb5Gs0Ye9Ua2WkE"
+    planted = "aws_secret_access_key=" + planted_secret
+    slot = state.get_or_create_slot("s1")
+    slot.append("user", _PROMPT)
+    row = slot.append("assistant", "v1")
+    row["variants"] = [
+        {
+            "content": "v0",
+            "file_changes": [{"path": "fake.txt", "before": planted, "after": "safe"}],
+        },
+        {"content": "v1"},
+    ]
+    row["variant_idx"] = 1
+    slot.drain()
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
+    state._slots.pop("s1")
+
+    restored = _rehydrate_slot_from_history(state, "s1")
+
+    assert restored is not None
+    before = restored.messages[-1]["variants"][0]["file_changes"][0]["before"]
+    assert planted_secret not in before
+    assert "[REDACTED" in before
+
+
+@pytest.mark.asyncio
+async def test_switching_to_first_already_shown_old_version_shows_no_files(state):
+    files = [
+        {"path": "first.txt", "before": "one", "after": "two"},
+        {"path": "second.txt", "before": "three", "after": "four"},
+    ]
+    slot = state.get_or_create_slot("s1")
+    slot.append("user", _PROMPT)
+    row = slot.append("assistant", "v0", meta={"file_changes": files})
+    row["variants"] = [{"content": "v0"}, {"content": "v1"}]
+    row["variant_idx"] = 0
+    slot.drain()
+
+    async with TestClient(TestServer(_make_app(state))) as client:
+        resp = await client.post("/api/chat/slots/s1/switch-variant", json={"index": 0})
+
+    assert resp.status == 200, await resp.text()
+    assert "file_changes" not in row.get("meta", {})
+    assert "file_changes" not in row["variants"][0]
+    assert row["variants"][1]["file_changes"] == files
+
+
+@pytest.mark.asyncio
+async def test_switching_from_first_to_second_old_version_shows_newest_files(state):
+    files = [{"path": "newest.txt", "before": "one", "after": "two"}]
+    slot = state.get_or_create_slot("s1")
+    slot.append("user", _PROMPT)
+    row = slot.append("assistant", "v0", meta={"file_changes": files})
+    row["variants"] = [{"content": "v0"}, {"content": "v1"}]
+    row["variant_idx"] = 0
+    slot.drain()
+
+    async with TestClient(TestServer(_make_app(state))) as client:
+        resp = await client.post("/api/chat/slots/s1/switch-variant", json={"index": 1})
+
+    assert resp.status == 200, await resp.text()
+    assert row["content"] == "v1"
+    assert row["meta"]["file_changes"] == files
+    assert "file_changes" not in row["variants"][0]
+    assert row["variants"][1]["file_changes"] == files
+
+
+@pytest.mark.asyncio
+async def test_second_already_shown_old_version_keeps_its_visible_files(state):
+    files = [{"path": "newest.txt", "before": "one", "after": "two"}]
+    slot = state.get_or_create_slot("s1")
+    slot.append("user", _PROMPT)
+    row = slot.append("assistant", "v1", meta={"file_changes": files})
+    row["variants"] = [{"content": "v0"}, {"content": "v1"}]
+    row["variant_idx"] = 1
+    slot.drain()
+
+    async with TestClient(TestServer(_make_app(state))) as client:
+        resp = await client.post("/api/chat/slots/s1/switch-variant", json={"index": 1})
+
+    assert resp.status == 200, await resp.text()
+    assert row["content"] == "v1"
+    assert row["meta"]["file_changes"] == files
+    assert "file_changes" not in row["variants"][0]
+    assert row["variants"][1]["file_changes"] == files
+
+
+@pytest.mark.asyncio
+async def test_empty_regenerate_of_first_old_version_leaves_live_row_unchanged(state):
+    from copy import deepcopy
+
+    files = [{"path": "newest.txt", "before": "one", "after": "two"}]
+    slot = state.get_or_create_slot("s1")
+    slot.append("user", _PROMPT)
+    row = slot.append("assistant", "v0", meta={"file_changes": files})
+    row["variants"] = [{"content": "v0"}, {"content": "v1"}]
+    row["variant_idx"] = 0
+    slot.drain()
+    before = deepcopy(row)
+    from kiro_crew.dashboard import chat_runner
+
+    async def _empty(*_args, **_kwargs):
+        await chat_runner.settle_regenerate(state, slot)
+
+    with patch("kiro_crew.dashboard.chat_regenerate._run_chat", new=_empty):
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post("/api/chat/slots/s1/regenerate")
+            await slot.task
+
+    assert resp.status == 200, await resp.text()
+    assert row == before
+
+
+@pytest.mark.asyncio
+async def test_switch_rebudgets_all_version_files_and_keeps_the_chosen_texts(state):
+    from kiro_crew.dashboard.chat_runner import _MAX_TURN_SNAPSHOT_CHARS
+
+    side = "x" * (_MAX_TURN_SNAPSHOT_CHARS // 2)
+
+    def files(index: int) -> list[dict]:
+        return [
+            {
+                "path": f"file-{index}.txt",
+                "before": side,
+                "after": side + "y",
+            }
+        ]
+
+    slot = state.get_or_create_slot("s1")
+    slot.append("user", _PROMPT)
+    row = slot.append("assistant", "v0", meta={"file_changes": files(0)})
+    row["variants"] = [
+        {"content": "v0"},
+        {"content": "v1", "file_changes": files(1)},
+        {"content": "v2", "file_changes": files(2)},
+    ]
+    row["variant_idx"] = 0
+    slot.drain()
+
+    async with TestClient(TestServer(_make_app(state))) as client:
+        resp = await client.post("/api/chat/slots/s1/switch-variant", json={"index": 1})
+
+    assert resp.status == 200, await resp.text()
+    versions = row["variants"]
+    chosen_chars = _version_file_chars([versions[1]])
+    assert _version_file_chars(versions) <= _MAX_TURN_SNAPSHOT_CHARS + chosen_chars
+    assert versions[1]["file_changes"][0]["before"] == side
+    assert versions[1]["file_changes"][0]["after"] == side + "y"
+    assert row["meta"]["file_changes"][0]["path"] == "file-1.txt"
+
+
+@pytest.mark.asyncio
+async def test_refused_switch_restores_row_and_versions_exactly(state):
+    from copy import deepcopy
+
+    files = [{"path": "shown.txt", "before": "old", "after": "new"}]
+    slot = state.get_or_create_slot("s1")
+    slot.append("user", _PROMPT)
+    row = slot.append("assistant", "v0", meta={"file_changes": files})
+    row["variants"] = [{"content": "v0"}, {"content": "v1", "file_changes": files}]
+    row["variant_idx"] = 0
+    slot.drain()
+    before = deepcopy(row)
+
+    refused = AsyncMock(return_value=False)
+    with patch("kiro_crew.dashboard.chat_regenerate.save_slot_off_loop", new=refused):
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post("/api/chat/slots/s1/switch-variant", json={"index": 1})
+            body = await resp.json()
+
+    assert resp.status == 409, body
+    assert body["code"] == "switch_variant_save_refused"
+    assert row == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [b"{", b"[]"], ids=["malformed", "array"])
+async def test_regenerate_rejects_invalid_json_bodies_without_changing_the_chat(state, body):
+    from copy import deepcopy
+
+    slot = state.get_or_create_slot("s1")
+    slot.append("user", _PROMPT)
+    slot.append("assistant", _REPLY)
+    slot.drain()
+    before = deepcopy(slot.messages)
+    run_chat = AsyncMock()
+
+    with patch("kiro_crew.dashboard.chat_regenerate._run_chat", new=run_chat):
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(
+                "/api/chat/slots/s1/regenerate",
+                data=body,
+                headers={"Content-Type": "application/json"},
+            )
+            result = await resp.json()
+            await asyncio.sleep(0)
+
+    assert resp.status == 400, result
+    assert result == {"error": "invalid JSON", "code": "invalid_json"}
+    assert slot.messages == before
+    assert getattr(slot, "_regenerate_target", None) is None
+    run_chat.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_regenerate_without_a_body_still_runs(state):
+    slot = state.get_or_create_slot("s1")
+    slot.append("user", _PROMPT)
+    slot.append("assistant", _REPLY)
+    slot.drain()
+    run_chat = AsyncMock()
+
+    with patch("kiro_crew.dashboard.chat_regenerate._run_chat", new=run_chat):
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post("/api/chat/slots/s1/regenerate")
+            await asyncio.sleep(0)
+
+    assert resp.status == 200, await resp.text()
+    run_chat.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_regenerate_accepts_the_row_mid_after_a_variant_switch(state):
+    slot = state.get_or_create_slot("s1")
+    slot.append("user", _PROMPT)
+    row = slot.append("assistant", "v1")
+    row["variants"] = [{"content": "v0"}, {"content": "v1"}]
+    row["variant_idx"] = 1
+    slot.drain()
+
+    async with TestClient(TestServer(_make_app(state))) as client:
+        await _switch(client, slot, 0)
+        pressed_mid = row["meta"]["mid"]
+        run_chat = AsyncMock()
+        with patch("kiro_crew.dashboard.chat_regenerate._run_chat", new=run_chat):
+            resp = await client.post(
+                "/api/chat/slots/s1/regenerate",
+                json={"mid": pressed_mid},
+            )
+            await asyncio.sleep(0)
+
+    assert resp.status == 200, await resp.text()
+    assert row["meta"]["mid"] == pressed_mid
+    run_chat.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_regenerate_accepts_the_new_row_mid_after_the_rerun_settles(state):
+    slot = state.get_or_create_slot("s1")
+    slot.append("user", _PROMPT)
+    slot.append("assistant", _REPLY)
+    slot.drain()
+
+    def _rerun(slot) -> None:
+        _rerun_reply(slot, _NEW)
+
+    await _press_and_rerun(state, slot, _rerun)
+    new_row = slot.messages[-1]
+    pressed_mid = new_row["meta"]["mid"]
+    run_chat = AsyncMock()
+
+    with patch("kiro_crew.dashboard.chat_regenerate._run_chat", new=run_chat):
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(
+                "/api/chat/slots/s1/regenerate",
+                json={"mid": pressed_mid},
+            )
+            await asyncio.sleep(0)
+
+    assert resp.status == 200, await resp.text()
+    assert new_row["meta"]["mid"] == pressed_mid
+    run_chat.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", [5, True], ids=["number", "true"])
+async def test_a_version_side_that_is_not_text_still_restores(state, bad):
+    from kiro_crew.dashboard.chat_persistence import (
+        _rehydrate_slot_from_history,
+        _save_slot_to_history,
+    )
+
+    slot = state.get_or_create_slot("s1")
+    slot.append("user", _PROMPT)
+    row = slot.append("assistant", "v1")
+    row["variants"] = [
+        {"content": "v0", "file_changes": [{"path": "a.txt", "before": bad, "after": bad}]},
+        {"content": "v1", "file_changes": [{"path": "b.txt", "before": "old", "after": "new"}]},
+    ]
+    row["variant_idx"] = 1
+    slot.drain()
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
+    state._slots.pop("s1")
+
+    restored = _rehydrate_slot_from_history(state, "s1")
+
+    assert restored is not None
+    entry = restored.messages[-1]["variants"][0]["file_changes"][0]
+    assert (entry["path"], entry["before"], entry["after"]) == ("a.txt", "", "")
+
+
+@pytest.mark.asyncio
+async def test_a_switch_to_a_version_with_a_side_that_is_not_text_is_whole(state):
+    files = [{"path": "shown.txt", "before": "old", "after": "new"}]
+    slot = state.get_or_create_slot("s1")
+    slot.append("user", _PROMPT)
+    row = slot.append("assistant", "v1", meta={"file_changes": files})
+    row["variants"] = [
+        {
+            "content": "v0",
+            "file_changes": [
+                {"path": "a.txt", "before": 5},
+                {"path": "c.txt", "before": "x", "after": "y"},
+            ],
+        },
+        {"content": "v1", "file_changes": files},
+    ]
+    row["variant_idx"] = 1
+    slot.drain()
+
+    async with TestClient(TestServer(_make_app(state))) as client:
+        resp = await client.post("/api/chat/slots/s1/switch-variant", json={"index": 0})
+
+    assert resp.status == 200, await resp.text()
+    assert (row["content"], row["variant_idx"]) == ("v0", 0)
+    assert {c["path"] for c in row["meta"]["file_changes"]} == {"a.txt", "c.txt"}
+    version = {c["path"]: c for c in row["variants"][0]["file_changes"]}
+    assert set(version) == {"a.txt", "c.txt"}
+    assert version["a.txt"]["before"] == ""
+    assert [c["path"] for c in row["variants"][1]["file_changes"]] == ["shown.txt"]

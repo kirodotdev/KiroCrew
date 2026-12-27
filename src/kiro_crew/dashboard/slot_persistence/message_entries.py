@@ -28,8 +28,10 @@ from kiro_crew.dashboard.chat_utils import (
     RETIRED_RECORD_KEYS,
     UNKNOWN_ROW_FIELDS_KEY,
     _redact_meta_for_role,
+    budget_variant_file_changes,
     drop_records_without_placeholders,
     redact_display_content,
+    redact_variant_file_fields,
     with_bounded_redaction_records,
 )
 from kiro_crew.history import PROVENANCE_FIELDS, carry_provenance
@@ -170,17 +172,16 @@ def _drop_oldest_unknown_row_fields(slot: _ChatSlot) -> None:
 def _attach_variants(slot: _ChatSlot, m: dict) -> None:
     """Copy variant history from a persisted message onto the slot's last message, with redaction."""
     if m.get("variants"):
-        slot.messages[-1]["variants"] = [  # type: ignore[assignment]
-            with_bounded_redaction_records(
-                {
-                    **v,
-                    "content": redact_display_content(v.get("content", "")),
-                }
-            )
-            for v in m["variants"]
-            if isinstance(v, dict)
-        ]
-        slot.messages[-1]["variant_idx"] = m.get("variant_idx", 0)
+        restored = []
+        for variant in m["variants"]:
+            if not isinstance(variant, dict):
+                continue
+            redacted = redact_variant_file_fields(variant)
+            redacted["content"] = redact_display_content(variant.get("content", ""))
+            restored.append(with_bounded_redaction_records(redacted))
+        shown = m.get("variant_idx", 0)
+        slot.messages[-1]["variants"] = budget_variant_file_changes(restored, shown)
+        slot.messages[-1]["variant_idx"] = shown
 
 
 def _approx_window_payload_bytes(window: list[dict]) -> int:

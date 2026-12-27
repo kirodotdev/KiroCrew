@@ -12416,6 +12416,7 @@
       "could_not_read_file_reason": "{{path}} okunamadı ({{reason}})",
       "could_not_read_unc_path": "{{path}} okunamadı: {{productName}} kendi klasörleri dışındaki ağ yollarını açmaz. Bir WSL projesi için {{productName}} uygulamasını WSL içinde çalıştırın ve panosunu Windows tarayıcınızdan açın.",
       "could_not_regenerate": "Yeniden oluşturulamadı",
+      "reply_moved": "Sohbet ile bu sayfa en yeni yanıtın hangisi olduğu konusunda uyuşmuyor. Yeni yanıt olup olmadığını kontrol edin veya önceki mesajları yükleyin, ardından Yeniden oluştur'a tekrar basın.",
       "could_not_rename_session": "Oturum “{{title}}” olarak yeniden adlandırılamadı",
       "could_not_rename_session_to": "Oturum “{{title}}” olarak yeniden adlandırılamadı — önceki başlık kalıyor",
       "could_not_repair_images": "Görseller onarılamadı",

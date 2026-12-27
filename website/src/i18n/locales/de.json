@@ -11634,6 +11634,7 @@
       "retry_delete_all": "Für einen neuen Versuch drücke noch einmal „Leeren“.",
       "could_not_open_this_session": "„{{title}}“ konnte nicht geöffnet werden. Versuche es erneut.",
       "could_not_regenerate": "Neu erstellen fehlgeschlagen",
+      "reply_moved": "Der Chat und diese Seite sind sich nicht einig, welche Antwort die neueste ist. Prüfe, ob es eine neue Antwort gibt, oder lade frühere Nachrichten. Drücke dann erneut auf „Neu erstellen“.",
       "regenerate_previous_reply": "Vorherige Version. Bleibt, wenn keine neue Antwort kommt. Stoppen behält sie jetzt.",
       "regenerate_previous_reply_kept_as_version": "Vorherige Version. Neue Antwort läuft: diese wandert in die Versionspfeile. Stoppen behält beide.",
       "regenerate_new_reply": "Neue Version",

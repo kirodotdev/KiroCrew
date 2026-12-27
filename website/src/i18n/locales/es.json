@@ -11890,6 +11890,7 @@
       "retry_delete_all": "Para reintentarlo, vuelve a pulsar «Borrar».",
       "could_not_open_this_session": "No se pudo abrir \"{{title}}\". Vuelve a intentarlo.",
       "could_not_regenerate": "No se pudo regenerar",
+      "reply_moved": "El chat y esta página no coinciden sobre cuál es la respuesta más reciente. Comprueba si hay una respuesta nueva o carga los mensajes anteriores y vuelve a pulsar Regenerar.",
       "regenerate_previous_reply": "Versión anterior. Se queda si no llega una respuesta nueva. Detener ahora la conserva.",
       "regenerate_previous_reply_kept_as_version": "Versión anterior. Empezó una respuesta nueva: esta pasa a las flechas de versión. Detener conserva las dos.",
       "regenerate_new_reply": "Nueva versión",

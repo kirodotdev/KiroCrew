@@ -123,11 +123,11 @@ def turn_stats_row(messages: Sequence[Mapping[str, object]], index: int) -> int 
     The row's own when it carries them. Otherwise those of a steering-note-only reply
     hidden right after it in the same turn: the runner stamps a turn's last reply, and
     when that row draws nothing its stats show under the reply above it. An
-    invisible-only row keeps its stats to itself. ``None`` when neither holds. The
-    walk steps past a steer taken back before the turn read it, as the policy walk
-    does, and stops at any other ``user`` row (a steer the model read too), a row that
-    opens a turn, or a reply the dashboard draws; it passes system notices and every
-    other row.
+    invisible-only row keeps its stats to itself and ends the walk. ``None`` when
+    neither holds. The walk steps past a steer taken back before the turn read it,
+    as the policy walk does, and stops at any other ``user`` row (a steer the model
+    read too), a row that opens a turn, or a reply the dashboard draws; it passes
+    system notices and every other row.
     """
     from kiro_crew.dashboard.system_notices import is_system_notice
 
@@ -148,8 +148,9 @@ def turn_stats_row(messages: Sequence[Mapping[str, object]], index: int) -> int 
             continue
         if role == "assistant" and is_hidden_reply_at(messages, j):
             stats = later_meta.get("turn_stats") if isinstance(later_meta, Mapping) else None
-            if _js_truthy(stats) and not hidden_invisible_assistant_row(later):
-                return j
+            if _js_truthy(stats):
+                # A stamp ends the attempt that wrote it: stats further on are another run's.
+                return None if hidden_invisible_assistant_row(later) else j
             continue
         if role in ("assistant", "streaming"):
             return None

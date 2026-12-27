@@ -598,7 +598,7 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
     renameSlot: (slot: string, title: string) => patch('/api/chat/slots/' + encodeURIComponent(slot) + '/title', { title }).then(j),
     /** Tick or untick one row of the agent's checklist pill. Writes the dashboard's copy; the agent learns of it on its next turn (a sync block on a warm turn, the recovery prompt on a fresh native session). */
     setTodoTask: (slot: string, id: string, text: string, completed: boolean) => patch('/api/chat/slots/' + encodeURIComponent(slot) + '/todo', { id, text, completed }).then(j),
-    regenerateSlot: (slot: string) => post('/api/chat/slots/' + encodeURIComponent(slot) + '/regenerate').then(j),
+    regenerateSlot: (slot: string, mid?: string) => post('/api/chat/slots/' + encodeURIComponent(slot) + '/regenerate', mid ? { mid } : undefined).then(j),
     /** Pick an interrupted turn back up. NOT `/resume` — that path opens a history session into a tab. */
     continueSlot: (slot: string) => post('/api/chat/slots/' + encodeURIComponent(slot) + '/continue').then(j),
     /** Continue this chat once, just after the usage limit it stopped on resets (`resetAt`: the ISO instant on the limit row). The gateway holds the wait and answers `continue_at`, the instant it will resume; `ok: false` carries a `warning` and means nothing was armed. */

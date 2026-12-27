@@ -91,7 +91,8 @@ export function replyTurnStats(m: ChatMessage, messages: readonly ChatMessage[],
     if (isSystemNoticeRow(later)) continue
     if (later.role === 'assistant' && isHiddenReplyAt(later, messages, j)) {
       const stats = later.meta?.turn_stats as TurnStats | undefined
-      if (stats && !isHiddenInvisibleAssistantRow(later)) return stats
+      // A stamp ends the attempt that wrote it: stats further on are another run's.
+      if (stats) return isHiddenInvisibleAssistantRow(later) ? undefined : stats
       continue
     }
     if (later.role === 'assistant' || later.role === 'streaming') return undefined

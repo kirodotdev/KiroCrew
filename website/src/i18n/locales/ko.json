@@ -11378,6 +11378,7 @@
       "retry_delete_all": "다시 시도하려면 '지우기'를 다시 누르세요.",
       "could_not_open_this_session": "‘{{title}}’을(를) 열지 못했습니다. 다시 시도해 주세요.",
       "could_not_regenerate": "다시 생성할 수 없습니다",
+      "reply_moved": "채팅과 이 페이지가 어떤 답변이 최신인지 서로 다르게 판단합니다. 새 답변이 있는지 확인하거나 이전 메시지를 불러온 다음 다시 생성을 누르세요.",
       "regenerate_previous_reply": "이전 버전입니다. 새 답변이 오지 않으면 유지됩니다. 지금 중지하면 이 답변이 남습니다.",
       "regenerate_previous_reply_kept_as_version": "이전 버전입니다. 새 답변이 시작되었습니다. 이 답변은 버전 화살표로 이동합니다. 중지하면 둘 다 남습니다.",
       "regenerate_new_reply": "새 버전",

@@ -11378,6 +11378,7 @@
       "retry_delete_all": "如需重试，请再次点击“清除”。",
       "could_not_open_this_session": "无法打开\"{{title}}\"。请重试。",
       "could_not_regenerate": "无法重新生成",
+      "reply_moved": "聊天与此页面对哪条回复是最新回复的判断不一致。请检查是否有新回复，或加载更早的消息，然后再次按“重新生成”。",
       "regenerate_previous_reply": "上一个版本。如果没有新回复，它会保留。现在停止会保留它。",
       "regenerate_previous_reply_kept_as_version": "上一个版本。新回复已开始：它会移到版本箭头中。停止会保留两者。",
       "regenerate_new_reply": "新版本",
