@@ -1138,7 +1138,13 @@ harm than good:
   `asyncio.to_thread` for the import, exactly as the idle sweep does it.
 - It does not run when memory is short: `subagent._gateway_available_memory_gb` must report at
   least twice the model's size, and a reading that could not be taken is treated as
-  "do not speculate". `large-v3-turbo` measured 1861 MB resident on a reviewer's Mac,
+  "do not speculate". Even when the model fits, the boot prewarm skips loading
+  if available memory is at or below the tight line from `resource_status.resolve_memory_lines`.
+  When the tight line is disabled, the critical line applies instead. These lines
+  include percentage scaling for default thresholds. Disabling both lines leaves
+  the model-size and unreadable-memory checks in place.
+
+  `large-v3-turbo` measured 1861 MB resident on a reviewer's Mac,
   and a desktop install restarts the gateway with the app -- so without this an 8 GB
   machine pays that per launch for `idle_evict_secs` whether or not its owner dictates.
   The pointer-down prewarm still covers the case.
