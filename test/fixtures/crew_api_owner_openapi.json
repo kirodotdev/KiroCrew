@@ -199,6 +199,35 @@
         }
       }
     },
+    "/v1/crew/owner/grants/{grant_id}/renew": {
+      "post": {
+        "operationId": "post_v1_crew_owner_grants_grant_id_renew",
+        "summary": "Give the owner's own remote credential a new secret and expiry",
+        "x-crew-tier": "owner",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "grant_id", "in": "path", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The grant and its new secret, shown once",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/EntryGrantCreated"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
     "/v1/crew/owner/grants/{grant_id}/resume": {
       "post": {
         "operationId": "post_v1_crew_owner_grants_grant_id_resume",

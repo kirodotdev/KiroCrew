@@ -303,8 +303,7 @@ async def test_the_boot_leaves_the_sweep_to_a_task_after_the_listener(
             return {}
 
         boot.setattr(builtin_adoption, "apply_builtin_adoptions", apply)
-        boot.setattr(builtin_adoption, "released_builtin_packages", lambda _names: frozenset())
-        await app_platform._apply_builtin_adoptions({})
+        await app_platform._apply_builtin_adoptions()
     assert retired.is_dir() and token.exists()
 
     state = SimpleNamespace(_background_tasks=set())

@@ -404,6 +404,7 @@ from kiro_crew.dashboard.handlers.messaging import (  # noqa: E402, F401
     api_notification_delete,
     api_notification_dnd_get,
     api_notification_dnd_put,
+    api_notification_inbox_dismiss,
     api_notification_unack,
     api_notifications,
     api_notifications_ack_all,
@@ -1030,6 +1031,14 @@ from kiro_crew.dashboard.handlers.aws_consent import (  # noqa: E402, F401
 from kiro_crew.dashboard.handlers.aws_project_profile import (  # noqa: E402, F401
     api_aws_project_profile_get,
     api_aws_project_profile_put,
+)
+
+# The card for Bots that something else took out of config.json (Settings > Security).
+from kiro_crew.dashboard.handlers.bots_missing import (  # noqa: E402, F401
+    api_bots_missing,
+    api_bots_missing_keep,
+    api_bots_missing_put_back,
+    api_bots_missing_undo,
 )
 
 # Quick asks: the parked ``ask`` op's poll (internal) and the owner's answer.

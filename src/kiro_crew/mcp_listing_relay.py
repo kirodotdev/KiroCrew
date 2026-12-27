@@ -153,6 +153,7 @@ _LISTING_IMPORTS = (
     "preflight.py",
     "remote_dispatch.py",
     "resource_status.py",
+    "scheduling/chat_wakes.py",
     "security/__init__.py",
     "sel.py",
     "session_directive.py",

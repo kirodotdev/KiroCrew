@@ -28,6 +28,7 @@ import {
   DECISIONS_NUDGE_WAKE_PROVIDER_PATH,
   judgeLaneNote,
   POINT_ACTIVE,
+  POINT_FAILURES,
   POINT_NEEDS_SCOPE,
   POINT_REFUSED,
   POINT_TOO_SLOW,
@@ -223,6 +224,8 @@ const SAVE_ERROR_TESTID = 'decisions-save-error'
 /** A point id is dotted; a DOM id may not be, so one spelling of the swap. */
 const domSafe = (id: string) => id.replace(/[^a-zA-Z0-9]+/g, '-')
 const pointRowId = (id: string) => `decisions-point-row-${domSafe(id)}`
+/** Statuses that ask something of the reader. */
+const WARNS: readonly string[] = [POINT_NEEDS_SCOPE, POINT_TOO_SLOW, ...POINT_FAILURES]
 const pointStatusId = (id: string) => `decisions-point-status-${domSafe(id)}`
 
 export function DecisionsCard() {
@@ -462,6 +465,9 @@ export function DecisionsCard() {
     [POINT_NEEDS_SCOPE]: i18nT('pages.developer.featurePreviewsTab.decisions_status_needs_scope'),
     [POINT_TOO_SLOW]: i18nT('pages.developer.featurePreviewsTab.decisions_status_too_slow'),
     [POINT_REFUSED]: i18nT('pages.developer.featurePreviewsTab.decisions_status_refused'),
+    key_refused: i18nT('pages.developer.featurePreviewsTab.decisions_status_key_refused'),
+    quota_used: i18nT('pages.developer.featurePreviewsTab.decisions_status_quota_used'),
+    no_key: i18nT('pages.developer.featurePreviewsTab.decisions_status_no_key'),
   }
   const smallModelJudgeWord = i18nT(
     'pages.developer.featurePreviewsTab.decisions_status_judged_by_small_model',
@@ -1118,7 +1124,7 @@ export function DecisionsCard() {
                     className={`ml-auto shrink-0 rounded px-1 text-[10px] font-medium ${
                       row.status === POINT_ACTIVE
                         ? 'text-accent'
-                        : row.status === POINT_NEEDS_SCOPE || row.status === POINT_TOO_SLOW
+                        : WARNS.includes(row.status)
                           ? 'text-warn'
                           : 'text-muted'
                     }`}
@@ -1161,6 +1167,7 @@ export function DecisionsCard() {
                     row={shownRow}
                     name={nameOf(shownRow.id)}
                     what={POINT_WHAT[shownRow.id] ?? shownRow.id}
+                    keyless={onThisMachine}
                     scopeLabel={shownRow.needsScope ? SCOPE_LABEL[shownRow.needsScope] : undefined}
                     scopeDescription={
                       shownRow.needsScope ? SCOPE_DESC[shownRow.needsScope] : undefined

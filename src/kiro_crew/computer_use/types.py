@@ -1211,6 +1211,8 @@ class Snapshot:
     #: for dense apps). ``None`` for a snapshot a backend built directly, in which
     #: case the caller's own request is used.
     walk_budget: "SnapshotRequest | None" = None
+    #: ``elements`` are fewer than the walk read: the reply had no room for the rest.
+    narrowed: bool = False
 
     @property
     def key(self) -> str:

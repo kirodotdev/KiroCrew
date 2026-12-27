@@ -75,10 +75,9 @@ def _circular() -> dict:
 def _a_shipped_copy() -> str:
     """A built-in whose wheel copy this build ships, read from the tree."""
     root = Path(builtins.__file__).parent
-    for package in builtins.BUILTIN_NAMES:
-        if (root / package / "app.json").is_file():
-            return package.replace("_", "-")
-    pytest.skip("this build ships no built-in copy")
+    shipped = sorted(manifest.parent.name for manifest in root.glob("*/app.json"))
+    assert shipped, "this build ships no built-in copy"
+    return shipped[0].replace("_", "-")
 
 
 def _shipped_mints() -> frozenset[str]:

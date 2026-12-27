@@ -9,7 +9,9 @@ answers ``(HTTP status, body)``: the body a route sends, and the result a chat's
 
 Arguments, as the routes read them from a request:
 
-* ``host.attach``: ``{app, destination, port?, label?, acknowledged, notice_id?, page_app?}``;
+* ``host.attach``: ``{app, destination, port?, label?, acknowledged, notice_id?, page_app?,
+  install?, asking_install?}``, the two last being the installs of *app* and of the asking
+  app that a chat's question was asked for;
 * ``host.check``: ``{job_id, app, acknowledged?, notice_id?, page_app?}``;
 * ``host.detach``: ``{job_id, app, clean?, page_app?}``;
 * ``host.forget``: ``{job_id}``;
@@ -40,6 +42,7 @@ import logging
 import time
 from typing import Any
 
+from kiro_crew.apps.hosts_attach import UNKNOWN_APP
 from kiro_crew.owner_actions.model import Actor
 
 logger = logging.getLogger(__name__)
@@ -61,7 +64,6 @@ OWNER_MUST_READ_TEXT = (
 )
 NOT_THIS_APP = "not_this_app"
 TARGET_NOT_GRANTED = "target_not_granted"
-UNKNOWN_APP = "unknown_app"
 
 Answer = tuple[int, dict[str, Any]]
 
@@ -149,11 +151,19 @@ def attach_lane_offered() -> bool:
     return any(row.id == ATTACH_REMOTE_PROVISIONER.id for row in offered_lanes())
 
 
+async def _app_refused(actor: Actor, op: str, resources: str, app: str) -> Answer | None:
+    code, sentence = await asyncio.to_thread(app_refusal, app)
+    if not code:
+        return None
+    return _refuse(actor, op, resources, code, sentence, 400 if code == UNKNOWN_APP else 403)
+
+
 async def attach(state: Any, args: dict[str, Any], actor: Actor) -> Answer:
     """Attach a machine the owner has for an app (``host.attach``)."""
     from kiro_crew.apps import hosts_attach as ha
     from kiro_crew.apps.host_pods_key import pods_use_key
     from kiro_crew.apps.hosts_sdk import MAX_LABEL_CHARS, UNKNOWN_PROVIDER, host_view
+    from kiro_crew.apps.manager import app_lifecycle_lock
     from kiro_crew.cloud import ssh_pod_transport as st
     from kiro_crew.cloud.attach_engine import notice_view
     from kiro_crew.platform.interfaces_pods import PodTransportError
@@ -169,55 +179,73 @@ async def attach(state: Any, args: dict[str, Any], actor: Actor) -> Answer:
     except st.DestinationRefused as exc:
         return _refuse(actor, op, resources, exc.code, exc.detail, 400)
     resources += f" destination={_shown(dest)} port={number or 'config'}"
-    code, sentence = await asyncio.to_thread(app_refusal, app)
-    if code:
-        status = 400 if code == UNKNOWN_APP else 403
-        return _refuse(actor, op, resources, code, sentence, status)
-    if not await asyncio.to_thread(attach_lane_offered):
-        # The SDK's own decision and code for a lane not offered, before ssh or a record.
-        return _refuse(
-            actor, op, resources, UNKNOWN_PROVIDER, "no attach lane is offered here", 400
-        )
-    try:
-        seen = await asyncio.to_thread(st.read_config, dest, number)
-    except PodTransportError as exc:
-        return _refuse(actor, op, resources, "ssh_config_unreadable", str(exc), 400)
-    try:
-        # Every later call names this account (``st.pin``): one it cannot name is refused
-        # here, before a record is made.
-        st.pin(seen.hostname, seen.user)
-    except st.DestinationRefused as exc:
-        return _refuse(actor, op, resources, exc.code, exc.detail, 400)
-    facts = {
-        "resolved_port": seen.port,
-        "user": seen.user,
-        "hostname": seen.hostname,
-        "host_key_checked": seen.host_key_checked,
-        "via_proxy": seen.via_proxy,
-        "page_app": page_app,
-        # The app whose tool asked, as core resolved it (a page's own claim is page_app).
-        "asked_by": actor.app,
-    }
-    key_mode = await asyncio.to_thread(pods_use_key)
-    told = notice_view(seen.user, key=key_mode)
-    if args.get("acknowledged") is not True:
-        _audit(actor, op, "denied", resources + f" user={seen.user}", NOT_ACKNOWLEDGED)
-        return 400, {
-            "ok": False,
-            "code": NOT_ACKNOWLEDGED,
-            "error": "show the owner what attaching means, then send acknowledged: true",
-            "remote_user": seen.user,
+    # Held from the look at the app to the record, so no install or uninstall of this gateway
+    # comes in between; the record names the install for the rest. The one wait inside is
+    # ``ssh -G``, which is bounded (``ssh_pod_transport.LOCAL_CALL_SECS``) and reaches no machine.
+    refused = await _app_refused(actor, op, resources, app)
+    if refused is not None:
+        return refused  # before the lock, which is kept for every name it is taken for
+    async with app_lifecycle_lock(app):
+        installed = await asyncio.to_thread(ha.current_install, app)
+        refused = await _app_refused(actor, op, resources, app)
+        if refused is not None:
+            return refused
+        asking = await asyncio.to_thread(ha.current_install, actor.app) if actor.app else ""
+        if args.get("install") not in (None, installed) or args.get("asking_install") not in (
+            None,
+            asking,
+        ):
+            # A chat's question names the installs that the owner answered for.
+            sentence = "the app was installed anew after the owner was asked"
+            return _refuse(actor, op, resources, UNKNOWN_APP, sentence, 400)
+        if not await asyncio.to_thread(attach_lane_offered):
+            # The SDK's own decision and code for a lane not offered, before ssh or a record.
+            return _refuse(
+                actor, op, resources, UNKNOWN_PROVIDER, "no attach lane is offered here", 400
+            )
+        try:
+            seen = await asyncio.to_thread(st.read_config, dest, number)
+        except PodTransportError as exc:
+            return _refuse(actor, op, resources, "ssh_config_unreadable", str(exc), 400)
+        try:
+            # Every later call names this account (``st.pin``): one it cannot name is refused
+            # here, before a record is made.
+            st.pin(seen.hostname, seen.user)
+        except st.DestinationRefused as exc:
+            return _refuse(actor, op, resources, exc.code, exc.detail, 400)
+        facts = {
+            "resolved_port": seen.port,
+            "user": seen.user,
             "hostname": seen.hostname,
             "host_key_checked": seen.host_key_checked,
             "via_proxy": seen.via_proxy,
-            **told,
+            "page_app": page_app,
+            # The app whose tool asked, as core resolved it (a page's own claim is page_app).
+            "asked_by": actor.app,
+            "asked_install": asking,
+            "install": installed,
         }
-    try:
-        job = await ha.create(
-            state, app=app, destination=dest, port=number, label=label, facts=facts
-        )
-    except ha.AttachRefused as exc:
-        return _refuse(actor, op, resources, exc.code, exc.detail, 409)
+        key_mode = await asyncio.to_thread(pods_use_key)
+        told = notice_view(seen.user, key=key_mode)
+        if args.get("acknowledged") is not True:
+            _audit(actor, op, "denied", resources + f" user={seen.user}", NOT_ACKNOWLEDGED)
+            return 400, {
+                "ok": False,
+                "code": NOT_ACKNOWLEDGED,
+                "error": "show the owner what attaching means, then send acknowledged: true",
+                "remote_user": seen.user,
+                "hostname": seen.hostname,
+                "host_key_checked": seen.host_key_checked,
+                "via_proxy": seen.via_proxy,
+                **told,
+            }
+        try:
+            job = await ha.create(
+                state, app=app, destination=dest, port=number, label=label, facts=facts
+            )
+        except ha.AttachRefused as exc:
+            status = 400 if exc.code == UNKNOWN_APP else 409
+            return _refuse(actor, op, resources, exc.code, exc.detail, status)
     asked_key = key_mode and args.get("notice_id") == told["notice_id"]
     key_ack = asked_key and actor.answered_for_this
     must_read = asked_key and actor.answered_here and not key_ack
@@ -227,6 +255,9 @@ async def attach(state: Any, args: dict[str, Any], actor: Actor) -> Answer:
         job.id,
         {**ha.preflight_facts(preflight), "acknowledged": True, "key_acknowledged": key_ack},
     )
+    if job is None or job.removed_at or job.removal_requested_at:
+        sentence = "the machine was detached, or asked to be, while it was checked"
+        return _refuse(actor, op, resources, "unknown_host", sentence, 409)
     _audit(
         actor,
         op,
@@ -252,28 +283,32 @@ async def attached_for_others(state: Any, args: dict[str, Any], actor: Actor) ->
     """The hosts app *args["app"]*'s tools attached for another app (``host.attached_for_others``).
 
     Only hosts whose attach that app's tool asked for (``attach["asked_by"]``, which core
-    writes from the asking tool's app and a page cannot set) and that are for another app,
+    writes from the asking tool's app and a page cannot set), by the install that it is now
+    (``attach["asked_install"]``), and that are for another app,
     attached or since detached: ``200 {"hosts": [{"job_id", "for_app", "destination",
     "label", "state", "detached_at"}]}``, ``state`` ``attached`` or ``detached``.
     """
+    from kiro_crew.apps.hosts_attach import UNINSTALLED, current_install
     from kiro_crew.cloud.attach_engine import is_attached
 
     del actor
     app = _text(args, "app")
+    install = await asyncio.to_thread(current_install, app) if app else ""
     rows = [
         {
             "job_id": job.id,
-            "for_app": job.launched_by,
+            "for_app": job.launched_by.removesuffix(UNINSTALLED),
             "destination": job.profile,
             "label": job.label or job.profile,
             "state": "detached" if job.removed_at else "attached",
             "detached_at": job.removed_at or None,
         }
         for job in await launch_jobs(state)
-        if app
+        if install
         and is_attached(job)
         and (job.attach or {}).get("asked_by") == app
-        and job.launched_by != app
+        and (job.attach or {}).get("asked_install") == install
+        and job.launched_by.removesuffix(UNINSTALLED) != app
     ]
     return 200, {"hosts": sorted(rows, key=lambda r: r["job_id"])}
 
@@ -297,13 +332,16 @@ async def own_attached_host(
     page_app = _text(args, "page_app") or "-"
     resources = f"job={job_id[:32]} for={app or '-'} page={page_app}"
     job = ha.find(await launch_jobs(state), job_id)
-    if job is None or job.removed_at:
+    if job is None or job.removed_at or job.launched_by == app + ha.UNINSTALLED:
         return None, _refuse(actor, op, resources, "unknown_host", "no such host", 404)
     if job.launched_by != app:
         # The caller names the app the host is for; a host attached for another is not its.
         return None, _refuse(
             actor, op, resources, NOT_THIS_APP, "the host is attached for another app", 403
         )
+    if op != DETACH_OPERATION and not await asyncio.to_thread(ha.is_of_current_install, job):
+        # Attached for an earlier install of the name: it waits to be detached.
+        return None, _refuse(actor, op, resources, "unknown_host", "no such host", 404)
     return job, None
 
 

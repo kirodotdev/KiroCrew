@@ -2657,7 +2657,8 @@ alike, while `agent.tool_approval_timeout_secs` holds its default; when the owne
 another value the run waits each card out. With no answer by then:
 
 - The call is refused for now with cause `approval_deferred` (SEL reason `approval_deferred`),
-  whose text says the card is open and nobody refused the call, and the run goes on. The
+  whose text says the card is open, nobody refused the call and its other steps can go on in
+  calls of their own, and the run goes on. The
   approver keeps waiting in a task of its own, with its own window (2 h), so the card, its
   Slack post, its crew-log pair and every surface that answers it are unchanged. The same call
   made again meanwhile draws no second card.
@@ -2695,7 +2696,8 @@ another value the run waits each card out. With no answer by then:
   the dashboard's is retired as expired: nobody's no is recorded.
 
 A call that cannot be told from another (a native child's, one whose arguments the harness did
-not state whole, one that acts on a screen, a Claude shell command) keeps the whole wait.
+not state whole, one that acts on a screen Crew cannot name, a Claude shell command:
+`deferred_approvals.agents_call_key`) keeps the whole wait.
 Pinned by `test_late_approvals.py`.
 
 **The mode the run follows.** Beside that ladder, `Policy.mode`
@@ -3724,7 +3726,7 @@ A record's terminal outcome is three-way, with a **single canonical source**: th
 | `error: tool stall` | `stalled` | yes | continue-nudge in place ×`STOP_RECOVERY_MAX_RETRIES`, then `failed` (partial flagged) | `slot._tool_stall_retries` continue-nudge ×`STOP_RECOVERY_MAX_RETRIES`, then "Session stuck"; skipped while a Stop is pressed or was pressed during the turn | attempt fails → existing bounded retry ladder (retry prompt names the stall) | same as `max_turn_requests`: a cron turn has no continue-nudge of its own, so `_cron_stopped_early` records "a tool call hung and the tool-stall watchdog ended it" with the stop reason in `last_error` and the alert |
 | `stale_recover` | `recovering` | yes | same budget as `stalled` (the sub-agent has no reset+resume ladder; a truly wedged session stalls again and exhausts the budget); a run that streamed nothing yet (no text, tool call or native sub-agent activity) re-sends the prompt that was probed instead of the nudge | session reset + resume + continue-nudge, `slot._stale_recovery_retries`; the nudge is the tool-stall one when the terminal names a stalled call; a turn that streamed nothing, not even native sub-agent activity, re-sends the message verbatim; the continue-nudge, like the verbatim re-send, is not queued while a Stop is pressed or was pressed during the turn | attempt fails → retry ladder | the stream raises (`unfinished_turn_error`): the failed-run path |
 | `cancelled` | `cancelled` | no | `user_stopped` → neutral `stopped` (error unset); otherwise `error="cancelled (stop_reason=cancelled)…"`, tombstone `cancelled` | user stop | attempt fails → retry ladder | a Schedule-page cancel files `cancelled`; otherwise the gate verdict decides |
-| `error: compaction failed` | `failed`; `recovering` only with `compaction_transient=True` | only transient | terminal `failed` (verdict not passed: no in-place replay is safe) | passes the ACP verdict; transient + no model text or tool call yet (a control notice such as claude's "Compacting..." does not count) → re-queue | attempt fails | same as `max_turn_requests` (no transient verdict is passed) |
+| `error: compaction failed` | `failed`; `recovering` only with `compaction_transient=True` | only transient | terminal `failed` (verdict not passed: no in-place replay is safe) | passes the ACP verdict; transient + no model text or tool call yet (a control notice such as claude's "Compacting..." does not count) → re-queue; otherwise, unless the person stopped the turn, a terminal `compaction_failed_turn_ended` row says the turn ended and a message continues it | attempt fails | same as `max_turn_requests` (no transient verdict is passed) |
 | `refusal` | `failed` (`retryable=False`) | no | `failed` | actionable refusal notice, no retry | attempt fails | same as `max_turn_requests` |
 | `max_turn_requests`, `max_tokens` | `failed` (`retryable=False`) | no | `failed` | `max_turn_requests`: the step-limit card (`turn_step_limit`, an error row offering Continue), no retry and no empty-turn continue; a channel turn ends on the same sentence | attempt fails | `error` and one alert, text kept behind the reason; one `record_failure` for a clean tally, else the gate verdict's own count and exemptions; a sequence step is the run's last |
 | other `error:*` | `failed` (`retryable=True`) | no | `failed` | pipe-death re-queue (`_acp_pipe_death_retries`), skipped while a Stop is pressed or was pressed during the turn (so `error: cancel unacked` never re-runs the stopped turn) | attempt fails | same as `max_turn_requests`, not re-run; not read as a failure when a cancel or the reaper already took the run (`error: cancel unacked`) |
@@ -6021,7 +6023,7 @@ streamed a fragment first (which is what a long run usually has done), therefore
 carry the run's progress (`turns`, `last_tool`) and the
 resume handle (`spawn_continue(conversation="<owner>", task=...)`, where the owner is
 the `conversation_key`'s subagent id when the run was itself minted by `spawn_continue`,
-else the run's own id — one session-map key per sid) — `orphan_resume_hint` — but ONLY when the conversation is resumable by the one rule
+else the run's own id — one session-map key per sid; an owner holding a quote, backtick, backslash, space or control is not quoted, and the run's own id is, `_QUOTABLE_OWNER`; a backtick in `last_tool` is written as U+02CB so the command cannot close its code span) — `orphan_resume_hint` — but ONLY when the conversation is resumable by the one rule
 `SessionMap.get` applies before it hands a sid out, `session_map.session_files_resumable`
 (for kiro-cli the `.json` present and the `.jsonl` holding at least
 `_RESUMABLE_JSONL_MIN_BYTES`; for any other backend `session/load` decides, so the
@@ -7056,14 +7058,27 @@ passes the link check and `O_NOFOLLOW`, and a blocking open with no writer
 would park the sweep or a spawn's adopt forever; non-blocking, the open returns
 and the `fstat` regular-file check rejects it.
 
-A quarantined tree keeps the work, not what tools rebuild: each sweep strips
+A quarantined tree keeps the work, not what tools rebuild: the sweep strips
 its regenerable subtrees (`agent_scratch._strip_regenerable`). Those are the
 names in `_REGENERABLE_DIRNAMES`, venvs, top-level pytest basetemps, native
 build output (`agent_scratch_build_output`) and tool caches
 (`agent_scratch_tool_caches`: npm's `_cacache` holding `content-v2` or
 `index-v5`, `node-compile-cache`, and a directory whose `CACHEDIR.TAG` starts
 with the convention's signature). The tag is the only file read, without
-following a link and only the signature's bytes. Each move into the quarantine
+following a link and only the signature's bytes. The sweep does not walk a
+young tree again on every pass (`agent_scratch._strip_unless_unchanged`): it
+walks one in full at least once per `_STRIP_RECHECK_SECONDS` (24 hours), and
+also on the first sweep after its top folder changes (an entry added, removed
+or renamed there, or its times set), after a walk that removed something or
+could not list a folder or read or remove an entry, after a walk that began within
+`_STRIP_MARK_SETTLE_SECONDS` (2 seconds) of a change to its top folder, and
+after a gateway start, since the mark of a complete walk (its top folder's
+device, inode, mtime and ctime, read before the walk) is kept only in memory.
+A change below the top folder moves none of the times the mark holds, so it
+waits for the next full walk. Nothing works in the quarantine, so a
+re-walk of an unchanged tree removes nothing, and it was most of the sweep's
+`lstat` cost. Marks of trees that left the quarantine are dropped each pass.
+Each move into the quarantine
 and each expiry delete logs a WARNING, the gateway's default level, because
 the line is the user's only notice of the delete date.
 

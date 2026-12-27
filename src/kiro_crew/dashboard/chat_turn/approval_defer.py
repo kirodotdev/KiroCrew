@@ -158,6 +158,7 @@ def _hold_yes(
         yes = _answer_kept(row, future, future.result(), allowed=True)
         if late is not None:
             yes.expires_at = late.expires_at
+            yes.holds = late.holds
         yes.by_mode = yes.by_mode or by_session
         yes.title = _redact_display_text(event.title or "")
         turn._call_yeses.setdefault(event.tool_call_id, []).append((key, yes))
@@ -185,6 +186,7 @@ def _answer_kept(
         session_yes=session_approvals.is_session_yes(future),
         reason=reason,
         expires_at=deferred_approvals.late_answer_deadline(),
+        holds=deferred_approvals.holds_of(future),
     )
 
 

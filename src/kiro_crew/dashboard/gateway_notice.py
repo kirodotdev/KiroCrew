@@ -75,6 +75,7 @@ GATEWAY_NOTICE_REASONING_MISMATCH_REBUILDING = "reasoning_mismatch_rebuilding"
 GATEWAY_NOTICE_IMAGE_HISTORY_RESTARTING = "image_history_restarting"
 GATEWAY_NOTICE_CONVERSATION_REJECTED_RESTARTING = "conversation_rejected_restarting"
 GATEWAY_NOTICE_COMPACTION_RETRYING = "compaction_retrying"
+GATEWAY_NOTICE_COMPACTION_FAILED_TURN_ENDED = "compaction_failed_turn_ended"
 GATEWAY_NOTICE_SESSION_RESET_CONTINUING = "session_reset_continuing"
 
 # A cancelled recovery replay (``recovery_replays.cancel_notice``): one token per
@@ -109,6 +110,7 @@ GATEWAY_NOTICE_DEFERRED_FOLLOWUP = "deferred_followup"
 
 # Queue, agent-switch and admission rows.
 GATEWAY_NOTICE_MEMORY_PREPARING = "memory_preparing"
+GATEWAY_NOTICE_WEBHOOK_MESSAGE_WAITING = "webhook_message_waiting"
 GATEWAY_NOTICE_AGENT_SWITCH_BLOCKED_PINNED = "agent_switch_blocked_pinned"
 GATEWAY_NOTICE_AGENT_SWITCH_BLOCKED_CREW_MODE = "agent_switch_blocked_crew_mode"
 GATEWAY_NOTICE_AGENT_SWITCH_BLOCKED_CHANNEL = "agent_switch_blocked_channel"
@@ -273,6 +275,9 @@ GATEWAY_TURN_STALLED_GIVE_UP_TEXT = "⟳ Turn stalled — please retry."
 GATEWAY_TOOL_STALLED_RECOVERING_TEXT = "⟳ Tool appeared stalled — recovering…"
 GATEWAY_TOOL_STALLED_GIVE_UP_TEXT = "⟳ Tool appeared stalled — please retry."
 GATEWAY_SESSION_STUCK_TEXT = "Session stuck — please start a new chat."
+GATEWAY_COMPACTION_FAILED_TURN_ENDED_TEXT = (
+    "Send a message to continue. Compaction failed and ended this turn."
+)
 GATEWAY_SHARED_RUNTIME_RESTARTING_TEXT = (
     "The agent process this chat shares kept restarting — please retry."
 )
@@ -288,6 +293,7 @@ GATEWAY_TERMINAL_OUTPUT_NOT_READ_TEXT = (
 GATEWAY_TERMINAL_OUTPUT_WAITING_TEXT = (
     "The agent gets this command's output with your next message."
 )
+GATEWAY_WEBHOOK_MESSAGE_WAITING_TEXT = "A webhook message is waiting because the webhook settings can't be read. It runs when they can be read again."
 GATEWAY_PROGRAM_WAKE_FAILED_TEXT = "This bot failed your program's request (ref: {ref}) and won't retry. Check what it already did, then have your program send it again."
 
 

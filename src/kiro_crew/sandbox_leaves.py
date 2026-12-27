@@ -182,9 +182,9 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # ``transfer-staging`` reason.
     "file-diff-cache",
     "file-snapshots",
-    # The staging leaf the AWS Control app's own copies stage under, with exactly the
-    # disposition above, so a host that holds files there keeps them masked. It stays
-    # until a later change confirms no host still holds data under it.
+    # The staging leaf releases 0.1.2 to 0.1.8 of the AWS Control app stage under, with
+    # exactly the disposition above. A host that adopted one keeps running it until its
+    # owner updates the app, and a file left there stays masked.
     "aws-control-staging",
     # Kiro Space store sign-ins (``apps.market_registries.MARKET_REGISTRIES_LEAF``):
     # one folder per added store holding that store's CLI config and credential file,

@@ -53,6 +53,10 @@ def test_every_listed_tool_carries_its_declared_title(server: str, monkeypatch) 
     from kiro_crew.mcp_tools import permissions as permission_tools
 
     monkeypatch.setattr(permission_tools, "_somebody_is_listed", lambda: True)
+    # And the schedule tools, listed only while a store for wake-ups is set.
+    from kiro_crew.mcp_tools import automation as automation_tools
+
+    monkeypatch.setattr(automation_tools, "_store_is_set", lambda: True)
     # And crew_list, listed only while work_ledger.remote_dispatch is on.
     from kiro_crew import remote_dispatch
 

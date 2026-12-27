@@ -254,7 +254,7 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
     ),
     (
         "Member capability editor responses",
-        "agent_capabilities.py",
+        "agent_capabilities_masking.py",
         "Owner-facing capability rows, Parent-change previews and impact summaries. "
         "safe_view applies redact_via_context before serialization and masks credential "
         "map values while preserving their structure. A Bot's in-place editor "
@@ -557,7 +557,7 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "Off-host backup uploads (opt-in)",
         "snapshot_redact.py",
         "The copy of a backup bundle that leaves the machine for object storage. The "
-        "destination is not this module's business: the AWS Control app owns the bucket, "
+        "destination is not this module's business: the app that uploads it owns the bucket, "
         "its hardening, the consent grant and the transport, and refuses to send at all "
         "if that posture is missing or unreadable. What lives here is the one thing a "
         "hardened destination does not do -- rewriting the bytes that leave -- because a "
@@ -571,21 +571,6 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "cannot complete refuses the send rather than falling through to an unredacted "
         "one. The LOCAL archive is never redacted either way: it does not cross the "
         "boundary, and rewriting it would damage the only copy that restores complete.",
-    ),
-    (
-        "Off-host backup pushes (the boundary itself)",
-        "apps/builtins/aws_control/backend/backup.py",
-        "Where a bundle actually leaves the machine. This module runs no scanner itself: "
-        "the only redaction it performs is the call into `snapshot.prepare_redacted_copy`, "
-        "which runs the full credential chain (inside URLs too) in `snapshot_redact.py` "
-        "(the row above). It is named here anyway because the call ORDER is the control -- "
-        "redaction runs before the upload is authorized and before any bytes reach the "
-        "transport, so a redaction that raises stops the push instead of letting it "
-        "proceed unredacted, and this module pushes whatever the seam returns: the "
-        "redacted copy when the operator opted in, the original when they did not. "
-        "Reversing those two steps would leave the guarantee intact on paper while "
-        "sending the secrets anyway, which is why the boundary gets its own row rather "
-        "than being left implicit in the module that computes the copy.",
     ),
     (
         "Session intent summaries",
@@ -1015,8 +1000,17 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "/v1/crew/inbound-webhooks, to the machine owner. The only text from a chat it "
         "serves is the title of the one a webhook sends to, which passes the chat list's "
         "own title redaction: the exfiltration-URL scanner, then the credential scanner. The "
-        "label and the instruction are the owner's own text and are served as written; the "
+        "label and the instruction are served as stored: the owner's as written, and those of an "
+        "agent or an app with credentials masked before they were stored; the "
         "secret is served once, by the create and the rotate that made it.",
+    ),
+    (
+        "Watch test results",
+        "dashboard/handlers/event_watches.py",
+        "POST /api/watches/test, to the machine owner: the ID, title, status and link of the "
+        "items a check found, and the error of a check that failed. Each text passes the "
+        "exfiltration-URL scanner and the credential scanner, and is then cut to its length "
+        "cap. A saved watch's own error is redacted before it is stored.",
     ),
     (
         "Crew API chat change",
@@ -1424,6 +1418,14 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "a credential a tool printed: every string passes the credential and "
         "exfiltration-URL redactors (`search_shown_text.installed_text`) "
         "before it is put on one line, and again before it is cut.",
+    ),
+    (
+        "The desktop agent's text on the screen",
+        "computer_use/desktop_agent/drawing.py",
+        "The text a desktop agent chat writes on the Mac's screen with `screen_draw`. A "
+        "model writes it, so it can carry a credential it read: the whole text passes the "
+        "credential and exfiltration-URL redactors (`redact_via_context`) before it is cut "
+        "to three lines and drawn. A redaction that fails draws nothing.",
     ),
     (
         "Chat context in the notification inbox",

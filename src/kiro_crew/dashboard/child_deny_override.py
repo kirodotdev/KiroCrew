@@ -331,16 +331,17 @@ async def _ask_owner(
         "kiro_crew.dashboard.chat_runner"
     )._deny_override_card_meta
 
+    event = ask.shown
     card: dict[str, str] = {}
     _deny_override_card_meta(
         card,
         DenyOverrideOffer(key=key, reason=reason or "blocked", detail=deny_key_description(key)),
         await soft_confirm.card_mark(
-            ask.event, session_approvals.cloud_services(slot) if mode else frozenset()
+            event, session_approvals.cloud_services(slot) if mode else frozenset()
         ),
     )
     # Every display field is redacted where the coordinator records the card.
-    command = extract_bash_command(getattr(ask.event, "tool_input", "") or "") or ""
+    command = extract_bash_command(getattr(event, "tool_input", "") or "") or ""
     if command:
         card["deny_override_command"] = command
     if mode and deny_scope.held_for_a_person(key):
@@ -371,9 +372,9 @@ async def _ask_owner(
             approved = await state.request_approval(
                 approval_id,
                 "subagent",
-                getattr(ask.event, "title", "") or "",
-                tool_input=getattr(ask.event, "tool_input", "") or "",
-                tool_purpose=stated_reason(ask.event),
+                getattr(event, "title", "") or "",
+                tool_input=getattr(event, "tool_input", "") or "",
+                tool_purpose=stated_reason(event),
                 slot=slot.key,
                 # Told an expiry's cause; a stop's cancellation reaches the run.
                 on_host_decision=expired.append,

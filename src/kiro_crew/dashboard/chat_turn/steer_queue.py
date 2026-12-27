@@ -41,7 +41,11 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     WEBHOOK_MESSAGE_KIND,
     WIRE_AUTOMATION_META_KEY,
 )
-from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY, another_persons
+from kiro_crew.dashboard.deny_override import (
+    OUTSIDE_TEXT_META_KEY,
+    another_persons,
+    is_teammate_session,
+)
 from kiro_crew.dashboard.session_deliver import WAKE_GENERATION
 from kiro_crew.dashboard.slot_queue_repository import (
     LIVE_SENDER_KEY,
@@ -52,6 +56,7 @@ from kiro_crew.dashboard.slot_queue_repository import (
     stamp_live_sender,
 )
 from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
+from kiro_crew.shared_crew.turn_sender import merge as merge_senders
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
@@ -150,6 +155,7 @@ def _steer_records(slot: "_ChatSlot") -> dict[str, dict]:
         "user": slot._steer_user_origin,
         "channel": slot._steer_channel_origin,
         "owner": slot._steer_owner_origin,
+        "teammate": slot._steer_teammate_origin,
         "wire": turn_state(slot).steers,
         "entry": turn_state(slot).steer_entries,
     }
@@ -541,13 +547,18 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
         # requeued steer's turn may read a peer crew's sessions only if the
         # owner sent it. Absent means not the owner.
         _owner = bool(getattr(slot, "_steer_owner_origin", {}).pop(steer_msg, False))
+        # A teammate's mark too, as who sent it: the requeued turn holds the owner's
+        # turn rights in a session while they are admitted. Absent means not a teammate.
+        _teammate = merge_senders(getattr(slot, "_steer_teammate_origin", {}).pop(steer_msg, ()))
         if _channel:
             # A channel steer that re-enters the queue runs as its own turn, so it
             # takes the mark the hand-off's queued entry carries: the text is the
             # sender's words, never a dashboard command to run on drain.
             _meta[COMMANDS_OFF_META_KEY] = True
-        if another_persons(_origin, _owner, _channel) or (
-            not _owner and getattr(slot, "_turn_foreign_steered", False) is True
+        # A teammate's words in a session are the owner's (``is_teammate_session``).
+        _rights = _owner or (bool(_teammate) and is_teammate_session(slot))
+        if another_persons(_origin, _owner, _channel, _rights) or (
+            not _rights and getattr(slot, "_turn_foreign_steered", False) is True
         ):
             # Another person's words take no chat mode as their own turn either: a dashboard
             # user's, or, in a turn such words reached, any text that is not the owner's.
@@ -584,6 +595,7 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
             directive_user_origin=_requeue_user_origin,
             directive_channel_origin=_channel,
             directive_owner_origin=_owner and _requeue_user_origin,
+            directive_teammate_origin=_teammate if _requeue_user_origin else (),
             **_channels,
         )
         stamp_live_sender(slot, qid, _live_sender)

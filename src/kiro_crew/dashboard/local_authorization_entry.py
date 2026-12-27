@@ -2,7 +2,8 @@
 
 The app reaches this gateway through the entry port (``dashboard.entry_port``) and a
 proxy in front of it. The grant is a record in the one record local authorization keeps
-(:mod:`kiro_crew.dashboard.local_authorization`), with ``kind`` ``entry``. This module
+(:mod:`kiro_crew.dashboard.local_authorization`), with ``kind`` ``entry``, or
+``owner_remote`` for a program of the owner's own (``crew_api_owner_remote``). This module
 is its only writer, and only the owner makes one: :func:`create` runs for
 ``POST /v1/crew/owner/grants``. Every other rule is local authorization's:
 :meth:`LocalAuthorization.verify` judges the token, the Owner grant routes list, pause,
@@ -12,6 +13,9 @@ resume and revoke the grant, and a session the token starts belongs to the grant
   its ``client_id`` and secret. The secret is shown once: the record keeps only its
   SHA-256 digest. A secret is 32 random bytes, so a fast hash is sound: nobody can try
   enough secrets for its speed to matter.
+* :func:`renew` gives an ``owner_remote`` grant a new secret and a new expiry under the
+  same id, and ends the old secret and its tokens. No token ends an ``owner_remote``
+  grant at ``/oauth/revoke``: only the owner's revoke route does.
 * :func:`access_token` trades the client id and secret for a 5-minute access token. It
   raises :class:`Refused` for every failure, with the reason for the audit row only;
   the caller answers each one the same.
@@ -31,13 +35,21 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Final
 
+from kiro_crew.dashboard import crew_api_owner_remote as owner_remote
 from kiro_crew.dashboard import local_authorization as la
+from kiro_crew.dashboard.local_authorization_audit import Change, write_audited
 from kiro_crew.sel import sel
 
 #: How long a grant lasts when the owner does not say, and the longest it may last.
 #: Proposals, not measured: a forgotten credential ends by itself.
 DEFAULT_DAYS: Final = 90
 MAX_DAYS: Final = 365
+#: The same two for an ``owner_remote`` grant, which can answer the owner's approvals.
+REMOTE_DEFAULT_DAYS: Final = 30
+REMOTE_MAX_DAYS: Final = 90
+REMOTE_TAKES_NONE: Final = "an owner_remote grant takes no bots and no chat_titles"
+#: The kinds this module writes and trades a secret for.
+KINDS: Final = (la.KIND_ENTRY, la.KIND_OWNER_REMOTE)
 _DAY_SECS: Final = 24 * 3600
 
 CLIENT_ID_PREFIX: Final = "ent_"
@@ -99,6 +111,7 @@ class EntryTerms:
     identities: Mapping[str, str | None]
     chat_titles: bool | None = None
     days: int = DEFAULT_DAYS
+    kind: str = la.KIND_ENTRY
 
 
 def _checked(terms: EntryTerms) -> None:
@@ -107,6 +120,9 @@ def _checked(terms: EntryTerms) -> None:
     ):
         raise TermsRefused(f"client_name must be 1 to {la.CLIENT_NAME_MAX} printable characters")
     scopes = terms.scopes
+    if terms.kind == la.KIND_OWNER_REMOTE:
+        _checked_remote(terms)
+        return
     if refused := next((s for s in scopes if s in NOT_OFFERED), None):
         raise TermsRefused(f"an entry grant cannot hold {refused} yet: {NOT_OFFERED[refused]}")
     if not scopes or len(set(scopes)) != len(scopes) or not set(scopes) <= set(SCOPES):
@@ -117,6 +133,25 @@ def _checked(terms: EntryTerms) -> None:
         raise TermsRefused("bots names a Bot this Kiro Crew does not have")
     if not (1 <= terms.days <= MAX_DAYS):
         raise TermsRefused(f"expires_in_days must be 1 to {MAX_DAYS}")
+
+
+def _checked_remote(terms: EntryTerms) -> None:
+    """The terms of the owner's own remote credential, past its name."""
+    if not terms.client_name.strip():
+        # The terminal renewal asks for this name back; a blank one could never be typed.
+        raise TermsRefused("client_name must hold a character that is not a space")
+    if (
+        not terms.scopes
+        or len(set(terms.scopes)) != len(terms.scopes)
+        or not set(terms.scopes) <= set(owner_remote.SCOPES)
+    ):
+        raise TermsRefused(
+            "scopes must be a non-empty list of scopes, each once: " + " ".join(owner_remote.SCOPES)
+        )
+    if terms.bots or terms.chat_titles is not None:
+        raise TermsRefused(REMOTE_TAKES_NONE)
+    if not (1 <= terms.days <= REMOTE_MAX_DAYS):
+        raise TermsRefused(f"expires_in_days must be 1 to {REMOTE_MAX_DAYS}")
 
 
 def create(
@@ -135,12 +170,15 @@ def create(
     listing = la.CHATS_LIST in terms.scopes
     grant: dict[str, Any] = {
         "namespace": la.NAMESPACE,
-        "kind": la.KIND_ENTRY,
+        "kind": terms.kind,
         "client_id": client_id,
         "client_name": terms.client_name,
         "scopes": list(terms.scopes),
         "entitlements": [],
-        "bots": la._grant_bots(terms.bots),
+        # No list of Bots bounds the owner's own: its scopes alone do.
+        "bots": (
+            {"mode": "all"} if terms.kind == la.KIND_OWNER_REMOTE else la._grant_bots(terms.bots)
+        ),
         "bot_member_ids": {name: terms.identities.get(name) for name in terms.bots},
         "bots_chat_terms": None,
         "memory": None,
@@ -161,16 +199,14 @@ def create(
         grant.update(created_at=now, expires_at=expires_at, refresh_expires_at=expires_at)
         state = store._load()
         state["grants"][grant_id] = grant
-        serialized = store._encode(state, now)
-        sel().log_api_access(
+        resources = f"grant={grant_id} client_id={client_id} kind={terms.kind}"
+        write_audited(
+            store,
+            store._encode(state, now),
+            [Change("local_auth.entry.create", "created", resources)],
             caller=caller,
-            operation="local_auth.entry.create",
-            outcome="created",
-            source="local-authorization",
-            resources=f"grant={grant_id} client_id={client_id}",
-            critical=True,
+            log=sel().log_api_access,
         )
-        store._write(serialized)
     events = store._instance_events
     if events is not None and la._lists_chats(grant):
         # As for a code exchange: the grant's chat stream is open from now on.
@@ -178,12 +214,64 @@ def create(
     return la._grant_view(grant_id, grant), client_id, secret
 
 
+def renew(
+    store: la.LocalAuthorization, grant_id: str, days: int, *, caller: str
+) -> tuple[dict[str, Any], str, str] | None:
+    """Give an ``owner_remote`` grant a new secret and *days* more from now:
+    ``(grant view, client_id, secret)``, or ``None`` when it is unknown or revoked.
+
+    The old secret and every token made with it end here. The id, name, scopes and a
+    pause stay, so what the grant made stays its own. An expired grant can be renewed."""
+    la._require_subject(caller)
+    if not (1 <= days <= REMOTE_MAX_DAYS):
+        raise TermsRefused(f"expires_in_days must be 1 to {REMOTE_MAX_DAYS}")
+    secret = SECRET_PREFIX + secrets.token_urlsafe(32)
+    with store._revocations(announce=False), la._LOCK:
+        now = store._clock()
+        state = store._load()
+        grant = state["grants"].get(grant_id)
+        if not la._live(grant):
+            return None
+        if grant.get("kind") != la.KIND_OWNER_REMOTE:
+            raise TermsRefused("only an owner_remote grant can be renewed")
+        grant["secret_sha256"] = la._digest(secret)
+        grant["expires_at"] = grant["refresh_expires_at"] = now + days * _DAY_SECS
+        grant[la.RENEWALS] = grant.get(la.RENEWALS, 0) + 1
+        resources = f"grant={grant_id} client_id={grant['client_id']} days={days}"
+        write_audited(
+            store,
+            store._encode(state, now),
+            [Change("local_auth.entry.renew", "renewed", resources)],
+            caller=caller,
+            log=sel().log_api_access,
+        )
+    return la._grant_view(grant_id, grant), str(grant["client_id"]), secret
+
+
+def holds_owner_remote_record(store: la.LocalAuthorization) -> bool:
+    """Whether the record holds an ``owner_remote`` grant in any status, one that has
+    ended included. Raises when the record or a grant in it cannot be read."""
+    with la._LOCK:
+        grants = store._load()["grants"].values()
+    if not all(isinstance(grant, dict) for grant in grants):
+        raise ValueError("local authorization record is malformed")
+    return any(la._kind(grant) == la.KIND_OWNER_REMOTE for grant in grants)
+
+
+def signed_for_remote_owner(store: la.LocalAuthorization, access_token: str) -> bool:
+    """Whether this gateway signed *access_token* for an ``owner_remote`` grant. It
+    admits nobody: the token may be expired or its grant revoked."""
+    claims = store._claims(access_token)
+    return claims is not None and claims.get("kind") == la.KIND_OWNER_REMOTE
+
+
 def access_token(
     store: la.LocalAuthorization, client_id: str, secret: str, issuer: str
-) -> tuple[str, dict[str, Any]]:
-    """``(grant id, token response)`` for an entry grant's client id and secret.
+) -> tuple[str, dict[str, Any], str]:
+    """``(grant id, token response, grant name)`` for the client id and secret of a grant made
+    here. The name is for the audit row and is not part of the response.
 
-    Raises :class:`Refused` when the pair names no live, active entry grant. The secret
+    Raises :class:`Refused` when the pair names no live, active grant of :data:`KINDS`. The secret
     is compared in constant time, and an unknown client id costs the same comparison.
     Writes nothing."""
     presented = la._digest(secret if SECRET_RE.match(secret) else "")
@@ -196,9 +284,7 @@ def access_token(
             (
                 (gid, g)
                 for gid, g in grants.items()
-                if la._live(g)
-                and g.get("kind") == la.KIND_ENTRY
-                and g.get("client_id") == client_id
+                if la._live(g) and g.get("kind") in KINDS and g.get("client_id") == client_id
             ),
             None,
         )
@@ -219,7 +305,7 @@ def access_token(
     # The issuer is the entry port's loopback origin, which the app on another machine
     # cannot reach; it knows the entry's address already.
     token.pop("crew_endpoint", None)
-    return grant_id, token
+    return grant_id, token, str(grant.get("client_name") or "")
 
 
 __all__ = [

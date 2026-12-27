@@ -258,6 +258,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _handle_app_config,
         _handle_app_import,
         _install_app_through_gateway,
+        _leave_attached_hosts,
         _print_file_only_app_result,
         _print_git_update_hint,
         _print_pointer_cleanup,

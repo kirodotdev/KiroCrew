@@ -45,7 +45,7 @@ import re
 import weakref
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Iterable
+from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 if TYPE_CHECKING:
     from kiro_crew.kas_workflows.router import KasWorkflowRouter
@@ -87,6 +87,11 @@ class AnswerClaim:
     def owed(self) -> bool:
         """Whether a non-cancel answer may still be sent for it (checked again under the lock)."""
         return not (self.answered or self.withdrawn or self.session_id in self.stopped)
+
+
+class AccessEnded(Exception):
+    """A teammate's recheck said no under the runtime's write lock: nothing was written,
+    and the claim is still owed (:func:`_send`)."""
 
 
 class _Withdrawn(Exception):
@@ -240,13 +245,18 @@ async def _send(
     result: dict[str, Any],
     *,
     cancel: bool = False,
+    still: Callable[[], bool] | None = None,
+    on_write: Callable[[], None] | None = None,
 ) -> bool:
     """Write *claim*'s one answer; True when it was written.
 
     The claim's own flags are read and set under the runtime's write lock, right
     before the frame is written: an answered claim is never written again, and a
     non-cancel answer for a withdrawn claim (or one whose step is stopped, which
-    latches it withdrawn) is never written. No claim, no write.
+    latches it withdrawn) is never written. No claim, no write. *still*, a teammate's
+    answer's recheck, is asked there too: False raises :class:`AccessEnded`, the claim
+    left owed. *on_write* runs once the pipe took the frame, before the drain: what the
+    answer changes holds before the step can act on it, and only for a written frame.
     """
     from kiro_crew.kas_workflows.router_base import _alive
 
@@ -266,13 +276,22 @@ async def _send(
                 owed.withdrawn = True
             if owed.withdrawn:
                 raise _Withdrawn
+        if still is not None and not still():
+            raise AccessEnded
         owed.answered = True
         _forget(self, owed)
 
     try:
-        await live.send_response(owed.request_id, result, withdrawal_check=withdrawal_check)
+        await live.send_response(
+            owed.request_id,
+            result,
+            withdrawal_check=withdrawal_check,
+            **({"on_written": lambda _data: on_write()} if on_write is not None else {}),
+        )
     except _Withdrawn:
         return False
+    except AccessEnded:
+        raise
     except Exception:  # noqa: BLE001 -- a dead runtime fails every wait anyway
         logger.debug("workflow step answer not written", exc_info=True)
         return False

@@ -6,6 +6,7 @@
  * watcher feeds it through offlineReading's `noteConnection`.
  */
 import { isEmbeddedPane } from './embedded'
+import { i18nT } from '../i18n/t'
 
 const READS_OFFLINE = isEmbeddedPane()
 let offline = false
@@ -23,4 +24,11 @@ export function paneOfflineNow(): boolean {
 /** Set by offlineReading's `noteConnection`, and by its test reset. */
 export function notePaneOffline(next: boolean): void {
   offline = next
+}
+
+/** What a write gets while an embedded pane is offline: it fails at once, as an
+ *  unreachable gateway would, so no caller's request waits and lands on
+ *  reconnect. The API client returns it before sending. */
+export function offlineWriteRefusal(): Promise<never> {
+  return Promise.reject(new TypeError(i18nT('utils.offline.gateway_offline_reconnect', { action: i18nT('utils.offline.send') })))
 }

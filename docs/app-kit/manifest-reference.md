@@ -429,7 +429,10 @@ again -- an app update, a gateway start, an enable -- each field in the table
 above whose manifest value changed is re-applied to the job; `enabled` is the
 exception, being the initial pause state only. A field the author did not change
 is left exactly as it is, including any edit the user made to it on the Schedule
-page, and so is a job whose entry did not change at all. The precedence is
+page, and so is a job whose entry did not change at all. An update also
+removes the job of each entry the new version does not declare, and keeps a job
+the app made at runtime through `ctx.cron`; a Sync that reloads the app's hooks
+removes such a job, and `on_startup` makes it again. The precedence is
 **manifest over hand edit** for a field the author changed, **hand edit over
 manifest** for a field the author did not, and **the user's pause state over the
 manifest** always: a paused job gets the new values and stays paused. Settings the manifest does not own -- a delivery channel, a model, chat

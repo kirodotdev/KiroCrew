@@ -1101,9 +1101,10 @@ lookups. Both are needed and neither substitutes for the other.
 still ship inside the package, and no new name joins it: a new app, first-party
 included, reaches people from a dedicated GitHub repository listed in the official
 registry (`kirodotdev/KiroCrewApps`), and is installed
-like any other non-built-in app. Each built-in that still ships moves out with its
-user's record, data and enablement kept, so everything this document says about
-`origin: builtin` holds for those apps until each one's move lands. A capability an
+like any other non-built-in app. The 20 former built-ins moved out with their
+user's record, data and enablement kept; `workflows` is the one left. Everything this
+document says about `origin: builtin` holds for it, and for a record that an older Kiro
+Crew wrote, until the adoption has moved that record. A capability an
 app could only get by being built in is a seam gap in these contracts, and the fix
 is a seam every app can use ([decision](../../decisions/2026-11-01-kiro-crew-accepts-no-new-built-in-apps.md);
 gated by `no-new-builtin-apps` in `AUTOSDE.yaml`, and the per-app directories and
@@ -1799,9 +1800,13 @@ agents directory (registration declines to write there, and a deleted file would
 never come back), or an agent the new version ships unreadable. Once the new files
 are in, `_prune_dropped_resources` removes the files the installed manifest no longer
 declares (`_prune_stale_app_resources`), and an app the update left unable to run
-loses them all: suspended on success, deregistered on a registry failure (a failed
-local update restores the old tree and record together, so its app runs as before).
-Pinned by `test_an_update_keeps_an_agent_file_it_cannot_rewrite` and
+loses them all: suspended or deregistered on success, deregistered on a failure. Only
+a record that says the app is off or waits for consent drops them: when `installed.json`
+cannot be read the app stays down and the files stay (`_deregister_app_that_may_not_run`).
+A former built-in the package still ships resolves to the package's copy while its record
+cannot be read, so `_prune_dropped_resources` prunes by that copy only when a record that
+reads leads to it too.
+Pinned by `test_an_unreadable_record_keeps_the_users_agent_edits`, `test_an_update_keeps_an_agent_file_it_cannot_rewrite` and
 `test_an_update_that_needs_consent_leaves_no_agent_file`.
 
 This keeps a user's `model` or `description` across a registry update, a pin-follow
@@ -1948,7 +1953,7 @@ registered zero of them while its `mcpServers` (which need no path) registered
 fine.
 
 Builtin package dirs use **underscores** where the app name uses hyphens
-(`aws-control` ships as `builtins/aws_control`) — the same normalisation
+(`my-app` ships as `builtins/my_app`) — the same normalisation
 `lifecycle._resolve_hook` applies. Without it the lookup missed for every
 hyphenated builtin and fell back to the data home, reproducing the exact silent
 miss this function exists to prevent.
@@ -2680,11 +2685,22 @@ an entry ends, so the next load is attempted at once, when:
 
 **A load asks the host's policy first.** An app that does not run yet is loaded only when the
 governance `apps` scope and the admission policy admit it, the question a restart of its
-backend asks (`hook_reconcile._policy_refusal`), so an app that the command line installed or
+backend asks (`backend_runtime.restart.boot_refusal`), so an app that the command line installed or
 enabled, or a swap brought back, gets no routes, jobs or startup hook while the policy
 excludes it. The refusal counts as a failed load, so the same backoff asks again and a policy
 that admits the app later loads it. A running app is never unloaded by this question.
-Tests: `test/test_hook_reconcile.py`.
+The gateway's own start asks the same before it registers an enabled app's jobs and loads its
+routes and hooks (`hooks_integration.on_gateway_startup`), and writes an `app_hooks_boot` row
+for a refusal. A governance evaluator that fails refuses too, and the reconciler asks again. It
+removes nothing: the app's jobs stay in the store and are refused when they fire
+(`mcp_cron_vet._vet_app_owner_enabled`, [governance](governance.md)). An app that declares no
+hook is not in the reconciler's round, so a job that is new in its manifest is registered at
+the next start. The gateway's stop calls no `on_shutdown` of an app that was never loaded
+because the policy excludes it. First-party code is left out of the admission policy only when
+its copy ships here (`execution.exempt_from_admission`); an install record that says `builtin`
+is not enough.
+Tests: `test/test_hook_reconcile.py`, `test/test_app_hook_health.py`,
+`test/test_cron_app_disabled_fire_time_gate.py`.
 
 **A module body that ends the process is a failed load.** `module_loader.load_app_module`
 runs a hook module's body under `except (Exception, SystemExit)`: a body that raises, calls
@@ -4192,6 +4208,7 @@ this checkpoint. It applies whether or not a handler carries a check of its own.
   after the body upload, and so does `/api/chat/mode`.
 - `POST .../resume` is `HANDLER`, because it opens a persisted transcript that
   usually has no live slot (see below).
+- `POST .../start-now` is `HANDLER`: its handler refuses every app with the same 403.
 
 The question routes (`GET .../question`, `POST .../question/answer`,
 `POST .../question/steer`, `POST .../question/dismiss`)
@@ -4682,7 +4699,8 @@ proof to equal the freshly resolved install row, refusing otherwise with
 `app_trust_switch_not_applicable` or `app_trust_repository_mismatch` and writing
 nothing. It then writes the grant the consent dialog writes for a fresh install
 (binding set, local marker dropped), so no repository byte is fetched under the
-local grant. When the install fails or raises, the local marker is put back
+local grant. When the install fails or raises before the new version is in place
+(no `version_landed` in its result), the local marker is put back
 (only while the binding still names that repository) before the old app is
 restored, so its backend starts admitted. A failure before the take-down puts
 the grant back and then starts the old backend again, because the health watch
@@ -6151,28 +6169,17 @@ because on Windows the copy fails while it holds a file open under the tree. A
 self-managed app (`resources: "app"`) is never taken down: it replaces no installed
 file, and it owns the registrations a deregister would delete. A gateway-managed app
 whose registry entry declares `resources: "app"` takes that path too: once the install has
-written its record self-managed, even if a later step fails, its backend is stopped and
+written its record self-managed, even if a later step fails or the update is cancelled, its backend is stopped and
 `deregister_app` runs in full, since from then on it registers its own. Pinned by
 `test_an_update_takes_the_app_down_only_to_copy_its_files`,
-`test_reinstall_over_an_installed_app_takes_it_down_to_replace_its_files` and
-`test_registry_update_to_self_managed_cleans_up_only_gateway_owned_resources`.
+`test_reinstall_over_an_installed_app_takes_it_down_to_replace_its_files`,
+`test_registry_update_to_self_managed_cleans_up_only_gateway_owned_resources` and
+`test_a_cancelled_registry_update_to_self_managed_still_cleans_up`.
 
 `backend_status.running` on `/api/apps` is likewise read off the record
 (`AppProcess.is_running`) rather than asserted from the record merely existing.
 For an adopted backend, where we hold no handle to poll, "we still track it"
 is the only honest answer and `healthy` is the load-bearing signal.
-
-**A built-in app skipped at boot is reported as unavailable.** When
-`dashboard.routes.system.register` cannot import a built-in app because reading
-its files raises `OSError`, it logs the warning, skips the app's routes and
-records the skip with `apps.builtin_unavailable.record_unavailable_builtin`, on
-the aiohttp application, keyed by the installed-app name (`builtin_app_name`: the
-package name with `_` spelled `-`, pinned for every shipped built-in). `GET /api/apps` and `GET /api/apps/{name}` then carry
-`unavailable: {"reason": "<ExceptionType>: <message>"}` (redacted) on that app's
-built-in record, and the Library tile and the app detail page show it as
-unavailable with the reason (an `ErrorNotice` with the agent hand-off) instead of
-as a working app. A record that loaded
-carries no `unavailable` key. Only `origin == "builtin"` records are stamped.
 
 Writers: `apps/backend_runtime/supervision.py` (`_health_check_loop`,
 `_watch_backend_health`, `_supervise_backend_health`, `_start_health_supervisor`,
@@ -7093,8 +7100,7 @@ narrowest the matcher allows for them, and it also covers `status/refresh`, a re
 the same cached statuses. The page's request carries the owner's session, and the
 handlers refuse an app token (`source_providers._authorize_owner_request`), so the
 app's backend token gains no reach. The repository's copy declares the same list, so it
-adopts with `permission_refusal` None against the frozen copy. Pinned by `test/test_code_review_sage_permission_parity.py` and
-`test/test_builtin_permission_parity.py`.
+adopts with `permission_refusal` None against the frozen copy. Pinned by `test/test_code_review_sage_permission_parity.py`.
 
 Writers: `website/src/app-sdk/PullRequestPanel.tsx`, `website/src/app-sdk/index.ts`,
 `website/public/vendor/kirocrew-app-sdk.mjs`, `website/src/components/pullRequestClient.tsx`,
@@ -7862,19 +7868,19 @@ change lands in its owner.
 | `registry_pipeline/gh_credential.py` | The second attempt at a private `https://github.com/<owner>/<repo>` source: the URL check that is the only repository text reaching a `gh` argv (`_github_https_repo`), the output shape that reads like a private repository (`_private_github_shaped`), the argv-only access check through the hardened `github_runner` (`_gh_access`, causes `gh_missing`, `gh_signed_out`, `gh_no_access`, and `gh_strict_mode` when strict provider-binary mode is on), the network-step env that makes `gh` git's only credential helper (`_gh_credential_env`), and the install banner sentence. Kiro Crew never reads the token; an index-originated fetch never reaches it. Store art retries through it too: the blob proxy (`routes_art._fetch_git_blob`) for an owner-designated, credential-free URL, and the owner-tier prewarm (`store_art._fetch_owner_tier_store_assets`) for a row whose clone URL is the configured registry repo itself |
 | `registry_pipeline/caches.py` | Everything under `cache/app-manifests`: manifest-cache and index-cache identity, paths, TTLs, reads and writes, expiry, garbage collection, and the legacy-filename migration |
 | `registry_pipeline/sources.py` | Which registries are in force: the bundled seed and edition rows, pinned and effective registries, identity keys, trust tiers, clone-host trust and sandbox mode, and the owner-designated same-repo carve-out with its SEL records |
-| `registry_pipeline/recovery.py` | The checkout slot (`app_source_dir`), move-aside with a refreshed retention clock, restore, the restorable subset, and the sweep of `.stale-*` / `.partial-*` siblings |
+| `registry_pipeline/recovery.py` | The checkout slot (`app_source_dir`), move-aside with a refreshed retention clock, restore, the restorable subset, the set-aside of a new clone an update that did not complete left with nothing to restore (`_set_aside_unrecorded_clone`), and the sweep of `.stale-*` / `.partial-*` siblings |
 | `registry_pipeline/clone_metadata.py` | The bounded, sensitive-path-gated reads of an existing checkout's git metadata (`.git/HEAD`, loose refs, `packed-refs`): `_read_git_metadata_bounded`, `_read_clone_branch`, `_clone_branch_matches` and their size limits |
 | `registry_pipeline/process_wait.py` | How the registry waits on a child it spawned: `_communicate_with_timeout` gives it a fixed time and kills its process tree when that runs out; `_communicate_while_progressing` reads the `git --progress` clone or fetch an app install or update runs (its manifest read and its checkout) until it ends, and raises the timeout the caller kills on once git has been quiet for the caller's limit (`_CLONE_TIMEOUT`) or after `_CLONE_CEILING` in all, keeping only the output's tail (`_TRANSFER_OUTPUT_TAIL`) with each progress line reduced to its last state |
-| `registry_pipeline/checkout.py` | The git processes that fill a checkout: fetch by branch or pinned commit, clone-or-pull with origin and branch re-convergence, the origin read, the timeouts, the process-group kill, and the scratch dir a throwaway clone fills: `_mkdtemp_settled` makes it off the loop and removes it when a cancel lands during that hop, and `_rmtree_force_settled` removes it whole before a cancel propagates, waiting up to about three seconds while a file in it is still held open by another process (`_rmtree_force_waiting`). Every probe of the destination and the mkdir of its parent run off the loop, no probe runs between a move-aside and the `try` whose `finally` restores it, and a cancel landing on that `finally`'s probe (`_probe_settled`) is held until the restore has run |
+| `registry_pipeline/checkout.py` | The git processes that fill a checkout: fetch by branch or pinned commit, clone-or-pull with origin and branch re-convergence, the origin read, the timeouts, the process-group kill, and the scratch dir a throwaway clone fills: `_mkdtemp_settled` makes it off the loop and removes it when a cancel lands during that hop, and `_rmtree_force_settled` removes it whole before a cancel propagates, waiting up to about three seconds while a file in it is still held open by another process (`_rmtree_force_waiting`). Every probe of the destination and the mkdir of its parent run off the loop, no probe runs between a move-aside and the `try` whose `finally` restores it, and that `finally` removes the failed clone and renames the old checkout back in one worker (`_put_checkout_back`), through `_probe_settled`, which holds a cancel, and any further one, until the worker has ended |
 | `registry_pipeline/prewarm_batch.py` | How the store-art prewarm waits on its batch: the listing wait, the batch budget and its bounded cleanup, and the one background batch per registry (`_PREWARM_BACKGROUND`) |
 | `registry_pipeline/store_art.py` | Store art for a not-installed app: the manifest paths that name it, and the owner-tier prewarm that writes its manifest and image bytes into the caches the blob proxy serves from, right after a fresh index fetch |
 | `registry_pipeline/indexes.py` | External index fetch, the configured-branch rule, fetch-then-swap caching, load with stale fallback, and the install-time owner-tier confirmation (`_owner_tier_confirmed`). A failed index clone that carries no URL or proxy credential logs git's exit code beside its redacted stderr tail, since the tail of a silent ssh failure is only git's generic `fatal` line |
 | `registry_pipeline/manifests.py` | An app's `app.json` for the store: subdirectory containment, fetch from the verified checkout or a throwaway clone, resolution through the cache, and the merge with its blob-proxy asset paths |
 | `registry_pipeline/catalog.py` | The store listing and lookups: seed, catalog and external precedence, install status, trust fields, refresh, and the row and candidate resolution install and consent go through |
 | `registry_pipeline/install_desktop_gate.py` | The desktop build-step verdict (`_desktop_build_refusal`) and its code `DESKTOP_BUILD_STEP_UNSUPPORTED`, judged on the copy the install would produce (`_installed_tree_preview`) with the runtime's own provisioning predicates, and the build step's probe of it (`_desktop_gate_probe`) |
-| `registry_pipeline/install_rollback.py` | Putting a refused checkout back: the rejected-checkout rollback (`_unpoison_rejected_checkout`), the layout snapshot taken before `onInstall` (`_desktop_layout_present`), and the post-script removal or set-aside of the layout files the script created (`_roll_back_post_script_refusal`) |
+| `registry_pipeline/install_rollback.py` | Putting a refused checkout back: the rejected-checkout rollback (`_unpoison_rejected_checkout`), the layout snapshot taken before `onInstall` (`_desktop_layout_present`), and the post-script removal or set-aside of the layout files the script created (`_roll_back_post_script_refusal`), and the self-managed registration in its worker (`_register_and_check`), which asks the registration, never the file, whether its record is in place (`AppResult.record_written`, which `install_app` and `update_app` set too, through `recorded_outcome.finish_recorded`) |
 | `registry_pipeline/install_clone.py` | Clone and build under the per-app lock: clone or pull, the identity, admission and downgrade gates before the build (`_refuse_identity_mismatch`, `_downgrade_refusal`), the facade's build step, the restore of a same-origin previous checkout when the build fails, the verb-named refusal lines (`_refusal_line`), and the report of the move-asides the install's exits leave retained (`_report_retained_stale_checkouts`) |
-| `registry_pipeline/install.py` | The install transaction: every gate before repository bytes run, the clone and build through `install_clone`, the sandboxed `setup.onInstall` run, the checks after the build and after the script, registration, provenance, and the single restore-and-report `finally` |
+| `registry_pipeline/install.py` | The install transaction: every gate before repository bytes run, the clone and build through `install_clone`, the sandboxed `setup.onInstall` run, the checks after the build and after the script, registration, provenance, and the single restore-and-report `finally`. A self-managed App registers in a worker, which can wait for the record lock, and a cancel is held until it has ended: the checkout that stays is then the one `installed.json` names, also when the registration fails after its record is written. The copy of a managed App holds a cancel the same way. The version, the registry, the commit and the signer are in the one record write. A result that failed after the new version was in place carries `version_landed: true` beside its error, for a managed App too: the trust grant switched for it stays, the old App is not started again, a default install keeps its grant and the turns of a grant it ended are stopped. A gateway process killed in the middle gives no such guarantee |
 | `registry_git_preflight.py` | Outside the pipeline order, importing nothing from it: whether the registry has a `git` to run, on the `PATH` every registry git spawn inherits or, on Windows, in an install folder (`git_unavailable_refusal`, code `git_unavailable`). `install.py` asks it once the row's clone URL is known, before the trust gate, and the registry branch of the update route asks it before it stops the backend |
 
 Imports only point down this order: `subprocess_env`, `git_targets`, `gh_credential`, `caches`,
@@ -8637,7 +8643,7 @@ default, keeps every record, so a kind that never opts in is never pruned.
   name that is not a run id, or a body whose `run_id` differs from its filename is
   skipped, neither counted nor removed. It does not use the agent-facing
   `safe_read_file_bytes_nolink`, whose path screen refuses an app data dir the
-  security lists protect, aws-control's among them. To keep a capped kind's
+  security lists protect. To keep a capped kind's
   record under the scan's size limit, `start` refuses a `dedupe_key` longer than `_MAX_DEDUPE_KEY`
   (512) characters, the one record field a caller supplies without another
   length bound, and the start route answers 400 `invalid_dedupe_key`.
@@ -8646,9 +8652,9 @@ default, keeps every record, so a kind that never opts in is never pruned.
   brings back a run the cap removed. The start route answers with the record as
   it stood at the start (`JobSDK._start_run`) when the record is gone by the time
   it reads it back, so a fast run the cap already removed is not a 500.
-- **Consumer.** aws_control's two backup kinds register with `retention=100`,
-  at or above every reader's window (the Backup row reads 20 of a kind,
-  `_jobs/recent` serves at most 100).
+- **Consumer.** The AWS Control app's two backup kinds register with
+  `retention=100`, at or above every reader's window (`_jobs/recent` serves at most
+  100).
 
 ## 27. The app manager is composed by lifecycle owner
 
@@ -8661,7 +8667,7 @@ which module owns which part, so a change lands in its owner.
 | `manager.py` | The facade: the only import path and patch surface. It defines nothing and installs `kiro_crew._facade_mirror` over the owners below |
 | `manager_records.py` | Where an app lives (`apps_dir`, `app_dir`, `app_data_dir`), its `installed.json` record (`InstalledApp`, `_read_installed`, `_write_installed`), the approved `permissions.api` / `permissions.events` set, the update-in-flight fencing every grant read checks (`staged_app_grants`), the declared entries still waiting for approval that a refusal names (`held_back_app_grants`), `AppResult` and `get_app_manifest` |
 | `manager_tree.py` | Validating a source directory (`_validate_source_path`, `_check_min_version`), the copy (`_copy_app_tree`, `copy_app_tree_as_installed`), the preserved-`data/` rules (`gateway_data_dir_obstruction`, `_owned_data_dir`), `_remove_any_shape` and `InstalledTreeRefused` |
-| `manager_install.py` | `install_app`, `update_app`, the per-app `app_lifecycle_lock` and the scoped `registry_source_repository` |
+| `manager_install.py` | `install_app`, `update_app`, the per-app `app_lifecycle_lock` and the scoped `registry_source_repository`, which carries where a registry install came from into the record write |
 | `manager_activation.py` | `enable_app`, `disable_app` and the governance check every activation passes (`_app_activation_denied`) |
 | `manager_builtins.py` | `register_builtin_apps` and the definitions it reads, the default-on backfill, `resolve_mcp_backend_url`, orphan detection with its cache, and the migrated-builtin cleanup |
 | `manager_external.py` | `register_external_app`, the record of a self-managed app |
@@ -8797,38 +8803,30 @@ this repository without core changing.
 | Seam | Provider protocol | Core caller | With no provider |
 |---|---|---|---|
 | `crew_runtime` | none: the constant stays so a provider module that registers it is not refused | none: `cloud/microvm/recipe.py` reads core's own runtime, `kiro_crew.crew_image.RUNTIME_DIR` (see `cloud.md`, "The crew container runtime") | not asked |
-| `aws_account_policy` | `AwsAccountPolicy`: `resolve_consent_target()`, `configured_region(p)`, `is_sso_profile(p)` | `dashboard/handlers/aws_consent.py` (`s3` / `ce` cards), `dashboard/handlers/aws_project_profile.py` (the project pill) | the consent card names the CLI default chain; the pill probes in the default region and reports a failed probe as `unavailable` |
+| `aws_account_policy` | `AwsAccountPolicy`: `resolve_consent_target()`, `configured_region(p)`, `is_sso_profile(p)` | `dashboard/handlers/aws_consent.py` (`s3` / `ce` cards), `dashboard/handlers/aws_project_profile.py` (the project pill) | the consent card names the CLI default chain; the pill reads the profile's own settings (`deploy.profiles.configured_region`, `sign_in_runs_out`), so it answers the same |
 | `transfer_staging` | none since level 33: the constant stays so a provider module that registers it is not refused | none: `cloud/microvm/api.py` `staging_dir` cuts its directory under core's own root (`deploy/transfer_staging.py`, §50) | not asked |
 | `stopped_loop_tombstone` | `StoppedLoopTombstone`: `keeps_stopped_loop(slot_key, app_id)` | `dashboard/session_directive_apply_monitor.py` `_keeps_stopped_loop` (the stop of a legacy autonudge loop) | the loop row is removed, as for every other legacy loop (see `knowledge.md`, "Repository boundary") |
 | worker slot modes | `register_worker_slot_mode(app_id)`, one per app | `dashboard/chat_handlers.py` `_CREATABLE_MODES` (section 23a) | the chat create paths accept `""` alone, plus an installed app's own id when it declares `permissions.hiddenSessions` (section 23a) |
 
-A builtin app registers from a `seams.py` at its package root. The first lookup of any
-seam, or a `seams.release_app` that runs before any lookup, imports every such module
-once, for each name in `BUILTIN_NAMES`, found by file so that no other app's package is
-imported. A seam therefore answers the same in the gateway, a CLI process and a test.
-That module is imported by core callers that never load the app's backend, so it binds
-paths and small provider objects, and each provider
-method imports what it delegates to at call time. The aws-control package `__init__`
-serves `register_routes` lazily for the same reason. Any other in-process code, such as
-an installed app's `on_startup` hook, calls `seams.register` itself.
+The first lookup of any seam, or a `seams.release_app` that runs before any lookup, runs
+one load: the seams hook of each adopted former built-in's tree and the worker slot modes
+the pin rows froze (below). A seam therefore answers the same in the gateway, a CLI process
+and a test. Any other in-process code, such as an installed app's `on_startup` hook, calls
+`seams.register` itself.
 
-An installed copy of a builtin (an adopted former built-in, section 33) registers under
-the builtin's id from its `on_startup`, so its provider answers while it is loaded,
-whether its `on_startup` runs before or after the one-time load: a load that finds the
-seam already held by the same id keeps the builtin's provider for the hand-back only.
-Its provider imports the copy's own modules at call time, and a disable, an update or an
-uninstall unloads them (`module_loader.unload_app_modules`), after which it could only
-raise. The unload therefore calls `seams.release_app(name)`. It first runs the one-time
-load if no lookup has run it yet, then hands each seam that app holds back to the
-provider its builtin's `seams.py` registered during that load (kept in
-`_builtin_providers`). The core feature then answers from the wheel copy exactly as it
-did before adoption, whether or not the app is enabled. A seam no builtin provides stays
-with its app, and a builtin's own provider is never touched. A CLI process, and a
-gateway that boots with the app disabled, never run the copy's `on_startup`, so the
-builtin's provider answers there throughout.
+An adopted former built-in (section 33) may also register from its `on_startup`, under its
+own id: a one-time load that finds the seam already held by the same id keeps its provider
+for the hand-back only. Its `on_startup` provider imports the app's own modules at call
+time, and a disable, an update or an uninstall unloads them
+(`module_loader.unload_app_modules`), after which it could only raise. The unload therefore
+calls `seams.release_app(name)`. It first runs the one-time load if no lookup has run it
+yet, then hands each seam that app holds back to the provider its tree's hook registered
+during that load (kept in `_builtin_providers`). A seam no hook provides stays with its
+app. A CLI process, and a gateway that boots with the app disabled, never run
+`on_startup`, so the hook's provider answers there throughout.
 
 A provider answers whether or not its app is enabled, because the core features above
-worked with aws-control switched off (its default). The one exception is a provider an
+work with the app switched off. The one exception is a provider an
 app's context registered (seam level 66, below), which answers only while that app's
 code is loaded. One app holds a seam: a second app
 registering it is refused with `ValueError`, so the answer cannot depend on import order.
@@ -8838,7 +8836,7 @@ never the registry's, so a provider module registering from another thread canno
 deadlock it; a seams module therefore only registers while it is imported, and never
 looks a seam up. The registry is process state and holds no per-caller data.
 
-`test_app_seams.py` pins the registry, the shipped providers, an installed copy's
+`test_app_seams.py` pins the registry, an installed copy's
 provider answering when it registers before the first lookup, the hand-back on its
 unload before or after that lookup, and each core caller's answer with no provider.
 
@@ -8876,8 +8874,8 @@ the process, whether or not the app is enabled, as a wheel copy's do. Pinned by
 `test_core_aws_control_decoupling.py` is the gate: no module
 under `src/kiro_crew` outside `apps/builtins/`, and no `scripts/` file, imports
 `kiro_crew.apps.builtins.aws_control` in any form. The string constants there that still
-name the package are a pinned list that may only shrink (see `aws-control.md`,
-"Repository boundary"). Its scans are the shared `test/core_app_independence.py`.
+name the package are a pinned list that may only shrink: one is left, the audit id its
+earlier releases use (§ 33, "What core keeps for AWS Control"). Its scans are the shared `test/core_app_independence.py`.
 
 **From an app's own context (seam level 66).** The one-time load calls an adopted tree's
 hook with no context, so a provider that must call the gateway on the app's behalf
@@ -8908,7 +8906,7 @@ the private module a wheel copy imports:
   private `seams.register` cannot replace a context-held seam under any id. Among
   in-process apps a declared seam is first-come, as the private registry already was:
   once the wheel copy is gone, an enabled app can hold `aws_account_policy` while
-  aws-control is off (its default), and aws-control's own later registration is then
+  aws-control is off, and aws-control's own later registration is then
   refused with `PermissionError`; the app should log or surface that refusal so an
   operator can see why the consent target fell back.
 - **The load's, and released with it.** Each context records the module loader's load
@@ -9090,8 +9088,8 @@ re-registration that changes nothing else logs no `grants_widened` and its messa
 for nothing, because the page offers nothing.
 The widening check asks provenance only when agent tools are held back. The self-managed
 registry install computes that provenance off the event loop and passes it through
-`register_external_app(third_party=...)`, so registration does not scan shipped apps
-on the loop. Synchronous callers may omit it and compute it in the widening check.
+`register_external_app(tools=...)`; the registration itself runs in a worker too.
+Synchronous callers may omit it and compute it in the widening check.
 
 A dashboard user can also turn a tool off. The detail page's agent tools card
 (`AppDetailAgentTools`) has a switch for each approved tool (on) and each revoked one
@@ -9189,8 +9187,9 @@ tool's post carries the lenient key, as every core post does.
 
 A name any other `kirocrew-core` domain declares is never an app's: the domain drops it,
 so a core tool keeps its name, its schema and its handler. That holds in every session,
-also for the names only some sessions list: `sessions_overview`, `sessions_find` and
-`open_in_app` (the desktop agent's chat alone) are never an app's.
+also for the names only some sessions list: `sessions_overview`, `sessions_find`,
+`open_in_app`, `screen_draw` and `screen_clear` (the desktop agent's chat alone) are never
+an app's.
 
 **The call.** `app_agent_tool` posts `{"tool", "arguments"}` to `POST /api/app-tools/call`,
 one fixed core route in `_STRICT_INTERNAL_API_PATHS`, and waits the tool's
@@ -9990,7 +9989,10 @@ whose other routes work.
 **Owner gate.** `AppContext.require_owner(request, operation)` is
 `require_owner_dashboard_request` with the audit operation `<ctx.name>.<operation>`.
 It returns `None` for the owner and the host's own refusal (403 `owner_only`, or the
-stale-session 401) for everyone else, app tokens included. The app chooses where to
+stale-session 401) for everyone else, app tokens included. On a Shared Crew a teammate
+passes, as on core's routes; `host_only=True` (level 115) hands the same argument on and
+refuses them, for an app's action that `OWNER_RULES` would keep for the owner if core had
+it ([shared-crew](shared-crew.md#adding-a-feature-that-needs-a-permission)). The app chooses where to
 call it. A non-identifier `operation` is audited as `<app>.unnamed`, and the request is
 still denied, so an app cannot write free text into the audit log or attribute a row
 to another app. A refusal of an app token also names the token's app in the row's
@@ -10613,9 +10615,9 @@ credential pass), `apps/app_turn_transcripts.py`, `session_map_selection.py` (th
 
 `AppContext.lifecycle` is part of level 2 (§37 raises `APP_SDK_LEVEL` to 3): an
 `AppLifecycleSDK` (`apps/lifecycle_sdk.py`) bound to `ctx.name`, the public form of
-the `apps.manager.is_app_enabled` / `app_lifecycle_lock` pair that the aws-control
-built-in reads for its own name (Auto-Improvement's repository still reaches that pair by
-private name through its `_host`).
+the `apps.manager.is_app_enabled` / `app_lifecycle_lock` pair that a built-in reads for
+its own name (Auto-Improvement's repository still reaches that pair by private name
+through its `_host`).
 
 - `is_enabled()` is `apps.manager.is_app_enabled(ctx.name)`: blocking, read-only,
   no record reads `False`.
@@ -11027,28 +11029,13 @@ ordinary registry install. A record that cannot be read, a path occupied by some
 else, or a swap in flight (`_update_in_progress`) keeps today's behaviour. It can
 only remove first-party status, never grant it. It gates:
 
-- the `BUILTIN_NAMES` route loop (`dashboard/routes/system.py`): no route,
-  `on_startup` or `on_cleanup` from a released package. The loop reads the set from
-  the app key `RELEASED_BUILTIN_PACKAGES`, which `_apply_builtin_adoptions` fills
-  right after APPLY, off the event loop, from `released_builtin_packages` (every
-  package dir mapped to its manifest name in one walk of the shipped manifests,
-  without importing a package, and only a pinned or marked name asked, so a host
-  with no pin and no marker walks nothing); with the key absent every package
-  registers;
-- the `on_disable` import of `apps/routes_enable.py` (the check awaited off the
-  loop), and the `mcp-<pkg>` CLI verb (refused with a pointer to
-  `kirocrew app mcp <name>`), through the one-package form
-  `builtin_package_released`;
 - `execution.shipped_builtin_app_root`, so every root chooser
   (`hooks_integration._app_hook_root`, `bridges_sources`, `lifecycle`,
   `manager_lookup`, `manager_activation`, `bridges_crons`, `bridges_mcp`,
   `backend_runtime.startup`, `backend_runtime.restart`, `cron_sdk`, `backend`, `bridges`,
 `manager`, `app_agent_tools`, `webhook_sources`) resolves the data-home tree for
   a released name, and `is_builtin_app` and the PreToolUse first-party sets drop
-  it; the same answer keeps the wheel's `agent_placeholders` module unimported for
-  any template naming only the host placeholder set
-  (`bridges_agents._shipped_builtin_placeholder_values`, §34), so the adopted
-  agents render from that set;
+  it;
 - the core's packaged skill copies (`builtin_skills/`, `app: <name>` frontmatter),
   through `released_builtin_names` (only a pinned or marked name asked):
   `skills_builtin_sync._ensure_builtin_skills` neither installs nor updates a copy
@@ -11368,8 +11355,8 @@ Every other core path that reads the wheel copy to decide a limit or a grant fin
 none. The table names each, what it does then, and which way it fails. Rows 1 to 4, 6, 7
 and 9 are handled by the frozen copy above, so they block no deletion whose row carries
 it. Row 5 is handled the same way for a copy that registers a worker slot mode alone
-("The row carries the copy's worker slot mode" above). Row 5, for a provider seam, is an
-open blocker for deleting the copies of the apps it names. Row 8 follows
+("The row carries the copy's worker slot mode" above). Row 5, for a provider seam, is
+met by the tree's own registration, so it names no app. Row 8 follows
 from rows 1 and 7: an app they alone held back now adopts once its row carries the
 frozen copy, so its App Store install never reaches row 8's dead end. Row 10 blocks
 nothing. Rows 1 to 6 and 9 are pinned by
@@ -11395,7 +11382,7 @@ frozen-copy tests above; row 8 reads no wheel file; row 10 is no limit.
 | 2 | the own-server grant (`builtin_adoption_gate.adopted_app_own_mcp_servers`, with the wheel agent map `execution.builtin_app_agents`) | **handled**: the frozen `mcpServers` and `agentNames` keep the grant the copy gave; a row without them grants nothing, so an adopted app's calls to its own servers ask and an unattended run is refused when its card expires | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 3 | the `agentTools` ceiling (`app_agent_tools.adopted_first_party_apps`, `_within_wheel_copy`) | **handled**: the frozen `agentTools` is the ceiling and stays in the deny universe; a row without it lists nothing, and a call is refused as `unknown_tool` (`dashboard/handlers/app_agent_tools.py`, `mcp_tools/app_tools.py`) | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 4 | the gate's `app-own-tools` row (`own_agent_tools.gate_grants`: the wheel agent map and the wheel `agentTools`) | **handled** through the frozen `agentNames` (frozen beside a server or a tool) and row 3; a row without their frozen inputs approves nothing, so the app's own agent's calls to its own tools ask | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
-| 5 | the built-in seam providers (`seams._load_builtin_seams` imports `builtins/<package>/seams.py`) | a worker slot mode is **handled**: the row's frozen `workerSlotModes` is registered in its place ("The row carries the copy's worker slot mode" above), so design-critique's, frozen in its row, stays in `chat_handlers._CREATABLE_MODES`; a row without it leaves the mode out, so unless the app may hide sessions (section 23a) `POST /api/chat/slots` refuses it and a send that recreates the slot drops it to `""`. A provider is **handled from level 33** for a record adopted under pin trust whose tree ships the `backend.seams:register` hook (§30, "An adopted tree whose wheel copy is gone"); without such a record or hook it answers None, so its core callers degrade. The pinned aws-control tree's hook registers nothing: the tree registers `aws_account_policy` through `ctx.seams` (level 66) while the app is enabled, which is refused while its wheel copy holds the seam, so the copy's provider answers until the deletion; after it, the seam's core callers degrade while the app is off. The pinned aws-control tree registers no `crew_runtime` provider, which no core caller asks. `transfer_staging` needs no provider since level 33 (§51) | fail-closed only past the frozen mode (worker slot mode); breaks, fail-closed, without a pin-trusted tree that ships the hook (providers) | aws-control, until the deletion PR removes its line |
+| 5 | the built-in seam providers (a deleted copy's `builtins/<package>/seams.py`) | a worker slot mode is **handled**: the row's frozen `workerSlotModes` is registered in its place ("The row carries the copy's worker slot mode" above), so design-critique's, frozen in its row, stays in `chat_handlers._CREATABLE_MODES`; a row without it leaves the mode out, so unless the app may hide sessions (section 23a) `POST /api/chat/slots` refuses it and a send that recreates the slot drops it to `""`. A provider is **handled from level 33** for a record adopted under pin trust whose tree ships the `backend.seams:register` hook (§30, "An adopted tree whose wheel copy is gone"); without such a record or hook it answers None, so its core callers degrade. The pinned aws-control tree's hook registers nothing: the tree registers `aws_account_policy` through `ctx.seams` (level 66) while the app is enabled, so while the app is off the consent card degrades and the project pill reads the profile's settings itself. Releases 0.1.2 and 0.1.8, which a host may have adopted, register it from the hook, so there it answers whether or not the app is enabled. No core caller asks `crew_runtime`. `transfer_staging` needs no provider since level 33 (§51) | fail-closed only past the frozen mode (worker slot mode); breaks, fail-closed, without a pin-trusted tree that ships the hook (providers) | none: no copy that ships registers a provider |
 | 6 | the built-in host grants (`builtin_host_grants.builtin_host_grants` imports `builtins/<package>/host_grants.py` only) | **handled**: the row's frozen `hostGrants` stands in (`builtin_host_grants.frozen_host_grants`, § 34): its relay credential paths stay in `kiro_relay.limits`' relay refusal whatever the record (read on each request; while that read raises, every path a frozen row could name is refused), and its strict internal paths, BUILD rlimit and forwarded variables apply only to a record adopted under pin trust; a row without it grants nothing, so dev-fleet's two pod-token mint routes would leave the relay refusal, which `adoption_pin.py verify` refuses for a copy that shipped grants | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 7 | the record's `app.json` copy and approved grants, which `register_builtin_apps` rewrites from the wheel at every start | **handled**: both stay as the host's last release left them, so E9 and the swap read the row's `deletedCopy` instead (`builtin_adoption_baseline.no_copy_baseline`, "The row freezes the deleted copy for E9" above): the host adopts with the grants the last copy's registration would have stored; a row without one vouches for nothing, so any declared grant is `permission_widening` | fail-closed only past the frozen copy | none once the deletion PR freezes the copy (`adoption_pin.py freeze`) |
 | 8 | not a wheel read: `registry_pipeline/install._adoption_pending` with `builtin_adoption.pending_install_refusal` | when STAGE is refused (rows 1 and 7), the builtin-owned record runs no code and an App Store install is refused `adoption_pending` with a message saying the app "stays a built-in app", which no longer holds: a dead end | fail-closed, no way out | the apps of rows 1 and 7 |
@@ -11494,7 +11481,7 @@ reason code stays
 exceptions, and the real swap agreeing with E9 on each carried family while leaving its
 held entries unapproved), the `update_gated_flag` and `member_threads` cases of
 `test_a_pin_that_declares_more_than_the_frozen_copy_is_held_back`, and, on the record
-path of the shipped copies, `test/test_builtin_permission_parity.py`; the `hostData`
+path of the copies, each app's `test/test_<app>_permission_parity.py`; the `hostData`
 entries only the owner approves by `test/test_builtin_host_data_owner_only.py`.
 
 A `config.json` write refused because the file has a change made outside Kiro Crew
@@ -11845,17 +11832,40 @@ the repository's list adopts with no widening (`widening_refusal` against
 beside them. Agent Worlds declares the host paths its page calls the same way (§18j).
 AWS Control declares `=/api/aws/consent`: its page's consent card reads, records and
 withdraws the person's confirmation of a paid service there (`GET`, `POST` and `DELETE`
-on the one path), which the built-in page calls as dashboard code. The exact entry admits
-that path alone, no child of it and no other `/api/aws` route. The page's request carries
-the owner's session, and the handler refuses every app token and every caller but the
-owner (`dashboard/handlers/aws_consent.py`, `dashboard_owner_required`), so the backend
-token gains no reach. The route serves every paid service `aws_consent.GATED_SERVICES`
-names and an entry cannot name a query value; the built-in page asks it only for `s3` and
-`ce` (`AwsControlPage.tsx`, `ConsoleView.tsx`), and the repository's page sends nothing
-for any other service. The pinned commit, which declares only the app's own namespace and
-forwards the card through it, still adopts; a bare or wildcard consent entry is
-`permission_widening`. Pinned by `test/test_aws_control_permission_parity.py` and
-`test/test_builtin_permission_parity.py`.
+on the one path). The exact entry admits that path alone, no child of it and no other
+`/api/aws` route. The page's request carries the owner's session, and the handler refuses
+every app token and every caller but the owner (`dashboard/handlers/aws_consent.py`,
+`dashboard_owner_required`), so the backend token gains no reach. The route serves every
+paid service `aws_consent.GATED_SERVICES` names and an entry cannot name a query value;
+the app's page asks it only for `s3` and `ce`. A list without the entry, as the app's
+earlier releases declare, still adopts; a bare or wildcard consent entry is
+`permission_widening`. Pinned by `test/test_aws_control_permission_parity.py`, which reads
+the copy the pin row froze.
+
+**What core keeps for AWS Control.** AWS Control (`aws-control`) ships no wheel copy and
+keeps only its pin row, at `KiroCrewCaptain/kirocrew-app-aws-control` with `minAppSdkLevel`
+68 (the backend SDK's `blocking_pool`). Its own contract, the drive, the library, the
+backups, the share links and the costs, lives in that repository. The row's frozen
+`hostData` has the last copy's six entries, so adoption holds the seventh one the pinned
+tree declares, `export.sessions.attachments`, until the owner approves it. Core keeps four
+things that name the app or serve it:
+
+- the `apps/aws-control/data` leaf (`sandbox_leaves.py`, `security/paths_lists.py`):
+  `backup.json` in it holds the nightly backup's owner authorization, whatever release
+  runs, so no agent may read or write it;
+- the `aws-control-staging` leaf (the same two files and `sandbox_precreate.py`): releases
+  0.1.2 to 0.1.8 of the app stage transfers there. Later releases use the gateway's own
+  `transfer-staging`, which has exactly the same disposition
+  (`test_deploy_transfer_staging.py::test_both_staging_leaves_carry_one_disposition`);
+- the `aws_control.conversation_export` audit id in `hooks._AUDIT_ONLY_READ_IDS`, which the
+  same releases use: without it their sessions backup leaves the terminal's conversations
+  out. Releases 0.1.2 to 0.1.7 also register the `crew_runtime` and `transfer_staging` seams;
+- `s3` and `ce` in `aws_consent.GATED_SERVICES`, the consent route and
+  `components/AwsConsentGate.tsx`: they serve every app's paid `ctx.aws_cli` calls (§ 51),
+  and the gate also serves the voice, dictation and knowledge settings.
+
+A host keeps an adopted release until its owner updates the app, so the first three stay
+until no supported host can run one of those releases.
 
 Design Tweak (`design-tweak`) ships no wheel copy and keeps only its pin row
 (`apps/adoption-pins.json`) at `KiroCrewCaptain/kirocrew-app-design-tweak` with
@@ -12167,14 +12177,8 @@ of a built-in's state out of a layout core created, is a core row keyed on the a
   call, so an app that states the contract reads what is rendered. Every value is
   computed in the gateway and none is read from a file, and rendering grants nothing:
   the rendered config passes through the same MCP policy, tool ceiling and
-  auto-approve strip as one naming no placeholder. A built-in may also ship
-  `agent_placeholders.py` with a `placeholder_values()` that adds its own; a result
-  that is not a `{"{NAME}": str}` mapping is refused whole. While its wheel copy is the
-  one registering, every value is taken. For a released name (§33) the module is
-  imported only when a template names a placeholder outside the host set, and only
-  those names are taken from it, and a tree naming the host set alone never imports
-  it, so it keeps registering once the package leaves core. No shipped built-in has
-  the module today: PPTX Maker's, the one that did, left core with its package. Its
+  auto-approve strip as one naming no placeholder. PPTX
+  Maker's core package also had a module of its own that added names. Its
   adopted tree names the host set alone; a tree adopted at its earlier pin `8fa8a42`
   (pinned on main for under a day, in no release tag) names the built-in's own
   `{ENGINE_ROOT}` family. The module spelled those four in host placeholders
@@ -12182,8 +12186,7 @@ of a built-in's state out of a layout core created, is a core row keyed on the a
   row, so a record adopted under pin trust takes them from the row and keeps its
   agents (§ 33, "The row carries the copy's own agent placeholders"). A placeholder no
   source computes leaves the template unrendered and the agent unregistered. Tests:
-  `test/test_app_bridges_agent_configs.py` (`TestABuiltinsOwnPlaceholderModule`, on a
-  fixture package, and `TestATreeAdoptedAtAnEarlierPinOnceThePackageLeft`) and
+  `test/test_app_bridges_agent_configs.py` (`TestATreeAdoptedAtAnEarlierPinOnceThePackageLeft`) and
   `test/test_builtin_adoption_placeholder_spellings.py`. App authors:
   `docs/app-kit/manifest-reference.md` "Host paths in an agent file".
 
@@ -15908,7 +15911,10 @@ restored sidebar row's window in with `load_window_off_loop`, and `send` raises
 `PermissionError`, for any other slot, before touching it. The ones the gateway carries
 out by key (`send`, `reserve`, `set_title`, `stop_turn`, `arm_nudge`) also require the
 object to be the live slot under its key (`_require_live`): an object the app kept
-after archiving still carries its stamp, while the key may hold another app's slot. `get`, `restore` and
+after archiving still carries its stamp, while the key may hold another app's slot.
+`start_now` (level 116) runs the same `_require_live` check and answers the Start now
+route's `slot_not_found` body instead of raising; on the app's own slot it runs Shared
+Crew's Start now with the caller `app` ([shared-crew](shared-crew.md#start-now)). `get`, `restore` and
 `transcript` answer only the app's own slot: a restored transcript another owner holds
 is not returned, a foreign live slot's transcript is `[]`, and a saved transcript is
 read (off the loop) only when its metadata's `app` is `ctx.name`. `slots` (level 24)
@@ -17461,8 +17467,8 @@ call reads the grant again: the live manifest must still
 declare that call's own operation (`not_declared`), the owner's approved set must hold it
 (`staged_app_grants`, `not_approved`), and the owner's enable must stand, read from the sandbox-sealed marker `host_exec_grants.host_exec_granted`
 (`not_enabled`); a grant that cannot be read is `not_enabled`. An adopted former built-in
-may declare only operations its wheel copy declares (E9), so the aws-control wheel copy
-declares the whole table.
+may declare only operations its wheel copy declared (E9), so the aws-control pin row's
+frozen copy declares the whole table.
 
 **An allowlist, narrowed to the calls the app builds.** `aws_cli_operations.OPERATION_FLAGS`
 maps each `(service, operation)` that aws-control's own backend builds today, read from its
@@ -17675,7 +17681,8 @@ target check: the target is always the gateway's own to judge.
 | Route | Who | What |
 |---|---|---|
 | `POST /api/gateway/live-target/cutover` | the machine owner | The cutover, staged cancel and undo: `{path, dry_run?, expected_staged?, undo?}`, answered with the cutover's own result. The shared owner gate, with this path in the `gateway.cutover` row of `teammate_rules.OWNER_RULES`, so a teammate, an app token, an internal-secret caller and every other session are refused `403 owner_only` |
-| `GET /api/gateway/live-target` | an app token holding `=/api/gateway/live-target` | The pointer state: `{ok, live, staged, staged_cancel_available, previous, live_verified, service}`, paths and the service facts (level 78, below) and no secret |
+| `POST /api/gateway/live-target/restore` | the machine owner (level 117) | The way back: `{dry_run?}`. Clears the pointer and the service definition a cutover staged (the systemd drop-in, or on launchd the installer's launcher is written back from the record `gateway_cutover.installer_launcher` kept) and restarts into the installed build, behind the cutover's lock, latch, removal-lease and pod checks (`gateway_cutover.restore_installed`). A staged-only restore, where no manager can restart the gateway, clears the pointer and sets `restore_restart_pending` until the owner restarts the gateway by hand; until then every in-place restart (`POST /api/restart` and its callers, and the CLI's in-place mode) refuses, because it would exec the worktree's interpreter again (`restore_pending`). A restore refuses `restore_installed_missing`, before it restarts and with everything unwound, when the program the installed definition runs is not an executable file, `restore_installed_unverified` when the service manager does not say which program that is, and `restore_installed_is_a_checkout` when that program lies inside a Kiro Crew checkout. When this process never ran the checkout (a staged cutover that was not applied), the restore only clears the pointer and restarts nothing, even where a manager could, and answers `cleared_only` with plan `restart: "none"`, waiting on no restart. An installer launcher is one whose program lies outside every Kiro Crew checkout, both as written and as its symlinks resolve, so another worktree's `service install` is not taken for it; the saved launchd record is held to the same rule when it is read. A program counts as runnable only when it is an executable file and, for a `#!` script, the interpreter its first line names (with `env X`, X on the gateway's `PATH`; in the `/bin/sh` script pip and uv write for a Python whose path is long or holds a space, that Python) is one too (`installer_launcher.program_runs`). Same owner gate, `gateway.cutover` row and audit row as the cutover |
+| `GET /api/gateway/live-target` | an app token holding `=/api/gateway/live-target` | The pointer state: `{ok, live, staged, staged_cancel_available, previous, live_verified, pinned, restore_restart_pending, service}` (`pinned` and `restore_restart_pending` from level 117), paths and the service facts (level 78, below) and no secret |
 | `POST`, `PUT`, `DELETE /api/gateway/live-target/removal-lease` | an app token holding `=/api/gateway/live-target/removal-lease` | Take (`{path}`, answers `{granted, token}`), renew and release (`{token}`) a lease that holds a cutover off while a worktree is removed |
 | `ctx.checkout_start_reservation(path)` (level 57, in-process) | an app holding `=/api/gateway/live-target/removal-lease` | Hold a checkout against removal leases while a start from it runs in the gateway |
 
@@ -19344,7 +19351,9 @@ write, until it is repaired or removed. `updated` posts "`<name>` updated to `<v
 installed record reports afterwards. An apply that succeeds but leaves the installed
 version where it was (the clone carries an older `app.json` than the index row says)
 is `no_change`: one note, and that published version is not retried, so the app is
-not rebuilt every interval. `needs_consent`
+not rebuilt every interval. An apply that failed after the new version was in place
+(`version_landed`) is judged the same way, and its `updated` note says that the setup did
+not finish and carries the redacted error. `needs_consent`
 posts one needs-consent note, titled `<name> <version> wants new permissions` with a body
 that starts with the permissions it adds (the feed truncates a row at its end), whose
 "Review update" action (id `review`) only opens the app page, and that version is not
@@ -19725,7 +19734,11 @@ grant is otherwise judged as before (`works_now`). The sweep stops the turns liv
 reads the grants, so a turn an App turned on again starts during an earlier cancel's wait
 is not stopped; a turn that registers later under a grant that ended is refused by its own
 admission (`runs_listed_bot`), which runs after it registers. A committed change whose
-sweep raises still answers its success (`stop_ended_grant_turns_after`). When the revoke write fails the uninstall still
+sweep raises still answers its success (`stop_ended_grant_turns_after`). The update, the
+registry install and the background updater run the sweep after a failure and a cancel
+too, because the new version can be in place by then; one that changed nothing ended no
+grant and stops nothing. An external registration does the same, and holds a cancel until
+its worker has ended. When the revoke write fails the uninstall still
 goes on, the failure is an audit row (`local_auth.installed.revoke`, outcome `failed`,
 the error type and grant id only), the token is refused because the owner-enable marker
 is gone and because `verify` compares the grant's install with the App's current one
@@ -19733,8 +19746,10 @@ on every request, the next enable never keeps a grant made for an earlier instal
 the name,
 and the next gateway start revokes it (`crew_api_grant.reconcile_after_listen`, a tracked
 task after the listener serves, from `app_platform._kick_interrupted_update_sweep`, which
-holds each listed App's lifecycle lock and only revokes, pauses or narrows). It goes through
-the Apps that have a grant, one by one (`crew_api_grant._reconcile_app`). That start revokes
+only revokes, pauses or narrows). It goes through
+the Apps that have a grant, one by one (`crew_api_grant.reconcile_app`), and holds the
+lifecycle lock of the one it judges only, so a change of another App does not wait for that
+App's locks; two changes of the grant record still take turns. That start revokes
 a grant whose App folder is gone, holds only the `data/` an uninstall kept, or holds
 another install; an App whose files are still
 there but whose record or install cannot be read keeps its grant, and so does one whose
@@ -19743,8 +19758,9 @@ of an App that is on to its approval, read and settled. It reads the App's folde
 enable marker and approval and writes the
 grant under the App's record lock, taken before the grant record's lock as an enable takes
 them, so what another process installs, updates, enables or approves meanwhile is kept. It
-does not wait for that lock: the grant of an App another writer is changing is left to that
-writer or a later start, with a log line, and each request still refuses the token of an App
+waits for that lock at most `RECORD_LOCK_SECS` (10 s), since some holders change no grant:
+the grant of an App whose lock is still held then is left to the App's
+next record write or a later start, with a log line, and each request still refuses the token of an App
 that is gone or off and bounds the others by the live approval. While its install
 cannot be read `verify` refuses that grant's token, and while its record cannot be read
 the grant has no effective scope. An unreadable or unparsable protected approval record,

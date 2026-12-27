@@ -1,20 +1,20 @@
 ---
 title: Connection cards and OAuth apps on one page, MCP Servers on the rail, sharing up top
-status: implemented
+status: partial
 author: iamwhatever
 created: 2026-11-10
 last-audited: 2026-11-20
 audited-at: c157748343
 doc-pr: 34287
 implementation-prs: [34353, 36241]
-tracking-issues: []
+tracking-issues: [59280]
 supersedes: []
 superseded-by: []
 ---
 
 # RFC: Connection cards and OAuth apps on one page, MCP Servers on the rail, sharing up top
 
-- Status: implemented. These are the product owner's decisions, given
+- Status: partial. §1 to §6 are on main; §7 is not built yet. These are the product owner's decisions, given
   2026-11-10, for a personal single-user tool. Built by
   [#34353](https://github.com/kirodotdev/KiroCrew/pull/34353) (one Connections
   page at `/settings/connections`, MCP Servers page with sharing on top) and
@@ -24,6 +24,7 @@ superseded-by: []
   checked at `8f6fe6dbfe` (main).
 - Author: iamwhatever
 - Amended 2026-11-12 (owner decision): MCP Servers is a Customize tab beside Skills (`/capabilities?tab=mcp-servers`), not its own rail row. `/mcp` redirects there and keeps `?view=`. §4 below is superseded on placement only; the page content (§5) is unchanged.
+- Amended 2026-12-26 (maintainer decision, [#59280](https://github.com/kirodotdev/KiroCrew/issues/59280#issuecomment-8090943396)): §7 moves both pages under one Settings tab and changes how a server is added. It supersedes §2.4 and §2.5 where they differ. Not built yet; the code comes in follow-up pull requests linked from the issue.
 
 ## 1. Today
 
@@ -244,3 +245,38 @@ half of them in tests. The parts:
 - Doc and tip URL updates, and generated-file regeneration.
 
 `feature-map/README.md` lists the new component files.
+
+## 7. Amendment 2026-12-26: one place in Settings
+
+A user reported in [#59280](https://github.com/kirodotdev/KiroCrew/issues/59280)
+that MCP servers are too hard to manage: Settings has no row for them, adding
+one means choosing between two dialogs and then finding a switch, and every
+failure reads "Error". The maintainer reviewed renders of the real dashboard
+and decided this on 2026-12-26
+([decision](https://github.com/kirodotdev/KiroCrew/issues/59280#issuecomment-8090943396)):
+
+1. **One Settings tab.** The tab `connections` is labelled **Connections & MCP**
+   and sits under Agent Harness. It has two pages, Connections and MCP Servers.
+   They stay two separate lists.
+2. **Customize keeps its tab.** Customize → MCP Servers stays where it is. Both
+   places show the same page component, so they cannot drift apart.
+3. **Three views.** The MCP Servers page has **Installed**, **Browse** and
+   **Sharing**. The sharing hero of §2.5 is at the top of the Sharing view, not
+   above every view.
+4. **One Add button.** It replaces Add Server and Add Custom. It leads to Browse
+   (pick from a store) or to Add your own (paste an address, a command or JSON).
+5. **Adding turns the server on.** The dialog first shows what will run. Then Add
+   adds the server and turns it on. For a store server, a switch in the dialog
+   adds it without starting it. The API keeps its old behaviour: a caller that
+   does not ask for it still adds a server switched off.
+6. **Stores.** The official registry, GitHub's and Docker's are on from the
+   start. The operator can turn each off and add a registry of their own.
+7. **Policy.** A new policy scope covers every server, including one added by
+   hand. A policy without that scope behaves as before.
+8. **Statuses.** A server says in plain words what its state is and offers the
+   one action that helps.
+9. **GitHub.** The GitHub connection takes an access token. The way with an own
+   OAuth app stays.
+
+The redirects of §2.6 keep working. Their targets become the two pages of the
+Settings tab for Connections, and the Customize tab for MCP Servers.

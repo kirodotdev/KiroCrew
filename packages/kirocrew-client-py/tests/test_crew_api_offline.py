@@ -85,7 +85,7 @@ def test_every_operation_name_is_a_listed_verb_then_a_noun() -> None:
     assert len(NAMES) == len(set(NAMES.values()))
     assert {op.spec_id: op.id for op in api.OPERATIONS.values()} == NAMES
     for new in NAMES.values():
-        assert re.match(r"^(list|get|create|update|delete|decide|revoke|cancel|resume|run|search|rotate|close|reopen)[A-Z][A-Za-z]+$", new), new
+        assert re.match(r"^(list|get|create|update|delete|decide|renew|revoke|cancel|resume|run|search|rotate|close|reopen)[A-Z][A-Za-z]+$", new), new
 
 
 @pytest.mark.parametrize(("where", "name", "example"), _examples(), ids=lambda v: v if isinstance(v, str) else "")
@@ -279,6 +279,21 @@ def test_a_request_model_goes_out_under_the_spec_field_names() -> None:
     assert len(seen) == 2
     for request in seen:
         assert json.loads(request.content)["text"]["format"]["schema"] == {"type": "object"}
+
+
+def test_the_entry_grant_model_reads_and_sends_its_own_fields() -> None:
+    """Code that builds an entry grant works on the model's named fields and passes it as it is."""
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(201, json={})
+
+    body = models.CreateEntryGrantRequest(kind="entry", client_name="CI", scopes=["responses:write"])
+    assert (body.client_name, body.scopes) == ("CI", ["responses:write"])
+    with pytest.raises(CrewResponseError):
+        api.create_owner_entry_grant(_crew(handler, token="tok-1"), body)
+    assert json.loads(seen[0].content) == {"kind": "entry", "client_name": "CI", "scopes": ["responses:write"]}
 
 
 def test_a_chat_is_created_with_the_key_and_no_body_and_the_201_is_its_row() -> None:

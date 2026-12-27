@@ -90,10 +90,12 @@ def begin_member_consolidation_pass() -> Token[_MemberPassRuntime | None]:
     then the kind labels or the lesson quotes). Outside a pass each call starts
     its own engine process and retires it. Inside one, the first call keeps its
     ``memory-consolidation:<store>:<id>`` key, each later call on the same store
-    starts on a fresh conversation of that runtime (``new_conversation``), and
-    :func:`end_member_consolidation_pass` retires it the way one call's end did.
-    A call that cannot reuse it (another store, a failure, a provider without
-    ``new_conversation``) takes the one-call path.
+    first empties the conversation the call before it left (``new_conversation``),
+    and :func:`end_member_consolidation_pass` retires it the way one call's end did.
+    A call on another store, or one that fails before its turn, takes the one-call
+    path. When the conversation cannot be emptied (a provider without
+    ``new_conversation``, or one that fails), the next call retires that runtime
+    and starts its own.
     """
     return _member_pass.set(_MemberPassRuntime())
 
@@ -920,6 +922,21 @@ async def background_turn(
         if memory_store_version(memory_store) != 2:
             raise ValueError("Dedicated member consolidation requires private V2 memory")
         member_pass = _member_pass.get()
+        # The pass's previous call left its conversation in place. It is emptied
+        # only now, so the pass's last call opens none that the pass's end would
+        # retire unused. One that cannot be emptied is retired with its runtime
+        # before this call starts its own, which the pass then keeps the same way.
+        if (
+            member_pass is not None
+            and member_pass.ready
+            and member_pass.store == memory_store
+            and member_pass.key
+            and member_pass.client is not None
+            and not await _fresh_member_conversation(member_pass.client, member_pass.key)
+        ):
+            await _retire_member_call(
+                sessions, member_pass.key, memory_store, member_pass.log, client=member_pass.client
+            )
         if (
             member_pass is not None
             and member_pass.ready
@@ -1162,15 +1179,12 @@ async def background_turn(
                 logger.debug("background turn accounting failed task=%s", task, exc_info=True)
         finally:
             try:
-                # A member pass keeps its runtime for the pass's next call, on an
-                # empty conversation started only after this turn is accounted
-                # for. The key is the pass's own, so no other caller waits on it.
+                # A member pass keeps its runtime for the pass's next call, which
+                # starts it on an empty conversation, or for the pass's end to
+                # retire. The key is the pass's own, so no other caller waits on it.
                 member_pass = _member_pass.get() if memory_store else None
                 if member_pass is not None and member_pass.ready and member_pass.key == key:
-                    # Set first: a cancelled refresh still leaves it to the pass to retire.
                     member_pass.client = client
-                    if not await _fresh_member_conversation(client, key):
-                        await _retire_member_call(sessions, key, memory_store, log, client=client)
                 elif memory_store:
                     await _retire_member_call(sessions, key, memory_store, log, client=client)
                 elif fresh:

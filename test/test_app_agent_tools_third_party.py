@@ -614,14 +614,14 @@ async def test_self_managed_registry_precomputes_agent_tool_provenance_off_loop(
         checked.append(name)
         return is_third_party(name)
 
-    def register_on_loop(*args, **kwargs):
-        assert threading.get_ident() == loop_thread
+    def register_off_loop(*args, **kwargs):
+        assert threading.get_ident() != loop_thread, "registered on the event loop"
         assert kwargs["tools"].third_party is third_party
         registered.append(kwargs["name"])
         return register(*args, **kwargs)
 
     monkeypatch.setattr(app_agent_tools, "is_third_party", check_provenance)
-    monkeypatch.setattr(apps_manager, "register_external_app", register_on_loop)
+    monkeypatch.setattr(apps_manager, "register_external_app", register_off_loop)
     result = await registry.install_from_registry(_APP)
     assert result["ok"], result
     assert checked == [_APP]

@@ -2,8 +2,8 @@
 //!
 //! Who calls is told apart by the bearer key on each HTTP request (the
 //! `http::request::Parts` rmcp puts in the request extensions): a bot's action
-//! key sees and calls the model tools only, a bot's events key `events_poll`
-//! only, anything else nothing. A call naming an argument the tool does not
+//! key sees and calls the model tools only, a bot's events key the SEP-3415
+//! Events extension (`events.rs`) and `set_posting` only, anything else nothing. A call naming an argument the tool does not
 //! declare is refused before it runs, as the Python Guard did.
 //!
 //! The server holds the line itself, so a bot that calls it with its action key
@@ -17,19 +17,20 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, InitializeResult,
-    ListToolsResult, PaginatedRequestParams, ServerCapabilities,
+    CallToolRequestParams, CallToolResponse, CallToolResult, CustomRequest, CustomResult,
+    DiscoverResult, ExtensionCapabilities, Implementation, InitializeResult, ListToolsResult,
+    PaginatedRequestParams, ServerCapabilities,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 use serde_json::{Map, Value, json};
 
+use crate::events;
 use crate::files::{self, FileError, Gate};
 use crate::gate::{Posture, Scrub};
-use crate::inbox::{Inbox, MAX_TIMEOUT_MS, PAGE, hears_data};
+use crate::inbox::{Inbox, hears_data};
 use crate::markdown;
 use crate::obj;
 use crate::slack::{self, Slack};
@@ -41,8 +42,6 @@ const SESSION_STATUSES: [&str; 3] = ["active", "processing", "suspended"];
 const TITLE_MAX: usize = 200;
 /// Why a further write in one call is refused: the grant or the conversation is gone.
 const REVOKED: &str = "Kiro Crew's policy does not let this bot use this channel now";
-/// The events shim's side query while a message is held: Stop presses only.
-const STOP_QUERY: &str = "message.stop";
 pub const INSTRUCTIONS: &str = "Slack. A conversation is a Slack channel or DM id, as the message you got names it. \
 Threads exist: reply_in_thread with a top-level message id opens a thread under it. \
 Reply in the thread a message came from. A thread is about one topic: post news \
@@ -490,40 +489,6 @@ impl App {
                 log("file_download", json!({"file_id": fid, "size": r["size"]}));
                 Ok(r)
             }
-            "events_poll" => {
-                let ev = arg(a, "name");
-                let raw = arg(a, "cursor");
-                let cursor: i64 = if raw.is_empty() {
-                    0
-                } else {
-                    raw.trim().parse().map_err(|_| {
-                        format!("invalid literal for int() with base 10: {}", repr(raw))
-                    })?
-                };
-                if ev == STOP_QUERY {
-                    // The shim's side query while a message is held: Stop presses
-                    // only, no ack, no wait; the cursor is this query's own page
-                    // position, never an ack.
-                    let stops = self.inbox.stops(bot, cursor);
-                    let last = stops
-                        .last()
-                        .map(|(c, _)| c.to_string())
-                        .unwrap_or_else(|| raw.to_string());
-                    let more = stops.len() == PAGE;
-                    let evs: Vec<_> = stops.into_iter().map(|(_, e)| e).collect();
-                    return Ok(
-                        json!({"events": evs, "cursor": last, "hasMore": more, "nextPollMs": 0}),
-                    );
-                }
-                if ev != "message.received" {
-                    return Err(format!("no event {}", repr(ev)));
-                }
-                let wait = int(a, "timeoutMs").clamp(0, MAX_TIMEOUT_MS) as u64;
-                Ok(self
-                    .inbox
-                    .poll(bot, cursor, Duration::from_millis(wait))
-                    .await)
-            }
             "set_posting" => {
                 let mut posting = self.posting.lock().unwrap();
                 if a.get("allowed") == Some(&Value::Bool(true)) {
@@ -565,6 +530,32 @@ impl ServerHandler for Handler {
         InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("kirocrew-channel-slack", "0.1.0"))
             .with_instructions(self.0.instructions.clone())
+    }
+
+    /// The Events extension is advertised to a bot's events key only: a harness
+    /// or the auto events probe, which reach this server with the action key, see none.
+    async fn discover(&self, ctx: RequestContext<RoleServer>) -> Result<DiscoverResult, ErrorData> {
+        let mut info = self.get_info();
+        if caller(&self.0, &ctx).map(|w| w.1) == Some(HARNESS) {
+            let mut ext = ExtensionCapabilities::new();
+            ext.insert(events::EXTENSION.into(), Map::new());
+            info.capabilities.extensions = Some(ext);
+        }
+        Ok(DiscoverResult::from_server_info(
+            self.supported_protocol_versions().into_owned(),
+            info,
+        ))
+    }
+
+    async fn on_custom_request(
+        &self,
+        request: CustomRequest,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CustomResult, ErrorData> {
+        let bot = caller(&self.0, &ctx)
+            .filter(|w| w.1 == HARNESS)
+            .map(|w| w.0);
+        events::handle(&self.0.inbox, bot.as_deref(), request, ctx).await
     }
 
     async fn list_tools(
@@ -659,9 +650,7 @@ impl ServerHandler for Handler {
             }
         };
         // Each tool checks its caller kind again, as the Python tools did.
-        if (audience == MODEL) != (tool.audience == MODEL)
-            || (name == "events_poll" && audience != HARNESS)
-        {
+        if (audience == MODEL) != (tool.audience == MODEL) {
             return Ok(text_result(
                 format!(
                     "Error executing tool {name}: this caller is not allowed to use this channel"

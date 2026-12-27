@@ -200,7 +200,7 @@ _MOVED = _FIRST_SPLIT | {name for names in _LATER_MOVES.values() for name in nam
 
 #: Definitions added to the owners after the split, by owner. Kept apart from
 #: ``_BASE_OWNERS`` because the base names and shapes are a frozen record of the
-#: one-module file; these are the tool gate's tiers (``gate_tiers``), the table's own
+#: one-module file; these are the tool gate's tiers (``gate_tiers``, ``gate_spec_tiers``), the table's own
 #: checks (``gate_table``) and its typed input (``ToolCall``, beside the extraction it
 #: absorbed).
 _NEW_OWNER_DEFS: dict[str, tuple[str, ...]] = {
@@ -209,6 +209,13 @@ _NEW_OWNER_DEFS: dict[str, tuple[str, ...]] = {
         _rule_sensitive_bash _rule_exfil _tier_param_paths _tier_write_protected
         _tier_deny_rules _tier_mcp_auto_deny _tier_search_target _tier_governance
         _tier_app_own_server _tier_operator_grants _tier_read_only
+        """.split()),
+    "gate_spec_tiers": tuple("""
+        _spec_builtin_names _spec_command_granted _spec_write_granted _spec_read_granted
+        _spec_command_composed _command_matches_any _tier_spec_shell_allowlist
+        _command_is_read_only _is_spec_write_call _write_target_uncovered
+        _tier_spec_write_allowlist _tier_spec_denies _tier_spec_unjudged_denies
+        _tier_spec_builtin_grant grant_spec_builtin
         """.split()),
     "gate_table": ("shell_rules", "gate_tier_problems"),
     "safe_reads": ("screen_windows_linked_ancestors", "_note_validated_read_refusal"),
@@ -297,8 +304,8 @@ _FACADE_DEFS = (
     "FileTooLargeError",
     "ScriptHook",
     # The ``app-browser-sites`` gate row: a thin row whose body is imported at call time
-    # from ``apps.browser_sites``. It stays here because ``gate_tiers`` is at its line cap
-    # and a new owner module would add one to every MCP listing's import count.
+    # from ``apps.browser_sites``. It stays here because ``gate_tiers`` was at its line
+    # cap then and a new owner module would add one to every MCP listing's import count.
     "_tier_app_browser_sites",
     # The ``app-own-tools`` gate row, kept here for the same two reasons: its body is
     # imported at call time from ``apps.own_agent_tools``.

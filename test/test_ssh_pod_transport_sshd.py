@@ -19,7 +19,6 @@ import socket
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 from pathlib import Path
 from typing import Any, Iterator
@@ -65,24 +64,9 @@ def _keygen(path: Path) -> str:
     return path.with_suffix(".pub").read_text(encoding="utf-8").strip()
 
 
-def _answers(port: int) -> bool:
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=default_timeout()):
-            return True
-    except OSError:
-        return False
-
-
-@pytest.fixture()
-def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
-    root = tmp_path / "s"
-    root.mkdir(mode=0o700)
-    host_pub = _keygen(root / "host_key")
-    client_pub = _keygen(root / "client_key")
-    (root / "authorized_keys").write_text(client_pub + "\n", encoding="utf-8")
-    port = _free_port()
+def _write_port_files(root: Path, port: int, host_pub: str) -> None:
+    """The sshd and ssh configs and the known host line, all naming *port*."""
     (root / "known_hosts").write_text(f"[127.0.0.1]:{port} {host_pub}\n", encoding="utf-8")
-    (root / "empty_known_hosts").write_text("", encoding="utf-8")
     (root / "sshd_config").write_text(
         "\n".join(
             [
@@ -118,6 +102,66 @@ def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
         ),
         encoding="utf-8",
     )
+
+
+def _stop(proc: subprocess.Popen) -> None:
+    proc.terminate()
+    try:
+        proc.wait(timeout=default_timeout())
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=default_timeout())
+
+
+def _start_sshd(root: Path, host_pub: str) -> subprocess.Popen:
+    """A listening sshd, on a port its config names.
+
+    sshd needs its port in its config before it can listen, so the number is picked,
+    released and written down (sshd refuses ``Port 0``). Another process can take it
+    meanwhile, and sshd then exits on the bind: that is a lost race, not the subject, so
+    a fresh port is picked (D9). Any other failure to start skips, as it always did.
+    """
+    log = root / "sshd.log"
+    for _ in range(5):
+        port = _free_port()
+        _write_port_files(root, port, host_pub)
+        # Started with no signal ignored, so the teardown's terminate reaches it under nohup too.
+        with unblocked_signals(), open(log, "wb") as err:
+            proc = subprocess.Popen(
+                [SSHD, "-D", "-e", "-f", str(root / "sshd_config")],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=err,
+            )
+        # Ready on sshd's own word, not on a connect: a process that took the port first
+        # answers a connect too.
+        listening = f"Server listening on 127.0.0.1 port {port}."
+        deadline = time.monotonic() + 20
+        try:
+            while listening not in log.read_text(errors="replace"):
+                if proc.poll() is not None or time.monotonic() > deadline:
+                    said = log.read_text(errors="replace")
+                    if "Address already in use" in said:
+                        break
+                    pytest.skip("sshd did not start: " + said[-400:])
+                time.sleep(0.1)  # flake-ok: polling a local server's listen with a deadline
+            else:
+                return proc
+        except BaseException:
+            _stop(proc)
+            raise
+        _stop(proc)
+    raise AssertionError("five picked ports in a row were taken by other processes")
+
+
+@pytest.fixture()
+def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
+    root = tmp_path / "s"
+    root.mkdir(mode=0o700)
+    host_pub = _keygen(root / "host_key")
+    client_pub = _keygen(root / "client_key")
+    (root / "authorized_keys").write_text(client_pub + "\n", encoding="utf-8")
+    (root / "empty_known_hosts").write_text("", encoding="utf-8")
     # The ssh on PATH reads this config, never the user's own (``-F``).
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -135,28 +179,14 @@ def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
     # nosemgrep: semgrep.kirocrew.test-shared-tmp-dir - a unique mkdtemp folder; the socket path must stay short
     short_home = tempfile.mkdtemp(prefix=SHORT_TMP_PREFIX, dir="/tmp")
     monkeypatch.setattr("kiro_crew.config.paths.config_dir", lambda: Path(short_home))
-    assert st.control_path() is not None
-    # Started with no signal ignored, so the teardown's terminate reaches it under nohup too.
-    with unblocked_signals():
-        proc = subprocess.Popen(
-            [SSHD, "-D", "-e", "-f", str(root / "sshd_config")],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=open(root / "sshd.log", "wb"),  # noqa: SIM115 - closed with the server
-        )
     try:
-        deadline = time.monotonic() + 20
-        while not _answers(port):
-            if proc.poll() is not None or time.monotonic() > deadline:
-                pytest.skip("sshd did not start: " + (root / "sshd.log").read_text()[-400:])
-            time.sleep(0.1)  # flake-ok: polling a local server's listen with a deadline
-        yield root
-    finally:
-        proc.terminate()
+        assert st.control_path() is not None
+        proc = _start_sshd(root, host_pub)
         try:
-            proc.wait(timeout=default_timeout())
-        except subprocess.TimeoutExpired:
-            proc.kill()
+            yield root
+        finally:
+            _stop(proc)
+    finally:
         shutil.rmtree(short_home, ignore_errors=True)
 
 
@@ -200,34 +230,58 @@ def test_ssh_g_resolves_the_remote_user(server) -> None:
     assert seen.host_key_checked is True and seen.via_proxy is False
 
 
-def test_a_forward_carries_a_loopback_port(server) -> None:
-    listener = socket.socket()
-    listener.bind(("127.0.0.1", 0))
-    listener.listen(1)
-    remote = int(listener.getsockname()[1])
+#: How ``forward`` refuses a local port another process bound first.
+_HELD = "the forward's local port is held by another process"
 
-    def answer() -> None:
-        # Each connection the test makes gets one answer.
-        while True:
-            try:
-                conn, _ = listener.accept()
-            except OSError:
-                return
-            with conn:
-                conn.sendall(b"pong")
 
-    threading.Thread(target=answer, daemon=True).start()
-    forward = st.SshPodTransport(ALIAS).forward(
-        remote, local_port=_free_port(), ready_secs=default_timeout()
-    )
-    try:
-        with socket.create_connection(
-            ("127.0.0.1", forward.local_port), timeout=default_timeout()
-        ) as conn:
-            assert conn.recv(4) == b"pong"
-    finally:
-        forward.close()
-        listener.close()
+def _forward_on_a_picked_port(remote: int, monkeypatch: pytest.MonkeyPatch) -> st.SshPodForward:
+    """A forward to *remote* on a picked local port.
+
+    ssh needs the local port's number before it binds it, so the number is picked and
+    released; another process can take it meanwhile, and the forward then refuses it.
+    That is a lost race, not the subject, so a fresh port is picked (D9). Only the
+    forward's refusal, or the refusal ssh reports on stderr before it exits, triggers a
+    retry. Any other failure is raised.
+    """
+    real_drain = st._drain
+    refused_by_port: dict[int, Any] = {}
+
+    def _record_refusal(stream, local_port, bound, refused, kept) -> None:
+        refused_by_port[local_port] = refused
+        real_drain(stream, local_port, bound, refused, kept)
+
+    monkeypatch.setattr(st, "_drain", _record_refusal)
+    for attempt in range(5):
+        local = _free_port()
+        try:
+            return st.SshPodTransport(ALIAS).forward(
+                remote, local_port=local, ready_secs=default_timeout()
+            )
+        except PodTransportError as err:
+            refused = refused_by_port.get(local)
+            retryable = _HELD in str(err) or (refused is not None and refused.is_set())
+            if not retryable or attempt == 4:
+                raise
+    raise AssertionError("unreachable")
+
+
+def test_a_forward_carries_a_loopback_port(server, monkeypatch) -> None:
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        listener.settimeout(default_timeout())
+        remote = int(listener.getsockname()[1])
+        forward = _forward_on_a_picked_port(remote, monkeypatch)
+        try:
+            with socket.create_connection(
+                ("127.0.0.1", forward.local_port), timeout=default_timeout()
+            ) as conn:
+                peer, _ = listener.accept()
+                with peer:
+                    peer.sendall(b"pong")
+                assert conn.recv(4) == b"pong"
+        finally:
+            forward.close()
 
 
 def test_a_forward_never_takes_a_port_another_process_bound_first(server) -> None:

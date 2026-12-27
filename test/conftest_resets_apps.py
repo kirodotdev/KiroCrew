@@ -103,19 +103,19 @@ def _forget_parsed_app_declarations(_floor_monkeypatch):
 def _forget_crew_api_stops_in_memory():
     """Give every test no installed-grant stop or App record write held in memory.
 
-    ``local_authorization._STOPPED`` (the grants each record's last write or read
-    held stopped, and those a write in progress stops) and ``crew_api_grant._RECORD_WRITES``
-    and ``_RECORD_WRITERS`` (each App's record writes,
-    and the writers holding its lock now) live at
-    module level and are read by an unattended call's last check
-    (``crew_api_unattended``). Left set, a later test on the same worker would see
-    another test's stops. Cleared before and after; a test that never imported either
-    module pays two dict lookups.
+    ``local_authorization._WORKING`` (the grants that work in each record's last read or
+    write, and those a write in progress stops), its ``_RENEWED``, and
+    ``crew_api_grant._RECORD_WRITES`` and ``_RECORD_WRITERS`` (each App's record writes,
+    and the writers holding its lock now) live at module level and are read by an
+    unattended call's last check (``crew_api_unattended``). Left set, a later test on the
+    same worker would see another test's stops. Cleared before and after; a test that never
+    imported these modules pays a few dict lookups.
     """
 
     def clear() -> None:
         for name, attr in (
-            ("kiro_crew.dashboard.local_authorization", "_STOPPED"),
+            ("kiro_crew.dashboard.local_authorization", "_WORKING"),
+            ("kiro_crew.dashboard.local_authorization", "_RENEWED"),
             ("kiro_crew.apps.crew_api_grant", "_RECORD_WRITES"),
             ("kiro_crew.apps.crew_api_grant", "_RECORD_WRITERS"),
         ):

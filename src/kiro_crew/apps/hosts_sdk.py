@@ -854,6 +854,9 @@ class AppHostsSDK:
         from kiro_crew.cloud.host_pod_bundle import MAX_BUNDLE_BYTES
 
         cfg = await asyncio.to_thread(_limits)
+        attached = await asyncio.to_thread(
+            lambda: [j for j in attached_jobs(builtins.list(jobs)) if self._mine(j)]
+        )
         # Limits that cannot be read allow no launch (``limits_unreadable``): say so.
         return {
             "max_live_per_app": cfg.max_live_per_app if cfg is not None else 0,
@@ -861,7 +864,7 @@ class AppHostsSDK:
             "sizes": builtins.list(cfg.sizes) if cfg is not None else [],
             "live": sum(1 for j in jobs if counts_against_limit(j, self._app_name)),
             "max_attached_per_app": cfg.max_attached_per_app if cfg is not None else 0,
-            "attached": len(attached_jobs(builtins.list(jobs), self._app_name)),
+            "attached": len(attached),
             "max_pods_per_host": MAX_PODS_PER_HOST,
             "max_bundle_bytes": MAX_BUNDLE_BYTES,
             "max_pod_phase_secs": MAX_POD_PHASE_SECS,
@@ -871,8 +874,17 @@ class AppHostsSDK:
             "has_saved_pod_key": await asyncio.to_thread(pod_key_seam.has_pod_key_to_send),
         }
 
+    def _mine(self, job: Any) -> bool:
+        """Whether *job* is this app's: a machine attached for an earlier install under the
+        same name is not. Blocking."""
+        from kiro_crew.apps.hosts_attach import is_of_current_install
+
+        return job.launched_by == self._app_name and is_of_current_install(job)
+
     async def _hosts(self, jobs: Sequence[Any]) -> builtins.list[dict[str, Any]]:
-        mine = [j for j in jobs if j.launched_by == self._app_name and not j.removed_at]
+        mine = await asyncio.to_thread(
+            lambda: [j for j in jobs if self._mine(j) and not j.removed_at]
+        )
         return [await asyncio.to_thread(host_view, j) for j in mine]
 
     async def providers(self) -> builtins.list[dict[str, Any]]:
@@ -1000,7 +1012,7 @@ class AppHostsSDK:
             if await confirm_due(state, [job], app_name=self._app_name):
                 checked = True
                 job = await asyncio.to_thread(store.get, job_id) or job
-        if job is None or job.launched_by != self._app_name:
+        if job is None or not await asyncio.to_thread(self._mine, job):
             # One answer for none, another app's and the owner's own: an app learns
             # nothing about a host it did not launch, not even that one exists.
             raise _refuse(row, UNKNOWN_HOST)
@@ -1560,16 +1572,19 @@ def _teardown_confirmed(lane: str, out: Any, checks: int) -> Optional[bool]:
 DETACH_FACTS = ("left_behind", "pods_stopped", "pods_left", "cleaned", "key_left")
 
 
-async def remove_host_facts(state: Any, job: Any, row: _Row) -> tuple[Any, dict[str, Any]]:
+async def remove_host_facts(
+    state: Any, job: Any, row: _Row, *, tell: bool = False
+) -> tuple[Any, dict[str, Any]]:
     """:func:`remove_host`, plus a detach's facts (``left_behind`` and the rest) for an
-    attached host that was still attached; ``{}`` for every other host."""
+    attached host that was still attached; ``{}`` for every other host. *tell* is
+    :func:`~kiro_crew.apps.hosts_attach.detach`'s."""
     from kiro_crew.cloud.attach_engine import is_attached
 
     if not job.removed_at and is_attached(job):
         from kiro_crew.apps.hosts_attach import detach
 
         try:
-            return await detach(state, job, clean=False)
+            return await detach(state, job, clean=False, tell=tell)
         except AppHostRefused as exc:
             raise _refuse(row, exc.code, exc.detail) from None
     return await remove_host(state, job, row), {}
@@ -1843,13 +1858,17 @@ async def expire_hosts(state: Any, *, now: Optional[float] = None) -> list[str]:
     backoff. Each attempt writes one ``hosts.expire`` row.
     """
     from kiro_crew.apps.host_pods_sdk import pod_work_runs
-    from kiro_crew.apps.hosts_attach import detaching
+    from kiro_crew.apps.hosts_attach import ask_for_gone_apps, detaching
     from kiro_crew.cloud.attach_engine import is_attached
 
+    moment = time.time() if now is None else now
+    try:
+        await ask_for_gone_apps(state, moment)
+    except Exception:  # noqa: BLE001 - tried again on the next pass; the rest is swept
+        logger.warning("Could not ask for the machines of removed apps", exc_info=True)
     hc = _hc()
     store = await hc._astore(state)
     jobs = await asyncio.to_thread(store.list)
-    moment = time.time() if now is None else now
     done: list[str] = []
     pending = [j for j in jobs if awaiting_confirmation(j)]
     if await confirm_due(state, pending, now=moment, source=SWEEP_SOURCE):
@@ -1876,7 +1895,7 @@ async def expire_hosts(state: Any, *, now: Optional[float] = None) -> list[str]:
             continue
         row = _Row(_OP_EXPIRE, f"job={job.id} provider={job.provider_id}")
         try:
-            updated = await remove_host(state, job, row)
+            updated, _facts = await remove_host_facts(state, job, row, tell=True)
             row.outcome = "allowed"
             if updated.removed_at:
                 done.append(job.id)

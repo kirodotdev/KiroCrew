@@ -43,6 +43,7 @@ from kiro_crew.apps.crew_api_grant import (
 )
 from kiro_crew.dashboard import local_authorization as la
 from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK
+from kiro_crew.dashboard.local_authorization_audit import Change, write_audited
 from kiro_crew.sel import sel
 
 #: What an installed App's grant records as its end. Every reader of the record
@@ -84,15 +85,14 @@ def _live_of(state: Mapping[str, Any], app: str) -> list[tuple[str, dict[str, An
     ]
 
 
-def _audit(operation: str, caller: str, grant_id: str, app: str, outcome: str) -> None:
-    sel().log_api_access(
-        caller=caller,
-        operation=f"local_auth.installed.{operation}",
-        outcome=outcome,
-        source="local-authorization",
-        resources=f"grant={grant_id} app={app}",
-        critical=True,
-    )
+def _change(operation: str, grant_id: str, app: str, done: str) -> Change:
+    return Change(f"local_auth.installed.{operation}", done, f"grant={grant_id} app={app}")
+
+
+def _write(
+    store: la.LocalAuthorization, serialized: str, changes: Iterable[Change], caller: str
+) -> None:
+    write_audited(store, serialized, changes, caller=caller, log=sel().log_api_access)
 
 
 #: Every entitlement only an installed App's grant holds, in the order a grant lists them.
@@ -146,9 +146,8 @@ def turn_on(
             if not ended:
                 return None
             serialized = store._encode(state, now)
-            for gid, _grant in ended:
-                _audit("revoke", caller, gid, app, "revoked")
-            store._write(serialized)
+            changes = [_change("revoke", gid, app, "revoked") for gid, _grant in ended]
+            _write(store, serialized, changes, caller)
             revoked.extend(gid for gid, _grant in ended)
             return None
         if keep is None:
@@ -176,10 +175,9 @@ def turn_on(
                 operation = "resume"
         _apply(grant, terms)
         serialized = store._encode(state, now)
-        for gid, _grant in ended:
-            _audit("revoke", caller, gid, app, "revoked")
-        _audit(operation, caller, grant_id, app, "updated")
-        store._write(serialized)
+        changes = [_change("revoke", gid, app, "revoked") for gid, _grant in ended]
+        changes.append(_change(operation, grant_id, app, "updated"))
+        _write(store, serialized, changes, caller)
         revoked.extend(gid for gid, _grant in ended)
         return grant_id
 
@@ -194,7 +192,7 @@ def turn_off(store: la.LocalAuthorization, app: str, *, caller: str) -> str | No
     if not live or live[-1][1]["status"] == la.PAUSED:
         return live[-1][0] if live else None
     # A pause revokes nothing, but its write may drop an expired grant whose stream goes.
-    # On the event loop, where a registration may run, it waits for no lock.
+    # On the event loop it waits for no lock.
     tidy = not la.on_event_loop()
     with store._revocations(announce=False, tidy=tidy), la._unwaited_on_loop(la._LOCK):
         now = store._clock()
@@ -208,8 +206,7 @@ def turn_off(store: la.LocalAuthorization, app: str, *, caller: str) -> str | No
         grant["status"] = la.PAUSED
         grant["pause"] = {"by": la.PAUSED_BY_APP_OFF, "at": int(now)}
         serialized = store._encode(state, now)
-        _audit("pause", caller, grant_id, app, "updated")
-        store._write(serialized)
+        _write(store, serialized, [_change("pause", grant_id, app, "updated")], caller)
         return grant_id
 
 
@@ -229,9 +226,8 @@ def narrow(store: la.LocalAuthorization, app: str, scopes: Iterable[str], *, cal
     # A change that drops nothing takes no lock of the record, so it waits for none.
     if not any(narrower(g) for _gid, g in _live_of(store._read(), app)):
         return
-    # On the event loop, where a registration may run, a lock held elsewhere refuses the
-    # change (``la.RecordBusy``). The streams' lock is then held around all of it, so no
-    # step inside waits for it.
+    # On the event loop a lock held elsewhere refuses the change (``la.RecordBusy``). The
+    # streams' lock is then held around all of it, so no step inside waits for it.
     streams = la._unwaited_on_loop(RETENTION_LOCK) if la.on_event_loop() else nullcontext()
     with streams, store._revocations() as revoked, la._unwaited_on_loop(la._LOCK):
         now = store._clock()
@@ -250,10 +246,11 @@ def narrow(store: la.LocalAuthorization, app: str, scopes: Iterable[str], *, cal
             else:
                 la._revoke(grant, now)
         serialized = store._encode(state, now)
-        for grant_id, grant in changed:
-            ended = grant["status"] == "revoked"
-            _audit("revoke" if ended else "narrow", caller, grant_id, app, "updated")
-        store._write(serialized)
+        changes = [
+            _change("revoke" if g["status"] == "revoked" else "narrow", gid, app, "updated")
+            for gid, g in changed
+        ]
+        _write(store, serialized, changes, caller)
         revoked.extend(gid for gid, g in changed if g["status"] == "revoked")
 
 
@@ -292,17 +289,15 @@ def remove(
         for _gid, grant in live:
             la._revoke(grant, now)
         serialized = store._encode(state, now)
-        for gid, _grant in live:
-            _audit("revoke", caller, gid, app, "revoked")
-        store._write(serialized)
+        changes = [_change("revoke", gid, app, "revoked") for gid, _grant in live]
+        _write(store, serialized, changes, caller)
         ids = [gid for gid, _grant in live]
         revoked.extend(ids)
         return ids
 
 
 def grant_id_of(store: la.LocalAuthorization, app: str) -> str | None:
-    """The id of *app*'s live grant, active or paused, or ``None``. Waits for no lock: a
-    registration asks it on the event loop."""
+    """The id of *app*'s live grant, active or paused, or ``None``. Waits for no lock."""
     live = _live_of(store._read(), app)
     return live[-1][0] if live else None
 

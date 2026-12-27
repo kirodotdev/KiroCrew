@@ -539,8 +539,11 @@ async def _contexts(state: Any, items: list[dict[str, Any]]) -> dict[_ContextKey
     return out
 
 
-async def build_items(state: Any, request: web.Request) -> list[dict[str, Any]]:
-    """Every item waiting on the person this caller may see, oldest wait first."""
+async def _listed(
+    state: Any, request: web.Request
+) -> tuple[dict[str, Mapping[str, Any]], list[dict[str, Any]], bool]:
+    """The slot rows, every item this caller may see, dismissed or not, and whether the
+    caller is the owner."""
     from kiro_crew.dashboard.handlers.messaging import _withheld_from
     from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
     from kiro_crew.dashboard.inbox_settle import settle_ended_waits
@@ -581,6 +584,36 @@ async def build_items(state: Any, request: web.Request) -> list[dict[str, Any]]:
             and not any(mirrors_chat_wait(n, slot=s) for s in chats)
         ]
     items.extend(_note_items(notes, can_ack=owner))
+    return rows, items, owner
+
+
+async def live_wait_ids(state: Any, request: web.Request) -> set[str]:
+    """The ids of the waits that go on now, as a dismissal names them. Every chat counts
+    with its last activity: the dashboard also names an approval by its chat."""
+    from kiro_crew.notifications.inbox_dismissed import chat_wait_id
+
+    rows, items, _owner = await _listed(state, request)
+    return {item["id"] for item in items} | {chat_wait_id(key, row) for key, row in rows.items()}
+
+
+async def build_items(state: Any, request: web.Request) -> list[dict[str, Any]]:
+    """Every item waiting on the person this caller may see, oldest wait first."""
+    rows, items, owner = await _listed(state, request)
+    # The owner's own dismissals: a collaborator still sees the questions they can answer.
+    dismissed = set(await asyncio.to_thread(state.inbox_dismissed.ids)) if owner else set()
+    if dismissed:
+        from kiro_crew.notifications.inbox_dismissed import chat_wait_id
+
+        items = [
+            item
+            for item in items
+            if (
+                chat_wait_id(item["slot"], rows.get(item["slot"]) or {})
+                if item["id"].startswith("chat:")
+                else item["id"]
+            )
+            not in dismissed
+        ]
 
     threads = _bot_threads(rows)
     named = {threads[i["slot"]] for i in items if i["slot"] in threads}

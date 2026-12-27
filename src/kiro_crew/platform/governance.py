@@ -805,7 +805,7 @@ def _config_files_state() -> tuple[bool, bool, bool]:
         try:
             # As the load reads it: where the sandbox seals these files, a deleted or
             # tampered one is its endorsed copy, so the owner's key still counts.
-            text = read_endorsed_config_text(path)
+            text = read_endorsed_config_text(path, any_depth=True)
         except FileNotFoundError:
             continue
         except Exception:  # noqa: BLE001 — bytes that cannot be read cannot show the key unset
@@ -815,7 +815,7 @@ def _config_files_state() -> tuple[bool, bool, bool]:
         names_deny = names_deny or "auto_deny_tools" in text
         try:
             data = json.loads(text)
-        except ValueError:
+        except (ValueError, RecursionError):
             torn = True
             continue
         if not isinstance(data, dict) or not isinstance(data.get("hooks", {}), dict):
@@ -1413,6 +1413,7 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.platform.governance_parts.archetypes import (  # noqa: F401
         _MODES,
+        _ONE_CHAR_CLASS,
         Decision,
         ScopedMap,
         ScopedRuleset,
@@ -1420,6 +1421,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _compose_controls,
         _compose_posture,
         _dedup,
+        _names_bracket_folder,
         _refuse_unmatchable_host_entries,
         _reject_unknown_keys,
         _str_tuple,
@@ -1530,6 +1532,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _Marker,
         _match_command,
         _match_denied_command,
+        _match_denied_host,
         _match_denied_path,
         _match_exact,
         _match_host,

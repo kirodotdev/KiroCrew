@@ -30,10 +30,12 @@ from __future__ import annotations
 import errno
 import logging
 import os
+import re
 import stat
 import sys
 import tempfile
 import threading
+import unicodedata
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
@@ -454,6 +456,23 @@ def scratch_root_override_path_hint() -> Path | None:
     if isinstance(pin, tuple) and pin[0] == raw:
         return pin[1]
     return Path(raw) if raw else None
+
+
+def pinned_scratch_root_override() -> tuple[bool, Path | None]:
+    """``(known, override)``: whether this process already knows the scratch root
+    ``scratch_root()`` uses, and the validated override (``None``: unset or refused).
+
+    No filesystem I/O, for a path gate that must answer within its resolver budget:
+    validating an override on a share that does not answer would hold the check. A set
+    override that allocation has not validated yet is not known.
+    """
+    raw = os.environ.get(SCRATCH_ROOT_ENV) or ""
+    pin = _scratch_root_override_pin
+    if not raw:
+        return True, None
+    if isinstance(pin, tuple) and pin[0] == raw:
+        return True, pin[1]
+    return False, None
 
 
 def _resolve_scratch_root_override() -> Path | None:
@@ -1516,3 +1535,65 @@ def _safe_dir_name(key: str) -> str:
     name = key.replace("/", "_").replace("\\", "_").replace(":", "_").replace(" ", "_")
     # A key of "." or ".." would otherwise name the folder itself or its parent.
     return f"_{name}" if name in (".", "..") else name
+
+
+def kiro_hooks_dir_has_parent_segment(value: str | os.PathLike[str]) -> bool:
+    """Whether a hooks directory setting contains a literal ``..`` path segment."""
+    return ".." in re.split(r"[\\/]", os.fspath(value))
+
+
+def kiro_hooks_dir_as_written(value: str | os.PathLike[str]) -> Path:
+    """Expand and absolutize a hooks directory without folding any ``..`` component."""
+    requested = Path(os.path.expanduser(os.fspath(value)))
+    return requested if requested.is_absolute() else Path(os.getcwd()) / requested
+
+
+def _same_folder(first: str, second: str) -> bool:
+    """Whether two spellings that differ only in case or Unicode form name one folder on disk.
+
+    Asked of the sensitive-path resolver child within its deadline
+    (``security._child_realpath.same_folder``), so a share that does not answer cannot
+    stall the check; a folder that does not answer raises
+    ``security.paths_resolver.PathResolutionStalled``, which the callers refuse."""
+    # Call time: this module imports no ``kiro_crew`` package at load.
+    from kiro_crew.security.paths_resolver import _same_folder_on_disk
+
+    return _same_folder_on_disk(first, second)
+
+
+def _folded_name(name: str) -> str:
+    """*name* with case and Unicode compatibility forms folded, so every spelling a volume
+    may treat as one name folds alike; the disk then decides (:func:`_same_folder`)."""
+    return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", name).casefold())
+
+
+def at_or_under(path: str | os.PathLike[str], root: str | os.PathLike[str]) -> bool:
+    """Whether *path* is *root* or sits inside it, comparing names as the volume does.
+
+    A spelling that differs only in case or Unicode form is the same folder on a volume
+    that ignores the difference and another folder on one that keeps it, so such a
+    spelling is asked of the disk (:func:`_same_folder`) instead of folded.
+    """
+    parts = os.path.normpath(os.fspath(path)).split(os.sep)
+    root_parts = os.path.normpath(os.fspath(root)).split(os.sep)
+    if len(root_parts) > 1 and root_parts[-1] == "":
+        root_parts.pop()  # a root folder such as "/" ends in a separator
+    if len(parts) < len(root_parts):
+        return False
+    head = parts[: len(root_parts)]
+    if head == root_parts:
+        return True
+    if [_folded_name(p) for p in head] != [_folded_name(p) for p in root_parts]:
+        return False
+    return _same_folder(os.sep.join(head) or os.sep, os.sep.join(root_parts) or os.sep)
+
+
+def kiro_state_roots() -> list[Path]:
+    """The folders holding Kiro Crew's and kiro-cli's own state: ``~/.kiro``, the data
+    home and ``KIRO_HOME``, unresolved and without creating any.
+
+    A user hooks folder that equals or contains one of them is rejected
+    (``agent.kiro_hooks_dir``): sealing it read-only would take the agent's own state
+    with it.
+    """
+    return list(dict.fromkeys([Path.home() / ".kiro", peek_data_home(), kiro_home()]))

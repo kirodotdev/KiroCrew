@@ -48,7 +48,7 @@ from kiro_crew.llm_helpers import ToolApprovalPolicy, background_turn
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.skills import AUTO_SKILL_MAX_PROCEDURE_CHARS, AutoSkillProvenance, ClaimRefusal
 from kiro_crew.skills_dedupe import VERDICT_DUP, VERDICT_NEW, VERDICT_UPDATE
-from kiro_crew.skills_drafting import skill_drafting
+from kiro_crew.skills_drafting import note_check, skill_drafting
 from kiro_crew.skills_script_validator import validate_skill_script
 
 if TYPE_CHECKING:
@@ -455,6 +455,11 @@ async def _ask_and_stage(
         commit_state=commit_state,
         refusal=refusal,
     )
+    # Before the caller's wait ends: the read which that end causes must find it.
+    # No field, or one neither null nor an object, is no verdict: the last result stays.
+    named = [result[field] for field in ("new_skill", "refined_skill") if field in result]
+    if named and all(skill is None or isinstance(skill, dict) for skill in named):
+        note_check(any(named))
     if refusal.retryable:
         # A claim path refused because the slug claim lock was unavailable --
         # a property of the moment, not of the candidate. The marker recorded

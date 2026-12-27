@@ -257,9 +257,9 @@ class ApprovalCoordinator:
         # the lane, the command palette and Crew Companion's session watch all
         # keep reading the slot as idle until some unrelated push happens.
         _push_slots(state)
-        from kiro_crew.dashboard import session_approvals
+        from kiro_crew.dashboard import deferred_approvals, session_approvals
         from kiro_crew.dashboard.approval_posture import was_mode_answered
-        from kiro_crew.late_approvals import card_secs, note_answered_by_mode
+        from kiro_crew.late_approvals import card_secs, note_answered_by_mode, note_yes_holds
 
         timeout = card_secs(
             state._BACKGROUND_APPROVAL_TIMEOUT_SECS if is_background else state._APPROVAL_TIMEOUT
@@ -269,6 +269,8 @@ class ApprovalCoordinator:
             session_approvals.pass_session_yes(state, approval_id, future)
             if was_mode_answered(state, approval_id):
                 note_answered_by_mode()
+            if (holds := deferred_approvals.holds_of(future)) is not None:
+                note_yes_holds(holds)
             if deny_override is not None:
                 deny_override["scope"] = str(record.get(_OVERRIDE_SCOPE, "")) if approved else ""
                 deny_override["by"] = str(record.get(_OVERRIDE_BY, "")) if approved else ""

@@ -17,7 +17,11 @@ from typing import TYPE_CHECKING
 
 from kiro_crew.apps import protected_app_state
 from kiro_crew.apps.admission import app_admission_denied
-from kiro_crew.apps.execution import app_execution_denied, shipped_builtin_app_root
+from kiro_crew.apps.execution import (
+    app_execution_denied,
+    exempt_from_admission,
+    shipped_builtin_app_root,
+)
 from kiro_crew.apps.host_exec_grants import grant_host_exec, host_exec_granted, revoke_host_exec
 from kiro_crew.apps.manager_records import (
     INSTALLED_META_FILENAME,
@@ -201,7 +205,7 @@ def enable_app(
     # defaultEnabled=False, so a require_signature / non-empty allowlist policy
     # would otherwise make every core app permanently un-enableable. The gate
     # governs third-party install/enable, not first-party code — exempt builtins.
-    if meta.origin != "builtin":
+    if not exempt_from_admission(name, meta.origin):
         denied = app_admission_denied(name, manifest=get_app_manifest(name), action="enable")
         if denied:
             sel().log_api_access(

@@ -1178,7 +1178,7 @@ is the page's words behind a fixed tag:
   (SEL outcome `rejected_card_origin_turn`): a card turn starts no sub-agent. Every other way to hand
   work on is refused by a route middleware (`card_send.card_turn_delegation_middleware`,
   403 `card_turn_delegation_refused`): session-control create, fork, send, broadcast,
-  continue, retry and revive; workflow run, run_intent, saved-definition run, promote and rerun; every mutating
+  continue, retry, revive, run-queued, set-note, adopt, handoff and a queue move; workflow run, run_intent, saved-definition run, promote and rerun; every mutating
   task runner route except the stops and pause; cron create, update, run, enable and
   secret grants; sub-agent steer, retry and continue; nudge loop and monitor create, update and
   fire or restart; a resource subscribe. A

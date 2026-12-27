@@ -5916,7 +5916,9 @@
         "servers": {},
         "auto_event_subscriptions": {},
         "auto_event_sessions": [],
-        "inboxes": {}
+        "inboxes": {},
+        "wakes": {},
+        "webhook_inbox": false
       }
     },
     {
@@ -6034,6 +6036,50 @@
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": null
+    },
+    {
+      "path": "channel_servers.wakes",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": true,
+      "tags": [],
+      "label": "Wakes",
+      "help": "Where the wake-ups a chat schedules for itself wait until it takes them: {path, account} for a local file, or {url, token} for an inbox service. token is a secret://NAME reference to a Settings -> Secrets entry, never a value. Empty (the default) turns the schedule, list and cancel tools off. Takes effect after a restart.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {},
+      "requiresRestart": true
+    },
+    {
+      "path": "channel_servers.wakes.*",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "*",
+      "help": "",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": null
+    },
+    {
+      "path": "channel_servers.webhook_inbox",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Webhook inbox",
+      "help": "When on, a webhook connection's message that has to wait for a busy chat or Bot is written to a durable inbox before it is answered, and still starts its turn after a gateway restart; a message whose turn starts at once is not written. Off (the default), a waiting message is kept in memory only. Takes effect after a restart.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false,
+      "requiresRestart": true
     },
     {
       "path": "stt",
@@ -6761,6 +6807,7 @@
         "response_spill_threshold_bytes": 262144,
         "resource_subscriptions": {
           "enabled": false,
+          "event_service": false,
           "max_pinned_backends": 16
         }
       }
@@ -7264,6 +7311,7 @@
       "enumValues": null,
       "defaultValue": {
         "enabled": false,
+        "event_service": false,
         "max_pinned_backends": 16
       }
     },
@@ -7277,6 +7325,21 @@
       "tags": [],
       "label": "Resource Subscriptions",
       "help": "Let a session keep an MCP resource subscription after its kiro-cli exits. Kiro Crew then holds one gateway connection per session and server for it. Off, every subscribe is refused and stored subscriptions are not resumed. Takes effect after a restart; a subscribe made after turning it off is refused at once. Default False -- opt-in.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false,
+      "requiresRestart": true
+    },
+    {
+      "path": "mcp_gateway.resource_subscriptions.event_service",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Durable Resource Wakes",
+      "help": "Send resource wakes through the Event service into the chat's own durable inbox instead of straight into the chat, so a wake that is owed or waiting survives a gateway restart. Needs Resource Subscriptions on and the chat wake inbox (channel_servers.wakes) set. A wake keeps today's rights. Takes effect after a restart. Default False -- opt-in.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false,
@@ -12228,6 +12291,7 @@
         "crewmate_threads": false,
         "crewmates_in_agent_picker": false,
         "feature_previews": {
+          "bot_messaging": true,
           "installed_app_crew_api": true
         },
         "qr_session_until_restart": true,
@@ -12366,7 +12430,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Entry Port",
-      "help": "Off at 0. From 1024 to 65535: also listen at this port on both loopback addresses (127.0.0.1 and ::1; the bind address is not configurable), for a reverse proxy on this computer that forwards callers on other machines. The port serves the Crew API only, reads no cookie, never treats a request as a direct local request (it always counts as forwarded by the proxy) and refuses Owner routes. The proxy must send a Host naming 127.0.0.1, [::1] or localhost; a request to a Crew API route with any other Host is refused with 400. A computer with no IPv6 loopback serves 127.0.0.1 alone. An integer that is neither 0 nor 1024 to 65535, or that equals the gateway's own port or dashboard.shared_crew.ssm_port while the SSM listener is on, stops the start of the regular or headless kirocrew gateway (EntryPortError), as does a port that cannot be bound. The API-only server (--slack-only) does not check the value: it logs a warning and starts. Shared config validation replaces wrong-typed values (8443.5, \"abc\", true, null) with 0, so the entry port stays off, and logs Config: type mismatch at 'dashboard.entry_port': ...; using default. Legacy numeric handling coerces \"8443\" and 8443.0 to integer 8443, so the port opens if it can be bound.",
+      "help": "Off at 0. From 1024 to 65535: also listen at this port on both loopback addresses (127.0.0.1 and ::1; the bind address is not configurable), for a reverse proxy on this computer that forwards callers on other machines. The port serves the Crew API only, reads no cookie, never treats a request as a direct local request (it always counts as forwarded by the proxy) and refuses Owner routes, except the few open to a credential made with kirocrew grants create-remote. The proxy must send a Host naming 127.0.0.1, [::1] or localhost; a request to a Crew API route with any other Host is refused with 400. A computer with no IPv6 loopback serves 127.0.0.1 alone. An integer that is neither 0 nor 1024 to 65535, or that equals the gateway's own port or dashboard.shared_crew.ssm_port while the SSM listener is on, stops the start of the regular or headless kirocrew gateway (EntryPortError), as does a port that cannot be bound. The API-only server (--slack-only) does not check the value: it logs a warning and starts. Shared config validation replaces wrong-typed values (8443.5, \"abc\", true, null) with 0, so the entry port stays off, and logs Config: type mismatch at 'dashboard.entry_port': ...; using default. Legacy numeric handling coerces \"8443\" and 8443.0 to integer 8443, so the port opens if it can be bound.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0,
@@ -12795,10 +12859,11 @@
       "sensitive": false,
       "tags": [],
       "label": "Feature previews",
-      "help": "Which unreleased dashboard features are turned on under Settings > Developer > Feature previews, by name, each true or false. Kept here so a switch stays as set on every browser, device and dashboard address of this gateway. A name that is absent reads as off, except installed_app_crew_api, which reads as on until it is set false. Takes effect on the next dashboard read; no restart.",
+      "help": "Which unreleased dashboard features are turned on under Settings > Developer > Feature previews, by name, each true or false. Kept here so a switch stays as set on every browser, device and dashboard address of this gateway. A name that is absent reads as off, except bot_messaging and installed_app_crew_api, which read as on until set false. The dashboard reads a change on its next read; a preview the gateway reads at start (bot_messaging, slack_v2, mcp_events, channel_servers) starts or stops only after a gateway restart.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {
+        "bot_messaging": true,
         "installed_app_crew_api": true
       }
     },
@@ -12884,7 +12949,7 @@
       "help": "Turn on the 'bot_messaging' feature preview.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": false
+      "defaultValue": true
     },
     {
       "path": "dashboard.feature_previews.bridge_approvals",

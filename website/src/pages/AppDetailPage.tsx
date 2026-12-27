@@ -39,6 +39,7 @@ import { useActionsInFlight } from '../hooks/useActionsInFlight'
 import { useMenuOpensDialog } from '../hooks/useMenuOpensDialog'
 import ErrorNotice from '../components/ErrorNotice'
 import StatusNotice from '../components/StatusNotice'
+import OwnerOnly from '../components/OwnerOnly'
 import { useConfirm } from '../components/ConfirmDialog'
 import { findReport, recordError } from '../utils/errorReport'
 import { copyCode } from '../utils/clipboard'
@@ -1369,10 +1370,12 @@ export default function AppDetailPage() {
 
               <p className="text-[13px] text-muted mb-4">{i18nT('pages.appDetailPage.this_will_remove_the_app_and_all_its_registered')}</p>
 
-              <label htmlFor="keep-app-data" className="flex items-center gap-2 text-[13px] text-muted mb-5 cursor-pointer select-none">
-                <input id="keep-app-data" type="checkbox" checked={keepData} onChange={e => setKeepData(e.target.checked)} className="rounded" aria-label={i18nT('pages.appDetailPage.keep_app_data')} />
-                {i18nT('pages.appDetailPage.keep_app_data')}
-              </label>
+              <OwnerOnly action="app_data.delete" message={i18nT('sharedCrew.app_data_owner_only')}>
+                <label htmlFor="keep-app-data" className="flex items-center gap-2 text-[13px] text-muted mb-5 cursor-pointer select-none has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-60">
+                  <input id="keep-app-data" type="checkbox" checked={keepData} onChange={e => setKeepData(e.target.checked)} className="rounded" aria-label={i18nT('pages.appDetailPage.keep_app_data')} />
+                  {i18nT('pages.appDetailPage.keep_app_data')}
+                </label>
+              </OwnerOnly>
 
               <div className="flex items-center gap-2 justify-end">
                 <Btn onClick={() => setShowUninstallConfirm(false)}>{i18nT('pages.appDetailPage.cancel')}</Btn>

@@ -114,7 +114,7 @@ from kiro_crew.skills_dedupe import (
     VERDICT_NEW,
     VERDICT_UPDATE,
 )
-from kiro_crew.skills_drafting import skill_drafting
+from kiro_crew.skills_drafting import note_check, skill_drafting
 from kiro_crew.skills_script_validator import validate_skill_script
 from kiro_crew.vector_memory_constants import (
     _MAX_CONSOLIDATION_SEMANTIC_VALUE_CHARS,
@@ -1588,6 +1588,7 @@ _BOUND_FOR_IMPORTERS = (
     is_warm_task_brief_message,
     json,
     math,
+    note_check,
     os,
     platform_compat,
     re,

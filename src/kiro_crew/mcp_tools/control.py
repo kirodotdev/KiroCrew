@@ -383,7 +383,8 @@ def register_hook(name: str, args: dict[str, Any]) -> str:
     from kiro_crew.execution_context import capture_session_execution, execution_from_record
 
     # Capture the exact parent once. Unidentified legacy Global callers retain
-    # their existing explicit Global behavior; identified callers cannot lose
+    # their existing explicit Global behavior (``remote_turn.unidentified_refusal``
+    # has refused those it must by here); identified callers cannot lose
     # their member or retention policy while registering future work.
     caller, _ = mcp_core.require_strict_session_key("Error: hook caller is not identified")
     try:
@@ -551,19 +552,25 @@ def _ask_question_blocking(
     # leaves a card on screen that this call cannot collect.
     ask_id = uuid.uuid4().hex
     opened: Any = None
+    maybe_shown = False
     for attempt in range(ASK_OPEN_ATTEMPTS):
         opened = mcp_core._post(
             "/api/agent-ask/open",
             {"questions": questions, "ask_id": ask_id, **(brief or {})},
             session_key=sk,
         )
-        if not (isinstance(opened, dict) and opened.get("transport_error")):
+        lost = isinstance(opened, dict) and bool(opened.get("transport_error"))
+        maybe_shown = maybe_shown or lost
+        if not (lost or (isinstance(opened, dict) and opened.get("not_sent"))):
             break
         if attempt + 1 < ASK_OPEN_ATTEMPTS:
             mcp_core.time.sleep(1)
-    if isinstance(opened, dict) and opened.get("transport_error"):
+    if isinstance(opened, dict) and (
+        opened.get("transport_error") or (maybe_shown and opened.get("not_sent"))
+    ):
         # Unknown whether the gateway took it: poll by our own id, which finds
-        # the card if it was shown and returns not-found if it never was.
+        # the card if it was shown and returns not-found if it never was. A re-open
+        # that was never sent says nothing about the lost one before it.
         return _await_ask_outcome(sk, ask_id, confirmed=False)
     if not (isinstance(opened, dict) and opened.get("ask_id") == ask_id):
         code = (opened.get("code") or "") if isinstance(opened, dict) else ""

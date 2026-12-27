@@ -404,7 +404,9 @@ class AppContext:
 
         return await call_kiro_operation(self.name, operation, payload, caller="hook")
 
-    async def require_owner(self, request: Any, operation: str) -> Any | None:
+    async def require_owner(
+        self, request: Any, operation: str, *, host_only: bool = False
+    ) -> Any | None:
         """``None`` when *request* comes from the dashboard owner; else the refusal.
 
         The refusal is the host's own response, the one its core owner-only
@@ -416,6 +418,11 @@ class AppContext:
         recorded as ``<app>.unnamed`` rather than refused, because the gate must
         still deny.
 
+        A Shared Crew teammate has the owner's rights and passes. *host_only* (App Kit
+        level 115) refuses them too, for the two reasons core keeps an action for the
+        machine's owner (``shared_crew.teammate_rules.Reason``): it is a security
+        setting, or it destroys something of the owner's for good.
+
         Not gated by a permission: it only ever removes access. The import is
         lazy so this module keeps its aiohttp-free import.
         """
@@ -426,7 +433,9 @@ class AppContext:
             if isinstance(operation, str) and _OWNER_OPERATION_RE.fullmatch(operation)
             else "unnamed"
         )
-        return await require_owner_dashboard_request(request, f"{self.name}.{label}")
+        return await require_owner_dashboard_request(
+            request, f"{self.name}.{label}", host_only=host_only
+        )
 
     @property
     def skills_dir(self) -> Path:

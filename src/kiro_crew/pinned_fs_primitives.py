@@ -207,8 +207,14 @@ def pin_parent(
     *,
     what: str,
     refusal: type[Exception] = PinnedPathRefusal,
+    traverse_only: bool = False,
 ) -> int:
     """Return a descriptor for *resolved_parent*, refusing a component that is now a link.
+
+    With *traverse_only* each component is opened ``O_PATH`` where the system has it,
+    which needs no read permission, so an execute-only folder such as a 0711 ``/home``
+    can be passed through; such a descriptor serves only as the ``dir_fd`` of a later
+    call, never to list or read.
 
     One ``openat`` per component, each relative to the previous component's
     descriptor and each carrying ``O_NOFOLLOW``. Two properties come out of that:
@@ -245,10 +251,11 @@ def pin_parent(
         dir_fd = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
         rest = parts
 
+    flags = dir_flags() | (getattr(os, "O_PATH", 0) if traverse_only else 0)
     try:
         for component in rest:
             try:
-                nxt = os.open(component, dir_flags(), dir_fd=dir_fd)
+                nxt = os.open(component, flags, dir_fd=dir_fd)
             except OSError as exc:
                 if exc.errno in (errno.ELOOP, errno.ENOTDIR):
                     # "open", not a verb of its own: readers, writers and removals

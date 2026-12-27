@@ -37,7 +37,7 @@ import { isDeadlineError, queryClient, refetchQueriesThatNeverLoaded } from './q
 import { installDesktopSignInRecovery, rearmDesktopSignIn, signInOrElse, __resetDesktopSignInForTests } from './desktopSignIn'
 import { recordError, recordTransportRejection, attachReport, buildErrorReport, parseErrorCode, requestPath } from '../utils/errorReport'
 import { i18nT } from '../i18n/t'
-import { paneOfflineNow } from '../lib/paneOffline'
+import { offlineWriteRefusal, paneOfflineNow } from '../lib/paneOffline'
 import { createElement } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
@@ -142,6 +142,8 @@ export type {
   DeniedCommandRule,
   DeniedUserRule,
   AwsConsentStatus,
+  BotsMissingData,
+  BotsMissingLoss,
   ConfigPendingChange,
   ConfigPendingData,
   ConfigPendingLeaf,
@@ -1382,6 +1384,7 @@ const jRelayViewer = (r: Response) => parseJson(r, RELAY_VIEWER_ROUTINE)
  * not the dashboard owner. The shell reads it on every page for the Settings nav dot, and for
  * a guest that refusal means "nothing to review", so journaling it would file one error report
  * per page load. Apply and Discard keep `j`: a refusal there is a real failure.
+ * `GET /api/security/bots-missing`, the card beside it, answers the same way.
  */
 const CONFIG_PENDING_NOT_OWNER: BenignDenial = { status: 403, code: 'owner_only' }
 const jConfigPending = (r: Response) => parseJson(r, CONFIG_PENDING_NOT_OWNER)
@@ -1589,9 +1592,7 @@ async function keepIfRefused(input: string, r: Response, generation: number): Pr
 function jfetch(input: string, init?: RequestInit, send: (input: string, init?: RequestInit) => Promise<Response> = fetch): Promise<Response> {
   const method = (init?.method ?? 'GET').toUpperCase()
   const isRead = method === 'GET'
-  // An embedded pane offline sends no write: it fails here, as an unreachable
-  // gateway would, so no caller's request waits and lands on reconnect.
-  if (!isRead && paneOfflineNow()) return Promise.reject(new TypeError(i18nT('utils.offline.gateway_offline_reconnect', { action: i18nT('utils.offline.send') })))
+  if (!isRead && paneOfflineNow()) return offlineWriteRefusal()
   const refused = isRead ? refusedReads.get(input) : undefined
   if (refused && Date.now() - refused.at < REFUSAL_KEEP_MS) return Promise.resolve(refused.response.clone())
   if (refused) refusedReads.delete(input)

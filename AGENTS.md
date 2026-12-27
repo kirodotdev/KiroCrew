@@ -41,6 +41,7 @@ in the **same commit** when you change what it documents.
 | `computer_use/` | [computer-use](docs/system-specs/modules/computer-use.md) |
 | `owner_actions/`, an app tool asking the owner for something, the `ownerActions` manifest block | [owner-actions](docs/system-specs/modules/owner-actions.md) |
 | monitoring loops, `monitoring/`, `irq.py`, watches | [monitor-architecture](docs/system-specs/modules/monitor-architecture.md) (the paradigm) + [agent-interrupt-controller](docs/system-specs/modules/agent-interrupt-controller.md) + [babysit-pr-watch](docs/system-specs/modules/babysit-pr-watch.md) |
+| `event_watch/`, `/api/watches` | [event-watch](docs/system-specs/modules/event-watch.md) |
 | registering or changing an HTTP route, a route's action name or tier | [route-access](docs/system-specs/modules/route-access.md) |
 | `acp/`, the ACP transport, providers | [acp-client](docs/system-specs/modules/acp-client.md) + [providers](docs/system-specs/modules/providers.md) |
 | picking or defaulting a model anywhere | [model-selection](docs/system-specs/common/model-selection.md) + [model-fallback](docs/system-specs/modules/model-fallback.md) |
@@ -295,9 +296,13 @@ core built-in table (`BUILTIN_NAMES`, `apps/manager_builtins.py`, the
 or internal-secret path row (`dashboard/server_internal_paths.py`) in core. A new
 app, first-party included, ships from a dedicated GitHub repository listed in the
 official registry ([kirodotdev/KiroCrewApps](https://github.com/kirodotdev/KiroCrewApps)).
-The built-ins that still ship are being moved out under #26967; fixing one in place
-until it leaves is fine, but once `src/kiro_crew/apps/adoption-pins.json` pins it the fix lands in its
-app repository first (PR Hygiene asks for the `App repo:` line). An app moves out COMPLETELY: no part of it (backend, UI,
+The 20 former built-ins that `src/kiro_crew/apps/adoption-pins.json` pins live in their
+own repositories now (#26967), and a fix to one lands there. Core still holds the
+`workflows` folder and the desktop windows of Crew Companion and Mochi
+(`website/src/apps/`, `website/electron/`), and fixing those in place until they leave is
+fine. PR Hygiene asks for an `App repo:` line for every added or changed non-test file
+under `website/src/apps/crew-companion/` and `website/src/apps/mochi/`; where the app's
+repository has the same file, the fix lands there first. An app moves out COMPLETELY: no part of it (backend, UI,
 scripts, CI, specs) stays in core, and core never imports or hard-codes a specific
 app (`kiro_crew.apps.builtins.<app>`, an app id) outside the built-in tables being
 emptied. A capability an app cannot get from outside core is an App Kit seam gap:

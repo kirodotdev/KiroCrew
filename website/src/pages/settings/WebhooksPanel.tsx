@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { ArrowRight, Plus, RefreshCw, Trash2, Webhook } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
-import { SettingsSection, SettingsCard, SettingsToggle } from '../../components/settings'
+import { SETTINGS_CONTENT_MAX_W, SettingsSection, SettingsCard, SettingsToggle } from '../../components/settings'
 import { Badge, Btn, EmptyState, FormSkeleton, Toggle } from '../../components/ui'
 import { useConfirm } from '../../components/ConfirmDialog'
 import { tokenHasExpired } from '../../components/crew/wakesCrew'
@@ -168,6 +168,7 @@ function ConnectionRow({ connection, switching, error, onSwitch, onRotate, onDel
     </div>
   )
 }
+import { WatchesSection } from './WatchesSection'
 
 /**
  * Settings > Webhooks: the connections (a token bound to one chat, Bot or new chat per
@@ -271,12 +272,13 @@ export function WebhooksPanel() {
     </>
   )
   const body = unreadable && !data ? (
-    <SettingsSection title={i18nT('nav.webhooks')}>
+    <div className={SETTINGS_CONTENT_MAX_W}>
       <SettingsCard>{unreadable}</SettingsCard>
-    </SettingsSection>
+    </div>
   ) : (
     <>
-      <SettingsSection title={i18nT('nav.webhooks')}>
+      {/* No heading: the page's own says the same word. */}
+      <div className={SETTINGS_CONTENT_MAX_W}>
         {switchHeld && <OwnerOnlyNotice askAgent />}
         <SettingsCard>
           {/* no-config-key: the switch lives in the webhook store, not a config path */}
@@ -296,7 +298,7 @@ export function WebhooksPanel() {
           message={connectionErrorText(setSwitch.error)}
           testId="webhooks-action-error"
         />
-      </SettingsSection>
+      </div>
       <SettingsSection
         title={i18nT('pages.settings.webhooksPanel.connections')}
         hint={connections.length > 0 ? i18nT('pages.settings.webhooksPanel.connections_hint') : undefined}
@@ -308,6 +310,7 @@ export function WebhooksPanel() {
       >
         <SettingsCard>{list}</SettingsCard>
       </SettingsSection>
+      <WatchesSection />
       {calls.length > 0 && (
         <SettingsSection title={i18nT('pages.settings.webhooksPanel.recent_calls')}>
           <SettingsCard>

@@ -518,10 +518,13 @@ def _mark_agent_entries_disabled(cfg: dict, keys: tuple[str, ...]) -> bool:
     marked when both exist so neither spawns. Only a mapping entry can carry the
     flag — a string/null entry is left as-is. Returns True when anything changed.
 
-    The rebuild's withheld record goes too: once the user switches the server
-    off, the mute is theirs, and a record left beside it would let the rebuild
-    lift it as soon as the server is routed.
+    The rebuild's withheld and missing-program records go too: once the user
+    switches the server off, the mute is theirs, and a record left beside it would
+    let the rebuild lift it as soon as the server is routed or its program is found.
     """
+    # Local: a module-level name here would join the handler facade's exports.
+    from kiro_crew.mcp_provenance import MISSING_KEY
+
     servers = cfg.get("mcpServers")
     if not isinstance(servers, dict):
         return False
@@ -530,8 +533,9 @@ def _mark_agent_entries_disabled(cfg: dict, keys: tuple[str, ...]) -> bool:
         entry = servers.get(key)
         if not isinstance(entry, dict):
             continue
-        if entry.pop(WITHHELD_KEY, None) is not None:
-            changed = True
+        for record in (WITHHELD_KEY, MISSING_KEY):
+            if entry.pop(record, None) is not None:
+                changed = True
         if entry.get("disabled") is not True:
             entry["disabled"] = True
             changed = True

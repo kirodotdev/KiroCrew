@@ -197,6 +197,7 @@
       "runtime/desktop-agent/run-stop.js",
       "runtime/desktop-agent/ask-app.js",
       "runtime/desktop-agent/front-app.js",
+      "runtime/desktop-agent/front-return.js",
       "runtime/desktop-agent/tray-face.js",
       "runtime/desktop-agent/open-in-app.js",
       "runtime/permission-guide/index.js",

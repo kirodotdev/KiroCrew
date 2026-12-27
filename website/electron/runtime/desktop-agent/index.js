@@ -76,6 +76,7 @@ const { createMicOwner } = require("./mic-owner");
 const { createRunStopper } = require("./run-stop");
 const { ownsSpawnedGateway } = require("../../computer-use-grant");
 const { sameFrontApp } = require("./front-app");
+const { createFrontReturn } = require("./front-return");
 const { reportedTrayFace } = require("./tray-face");
 
 const ENABLED_KEY = "desktopAgent.enabled";
@@ -113,6 +114,10 @@ const PREVIEW_RETRY_MS = 2_000;
  * @param {(url: string) => void} [deps.openExternal]
  * @param {() => Promise<string|null>} [deps.frontApp] the app in front now
  *   (front-app.js `readFrontApp`)
+ * @param {(target: string) => Promise<string>} [deps.openPath] Electron's
+ *   `shell.openPath` (front-return.js)
+ * @param {() => Promise<object|null>} [deps.appBehind] the app in front before
+ *   this one, and *runs* whether it runs still: read from macOS unless given (front-return.js)
  * @param {() => Promise<boolean>} [deps.openAskApp] open the nested Ask app
  *   (ask-app.js `createAskAppOpener`); answers whether it was opened
  * @param {() => boolean} [deps.hasAskApp] whether this app's bundle holds one:
@@ -151,6 +156,9 @@ function init({
   openInApp = () => false,
   openExternal = () => {},
   frontApp = async () => null,
+  openPath = async () => "",
+  appBehind,
+  runs,
   openAskApp = async () => false,
   hasAskApp = () => false,
   fetchFn,
@@ -221,6 +229,7 @@ function init({
     showFace();
   };
 
+  const front = createFrontReturn({ app, platform, openPath, appBehind, runs, log });
   const panel = createPanelWindow({
     BrowserWindow,
     screen,
@@ -231,6 +240,7 @@ function init({
     isLocalSurface,
     admitLocalSurface,
     openExternal,
+    front,
     log,
     onGone: () => panelGone(),
     onHidden: () => {
@@ -691,6 +701,7 @@ function init({
       owned = false;
       watchPreview();
       unwatchLock();
+      front.dispose();
       try {
         hotkey.dispose();
       } catch (err) {

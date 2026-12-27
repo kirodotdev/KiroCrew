@@ -657,9 +657,10 @@ def safe_read_file_bytes_nolink(
             if opened_real is None or not opened_path_allowed(opened_real):
                 _note_validated_read_refusal("not_allowed", st.st_nlink)
                 return None
-        with os.fdopen(fd, "rb") as fh:
+        # closefd=False: a read that raises must not leave ``finally`` closing a
+        # number fdopen already closed, which another thread may have reused.
+        with os.fdopen(fd, "rb", closefd=False) as fh:
             data = bounded_read(fh, read_limit + 1)
-        fd = -1  # consumed by fdopen
         if len(data) > read_limit:
             # ``allow_truncate`` is for callers whose contract is "show as much
             # as fits" rather than "refuse oversize" -- the artifact store

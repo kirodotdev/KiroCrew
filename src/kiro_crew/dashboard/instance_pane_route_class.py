@@ -267,6 +267,14 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         ("PATCH", "/api/webhooks/tokens/{token_id}"),
         ("DELETE", "/api/webhooks/tokens/{token_id}"),
         ("POST", "/api/webhooks/tokens/{token_id}/rotate"),
+        # Event watches: one can hold a command the instance's gateway runs, and a tool
+        # call to a server it holds the credentials of.
+        ("GET", "/api/watches"),
+        ("POST", "/api/watches"),
+        ("GET", "/api/watches/tools"),
+        ("POST", "/api/watches/test"),
+        ("PATCH", "/api/watches/{watch_id}"),
+        ("DELETE", "/api/watches/{watch_id}"),
         # Shared-crew SSM / Tailscale invites and credentials.
         ("POST", "/api/shared-crew/ssm/invites"),
         ("DELETE", "/api/shared-crew/ssm/invites/{invite_id}"),

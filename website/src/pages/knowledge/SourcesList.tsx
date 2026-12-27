@@ -16,7 +16,7 @@ import { knowledgeApi, type KnowledgeApiError } from './api'
 import { formatRelativeDate, FALLBACK_SUPPORTED_FORMATS } from './helpers'
 import { parseSourceProps, shouldShowWordCount, syncStatusLabel, ingestionStatusLabel, displaySyncStatus } from './knowledgeUtils'
 import { fmtCompact, fmtList, fmtNumber } from '../../i18n/format'
-import type { Source, SourceSpend, NamespaceInfo, IngestionJob, SourceFilesResponse } from './types'
+import type { Source, SourceSpend, NamespaceInfo, IngestionJob, PartialLines, SourceFilesResponse } from './types'
 
 import { i18nT } from '../../i18n/t'
 import { useImeGuard } from '../../hooks/useImeGuard'
@@ -266,6 +266,13 @@ function FolderConfirmDialog({ fileCount, uri, onConfirm, onCancel, starting, ca
 // Read files listed before the "Show N more" toggle.
 const RECENT_READ_ROWS = 3
 
+/** Up to where one partly indexed document is searchable, or null without its line figures. */
+function partlyIndexedLabel({ indexed_lines: n, document_lines: total }: PartialLines): string | null {
+  if (!total) return null
+  if (!n) return i18nT('pages.knowledge.sourcesList.partly_indexed_start')
+  return i18nT('pages.knowledge.sourcesList.partly_indexed_lines', { n: fmtNumber(n), total: fmtNumber(total) })
+}
+
 export function FolderProgress({ sourceId }: { sourceId: string }) {
   const queryClient = useQueryClient()
   const wasScanning = useRef(false)
@@ -353,10 +360,13 @@ export function FolderProgress({ sourceId }: { sourceId: string }) {
       )}
       {/* Read files: the newest few, the rest behind a toggle that says how many */}
       {shownRead.map(f => (
-        <div key={f.file_path} className="flex items-center gap-1.5 text-[12px]">
-          <CheckCircle size={11} className="text-ok" />
-          <span className="text-muted truncate">{pathBasename(f.file_path)}</span>
-          {f.status === 'done' && <span className="text-[10px] text-muted ml-auto">{i18nT('pages.knowledge.sourcesList.items_count', { count: f.item_count, n: fmtNumber(f.item_count) })}</span>}
+        <div key={f.file_path} className="text-[12px]">
+          <div className="flex items-center gap-1.5">
+            <CheckCircle size={11} className="text-ok" />
+            <span className="text-muted truncate">{pathBasename(f.file_path)}</span>
+            {f.status === 'done' && <span className="text-[10px] text-muted ml-auto">{i18nT('pages.knowledge.sourcesList.items_count', { count: f.item_count, n: fmtNumber(f.item_count) })}</span>}
+          </div>
+          {f.document_lines && <Badge variant="warn" className="ml-[17px] text-[12px] rounded-md whitespace-normal">{partlyIndexedLabel(f)}</Badge>}
         </div>
       ))}
       {hiddenRead > 0 && (
@@ -1334,6 +1344,10 @@ export default function SourcesList({ audience = '', audienceBots = [], addFor: 
                 )}
                 {pendingReason === 'import_budget' && (
                   <p className="mt-1 text-[12px] text-muted leading-relaxed" data-testid="source-pending-reason">{i18nT('pages.knowledge.sourcesList.pending_import_budget')}</p>
+                )}
+                {s.partial && (
+                  <Badge variant="warn" className="mt-1 text-[12px] rounded-md whitespace-normal" data-testid="source-partly-indexed">{partlyIndexedLabel(s.partial)
+                    ?? i18nT('pages.knowledge.sourcesList.partly_indexed_documents', { n: fmtNumber(s.partial.documents) })}</Badge>
                 )}
               </div>
               </div>

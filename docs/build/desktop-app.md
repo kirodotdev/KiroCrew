@@ -1083,7 +1083,9 @@ positively identifies the primary listener as Kiro Crew or its service. A
 manual SSH tunnel, foreign listener, unbound port, or unavailable owner probe is
 therefore refused; only then may
 [`wsl-detection.js`](../../website/electron/wsl-detection.js) run the trusted
-system `wsl.exe` path.
+system `wsl.exe` path. Its list contains only WSL2 user distros: Docker Desktop,
+Rancher Desktop, and Podman Machine helper distros are removed before the
+default distro is chosen.
 
 The project picker's **Open system folder picker…** button rides the same gate.
 `window.folderPickAPI` in [`preload.js`](../../website/electron/preload.js) has

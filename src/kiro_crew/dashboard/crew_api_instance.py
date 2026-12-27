@@ -11,7 +11,8 @@ reports a capability it cannot confirm, so a feature is ``true`` only when it is
 named in :data:`SERVED_FEATURES`, and an agent's row carries only the abilities
 ``POST /v1/responses`` serves today.
 
-Both routes serve the machine owner and an app credential, the way
+Both routes serve the machine owner and an app credential (``info`` also the owner's
+remote credential, ``crew_api_owner_remote.ROUTES``), the way
 ``GET /v1/models`` does: each passes its own key as ``app_route``, so a verified
 app credential is judged by that route's row in the scope table and every other
 caller passes the owner gate. A caller that is not a verified app credential is

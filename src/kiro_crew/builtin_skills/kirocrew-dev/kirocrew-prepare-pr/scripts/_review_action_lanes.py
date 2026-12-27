@@ -16,6 +16,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from typing import Any, Callable, NamedTuple, Optional
 
 #: The profile ``shape`` that briefs a reviewer through this module.
@@ -133,6 +134,57 @@ def with_lenses(host: Any, lane: Any, workflow_text: str, show_base: Any) -> Any
         "numbered for you, or all of them when it gave no number."
     )
     return lane._replace(stages=[(label, "\n".join([first, ask, *lines])), *lane.stages[1:]])
+
+
+MEMORY_SCRIPT = ".github/scripts/project_memory.py"
+MEMORY_GUIDE = ".github/review-prompts/project-memory.md"
+#: Where the staged run keeps what CI's ``round_decided`` adds to the RFC status list.
+LINKED_DECISIONS = "linked-decisions.txt"
+
+
+def project_memory(
+    host: Any,
+    worktree: str,
+    target: str,
+    diff_path: str,
+    stage_dir: str,
+    show_base: Any,
+    told: str,
+) -> str:
+    """The recorded decisions and running projects CI shows its lanes for this change.
+
+    The records come from *target*, the tip of the target branch, as in CI, and *show_base*
+    reads the script there. *told* is what :func:`stated` gave this run. Empty when the tip has no such script, and when the script
+    fails: CI's review runs without the list then too."""
+    staged = {}
+    for path in (MEMORY_SCRIPT, MEMORY_GUIDE):
+        rc, text, _ = show_base(path)
+        if rc != 0 or not text.strip():
+            return ""
+        staged[path] = os.path.join(stage_dir, os.path.basename(path))
+        with open(staged[path], "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+    about = os.path.join(stage_dir, "memory-intent.txt")
+    body = os.path.join(stage_dir, "memory-description.txt")
+    # As in CI: GPT's records come from the whole text, those of First Principles from the
+    # part the lane reads.
+    for path, text in ((about, _stripped(told)), (body, _captured(told))):
+        with open(path, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+    # The script runs in the worktree, where a bare ``git`` can be the change's own file on Windows.
+    git, refused = host._tool_argv.resolve(["git"])
+    if refused:
+        return ""
+    command = [sys.executable, "-I", staged[MEMORY_SCRIPT], "--base", target, "--git", *git]
+    decided = os.path.join(stage_dir, "decided")
+    rc, text, _ = host.run([*command, "--linked", "--intent", body, "--out", decided], cwd=worktree)
+    with open(
+        os.path.join(stage_dir, LINKED_DECISIONS), "w", encoding="utf-8", newline="\n"
+    ) as handle:
+        handle.write(text if rc == 0 else "")
+    command += ["--intent", about, "--patch", diff_path, "--guide", staged[MEMORY_GUIDE]]
+    rc, text, _ = host.run([*command, "--out", os.path.join(stage_dir, "memory")], cwd=worktree)
+    return text.strip() if rc == 0 else ""
 
 
 def print_extras(summary: dict[str, Any]) -> None:
@@ -502,17 +554,22 @@ def collect_media(
     return Media(shots, clips)
 
 
-def intent(host: Any, worktree: str, evidence: Optional[Evidence]) -> str:
+def stated(
+    host: Any,
+    worktree: str,
+    evidence: Optional[Evidence],
+) -> str:
     """The PR body draft under the PR's title (the commit subject before the PR exists).
 
-    Without a draft, what local_review.py reads for the other lanes.
+    Without a draft, the pull request's own text, else the commit message.
     """
+    nothing = "(no description provided)"
     body_file = evidence.body_file if evidence else None
     if body_file and os.path.isfile(body_file):
         with open(body_file, encoding="utf-8", errors="replace") as handle:
             # As CI's capture keeps it: leading bytes kept, trailing newlines dropped.
             body = handle.read().rstrip("\n")
-        body = body if body.strip() else "(no description provided)"
+        body = body if body.strip() else nothing
         # An update publishes the body only, so an open PR keeps the title it has.
         rc, title, _ = host.run(
             ["gh", "pr", "view", "--json", "title", "-q", ".title"], cwd=worktree
@@ -521,8 +578,8 @@ def intent(host: Any, worktree: str, evidence: Optional[Evidence]) -> str:
             rc, title, _ = host.run(
                 ["git", "log", "-1", "--no-show-signature", "--pretty=%s"], cwd=worktree
             )
-        return _captured("Title: {}\n\nDescription:\n{}".format(title.strip(), body))
-    return _captured(host.collect_intent(worktree, "(no description provided)")[0])
+        return "Title: {}\n\nDescription:\n{}".format(title.strip(), body)
+    return host.collect_intent(worktree, nothing)[0]
 
 
 #: ``.github/scripts/pr-description-capture.sh``'s media strip, in its order.
@@ -540,11 +597,15 @@ _SPLIT_TAIL_RE = re.compile(
 )
 
 
-def _captured(text: str) -> str:
-    """``text`` as CI's description capture writes ``pr-intent.txt``: stripped, then capped."""
+def _stripped(text: str) -> str:
     for pattern, replacement in _CAPTURE_STRIP:
         text = pattern.sub(replacement, text)
-    raw = text.encode("utf-8")
+    return text
+
+
+def _captured(text: str) -> str:
+    """``text`` as CI's description capture writes ``pr-intent.txt``: stripped, then capped."""
+    raw = _stripped(text).encode("utf-8")
     kept = _SPLIT_TAIL_RE.sub(b"", raw[:_CAPTURE_CAP]).decode("utf-8", errors="replace") + "\n"
     if len(raw) > _CAPTURE_CAP:
         kept += "\n[description TRUNCATED at {} bytes]\n".format(_CAPTURE_CAP)
@@ -606,6 +667,10 @@ def stage_data(
                 cwd=worktree,
             )
             body = re.sub(r"(?m)^[0-9a-f]+:", "", out if rc == 0 else "")
+            linked = os.path.join(stage_dir, LINKED_DECISIONS)
+            if os.path.isfile(linked):
+                with open(linked, encoding="utf-8") as handle:
+                    body += handle.read()
         else:
             body = ""
         host._write_staged(host._staged_target(stage_dir, name), body)
@@ -631,6 +696,7 @@ def stage_lanes(
     out_dir: str,
     claimed: dict[str, str],
     intents: dict[str, str],
+    told: str,
 ) -> tuple[dict[str, str], dict[str, tuple[str, str, str]]]:
     """Stage every action lane's data, in place on ``lanes``, and claim its blind brief.
 
@@ -644,7 +710,7 @@ def stage_lanes(
     if not actions:
         return refused, blind_jobs
     media = collect_media(host, worktree, head_sha, evidence, touched, stage_dir, base_sha)
-    intent_text = intent(host, worktree, evidence)
+    intent_text = _captured(told)
     for index, lane in enumerate(lanes):
         built = actions.get(lane.name)
         if built is None:

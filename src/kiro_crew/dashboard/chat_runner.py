@@ -269,12 +269,14 @@ from kiro_crew.dashboard.chat_turn.queue_drain import (  # noqa: F401
     idle_slot_admits_drain,
     read_tab_notices,
     settle_drained_subagent_notices,
-    stamp_reported_agent,
     subagents_hold_user_messages,
+)
+from kiro_crew.dashboard.chat_turn.queue_hold import turn_end_starts  # noqa: F401
+from kiro_crew.dashboard.chat_turn.queue_report import (  # noqa: F401
+    stamp_reported_agent,
     turn_report_note,
     turn_reported_agent,
 )
-from kiro_crew.dashboard.chat_turn.queue_hold import turn_end_starts  # noqa: F401
 from kiro_crew.dashboard.chat_turn.recipient import (  # noqa: F401
     MIRROR_ECHO_OWED_META_KEY,
     _authorize_recipient,
@@ -1117,6 +1119,15 @@ async def _run_chat(
     # starts takes it with it, and one that does not declare starts from False.
     # Adopted into `_turn_owner_sent` only for a turn the person sent.
     _directive_owner_origin: bool = False,
+    # Who, when a Shared Crew teammate's own dashboard request dispatched it (the
+    # owner gate admitted it, the machine owner did not send it): their
+    # ``turn_sender.Senders``, empty for none. Declared by the same handlers, carried
+    # the same way; adopted into `_turn_teammate_sent` and `_turn_teammate_who` only
+    # for a turn the person sent in a session, never in a Bot's chat.
+    _directive_teammate_origin: tuple[str, ...] = (),
+    # Teammates whose words the turn runs again though no turn rights come with them (a
+    # rerun a caller without rights pressed): kept as the turn's contributors only.
+    _directive_rests_on: tuple[str, ...] = (),
     # The message is turn CONTENT and its first word is never read as a dashboard
     # command: set by the drain for an entry the channel hand-off stamped
     # (``COMMANDS_OFF_META_KEY``). A channel's own queue already replays every
@@ -1229,6 +1240,8 @@ async def _run_chat(
         _directive_channel_origin=_directive_channel_origin and not _app_wrote,
         _directive_source_channels=_directive_source_channels,
         _directive_owner_origin=_directive_owner_origin and not _app_wrote,
+        _directive_teammate_origin=() if _app_wrote else _directive_teammate_origin,
+        _directive_rests_on=_directive_rests_on,
         # Nor is its first word a dashboard command, nor do its mentions name the
         # owner's prompts or skills.
         _commands_off=_commands_off or _app_wrote,

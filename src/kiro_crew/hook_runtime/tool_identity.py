@@ -280,6 +280,10 @@ class ToolCall:
     #: ``NotebookEdit`` as kind ``other`` with no diff block, so only this name puts
     #: it before the ``spec-write-allowlist`` row. Read by that row alone; never a grant.
     stated_file_write: bool = False
+    #: ``AcpEvent.stated_commands``: the command that only a codex approval request states,
+    #: for a call titled "Read file 'a'", as script and as line. More texts for the shell rules, the deny rules
+    #: and governance's ``commands`` scope (:attr:`GateFacts.raw_shell_commands`). Never a grant.
+    stated_commands: tuple[str, ...] = ()
     #: The ``spawn_run`` target the governance spawn policy judges.
     spawn_target: str = ""
     #: The engine or adapter named the call its backend's own sub-agent tool
@@ -379,6 +383,7 @@ class ToolCall:
             "stated_file_write": is_claude_file_write(
                 _plain_str(getattr(event, "harness_tool_id", ""))
             ),
+            "stated_commands": _granted_patterns(getattr(event, "stated_commands", ())),
             "spawn_target": getattr(event, "spawn_target", "") or "",
             "subagent_tool": names_subagent_tool(event),
         }
@@ -423,6 +428,7 @@ class ToolCall:
             "deepseek_tool_name": self.deepseek_tool_name,
             "stated_mcp_name": self.stated_mcp_name,
             "stated_file_write": self.stated_file_write,
+            "stated_commands": self.stated_commands,
             "spawn_target": self.spawn_target,
             "subagent_tool": self.subagent_tool,
         }
@@ -486,6 +492,36 @@ def raw_shell_commands(call: Any) -> list[str]:
             if isinstance(raw_command, str) and raw_command and raw_command not in commands:
                 commands.append(raw_command)
     return commands
+
+
+def judged_shell_commands(call: Any) -> list[str]:
+    """:func:`raw_shell_commands`, and the command that only codex's approval request states
+    (:attr:`ToolCall.stated_commands`). For the checks that can only refuse."""
+    return [*raw_shell_commands(call), *call.stated_commands]
+
+
+def governed_command(
+    call: Any, identity: tuple[str, ...]
+) -> tuple[tuple[str, ...], str, tuple[str, ...]]:
+    """*identity*, the shell command that governance judges the call on, and the names only
+    an explicit deny reads (``gate_decision``'s ``deny_aliases``).
+
+    A script that only codex's approval request states is one more name of the call, asked
+    in the same decision and under ``commands`` alone, so it can only refuse. Quotes round it
+    are only how codex sends it, so a list that allows the script need not list them too. A
+    program that runs the script is one more command, at a path the agent chose, so it is
+    asked in full as well. A call with a command of its own is judged on that one,
+    and the script may only deny."""
+    own = call.command if call.is_shell and call.command else ""
+    names = tuple(f"Running: {each}" for each in call.stated_commands)
+    if own or not names:
+        return identity, own, names
+    import shlex
+
+    script, *line = call.stated_commands
+    if line and shlex.split(line[0]) == [script]:
+        return (*identity, names[0]), script, names[1:]
+    return (*identity, *names), script, ()
 
 
 def hook_gate_kwargs(event: object, **overrides: Any) -> dict[str, Any]:

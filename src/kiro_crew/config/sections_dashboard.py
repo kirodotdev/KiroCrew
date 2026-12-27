@@ -85,7 +85,9 @@ FEATURE_PREVIEW_REQUIRES: dict[str, tuple[str, ...]] = {
 #: from the config, so it has no copy of this list. ``installed_app_crew_api`` is
 #: on by the owner's decision in docs/decisions (an App that declares no
 #: ``permissions.crewApi`` gets no grant, so it changes nothing for one).
-FEATURE_PREVIEW_DEFAULT_ON: tuple[str, ...] = ("installed_app_crew_api",)
+#: ``bot_messaging`` is on by the owner's ruling: Kiro bot messaging is a built-in
+#: feature, the gateway's own chat server between the owner and their Bots.
+FEATURE_PREVIEW_DEFAULT_ON: tuple[str, ...] = ("bot_messaging", "installed_app_crew_api")
 
 #: Feature previews that read as off while a config layer cannot be read, since it may
 #: hold the owner's ``false`` (``edition_locks.effective_previews``): each default-on one,
@@ -177,6 +179,8 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     "crew_oauth",
     "crew_reply_status",
     "explore",
+    # Has server behavior: kiro_crew.suggestions answers GET /api/suggestions with an
+    # empty list, and asks no model, while it is on and no message was sent yet.
     "first_run_cards",
     "folder_conductor",
     # Has server behavior: edition_locks.preview_on(crew_api_grant.PREVIEW_NAME) gates an
@@ -366,7 +370,8 @@ class DashboardConfig:
             "for a reverse proxy on this computer that forwards callers on other "
             "machines. The port serves the Crew API only, reads no cookie, never "
             "treats a request as a direct local request (it always counts as "
-            "forwarded by the proxy) and refuses Owner routes. "
+            "forwarded by the proxy) and refuses Owner routes, except the few open to a "
+            "credential made with kirocrew grants create-remote. "
             "The proxy must send a Host naming 127.0.0.1, [::1] or localhost; a "
             "request to a Crew API route with any other Host is refused with 400. "
             "A computer with no IPv6 loopback serves 127.0.0.1 alone. An integer that is "
@@ -497,8 +502,10 @@ class DashboardConfig:
             "Developer > Feature previews, by name, each true or false. Kept here "
             "so a switch stays as set on every browser, device and dashboard "
             "address of this gateway. A name that is absent reads as off, except "
-            "installed_app_crew_api, which reads as on until it is set false. Takes "
-            "effect on the next dashboard read; no restart.",
+            "bot_messaging and installed_app_crew_api, which read as on until set "
+            "false. The dashboard reads a change on its next read; a preview the "
+            "gateway reads at start (bot_messaging, slack_v2, mcp_events, "
+            "channel_servers) starts or stops only after a gateway restart.",
             properties={
                 name: {
                     "type": "boolean",

@@ -890,7 +890,7 @@ are core-only and deliberately absent from `ApiTransport` above: each opts one
 specific benign denial on one core route out of the error journal (a disabled
 instances control plane's 403, a conductor with no ledger's 404 `no_ledger`, a
 remote-artifact provider's 400 `scope_unsupported` for a browse scope it does not list, and
-the slot-environment, Shared Crew preview, members roster, config-pending and Kiro sign-in reads' 403 `owner_only`
+the slot-environment, Shared Crew preview, members roster, config-pending, bots-missing and Kiro sign-in reads' 403 `owner_only`
 for a caller that is not the dashboard owner, the app list's 403
 `relay_apps_teammate` for a teammate reaching the Crew through the relay, the
 relay viewer's routine refusals of `GET /api/relay-viewer/crews`, and the 503

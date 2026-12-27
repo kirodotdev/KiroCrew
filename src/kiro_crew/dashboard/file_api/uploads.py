@@ -419,10 +419,16 @@ async def api_upload_file(request: web.Request) -> web.Response:
             fname = part.filename or "upload"
             # Sanitize: strip path components to prevent traversal
             safe_name = _safe_upload_name(Path(fname).name)
-            ext = Path(safe_name).suffix.lower()
+            if platform_compat.IS_WINDOWS:
+                # Windows drops trailing dots, so "pic.png." is stored, checked and
+                # handled as pic.png.
+                safe_name = safe_name.rstrip(".") or "upload"
             # A browser sends any length; past the file-system's name limit the
             # open below would refuse it with "File name too long".
             safe_name = _fit_stored_name(safe_name, name_max)
+            # Read from the name as stored ("<uuid>_<name>", shortened): a bare
+            # ".png", or a long name cut down to one ending ".png", is a .png.
+            ext = Path("_" + safe_name).suffix.lower()
             # Any file type is accepted. Nothing here runs or renders an upload:
             # it is stored 0o600 with no exec bit, file-read serves text/plain,
             # file-download is attachment + nosniff, and file-raw content-sniffs.

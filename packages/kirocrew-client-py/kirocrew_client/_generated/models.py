@@ -441,7 +441,7 @@ class CreateEntryGrantRequest(BaseModel):
     """
     client_name: Annotated[str, Field(max_length=80, min_length=1)]
     """
-    The app's name as the owner wants to read it in the grant list.
+    The app's name as the owner wants to read it in the grant list. The gateway takes only the printable ASCII characters from space to tilde (no tab, newline or other control character); any other name is 400 invalid_request (accepted amendment, 2026-12-22).
     """
     expires_in_days: Annotated[int | None, Field(ge=1, le=365)] = None
     """
@@ -502,6 +502,25 @@ class CreateNotificationRequest(BaseModel):
     Third parties cannot send critical.
     """
     title: Annotated[str, Field(max_length=500)]
+
+
+class CreateOwnerRemoteGrantRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    client_name: Annotated[str, Field(max_length=80, min_length=1)]
+    """
+    The program's name, as the owner wants to read it in the grant list. The gateway takes only the printable ASCII characters from space to tilde (no tab, newline or other control character), and at least one that is not a space; any other name is 400 invalid_request.
+    """
+    expires_in_days: Annotated[int | None, Field(ge=1, le=90)] = None
+    """
+    Left out, 30.
+    """
+    kind: Literal["owner_remote"]
+    scopes: Annotated[
+        list[Literal["responses:write", "approvals:answer", "bots:manage", "owner:read"]],
+        Field(min_length=1),
+    ]
 
 
 class Reasoning(BaseModel):
@@ -649,11 +668,11 @@ class GrantBots(BaseModel):
     """
     ids: list[str] | None = None
     """
-    With mode selected, the bot ids the user ticked; empty means no Bot may be used. With the other modes, the Bots currently in the range (read only).
+    With mode selected, the bot ids the user ticked; empty means no Bot may be used. With the other modes, the Bots currently in the range (read only). Left out for an owner_remote grant (accepted amendment, 2026-12-22).
     """
     mode: str
     """
-    selected: the ones the user ticked; app_created: only the ones this app created; all: every Bot (a restricted range: the consent page lists each Bot by name, and when a Bot added later enters the range the instance stream sends a notice). Known values: selected, app_created, all. Open set: a later server may send others.
+    selected: the ones the user ticked; app_created: only the ones this app created; all: every Bot (a restricted range: the consent page lists each Bot by name, and when a Bot added later enters the range the instance stream sends a notice). An owner_remote grant is always all, with no such page or notice: its scopes alone say what it may do with a Bot (accepted amendment, 2026-12-22). Known values: selected, app_created, all. Open set: a later server may send others.
     """
 
 
@@ -1321,7 +1340,7 @@ class OwnerBotRegister(BaseModel):
     display_name: str | None = None
     kiro_agent: str | None = None
     """
-    The agent the Bot boots from. Required when the Bot is created.
+    The agent the Bot boots from. Required when the Bot is created. A remote owner credential is the exception and may not send it (accepted amendment, 2026-12-22).
     """
     model: str | None = None
     reasoning_effort: str | None = None
@@ -1542,6 +1561,16 @@ class Result1(BaseModel):
 
 class RecallResult(BaseModel):
     results: list[Result1]
+
+
+class RenewGrantRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    expires_in_days: Annotated[int | None, Field(ge=1, le=90)] = None
+    """
+    Days from now until the grant ends. Left out, 30.
+    """
 
 
 class Conversation1(BaseModel):
@@ -2080,6 +2109,13 @@ class CreateConversationRequest(BaseModel):
     metadata: Metadata | None = None
 
 
+class CreateGrantRequest(RootModel[CreateEntryGrantRequest | CreateOwnerRemoteGrantRequest]):
+    root: CreateEntryGrantRequest | CreateOwnerRemoteGrantRequest
+    """
+    A grant for an app on another machine (kind entry), or, as an accepted amendment of 2026-12-22, the owner's own credential for a program there (kind owner_remote).
+    """
+
+
 class Error1(BaseModel):
     code: Annotated[
         str,
@@ -2496,7 +2532,7 @@ class KeyResult(BaseModel):
 
 class McpApprovalRequestItem(BaseModel):
     """
-    The id is the instance-wide approval id. Amendment, 2026-12-18, proposed: in a turn's output an app credential gets `name` as in McpCallItem and an empty `arguments`. `approval_url` is not given yet.
+    The id is the instance-wide approval id. Amendment, 2026-12-18, proposed: in a turn's output an app credential gets `name` as in McpCallItem and an empty `arguments`. `approval_url` is not given yet. Accepted amendment, 2026-12-22: a remote owner credential gets `name` and `arguments` as the owner does.
     """
 
     approval_url: AnyUrl | None = None
@@ -2925,7 +2961,7 @@ class Grant(BaseModel):
     id: Annotated[str, Field(pattern="^grt_")]
     kind: str | None = None
     """
-    remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only. Known values: remote, local, installed, entry. Open set: a later server may send others.
+    remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name. owner_remote (accepted amendment, 2026-12-22): the owner's own credential for a program on another machine, made with POST /v1/crew/owner/grants on this machine only. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only. Known values: remote, local, installed, entry, owner_remote. Open set: a later server may send others.
     """
     last_used_at: int | None = None
     member: str | None = None
@@ -3026,7 +3062,7 @@ class GrantSelf(BaseModel):
 
 class McpCallItem(BaseModel):
     """
-    Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools. Amendment, 2026-12-18, proposed - in a turn's live output (POST /v1/responses; the stored response keeps no tool item) the machine owner gets the same texts as in the chat items. Tool and approval texts there are also redacted as reply text is, whatever the dashboard's redaction setting, before they are cut or counted; a cut never splits a redaction marker. An app credential gets `name` only when the engine named the tool, never the call's title, which the model can write, and "internal tool" otherwise; `arguments` is empty and `output` is null, since both can hold what the Bot read on the owner's machine. For the owner the arguments and outputs of one turn hold at most 1 MiB together, counted as the bytes of their JSON text as written (ASCII, with every other character escaped), the most reply a stored response keeps; a text past it is cut and ends with " [cut]", the mark counted too, or is empty when no room is left. Its `server_label` is as the owner's. `error` is null, because no part of a turn says a call was refused.
+    Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools. Amendment, 2026-12-18, proposed - in a turn's live output (POST /v1/responses; the stored response keeps no tool item) the machine owner gets the same texts as in the chat items. Tool and approval texts there are also redacted as reply text is, whatever the dashboard's redaction setting, before they are cut or counted; a cut never splits a redaction marker. An app credential gets `name` only when the engine named the tool, never the call's title, which the model can write, and "internal tool" otherwise; `arguments` is empty and `output` is null, since both can hold what the Bot read on the owner's machine. For the owner the arguments and outputs of one turn hold at most 1 MiB together, counted as the bytes of their JSON text as written (ASCII, with every other character escaped), the most reply a stored response keeps; a text past it is cut and ends with " [cut]", the mark counted too, or is empty when no room is left. Its `server_label` is as the owner's. `error` is null, because no part of a turn says a call was refused. Accepted amendment, 2026-12-22 - a remote owner credential (RFC, "Remote owner credential") gets the live output of its own turns as the owner does.
     """
 
     arguments: str | None = None
@@ -3210,7 +3246,7 @@ class CreateResponseRequest(BaseModel):
     metadata: Metadata | None = None
     model: str
     """
-    For a delegated credential: the template id of the app's capability bundle, <client_id>/<bundle.agent.id>, or a bot id in the grant's bots. The owner may also pass a template name. Anything else gets 404 model_not_found.
+    For a delegated credential: the template id of the app's capability bundle, <client_id>/<bundle.agent.id>, or a bot id in the grant's bots. The owner may also pass a template name. Anything else gets 404 model_not_found. Accepted amendment, 2026-12-22: a remote owner credential may pass any Bot or template name, as the owner may.
     """
     previous_response_id: Annotated[str | None, Field(pattern="^resp_")] = None
     """

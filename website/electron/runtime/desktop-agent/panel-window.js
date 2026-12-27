@@ -32,8 +32,11 @@
 //   it (`showInactive()`) or making it the key window does not activate the
 //   app. It is on every Space, above ordinary windows. A shortcut press or the
 //   tray's Ask also makes it the key window, so typing reaches it while the app
-//   in front stays in front. A click in the panel does activate the app as a
-//   rule; the gateway's takeover check allows for both.
+//   in front stays in front. A click in the panel does activate the app: the
+//   window server lets a click pass without that only for a real NSPanel, and
+//   Electron's "panel" is an NSWindow. The gateway's takeover check allows for
+//   both, and the app that was in front has the front back once the panel hides
+//   (front-return.js).
 // - Kiro Crew keeps its Dock tile, and stays the active app, while the panel
 //   shows and after it hides. On macOS the call that puts the panel on every
 //   Space and over full-screen apps would otherwise turn the app into an
@@ -160,6 +163,8 @@ function originOf(url) {
  *   reloading, its renderer died)
  * @param {() => void} [deps.onHidden] the panel's window hid, whatever hid it
  * @param {() => void} [deps.onShown] the panel's window shows, whatever showed it, or was placed again
+ * @param {{ pressed: () => void, keysLeft: () => void, shown: () => void, hiding: (hasKeys: boolean) => unknown }} [deps.front]
+ *   gives the front back to the app a click on the panel took it from (front-return.js)
  * @param {(line: string) => void} [deps.log]
  */
 function createPanelWindow({
@@ -175,6 +180,7 @@ function createPanelWindow({
   onGone = () => {},
   onHidden = () => {},
   onShown = () => {},
+  front = { pressed: () => {}, keysLeft: () => {}, shown: () => {}, hiding: () => {} },
   log = () => {},
 }) {
   const dashboardOrigin = originOf(backendUrl);
@@ -311,6 +317,7 @@ function createPanelWindow({
       focusedAt = -Infinity;
     };
     const keysWent = () => {
+      front.keysLeft();
       hasKeys = stopped = false;
       owedSince = null;
       focusedAt = -Infinity;
@@ -325,6 +332,7 @@ function createPanelWindow({
         tell(false, mouse);
       }
       if (mouse.type !== "mouseDown") return;
+      front.pressed();
       const activates = !stopped && (!hasKeys || (owedSince !== null && recent(owedSince)));
       owedSince = null;
       first = activates && mouse.button === "left";
@@ -511,6 +519,7 @@ function createPanelWindow({
      */
     show({ focus = false } = {}) {
       const panel = ensure();
+      front.shown();
       if (!panel.isVisible()) {
         panel.setBounds(boundsUnderPointer());
         panel.showInactive();
@@ -522,7 +531,9 @@ function createPanelWindow({
       return panel;
     },
     hide() {
-      if (alive() && win.isVisible()) win.hide();
+      if (!alive() || !win.isVisible()) return;
+      void front.hiding(win.isFocused());
+      win.hide();
     },
     /**
      * Take the size the page reported, in CSS pixels. Not two finite numbers: ignored.
