@@ -139,7 +139,14 @@ elif verb == "status":
     port = d.get("port", 0)
     up = bool(port) and health(port) == 200
     pin = {"pin": "pinned", "checkout": d["checkout"]} if d.get("checkout") else {"pin": "absent", "checkout": None}
-    out({"status": "up" if up else "down", "port": port, "health": health(port) if port else 0, **pin})
+    # The boot's sign-in mode, as a real ``pod status --json`` reports it (``pod/read_json.py``).
+    try:
+        with open(os.path.join(STATE, name + ".sign-in")) as fh:
+            booted = {"pod_key": "api_key", "none": "none", "key": "host"}.get(fh.read().strip())
+    except OSError:
+        booted = None
+    mode = {"sign_in": booted} if booted else {}
+    out({"status": "up" if up else "down", "port": port, "health": health(port) if port else 0, **pin, **mode})
 elif verb == "url":
     port = doc(name).get("port", 0)
     out({"port": port, "status": "up" if port and health(port) == 200 else "down"})

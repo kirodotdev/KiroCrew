@@ -396,6 +396,43 @@ def test_a_stop_the_host_job_refused_keeps_the_pod_and_its_folder(world, monkeyp
     assert (world.host.home / "kirocrew-host-pods" / "pods" / "p1").is_dir()
 
 
+def test_a_pod_whose_down_ran_out_of_time_is_tried_once_more(world, monkeypatch) -> None:
+    """Another pod's fetch can hold the shared clone's lock past a ``down``'s time: the pod
+    is stopped and only its folder is left, so the detach tries it again at its end."""
+    from kiro_crew.cloud import host_pod_transport as tr
+
+    job = _with_pod(world)
+    real, downs = tr.run_verb, []
+
+    def run_verb(transport: Any, verb: str, *args: Any, **kwargs: Any) -> dict:
+        if verb == "down":
+            downs.append(args[0])
+            if len(downs) == 1:
+                raise tr.HostPodError("down_failed", "down ran out of its seconds")
+        return real(transport, verb, *args, **kwargs)
+
+    monkeypatch.setattr(tr, "run_verb", run_verb)
+    _updated, info = _run(ha.detach(world.state, job, clean=True))
+    assert downs == ["p1", "p1"]
+    assert info["pods_stopped"] == ["p1"] and info["pods_left"] == [] and info["cleaned"] is True
+
+
+@pytest.mark.parametrize("how", ["removed", "forgotten"])
+def test_a_detach_after_another_one_ended_does_nothing_more(world, how) -> None:
+    """The sweep's detach can end just before the owner's begins, on an older copy."""
+    job = _with_pod(world)
+    store = world.state.cloud_launch_store
+    older = store.get(job.id)
+    _run(ha.detach(world.state, job))
+    if how == "forgotten":
+        store.delete(job.id)
+    before = len(calls(world.log))
+    _updated, info = _run(ha.detach(world.state, older, clean=True))
+    assert calls(world.log)[before:] == [], "nothing more is asked of the machine"
+    assert info["pods_left"] == [] and info["cleaned"] is False
+    assert info["left_behind"] == ha.ALREADY_DETACHED
+
+
 def test_clean_refuses_a_symlinked_pods_folder(world, tmp_path) -> None:
     job = _attach(world)
     target = tmp_path / "elsewhere"

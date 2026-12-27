@@ -287,6 +287,23 @@ def test_a_macos_pod_boots_the_driver_its_up_verified(host) -> None:
     assert seen["out"] == '{"status": "up"}' and seen["ups"] == ["/k/kirocrew"]
 
 
+def test_a_bootstrap_of_a_commit_without_the_checkout_guard_starts_no_pod(host) -> None:
+    """A sent commit whose own ``kirocrew`` predates ``--expect-checkout`` would boot a pod
+    that no guarded read, restart or ``down`` could act on: it is refused before the boot."""
+    tree = _tree(host, sign_in=True)
+    body = (
+        _UP_RECORDING
+        + 'j.choose_driver = lambda: {"driver": "bootstrap", "reason": "r", "bin": ""}\n'
+        + 'j.bootstrap = lambda tree, deadline: "/boot/kirocrew"\n'
+        + 'j.able = lambda b, r: "no --expect-checkout on pod token"\n'
+        + f"_up({str(tree)!r})\n"
+    )
+    seen = _on_host(host, "", body)
+    assert seen["code"] == "driver_unsupported", seen
+    assert "--expect-checkout" in seen["detail"]
+    assert seen["ups"] == [] and seen["state"].get("pod_up_ran") is not True
+
+
 def test_the_bootstrap_refuses_a_commit_without_the_runner_this_host_needs(host) -> None:
     tree = host / "wt"
     (tree / "src" / "kiro_crew" / "pod").mkdir(parents=True)

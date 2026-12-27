@@ -16,6 +16,7 @@ The module's own rules (bounded period, invalidation, the size cap) are pinned b
 
 from __future__ import annotations
 
+import asyncio
 import socket
 import sys
 import urllib.request
@@ -24,12 +25,13 @@ from typing import Any
 
 import pytest
 from fake_pod_lane import FakeLaneEngine, FakeLaneTransport
+from host_pod_port_helpers import direct_browser_forward
 from test_host_pod_fake_lane import POD, _phase, _run, _state, world  # noqa: F401
 
 from kiro_crew.apps import host_pods_status_cache as cache
 from kiro_crew.apps import hosts_sdk as hosts
 from kiro_crew.cloud.lightsail_engine import LightsailPodTransport
-from kiro_crew.testing.wait import default_timeout, wait_until
+from kiro_crew.testing.wait import async_wait_until, default_timeout, wait_until
 
 pytestmark = [
     pytest.mark.skipif(sys.platform == "win32", reason="the host job runs on POSIX"),
@@ -116,9 +118,7 @@ def test_one_up_one_hour_of_status_and_one_open(world, tmp_path, monkeypatch) ->
 
     # Both ends are on this one machine, where the pod already holds its own port, so
     # the browser forward takes a free one here (``test_app_host_pods_sdk`` pins the port).
-    monkeypatch.setattr(
-        tr, "open_browser_forward", lambda lane, port, _host: tr.open_forward(lane, port)
-    )
+    monkeypatch.setattr(tr, "open_browser_forward", direct_browser_forward)
     before = transport.counts()
     opened = _run(sdk.pod_open(jid, POD, request={"owner": True}))
     # The link's name resolves to loopback in a browser; here it is read on 127.0.0.1.
@@ -142,6 +142,72 @@ def test_the_cost_note_counts_a_session_for_each_status_read() -> None:
     period = int(LightsailPodTransport.STEADY_KEEP_SECS)
     assert f"one Run Command and one session per {period} s" in text
     assert "each status read that reaches the host is one Run Command and one session" in text
+    # A taken handout port is asked again on another: one Run Command more, no session.
+    assert "one more Run Command each time the host's handout port is taken" in text
+    assert "status reads of one pod that overlap share one read" in text
+
+
+def _overlapping_reads(monkeypatch: pytest.MonkeyPatch, fail: bool) -> tuple:
+    """Three status reads of one pod started together on a billed lane: the host reads made,
+    each caller's outcome, and each caller's row."""
+    from kiro_crew.apps import host_pods_sdk as hp
+
+    calls: list[str] = []
+    rows = [hosts._Row("hosts.pod.status") for _ in range(3)]
+
+    async def go() -> list:
+        gate = asyncio.Event()
+
+        async def answer(_lane: Any, _parts: Any, _verb: str, name: str, *rest: Any) -> dict:
+            calls.append(name)
+            await gate.wait()
+            if fail:
+                row = rest[-1]
+                row.outcome, row.error = "failure", "status_failed"
+                raise hosts.AppHostFailed("status_failed")
+            return {"ok": True, "phase": "up"}
+
+        monkeypatch.setattr(hp, "_answer", answer)
+        lane = SimpleNamespace(status_cache_secs=lambda _answer: 30.0)
+        state = SimpleNamespace()
+        reads = [
+            asyncio.ensure_future(hp._status_read(state, "j", POD, lane, ("run", "forward"), r))
+            for r in rows
+        ]
+        await async_wait_until(lambda: calls)
+        gate.set()
+        out = await asyncio.gather(*reads, return_exceptions=True)
+        assert cache.in_flight(state, "j", POD) is None
+        return out
+
+    return calls, asyncio.run(asyncio.wait_for(go(), default_timeout())), rows
+
+
+def test_overlapping_status_reads_of_one_pod_share_one_host_read(monkeypatch) -> None:
+    calls, out, _rows = _overlapping_reads(monkeypatch, fail=False)
+    assert calls == [POD]
+    assert out == [{"ok": True, "phase": "up"}] * 3
+    assert len({id(o) for o in out}) == 3, "each caller gets its own copy"
+
+
+def test_a_shared_read_that_failed_fails_every_caller_on_its_own_row(monkeypatch) -> None:
+    calls, out, rows = _overlapping_reads(monkeypatch, fail=True)
+    assert calls == [POD]
+    assert all(isinstance(o, hosts.AppHostFailed) for o in out)
+    assert [(r.outcome, r.error) for r in rows] == [("failure", "status_failed")] * 3
+
+
+def test_an_invalidation_drops_a_running_read() -> None:
+    async def go() -> None:
+        state = SimpleNamespace()
+        task = asyncio.ensure_future(asyncio.Event().wait())
+        cache.share(state, "j", POD, task, hosts._Row("hosts.pod.status"))
+        assert cache.in_flight(state, "j", POD) is not None
+        cache.forget(state, "j", POD)
+        assert cache.in_flight(state, "j", POD) is None
+        task.cancel()
+
+    asyncio.run(go())
 
 
 def test_a_lane_without_a_period_reads_the_host_every_time(world, tmp_path) -> None:  # noqa: F811

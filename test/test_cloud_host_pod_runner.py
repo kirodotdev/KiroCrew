@@ -359,6 +359,50 @@ def test_a_stopped_job_stops_and_reaps_the_command_it_runs(detached, tmp_path) -
             job.wait()
 
 
+#: Stands in for a detached job that ends while a command it started still runs.
+_ENDS_WITH_A_COMMAND_LEFT = (
+    "import os, subprocess, sys, time\n"
+    "from kiro_crew.cloud import host_pod_job as job_mod\n"
+    "job_mod.STOP_SECS = 1\n"
+    "subprocess.Popen(['sh', '-c', 'trap \"\" TERM; echo $$ > \"$PIDFILE\"; exec sleep 60'])\n"
+    "for _ in range(600):\n"
+    "    if os.path.exists(os.environ['PIDFILE']) and open(os.environ['PIDFILE']).read().strip():\n"
+    "        break\n"
+    "    time.sleep(0.05)\n"
+    "sys.exit(job_mod.main(['no_such_verb']))\n"
+)
+
+
+def test_a_detached_job_ends_the_commands_it_leaves_as_it_exits(detached, tmp_path) -> None:
+    """A command a timeout left (its own children stay when it is killed) does not outlive
+    the job: the job ends its group as it exits."""
+    pid_file = tmp_path / "command.pid"
+    env = {**os.environ, "PIDFILE": str(pid_file), job_mod.UNIT_ENV: job_mod.unit(POD)}
+    env["PYTHONPATH"] = os.pathsep.join(
+        [str(Path(job_mod.__file__).resolve().parents[2]), env.get("PYTHONPATH", "")]
+    )
+    with unblocked_signals():
+        job = subprocess.Popen(
+            [sys.executable, "-c", _ENDS_WITH_A_COMMAND_LEFT],
+            env=env,
+            stdout=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            start_new_session=True,
+        )
+    try:
+        out, _err = job.communicate(timeout=default_timeout())
+        assert job_mod.MARK in out and "invalid_argument" in out
+        assert job_mod.read_json(job_mod._files(job_mod.unit(POD), POD)[2])["status"] == 1
+        # Nothing of the job's group is left once the host reaped the killed command.
+        wait_until(lambda: job_mod.job_stop.members(job_mod, job.pid) == [])
+    finally:
+        _reap_group(pid_file)
+        if job.poll() is None:
+            job.kill()
+            job.wait()
+
+
 def _cli(tmp_path: Path, help_text: str, refusal: str = "") -> str:
     """A stub ``kirocrew`` whose ``pod <verb> --help`` prints *help_text*; any other call
     prints *refusal* to stderr and exits 2, as an argparse refusal does."""
@@ -376,7 +420,7 @@ def _cli(tmp_path: Path, help_text: str, refusal: str = "") -> str:
 def _start_on(monkeypatch: pytest.MonkeyPatch, launched: list) -> None:
     """``_start`` with the clone and its checks stubbed: only what decides here runs."""
     monkeypatch.setattr(job_mod, "pods_on_other_upstream", lambda *_a: [])
-    monkeypatch.setattr(job_mod, "kept", lambda _c: [])
+    monkeypatch.setattr(job_mod, "kept", lambda *_a: [])
     monkeypatch.setattr(job_mod, "reset_job", lambda *_a: None)
     monkeypatch.setattr(job_mod, "launch", lambda *a: launched.append(a))
 
