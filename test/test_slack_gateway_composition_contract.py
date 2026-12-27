@@ -585,6 +585,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(self, *, eager_spawns: 'list[asyncio.Task[None]] | None' = None) -> 'None'",
         ),
         ("_write_marker_worker", "method", "(self, run_marker: 'Any', port: 'int') -> 'None'"),
+        ("_hold_early_stop_signals", "method", "(self) -> 'None'"),
         ("_install_shutdown_signal_handlers", "method", "(self) -> 'None'"),
         (
             "_shutdown_and_exit",

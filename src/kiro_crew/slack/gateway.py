@@ -885,6 +885,10 @@ class GatewayOrchestrator:
     _sign_in_refresher_task: "asyncio.Task[None] | None"
     _marker_clear_pending: threading.Event
     _force_exit_claimed: threading.Event
+    # Boot's held stop signals and the ones received (exit_path); read with getattr.
+    _early_stop_signals: (
+        "tuple[tuple[signal.Signals, ...], list[signal.Signals], list[Callable[..., None]]]"
+    )
     # Set only by the first Ctrl-C (exit_path); read with getattr(..., None).
     _ctrl_c_marking: threading.Thread
     # The shutdown step running now (exit_path), named by its deadline warning.
@@ -1286,6 +1290,7 @@ class GatewayOrchestrator:
     _shutdown = _exit._shutdown
     _stop_services_and_sessions = _exit._stop_services_and_sessions
     _write_marker_worker = _exit._write_marker_worker
+    _hold_early_stop_signals = _exit._hold_early_stop_signals
     _install_shutdown_signal_handlers = _exit._install_shutdown_signal_handlers
     _shutdown_and_exit = _exit._shutdown_and_exit
     _park_if_force_exit_claimed = _exit._park_if_force_exit_claimed

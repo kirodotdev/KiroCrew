@@ -1021,6 +1021,9 @@ async def run(self: GatewayOrchestrator) -> None:
     from kiro_crew.update_boot_apply import apply_armed_update_at_boot
 
     await apply_armed_update_at_boot()
+    # A SIGTERM or hangup from here on waits for the shutdown handlers below. Not
+    # before the apply: its re-exec would drop a held stop.
+    self._hold_early_stop_signals()
 
     # Clean up orphaned kiro-cli processes from previous runs
     from kiro_crew.session import cleanup_orphaned_sessions

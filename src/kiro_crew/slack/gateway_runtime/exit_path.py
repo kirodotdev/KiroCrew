@@ -13,7 +13,8 @@ Orchestrator fields read: ``_adaptive_controller``, ``_app_update_task``, ``_aut
 ``_model_download_task``, ``_profile_watch_task``, ``_sign_in_refresher_task``,
 ``_socket_client``, ``_test_mode``, ``_update_check_task``, ``cron_svc``, ``dashboard_state``,
 ``heartbeat_svc``, ``sessions``, ``subagent_mgr``, ``task_runner``.
-Orchestrator fields written: ``_force_exit_claimed`` (by the signal-handler install),
+Orchestrator fields written: ``_early_stop_signals`` (by the boot-time hold, read by the
+install), ``_force_exit_claimed`` (by the signal-handler install),
 ``_ctrl_c_marking`` (by the first Ctrl-C), ``_shutdown_step`` (by the bounded cleanup).
 
 Composed by :mod:`kiro_crew.slack.gateway`, whose globals its functions run on;
@@ -30,6 +31,7 @@ if TYPE_CHECKING:
     import os
     import signal
     import threading
+    from collections.abc import Callable
 
     from kiro_crew.slack.gateway import (
         GRACEFUL_SHUTDOWN_SECS,
@@ -614,6 +616,53 @@ def _write_marker_worker(self: GatewayOrchestrator, run_marker: Any, port: int) 
                 logger.debug("Late run-marker self-clear skipped", exc_info=True)
 
 
+def _hold_early_stop_signals(self: GatewayOrchestrator) -> None:
+    """Keep a SIGTERM or hangup that lands during boot for the shutdown path.
+
+    Called by ``run()`` once the boot-time update apply (which can re-exec) is done.
+    Until :func:`_install_shutdown_signal_handlers` runs, both signals are at their
+    default, which ends the process with no shutdown. Each one still at its default
+    (an ignore inherited from ``nohup`` stays) is recorded here instead, and the
+    installer then starts the shutdown for it. A second one before then ends the
+    process as the default would, so a boot that never gets there can still be
+    stopped. Once the installer is in, a call the loop had already queued for this
+    hold goes to the installed handler.
+    """
+    loop = asyncio.get_running_loop()
+    held: list[signal.Signals] = []
+    received: list[signal.Signals] = []
+    # The installed handler, once there: a call the loop queued before the install
+    # replaced this one goes to it, never to the hold below.
+    takeover: list[Callable[..., None]] = []
+
+    def _early(sig: signal.Signals) -> None:
+        if takeover:
+            takeover[0](sig)
+            return
+        if received:
+            for each in held:
+                loop.remove_signal_handler(each)  # back to the default action
+            signal.raise_signal(sig)
+            return
+        received.append(sig)
+        logger.warning("%s during start-up: the gateway stops once start-up is done", sig.name)
+
+    candidates = [signal.SIGTERM]
+    hangup = getattr(signal, "SIGHUP", None)
+    if hangup is not None:
+        candidates.append(hangup)
+    for sig in candidates:
+        if signal.getsignal(sig) is not signal.SIG_DFL:
+            continue
+        try:
+            loop.add_signal_handler(sig, _early, sig)
+        except (RuntimeError, ValueError):
+            # Windows (NotImplementedError, a RuntimeError) or not the main thread.
+            continue
+        held.append(sig)
+    self._early_stop_signals = (tuple(held), received, takeover)
+
+
 def _install_shutdown_signal_handlers(self: GatewayOrchestrator) -> None:
     """Make owner stop effective before waiting on memory preparation."""
     from kiro_crew.session import cleanup_orphaned_sessions
@@ -793,7 +842,12 @@ def _install_shutdown_signal_handlers(self: GatewayOrchestrator) -> None:
     # is at its default: the ignore a gateway started under ``nohup`` inherits
     # is kept (``inherited_signal_ignores``). Windows has no SIGHUP.
     hangup = getattr(signal, "SIGHUP", None)
-    if hangup is not None and signal.getsignal(hangup) is signal.SIG_DFL:
+    # A signal held since boot (_hold_early_stop_signals) was at its default then.
+    no_hold: tuple[tuple[signal.Signals, ...], list[signal.Signals], list[Callable[..., None]]]
+    no_hold = ((), [], [])
+    early_held, early_received, early_takeover = getattr(self, "_early_stop_signals", no_hold)
+    early_takeover.append(_on_signal)
+    if hangup is not None and (hangup in early_held or signal.getsignal(hangup) is signal.SIG_DFL):
         stop_signals.append(hangup)
     for sig in stop_signals:
         try:
@@ -816,6 +870,9 @@ def _install_shutdown_signal_handlers(self: GatewayOrchestrator) -> None:
         except (RuntimeError, ValueError):
             # Not in main thread (e.g. pytest-xdist worker) — skip.
             pass
+    if early_received:
+        # A stop that landed during boot gets the shutdown it would have had after.
+        _on_signal(early_received[0])
 
 
 async def _shutdown_and_exit(
