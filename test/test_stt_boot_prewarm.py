@@ -31,6 +31,10 @@ def warm(monkeypatch: pytest.MonkeyPatch):
     calls: dict[str, object] = {"prewarm": [], "imported": 0, "bounds": []}
 
     cfg = MagicMock()
+    cfg.agent.resource_pressure_gb = 4.0
+    cfg.agent.resource_critical_gb = 2.0
+    cfg.agent.resource_pressure_pct = 0
+    cfg.agent.resource_critical_pct = 0
     cfg.stt.enabled = True
     cfg.stt.provider = "local"
     cfg.stt.model = "base"
@@ -117,6 +121,22 @@ class TestTheBootPrewarmWarms:
 
 
 class TestTheBootPrewarmRefrains:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("pressure", "critical", "available", "expected"),
+        [(4, 2, 4, False), (0, 2, 2, False), (0, 0, 2, True), (4, 2, 5, True)],
+    )
+    async def test_small_model_respects_memory_pressure(
+        self, warm, monkeypatch: pytest.MonkeyPatch, pressure, critical, available, expected
+    ):
+        cfg, calls = warm
+        cfg.agent.resource_pressure_gb = pressure
+        cfg.agent.resource_critical_gb = critical
+        monkeypatch.setattr("kiro_crew.subagent._gateway_available_memory_gb", lambda: available)
+        _patch_stt(monkeypatch, calls, present=True)
+        await server_mod._stt_startup_prewarm()
+        assert bool(calls["prewarm"]) is expected
+
     @pytest.mark.asyncio
     async def test_an_undownloaded_model_is_never_fetched(
         self, warm, monkeypatch: pytest.MonkeyPatch

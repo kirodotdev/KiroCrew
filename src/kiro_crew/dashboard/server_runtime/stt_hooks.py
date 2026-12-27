@@ -204,6 +204,14 @@ async def _stt_startup_prewarm() -> None:
             needed_mib,
         )
         return
+    # Even a small model can pass the size check while the gateway is already
+    # short on memory. Leave the first load to dictation in that case.
+    from kiro_crew.resource_status import resolve_memory_lines
+
+    pressure_gb, critical_gb = await asyncio.to_thread(resolve_memory_lines, cfg)
+    if available_gb <= (pressure_gb if pressure_gb > 0 else critical_gb):
+        logger.debug("Skipping the speech boot prewarm under memory pressure")
+        return
     # The engine's bounds come from config here for the same reason the session path
     # passes them: `shared_engine` is a process singleton, and the first caller to
     # supply bounds is the one that sets them. Booting without them would leave the
