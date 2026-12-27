@@ -756,7 +756,7 @@ or decoder: Settings names Transcribe or turning voice off instead, and
 compressed audio uses a system FFmpeg, as in a source environment). In a source
 environment the recognizer and AWS client are the optional `voice` extra,
 installed as its own dependencies
-(`pip install "boto3>=1.34,<2" "amazon-transcribe>=0.6.3,<1" "pywhispercpp>=1.5,<2"`):
+(`pip install "boto3>=1.34,<2" "amazon-transcribe>=0.6.3,<1" "pywhispercpp>=1.5.3,<2"`):
 
 - **Intel Macs have no prebuilt recognizer.** Every other platform Kiro Crew
   supports (Apple silicon macOS, glibc and musl Linux on x86_64 and arm64, and
@@ -1644,7 +1644,7 @@ The path must resolve to a regular file inside the models folder. A name with `.
 
 The file is hashed on every load and is not used unless it matches the digest, so a file replaced in the models folder is refused rather than run. If either setting is missing or malformed, `custom` falls back to the default model with a warning.
 
-Only whisper.cpp ggml weights work. This picks a different model for the bundled recognizer, not a different recognizer.
+Only whisper.cpp ggml weights work; any other file is refused. This picks a different model for the bundled recognizer, not a different recognizer.
 
 ## Environment Variables
 
