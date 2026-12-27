@@ -497,7 +497,11 @@ def _learn(args: argparse.Namespace) -> None:
                 if not lessons and not unreadable:
                     print("No lessons.")
                 for le in lessons:
-                    neg = f" — NOT: {_TERMINAL_CTRL_RE.sub('', str(le.negative))}" if le.negative else ""
+                    neg = (
+                        f" — NOT: {_TERMINAL_CTRL_RE.sub('', str(le.negative))}"
+                        if le.negative
+                        else ""
+                    )
                     # Same display policy as the vector-store branch above and
                     # the dashboard's JSONL path: a blank/legacy category gets
                     # the store's own "knowledge" default instead of printing [].

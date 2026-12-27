@@ -1084,9 +1084,11 @@ class LessonStore:
             return [
                 (
                     lesson,
-                    f"{lesson.rule}{_LESSON_NEGATIVE_SEP}{lesson.negative}"
-                    if lesson.negative
-                    else lesson.rule,
+                    (
+                        f"{lesson.rule}{_LESSON_NEGATIVE_SEP}{lesson.negative}"
+                        if lesson.negative
+                        else lesson.rule
+                    ),
                 )
                 for lesson in rows
             ]
