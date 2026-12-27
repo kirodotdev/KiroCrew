@@ -146,6 +146,9 @@ class TestStopViaService:
         monkeypatch.setattr(cli_server.service_controller, "stop_service", unreachable)
         monkeypatch.setattr(platform_compat, "find_listening_pids", lambda port: [])
         monkeypatch.setattr(
+            platform_compat, "_linux_loopback_listener_inodes", lambda *a, **k: set()
+        )
+        monkeypatch.setattr(
             cli_server, "lock_holder", lambda home: LockHolder(pid=None, alive=False, source="none")
         )
         with pytest.raises(SystemExit) as exc:
@@ -172,6 +175,9 @@ class TestStopLockHolderFallback:
         monkeypatch.setattr(cli_server, "resolve_client_port", lambda p: 5476)
         monkeypatch.setattr(cli_server.service_controller, "stop_service", lambda: False)
         monkeypatch.setattr(platform_compat, "find_listening_pids", lambda port: [])
+        monkeypatch.setattr(
+            platform_compat, "_linux_loopback_listener_inodes", lambda *a, **k: set()
+        )
         monkeypatch.setattr(platform_compat, "listening_pid_tool_available", lambda: True)
         monkeypatch.setattr(cli_server, "_report_authenticated_shutdown", lambda port, **_kw: False)
         monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
