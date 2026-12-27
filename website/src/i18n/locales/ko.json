@@ -10368,8 +10368,8 @@
       },
       "gatewayNotice": {
         "context_overflow_cancelled": "이 채팅 줄이기가 취소되었습니다. 아무것도 실행되지 않았습니다.",
-        "context_overflow_compacting": "이 채팅은 너무 커서 보낼 수 없습니다. 압축하고 자동으로 계속합니다…",
-        "context_overflow_removing_images": "이 채팅은 너무 커서 보낼 수 없습니다. 이미지를 빼고 자동으로 계속합니다…",
+        "context_overflow_compacting": "이 채팅은 너무 커서 보낼 수 없습니다. 계속하기 위해 압축합니다.",
+        "context_overflow_removing_images": "이 채팅은 너무 커서 보낼 수 없습니다. 계속하기 위해 이미지를 뺍니다.",
         "terminal_output_not_read": "에이전트는 이 명령의 출력을 볼 수 없습니다. 에이전트에게 필요하면 메시지에 붙여 넣으세요.",
         "terminal_output_waiting": "에이전트는 다음 메시지와 함께 이 명령의 출력을 받습니다.",
         "turn_limit_minutes_other": "{{count}}분",

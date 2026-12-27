@@ -472,7 +472,7 @@ class TestRunChatContextOverflow:
         slot, calls, client = await self._run(tmp_path, monkeypatch, images=True)
 
         client.compact.assert_not_awaited()
-        assert any("Removing its images" in t for t in self._notice_texts(slot))
+        assert any("Images are removed" in t for t in self._notice_texts(slot))
         # Nothing is asked of the person, so no red error row is shown.
         assert self._err_texts(slot) == []
         assert len(calls) == 2
@@ -495,7 +495,7 @@ class TestRunChatContextOverflow:
         assert len(calls) == 2
         # After a tool ran, the request is not sent again.
         assert ("was made smaller" in calls[1]) is tool_first
-        assert any("Compacting it" in t for t in self._notice_texts(slot))
+        assert any("It is compacted" in t for t in self._notice_texts(slot))
         assert self._err_texts(slot) == []
         assert any("recovered" in t for t in self._assistant_texts(slot))
         # claude ends /compact inside that turn, so no status is waited for.

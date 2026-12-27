@@ -529,8 +529,8 @@ const LEGACY: readonly Legacy[] = [
     re: /^⟳ The backend retained an image it can no longer process — restarting the model session without binary image history and continuing…$/u,
     token: 'image_history_restarting',
   },
-  { re: /^ℹ\uFE0F? This chat got too big to send\. Removing its images and continuing automatically…$/u, token: 'context_overflow_removing_images' }, // emoji-ok: the gateway's oversized-chat notice
-  { re: /^ℹ\uFE0F? This chat got too big to send\. Compacting it and continuing automatically…$/u, token: 'context_overflow_compacting' }, // emoji-ok: the gateway's oversized-chat notice
+  { re: /^ℹ\uFE0F? This chat got too big to send\. Images are removed to continue\.$/u, token: 'context_overflow_removing_images' }, // emoji-ok: the gateway's oversized-chat notice
+  { re: /^ℹ\uFE0F? This chat got too big to send\. It is compacted to continue\.$/u, token: 'context_overflow_compacting' }, // emoji-ok: the gateway's oversized-chat notice
   {
     re: /^⟳ The backend keeps rejecting this conversation — restarting the model session and retrying \(this chat's messages are kept; the model rebuilds its working context from them\)…$/u,
     token: 'conversation_rejected_restarting',

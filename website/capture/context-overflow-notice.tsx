@@ -40,8 +40,8 @@ const msg = (role: string, content: string, over: Partial<ChatMessage> = {}): Ch
 // Wire rows as acp_recovery._overflow_recovered and recovery_replays write them.
 const notice = (text: string, token: string) => () =>
   msg('notice', text, { cls: 'msg msg-info', meta: { kind: 'transient_retry', notice: token } } as Partial<ChatMessage>)
-const removingImages = notice('ℹ️ This chat got too big to send. Removing its images and continuing automatically…', 'context_overflow_removing_images')
-const compacting = notice('ℹ️ This chat got too big to send. Compacting it and continuing automatically…', 'context_overflow_compacting')
+const removingImages = notice('ℹ️ This chat got too big to send. Images are removed to continue.', 'context_overflow_removing_images')
+const compacting = notice('ℹ️ This chat got too big to send. It is compacted to continue.', 'context_overflow_compacting')
 const cancelled = () =>
   msg('notice', 'ℹ️ Making this chat smaller was cancelled. Nothing was run.', {
     meta: { notice: 'context_overflow_cancelled' },
