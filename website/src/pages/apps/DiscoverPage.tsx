@@ -226,7 +226,7 @@ function DiscoverPageBody() {
   // The Updates tab's waiting list: the enabled apps the Library tile and the
   // sidebar row mark, by the same test as their detail page's banner.
   const waitingApps = useMemo(
-    () => apps.filter(a => a.enabled && !a.unavailable && hasPermissionsWaiting(a)),
+    () => apps.filter(a => a.enabled && hasPermissionsWaiting(a)),
     [apps],
   )
 
