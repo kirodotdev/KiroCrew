@@ -162,6 +162,21 @@ def session_mcp_server_is_disabled(
     )
 
 
+def session_agent_spec(agent: str, work_dir: str | Path | None = None) -> dict[str, Any] | None:
+    """The spec a session as *agent* reads its MCP servers from, or ``None``.
+
+    ``acp.session_mcp._session_spec_and_snapshot_for``: the project's spec when it
+    is trusted to choose servers, else the user level's or a linked template's.
+    Blocking, and never raises.
+    """
+    from kiro_crew.acp import session_mcp
+
+    try:
+        return session_mcp._session_spec_and_snapshot_for(agent, work_dir)[0]
+    except Exception:  # noqa: BLE001 - an unread spec is no spec
+        return None
+
+
 def switched_off_tools(spec: dict[str, Any] | None) -> frozenset[tuple[str, str]]:
     """The ``(server, tool)`` pairs switched off in *spec* or the global MCP settings.
 

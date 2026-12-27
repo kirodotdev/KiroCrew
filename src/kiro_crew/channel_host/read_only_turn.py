@@ -232,12 +232,12 @@ def facade_aliases(spec: dict[str, Any], server: str, bot: str) -> set[str]:
 def _mounted_spec(slot: Any, session_key: str) -> dict[str, Any]:
     """The MCP spec the Bot chat *slot* (session *session_key*) mounts. Blocking.
 
-    The spec its session reads (``session_mcp._session_spec_and_snapshot_for``: the
+    The spec its session reads (``agent_sdk.agent_specs.session_agent_spec``: the
     project's when trusted, the user level's, a linked template's), plus the grants
     the chat is given (``bot_grant.with_granted_servers``, which declines one the
     spec shadows or limits). Raises when the Bot or its spec does not resolve.
     """
-    from kiro_crew.acp.session_mcp import _session_spec_and_snapshot_for
+    from kiro_crew.agent_sdk.agent_specs import session_agent_spec
     from kiro_crew.channel_host.bot_grant import with_granted_servers
     from kiro_crew.config.loader import KiroCrewConfig, resolve_agent_bindings
 
@@ -252,7 +252,7 @@ def _mounted_spec(slot: Any, session_key: str) -> dict[str, Any]:
         )
     except StopIteration as exc:
         raise LookupError(f"Bot {slot.agent!r} does not resolve") from exc
-    spec, _snapshot = _session_spec_and_snapshot_for(bindings.kiro_agent, slot.project or None)
+    spec = session_agent_spec(bindings.kiro_agent, slot.project or None)
     if not isinstance(spec, dict):
         raise LookupError(f"no spec resolves for {bindings.kiro_agent!r}")
     return with_granted_servers(spec, session_key)

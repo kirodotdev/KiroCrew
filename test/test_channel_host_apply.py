@@ -1091,16 +1091,16 @@ def test_the_mounted_spec_is_the_session_s_read_with_the_chat_s_grants(
     """The confirm check reads the spec the Bot's session reads (a linked template
     included) and the grants the chat is given, through the same two calls; a spec
     that does not resolve refuses."""
-    from kiro_crew.acp import session_mcp
+    from kiro_crew.agent_sdk import agent_specs
     from kiro_crew.channel_host import bot_grant, read_only_turn
     from kiro_crew.config import loader
 
     reads: list[tuple[Any, ...]] = []
     linked = {"tools": ["*"], "mcpServers": {"support": {"args": ["x"]}}}
 
-    def session_read(agent: str, work_dir: Any) -> tuple[Any, None]:
+    def session_read(agent: str, work_dir: Any) -> Any:
         reads.append((agent, work_dir))
-        return (linked if agent == "momo-template" else None), None
+        return linked if agent == "momo-template" else None
 
     monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: KiroCrewConfig()))
     monkeypatch.setattr(
@@ -1108,7 +1108,7 @@ def test_the_mounted_spec_is_the_session_s_read_with_the_chat_s_grants(
         "resolve_agent_bindings",
         lambda cfg, agent, project, **kw: SimpleNamespace(kiro_agent=agent),
     )
-    monkeypatch.setattr(session_mcp, "_session_spec_and_snapshot_for", session_read)
+    monkeypatch.setattr(agent_specs, "session_agent_spec", session_read)
     monkeypatch.setattr(
         bot_grant, "with_granted_servers", lambda spec, key: {**spec, "granted_to": key}
     )
