@@ -63,6 +63,20 @@ cron pause <id>
 cron resume <id>
 ```
 
+## Chat Wake-ups
+
+A chat can also wake itself later, with no cron job and no setting. The agent calls the `schedule` tool of `kirocrew-core`; when it is due, the text comes back into the same chat as a new turn, with everything that chat knows. Use `cron_add` instead for work that needs no memory of the chat.
+
+- **`schedule(text, at | in_seconds | cron, timezone?)`**: give exactly one time rule. `at` is an ISO 8601 time with its UTC offset, `in_seconds` a whole number, and both must be 15 seconds to 365 days from now; `cron` is a five-field line, with an optional IANA `timezone`, and repeats. `text` is at most 2000 characters. A chat may hold 20 schedules. `to` may only be `self`: a schedule wakes the chat that set it, never another.
+- **`list`**: the chat's schedules, the next one first, each with its id.
+- **`cancel(id)`**: removes one schedule. A wake-up it already sent still comes once.
+
+The tools work only from the running turn of an open chat, and the chat is saved first if it was not yet. A schedule is refused when `capabilities.cron` refuses `cron_add` for the chat's own session, and the same gate is checked again at each wake-up. A wake-up arrives as a background turn after the running one, never steering it. It follows the chat's Trust or YOLO mode only when the turn that set it followed that mode itself; any other wake-up comes as an untrusted turn. What waited while the chat was busy comes as one turn, not one per wake-up.
+
+Wake-ups wait in a local file, `<data home>/channel-host/schedule-wakes.db`, made at the first schedule, and their timing runs on a store of its own, so they do not appear in `crons.json`, `kirocrew cron list` or the Schedule page. `channel_servers.wakes` points them to another inbox ([Configuration](configuration.md#channel-servers)). `KIROCREW_SCHEDULES=0` turns the tools off; a gateway started with `--no-crons` holds back the local default, and an LTS build lists the tools only when `channel_servers.wakes` names an inbox.
+
+With `mcp_gateway.event_subscriptions.enabled` on and an inbox named in `channel_servers.wakes`, the same chat can also wake on a local MCP server's events: `list(kind=sources)` finds the servers that offer events, `list(kind=event, server, event)` reads an event's arguments, `subscribe(server, event, arguments, text)` sets it, `list(kind=subscriptions)` shows each subscription's health, and `cancel` removes it. Each event wakes the chat once, at most 48 times a day per subscription, as an untrusted turn that repeats your `text`.
+
 ## Schedule Types
 
 | Type | Syntax | Example |

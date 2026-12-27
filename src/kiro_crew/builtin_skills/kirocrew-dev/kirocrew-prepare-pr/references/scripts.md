@@ -81,6 +81,12 @@ the batch read needs nothing newer. `preflight.py`, `prove.py`, `regen_shared.py
 timed children through the sibling `_bounded_run.py`, so a process the child started (behind Git for Windows' `cmd\git.exe`
 or a `.cmd` shim, or one pytest or a generator started) cannot hold a call on Windows
 past its timeout.
+`prove.py` bounds every test it runs: the baseline run by the suite's own 120 s
+per-test timeout, a reverted run by five times the slowest baseline test and never
+less than 120 s, and a reverted run also stops starting tests after three times the
+baseline's wall time (at least 60 s). A test that reaches its bound, and a stop, are
+errors rather than assertions, so a revert that makes tests hang reads INCONCLUSIVE
+(exit 21) unless an assertion caught it.
 `prove.py` locks its throwaway worktree for the
 run, so a `git worktree prune` from another checkout cannot drop it. The lock names the
 run's PID, and the next run clears the worktree of a run that was killed. Naming it
