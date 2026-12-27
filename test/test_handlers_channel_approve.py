@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -567,3 +568,38 @@ class TestChannelApproveAppGrant:
             )
         assert resp.status == (200 if granted else 403)
         assert agent._approval_future.done() is granted
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("granted", [True, False])
+    @pytest.mark.parametrize("warm", [True, False])
+    async def test_a_log_that_did_not_warm_is_written_off_the_event_loop(self, warm, granted):
+        """A log whose start failed reads files on its first write; a warm one only enqueues."""
+        agent = _make_agent()
+        loop_thread = threading.get_ident()
+        audit = MagicMock()
+        reached_on = []
+
+        def log():
+            reached_on.append(threading.get_ident())
+            return audit
+
+        with (
+            patch(GRANT, return_value=granted),
+            patch("kiro_crew.sel.sel_is_warm", return_value=warm),
+            patch("kiro_crew.dashboard.handlers_channel.sel", log),
+            patch(
+                "kiro_crew.dashboard.handlers_channel._mgr",
+                return_value=MagicMock(get=MagicMock(return_value=_make_channel(agent))),
+            ),
+            patch(
+                "kiro_crew.dashboard.handlers_channel._refuse_non_teammate",
+                AsyncMock(return_value=None),
+            ),
+        ):
+            resp = await api_channel_approve_agent(
+                _make_request({"action": "approved"}, {"app": "acme"})
+            )
+        assert resp.status == (200 if granted else 403)
+        # The one row is written before the answer returns, on the loop only when warm.
+        audit.log_api_access.assert_called_once()
+        assert [thread == loop_thread for thread in reached_on] == [warm]

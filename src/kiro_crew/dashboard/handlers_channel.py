@@ -193,20 +193,31 @@ async def _refuse_app_without_session_approval(
     # Body-scope imports: only an app caller needs them.
     from kiro_crew.dashboard.session_approval_refusal import session_approval_refusal
     from kiro_crew.dashboard.slot_ownership import session_grant
+    from kiro_crew.sel import sel_is_warm
 
     granted = await session_grant(request, app, fresh=recheck)
     if not (granted and recheck):
-        try:
-            sel().log_api_access(
-                caller=app,
-                operation=operation,
-                outcome="allowed" if granted else "denied",
-                source="app_isolation",
-                resources="permissions.sessionApproval" if granted else "",
-                error="" if granted else "session approval permission not granted",
-            )
-        except Exception:  # audit is best-effort: it never changes the answer
-            logger.debug("SEL audit failed for %s app grant decision", operation, exc_info=True)
+
+        def _audit() -> None:
+            try:
+                sel().log_api_access(
+                    caller=app,
+                    operation=operation,
+                    outcome="allowed" if granted else "denied",
+                    source="app_isolation",
+                    resources="permissions.sessionApproval" if granted else "",
+                    error="" if granted else "session approval permission not granted",
+                )
+            except Exception:  # audit is best-effort: it never changes the answer
+                logger.debug("SEL audit failed for %s app grant decision", operation, exc_info=True)
+
+        # A warm log only enqueues to its writer thread. A log whose start failed
+        # retries it, with file reads, on the first write, so that write runs in a
+        # thread, off the event loop.
+        if sel_is_warm():
+            _audit()
+        else:
+            await asyncio.to_thread(_audit)
     return None if granted else await session_approval_refusal(app)
 
 
