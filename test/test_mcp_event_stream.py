@@ -31,15 +31,25 @@ class _Listener:
         self.trouble: list[str] = []
         self.gate = asyncio.Event()
         self.gate.set()
-        #: Whether the row's outbox still owes a send (``may_poll`` says no then).
+        #: Whether the row's outbox still owes a send; :attr:`room` is the sender's signal.
         self.owes = False
+        self.room = asyncio.Event()
         self.asked = asyncio.Event()
+        #: The policy's answer; a no takes the row off its holder, as ``_stop`` does.
+        self.allowed = True
+        self.audits = 0
+        self.faults = 0
+        self.polls: dict[str, Any] = {}
+        self.gaps = 0
 
     async def on_page(
         self, row_id: str, events: list[dict[str, Any]], cursor: Optional[str], truncated: bool
     ) -> str:
         await self.gate.wait()
         self.pages.append((events, cursor))
+        if not events and truncated and cursor is None:
+            self.gaps += 1  # The gap a stream with no replay records as it closes.
+            return STORED
         return self.answers.pop(0) if self.answers else STORED
 
     async def on_trouble(self, row_ids: list[str], reason: str) -> None:
@@ -50,17 +60,37 @@ class _Listener:
         self.ended.append(kind)
         return True
 
-    async def may_poll(self, row_id: str) -> bool:
+    async def may_stream(self, row_id: str, *, audit: bool = False) -> bool:
+        self.audits += audit
+        if not self.allowed:
+            self.polls.pop(row_id, None)
+        return self.allowed
+
+    async def wait_room(self, row_id: str, timeout: float) -> bool:
         self.asked.set()
+        if self.faults:
+            self.faults -= 1
+            raise OSError("database is locked")
+        if not self.owes:
+            return True
+        try:
+            await asyncio.wait_for(self.room.wait(), timeout)
+        except asyncio.TimeoutError:
+            return False
         return not self.owes
+
+    def make_room(self) -> None:
+        self.owes = False
+        self.room.set()
 
 
 class _Rig:
     def __init__(self, listener: _Listener) -> None:
         self.poll = _Poll("thing.happened", {}, "c0")
+        listener.polls = {"r": self.poll}
         self.holder = SimpleNamespace(
             _listener=listener,
-            _polls={"r": self.poll},
+            _polls=listener.polls,
             spec=SimpleNamespace(server="fake"),
             _report=listener.on_trouble,
             _sleep=self._sleep,
@@ -349,19 +379,108 @@ async def test_an_overflow_with_no_replay_records_the_gap_when_a_send_is_refused
     assert listener.pages[-1] == ([], None)
 
 
+def _cursorless(rig: _Rig) -> None:
+    rig.poll = _Poll("thing.happened", {}, None)
+    rig.holder._polls["r"] = rig.poll
+
+
+async def _asked(listener: _Listener) -> None:
+    listener.asked.clear()
+    await asyncio.wait_for(listener.asked.wait(), FALLBACK_TIMEOUT_SECS)
+
+
+async def _end(rig: _Rig) -> None:
+    await rig.frame("notifications/events/terminated", error={"code": -32024, "message": "Gone"})
+
+
 @pytest.mark.asyncio
-async def test_an_event_waits_while_the_row_s_outbox_still_owes() -> None:
+async def test_a_wake_owed_past_the_check_keeps_the_stream_and_its_queue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(es, "CHECK_SECS", 0.01)  # flake-ok: the tests wait on asks, not time
     listener = _Listener()
     rig = _Rig(listener)
+    _cursorless(rig)
     task = rig.run()
-    await rig.frame("notifications/events/active", cursor="c0", truncated=False)
+    await rig.frame("notifications/events/active", truncated=False)
     listener.owes = True
-    listener.asked.clear()
     await rig.event(1)
-    await asyncio.wait_for(listener.asked.wait(), FALLBACK_TIMEOUT_SECS)
-    # Asked and told no: the event is not taken while the outbox owes.
-    assert [c for _, c in listener.pages] == ["c0"]
-    listener.owes = False
-    await rig.frame("notifications/events/terminated", error={"code": -32024, "message": "Gone"})
+    await rig.event(2)
+    await rig.event(3)
+    for _ in range(3):  # Several checks pass while the wake stays owed.
+        await _asked(listener)
+    assert [c for _, c in listener.pages] == [None] and not rig.cancelled()
+    listener.make_room()
+    await _end(rig)
     assert await _done(task) == es.ENDED
-    assert [c for _, c in listener.pages] == ["c0", "c1"]
+    assert [c for _, c in listener.pages] == [None, "c1", "c2", "c3"]
+    # Each event was let through on a policy read of its own; nothing was lost.
+    assert listener.audits == 3 and listener.gaps == 0
+
+
+@pytest.mark.asyncio
+async def test_a_revoke_while_a_wake_is_owed_ends_the_stream_at_the_next_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(es, "CHECK_SECS", 0.01)  # flake-ok: the tests wait on asks, not time
+    listener = _Listener()
+    rig = _Rig(listener)
+    _cursorless(rig)
+    task = rig.run()
+    await rig.frame("notifications/events/active", truncated=False)
+    listener.owes = True
+    await rig.event(1)
+    await rig.event(2)
+    await _asked(listener)
+    listener.allowed = False
+    assert await _done(task) == es.ENDED
+    assert [c for _, c in listener.pages] == [None] and rig.cancelled()
+    # A denial ends the row: no gap is recorded for it.
+    assert listener.gaps == 0
+
+
+@pytest.mark.asyncio
+async def test_a_store_fault_in_the_check_holds_the_event_and_asks_again() -> None:
+    listener = _Listener()
+    listener.faults = 1
+    rig = _Rig(listener)
+    _cursorless(rig)
+    task = rig.run()
+    await rig.frame("notifications/events/active", truncated=False)
+    await rig.event(1)
+    await _end(rig)
+    assert await _done(task) == es.ENDED
+    assert [c for _, c in listener.pages] == [None, "c1"] and listener.gaps == 0
+
+
+@pytest.mark.asyncio
+async def test_a_server_close_behind_an_owed_wake_still_takes_every_queued_event() -> None:
+    listener = _Listener()
+    rig = _Rig(listener)
+    _cursorless(rig)
+    task = rig.run()
+    await rig.frame("notifications/events/active", truncated=False)
+    listener.owes = True
+    await rig.event(1)
+    await rig.event(2)
+    # The server closes the stream (its final answer) while e1 waits for room.
+    await asyncio.wait_for(rig.opened.wait(), FALLBACK_TIMEOUT_SECS)
+    rig.streams["s1"].offer({"jsonrpc": "2.0", "id": "s1", "result": {}})
+    await _asked(listener)
+    listener.make_room()
+    assert await _done(task) == es.REOPEN
+    assert [c for _, c in listener.pages] == [None, "c1", "c2"] and listener.gaps == 0
+
+
+@pytest.mark.asyncio
+async def test_a_stream_that_ends_with_events_unstored_records_the_gap() -> None:
+    listener = _Listener(answers=[STORED, AGAIN])
+    rig = _Rig(listener)
+    _cursorless(rig)
+    task = rig.run()
+    await rig.frame("notifications/events/active", truncated=False)
+    await rig.event(1)
+    await rig.event(2)
+    assert await _done(task) == es.WAIT
+    # e1's store failed and the stream has no replay: the row records the gap.
+    assert listener.gaps == 1

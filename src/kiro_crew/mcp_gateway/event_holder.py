@@ -157,6 +157,15 @@ class EventListener(Protocol):
         now instead of reusing a recent answer."""
         ...
 
+    async def may_stream(self, row_id: str, *, audit: bool = False) -> bool:
+        """Whether *row_id*'s stream may go on (the policy alone, never the outbox);
+        *audit* reads and records the policy now, before an event is taken."""
+        ...
+
+    async def wait_room(self, row_id: str, timeout: float) -> bool:
+        """True once *row_id*'s outbox owes nothing; False when *timeout* passes first."""
+        ...
+
     async def keeps(self, session_key: str, server: str) -> bool:
         """Whether a live row of (*session_key*, *server*) may need its Register again."""
         ...
@@ -170,6 +179,8 @@ class _Poll:
     task: Optional["asyncio.Task[None]"] = field(default=None, repr=False)
     #: Set once the first page was stored: from then on, nothing that happens is missed.
     first: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
+    #: Whether to stream: the subscribe's own lookup; None reads the server's push names.
+    push: Optional[bool] = None
 
 
 class EventHolder:
@@ -271,7 +282,13 @@ class EventHolder:
     # -- subscriptions ----------------------------------------------------
 
     def add(
-        self, row_id: str, name: str, arguments: dict[str, Any], cursor: Optional[str]
+        self,
+        row_id: str,
+        name: str,
+        arguments: dict[str, Any],
+        cursor: Optional[str],
+        *,
+        push: Optional[bool] = None,
     ) -> asyncio.Event:
         """Poll *name* with *arguments* for *row_id*, from *cursor* (None: from now). The
         answer is set once the first page is stored."""
@@ -284,7 +301,7 @@ class EventHolder:
         old = self._polls.pop(row_id, None)
         if old is not None and old.task is not None and old.task is not asyncio.current_task():
             old.task.cancel()
-        poll = _Poll(name, dict(arguments), cursor if valid_cursor(cursor) else None)
+        poll = _Poll(name, dict(arguments), cursor if valid_cursor(cursor) else None, push=push)
         self._polls[row_id] = poll
         conn = self._conn
         if conn is not None and self._live.is_set():
@@ -544,7 +561,7 @@ class EventHolder:
     # -- polls ------------------------------------------------------------
 
     def _spawn_poll(self, conn: _Connection, row_id: str, poll: _Poll) -> "asyncio.Task[None]":
-        if poll.name in self._push:
+        if poll.name in self._push if poll.push is None else poll.push:
             return asyncio.create_task(
                 push_loop(self, conn, row_id, poll), name=f"mcp-event-stream-{row_id}"
             )
@@ -970,7 +987,7 @@ class EventHolders:
         if held is not None:
             # The session's stub registered anew: carry its rows onto the new one.
             for row_id, poll in list(held._polls.items()):
-                holder.add(row_id, poll.name, poll.arguments, poll.cursor)
+                holder.add(row_id, poll.name, poll.arguments, poll.cursor, push=poll.push)
         # The new holder is in place before the old one closes: a caller cancelled
         # here leaves the rows on a running holder, never on none.
         self._holders[key] = holder

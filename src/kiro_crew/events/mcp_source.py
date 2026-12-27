@@ -97,7 +97,13 @@ class Holder(Protocol):
     ) -> tuple[list[dict[str, Any]], bool]: ...
 
     def add(
-        self, row_id: str, name: str, arguments: dict[str, Any], cursor: Optional[str]
+        self,
+        row_id: str,
+        name: str,
+        arguments: dict[str, Any],
+        cursor: Optional[str],
+        *,
+        push: Optional[bool] = None,
     ) -> asyncio.Event: ...
 
 
@@ -458,6 +464,8 @@ class McpSource:
         self._awaiting: set[str] = set()
         #: The one sender of each row's outbox while it runs.
         self._senders: dict[str, asyncio.Task[None]] = {}
+        #: Set by a row's sender each time it sends an entry: a stream waiting for room.
+        self._drained: dict[str, asyncio.Event] = {}
         self._closed = False
 
     def bind(self, holders: Holders) -> None:
@@ -550,6 +558,7 @@ class McpSource:
                     row = await asyncio.to_thread(self._events.get, row_id)
                     head = await asyncio.to_thread(self._events.outbox_head, row_id)
                     if row is None or head is None:
+                        self._room_made(row_id)
                         if row is not None and row["health"] == HEALTH_PAUSED:
                             await asyncio.to_thread(self._events.set_health, row_id, HEALTH_OK)
                         return
@@ -573,6 +582,7 @@ class McpSource:
                         await asyncio.to_thread(
                             functools.partial(self._events.outbox_done, row_id, seq, wake=wake)
                         )
+                        self._room_made(row_id)
                         if refused or row["health"] in (HEALTH_PAUSED, HEALTH_RETRYING):
                             if not _terminal(row):
                                 await asyncio.to_thread(
@@ -948,6 +958,8 @@ class McpSource:
         # The server checks the arguments against its inputSchema: a refusal of the first
         # poll is this subscribe's answer, so the gateway loads no schema checker.
         digest = _digest(arguments)
+        # The holder streams a type its server offers by push, and polls the rest.
+        push = "push" in (entry.get("delivery") or [])
         row_id = row_id_of(session_key, to, server, event, digest)
         holder = await self._held().ensure(session_key, server)
         try:
@@ -1004,7 +1016,7 @@ class McpSource:
                 # The current holder, read with no await before the add: a discovery
                 # may have replaced the one held above, and a closed one polls nothing.
                 holder = await self._held().ensure(session_key, server)
-                first = holder.add(row_id, event, arguments, state.get("cursor"))
+                first = holder.add(row_id, event, arguments, state.get("cursor"), push=push)
                 if holder is not saved:
                     # The row polls another Register than the one saved: that one is
                     # saved now, or the row is taken back, so a restart restores the
@@ -1045,8 +1057,7 @@ class McpSource:
             "id": row["id"],
             "server": server,
             "event": event,
-            # The holder streams a type its server offers by push, and polls the rest.
-            "mode": "push" if "push" in (entry.get("delivery") or []) else "poll",
+            "mode": "push" if push else "poll",
             "started": started,
         }
         if paused is not None:
@@ -1101,6 +1112,7 @@ class McpSource:
                 self._release_later(row)
         self._checked.pop(row["id"], None)
         self._audited.pop(row["id"], None)
+        self._drained.pop(row["id"], None)
 
     # -- what the holders hand over (``EventListener``) --------------------
 
@@ -1109,10 +1121,37 @@ class McpSource:
         chat is not gone, and the policy says yes. Asked again every :data:`CHECK_SECS`,
         or now with *fresh* (before a start). A no stops or ends the row; no answer
         waits."""
+        return await self._may(row_id, fresh=fresh, room=True)
+
+    async def may_stream(self, row_id: str, *, audit: bool = False) -> bool:
+        """Whether *row_id*'s stream may go on: :meth:`may_poll` without its outbox
+        question (:meth:`wait_room` asks that), so an owed wake never hides a no. With
+        *audit* the policy is read now and recorded, for an event about to be taken."""
+        return await self._may(row_id, fresh=audit, room=False)
+
+    async def wait_room(self, row_id: str, timeout: float) -> bool:
+        """True once *row_id*'s outbox owes nothing, False when *timeout* passes first.
+        Woken by the row's sender, not by a timer. A store fault raises."""
+        drained = self._drained.setdefault(row_id, asyncio.Event())
+        drained.clear()
+        if not await self._owes(row_id):
+            return True
+        try:
+            await asyncio.wait_for(drained.wait(), timeout)
+        except asyncio.TimeoutError:
+            return False
+        return not await self._owes(row_id)
+
+    def _room_made(self, row_id: str) -> None:
+        drained = self._drained.get(row_id)
+        if drained is not None:
+            drained.set()
+
+    async def _may(self, row_id: str, *, fresh: bool, room: bool) -> bool:
         checked = self._checked.get(row_id)
         if not fresh and checked is not None and self._clock() - checked[0] < CHECK_SECS:
             # Only the policy answer is cached: the outbox is asked every time.
-            return checked[1] is True and not await self._owes(row_id)
+            return checked[1] is True and not (room and await self._owes(row_id))
         row = await asyncio.to_thread(self._events.get, row_id)
         if row is None or _terminal(row):
             if self.holders is not None:
@@ -1122,7 +1161,7 @@ class McpSource:
             logger.info("events: the chat of %s is gone; the row ends", row_id)
             await self._end(row)
             return False
-        if await self._owes(row_id):
+        if room and await self._owes(row_id):
             # A page still being sent: the next is read only after it, so an outbox
             # holds at most one page.
             return False

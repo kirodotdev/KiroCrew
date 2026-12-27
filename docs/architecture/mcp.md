@@ -4750,8 +4750,13 @@ answers `tools/list` from):
   `channel_host/stream_frames.py`, shared with the channel host): each event is stored
   alone (one send, one wake) before its cursor is used, a heartbeat's or `active`'s
   cursor only while nothing before it was refused; an event goes through the same
-  one-transaction take into the row's outbox as a polled page, and only while that
-  outbox owes nothing (later frames wait in the stream's queue), `terminated` ends the row with its
+  one-transaction take into the row's outbox as a polled page, and only once that
+  outbox owes nothing (`wait_room`, woken by the row's sender) and the policy, read
+  and recorded for that event, says yes (`may_stream`). While a wake is owed the
+  stream stays open with its queue, the policy is asked every 60 s (a no ends it), and a
+  store fault is retried in place with the event held. A cursorless stream that ends
+  with an event unstored, for any reason but a cancel or the row's end, records the
+  gap. `terminated` ends the row with its
   notice, three silent heartbeats or the stream's end open a new one from the stored
   cursor, and a row's queue holds at most 64 frames (past it the stream is cancelled
   and reopened from the stored cursor). The gateway daemon routes `notifications/events/*`

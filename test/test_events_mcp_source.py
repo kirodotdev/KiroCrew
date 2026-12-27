@@ -87,6 +87,7 @@ class _Holder:
         self.pages: Optional[list[list[dict[str, Any]]]] = None
         self.reads = 0
         self.pages_read = 0
+        self.push: dict[str, Optional[bool]] = {}
 
     @property
     def rows(self) -> list[str]:
@@ -117,8 +118,17 @@ class _Holder:
                 return found, False
         return found, False
 
-    def add(self, row_id: str, name: str, arguments: dict[str, Any], cursor: Optional[str]):
+    def add(
+        self,
+        row_id: str,
+        name: str,
+        arguments: dict[str, Any],
+        cursor: Optional[str],
+        *,
+        push: Optional[bool] = None,
+    ):
         self.polls[row_id] = (name, arguments, cursor)
+        self.push[row_id] = push
         first = asyncio.Event()
         if self.first:
             first.set()
@@ -255,6 +265,8 @@ async def test_a_type_offered_by_push_is_subscribed_as_push(tmp_path: Path) -> N
             SESSION, ADDRESS, server, "thing.happened", {"topic": "a"}, "Check it."
         )
         assert held["mode"] == mode, server
+        # The holder reads the row the way the subscribe's own lookup found it.
+        assert holders.servers[server].push[held["id"]] is (mode == "push"), server
     await source.close()
 
 
@@ -542,6 +554,45 @@ async def test_a_fresh_or_changed_policy_answer_is_recorded(tmp_path: Path) -> N
     answer[0], tick[0] = None, 200.0
     assert await source.may_poll(row_id) is False  # Changed: recorded.
     assert audited == [True, True, True, None]
+    await source.close()
+
+
+@pytest.mark.asyncio
+async def test_a_stream_asks_the_policy_apart_from_the_outbox(tmp_path: Path) -> None:
+    audited: list[Optional[bool]] = []
+    answer: list[Optional[bool]] = [True]
+
+    async def permitted(
+        session_key: str, server: str, binding: Any, *, audit: bool = False
+    ) -> Optional[bool]:
+        if audit:
+            audited.append(answer[0])
+        return answer[0]
+
+    inbox = _Inbox()
+    source = _source(
+        tmp_path, inbox, _Holders({"fake": _Holder(LISTED)}), permitted=permitted, sleep=_halt
+    )
+    row_id = await _subscribe(source)
+    inbox.down = True
+    assert await source.on_page(row_id, _page("e1"), "c1", False) == STORED
+    await async_wait_until(lambda: not source._senders, describe=lambda: "the sender runs")
+    # A wake is owed: the poll waits, the stream's policy answer is not hidden by it.
+    assert await source.may_poll(row_id) is False
+    assert await source.may_stream(row_id) is True
+    assert not await source.wait_room(row_id, 0.01)
+    # Each event let through is a policy read of its own, recorded.
+    before = len(audited)
+    assert await source.may_stream(row_id, audit=True) is True
+    assert await source.may_stream(row_id, audit=True) is True
+    assert audited[before:] == [True, True]
+    inbox.down = False
+    room = asyncio.ensure_future(source.wait_room(row_id, FALLBACK_TIMEOUT_SECS))
+    source._send_soon(row_id)
+    # The sender's send wakes the stream that waits for room.
+    assert await asyncio.wait_for(room, FALLBACK_TIMEOUT_SECS) is True
+    answer[0] = False
+    assert await source.may_stream(row_id, audit=True) is False
     await source.close()
 
 

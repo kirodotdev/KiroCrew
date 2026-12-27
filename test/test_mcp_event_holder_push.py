@@ -269,14 +269,13 @@ async def test_a_stream_takes_no_event_while_its_outbox_still_owes(
     source = _source(paths, inbox)
     source._sleep = sleep
     asked = [0]
-    may_poll = source.may_poll
+    wait_room = source.wait_room
 
-    async def counted(row_id: str, *, fresh: bool = False) -> bool:
-        answer = await may_poll(row_id, fresh=fresh)
-        asked[0] += not answer
-        return answer
+    async def counted(row_id: str, timeout: float) -> bool:
+        asked[0] += 1
+        return await wait_room(row_id, timeout)
 
-    source.may_poll = counted  # type: ignore[method-assign]
+    source.wait_room = counted  # type: ignore[method-assign]
     try:
         async with _daemon(monkeypatch, paths, **_push(paths)), AsyncExitStack() as stack:
             await _kiro_cli_stub(stack, paths)
@@ -293,7 +292,7 @@ async def test_a_stream_takes_no_event_while_its_outbox_still_owes(
                 >= 3,
                 describe=lambda: "the server did not push all three",
             )
-            # The stream has asked and been told no for e2 more than once by now.
+            # e2 waits for room (e1's ask was the first): the sender's signal wakes it.
             await async_wait_until(
                 lambda: asked[0] >= 2, describe=lambda: f"asked {asked[0]} times"
             )
