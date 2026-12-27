@@ -9,6 +9,7 @@ policy's own patterns only, so the core detectors never refuse it.
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -70,6 +71,29 @@ def test_a_csv_credential_across_a_newline_inside_a_quoted_field_is_masked(repo:
     assert s.get("reason") is None and s["view"] == "cells", s
     assert s["redacted"] is True
     assert _TOKEN not in _served(s)
+
+
+def test_a_notebook_row_value_is_masked_before_it_is_quoted(repo: Path) -> None:
+    """Quoted, a tab reads ``\\t``: the pass after it does not read the credential."""
+    held = f"password:\t{_TOKEN}"
+    assert _TOKEN in redact(json.dumps(held)) and _TOKEN not in redact(held)
+    outputs = [
+        {"output_type": "stream", "name": held, "text": "t"},
+        {"output_type": "display_data", "data": {held: "v"}},
+    ]
+    cells = [
+        {"cell_type": "markdown", "source": "x", "attachments": {"ev": {held: "v"}}},
+        {"cell_type": held, "source": "run()", "outputs": outputs},
+    ]
+    f = _commit(repo, "n.ipynb", json.dumps({"nbformat": 4, "cells": []}).encode())
+    f.write_text(json.dumps({"nbformat": 4, "cells": cells}), encoding="utf-8")
+
+    s = engine.compute(engine.DiffRequest(path=str(f), view="cells_outputs", redactor=redact))
+
+    assert s.get("reason") is None and s["redacted"] is True, s
+    lines = engine.lines_page(s["diff_id"], "new", 1, 50)["lines"]
+    assert _TOKEN not in _served(s) + repr(lines)
+    assert len([line for line in lines if '"password:\\t[REDACTED' in line]) == 4, lines
 
 
 @pytest.mark.parametrize("redactor", [None, redact], ids=["owner-view", "credential-pass"])

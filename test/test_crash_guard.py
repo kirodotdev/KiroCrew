@@ -21,6 +21,7 @@ import io
 import logging
 import re
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -342,9 +343,11 @@ class TestInstallIdempotent:
         monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
         saved_installed = crash_guard._INSTALLED
         saved_hook = sys.excepthook
+        saved_thread_hook = threading.excepthook
         yield
         crash_guard._INSTALLED = saved_installed
         sys.excepthook = saved_hook
+        threading.excepthook = saved_thread_hook
 
     @staticmethod
     def _neutralize_globals(monkeypatch) -> list[object]:
@@ -377,6 +380,7 @@ class TestInstallIdempotent:
         assert crash_guard._INSTALLED is True
         assert registrations == [crash_guard._atexit_handler]
         assert sys.excepthook is crash_guard._excepthook
+        assert threading.excepthook is crash_guard._thread_excepthook
         crash_log_after_first = crash_guard._CRASH_LOG
         assert crash_log_after_first is not None
 
@@ -406,6 +410,7 @@ class TestFaulthandlerThreadScope:
         monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
         monkeypatch.setattr(crash_guard, "_INSTALLED", False)
         monkeypatch.setattr(sys, "excepthook", sys.excepthook)
+        monkeypatch.setattr(threading, "excepthook", threading.excepthook)
         monkeypatch.setattr(atexit, "register", lambda fn, *a, **kw: None)
         monkeypatch.setattr(faulthandler, "enable", lambda *a, **kw: calls.append((a, kw)))
         monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
@@ -1004,3 +1009,119 @@ class TestCrashRecordIsMasked:
         assert err.startswith(f"RuntimeError: (details withheld: masking failed)\n{frame}")
         assert token not in err
         assert token not in crash_log.read_text(encoding="utf-8")
+
+
+class TestThreadExceptionIsMasked:
+    """A thread's uncaught exception reaches stderr masked, and is otherwise the default hook's.
+
+    stderr is gateway.log for a detached gateway; ``sys.excepthook`` never runs for a thread.
+    """
+
+    @pytest.fixture
+    def default_hook(self, monkeypatch):
+        """Count the default hook's calls; it still prints."""
+        calls: list[object] = []
+        real = threading.__excepthook__
+        monkeypatch.setattr(
+            threading, "__excepthook__", lambda args: (calls.append(args), real(args))
+        )
+        return calls
+
+    @staticmethod
+    def _args(message: str, exc_type: type[BaseException] = RuntimeError, thread=None):
+        try:
+            raise exc_type(message)
+        except exc_type:
+            thread = thread or threading.Thread(name="worker-7")
+            return threading.ExceptHookArgs((*sys.exc_info(), thread))
+
+    def test_install_masks_what_a_real_thread_raises(self, tmp_path, monkeypatch, capsys):
+        """Through ``install()`` and a real thread: the value is not on stderr."""
+        token = synth(32, seed=31)
+        TestFaulthandlerThreadScope._install(monkeypatch, tmp_path, windows=False)
+
+        def work() -> None:
+            raise RuntimeError(f"upstream said: Authorization: Bearer {token}")
+
+        thread = threading.Thread(target=work, name="worker-7")
+        thread.start()
+        thread.join()
+
+        err = capsys.readouterr().err
+        assert token not in err
+        assert err.startswith("Exception in thread worker-7:\nTraceback (most recent call last):")
+        assert "RuntimeError: upstream said: Authorization: Bearer [REDACTED" in err
+        assert not crash_guard._CRASH_LOG.exists()  # a thread's exception writes no record
+
+    def test_masked_record_is_the_default_hooks_text_with_the_value_masked(
+        self, default_hook, capsys
+    ):
+        token = synth(32, seed=32)
+        args = self._args(f"request failed: Bearer {token}")
+        threading.__excepthook__(args)
+        default = capsys.readouterr().err
+        default_hook.clear()
+
+        crash_guard._thread_excepthook(args)
+
+        masked = capsys.readouterr().err
+        assert default_hook == []  # the default hook would write the value
+        assert token in default and token not in masked
+        assert re.sub(r"\[REDACTED[^\]]*\]", "<masked>", masked) == default.replace(
+            token, "<masked>"
+        )
+
+    def test_record_with_nothing_to_mask_is_printed_by_the_default_hook(self, default_hook, capsys):
+        args = self._args("the worker lost its queue")
+        threading.__excepthook__(args)
+        default = capsys.readouterr().err
+        default_hook.clear()
+
+        crash_guard._thread_excepthook(args)
+
+        assert default_hook == [args]
+        assert capsys.readouterr().err == default
+        assert default.endswith("RuntimeError: the worker lost its queue\n")
+
+    def test_system_exit_prints_nothing(self, default_hook, capsys):
+        """As the default hook: a thread that exits is not a crash, whatever its message."""
+        crash_guard._thread_excepthook(self._args(f"Bearer {synth(32, seed=33)}", SystemExit))
+
+        assert capsys.readouterr().err == ""
+        assert default_hook == []
+
+    def test_failing_mask_prints_type_and_frames_and_never_the_default_hook(
+        self, default_hook, monkeypatch, capsys
+    ):
+        TestCrashRecordIsMasked._break_the_mask(monkeypatch)
+        args = self._args(f"request failed: Bearer {synth(32, seed=34)}")
+
+        crash_guard._thread_excepthook(args)
+
+        withheld = "(details withheld: masking failed)"
+        frame = f'  File "{__file__}", line {args.exc_traceback.tb_lineno}, in _args'
+        expected = f"Exception in thread {withheld}:\nRuntimeError: {withheld}\n{frame}\n"
+        assert capsys.readouterr().err == expected
+        assert default_hook == []
+
+    def test_no_stderr_uses_the_stream_the_thread_was_created_under(
+        self, default_hook, monkeypatch
+    ):
+        """As the default hook with no ``sys.stderr``; a refused write never falls back to it."""
+        token = synth(32, seed=36)
+        thread = threading.Thread(name="worker-7")
+        thread._stderr = created_under = io.StringIO()
+        args = self._args(f"request failed: Bearer {token}", thread=thread)
+        monkeypatch.setattr(sys, "stderr", None)
+
+        crash_guard._thread_excepthook(args)
+        thread._stderr = None
+        crash_guard._thread_excepthook(args)
+
+        text = created_under.getvalue()
+        assert token not in text
+        assert text.count("RuntimeError: request failed: Bearer [REDACTED") == 1
+        monkeypatch.setattr(sys, "stderr", io.TextIOWrapper(io.BytesIO(), encoding="ascii"))
+        sys.stderr.close()  # every write is refused
+        crash_guard._thread_excepthook(args)
+        assert default_hook == []

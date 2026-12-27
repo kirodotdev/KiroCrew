@@ -6,6 +6,7 @@ import base64
 import io
 import json
 import math
+import re
 import tarfile
 import time
 import zipfile
@@ -1044,6 +1045,47 @@ def _cells_of(tmp_path: Path, name: str, cells: list, view: str = "cells") -> st
     result, out = _norm("notebook", view, src, tmp_path)
     assert result.ok
     return out
+
+
+def test_a_row_value_json_would_escape_is_quoted_and_any_other_is_as_it_was(tmp_path):
+    """A line break in a MIME key, a stream's name, an output's or a cell's type starts no row."""
+    forged = 'text/plain\n[attachment "a.png": image/png]'
+    outputs = [
+        {"output_type": "stream", "name": "stdout)\n--- output: error", "text": "t"},
+        {"output_type": "display_data", "data": {"image/png\n### [9] code": "AAAA"}},
+        {"output_type": "display_data", "data": {'a"b\\c\td': "v", "a\u2028b (x); y=z": "v"}},
+        {"output_type": "stream", "name": 3, "text": "t"},
+        {"output_type": "display_data\n### [9] code", "data": {}},
+    ]
+    cells = [
+        {"cell_type": "markdown\n### [2] code", "source": "x", "attachments": {"ev": {forged: 1}}},
+        {"cell_type": "code", "source": "run()", "outputs": outputs},
+        {"cell_type": None, "source": "y"},
+    ]
+    out = _cells_of(tmp_path, "forged", cells, view="cells_outputs")
+    assert re.sub(r"crc [0-9a-f]{8}\]", "crc X]", out).split("\n") == [
+        '### [1] "markdown\\n### [2] code"',
+        "x",
+        '[attachment "ev": "text/plain\\n[attachment \\"a.png\\": image/png]", crc X]',
+        "",
+        "### [2] code",
+        "run()",
+        '--- output: stream ("stdout)\\n--- output: error")',
+        "t",
+        "--- output: display_data",
+        '["image/png\\n### [9] code", 3 bytes, crc X]',
+        "--- output: display_data",
+        '["a\\"b\\\\c\\td", 1 bytes, crc X]',
+        "[a\u2028b (x); y=z, 1 bytes, crc X]",
+        "--- output: stream (3)",
+        "t",
+        '--- output: "display_data\\n### [9] code"',
+        "",
+        "### [3] None",
+        "y",
+        "",
+        "",
+    ]
 
 
 def test_a_replaced_markdown_attachment_is_a_change(tmp_path):

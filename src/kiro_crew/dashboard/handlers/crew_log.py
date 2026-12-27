@@ -361,6 +361,28 @@ def _open_slot_key(request: web.Request, given: str) -> str:
     return key if isinstance(key, str) else ""
 
 
+async def _for_reader(request: web.Request, payload: dict[str, Any]) -> dict[str, Any]:
+    """*payload* as the reader of *request* may receive it.
+
+    A crew log holds a message body as the chat turn wrote it: with the owner's
+    redaction setting off that is the text as written, which the owner alone may
+    read (``redaction_seams.owner_alone``). The owner gate also admits a Shared Crew
+    teammate and a request the pane relay forwarded, so any reader but the owner
+    alone gets every string value redacted in full, whatever the setting reads: the
+    pass a pushed frame gets on such a reader's socket (``redaction_audience.for_socket``),
+    run off the loop. The owner's own read is *payload* itself.
+    """
+    from kiro_crew import redaction_seams
+    from kiro_crew.dashboard import redaction_audience
+
+    if redaction_seams.owner_alone(redaction_audience.request_audience(request)):
+        return payload
+    shown: dict[str, Any] = await asyncio.to_thread(
+        redaction_audience._in_full, redaction_audience._redact_values, payload
+    )
+    return shown
+
+
 async def api_session_crew_log(request: web.Request) -> web.Response:
     """GET /api/sessions/{id}/crew-log -- entries in a seq range, refs resolved."""
     denied = await require_owner_dashboard_request(request, "session_crew_log.read")
@@ -385,7 +407,7 @@ async def api_session_crew_log(request: web.Request) -> web.Response:
     # both a broken comparison and an internal identity on the wire. Same rule as
     # the fold read below: name what the CALLER asked about.
     payload["session_id"] = session_id
-    return web.json_response(payload)
+    return web.json_response(await _for_reader(request, payload))
 
 
 async def api_session_crew_log_projection(request: web.Request) -> web.Response:
@@ -463,7 +485,7 @@ async def api_session_crew_log_projection(request: web.Request) -> web.Response:
         # ``slot_fold`` delta on (see ``_read_slot_fold_labelled``). An extra key, so
         # an older bundle reading this route sees the response it always saw.
         payload["published_revision"] = published
-    return web.json_response(payload)
+    return web.json_response(await _for_reader(request, payload))
 
 
 async def api_session_crew_log_projections(request: web.Request) -> web.Response:
@@ -536,7 +558,7 @@ async def api_session_crew_log_projections(request: web.Request) -> web.Response
         payload["flag_recognised"] = value.lower() in ENV_FALSY
         # The ``.env`` the gateway reads, so the panel names the file to edit.
         payload["env_file"] = env_file_display()
-    return web.json_response(payload)
+    return web.json_response(await _for_reader(request, payload))
 
 
 #: The longest flag value the fold read quotes back; a longer one is cut.

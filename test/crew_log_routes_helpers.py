@@ -22,8 +22,12 @@ from aiohttp.test_utils import make_mocked_request
 from kiro_crew import crew_log as lg
 from kiro_crew.crew_log import CrewLog
 from kiro_crew.dashboard.handlers import crew_log as routes
+from kiro_crew.dashboard.handlers import source_providers
 
 SESSION = "s-route"
+#: The owner gate itself, read before ``_is_owner`` patches it, for a test that
+#: calls as a named reader (``_reader_request``).
+REAL_OWNER_GATE = source_providers.is_owner_dashboard_request
 GATEWAY = "gateway"
 
 
@@ -196,6 +200,30 @@ class _State:
 
 
 OWNER_KEY = "dashboard:chat-owner"
+OWNER_ID = "owner-1"
+
+
+def _reader_request(path: str, reader: str, **match: str) -> object:
+    """A session-keyed read with the claims token auth publishes for *reader*.
+
+    ``owner`` is the machine owner's session, ``pane`` that session forwarded by the
+    pane relay, ``teammate`` an admitted Shared Crew teammate (``enable_teammates``).
+    """
+    from teammate_caller import publish_teammate
+
+    from kiro_crew.dashboard.instance_pane_marker import PANE_RELAY_MARKER
+
+    app = web.Application()
+    app["state"] = _State({}, {})
+    app["state"].owner_id = OWNER_ID
+    headers = {PANE_RELAY_MARKER: "1"} if reader == "pane" else {}
+    request = make_mocked_request("GET", path, headers=headers, app=app)
+    request.match_info.update(match)
+    if reader == "teammate":
+        publish_teammate(request)
+    else:
+        request.update(app="", user=OWNER_ID, is_dashboard_user=True)
+    return request
 
 
 def _internal_request(

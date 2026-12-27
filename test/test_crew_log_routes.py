@@ -27,11 +27,13 @@ from crew_log_routes_helpers import _is_owner  # noqa: F401
 from crew_log_routes_helpers import _isolated_home  # noqa: F401
 from crew_log_routes_helpers import (
     GATEWAY,
+    REAL_OWNER_GATE,
     SESSION,
     _flag_on,
     _internal_request,
     _log,
     _opened,
+    _reader_request,
     _Sessions,
     _Slot,
     _turn,
@@ -116,6 +118,59 @@ def test_every_crew_log_route_is_reachable_from_the_router():
         "/api/sessions/{id}/crew-log/projection/{name}",
         "/api/sessions/{id}/crew-log/projections",
     } <= paths
+
+
+# who reads what a read answers with
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("off", [True, False], ids=["switch-off", "switch-on"])
+@pytest.mark.parametrize("reader", ["teammate", "pane"])
+async def test_a_reader_who_is_not_the_owner_alone_gets_each_read_redacted(
+    monkeypatch, reader, off
+):
+    """The owner gate admits a teammate and a relayed pane; a body stored as written is the owner's.
+
+    The owner's own read answers with exactly what the read built. Any other reader gets
+    it with the marker a pushed frame carries on that reader's socket, and nothing else.
+    """
+    from teammate_caller import enable_teammates
+
+    from kiro_crew import redaction_seams
+    from kiro_crew.dashboard import redaction_audience
+    from kiro_crew.dashboard.handlers import source_providers
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    enable_teammates(monkeypatch)
+    monkeypatch.setattr(redaction_seams, "_redaction_off", off)
+    token = github_classic(seed=59536)
+    handle = _log()
+    opened = {"agent": "kirocrew", "slot": "dashboard:1", "model": "opus", "owner": "raymond"}
+    handle.append("session/opened", {**opened, "cwd": f"/w/{token}", "resumed": False}, src=GATEWAY)
+    body = {"turn": 1, "role": "user", "source": "dashboard", "text": token}
+    handle.append("message/received", body, src=GATEWAY)
+    frame = json.dumps({"type": "session_projection", "data": {"text": token}})
+    pushed = redaction_audience.for_socket(object(), frame, owner=False)
+    marker = json.loads(pushed)["data"]["text"]
+    assert token not in marker
+    base = f"/api/sessions/{SESSION}/crew-log"
+    reads = [
+        (routes.api_session_crew_log, base, {}),
+        (routes.api_session_crew_log_projection, f"{base}/projection/status", {"name": "status"}),
+        (routes.api_session_crew_log_projections, f"{base}/projections", {}),
+    ]
+    # The real gate, in place of this module's ``_is_owner``.
+    with patch.object(source_providers, "is_owner_dashboard_request", REAL_OWNER_GATE):
+        for handler, path, match in reads:
+            owner = await handler(_reader_request(path, "owner", id=SESSION, **match))
+            shown = await handler(_reader_request(path, reader, id=SESSION, **match))
+            assert owner.status == shown.status == 200
+            assert token.encode() in owner.body
+            assert shown.body == owner.body.replace(token.encode(), marker.encode())
+    built = routes._read_page(SESSION, *routes._span(_page_request()))
+    built["session_id"] = SESSION
+    page = await routes.api_session_crew_log(_reader_request(base, "owner", id=SESSION))
+    assert page.body == web.json_response(built).body
 
 
 # which unit a read addresses

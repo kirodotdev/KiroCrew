@@ -16,7 +16,8 @@ Three layers of defense:
 
 A record's header and traceback text are masked before they are written, by
 the same filter that masks a gateway.log line (``_mask``). So is the
-traceback the excepthook prints to stderr. When masking itself fails, the
+traceback the excepthook prints to stderr, and the one ``threading.excepthook``
+prints for a thread (``_thread_excepthook``). When masking itself fails, the
 message is withheld and the exception's type and frames are kept.
 
 Call ``install(loop)`` once at gateway startup.  Safe to call multiple times
@@ -31,6 +32,7 @@ import gc
 import logging
 import os
 import sys
+import threading
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
@@ -233,6 +235,49 @@ def _excepthook(exc_type, exc_value, exc_tb) -> None:
     _print_masked_traceback(exc_type, exc_value, exc_tb)
 
 
+def _thread_excepthook(args) -> None:
+    """Print a thread's uncaught exception as the default hook does, masked.
+
+    The default ``threading.excepthook`` prints the thread's name and traceback
+    to stderr, gateway.log for a detached gateway, with the message as it is.
+    Here that text is rendered and masked first. When the mask changes nothing,
+    the default hook prints it, so such a record is the one it always was.
+    Otherwise only the masked text reaches the stream, or :func:`_reduced_record`
+    when masking failed, and the default hook is not called. Like it, this
+    prints nothing for ``SystemExit``, writes no crash.log record, and with no
+    ``sys.stderr`` uses the stream the thread was created under.
+    """
+    if args.exc_type is SystemExit:
+        return  # the default hook prints nothing either
+    exc_info = (args.exc_type, args.exc_value, args.exc_traceback)
+    thread = args.thread
+    text = masked = None
+    try:
+        name = thread.name if thread is not None else threading.get_ident()
+        text = f"Exception in thread {name}:\n" + "".join(traceback.format_exception(*exc_info))
+        masked = _mask(text)
+    except Exception:
+        pass  # not rendered: the reduced record below
+    if masked is not None and masked == text:
+        threading.__excepthook__(args)  # type: ignore[attr-defined]  # not in typeshed
+        return
+    if masked is None:
+        masked = f"Exception in thread {_WITHHELD}:\n" + _reduced_record(*exc_info)
+    stream = sys.stderr if sys.stderr is not None else getattr(thread, "_stderr", None)
+    if stream is None:
+        return
+    # shortcut: no colour on a Python 3.13+ terminal for a record that held a
+    # masked value; pass ``colorize`` when a public check for it exists.
+    try:
+        try:
+            stream.write(masked)
+        except UnicodeError:
+            stream.write(masked.encode("ascii", "backslashreplace").decode("ascii"))
+        stream.flush()
+    except Exception:
+        pass  # never the default hook: it would write the unmasked text
+
+
 def _is_transport_shutdown_noise(context: dict) -> bool:
     """Return whether asyncio reported the expected Windows pipe-close race.
 
@@ -374,8 +419,9 @@ def install(loop=None) -> None:
     # Layer 1: atexit
     atexit.register(_atexit_handler)
 
-    # Layer 2: sys.excepthook
+    # Layer 2: sys.excepthook, and threading.excepthook for a thread's exception
     sys.excepthook = _excepthook
+    threading.excepthook = _thread_excepthook
 
     # Layer 3: faulthandler (C-level crashes → stderr → systemd journal)
     enable_faulthandler()

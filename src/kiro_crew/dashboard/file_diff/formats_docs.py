@@ -98,13 +98,29 @@ def _cell_block(text: str) -> str:
     return text + "\n" if text else ""
 
 
+def _row_value(value: Any, redact: Callable[[str], str] | None) -> str:
+    """*value* as a notebook row holds it: as it is, or as a JSON string when JSON escapes it.
+
+    A line break in a MIME key, a stream's name, an output's or a cell's type would start
+    a row of its own, so such a value is written quoted, as an attachment's name is. The
+    audience's pass masks it first, since the pass would not read the escaped text
+    as the credential. A value JSON writes as it is stays as it is.
+    """
+    raw = str(value)
+    quoted = json.dumps(raw, ensure_ascii=False)
+    if quoted[1:-1] == raw:
+        return raw
+    return quoted if redact is None else json.dumps(redact(raw), ensure_ascii=False)
+
+
 def _write_attachments(cell: dict, sink: Sink) -> None:
     """A markdown cell's ``attachments``: one ``[attachment <name>: mime, crc X]`` per payload.
 
     An image pasted into a markdown cell is stored here, under the name the source
     refers to, so replacing it keeps the source as it was. The name is written as a
     JSON string; when quoting changes it, the audience's pass masks the name first,
-    since the pass would not read the escaped text as the credential. Each row goes
+    since the pass would not read the escaped text as the credential; a MIME key is
+    quoted the same way when JSON would escape it (:func:`_row_value`). Each row goes
     to the sink as it is made, so the output cap and the deadline hold per row.
     """
     redact = sink.redact
@@ -127,7 +143,7 @@ def _write_attachments(cell: dict, sink: Sink) -> None:
                 redacted=redacted,
                 key=sink.checksum_key,
             )
-            sink.write(f"[attachment {label}: {mime}, crc {crc}]\n")
+            sink.write(f"[attachment {label}: {_row_value(mime, redact)}, crc {crc}]\n")
 
 
 _JSON_MIME = re.compile(r"application/(?:[^/\s]*\+)?json")
@@ -212,12 +228,12 @@ _LEGACY_NON_PAYLOAD_KEYS = frozenset(
 )
 
 
-def _output_lines(output: dict, *, redacted: bool = False, key: bytes | None = None) -> str:
+def _output_lines(output: dict, sink: Sink) -> str:
+    redact = sink.redact
     kind = str(output.get("output_type", ""))
     if kind == "stream":
-        return f"--- output: stream ({output.get('name', 'stdout')})\n" + _cell_block(
-            _joined(output.get("text"))
-        )
+        name = _row_value(output.get("name", "stdout"), redact)
+        return f"--- output: stream ({name})\n" + _cell_block(_joined(output.get("text")))
     if kind in ("error", "pyerr"):
         # The traceback is shown too: a fix that moves the failing line keeps
         # the same exception name and value.
@@ -235,14 +251,15 @@ def _output_lines(output: dict, *, redacted: bool = False, key: bytes | None = N
             for key, value in output.items()
             if key not in _LEGACY_NON_PAYLOAD_KEYS
         }
-    lines = [f"--- output: {kind}\n"]
+    lines = [f"--- output: {_row_value(kind, redact)}\n"]
     for mime in sorted(data):
         if mime == "text/plain":
             lines.append(_cell_block(_joined(data[mime])))
         else:
-            lines.append(
-                f"[{mime}, {_payload_summary(mime, data[mime], redacted=redacted, key=key)}]\n"
+            summary = _payload_summary(
+                mime, data[mime], redacted=redact is not None, key=sink.checksum_key
             )
+            lines.append(f"[{_row_value(mime, redact)}, {summary}]\n")
     return "".join(lines)
 
 
@@ -273,13 +290,13 @@ def write_notebook(src: Path, sink: Sink, *, outputs: bool) -> None:
         if not isinstance(cell, dict):
             continue
         source = cell.get("source", cell.get("input"))
-        redacted = sink.redact is not None
-        sink.write(f"### [{index}] {cell.get('cell_type', 'code')}\n{_cell_block(_joined(source))}")
+        cell_type = _row_value(cell.get("cell_type", "code"), sink.redact)
+        sink.write(f"### [{index}] {cell_type}\n{_cell_block(_joined(source))}")
         _write_attachments(cell, sink)
         if outputs:
             for output in cell.get("outputs") or []:
                 if isinstance(output, dict):
-                    sink.write(_output_lines(output, redacted=redacted, key=sink.checksum_key))
+                    sink.write(_output_lines(output, sink))
         sink.write("\n")
 
 

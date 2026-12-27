@@ -85,7 +85,9 @@ logger = logging.getLogger(__name__)
 #: keeps same-name entries in archive order. "7": a ``listing`` hashes an old
 #: GNU sparse tar member instead of writing ``-``. "8": the clean-checkout probe,
 #: JSON numbers, the SVG sniff, archive path keys and staged-byte limits change.
-ENGINE_VERSION = "8"
+#: "9": a notebook's ``cells`` view writes a MIME key, a stream's name, an output's
+#: or a cell's type as a JSON string when JSON would escape it.
+ENGINE_VERSION = "9"
 DEADLINE_BASE_SECS = 10.0
 DEADLINE_PER_MB_SECS = 1.0
 #: The same, for a request whose sides go through a credential pass. The pass and
