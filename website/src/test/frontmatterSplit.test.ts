@@ -63,6 +63,9 @@ describe('splitFrontmatter', () => {
       '---\ntitle: Notes\nauthors: [{name: Alice}]\n---\n# Body',
       '---\nauthors:\n  - name: Alice\n---\n# Body',
       '---\nmatrix: [[1, 2]]\n---\n# Body',
+      // An explicit empty string: the shared reader drops it, so the strip would show a shorter list.
+      '---\nvalues: [alpha, "", beta]\n---\n# Body',
+      "---\nvalues:\n  - alpha\n  - ''\n---\n# Body",
     ]) {
       const r = splitFrontmatter(raw)
       expect(r.hasFrontmatter).toBe(false)

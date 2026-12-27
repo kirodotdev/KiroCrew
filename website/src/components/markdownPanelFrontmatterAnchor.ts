@@ -187,8 +187,9 @@ export function frontmatterLocator(p: PreviewText, layout: FrontmatterLayout): (
     const quote = comment.renderedQuote || comment.anchor
     if (!quote) return null
     // A keyed comment belongs to one strip field: with no strip, no field or no copy at its index it has no place.
-    // Only a block that still renders as plain text (YAML it no longer reads) keeps the comment on that text.
-    if (comment.frontmatterKey != null && (strip || fencedLines === 0)) {
+    // Only a block that still renders as plain text (YAML it no longer reads) keeps the comment on that text;
+    // valid YAML shown without a strip (a list of maps) has no field left to find it in.
+    if (comment.frontmatterKey != null && (strip || frontmatterLines > 0 || fencedLines === 0)) {
       if (!strip) return null
       const field = [...strip.querySelectorAll('[data-fm-key]')].find(el => el.getAttribute('data-fm-key') === comment.frontmatterKey)
       const first = field ? nodes.findIndex(t => field.contains(t.node)) : -1

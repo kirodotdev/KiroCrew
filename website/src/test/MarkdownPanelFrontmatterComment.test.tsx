@@ -650,6 +650,14 @@ describe('MarkdownPanel: a comment stays on the line it was made on', () => {
       expect(registeredRanges('mc-comment')).toEqual([])
     })
 
+    it('paints nothing when valid YAML is shown without a strip, not the same words in another field', async () => {
+      const { rerender } = await commentOnSecondFoo()
+      // A list of maps leaves the block unsplit, yet it is still valid YAML holding `foo` elsewhere.
+      rerender(panel('---\nstatus: foo\njobs: [{name: build}]\n---\n\n# T\n'))
+      await waitFor(() => expect(screen.queryByTestId('md-frontmatter')).toBeNull())
+      expect(registeredRanges('mc-comment')).toEqual([])
+    })
+
     it('paints nothing when its copy was deleted, not an earlier copy', async () => {
       const { rerender } = await commentOnSecondFoo()
       rerender(panel('---\ntags: [foo, bar]\n---\n\n# foo\n'))

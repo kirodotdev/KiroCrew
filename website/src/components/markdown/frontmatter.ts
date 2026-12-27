@@ -123,10 +123,12 @@ const NO_FRONTMATTER: FrontmatterSplit = { entries: [], body: '', hasFrontmatter
 type TopPair = { key: unknown; value: unknown }
 
 /** Whether a top-level value is a list holding an item `parseFrontmatter`
- *  cannot show. This only checks shape; values still come from the shared
- *  reader. */
-function hasUnshownValue(pairs: TopPair[]): boolean {
-  return pairs.some((pair) => isSeq(pair.value) && pair.value.items.some((item) => !isScalar(item)))
+ *  cannot show: one that is not a plain value, or an explicit empty string (`""`),
+ *  which the shared reader drops, so the strip would show a shorter list than the
+ *  file holds. (A bare `-` is a null with nothing written, dropped on purpose.)
+ *  This only checks shape; values still come from the shared reader. */
+function hasUnshownValue(block: string, pairs: TopPair[]): boolean {
+  return pairs.some((pair) => isSeq(pair.value) && pair.value.items.some((item) => !isScalar(item) || (item.value === '' && scalarDisplayText(item, block) === '')))
 }
 
 /** Where each line of the last block asked about starts, so a position costs a
@@ -299,7 +301,7 @@ export function splitFrontmatter(raw: string): FrontmatterSplit {
   // The shared reader drops a list item that is not a plain value (a list of
   // maps, a list of lists), so the strip would show less than the file holds.
   // Leave such a document unsplit, so every word stays visible and findable.
-  if (hasUnshownValue(pairs)) return { ...NO_FRONTMATTER, body: raw }
+  if (hasUnshownValue(block, pairs)) return { ...NO_FRONTMATTER, body: raw }
 
   const positions = valuePositions(block, pairs)
   const keyPos = keyPositions(block, pairs)
