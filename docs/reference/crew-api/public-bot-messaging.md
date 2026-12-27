@@ -108,6 +108,7 @@ Query parameters:
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `before` | string | no | The id of the oldest row already shown; the page of up to 200 rows above it. Without it, the latest page. A full page means older rows may be left. |
+| `limit` | integer (1 to 200) | no | Rows in the page, from 1 to 200. Without it, 200. |
 
 Request headers:
 

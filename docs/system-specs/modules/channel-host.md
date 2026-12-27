@@ -281,9 +281,13 @@ venv launcher) exits at once: the host is gone and Windows reused its pid.
   the write, so two tabs adding one Bot both succeed), and
   `post_as_person` answers with the committed message, so the Crew API needs no
   second read after either. `list_messages` pages: the Crew API reads up to
-  `TIMELINE_PAGE` (200) rows, the latest or, with `?before=<row id>`, the ones above
-  that row; the page shows "Show older" while a full page may have more above it,
-  and marks a channel read only once every unread message is loaded. With
+  `TIMELINE_PAGE` (200) rows, or `?limit=` rows (1 to 200), the latest or, with
+  `?before=<row id>`, the ones above that row. The dashboard reads 50-row pages:
+  it opens on the latest, loads the page above as the reader scrolls near the
+  top (holding the row in view in place), and keeps "Show older" while a full
+  page may have more above it (a page opening on `channel.created` has none). A
+  Bot's home, which draws no join or leave lines, reads on past a page of only
+  those. It marks a channel read only once every unread message is loaded. With
   `person` (the Crew API passes the owner), each message row carries `unread`:
   whether it is another member's message past that person's read mark, read
   just before the rows. The page takes its unread rows from that field, not from

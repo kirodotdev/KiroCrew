@@ -620,6 +620,8 @@ pub struct ListBotMessagingMessagesParams {
     pub x_request_id: Option<String>,
     /// The id of the oldest row already shown; the page of up to 200 rows above it. Without it, the latest page. A full page means older rows may be left.
     pub before: Option<String>,
+    /// Rows in the page, from 1 to 200. Without it, 200.
+    pub limit: Option<i64>,
 }
 
 /// Read a channel's messages
@@ -629,6 +631,7 @@ pub async fn list_bot_messaging_messages(crew: &Crew, conversation_id: &str, par
     let mut call = Call::new("GET", "/v1/crew/bot-messaging/conversations/{conversation_id}/messages", vec![("conversation_id", conversation_id.to_string())], &[Auth::Bearer]);
     if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
     if let Some(one) = &params.before { call.query.push(("before", one.to_string())); }
+    if let Some(one) = &params.limit { call.query.push(("limit", one.to_string())); }
     let expect = Expect::Json(&[200]);
     crew.send(call, expect).await?.json().await
 }

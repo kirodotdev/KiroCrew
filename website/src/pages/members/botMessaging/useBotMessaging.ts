@@ -9,7 +9,7 @@
  */
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { registerDraftKey } from '../../../lib/paneDraftMirror'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 
 import { ApiError } from '../../../api/apiError'
@@ -66,33 +66,55 @@ export function isBotMessagingNotRunning(error: unknown): boolean {
  *  re-read for all of them. */
 const KNOWN_FAILURE = { retryOnMount: false } as const
 
+/** The one live subscription per query client, and how many mounted hooks hold it:
+ *  each tick re-reads every open read already, so a second subscription would only
+ *  read the same pages again. */
+const liveSubscriptions = new WeakMap<QueryClient, { holders: number; stop: () => void }>()
+
 /** Any change the API reports refetches what is on screen. */
 function useLive() {
   const qc = useQueryClient()
   const on = useBotHomeOn()
   useEffect(() => {
     if (!on) return undefined
-    const lists = [keys.users, keys.conversations]
-    const isList = (k: readonly unknown[]) => lists.some(l => l.length === k.length && l.every((part, i) => part === k[i]))
-    return botMessagingApi.subscribe(() => {
-      // While the people or channel read is still out, the lists are left alone, not
-      // owed a follow-up: one started the moment a slow failure lands would clear its
-      // error before any notice saw it, and the next tick reads them again. Every
-      // other read (a channel's messages, the status) still refreshes on this tick.
-      // shortcut: a people or channel read that never answers keeps the lists from
-      // re-reading until it does; bound the reads with lib/withDeadline if a hung
-      // gateway read shows up.
-      if (lists.some(k => qc.getQueryState(k)?.fetchStatus === 'fetching')) {
-        for (const q of qc.getQueryCache().findAll({ queryKey: KEY })) {
-          if (!isList(q.queryKey)) refreshDashboardReads(qc, q.queryKey)
-        }
-        return
-      }
-      // refreshDashboardReads, not invalidateQueries: a read slower than the poll is
-      // left to finish (and followed by one more), never cancelled tick after tick.
-      refreshDashboardReads(qc, KEY)
-    })
+    const held = liveSubscriptions.get(qc)
+    if (held) {
+      held.holders += 1
+    } else {
+      liveSubscriptions.set(qc, { holders: 1, stop: subscribeLive(qc) })
+    }
+    return () => {
+      const live = liveSubscriptions.get(qc)
+      if (!live) return
+      live.holders -= 1
+      if (live.holders > 0) return
+      liveSubscriptions.delete(qc)
+      live.stop()
+    }
   }, [qc, on])
+}
+
+function subscribeLive(qc: QueryClient): () => void {
+  const lists = [keys.users, keys.conversations]
+  const isList = (k: readonly unknown[]) => lists.some(l => l.length === k.length && l.every((part, i) => part === k[i]))
+  return botMessagingApi.subscribe(() => {
+    // While the people or channel read is still out, the lists are left alone, not
+    // owed a follow-up: one started the moment a slow failure lands would clear its
+    // error before any notice saw it, and the next tick reads them again. Every
+    // other read (a channel's messages, the status) still refreshes on this tick.
+    // shortcut: a people or channel read that never answers keeps the lists from
+    // re-reading until it does; bound the reads with lib/withDeadline if a hung
+    // gateway read shows up.
+    if (lists.some(k => qc.getQueryState(k)?.fetchStatus === 'fetching')) {
+      for (const q of qc.getQueryCache().findAll({ queryKey: KEY })) {
+        if (!isList(q.queryKey)) refreshDashboardReads(qc, q.queryKey)
+      }
+      return
+    }
+    // refreshDashboardReads, not invalidateQueries: a read slower than the poll is
+    // left to finish (and followed by one more), never cancelled tick after tick.
+    refreshDashboardReads(qc, KEY)
+  })
 }
 
 export function useBotMessagingUsers() {
@@ -181,7 +203,7 @@ export function useConversation(id: string | null): Conversation | undefined {
 export function useMessages(id: string) {
   useLive()
   const on = useBotHomeOn()
-  return useQuery({ queryKey: keys.messages(id), queryFn: () => botMessagingApi.listMessages(id), enabled: on })
+  return useQuery({ queryKey: keys.messages(id), queryFn: () => botMessagingApi.listMessages(id, undefined, TIMELINE_PAGE), enabled: on })
 }
 
 /** The error of the last failed read of the people and Bots, the channel list,
@@ -191,7 +213,7 @@ export function useBotMessagingReadError(id: string | null): Error | null {
   const on = useBotHomeOn()
   const users = useQuery({ ...KNOWN_FAILURE, queryKey: keys.users, queryFn: () => botMessagingApi.listUsers(), enabled: on, staleTime: Infinity })
   const conversations = useQuery({ ...KNOWN_FAILURE, queryKey: keys.conversations, queryFn: () => botMessagingApi.listConversations(), enabled: on })
-  const messages = useQuery({ queryKey: keys.messages(id ?? ''), queryFn: () => botMessagingApi.listMessages(id ?? ''), enabled: on && !!id })
+  const messages = useQuery({ queryKey: keys.messages(id ?? ''), queryFn: () => botMessagingApi.listMessages(id ?? '', undefined, TIMELINE_PAGE), enabled: on && !!id })
   // Held through each poll's re-read: a read with no data clears its error while
   // it runs, which would unmount the notice until the read failed again.
   const usersError = useHeldReadError(users).error as Error | null
@@ -202,11 +224,12 @@ export function useBotMessagingReadError(id: string | null): Error | null {
 
 interface OlderPages {
   ch: string
-  /** Every row loaded above or on the latest page since the first "Show older",
-   *  oldest first: the latest page's rows are kept as it moves on, so new posts
-   *  never open a gap between it and the pages above. */
+  /** Every row held since the timeline started (its first latest page, pages
+   *  above it, and each latest page since), oldest first: the latest page's rows
+   *  are kept as it moves on, so new posts never take a row away or open a gap
+   *  between it and the pages above. */
   rows: Msg[]
-  /** Whether a page above has been read; `more` is then whether one may be left. */
+  /** Whether a page has been held; `more` is then whether one may be left above. */
   fetched: boolean
   more: boolean
   loading: boolean
@@ -215,6 +238,13 @@ interface OlderPages {
 
 const fresh = (ch: string): OlderPages => ({ ch, rows: [], fetched: false, more: true, loading: false, failed: false })
 
+/** The timeline started over on *latest*, which is held at once (a row on screen
+ *  stays there). A read still out keeps `loading` until it answers (and is then
+ *  dropped: the row it was asked above is gone), so nothing asks again before then. */
+const restart = (p: OlderPages, latest: Msg[]): OlderPages => ({
+  ch: p.ch, rows: latest, fetched: true, more: mayHaveOlder(latest), loading: p.loading, failed: false,
+})
+
 /** Rows of *a* and *b*, each once (*b*'s copy wins: it is the newer read), oldest first. */
 function union(a: Msg[], b: Msg[]): Msg[] {
   const byId = new Map<number, Msg>()
@@ -222,14 +252,22 @@ function union(a: Msg[], b: Msg[]): Msg[] {
   return [...byId.values()].sort((x, y) => x.id - y.id)
 }
 
+/** Whether *page* (oldest first) can have rows above it: a full page may, and a page
+ *  that opens on the channel's creation is the start of its history. */
+function mayHaveOlder(page: Msg[]): boolean {
+  return page.length >= TIMELINE_PAGE && page[0]?.event?.type !== 'channel.created'
+}
+
 /** Channel *channelId*'s timeline: the latest page and the pages above it loaded on
- *  request ("Show older"), each row once, oldest first. `hasOlder` while a read may
- *  still find more above. Everything is this channel's own: an answer that comes
- *  after a switch is dropped, and a refresh that skips past the loaded rows (more
- *  than a page arrived at once) starts over from the latest page, never leaving a
- *  gap the read mark could cross.
- *  shortcut: rows that left the latest page are not re-read, so an edit or reaction
- *  on one shows once the channel is reopened; poll them too if that matters. */
+ *  request (scrolling up, or "Show older"), each row once, oldest first.
+ *  `hasOlder` while a read may still find more above. Everything is this
+ *  channel's own: an answer that comes after a switch is dropped, and a refresh
+ *  that skips past the held rows (more than a page arrived at once) starts over
+ *  from that latest page, dropping any older page still out, never leaving a gap
+ *  the read mark could cross.
+ *  shortcut: rows that left the latest page are not re-read, so an edit, or another
+ *  person's reaction, on one shows once the channel is reopened (the reader's own
+ *  reactions show at once, `reacted`); poll them too if that matters. */
 export function useTimeline(channelId: string, latest: Msg[] | undefined) {
   const [state, setState] = useState<OlderPages>(() => fresh(channelId))
   const mine = state.ch === channelId ? state : fresh(channelId)
@@ -239,11 +277,14 @@ export function useTimeline(channelId: string, latest: Msg[] | undefined) {
   useEffect(() => {
     if (!latest || latest.length === 0) return
     setState(p => {
-      if (p.ch !== channelId || !p.fetched) return p
+      // The first latest page is held as it is read: a poll that moves the page
+      // on must not take away the row at its top while the reader is on it.
+      if (p.ch !== channelId) return { ...fresh(channelId), rows: latest, fetched: true, more: mayHaveOlder(latest) }
+      if (!p.fetched) return { ...p, rows: latest, fetched: true, more: mayHaveOlder(latest) }
       const newest = p.rows.length ? p.rows[p.rows.length - 1].id : 0
       // The new latest page starts past every row held: rows in between were
       // never read, so the pages above no longer join it.
-      if (latest[0].id > newest) return fresh(channelId)
+      if (latest[0].id > newest) return restart(p, latest)
       // The refreshed copies replace the held ones (an edit or a reaction since),
       // so a row that later leaves the latest page keeps what was last read.
       const rows = union(p.rows, latest)
@@ -252,16 +293,25 @@ export function useTimeline(channelId: string, latest: Msg[] | undefined) {
     })
   }, [channelId, latest])
   const rows = useMemo(() => union(mine.rows, latest ?? []), [mine.rows, latest])
-  const hasOlder = mine.fetched ? mine.more : (latest?.length ?? 0) >= TIMELINE_PAGE
+  const hasOlder = mine.fetched ? mine.more : mayHaveOlder(latest ?? [])
+  // A ref, not `mine.loading`: a burst of scroll events lands before the render
+  // that would show the read out, and each would ask for the same page again.
+  const inFlight = useRef<string | null>(null)
   const loadOlder = async () => {
     const oldest = rows[0]
-    if (!oldest || mine.loading) return
+    if (!oldest || inFlight.current === channelId) return
+    inFlight.current = channelId
     // The state is this channel's from here: another channel's late answer is dropped.
     setState(p => ({ ...(p.ch === channelId ? p : fresh(channelId)), loading: true, failed: false }))
+    // An answer joins only above the row it was asked above, still the oldest
+    // held: after another channel or a start over it would join across a gap, so
+    // it only ends the wait.
+    const stale = (p: OlderPages) => p.ch !== channelId || union(p.rows, latestNow.current ?? [])[0]?.id !== oldest.id
     try {
-      const page = await botMessagingApi.listMessages(channelId, oldest.id)
+      const page = await botMessagingApi.listMessages(channelId, oldest.id, TIMELINE_PAGE)
       setState(p => {
         if (p.ch !== channelId) return p
+        if (stale(p)) return { ...p, loading: false }
         // Joined to the rows held when it was asked for, then to the latest page as
         // it is now: a refresh that moved past them while it was out leaves a gap,
         // so it starts over from that page rather than show the rows around it.
@@ -269,14 +319,32 @@ export function useTimeline(channelId: string, latest: Msg[] | undefined) {
         // since), and the latest page as it is now wins over both.
         const held = union(page, union(latest ?? [], p.rows))
         const now = latestNow.current ?? []
-        if (now.length > 0 && held.length > 0 && now[0].id > held[held.length - 1].id) return fresh(channelId)
-        return { ...p, rows: union(held, now), fetched: true, more: page.length >= TIMELINE_PAGE, loading: false }
+        if (now.length > 0 && held.length > 0 && now[0].id > held[held.length - 1].id) return restart({ ...p, loading: false }, now)
+        return { ...p, rows: union(held, now), fetched: true, more: mayHaveOlder(page), loading: false }
       })
     } catch {
-      setState(p => (p.ch !== channelId ? p : { ...p, loading: false, failed: true }))
+      setState(p => (p.ch !== channelId ? p : stale(p) ? { ...p, loading: false } : { ...p, loading: false, failed: true }))
+    } finally {
+      if (inFlight.current === channelId) inFlight.current = null
     }
   }
-  return { rows, hasOlder, loading: mine.loading, failed: mine.failed, loadOlder }
+  // A reaction the reader changed, on the rows held above the latest page: those
+  // rows are not re-read, so without this the row keeps showing the old choice and
+  // picking it again sends the same change. The latest page's own copy still wins.
+  const reacted = (messageId: number, name: string, who: string, added: boolean) => {
+    setState(p => {
+      if (p.ch !== channelId || !p.rows.some(r => r.id === messageId)) return p
+      return {
+        ...p,
+        rows: p.rows.map(r => {
+          if (r.id !== messageId) return r
+          const users = (r.reacts[name] ?? []).filter(u => u !== who)
+          return { ...r, reacts: { ...r.reacts, [name]: added ? [...users, who] : users } }
+        }),
+      }
+    })
+  }
+  return { rows, hasOlder, loading: mine.loading, failed: mine.failed, loadOlder, reacted }
 }
 
 function useStatusQuery() {

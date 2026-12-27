@@ -20,7 +20,7 @@ import { ApiError } from '../../../api/apiError'
 import { PREVIEW_BOT_MESSAGING } from '../../../utils/previewFlags'
 import { KILLING_ESCAPE_MS } from '../../../hooks/useStopEscapeHatch'
 import { SOFT_STOP_DEBOUNCE_MS } from '../../chat/types'
-import { botMessagingApi, type Conversation, type Msg } from './botMessagingApi'
+import { TIMELINE_PAGE, botMessagingApi, type Conversation, type Msg } from './botMessagingApi'
 import { BotHomeOpenFailed, BotHomeStream, TranscriptReadOnlyBar, transcriptSwitchShown, useBotHomeStream } from './BotHomeStream'
 import { botMessagingView, setBotMessagingDraft, useBotMessagingView, useOwnChatEndsOnBotSwitch } from './useBotMessaging'
 import { __resetPaneDraftsForTests, mergePaneDraft, readPaneDraft, writePaneDraft } from '../../../utils/chatPaneDrafts'
@@ -137,6 +137,23 @@ describe('Bot home stream', () => {
     await within(stream).findByText(/Which release\?/)
     expect(stream.textContent).toContain('Stable')
     expect(stream.textContent).toContain('Beta')
+  })
+
+  it('a latest page of join lines alone reads the pages above until a message shows', async () => {
+    const joins = Array.from({ length: TIMELINE_PAGE }, (_, k): Msg => ({ id: 100 + k, by: 'p-joe', ts: 1800 + k, text: '', reacts: {}, system: true, event: { type: 'member.added', member: `p-${k}` } }))
+    const list = vi.spyOn(botMessagingApi, 'listMessages').mockImplementation(async (_id, before) => (before ? [ROOT, LATER] : joins))
+    // A pane with a height: it draws nothing, so the transcript's walk fills it.
+    const isPane = (el: HTMLElement) => el.dataset.testid === 'bot-messaging-messages'
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) { return isPane(this) ? 500 : 0 })
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const bottom = isPane(this) ? 500 : 0
+      return { top: 0, bottom, left: 0, right: 0, width: 0, height: bottom, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
+    })
+    render(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={IDLE} />, { wrapper: wrap })
+    const stream = await screen.findByTestId('bot-messaging-messages')
+    // Two reads in a row: the latest page (join lines only), then the page above it.
+    await within(stream).findByText('Bump the version?', {}, { timeout: 5000 })
+    expect(list).toHaveBeenCalledWith('home-momo', 100, TIMELINE_PAGE)
   })
 
   it('draws no system row, so no "created #home-momo"', async () => {

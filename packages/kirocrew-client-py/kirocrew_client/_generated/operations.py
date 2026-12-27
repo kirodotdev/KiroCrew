@@ -1797,13 +1797,14 @@ def list_bot_messaging_messages(
     crew_api_version: str | None = None,
     x_request_id: str | None = None,
     before: str | None = None,
+    limit: int | None = None,
 ) -> httpx.Response:
     """Read a channel's messages"""
     result: httpx.Response = t.call(
         "GET",
         "/v1/crew/bot-messaging/conversations/{conversation_id}/messages",
         path_params={"conversation_id": conversation_id},
-        query={"before": before},
+        query={"before": before, "limit": limit},
         headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
         body=None,
         body_kind=None,
