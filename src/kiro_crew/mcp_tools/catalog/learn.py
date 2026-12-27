@@ -125,7 +125,7 @@ def schemas() -> list[dict[str, Any]]:
                         "type": "string",
                         "maxLength": _neg_max,
                         "description": (
-                            f"{LESSON_NEGATIVE_INSTRUCTION} Optional. HARD LIMIT "
+                            f"{LESSON_NEGATIVE_INSTRUCTION} HARD LIMIT "
                             f"{_neg_max} characters — rejected if exceeded."
                         ),
                     },

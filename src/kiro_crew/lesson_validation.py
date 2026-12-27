@@ -157,7 +157,7 @@ LESSON_APPLIES_INSTRUCTION = (
 #: What every prompt that asks a model for a lesson's ``negative`` says. The
 #: Memory page puts "Don't:" and every text render puts "NOT:" in front of the
 #: value, so a value that opens with its own prohibition reads as the opposite.
-LESSON_NEGATIVE_INSTRUCTION = "The thing to avoid, without 'do not'."
+LESSON_NEGATIVE_INSTRUCTION = "The thing to avoid, without 'do not' or 'never'."
 
 #: Why a JSONL lesson write was refused when the store is full rather than
 #: because of the value's content. The JSONL store answers both cases with the
