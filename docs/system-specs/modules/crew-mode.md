@@ -6935,8 +6935,10 @@ create allocates afresh, so a Bot re-made under a deleted Bot's slug has another
 and is never given them. A re-create that adopts the deleted Bot's kept store
 (`adopt_memory_store`) takes its thread, and with it the reports the delete did not
 drop (below). A delete made from the CLI while a gateway runs drops nothing that
-gateway holds, so a re-create that adopts the store before that gateway restarts is
-given them.
+gateway holds, so the adopt, which the gateway runs, drops the reports it still holds
+for the thread before the new Bot is made, and fences the open sessions that thread
+created: what they report later is never held (`mate_thread_wakes.hand_over_thread`,
+from `retire_stale_member_slot`).
 A flush whose thread's reports were dropped while it read the thread's page starts
 no wake.
 At start the writer merges the kept reports back before its first write. For the same worker, the newer in-memory reply, cut flag and unusable-server
